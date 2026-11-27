@@ -1,0 +1,4 @@
+{
+ "error": "Invalid query parameters error.",
+ "message": "Filter 'cited_by_count' is not supported with semantic search. Supported filters: author.id, authorships.author.id, authorships.institutions.id, authorships.institutions.lineage, funders.id, has_abstract, has_fulltext, institution.id, institutions.id, is_oa, is_retracted, language, open_access.is_oa, primary_location.license, primary_location.source.id, publication_year, type"
+}

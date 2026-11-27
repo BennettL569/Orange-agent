@@ -1,0 +1,38 @@
+{
+ "meta": {
+  "notice": "No API key, so this request shares one free daily budget ($0.10) with everyone on your network's IP address. Get a free key with its own $1/day at https://openalex.org/settings/api and add api_key=YOUR_KEY to your requests. An AI agent can get one for its user in one call: POST https://api.openalex.org/api-keys with {\"email\": \"<your user's email>\"}; we email them a link, and the key works once they click it. Docs for agents: https://help.openalex.org/llms.txt",
+  "count": 50,
+  "db_response_time_ms": 4284,
+  "page": 1,
+  "per_page": 3,
+  "groups_count": null,
+  "cost_usd": 0.001
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W4389520670",
+   "doi": "https://doi.org/10.18653/v1/2023.emnlp-main.398",
+   "title": "Enabling Large Language Models to Generate Text with Citations",
+   "publication_year": 2023,
+   "cited_by_count": 1221,
+   "relevance_score": 1.2087778783028564
+  },
+  {
+   "id": "https://openalex.org/W7127589252",
+   "doi": "https://doi.org/10.1038/s41586-025-10072-4",
+   "title": "Synthesizing scientific literature with retrieval-augmented language models",
+   "publication_year": 2026,
+   "cited_by_count": 362,
+   "relevance_score": 1.1389526748153413
+  },
+  {
+   "id": "https://openalex.org/W7128402130",
+   "doi": "https://doi.org/10.48550/arxiv.2602.06718",
+   "title": "GhostCite: A Large-Scale Analysis of Citation Validity in the Age of Large Language Models",
+   "publication_year": 2026,
+   "cited_by_count": 38,
+   "relevance_score": 0.9928363265070335
+  }
+ ],
+ "group_by": []
+}

@@ -1,0 +1,439 @@
+{
+ "head": {
+  "vars": [
+   "pred",
+   "o"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "pred": {
+     "type": "uri",
+     "value": "http://purl.org/spar/datacite/hasIdentifier"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044982"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Inproceedings"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Publication"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/2000/01/rdf-schema#label"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Ashish Vaswani et al.: Attention is All you Need. (2017)"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/184/3736"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/184/3747"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/202/2051"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/202/2262"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/26/9012"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/39/1762"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/80/4668"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#authoredBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/87/4805"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#bibtexType"
+    },
+    "o": {
+     "type": "uri",
+     "value": "http://purl.org/net/nknouf/ns/bibtex#Inproceedings"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/184/3736"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/184/3747"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/202/2051"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/202/2262"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/26/9012"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/39/1762"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/80/4668"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#createdBy"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/pid/87/4805"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#documentPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "http://papers.nips.cc/paper/7181-attention-is-all-you-need"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#documentPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044983"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044984"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044986"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044987"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044988"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044989"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044990"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#hasSignature"
+    },
+    "o": {
+     "type": "bnode",
+     "value": "bn10044991"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#listedOnTocPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/db/conf/nips/nips2017"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#numberOfCreators"
+    },
+    "o": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#int",
+     "type": "literal",
+     "value": "8"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#pagination"
+    },
+    "o": {
+     "type": "literal",
+     "value": "5998-6008"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#primaryDocumentPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedAsPartOf"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/2017"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedIn"
+    },
+    "o": {
+     "type": "literal",
+     "value": "NIPS"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedInBook"
+    },
+    "o": {
+     "type": "literal",
+     "value": "NIPS"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedInStream"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/streams/conf/nips"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#title"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Attention is All you Need."
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#yearOfEvent"
+    },
+    "o": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2017"
+    }
+   },
+   {
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#yearOfPublication"
+    },
+    "o": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2017"
+    }
+   }
+  ]
+ },
+ "meta": {
+  "query-time-ms": 2,
+  "result-size-total": 42
+ }
+}

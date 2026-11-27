@@ -1,0 +1,238 @@
+{
+ "anthropic": {
+  "id": "anthropic",
+  "env": [
+   "ANTHROPIC_API_KEY"
+  ],
+  "npm": "@ai-sdk/anthropic",
+  "name": "Anthropic",
+  "doc": "https://docs.anthropic.com/en/docs/about-claude/models",
+  "models": {
+   "claude-opus-5-5": {
+    "id": "claude-opus-5-5",
+    "name": "Claude Opus 5.5",
+    "description": "Claude model for long-running agentic coding and knowledge work",
+    "family": "claude-opus",
+    "attachment": true,
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ],
+    "tool_call": true,
+    "structured_output": true,
+    "temperature": false,
+    "knowledge": "2026-06",
+    "release_date": "2026-09-22",
+    "last_updated": "2026-09-22",
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "open_weights": false,
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "experimental": {
+     "modes": {
+      "fast": {
+       "cost": {
+        "input": 8,
+        "output": 40,
+        "cache_read": 0.4,
+        "cache_write": 10
+       },
+       "provider": {
+        "body": {
+         "speed": "fast"
+        }
+       }
+      }
+     }
+    },
+    "cost": {
+     "input": 4,
+     "output": 20,
+     "cache_read": 0.2,
+     "cache_write": 5
+    },
+    "canonical_model_id": "anthropic/claude-opus-5-5"
+   }
+  }
+ },
+ "deepseek": {
+  "id": "deepseek",
+  "env": [
+   "DEEPSEEK_API_KEY"
+  ],
+  "npm": "@ai-sdk/openai-compatible",
+  "api": "https://api.deepseek.com",
+  "name": "DeepSeek",
+  "doc": "https://api-docs.deepseek.com/quick_start/pricing",
+  "models": {
+   "deepseek-v4-pro": {
+    "id": "deepseek-v4-pro",
+    "name": "DeepSeek V4 Pro",
+    "description": "DeepSeek V4 Pro snapshot with million-token context and support for thinking and non-thinking modes",
+    "family": "deepseek-pro",
+    "attachment": false,
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ],
+    "tool_call": true,
+    "interleaved": {
+     "field": "reasoning_content"
+    },
+    "structured_output": true,
+    "temperature": true,
+    "release_date": "2026-08-13",
+    "last_updated": "2026-08-22",
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "open_weights": true,
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    },
+    "cost": {
+     "input": 0.66,
+     "output": 1.98,
+     "reasoning": 1.98,
+     "cache_read": 0.022
+    },
+    "canonical_model_id": "deepseek/deepseek-v4-pro-0813"
+   }
+  }
+ },
+ "minimax": {
+  "id": "minimax",
+  "env": [
+   "MINIMAX_API_KEY"
+  ],
+  "npm": "@ai-sdk/anthropic",
+  "api": "https://api.minimax.io/anthropic/v1",
+  "name": "MiniMax (minimax.io)",
+  "doc": "https://platform.minimax.io/docs/guides/quickstart",
+  "models": {
+   "MiniMax-M2": {
+    "id": "MiniMax-M2",
+    "name": "MiniMax-M2",
+    "description": "Efficient open MiniMax model built for coding agents and tool-heavy workflows",
+    "family": "minimax-m",
+    "attachment": false,
+    "reasoning": true,
+    "reasoning_options": [],
+    "tool_call": true,
+    "temperature": true,
+    "release_date": "2025-10-27",
+    "last_updated": "2025-10-27",
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "open_weights": true,
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "status": "deprecated",
+    "cost": {
+     "input": 0.3,
+     "output": 1.2
+    }
+   }
+  }
+ },
+ "moonshotai-cn": {
+  "id": "moonshotai-cn",
+  "env": [
+   "MOONSHOT_API_KEY"
+  ],
+  "npm": "@ai-sdk/openai-compatible",
+  "api": "https://api.moonshot.cn/v1",
+  "name": "Moonshot AI (China)",
+  "doc": "https://platform.moonshot.cn/docs/api/chat",
+  "models": {
+   "kimi-k2.6": {
+    "id": "kimi-k2.6",
+    "name": "Kimi K2.6",
+    "description": "Multimodal Kimi workhorse for agent loops, coding tasks, and visual context",
+    "family": "kimi",
+    "attachment": true,
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     }
+    ],
+    "tool_call": true,
+    "interleaved": {
+     "field": "reasoning_content"
+    },
+    "structured_output": true,
+    "temperature": false,
+    "knowledge": "2025-01",
+    "release_date": "2026-04-20",
+    "last_updated": "2026-04-20",
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "open_weights": true,
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "status": "deprecated",
+    "cost": {
+     "input": 0.9711,
+     "output": 4.0337,
+     "cache_read": 0.1643
+    },
+    "canonical_model_id": "moonshotai/kimi-k2.6"
+   }
+  }
+ }
+}

@@ -1,0 +1,412 @@
+{
+ "meta": {
+  "count": 1
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/T10028",
+   "display_name": "Topic Modeling",
+   "description": "This cluster of papers covers a wide range of advancements in natural language processing, including neural network architectures, word representation models, machine translation techniques, text classification algorithms, semantic similarity measures, named entity recognition methods, pretrained language models, sequence-to-sequence learning approaches, topic modeling strategies, and information retrieval systems.",
+   "keywords": [
+    {
+     "id": "https://openalex.org/keywords/named-entity-recognition",
+     "display_name": "named entity recognition",
+     "score": 0.421
+    },
+    {
+     "id": "https://openalex.org/keywords/retrieval-augmented-generation",
+     "display_name": "retrieval-augmented generation",
+     "score": 0.3036
+    },
+    {
+     "id": "https://openalex.org/keywords/bert",
+     "display_name": "BERT",
+     "score": 0.2335
+    },
+    {
+     "id": "https://openalex.org/keywords/question-answering",
+     "display_name": "question answering",
+     "score": 0.3387
+    },
+    {
+     "id": "https://openalex.org/keywords/word-embeddings",
+     "display_name": "word embeddings",
+     "score": 0.303
+    },
+    {
+     "id": "https://openalex.org/keywords/pre-trained-language-models",
+     "display_name": "pre-trained language models",
+     "score": 0.4191
+    },
+    {
+     "id": "https://openalex.org/keywords/sentence-retrieval",
+     "display_name": "sentence retrieval",
+     "score": 0.8762
+    },
+    {
+     "id": "https://openalex.org/keywords/intermediate-task-fine-tuning",
+     "display_name": "intermediate-task training",
+     "score": 0.9072
+    },
+    {
+     "id": "https://openalex.org/keywords/zero-shot-cross-lingual-transfer",
+     "display_name": "zero-shot cross-lingual transfer",
+     "score": 0.8741
+    },
+    {
+     "id": "https://openalex.org/keywords/xtreme-benchmark",
+     "display_name": "XTREME benchmark",
+     "score": 0.9076
+    },
+    {
+     "id": "https://openalex.org/keywords/tatoeba",
+     "display_name": "Tatoeba",
+     "score": 0.8911
+    },
+    {
+     "id": "https://openalex.org/keywords/bucc",
+     "display_name": "BUCC",
+     "score": 0.9217
+    },
+    {
+     "id": "https://openalex.org/keywords/relation-extraction",
+     "display_name": "relation extraction",
+     "score": 0.4451
+    },
+    {
+     "id": "https://openalex.org/keywords/hallucination-mitigation",
+     "display_name": "hallucination mitigation",
+     "score": 0.3074
+    },
+    {
+     "id": "https://openalex.org/keywords/multilingual-language-models",
+     "display_name": "multilingual language models",
+     "score": 0.6472
+    },
+    {
+     "id": "https://openalex.org/keywords/latent-dirichlet-allocation",
+     "display_name": "latent Dirichlet allocation",
+     "score": 0.2072
+    },
+    {
+     "id": "https://openalex.org/keywords/text-generation",
+     "display_name": "text generation",
+     "score": 0.2407
+    },
+    {
+     "id": "https://openalex.org/keywords/xtreme-r",
+     "display_name": "XTREME-R",
+     "score": 0.8837
+    },
+    {
+     "id": "https://openalex.org/keywords/abstractive-summarization",
+     "display_name": "abstractive summarization",
+     "score": 0.4817
+    },
+    {
+     "id": "https://openalex.org/keywords/natural-language-inference",
+     "display_name": "natural language inference",
+     "score": 0.4357
+    },
+    {
+     "id": "https://openalex.org/keywords/multilingual-pre-trained-language-models",
+     "display_name": "multilingual pretrained models",
+     "score": 0.7099
+    },
+    {
+     "id": "https://openalex.org/keywords/entity-linking",
+     "display_name": "entity linking",
+     "score": 0.4027
+    },
+    {
+     "id": "https://openalex.org/keywords/in-context-learning",
+     "display_name": "in-context learning",
+     "score": 0.2619
+    },
+    {
+     "id": "https://openalex.org/keywords/word2vec",
+     "display_name": "Word2Vec",
+     "score": 0.2158
+    },
+    {
+     "id": "https://openalex.org/keywords/sentence-embeddings",
+     "display_name": "sentence embeddings",
+     "score": 0.4582
+    }
+   ],
+   "legacy_keywords": "Neural Networks; Word Representation; Machine Translation; Text Classification; Semantic Similarity; Named Entity Recognition; Pretrained Models; Sequence-to-Sequence Learning; Topic Modeling; Information Retrieval",
+   "ids": {
+    "openalex": "https://openalex.org/T10028",
+    "wikipedia": "https://en.wikipedia.org/wiki/Natural_language_processing"
+   },
+   "subfield": {
+    "id": "https://openalex.org/subfields/1702",
+    "display_name": "Artificial Intelligence"
+   },
+   "field": {
+    "id": "https://openalex.org/fields/17",
+    "display_name": "Computer Science"
+   },
+   "domain": {
+    "id": "https://openalex.org/domains/3",
+    "display_name": "Physical Sciences"
+   },
+   "siblings": [
+    {
+     "id": "https://openalex.org/T10100",
+     "display_name": "Metaheuristic Optimization Algorithms Research"
+    },
+    {
+     "id": "https://openalex.org/T10181",
+     "display_name": "Natural Language Processing Techniques"
+    },
+    {
+     "id": "https://openalex.org/T10201",
+     "display_name": "Speech Recognition and Synthesis"
+    },
+    {
+     "id": "https://openalex.org/T10215",
+     "display_name": "Semantic Web and Ontologies"
+    },
+    {
+     "id": "https://openalex.org/T10320",
+     "display_name": "Neural Networks and Applications"
+    },
+    {
+     "id": "https://openalex.org/T10456",
+     "display_name": "Multi-Agent Systems and Negotiation"
+    },
+    {
+     "id": "https://openalex.org/T10462",
+     "display_name": "Reinforcement Learning in Robotics"
+    },
+    {
+     "id": "https://openalex.org/T10637",
+     "display_name": "Advanced Clustering Algorithms Research"
+    },
+    {
+     "id": "https://openalex.org/T10664",
+     "display_name": "Sentiment Analysis and Opinion Mining"
+    },
+    {
+     "id": "https://openalex.org/T10667",
+     "display_name": "Emotion and Mood Recognition"
+    },
+    {
+     "id": "https://openalex.org/T10711",
+     "display_name": "Target Tracking and Data Fusion in Sensor Networks"
+    },
+    {
+     "id": "https://openalex.org/T10764",
+     "display_name": "Privacy-Preserving Technologies in Data"
+    },
+    {
+     "id": "https://openalex.org/T10820",
+     "display_name": "Fuzzy Logic and Control Systems"
+    },
+    {
+     "id": "https://openalex.org/T10862",
+     "display_name": "AI in cancer detection"
+    },
+    {
+     "id": "https://openalex.org/T10883",
+     "display_name": "Ethics and Social Impacts of AI"
+    },
+    {
+     "id": "https://openalex.org/T10906",
+     "display_name": "AI-based Problem Solving and Planning"
+    },
+    {
+     "id": "https://openalex.org/T11010",
+     "display_name": "Logic, Reasoning, and Knowledge"
+    },
+    {
+     "id": "https://openalex.org/T11273",
+     "display_name": "Advanced Graph Neural Networks"
+    },
+    {
+     "id": "https://openalex.org/T11303",
+     "display_name": "Bayesian Modeling and Causal Inference"
+    },
+    {
+     "id": "https://openalex.org/T11307",
+     "display_name": "Domain Adaptation and Few-Shot Learning"
+    },
+    {
+     "id": "https://openalex.org/T11512",
+     "display_name": "Anomaly Detection Techniques and Applications"
+    },
+    {
+     "id": "https://openalex.org/T11550",
+     "display_name": "Text and Document Classification Technologies"
+    },
+    {
+     "id": "https://openalex.org/T11574",
+     "display_name": "Artificial Intelligence in Games"
+    },
+    {
+     "id": "https://openalex.org/T11596",
+     "display_name": "Constraint Satisfaction and Optimization"
+    },
+    {
+     "id": "https://openalex.org/T11598",
+     "display_name": "Internet Traffic Analysis and Secure E-voting"
+    },
+    {
+     "id": "https://openalex.org/T11612",
+     "display_name": "Stochastic Gradient Optimization Techniques"
+    },
+    {
+     "id": "https://openalex.org/T11652",
+     "display_name": "Imbalanced Data Classification Techniques"
+    },
+    {
+     "id": "https://openalex.org/T11689",
+     "display_name": "Adversarial Robustness in Machine Learning"
+    },
+    {
+     "id": "https://openalex.org/T11901",
+     "display_name": "Bayesian Methods and Mixture Models"
+    },
+    {
+     "id": "https://openalex.org/T11902",
+     "display_name": "Intelligent Tutoring Systems and Adaptive Learning"
+    },
+    {
+     "id": "https://openalex.org/T11975",
+     "display_name": "Evolutionary Algorithms and Applications"
+    },
+    {
+     "id": "https://openalex.org/T12026",
+     "display_name": "Explainable Artificial Intelligence (XAI)"
+    },
+    {
+     "id": "https://openalex.org/T12031",
+     "display_name": "Speech and dialogue systems"
+    },
+    {
+     "id": "https://openalex.org/T12072",
+     "display_name": "Machine Learning and Algorithms"
+    },
+    {
+     "id": "https://openalex.org/T12131",
+     "display_name": "Wireless Signal Modulation Classification"
+    },
+    {
+     "id": "https://openalex.org/T12262",
+     "display_name": "Hate Speech and Cyberbullying Detection"
+    },
+    {
+     "id": "https://openalex.org/T12380",
+     "display_name": "Authorship Attribution and Profiling"
+    },
+    {
+     "id": "https://openalex.org/T12391",
+     "display_name": "Artificial Immune Systems Applications"
+    },
+    {
+     "id": "https://openalex.org/T12535",
+     "display_name": "Machine Learning and Data Classification"
+    },
+    {
+     "id": "https://openalex.org/T12611",
+     "display_name": "Neural Networks and Reservoir Computing"
+    },
+    {
+     "id": "https://openalex.org/T12676",
+     "display_name": "Machine Learning and ELM"
+    },
+    {
+     "id": "https://openalex.org/T12761",
+     "display_name": "Data Stream Mining Techniques"
+    },
+    {
+     "id": "https://openalex.org/T12805",
+     "display_name": "Cognitive Science and Mapping"
+    },
+    {
+     "id": "https://openalex.org/T12814",
+     "display_name": "Gaussian Processes and Bayesian Inference"
+    },
+    {
+     "id": "https://openalex.org/T13018",
+     "display_name": "Seismology and Earthquake Studies"
+    },
+    {
+     "id": "https://openalex.org/T13062",
+     "display_name": "Cognitive Computing and Networks"
+    },
+    {
+     "id": "https://openalex.org/T13083",
+     "display_name": "Advanced Text Analysis Techniques"
+    },
+    {
+     "id": "https://openalex.org/T13514",
+     "display_name": "Experience-Based Knowledge Management"
+    },
+    {
+     "id": "https://openalex.org/T13559",
+     "display_name": "Edcuational Technology Systems"
+    },
+    {
+     "id": "https://openalex.org/T13567",
+     "display_name": "AI and Multimedia in Education"
+    },
+    {
+     "id": "https://openalex.org/T13674",
+     "display_name": "Computer Science and Engineering"
+    },
+    {
+     "id": "https://openalex.org/T13702",
+     "display_name": "Machine Learning in Healthcare"
+    },
+    {
+     "id": "https://openalex.org/T13734",
+     "display_name": "Advanced Computational Techniques and Applications"
+    },
+    {
+     "id": "https://openalex.org/T13851",
+     "display_name": "Law, AI, and Intellectual Property"
+    },
+    {
+     "id": "https://openalex.org/T13898",
+     "display_name": "Diverse Interdisciplinary Research Studies"
+    },
+    {
+     "id": "https://openalex.org/T13904",
+     "display_name": "Artificial Intelligence Applications"
+    },
+    {
+     "id": "https://openalex.org/T13935",
+     "display_name": "Mathematical Control Systems and Analysis"
+    },
+    {
+     "id": "https://openalex.org/T14064",
+     "display_name": "Organizational and Employee Performance"
+    },
+    {
+     "id": "https://openalex.org/T14175",
+     "display_name": "Intuitionistic Fuzzy Systems Applications"
+    },
+    {
+     "id": "https://openalex.org/T14351",
+     "display_name": "Statistical and Computational Modeling"
+    },
+    {
+     "id": "https://openalex.org/T14381",
+     "display_name": "Psychiatry, Mental Health, Neuroscience"
+    },
+    {
+     "id": "https://openalex.org/T14413",
+     "display_name": "Advanced Technologies in Various Fields"
+    }
+   ],
+   "relevance_score": 5538.5234,
+   "works_count": 174997,
+   "cited_by_count": 4856178,
+   "works_api_url": "https://api.openalex.org/works?filter=topics.id:T10028",
+   "updated_date": "2026-11-27T01:01:18",
+   "created_date": "2024-01-23T15:27:05"
+  }
+ ]
+}

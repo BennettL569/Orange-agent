@@ -1,0 +1,59 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "facets": {},
+  "total-results": 1266,
+  "items": [
+   {
+    "DOI": "10.1016/j.ijhydene.2025.06.093",
+    "title": [
+     "RETRACTED: Optimizing a microgrid photovoltaic-fuel cell energy system at the highest renewable fraction"
+    ],
+    "update-to": [
+     {
+      "DOI": "10.1016/j.ijhydene.2022.02.108",
+      "type": "retraction",
+      "label": "Retraction",
+      "source": "retraction-watch",
+      "updated": {
+       "date-parts": [
+        [
+         2025,
+         6,
+         10
+        ]
+       ],
+       "date-time": "2025-06-10T00:00:00Z",
+       "timestamp": 1749513600000
+      },
+      "record-id": "65497"
+     },
+     {
+      "DOI": "10.1016/j.ijhydene.2022.02.108",
+      "type": "erratum",
+      "label": "Erratum",
+      "source": "publisher",
+      "updated": {
+       "date-parts": [
+        [
+         2025,
+         7,
+         7
+        ]
+       ],
+       "date-time": "2025-07-07T00:00:00Z",
+       "timestamp": 1751846400000
+      }
+     }
+    ]
+   }
+  ],
+  "items-per-page": 1,
+  "query": {
+   "start-index": 0,
+   "search-terms": null
+  }
+ }
+}

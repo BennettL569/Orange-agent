@@ -1,0 +1,9 @@
+{
+ "name": "ChallengeRequiredError",
+ "message": "Challenge verification required (2026-11-27-8576017)",
+ "status": 403,
+ "details": {
+  "challengeUrl": "https://openreview.net/challenge?redirect=https%3A%2F%2Fapi2.openreview.net%2Fnotes%3Finvitation%3DICLR.cc%2F2025%2FConference%2F-%2FSubmission%26limit%3D1",
+  "reqId": "2026-11-27-8576017"
+ }
+}

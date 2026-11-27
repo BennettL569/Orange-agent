@@ -1,0 +1,52 @@
+{
+ "meta": {
+  "count": 723,
+  "per_page": 2,
+  "cost_usd": 0.001
+ },
+ "results": [
+  {
+   "openalex_id": "W7238660321",
+   "doi": null,
+   "title": "Citation Constraints and Reference Hallucinations in Large Language Models",
+   "year": 2026,
+   "authors": [
+    "Kimberly Davis",
+    "Qusay H. Mahmoud"
+   ],
+   "venue": "Proceedings of Machine Learning Research",
+   "venue_issn_l": null,
+   "venue_lists": [],
+   "abstract": "This paper investigates reference hallucinations in large language models (LLMs) under different prompting constraints. Thirty-six academic-style documents were generated across four systems: Gemini 3, ChatGPT 5.1, ChatGPT 4o, and Microsoft 365 Copilot, and evaluated using an automated citation verification method that cross-checks references against Crossref, OpenAlex, and arXiv. The results show that stricter citation requirements are associated with higher rates of invalid or inconsistent references, whereas unconstrained prompts more frequently produce unsupported conceptual claims rather than fabricated citations. These findings indicate that hallucination behaviour depends on task structure rather than simply topic difficulty, highlighting the importance of prompt design and verification when LLMs are used for research-style writing and literature assistance.",
+   "cited_by_count": 0,
+   "primary_topic": "Topic Modeling",
+   "oa_pdf_url": "https://raw.githubusercontent.com/mlresearch/v318/main/assets/davis26a/davis26a.pdf",
+   "oa_landing_url": "https://proceedings.mlr.press/v318/davis26a.html",
+   "is_retracted": false,
+   "is_pulled": false
+  },
+  {
+   "openalex_id": "W7138917524",
+   "doi": "10.1609/aaai.v40i48.42257",
+   "title": "Detecting Citation Hallucinations in Large Language Model Outputs (Student Abstract)",
+   "year": 2026,
+   "authors": [
+    "Nipun Misra",
+    "Vikranth Udandarao"
+   ],
+   "venue": "Proceedings of the AAAI Conference on Artificial Intelligence",
+   "venue_issn_l": "2159-5399",
+   "venue_lists": [
+    "jufo-2",
+    "norway-1"
+   ],
+   "abstract": "Large Language Models (LLMs) are increasingly employed for literature reviews, academic drafting, and scholarly writing. While their fluency accelerates knowledge synthesis, they frequently produce fabricated or erroneous references, known as citation hallucinations (CHs). Recent studies report hallucination rates ranging from 18% in GPT-4 to over 70% in other frontier models, with domain-specific rates as high as 88% in legal contexts. Benchmarks such as CiteME further highlight the gap between LLMs (4.2–18.5% accuracy) and human annotators (69.7%), while retrieval-augmented systems like CiteAgent demonstrate partial progress. This study examines methods for automatically detecting hallucinated citations. We present a benchmark of machine-generated references labelled with three fine-grained categories (valid, partially valid, and hallucinated), and propose a hybrid detection pipeline combining bibliographic retrieval, fuzzy similarity, and LLM-based verification. Preliminary experiments indicate improvements over exact matching baselines. We argue that scalable, real-time citation verification is a crucial step toward developing trustworthy LLM-based scholarly assistants and generating reproducible scientific knowledge, and outline directions for multilingual and domain-specific extensions.",
+   "cited_by_count": 3,
+   "primary_topic": "Topic Modeling",
+   "oa_pdf_url": "https://ojs.aaai.org/index.php/AAAI/article/download/42257/46218",
+   "oa_landing_url": "https://doi.org/10.1609/aaai.v40i48.42257",
+   "is_retracted": false,
+   "is_pulled": false
+  }
+ ]
+}

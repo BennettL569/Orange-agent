@@ -1,0 +1,88 @@
+{
+ "head": {
+  "vars": [
+   "p",
+   "title",
+   "year",
+   "venue",
+   "doi"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaai/0011LH024"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Benchmarking Large Language Models in Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2024"
+    },
+    "venue": {
+     "type": "literal",
+     "value": "AAAI"
+    },
+    "doi": {
+     "type": "uri",
+     "value": "https://doi.org/10.1609/AAAI.V38I16.29728"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaai/AhmedC26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Adaptive AI for Personalized Intercultural Communication Education: A Conversational Agent Powered by Retrieval-Augmented Generation (Student Abstract)."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    },
+    "venue": {
+     "type": "literal",
+     "value": "AAAI"
+    },
+    "doi": {
+     "type": "uri",
+     "value": "https://doi.org/10.1609/AAAI.V40I48.42182"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaai/Cao26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Bi-Level Preference Optimization for Retrieval-Augmented Generation (Student Abstract)."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    },
+    "venue": {
+     "type": "literal",
+     "value": "AAAI"
+    },
+    "doi": {
+     "type": "uri",
+     "value": "https://doi.org/10.1609/AAAI.V40I48.42194"
+    }
+   }
+  ]
+ },
+ "meta": {
+  "query-time-ms": 410,
+  "result-size-total": 3
+ }
+}

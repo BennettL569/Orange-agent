@@ -1,0 +1,88 @@
+# Orange — academic research agent. uv workspace root (virtual: no [project] here).
+# Install everything for development:  uv sync --all-packages
+# Run tests:                            uv run pytest
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv]
+# Supply-chain rule (plan §5.16): a release must be >= 7 days old before it may enter the lock file.
+# Bump this date at most once a month together with the paired pydantic-ai-slim / harness pins.
+exclude-newer = "2026-11-20T00:00:00Z"
+
+[tool.uv.sources]
+orange-core = { workspace = true }
+orange-capabilities = { workspace = true }
+orange-runtime = { workspace = true }
+orange-server = { workspace = true }
+orange-cli = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "pytest-timeout>=2.3",
+    "respx>=0.22",
+    "hypothesis>=6.120",
+    "ruff>=0.8",
+    "import-linter>=2.1",
+    "pip-licenses>=5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "evals/tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 120
+markers = [
+    "slow: long-running tests (crash recovery, subprocess servers)",
+    "live: hits real external services; skipped unless ORANGE_LIVE_TESTS=1",
+]
+addopts = "-m 'not live' --import-mode=importlib"
+filterwarnings = ["ignore::DeprecationWarning:dbos.*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["third_party", "web"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "B008"]
+
+# Package boundaries (plan §3 principle 4, §5.15). Checked in CI with `uv run lint-imports`.
+[tool.importlinter]
+root_packages = ["orange_core", "orange_capabilities", "orange_runtime", "orange_server", "orange_cli"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Only orange_runtime may import pydantic_ai / pydantic_ai_harness"
+type = "forbidden"
+source_modules = ["orange_core", "orange_capabilities", "orange_server", "orange_cli"]
+forbidden_modules = ["pydantic_ai", "pydantic_ai_harness"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Domain layer is framework-free"
+type = "forbidden"
+source_modules = ["orange_core"]
+forbidden_modules = ["orange_capabilities", "orange_runtime", "orange_server", "orange_cli", "fastapi", "dbos", "typer"]
+
+[[tool.importlinter.contracts]]
+name = "Capabilities depend only on core"
+type = "forbidden"
+source_modules = ["orange_capabilities"]
+forbidden_modules = ["orange_runtime", "orange_server", "orange_cli", "fastapi", "dbos"]
+
+[[tool.importlinter.contracts]]
+name = "Runtime does not know about server or CLI"
+type = "forbidden"
+source_modules = ["orange_runtime"]
+forbidden_modules = ["orange_server", "orange_cli", "fastapi"]
+
+[[tool.importlinter.contracts]]
+name = "CLI talks to the server only through its HTTP SDK"
+type = "forbidden"
+source_modules = ["orange_cli"]
+forbidden_modules = ["orange_runtime", "orange_server", "dbos", "pydantic_ai", "fastapi"]
+allow_indirect_imports = true

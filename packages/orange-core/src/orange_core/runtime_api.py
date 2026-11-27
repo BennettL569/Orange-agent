@@ -1,0 +1,250 @@
+"""AgentRuntime contract (docs/dev/ARCHITECTURE.md §5).
+
+The domain layer talks to LLMs only through :class:`AgentRuntime`. The production implementation
+lives in ``orange_runtime`` (Pydantic AI v2 + Harness); tests use ``orange_core.testing.FakeRuntime``.
+This module must stay framework-free.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from enum import StrEnum
+from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from orange_core.errors import OrangeError
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class ModelRef(BaseModel):
+    """A concrete model: Orange provider id + exact model snapshot id (never an alias like ``latest``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: str
+    model: str
+
+    @property
+    def ref(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+    @classmethod
+    def parse(cls, value: str) -> ModelRef:
+        provider, sep, model = value.partition(":")
+        if not sep or not provider or not model:
+            raise ValueError(f"model reference must look like 'provider:model', got {value!r}")
+        return cls(provider=provider, model=model)
+
+    def __str__(self) -> str:  # pragma: no cover - trivial
+        return self.ref
+
+
+class CallAttribution(BaseModel):
+    """Who/what a call is charged to (budget ledger, AI-usage ledger, traces)."""
+
+    role: str
+    workspace_id: str | None = None
+    point_id: str | None = None
+    stage: str | None = None
+    job_id: str | None = None
+
+
+class QuestionCategory(StrEnum):
+    """Why a question is asked. The blocking rule (plan §5.6) is implemented in orange_core.questions."""
+
+    HYPOTHESIS = "hypothesis"
+    METRIC = "metric"
+    DATASET = "dataset"
+    VENUE = "venue"
+    BUDGET = "budget"
+    ETHICS = "ethics"
+    SCOPE = "scope"  # direction / sub-direction choice
+    WORDING = "wording"
+    ORDERING = "ordering"
+    DEFAULT_PARAM = "default_param"
+    OTHER = "other"
+
+
+class NeedsInput(BaseModel):
+    """Returned by an agent instead of its normal output when it cannot proceed without the user."""
+
+    question: str
+    why: str
+    options: list[str] = Field(default_factory=list)
+    category: QuestionCategory = QuestionCategory.OTHER
+
+
+class ToolContext(BaseModel):
+    """Passed to tools whose first parameter is annotated with ``ToolContext``."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    attribution: CallAttribution
+    services: Any = None  # opaque bag (e.g. a Workspace) injected by the caller
+
+
+class ToolSpec(BaseModel):
+    """Framework-agnostic tool. ``func`` may be sync or async; its parameters must be annotated with
+    Pydantic-compatible types (the runtime derives the JSON schema from them). If the first parameter
+    is annotated ``ToolContext`` it receives the call context and is hidden from the model."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    description: str
+    func: Callable[..., Any] | Callable[..., Awaitable[Any]]
+    side_effects: bool = False
+    requires_approval: bool = False
+    services: Any = None  # forwarded into ToolContext.services
+
+
+class Usage(BaseModel):
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None  # None when the price is unknown
+
+    def __add__(self, other: Usage) -> Usage:
+        cost = None if self.cost_usd is None and other.cost_usd is None else (self.cost_usd or 0) + (other.cost_usd or 0)
+        return Usage(
+            requests=self.requests + other.requests,
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            cost_usd=cost,
+        )
+
+
+class AgentCall(BaseModel, Generic[T]):
+    """One structured agent invocation (may internally use several model requests and tool calls)."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    role: str
+    prompt_ref: str  # "<prompt_id>@<version>#<sha256[:8]>" from orange_core.prompts
+    instructions: str  # rendered system prompt (English; output language injected separately)
+    user_prompt: str
+    output_type: type[T]
+    model: ModelRef
+    fallback_models: list[ModelRef] = Field(default_factory=list)
+    tools: list[ToolSpec] = Field(default_factory=list)
+    allow_needs_input: bool = False
+    output_language: str = "en"  # BCP-47, e.g. "en" or "zh-CN"
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    max_requests: int = 8
+    timeout_s: float = 300.0
+    attribution: CallAttribution
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentResult(BaseModel, Generic[T]):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    output: T | None = None
+    needs_input: NeedsInput | None = None
+    usage: Usage = Field(default_factory=Usage)
+    model: ModelRef  # the model actually used (after fallbacks)
+    prompt_ref: str
+    trace_id: str
+    duration_s: float = 0.0
+
+    def require_output(self) -> T:
+        if self.output is None:
+            raise NeedsInputRaised(self.needs_input)
+        return self.output
+
+
+@runtime_checkable
+class AgentRuntime(Protocol):
+    async def run(self, call: AgentCall[T]) -> AgentResult[T]: ...
+
+    def describe(self) -> dict[str, Any]:
+        """Name/version info recorded in provenance (e.g. {"runtime": "pydantic-ai", "version": "2.71.0"})."""
+        ...
+
+
+# --- provider resolution & embeddings (implemented by orange_core.models / orange_runtime) ------
+
+
+class ApiProtocol(StrEnum):
+    """Wire protocol a provider speaks (plan §5.9)."""
+
+    OPENAI_CHAT = "openai-chat"
+    OPENAI_RESPONSES = "openai-responses"
+    ANTHROPIC_MESSAGES = "anthropic-messages"
+    GEMINI = "gemini"
+
+
+class ResolvedProvider(BaseModel):
+    """Everything a runtime needs to talk to one configured provider. Produced by
+    ``orange_core.models.ProviderResolverImpl`` from AppConfig.providers + presets + the SecretStore.
+    ``api_key`` is None for keyless local servers (Ollama, vLLM, LM Studio)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str  # Orange provider id, e.g. "deepseek", "my-vllm"
+    preset: str | None = None  # preset key, e.g. "deepseek", "moonshot", "dashscope", "zai", "ollama"
+    protocol: ApiProtocol
+    base_url: str | None = None  # None = the SDK default for a native provider
+    api_key: str | None = Field(default=None, repr=False)
+    native: str | None = None  # pydantic_ai provider module to prefer, e.g. "deepseek", "anthropic", "openai"
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+@runtime_checkable
+class ProviderResolver(Protocol):
+    def resolve(self, provider_id: str) -> ResolvedProvider:
+        """Raise ModelUnavailable if the provider is unknown, disabled, or its key is missing."""
+        ...
+
+
+@runtime_checkable
+class Embedder(Protocol):
+    """Text embedder used by the knowledge base. ``model_id`` is stored next to an index; changing it
+    triggers a rebuild (plan §D8)."""
+
+    model_id: str
+    dimensions: int
+
+    async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        """kind: "document" or "query"."""
+        ...
+
+
+# --- errors -----------------------------------------------------------------------------------
+
+
+class RuntimeFailure(OrangeError):
+    code = "runtime.failure"
+
+
+class AgentTimeout(RuntimeFailure):
+    code = "runtime.timeout"
+
+
+class AgentCancelled(RuntimeFailure):
+    code = "runtime.cancelled"
+
+
+class ModelUnavailable(RuntimeFailure):
+    """Provider not configured, key missing, or all fallbacks failed."""
+
+    code = "runtime.model_unavailable"
+
+
+class OutputValidationFailed(RuntimeFailure):
+    code = "runtime.output_invalid"
+
+
+class NeedsInputRaised(RuntimeFailure):
+    code = "runtime.needs_input"
+
+    def __init__(self, needs_input: NeedsInput | None):
+        super().__init__("agent needs user input", details={"needs_input": needs_input.model_dump() if needs_input else None})
+        self.needs_input = needs_input

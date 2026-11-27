@@ -1,0 +1,22 @@
+[project]
+name = "orange-cli"
+version = "0.1.0"
+description = "Orange command-line interface (Typer + Rich); talks to orange-server over HTTP."
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = [
+    "orange-core",
+    "orange-server",
+    "typer>=0.15",
+    "rich>=13.9",
+    "httpx>=0.28",
+]
+[project.scripts]
+orange = "orange_cli.main:app"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orange_cli"]

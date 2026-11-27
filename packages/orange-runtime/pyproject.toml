@@ -1,0 +1,19 @@
+[project]
+name = "orange-runtime"
+version = "0.1.0"
+description = "Orange AgentRuntime implementation on Pydantic AI v2 + Harness. The only package allowed to import pydantic_ai."
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = [
+    "orange-core",
+    "orange-capabilities",
+    "pydantic-ai-slim[openai,anthropic,google,ag-ui,dbos]==2.71.0",
+    "pydantic-ai-harness==0.71.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orange_runtime"]

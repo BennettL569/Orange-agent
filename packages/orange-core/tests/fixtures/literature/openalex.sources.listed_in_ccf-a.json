@@ -1,0 +1,79 @@
+{
+ "meta": {
+  "count": 37,
+  "per_page": 3,
+  "cost_usd": 0.0001
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/S4502562",
+   "display_name": "IEEE Transactions on Information Theory",
+   "issn_l": "0018-9448",
+   "issn": [
+    "0018-9448",
+    "1557-9654"
+   ],
+   "type": "journal",
+   "host_organization_name": "Institute of Electrical and Electronics Engineers",
+   "is_oa": false,
+   "is_in_doaj": false,
+   "is_core": true,
+   "listed_in": [
+    "anvur-class-a",
+    "anvur-scientific",
+    "ccf-a",
+    "cwts-core",
+    "dongbi-a",
+    "jufo-3",
+    "norway-2",
+    "poland-200",
+    "russia-white-list-1"
+   ],
+   "works_count": 20560,
+   "cited_by_count": 1564374,
+   "summary_stats": {
+    "2yr_mean_citedness": 4.3,
+    "h_index": 465,
+    "i10_index": 13175
+   },
+   "topics": [
+    {
+     "id": "https://openalex.org/T11130",
+     "display_name": "Coding theory and cryptography",
+     "count": 7758,
+     "subfield": {
+      "id": "https://openalex.org/subfields/2607",
+      "display_name": "Discrete Mathematics and Combinatorics"
+     },
+     "field": {
+      "id": "https://openalex.org/fields/26",
+      "display_name": "Mathematics"
+     },
+     "domain": {
+      "id": "https://openalex.org/domains/3",
+      "display_name": "Physical Sciences"
+     }
+    },
+    {
+     "id": "https://openalex.org/T11321",
+     "display_name": "Error Correcting Code Techniques",
+     "count": 7341,
+     "subfield": {
+      "id": "https://openalex.org/subfields/1705",
+      "display_name": "Computer Networks and Communications"
+     },
+     "field": {
+      "id": "https://openalex.org/fields/17",
+      "display_name": "Computer Science"
+     },
+     "domain": {
+      "id": "https://openalex.org/domains/3",
+      "display_name": "Physical Sciences"
+     }
+    }
+   ],
+   "homepage_url": "http://www.comm.utoronto.ca/trans-it/",
+   "apc_usd": 2645
+  }
+ ]
+}

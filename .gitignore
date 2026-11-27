@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Node / web
+node_modules/
+web/**/dist/
+*.tsbuildinfo
+
+# Orange runtime artefacts (never commit caches or local state of sample workspaces)
+.orange-cache/
+**/.orange-cache/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

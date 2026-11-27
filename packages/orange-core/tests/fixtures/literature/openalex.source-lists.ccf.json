@@ -1,0 +1,47 @@
+[
+ {
+  "id": "https://openalex.org/source-lists/ccf-b",
+  "display_name": "CCF recommended journals, class B",
+  "description": "Journals in class B (second of three classes) of the China Computer Federation list of recommended international journals, 7th edition (2026), computer science. Conferences on the list are not included.",
+  "maintainer": "China Computer Federation (CCF)",
+  "url": "https://www.ccf.org.cn/Academic_Evaluation/By_category/",
+  "list_version": "2026-10-09",
+  "sources_count": 111,
+  "works_count": 653107,
+  "cited_by_count": 24002885,
+  "sources_api_url": "https://api.openalex.org/sources?filter=listed_in:ccf-b",
+  "works_api_url": "https://api.openalex.org/works?filter=primary_location.source.listed_in:ccf-b",
+  "updated_date": "2026-11-27T02:02:43",
+  "created_date": "2026-09-16T00:00:00"
+ },
+ {
+  "id": "https://openalex.org/source-lists/ccf-c",
+  "display_name": "CCF recommended journals, class C",
+  "description": "Journals in class C (third of three classes) of the China Computer Federation list of recommended international journals, 7th edition (2026), computer science. Conferences on the list are not included.",
+  "maintainer": "China Computer Federation (CCF)",
+  "url": "https://www.ccf.org.cn/Academic_Evaluation/By_category/",
+  "list_version": "2026-10-09",
+  "sources_count": 145,
+  "works_count": 592182,
+  "cited_by_count": 17790292,
+  "sources_api_url": "https://api.openalex.org/sources?filter=listed_in:ccf-c",
+  "works_api_url": "https://api.openalex.org/works?filter=primary_location.source.listed_in:ccf-c",
+  "updated_date": "2026-11-27T02:02:43",
+  "created_date": "2026-09-16T00:00:00"
+ },
+ {
+  "id": "https://openalex.org/source-lists/ccf-a",
+  "display_name": "CCF recommended journals, class A",
+  "description": "Journals in class A (the top class) of the China Computer Federation list of recommended international journals, 7th edition (2026), computer science. Conferences on the list are not included.",
+  "maintainer": "China Computer Federation (CCF)",
+  "url": "https://www.ccf.org.cn/Academic_Evaluation/By_category/",
+  "list_version": "2026-10-09",
+  "sources_count": 37,
+  "works_count": 231549,
+  "cited_by_count": 18592701,
+  "sources_api_url": "https://api.openalex.org/sources?filter=listed_in:ccf-a",
+  "works_api_url": "https://api.openalex.org/works?filter=primary_location.source.listed_in:ccf-a",
+  "updated_date": "2026-11-27T02:02:43",
+  "created_date": "2026-09-16T00:00:00"
+ }
+]
