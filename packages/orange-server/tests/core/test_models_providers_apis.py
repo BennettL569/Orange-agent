@@ -1,0 +1,228 @@
+"""Model catalog / routing, providers (keys only in the secret store) and non-model APIs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import respx
+from orange_core.config import load_app_config
+
+SECRET = "sk-test-0123456789abcdefSECRET"
+
+
+def test_models_and_routing_app_scope(api: Any, state: Any, err: Any) -> None:
+    added = api.post("/api/providers", {"id": "deepseek", "kind": "openai-compatible", "api_key": SECRET})
+    assert added.status_code == 201, added.text
+    models = api.get("/api/models").json()["items"]
+    ids = {m["id"] for m in models}
+    assert any(i.startswith("deepseek:") for i in ids)
+    sample = next(m for m in models if m["provider"] == "deepseek")
+    assert {"id", "provider", "name", "family", "protocol", "context_window"} <= set(sample)
+    only = api.get("/api/models", params={"provider": "anthropic"}).json()["items"]
+    assert only and all(m["provider"] == "anthropic" for m in only)
+
+    model = sample["id"]
+    put = api.put("/api/models/routing", {"scope": "app", "roles": {"explorer": model, "judge": None}})
+    assert put.status_code == 200, put.text
+    explorer = next(r for r in put.json()["roles"] if r["role"] == "explorer")
+    assert explorer["model"] == model and explorer["source"] == "app" and explorer["app"] == model
+    assert load_app_config().models.roles["explorer"] == model
+    assert state.app_config.models.roles["explorer"] == model
+    # clear it again
+    cleared = api.put("/api/models/routing", {"scope": "app", "roles": {"explorer": None}}).json()
+    assert next(r for r in cleared["roles"] if r["role"] == "explorer")["source"] == "unset"
+
+    err(
+        api.put("/api/models/routing", {"scope": "app", "roles": {"explorer": "no-colon"}}),
+        422,
+        "models.invalid_ref",
+    )
+    err(
+        api.put("/api/models/routing", {"scope": "app", "roles": {"wizard": model}}),
+        422,
+        "models.role_unknown",
+    )
+    err(
+        api.put("/api/models/routing", {"scope": "project", "roles": {"explorer": model}}),
+        422,
+        "validation_failed",
+    )
+    err(api.put("/api/models/routing", {"scope": "galaxy", "roles": {}}), 422, "validation_failed")
+
+
+def test_routing_project_scope(api: Any, ws_id: str, ow: Any) -> None:
+    put = api.put(
+        "/api/models/routing",
+        {
+            "scope": "project",
+            "workspace": ws_id,
+            "roles": {"explorer": "ollama:qwen3:8b", "explorer.gap": "ollama:qwen3:14b"},
+            "fallbacks": {"explorer": ["ollama:llama3:8b"]},
+        },
+    )
+    assert put.status_code == 200, put.text
+    assert ow.workspace.config.models.roles == {
+        "explorer": "ollama:qwen3:8b",
+        "explorer.gap": "ollama:qwen3:14b",
+    }
+    assert ow.workspace.config.models.fallbacks == {"explorer": ["ollama:llama3:8b"]}
+    routing = api.get("/api/models/routing", params={"workspace": ws_id}).json()
+    assert routing["workspace"] == ws_id
+    explorer = next(r for r in routing["roles"] if r["role"] == "explorer")
+    assert explorer["model"] == "ollama:qwen3:8b" and explorer["source"] == "project"
+    assert explorer["project"] == "ollama:qwen3:8b" and explorer["app"] is None
+    assert explorer["fallbacks"] == ["ollama:llama3:8b"] and explorer["fallback_source"] == "project"
+    # without the workspace only the app level is reported
+    app_only = api.get("/api/models/routing").json()
+    assert next(r for r in app_only["roles"] if r["role"] == "explorer")["source"] == "unset"
+
+
+def test_provider_keys_never_leave_the_server(api: Any, state: Any, err: Any) -> None:
+    added = api.post(
+        "/api/providers",
+        {
+            "id": "my-llm",
+            "kind": "openai-compatible",
+            "base_url": "https://llm.example.com/v1",
+            "api_key": SECRET,
+            "label": "Mine",
+        },
+    )
+    assert added.status_code == 201, added.text
+    info = added.json()
+    assert info["key_present"] is True and info["configured"] is True and info["label"] == "Mine"
+    assert SECRET not in added.text
+    assert state.secrets.get("my-llm") == SECRET
+    config_text = (state.settings.home / "config.toml").read_text(encoding="utf-8")
+    assert SECRET not in config_text and "my-llm" in config_text
+    listing = api.get("/api/providers")
+    assert SECRET not in listing.text
+    ids = [p["id"] for p in listing.json()["items"]]
+    assert ids[0] == "my-llm" and "deepseek" in ids  # presets follow the configured providers
+    assert [p["id"] for p in api.get("/api/providers", params={"configured": "true"}).json()["items"]] == [
+        "my-llm"
+    ]
+    err(
+        api.post(
+            "/api/providers", {"id": "my-llm", "kind": "openai-compatible", "base_url": "https://x.example"}
+        ),
+        409,
+        "models.provider_exists",
+    )
+    err(
+        api.post(
+            "/api/providers",
+            {
+                "id": "plain",
+                "kind": "openai-compatible",
+                "base_url": "http://public.example.com/v1",
+                "api_key": SECRET,
+            },
+        ),
+        422,
+        "models.invalid_base_url",
+    )
+    err(
+        api.post("/api/providers", {"id": "Bad Id", "kind": "local", "base_url": "http://127.0.0.1:1/v1"}),
+        422,
+        "models.invalid_provider_id",
+    )
+
+
+def test_set_key_for_preset_and_existing_provider(api: Any, state: Any, err: Any) -> None:
+    preset = api.put("/api/providers/deepseek/key", {"api_key": SECRET})
+    assert preset.status_code == 200, preset.text
+    assert preset.json()["configured"] is True and preset.json()["key_present"] is True
+    assert SECRET not in preset.text
+    assert state.secrets.get("deepseek") == SECRET
+    replaced = api.put("/api/providers/deepseek/key", {"api_key": SECRET + "2"})
+    assert replaced.status_code == 200
+    assert state.secrets.get("deepseek") == SECRET + "2"
+    err(api.put("/api/providers/nonexistent/key", {"api_key": SECRET}), 404, "models.provider_not_found")
+    err(api.put("/api/providers/deepseek/key", {"api_key": ""}), 422, "validation_failed")
+
+
+def test_enable_and_remove_provider(api: Any, state: Any) -> None:
+    api.post("/api/providers", {"id": "local1", "kind": "local", "base_url": "http://127.0.0.1:11434/v1"})
+    disabled = api.put("/api/providers/local1/enabled", {"enabled": False}).json()
+    assert disabled["enabled"] is False
+    assert api.delete("/api/providers/local1").status_code == 204
+    assert "local1" not in state.app_config.providers
+
+
+@respx.mock
+def test_provider_connection_test(api: Any) -> None:
+    api.post(
+        "/api/providers",
+        {
+            "id": "my-llm",
+            "kind": "openai-compatible",
+            "base_url": "https://llm.example.com/v1",
+            "api_key": SECRET,
+        },
+    )
+    route = respx.get("https://llm.example.com/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+    ok = api.post("/api/providers/my-llm/test").json()
+    assert ok["ok"] is True and isinstance(ok["latency_ms"], int)
+    assert route.calls.last.request.headers["authorization"] == f"Bearer {SECRET}"
+    route.mock(return_value=httpx.Response(401, json={"error": "bad key"}))
+    bad = api.post("/api/providers/my-llm/test")
+    assert bad.json() == {**bad.json(), "ok": False, "code": "connection.auth_failed", "status": 401}
+    assert SECRET not in bad.text
+    route.mock(side_effect=httpx.ConnectTimeout("slow"))
+    assert api.post("/api/providers/my-llm/test").json()["code"] == "connection.timeout"
+    route.mock(side_effect=httpx.ConnectError("refused"))
+    assert api.post("/api/providers/my-llm/test").json()["code"] == "connection.unreachable"
+
+
+@respx.mock
+def test_anthropic_and_missing_key_tests(api: Any) -> None:
+    api.put("/api/providers/anthropic/key", {"api_key": SECRET})
+    route = respx.get("https://api.anthropic.com/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+    assert api.post("/api/providers/anthropic/test").json()["ok"] is True
+    assert route.calls.last.request.headers["x-api-key"] == SECRET
+    missing = api.post("/api/providers/openai/test").json()
+    assert missing["ok"] is False and missing["code"] == "models.provider_not_configured"
+
+
+def test_apis_list_and_save(api: Any, state: Any, err: Any) -> None:
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    assert {"openalex", "crossref", "unpaywall", "semantic_scholar"} <= set(listed)
+    assert listed["openalex"]["configured"] is False and listed["openalex"]["key_optional"] is True
+    saved = api.post(
+        "/api/apis", {"id": "openalex", "kind": "openalex", "api_key": SECRET, "mailto": "me@uni.edu"}
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["configured"] is True and body["key_present"] is True and body["mailto"] == "me@uni.edu"
+    assert SECRET not in saved.text
+    assert state.secrets.get(state.app_config.apis["openalex"].key_ref) == SECRET
+    assert SECRET not in (state.settings.home / "config.toml").read_text(encoding="utf-8")
+    # update without a key keeps the key
+    again = api.post("/api/apis", {"id": "openalex", "mailto": "other@uni.edu"}).json()
+    assert again["key_present"] is True and again["mailto"] == "other@uni.edu" and again["kind"] == "openalex"
+    err(api.post("/api/apis", {"id": "crossref", "mailto": "not-an-email"}), 422, "validation_failed")
+    err(api.post("/api/apis", {"id": "Bad Id"}), 422, "validation_failed")
+
+
+@respx.mock
+def test_api_connection_tests(api: Any, err: Any) -> None:
+    api.post("/api/apis", {"id": "openalex", "api_key": SECRET, "mailto": "me@uni.edu"})
+    route = respx.get(url__startswith="https://api.openalex.org/works").mock(
+        return_value=httpx.Response(200, json={"results": []})
+    )
+    ok = api.post("/api/apis/openalex/test").json()
+    assert ok["ok"] is True
+    params = route.calls.last.request.url.params
+    assert params["mailto"] == "me@uni.edu" and params["api_key"] == SECRET
+    respx.get(url__startswith="https://api.crossref.org/works").mock(return_value=httpx.Response(503))
+    crossref = api.post("/api/apis/crossref/test").json()
+    assert crossref["ok"] is False and crossref["code"] == "connection.http_error"
+    unpaywall = api.post("/api/apis/unpaywall/test").json()
+    assert unpaywall["code"] == "apis.mailto_required"
+    err(api.post("/api/apis/zotero-x/test"), 404, "apis.not_found")

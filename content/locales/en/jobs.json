@@ -1,0 +1,5 @@
+{
+  "jobs.reminder.title": "Orange: a question is waiting for you",
+  "jobs.reminder.body": "{id}: {summary}",
+  "jobs.orphaned.reason": "The workspace folder could not be reached when Orange restarted. Resume the job once the folder is available again, or abandon it."
+}

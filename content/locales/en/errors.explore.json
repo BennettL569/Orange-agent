@@ -1,0 +1,13 @@
+{
+  "errors.job.not_found": "The job was not found.",
+  "errors.job.already_running": "An exploration is already running in this workspace. Pause or cancel it before starting another one.",
+  "errors.job.invalid_transition": "This is not possible in the job's current state.",
+  "errors.report.not_found": "This job has no report yet.",
+  "errors.direction.no_scan": "No domain scan has proposed sub-directions yet. Run a domain scan first.",
+  "errors.direction.unknown_subdirection": "One of the selected sub-directions does not exist (any more). Reload the direction and choose again.",
+  "errors.direction.empty_selection": "Select at least one sub-direction.",
+  "errors.direction.empty": "There is no research direction yet. Write one in direction/direction.md or on the direction page first.",
+  "errors.direction.no_subdirections": "The domain scan did not produce any sub-direction to choose from.",
+  "errors.direction.unclear": "The direction is still unclear after your answers. Please make it more concrete.",
+  "errors.explore.step_failed": "A step of the exploration failed after several attempts."
+}

@@ -1,0 +1,443 @@
+"""model / provider / api / kb / skill / budget against a respx-mocked server, in en and zh-CN."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_cli import sdk
+from orange_cli.testing import FakeServer, make_workspace, run_cli
+from orange_core.i18n import t
+
+LOCALES = ["en", "zh-CN"]
+SECRET = "sk-test-SECRET-value-123456"
+
+
+@pytest.fixture(autouse=True)
+def _no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("the CLI must not spawn a server here"))
+    monkeypatch.delenv("ORANGE_LOCALE", raising=False)
+
+
+@pytest.fixture
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = make_workspace(tmp_path / "ws")
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.fixture
+def server(orange_home: Path, ws: Path) -> Iterator[FakeServer]:
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/workspaces", {"id": fake.ws, "name": "Demo project", "path": str(ws)})
+        yield fake
+
+
+@pytest.fixture
+def bare_server(orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
+    """A server while the current directory is not inside a workspace."""
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    with FakeServer(orange_home) as fake:
+        yield fake
+
+
+def body(route: Any, index: int = -1) -> Any:
+    return json.loads(route.calls[index].request.content)
+
+
+# ============================================================================================
+# models
+# ============================================================================================
+
+MODELS = [
+    {
+        "id": "deepseek:deepseek-v3.2",
+        "provider": "deepseek",
+        "name": "DeepSeek V3.2",
+        "family": "deepseek",
+        "protocol": "openai-chat",
+        "context_window": 128000,
+    },
+    {
+        "id": "openai:gpt-5.1-2025-11-13",
+        "provider": "openai",
+        "name": "GPT-5.1",
+        "family": "gpt",
+        "protocol": "openai-responses",
+        "context_window": 400000,
+    },
+]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_list(bare_server: FakeServer, lang: str) -> None:
+    route = bare_server.json("GET", "/models", {"items": MODELS})
+    result = run_cli(["model", "list", "--provider", "deepseek", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["provider"] == "deepseek"
+    assert "deepseek:deepseek-v3.2" in result.output and "gpt-5.1" not in result.output
+    assert "128,000" in result.output
+    assert t("models.protocol.openai-chat", lang) in result.output
+    assert t("cli.model.count", lang, count=1) in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_set_project_scope(server: FakeServer, lang: str) -> None:
+    route = server.json(
+        "PUT",
+        "/models/routing",
+        {
+            "roles": [
+                {"role": "explorer", "model": "deepseek:deepseek-v3.2", "source": "project", "fallbacks": []}
+            ]
+        },
+    )
+    result = run_cli(["model", "set", "explorer", "deepseek:deepseek-v3.2", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "scope": "project",
+        "workspace": server.ws,
+        "roles": {"explorer": "deepseek:deepseek-v3.2"},
+    }
+    assert (
+        t(
+            "cli.model.set_done",
+            lang,
+            role=t("models.role.explorer.name", lang),
+            model="deepseek:deepseek-v3.2",
+            scope=t("cli.scope.project", lang),
+        )
+        in result.output
+    )
+
+
+def test_model_set_app_scope_and_outside_workspace(bare_server: FakeServer) -> None:
+    route = bare_server.json("PUT", "/models/routing", {"roles": []})
+    result = run_cli(["model", "set", "judge", "openai:gpt-5.1-2025-11-13"])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"scope": "app", "roles": {"judge": "openai:gpt-5.1-2025-11-13"}}
+    assert t("cli.model.app_scope_note", "en") in result.output
+
+
+def test_model_set_rejects_bad_reference(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "set", "judge", "gpt-5", "--lang", "zh-CN"])
+    assert result.exit_code == 1
+    assert t("errors.cli.model.bad_ref", "zh-CN", model="gpt-5") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_routing(server: FakeServer, lang: str) -> None:
+    route = server.json(
+        "GET",
+        "/models/routing",
+        {
+            "roles": [
+                {
+                    "role": "explorer",
+                    "model": "deepseek:deepseek-v3.2",
+                    "source": "project",
+                    "fallbacks": ["openai:gpt-5.1"],
+                },
+                {"role": "judge", "model": None, "source": "unset", "fallbacks": []},
+            ],
+            "providers": [],
+        },
+    )
+    result = run_cli(["model", "routing", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["workspace"] == server.ws
+    out = result.output
+    assert t("models.role.explorer.name", lang) in out and t("models.role.judge.name", lang) in out
+    assert t("models.source.project", lang) in out and t("models.source.unset", lang) in out
+    assert "openai:gpt-5.1" in out
+
+
+# ============================================================================================
+# providers & APIs (keys are sent once and never printed)
+# ============================================================================================
+
+PROVIDERS = [
+    {
+        "id": "deepseek",
+        "label": None,
+        "kind": "openai-compatible",
+        "region": "cn",
+        "key_present": True,
+        "enabled": True,
+        "configured": True,
+        "preset": "deepseek",
+    },
+    {
+        "id": "ollama",
+        "label": "My Ollama",
+        "kind": "local",
+        "region": None,
+        "key_present": False,
+        "enabled": False,
+        "configured": True,
+        "preset": "ollama",
+    },
+]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_list(bare_server: FakeServer, lang: str) -> None:
+    bare_server.json("GET", "/providers", {"items": PROVIDERS})
+    result = run_cli(["provider", "list", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert t("models.provider.deepseek", lang) in out and "My Ollama" in out
+    assert t("models.kind.openai-compatible", lang) in out
+    assert t("models.region.cn", lang) in out
+    assert t("models.status.key_present", lang) in out and t("models.status.key_missing", lang) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_add_with_key_from_stdin(bare_server: FakeServer, lang: str) -> None:
+    route = bare_server.json("POST", "/providers", {**PROVIDERS[0], "id": "ds"})
+    result = run_cli(
+        ["provider", "add", "ds", "--preset", "deepseek", "--region", "cn", "--key-stdin", "--lang", lang],
+        input=SECRET + "\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "id": "ds",
+        "kind": "openai-compatible",
+        "preset": "deepseek",
+        "region": "cn",
+        "api_key": SECRET,
+    }
+    assert SECRET not in result.output
+    assert t("cli.provider.added", lang, id="ds") in result.output
+
+
+def test_provider_add_without_key_hints_and_never_prompts(bare_server: FakeServer) -> None:
+    route = bare_server.json("POST", "/providers", {**PROVIDERS[0], "id": "ds", "key_present": False})
+    result = run_cli(["provider", "add", "ds", "--preset", "deepseek"])
+    assert result.exit_code == 0, result.output
+    assert "api_key" not in body(route)
+    assert t("cli.provider.key_hint", "en", id="ds") in result.output
+
+
+def test_provider_add_custom_kind_and_unknown_preset(bare_server: FakeServer) -> None:
+    route = bare_server.json("POST", "/providers", {"id": "mine", "kind": "anthropic-compatible"})
+    result = run_cli(
+        ["provider", "add", "mine", "--kind", "anthropic-compatible", "--base-url", "https://x.example/v1"]
+    )
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"id": "mine", "kind": "anthropic-compatible", "base_url": "https://x.example/v1"}
+    result = run_cli(["provider", "add", "x", "--preset", "no-such-preset"])
+    assert result.exit_code == 1
+    result = run_cli(["provider", "add", "x"])
+    assert result.exit_code == 1
+    assert t("errors.cli.provider.kind_required", "en") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_key_prompt_hidden(bare_server: FakeServer, lang: str) -> None:
+    route = bare_server.json("PUT", "/providers/deepseek/key", {**PROVIDERS[0], "key_present": True})
+    result = run_cli(["provider", "key", "deepseek", "--lang", lang], input=SECRET + "\n")
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"api_key": SECRET}
+    assert SECRET not in result.output
+    assert t("cli.provider.key_saved", lang, id="deepseek") in result.output
+
+
+def test_provider_key_stdin_and_empty(bare_server: FakeServer) -> None:
+    route = bare_server.json("PUT", "/providers/deepseek/key", PROVIDERS[0])
+    assert run_cli(["provider", "key", "deepseek", "--key-stdin"], input=f"  {SECRET}\n").exit_code == 0
+    assert body(route) == {"api_key": SECRET}
+    result = run_cli(["provider", "key", "deepseek", "--key-stdin"], input="\n")
+    assert result.exit_code == 1
+    assert t("errors.cli.key_empty", "en") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_test_ok_and_failure(bare_server: FakeServer, lang: str) -> None:
+    bare_server.json("POST", "/providers/deepseek/test", {"ok": True, "latency_ms": 231.4})
+    result = run_cli(["provider", "test", "deepseek", "--lang", lang])
+    assert result.exit_code == 0
+    assert t("cli.test.ok", lang, id="deepseek", latency=231) in result.output
+    bare_server.json("POST", "/providers/ollama/test", {"ok": False, "message": "connection refused"})
+    result = run_cli(["provider", "test", "ollama", "--lang", lang])
+    assert result.exit_code == 1
+    assert t("cli.test.failed", lang, id="ollama", message="connection refused") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_api_list_add_test(bare_server: FakeServer, lang: str) -> None:
+    bare_server.json(
+        "GET",
+        "/apis",
+        {
+            "items": [
+                {
+                    "id": "openalex",
+                    "kind": "openalex",
+                    "key_present": False,
+                    "mailto": "me@example.org",
+                    "enabled": True,
+                    "usage_today": 12,
+                    "daily_limit": 100000,
+                }
+            ]
+        },
+    )
+    result = run_cli(["api", "list", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert "me@example.org" in result.output and "12/100000" in result.output
+    save = bare_server.json("POST", "/apis", {"id": "s2", "kind": "semantic_scholar", "key_present": True})
+    result = run_cli(
+        ["api", "add", "s2", "--kind", "semantic_scholar", "--key-stdin", "--lang", lang], input=SECRET
+    )
+    assert result.exit_code == 0, result.output
+    assert body(save) == {"id": "s2", "kind": "semantic_scholar", "api_key": SECRET}
+    assert SECRET not in result.output
+    assert t("cli.api.saved", lang, id="s2") in result.output
+    result = run_cli(["api", "add", "crossref", "--kind", "crossref", "--mailto", "me@example.org"])
+    assert body(save) == {"id": "crossref", "kind": "crossref", "mailto": "me@example.org"}
+    bare_server.json("POST", "/apis/s2/test", {"ok": True, "latency_ms": 80})
+    assert (
+        t("cli.test.ok", lang, id="s2", latency=80) in run_cli(["api", "test", "s2", "--lang", lang]).output
+    )
+
+
+def test_json_output_never_contains_secrets(bare_server: FakeServer) -> None:
+    bare_server.json("POST", "/providers", {"id": "ds", "kind": "openai-compatible", "api_key": SECRET})
+    result = run_cli(["--json", "provider", "add", "ds", "--preset", "deepseek", "--key-stdin"], input=SECRET)
+    assert result.exit_code == 0
+    assert SECRET not in result.stdout
+    assert json.loads(result.stdout)["api_key"] == "***"
+
+
+# ============================================================================================
+# knowledge packs & skills
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_kb_add_and_list(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    add = server.json("POST", "/kb", {"id": "protein-basics", "layer": "project"})
+    result = run_cli(["kb", "add", str(pack), "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(add) == {"path": str(pack.resolve()), "scope": "project", "workspace": server.ws}
+    assert (
+        t("cli.kb.added", lang, path=str(pack.resolve()), scope=t("cli.layer.project", lang)) in result.output
+    )
+    result = run_cli(["kb", "add", str(pack), "--scope", "user"])
+    assert body(add) == {"path": str(pack.resolve()), "scope": "user"}
+    lst = server.json(
+        "GET",
+        "/kb",
+        {
+            "items": [
+                {
+                    "manifest": {"id": "protein-basics", "name": "Protein basics", "version": "1.0"},
+                    "layer": "user",
+                    "files": 4,
+                }
+            ]
+        },
+    )
+    result = run_cli(["kb", "list", "--lang", lang])
+    assert result.exit_code == 0
+    assert lst.calls.last.request.url.params["workspace"] == server.ws
+    assert "Protein basics" in result.output and t("cli.layer.user", lang) in result.output
+
+
+def test_kb_add_missing_path(server: FakeServer, tmp_path: Path) -> None:
+    result = run_cli(["kb", "add", str(tmp_path / "nope")])
+    assert result.exit_code == 1
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_skill_add_and_list(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    folder = tmp_path / "lit-review"
+    folder.mkdir()
+    add = server.json(
+        "POST", "/skills", {"name": "lit-review", "layer": "project", "requires_confirmation": True}
+    )
+    result = run_cli(["skill", "add", str(folder), "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(add) == {"path": str(folder.resolve()), "scope": "project", "workspace": server.ws}
+    assert t("cli.skill.added", lang, name="lit-review", scope=t("cli.layer.project", lang)) in result.output
+    assert t("cli.skill.scripts_note", lang) in result.output
+    server.json(
+        "GET", "/skills", {"items": [{"name": "lit-review", "layer": "builtin", "description": "Reviews"}]}
+    )
+    result = run_cli(["skill", "list", "--lang", lang])
+    assert "Reviews" in result.output and t("cli.layer.builtin", lang) in result.output
+
+
+# ============================================================================================
+# budget
+# ============================================================================================
+
+BUDGET = {
+    "currency": "CNY",
+    "limit": 100.0,
+    "spent": 42.5,
+    "by_role": {"explorer": 30.0, "judge": 12.5},
+    "by_stage": {"planning": 5.0},
+    "by_point": {"P0007": 7.0},
+}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_budget_by_role(server: FakeServer, lang: str) -> None:
+    route = server.json("GET", server.wpath("/budget"), BUDGET)
+    result = run_cli(["budget", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["by"] == "role"
+    out = result.output
+    assert t("budget.spent_of_limit", lang, spent=42.5, limit=100, currency="CNY") in out
+    assert t("budget.by.role", lang) in out
+    assert t("models.role.explorer.name", lang) in out and "¥30" in out
+
+
+def test_budget_by_model_summary_rows(server: FakeServer) -> None:
+    payload = {
+        **BUDGET,
+        "summary": {
+            "by": "model",
+            "rows": [
+                {"key": "deepseek:deepseek-v3.2", "cost": 40.0, "calls": 12},
+                {"key": None, "cost": 2.5, "calls": 1},
+            ],
+        },
+    }
+    route = server.json("GET", server.wpath("/budget"), payload)
+    result = run_cli(["budget", "--by", "model"])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["by"] == "model"
+    assert "deepseek:deepseek-v3.2" in result.output and "12" in result.output
+    assert t("budget.key.none", "en") in result.output
+
+
+def test_budget_no_limit_and_no_spend(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/budget"), {"currency": "USD", "limit": None, "spent": 0})
+    result = run_cli(["budget", "--by", "day", "--lang", "zh-CN"])
+    assert t("budget.spent_no_limit", "zh-CN", spent=0, currency="USD") in result.output
+    assert t("cli.budget.no_spend", "zh-CN") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_budget_raise(server: FakeServer, lang: str) -> None:
+    route = server.json(
+        "POST", server.wpath("/budget/raise"), {"currency": "CNY", "limit": 120, "spent": 42.5}
+    )
+    result = run_cli(["budget", "raise", "20", "--job", "1", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"amount": 20.0, "scope": "job", "scope_id": "J0001"}
+    assert t("cli.budget.raised", lang, amount=20, currency="CNY", kind="job", id="J0001") in result.output
+    assert "J0001" in t("cli.budget.raised", lang, amount=20, currency="CNY", kind="job", id="J0001")
+    assert t("cli.budget.resume_hint", lang, id="J0001") in result.output
+    run_cli(["budget", "raise", "5"])
+    assert body(route) == {"amount": 5.0, "scope": "project"}

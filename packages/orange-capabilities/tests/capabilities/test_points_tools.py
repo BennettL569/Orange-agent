@@ -1,0 +1,316 @@
+"""Research-point tools against real PointService / QuestionService on a temporary workspace."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from orange_capabilities import ReferenceNotVerified, ToolServices
+from orange_capabilities.testing import assert_json_safe
+from orange_capabilities.tools import points as tools
+from orange_capabilities.tools.points import (
+    ClosestWorkInput,
+    Differences,
+    PointPatch,
+    ResourcesPatch,
+    ValidationPatch,
+)
+from orange_core.errors import ConflictError, ValidationFailed
+from orange_core.events import Actor
+from orange_core.literature import InvalidIdentifier
+from orange_core.points import Action, InvalidTransition, PointNotFound, PointStatus
+from orange_core.points.model import ValidationKind
+from orange_core.runtime_api import ToolContext
+from orange_core.workspace import Workspace
+from pydantic import ValidationError
+
+Scores = Callable[[float], dict[str, Any]]
+
+
+def last_event(ws: Workspace, type_: str) -> Any:
+    return [e for e in ws.events.iter_events(0) if e.type == type_][-1]
+
+
+# --- reading -------------------------------------------------------------------------------------------
+
+
+def test_list_points_ranks_filters_and_limits(
+    ctx: ToolContext, services: ToolServices, scores: Scores, tmp_path: Path
+) -> None:
+    assert tools.list_points(ctx) == {"items": [], "total": 0, "truncated": False}
+    weak = services.points.create_candidate(title="Weak idea", problem="p", hypothesis="h", scores=scores(2))
+    strong = services.points.create_candidate(
+        title="Strong idea", problem="p", hypothesis="h", scores=scores(4)
+    )
+    services.points.add_user_point("My own idea about meshes")
+
+    out = tools.list_points(ctx)
+    assert_json_safe(out, tmp_path)
+    assert [row["id"] for row in out["items"]][:2] == [strong.id, weak.id]  # best composite first
+    assert out["total"] == 3 and not out["truncated"]
+    row = out["items"][0]
+    assert row["status"] == "candidate" and row["origin"] == "agent" and row["passes_gates"] is True
+    assert row["primary_target"] == "iclr" and isinstance(row["primary_score"], float)
+    assert "needs_input" not in row  # false flags are left out
+
+    assert [r["origin"] for r in tools.list_points(ctx, origin="user")["items"]] == ["user"]  # type: ignore[arg-type]
+    assert tools.list_points(ctx, status=PointStatus.QUEUED)["total"] == 1  # verify_mode auto
+    limited = tools.list_points(ctx, limit=1)
+    assert len(limited["items"]) == 1 and limited["truncated"] and limited["total"] == 3
+    assert len(tools.list_points(ctx, limit=10_000)["items"]) == 3  # clamped, not an error
+
+    services.points.archive(weak.id, "not interesting")
+    assert weak.id not in [r["id"] for r in tools.list_points(ctx)["items"]]
+    assert [r["id"] for r in tools.list_points(ctx, status=PointStatus.ARCHIVED)["items"]] == [weak.id]
+
+
+def test_get_point_is_compact_and_complete(
+    ctx: ToolContext, services: ToolServices, scores: Scores, tmp_path: Path
+) -> None:
+    point = services.points.create_candidate(
+        title="GNN surrogates for adaptive meshes",
+        problem="Meshes are expensive. " * 200,
+        hypothesis="A message-passing surrogate matches FEM within 5% error at 10x lower cost.",
+        method="Train an MPNN on adaptive meshes.",
+        risks=["data scarcity"] * 30,
+        scores=scores(4),
+    )
+    question = services.questions.ask(
+        "Which mesh dataset should we use?",
+        "It changes the benchmark.",
+        category="dataset",
+        point_id=point.id,
+        asked_by="verifier",
+    )
+    card = tools.get_point(ctx, f" {point.id} ")
+    assert_json_safe(card, tmp_path)
+    assert card["id"] == point.id and card["status"] == "candidate" and card["origin"] == "agent"
+    assert len(card["problem"]) <= 1200 and card["problem"].endswith("…")
+    assert len(card["risks"]) == 10
+    assert card["scores"]["N"] == {"value": 4.0, "judges": 3, "evidence": ["doi:10.1/x"]}
+    assert card["primary_target"] == "iclr" and isinstance(card["composite"], float)
+    conclusion = card["conclusion"]
+    assert conclusion["value"] in {"recommend", "doable_with_gaps", "not_recommended"}
+    assert conclusion["reason"] and not conclusion["reason"].startswith("points.")  # rendered text
+    assert card["open_questions"] == [{"id": question.id, "text": question.text, "blocking": True}]
+    assert card["flags"] == {"needs_input": True}
+    assert card["revision"] == services.points.get(point.id).revision
+    assert card["recent_history"][0]["by"] == "agent:explorer"
+    assert "provenance" not in card and "history" not in card
+    with pytest.raises(PointNotFound):
+        tools.get_point(ctx, "P9999")
+
+
+# --- adding --------------------------------------------------------------------------------------------
+
+
+def test_add_point_on_behalf_of_the_user(
+    ctx: ToolContext, ws: Workspace, configure: Callable[..., None], tmp_path: Path
+) -> None:
+    out = tools.add_point(
+        ctx,
+        "Use graph neural networks as surrogates for adaptive-mesh PDE solvers",
+        hypothesis="GNN surrogates generalise across mesh resolutions.",
+        dataset="AirfRANS",
+        papers=[
+            "10.1109/CVPR.2016.90",
+            "  ",
+            "/Volumes/private/drafts/my-unpublished.pdf",
+            f"{ws.root}/references/pdf/lewis2020.pdf",
+            "file:///Volumes/Secret%20Drive/clientX/paper.pdf",
+            f"file://{ws.root}/references/pdf/he2016.pdf",
+        ],
+        venue="iclr",
+    )
+    dump = assert_json_safe(out, tmp_path)
+    assert "/Volumes/private" not in dump  # absolute paths outside the workspace never leave
+    assert "Secret" not in dump and "clientX" not in dump  # file: URLs neither
+    card = out["point"]
+    assert out["queued"] is True and card["status"] == "queued" and card["origin"] == "user"
+    assert card["user_inputs"]["venue"] == "venue/iclr"  # bare slug resolved to the profile id
+    assert card["user_inputs"]["papers"] == [
+        "10.1109/CVPR.2016.90",
+        "…/my-unpublished.pdf",
+        "references/pdf/lewis2020.pdf",
+        "…/paper.pdf",
+        "references/pdf/he2016.pdf",
+    ]
+    assert tools.get_point(ctx, card["id"])["user_inputs"]["papers"] == card["user_inputs"]["papers"]
+    assert card["resources"]["datasets"] == ["AirfRANS"]
+    assert last_event(ws, "point.created").actor == Actor.agent("chat")  # the agent acted for the user
+
+    configure(ws, {"points": {"verify_mode": "manual"}})
+    manual = tools.add_point(ctx, "Another idea", title="Idea two", venue="some unknown venue")
+    assert manual["queued"] is False and manual["point"]["status"] == "unverified"
+    assert manual["point"]["title"] == "Idea two"
+    assert manual["point"]["user_inputs"]["venue"] == "some unknown venue"  # kept as given
+    with pytest.raises(ValidationFailed):
+        tools.add_point(ctx, "   ")
+
+
+# --- editing -------------------------------------------------------------------------------------------
+
+
+async def test_update_point_merges_nested_fields_and_checks_revision(
+    ctx: ToolContext, services: ToolServices, ws: Workspace, tmp_path: Path
+) -> None:
+    point = services.points.add_user_point("Idea", method="old method")
+    services.points.edit(
+        point.id,
+        {
+            "validation": {"kind": "experiment", "kill_criteria": "error > 20%"},
+            "resources": {"compute": "1 GPU"},
+        },
+        expected_revision=point.revision,
+    )
+    current = services.points.get(point.id)
+    patch = PointPatch(
+        title="Sharper title",
+        method="new method",
+        validation=ValidationPatch(mve_plan="Train on 100 meshes"),
+        resources=ResourcesPatch(datasets=["AirfRANS"]),
+    )
+    out = await tools.update_point(ctx, point.id, patch, expected_revision=current.revision)
+    assert_json_safe(out, tmp_path)
+    assert out["changed"] == ["method", "resources", "title", "validation"]
+    after = services.points.get(point.id)
+    assert after.title == "Sharper title" and after.method == "new method"
+    assert after.validation.kind is ValidationKind.EXPERIMENT  # untouched nested fields are kept
+    assert after.validation.kill_criteria == "error > 20%"
+    assert after.validation.mve_plan == "Train on 100 meshes"
+    assert after.resources.compute == "1 GPU" and after.resources.datasets == ["AirfRANS"]
+    assert last_event(ws, "point.updated").actor == Actor.user("chat")  # approved by the user
+
+    with pytest.raises(ConflictError):  # stale revision
+        await tools.update_point(ctx, point.id, PointPatch(title="x"), expected_revision=current.revision)
+    with pytest.raises(ValidationFailed):  # nothing to change
+        await tools.update_point(ctx, point.id, PointPatch(), expected_revision=after.revision)
+    with pytest.raises(ValidationError):  # fields outside the card text are not in the schema
+        PointPatch.model_validate({"status": "verified"})
+    same = await tools.update_point(
+        ctx, point.id, PointPatch(title="Sharper title"), expected_revision=after.revision
+    )
+    assert same["changed"] == [] and services.points.get(point.id).revision == after.revision
+
+
+@respx.mock
+async def test_update_point_verifies_closest_work(
+    ctx: ToolContext, services: ToolServices, cvpr_message: dict[str, Any]
+) -> None:
+    respx.get(url__regex=r"https://api\.openalex\.org/works/.+").mock(return_value=httpx.Response(404))
+    respx.get(url__regex=r"https://api\.crossref\.org/works/10\.1109/cvpr\.2016\.90").mock(
+        return_value=httpx.Response(200, json=cvpr_message)
+    )
+    respx.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
+        return_value=httpx.Response(404, text="Resource not found.")
+    )
+    point = services.points.add_user_point("Residual idea")
+    patch = PointPatch(
+        closest_work=[
+            ClosestWorkInput(key="doi:10.1109/CVPR.2016.90", differences=Differences(method="adds attention"))
+        ]
+    )
+    out = await tools.update_point(ctx, point.id, patch, expected_revision=point.revision)
+    assert out["changed"] == ["closest_work"]
+    stored = services.points.get(point.id).closest_work
+    assert [(w.key, w.verified, w.differences) for w in stored] == [
+        ("doi:10.1109/cvpr.2016.90", True, {"method": "adds attention"})
+    ]
+    assert out["point"]["closest_work"][0]["title"].startswith("Deep Residual Learning")
+
+    revision = services.points.get(point.id).revision
+    hallucinated = PointPatch(closest_work=[ClosestWorkInput(key="doi:10.9999/made-up")])
+    with pytest.raises(ReferenceNotVerified) as err:  # an invented DOI never reaches the card
+        await tools.update_point(ctx, point.id, hallucinated, expected_revision=revision)
+    assert err.value.details["issues"] == ["not_found"]
+    with pytest.raises(InvalidIdentifier):
+        await tools.update_point(
+            ctx,
+            point.id,
+            PointPatch(closest_work=[ClosestWorkInput(key="isbn:123")]),
+            expected_revision=revision,
+        )
+    assert services.points.get(point.id).revision == revision
+
+
+@respx.mock
+async def test_update_point_rejects_and_merges_repeated_closest_work(
+    ctx: ToolContext, services: ToolServices, cvpr_message: dict[str, Any], load_fixture: Callable[[str], Any]
+) -> None:
+    """Regression: one work listed several times was looked up once per copy and stored repeatedly."""
+    openalex = load_fixture("openalex.work.by_doi.json")
+    openalex.update(
+        id="https://openalex.org/W2194775991",
+        doi="https://doi.org/10.1109/cvpr.2016.90",
+        ids={"openalex": "https://openalex.org/W2194775991", "doi": "https://doi.org/10.1109/cvpr.2016.90"},
+        title="Deep Residual Learning for Image Recognition",
+        display_name="Deep Residual Learning for Image Recognition",
+    )
+    by_id = respx.get("https://api.openalex.org/works/W2194775991").mock(
+        return_value=httpx.Response(200, json=openalex)
+    )
+    respx.get(url__regex=r"https://api\.openalex\.org/works/.+").mock(return_value=httpx.Response(404))
+    crossref = respx.get(url__regex=r"https://api\.crossref\.org/works/10\.1109/cvpr\.2016\.90").mock(
+        return_value=httpx.Response(200, json=cvpr_message)
+    )
+    point = services.points.add_user_point("Residual idea")
+
+    for keys in (
+        ["doi:10.1109/CVPR.2016.90"] * 3,
+        ["doi:10.1109/CVPR.2016.90", "doi:10.1109/cvpr.2016.90"],  # same key, other spelling
+    ):
+        patch = PointPatch(closest_work=[{"key": k} for k in keys])  # type: ignore[misc]
+        with pytest.raises(ValidationFailed) as err:
+            await tools.update_point(ctx, point.id, patch, expected_revision=point.revision)
+        assert err.value.details == {"keys": ["doi:10.1109/cvpr.2016.90"]}
+    assert not respx.calls  # refused before any lookup
+    assert services.points.get(point.id).revision == point.revision
+
+    # two identifiers of one work: verified, stored once, notes merged (first wins), reported
+    patch = PointPatch(
+        closest_work=[
+            ClosestWorkInput(
+                key="doi:10.1109/CVPR.2016.90", differences=Differences(method="adds attention")
+            ),
+            ClosestWorkInput(
+                key="openalex:W2194775991", differences=Differences(method="other", data="new dataset")
+            ),
+        ]
+    )
+    out = await tools.update_point(ctx, point.id, patch, expected_revision=point.revision)
+    assert by_id.called and crossref.called
+    assert out["merged_duplicates"] == ["openalex:W2194775991"]
+    stored = services.points.get(point.id).closest_work
+    assert [(w.key, w.verified, w.differences) for w in stored] == [
+        ("doi:10.1109/cvpr.2016.90", True, {"method": "adds attention", "data": "new dataset"})
+    ]
+
+
+# --- verification queue ----------------------------------------------------------------------------------
+
+
+def test_request_verification(
+    ctx: ToolContext, services: ToolServices, ws: Workspace, scores: Scores
+) -> None:
+    candidate = services.points.create_candidate(title="Cand", problem="p", hypothesis="h", scores=scores(4))
+    out = tools.request_verification(ctx, candidate.id)
+    assert out == {
+        "point_id": candidate.id,
+        "previous_status": "candidate",
+        "status": "queued",
+        "queued": True,
+        "changed": True,
+        "revision": services.points.get(candidate.id).revision,
+    }
+    assert last_event(ws, "point.transitioned").actor == Actor.agent("chat")
+    again = tools.request_verification(ctx, candidate.id)
+    assert again["changed"] is False and again["status"] == "queued"
+
+    other = services.points.create_candidate(title="Other", problem="p", hypothesis="h", scores=scores(4))
+    services.points.transition(other.id, Action.ARCHIVE, reason="not now")
+    with pytest.raises(InvalidTransition):
+        tools.request_verification(ctx, other.id)

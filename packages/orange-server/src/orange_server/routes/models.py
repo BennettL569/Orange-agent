@@ -1,0 +1,196 @@
+"""Model registry: ``GET /models`` (catalog) and ``GET/PUT /models/routing`` (plan §5.7, §5.9).
+
+Routing has three levels (task → project → app). ``PUT /models/routing`` writes one level:
+``{scope: "app"}`` updates ``~/.orange/config.toml``, ``{scope: "project", workspace}`` updates the
+workspace's ``orange.toml``; ``roles: {role: "provider:model" | null}`` (``null`` clears the role at
+that level), optional ``fallbacks`` / ``panels`` likewise.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Body, Query
+from orange_core.config import ModelsSection
+from orange_core.errors import ValidationFailed
+from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
+from orange_core.models.errors import InvalidModelRef
+from orange_core.models.roles import is_known_role
+from orange_core.runtime_api import ModelRef
+from pydantic import BaseModel, Field
+
+from orange_server.routes import ActorDep, StateDep, items
+from orange_server.routes.providers import provider_json
+from orange_server.state import AppState
+from orange_server.workspaces import OpenWorkspace
+
+router = APIRouter(tags=["models"])
+
+
+class PutRoutingRequest(BaseModel):
+    scope: Literal["app", "project"]
+    workspace: str | None = Field(default=None, description="Workspace id (required for scope=project)")
+    roles: dict[str, str | None] = Field(default_factory=dict)
+    fallbacks: dict[str, list[str] | None] | None = None
+    panels: dict[str, list[str] | None] | None = None
+
+
+def catalog_for(state: AppState) -> ModelCatalog:
+    return ModelCatalog.load(app_config=state.app_config)
+
+
+def model_json(provider_id: str, info: Any) -> dict[str, Any]:
+    cost = info.cost.model_dump(mode="json") if info.cost is not None else None
+    return {
+        "id": f"{provider_id}:{info.id}",
+        "provider": provider_id,
+        "model": info.id,
+        "name": info.name or info.id,
+        "family": info.family,
+        "protocol": info.protocol.value if hasattr(info.protocol, "value") else info.protocol,
+        "context_window": info.context,
+        "max_output": info.max_output,
+        "cost": cost,
+        "release_date": info.release_date,
+        "status": info.status,
+        "deprecated": info.deprecated,
+        "type": info.type,
+        "open_weights": info.open_weights,
+        "capabilities": info.capabilities.model_dump(mode="json"),
+    }
+
+
+def _provider_ids(state: AppState, include_presets: bool) -> list[str]:
+    resolver = state.provider_resolver
+    ids = list(state.app_config.providers)
+    for status in resolver.list_providers(include_presets=True):
+        if status.id in ids:
+            continue
+        if include_presets or status.ready:
+            ids.append(status.id)
+    return ids
+
+
+@router.get("/models")
+def list_models(
+    state: StateDep,
+    provider: Annotated[str | None, Query(description="Only this provider id")] = None,
+    include_presets: Annotated[
+        bool, Query(description="Also list models of presets that are not configured yet")
+    ] = False,
+    include_deprecated: Annotated[bool, Query()] = False,
+) -> dict[str, Any]:
+    """Catalog models of the configured providers (and keyless / keyed presets), ``provider:model`` ids."""
+    catalog = catalog_for(state)
+    providers = [provider] if provider else _provider_ids(state, include_presets)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for pid in providers:
+        for info in catalog.models(pid):
+            if info.deprecated and not include_deprecated:
+                continue
+            data = model_json(pid, info)
+            if data["id"] not in seen:
+                seen.add(data["id"])
+                out.append(data)
+    return items(out, total=len(out))
+
+
+def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:
+    app = state.app_config
+    project = ow.workspace.config if ow is not None else None
+    plans = resolve_all(app=app, project=project, catalog=catalog_for(state))
+    roles = []
+    for role_id, plan in plans.items():
+        spec = ROLES.get(role_id)
+        roles.append(
+            {
+                "role": role_id,
+                "model": plan.primary.ref if plan.primary else None,
+                "source": plan.source.value,
+                "fallbacks": [m.ref for m in plan.fallbacks],
+                "fallback_source": plan.fallback_source.value,
+                "from_panel": plan.from_panel,
+                "app": app.models.roles.get(role_id),
+                "project": project.models.roles.get(role_id) if project is not None else None,
+                "panel": {
+                    "app": app.models.panels.get(role_id),
+                    "project": project.models.panels.get(role_id) if project is not None else None,
+                }
+                if spec is not None and spec.needs_panel
+                else None,
+                "tier": spec.tier.value if spec is not None else None,
+                "kind": spec.kind if spec is not None else "chat",
+                "warnings": [w.model_dump(mode="json") for w in plan.warnings],
+            }
+        )
+    resolver = state.provider_resolver
+    providers = [provider_json(s) for s in resolver.list_providers(include_presets=False)]
+    return {"roles": roles, "providers": providers, "workspace": ow.id if ow is not None else None}
+
+
+@router.get("/models/routing")
+def get_routing(
+    state: StateDep, workspace: Annotated[str | None, Query(description="Include the project level")] = None
+) -> dict[str, Any]:
+    ow = state.workspaces.get(workspace) if workspace else None
+    return routing_json(state, ow)
+
+
+def _check_ref(role: str, value: str) -> str:
+    try:
+        ModelRef.parse(value)
+    except ValueError as exc:
+        raise InvalidModelRef(str(exc), details={"role": role, "ref": value}) from None
+    return value
+
+
+def _apply(section: ModelsSection, body: PutRoutingRequest) -> ModelsSection:
+    roles = dict(section.roles)
+    for role, ref in body.roles.items():
+        if not is_known_role(role):
+            raise RoleUnknown(f"unknown role {role!r}", details={"role": role, "known": list(ROLES)})
+        if ref is None or ref == "":
+            roles.pop(role, None)
+        else:
+            roles[role] = _check_ref(role, ref.strip())
+    fallbacks = dict(section.fallbacks)
+    for role, refs in (body.fallbacks or {}).items():
+        if not is_known_role(role):
+            raise RoleUnknown(f"unknown role {role!r}", details={"role": role, "known": list(ROLES)})
+        if not refs:
+            fallbacks.pop(role, None)
+        else:
+            fallbacks[role] = [_check_ref(role, r.strip()) for r in refs]
+    panels = dict(section.panels)
+    for name, refs in (body.panels or {}).items():
+        if not refs:
+            panels.pop(name, None)
+        else:
+            panels[name] = [_check_ref(name, r.strip()) for r in refs]
+    try:
+        return ModelsSection.model_validate(
+            {**section.model_dump(mode="python"), "roles": roles, "fallbacks": fallbacks, "panels": panels}
+        )
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from None
+
+
+@router.put("/models/routing")
+def put_routing(
+    state: StateDep, actor: ActorDep, body: Annotated[PutRoutingRequest, Body()]
+) -> dict[str, Any]:
+    if body.scope == "app":
+        with state._config_lock:  # read-modify-write of config.toml (providers / apis use it too)
+            new_models = _apply(state.app_config.models, body)
+            state.update_app_config(state.app_config.model_copy(update={"models": new_models}))
+        ow = state.workspaces.get(body.workspace) if body.workspace else None
+        return routing_json(state, ow)
+    if not body.workspace:
+        raise ValidationFailed("scope 'project' needs the workspace id", details={"field": "workspace"})
+    ow = state.workspaces.get(body.workspace)
+    ws = ow.workspace
+    with ws.transaction():
+        new_models = _apply(ws.config.models, body)
+        ws.save_config(ws.config.model_copy(update={"models": new_models}), actor=actor)
+    return routing_json(state, ow)

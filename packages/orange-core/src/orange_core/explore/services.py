@@ -1,0 +1,284 @@
+"""The service bundle the exploration pipelines run on (contract: :mod:`orange_core.explore.contracts`).
+
+:func:`build_services` wires everything one workspace needs: the given runtime wrapped in
+:class:`~orange_core.budget.MeteredRuntime` (budget checks + ledger), the domain services (points,
+questions, budget, venues, literature, optional knowledge base), the model catalog and routing, and
+the layered prompt registry. :meth:`ExploreServices.make_call` turns ``(role, prompt, variables,
+output type)`` into a ready :class:`~orange_core.runtime_api.AgentCall`: the prompt is rendered, the
+role is routed to concrete models (three-level routing, plan §5.7) and the output language is injected.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
+
+from orange_core.budget import BudgetService, MeteredRuntime, default_catalog
+from orange_core.config import AppConfig
+from orange_core.explore.direction import DirectionService
+from orange_core.explore.jobs import JobService
+from orange_core.literature import LiteratureHttp, LiteratureService
+from orange_core.models.catalog import ModelCatalog
+from orange_core.models.routing import RoutePlan, plan_panel, resolve_role
+from orange_core.points import PointService
+from orange_core.prompts import PromptRegistry, language_instruction
+from orange_core.questions import QuestionService
+from orange_core.runtime_api import AgentCall, AgentRuntime, CallAttribution, ModelRef
+from orange_core.venues.errors import VenueNotFound
+from orange_core.venues.loader import VenueRegistry
+
+if TYPE_CHECKING:
+    from orange_core.kb.service import KnowledgeBase
+    from orange_core.secrets import SecretStore
+    from orange_core.workspace import Workspace
+
+__all__ = [
+    "DEFAULT_USER_PROMPT",
+    "WEIGHT_PROFILE_ORDER",
+    "ExploreServices",
+    "build_services",
+    "tier_weight_profile",
+]
+
+log = logging.getLogger(__name__)
+
+DEFAULT_USER_PROMPT = (
+    "Carry out the task described in your instructions for the data given there and return the "
+    "structured result."
+)
+
+#: Weight profiles of :data:`orange_core.points.scoring.WEIGHT_PROFILES`, lowest bar first.
+WEIGHT_PROFILE_ORDER: tuple[str, ...] = ("entry", "standard", "top")
+
+#: (evaluation system, tier) → weight profile. Plan §5.3: top venues weigh N and E, lower tiers F and V.
+_TIER_PROFILES: dict[str, dict[str, str]] = {
+    "ccf": {"A": "top", "B": "standard", "C": "entry"},
+    "core": {"A*": "top", "A": "top", "B": "standard", "C": "entry"},
+    "jcr": {"Q1": "top", "Q2": "standard", "Q3": "entry", "Q4": "entry"},
+    "cas2025": {"1": "top", "2": "standard", "3": "entry", "4": "entry"},
+    "xinrui2026": {"1": "top", "2": "standard", "3": "entry", "4": "entry"},
+    "sci": {"indexed": "standard"},
+    "ei": {"indexed": "entry"},
+    "pku_core": {"core": "entry"},
+    "cscd": {"core": "entry", "extended": "entry"},
+    "doaj": {"listed": "entry"},
+    "openalex": {"listed": "entry"},
+}
+
+
+def tier_weight_profile(systems: Mapping[str, Any], profile_id: str = "") -> str:
+    """Weight profile (``top`` / ``standard`` / ``entry``) of a venue or tier profile from its ranks
+    (the highest bar any of its systems implies); ``standard`` when nothing is known. Workshop /
+    preprint profiles are ``entry``."""
+    best: str | None = None
+    for system_id, rank in systems.items():
+        tier = getattr(rank, "tier", rank)
+        profile = _TIER_PROFILES.get(str(system_id), {}).get(str(tier))
+        if profile is None:
+            continue
+        if best is None or WEIGHT_PROFILE_ORDER.index(profile) > WEIGHT_PROFILE_ORDER.index(best):
+            best = profile
+    if best is None and ("workshop" in profile_id or "preprint" in profile_id):
+        return "entry"
+    return best or "standard"
+
+
+@dataclass
+class ExploreServices:
+    """Everything the pipelines need for one workspace. Build with :func:`build_services`."""
+
+    workspace: Workspace
+    runtime: AgentRuntime
+    """The metered runtime (every LLM call is budget-checked and charged)."""
+    inner_runtime: AgentRuntime
+    app_config: AppConfig
+    points: PointService
+    questions: QuestionService
+    budget: BudgetService
+    venues: VenueRegistry
+    literature: LiteratureService
+    prompts: PromptRegistry
+    jobs: JobService
+    direction: DirectionService
+    catalog: ModelCatalog | None = None
+    kb: KnowledgeBase | None = None
+    secrets: SecretStore | None = None
+    _profile_cache: dict[str, str] = field(default_factory=dict, repr=False)
+
+    # --- settings -----------------------------------------------------------------------------
+    @property
+    def agent_language(self) -> str:
+        return self.workspace.config.locale.agent_language
+
+    # --- venues -------------------------------------------------------------------------------
+    def profile_for(self, target_id: str) -> str:
+        """Weight profile of a target (venue registry tier → ``top`` / ``standard`` / ``entry``)."""
+        cached = self._profile_cache.get(target_id)
+        if cached is not None:
+            return cached
+        try:
+            profile = self.venues.get(target_id)
+        except VenueNotFound:
+            result = "standard"
+        except Exception:  # broken profile files must not break scoring
+            log.exception("cannot load venue profile %r; using the standard weights", target_id)
+            result = "standard"
+        else:
+            result = tier_weight_profile(profile.systems, profile.id)
+        self._profile_cache[target_id] = result
+        return result
+
+    # --- routing ------------------------------------------------------------------------------
+    def route(self, role: str, *, model_override: str | ModelRef | None = None) -> RoutePlan:
+        """Concrete models for ``role`` (task override → project → app, plan §5.7)."""
+        return resolve_role(
+            role,
+            app=self.app_config,
+            project=self.workspace.config,
+            task_override=model_override,
+            catalog=self.catalog,
+        )
+
+    def judge_panel(self) -> list[ModelRef]:
+        """The validated judge panel (≥3 members from ≥2 families); raises the routing errors."""
+        return plan_panel("judge", app=self.app_config, project=self.workspace.config, catalog=self.catalog).members
+
+    def family_of(self, ref: ModelRef | str) -> str | None:
+        if self.catalog is not None:
+            return self.catalog.family_of(ref)
+        from orange_core.models.families import family_from_model_id
+
+        model = ref.model if isinstance(ref, ModelRef) else ModelRef.parse(ref).model
+        return family_from_model_id(model)
+
+    def pick_model(self, role: str, *, avoid_families: Sequence[str] = ()) -> ModelRef:
+        """The first model of ``role``'s plan (primary, then fallbacks) whose family is not in
+        ``avoid_families``; the primary when every model shares an avoided family (preference only,
+        plan §5.7 ``prefer_differ_from``)."""
+        plan = self.route(role)
+        primary = plan.require_primary()
+        avoid = {f for f in avoid_families if f}
+        for model in plan.models:
+            family = self.family_of(model)
+            if family is not None and family not in avoid:
+                return model
+        return primary
+
+    def router_fn(self, role: str) -> list[ModelRef]:
+        """``RouterFn`` for :mod:`orange_core.venues.assess` (primary + fallbacks of ``role``)."""
+        plan = self.route(role)
+        plan.require_primary()
+        return plan.models
+
+    # --- calls --------------------------------------------------------------------------------
+    def make_call(
+        self,
+        role: str,
+        prompt_id: str,
+        vars: Mapping[str, Any],
+        output_type: type[BaseModel],
+        *,
+        attribution: CallAttribution,
+        allow_needs_input: bool = False,
+        model_override: str | ModelRef | None = None,
+        user_prompt: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        temperature: float | None = None,
+    ) -> AgentCall[Any]:
+        """Render ``prompt_id`` with ``vars``, route ``role`` and return the :class:`AgentCall`.
+
+        The instructions are the rendered (English) prompt followed by the output-language
+        instruction for the workspace's ``agent_language``. ``model_override`` is the task-level
+        routing override (e.g. one judge of a panel).
+        """
+        rendered = self.prompts.render(prompt_id, **dict(vars))
+        plan = self.route(role, model_override=model_override)
+        model = plan.require_primary()
+        lang = self.agent_language
+        return AgentCall[output_type](  # type: ignore[valid-type]
+            role=role,
+            prompt_ref=rendered.ref,
+            instructions=rendered.text.rstrip() + "\n\n" + language_instruction(lang),
+            user_prompt=user_prompt or DEFAULT_USER_PROMPT,
+            output_type=output_type,
+            model=model,
+            fallback_models=list(plan.fallbacks),
+            allow_needs_input=allow_needs_input,
+            output_language=lang,
+            temperature=temperature,
+            attribution=attribution,
+            metadata=dict(metadata or {}),
+        )
+
+    def attribution(
+        self, role: str, *, stage: str, job_id: str | None = None, point_id: str | None = None
+    ) -> CallAttribution:
+        return CallAttribution(
+            role=role, workspace_id=self.workspace.id, point_id=point_id, stage=stage, job_id=job_id
+        )
+
+
+def build_services(
+    workspace: Workspace,
+    *,
+    runtime: AgentRuntime,
+    app_config: AppConfig,
+    secrets: SecretStore | None = None,
+    http: LiteratureHttp | None = None,
+    kb: KnowledgeBase | None = None,
+    literature: LiteratureService | None = None,
+    catalog: ModelCatalog | None = None,
+    prompts: PromptRegistry | None = None,
+    venues: VenueRegistry | None = None,
+) -> ExploreServices:
+    """Wire the services of one workspace (see the module docstring).
+
+    ``http``: the literature transport (default: a cached client in ``.orange-cache/http``); with
+    ``[literature] external_search = "off"`` the service only serves the cache (offline).
+    ``literature`` / ``catalog`` / ``prompts`` / ``venues`` replace the defaults (tests, demo mode).
+    A runtime that is already a :class:`MeteredRuntime` is not wrapped twice.
+    """
+    if catalog is None:
+        catalog = default_catalog(app_config)
+    budget = BudgetService(workspace)
+    if isinstance(runtime, MeteredRuntime):
+        metered = runtime
+        inner = runtime.inner
+    else:
+        metered = MeteredRuntime(runtime, workspace, budget, catalog, app_config=app_config)
+        inner = runtime
+    if literature is None:
+        section = workspace.config.literature
+        if http is not None:
+            literature = LiteratureService(http, section, secrets, app_config=app_config)
+        else:
+            literature = LiteratureService.create(
+                workspace=workspace,
+                app_config=app_config,
+                secrets=secrets,
+                offline=section.external_search == "off",
+            )
+    venue_registry = venues if venues is not None else VenueRegistry.for_workspace(workspace)
+    services = ExploreServices(
+        workspace=workspace,
+        runtime=metered,
+        inner_runtime=inner,
+        app_config=app_config,
+        points=PointService(workspace),
+        questions=QuestionService(workspace),
+        budget=budget,
+        venues=venue_registry,
+        literature=literature,
+        prompts=prompts if prompts is not None else PromptRegistry.for_workspace(workspace.paths.prompts_dir),
+        jobs=JobService(workspace),
+        direction=DirectionService(workspace),
+        catalog=catalog,
+        kb=kb,
+        secrets=secrets,
+    )
+    services.points = PointService(workspace, profile_for=services.profile_for)
+    return services

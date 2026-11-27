@@ -1,0 +1,321 @@
+{
+ "id": "https://openalex.org/W2626778328",
+ "doi": "https://doi.org/10.48550/arxiv.1706.03762",
+ "ids": {
+  "openalex": "https://openalex.org/W2626778328",
+  "doi": "https://doi.org/10.48550/arxiv.1706.03762",
+  "mag": "2626778328",
+  "arxiv": "https://arxiv.org/abs/1706.03762"
+ },
+ "title": "Attention Is All You Need",
+ "publication_year": 2017,
+ "type": "conference-paper",
+ "authorships": [
+  {
+   "author_position": "first",
+   "author": {
+    "id": "https://openalex.org/A5103024730",
+    "display_name": "Ashish Vaswani",
+    "type": null,
+    "orcid": "https://orcid.org/0000-0002-7794-2085",
+    "observed_orcids": [
+     "https://orcid.org/0000-0002-7794-2085"
+    ]
+   },
+   "raw_author_name": "Ashish Vaswani",
+   "institutions": [
+    {
+     "id": "https://openalex.org/I1291425158",
+     "display_name": "Google (United States)"
+    }
+   ]
+  },
+  {
+   "author_position": "middle",
+   "author": {
+    "id": "https://openalex.org/A5021878400",
+    "display_name": "Noam Shazeer",
+    "type": null,
+    "orcid": null,
+    "observed_orcids": []
+   },
+   "raw_author_name": "Noam Shazeer",
+   "institutions": [
+    {
+     "id": "https://openalex.org/I1291425158",
+     "display_name": "Google (United States)"
+    }
+   ]
+  },
+  {
+   "author_position": "middle",
+   "author": {
+    "id": "https://openalex.org/A5005777963",
+    "display_name": "Niki Parmar",
+    "type": null,
+    "orcid": null,
+    "observed_orcids": []
+   },
+   "raw_author_name": "Niki Parmar",
+   "institutions": [
+    {
+     "id": "https://openalex.org/I1174212",
+     "display_name": "University of Southern California"
+    }
+   ]
+  }
+ ],
+ "primary_location": {
+  "id": "pmh:oai:proceedings.neurips.cc:2017/3f5ee243547dee91fbd053c1c4a845aa",
+  "doi": null,
+  "is_oa": true,
+  "landing_page_url": "https://proceedings.neurips.cc/paper_files/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html",
+  "pdf_url": null,
+  "source": {
+   "id": "https://openalex.org/S4363606243",
+   "display_name": "neural information processing systems",
+   "issn_l": "1049-5258",
+   "issn": [
+    "1049-5258"
+   ],
+   "is_oa": true,
+   "is_in_doaj": false,
+   "is_core": true,
+   "listed_in": [
+    "cwts-core",
+    "norway-2"
+   ],
+   "host_organization": "https://openalex.org/P4404678063",
+   "host_organization_name": "Neural Information Processing Systems Foundation",
+   "host_organization_lineage": [
+    "https://openalex.org/P4404678063"
+   ],
+   "host_organization_lineage_names": [
+    "Neural Information Processing Systems Foundation"
+   ],
+   "type": "conference"
+  },
+  "license": null,
+  "license_id": null,
+  "version": "publishedVersion",
+  "is_accepted": true,
+  "is_published": true,
+  "raw_source_name": "Advances in Neural Information Processing Systems 30",
+  "raw_type": "info:eu-repo/semantics/conferenceObject"
+ },
+ "best_oa_location": {
+  "id": "pmh:oai:proceedings.neurips.cc:2017/3f5ee243547dee91fbd053c1c4a845aa",
+  "doi": null,
+  "is_oa": true,
+  "landing_page_url": "https://proceedings.neurips.cc/paper_files/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html",
+  "pdf_url": null,
+  "source": {
+   "id": "https://openalex.org/S4363606243",
+   "display_name": "neural information processing systems",
+   "issn_l": "1049-5258",
+   "issn": [
+    "1049-5258"
+   ],
+   "is_oa": true,
+   "is_in_doaj": false,
+   "is_core": true,
+   "listed_in": [
+    "cwts-core",
+    "norway-2"
+   ],
+   "host_organization": "https://openalex.org/P4404678063",
+   "host_organization_name": "Neural Information Processing Systems Foundation",
+   "host_organization_lineage": [
+    "https://openalex.org/P4404678063"
+   ],
+   "host_organization_lineage_names": [
+    "Neural Information Processing Systems Foundation"
+   ],
+   "type": "conference"
+  },
+  "license": null,
+  "license_id": null,
+  "version": "publishedVersion",
+  "is_accepted": true,
+  "is_published": true,
+  "raw_source_name": "Advances in Neural Information Processing Systems 30",
+  "raw_type": "info:eu-repo/semantics/conferenceObject"
+ },
+ "open_access": {
+  "is_oa": true,
+  "oa_status": "diamond",
+  "oa_url": "https://proceedings.neurips.cc/paper_files/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html",
+  "any_repository_has_fulltext": true
+ },
+ "content_urls": {
+  "pdf": "https://content.openalex.org/works/W2626778328.pdf",
+  "grobid_xml": "https://content.openalex.org/works/W2626778328.grobid-xml"
+ },
+ "has_content": {
+  "pdf": true,
+  "grobid_xml": true
+ },
+ "cited_by_count": 128030,
+ "primary_topic": {
+  "id": "https://openalex.org/T10181",
+  "display_name": "Natural Language Processing Techniques",
+  "score": 0.7821999788284302,
+  "subfield": {
+   "id": "https://openalex.org/subfields/1702",
+   "display_name": "Artificial Intelligence"
+  },
+  "field": {
+   "id": "https://openalex.org/fields/17",
+   "display_name": "Computer Science"
+  },
+  "domain": {
+   "id": "https://openalex.org/domains/3",
+   "display_name": "Physical Sciences"
+  }
+ },
+ "topics": [
+  {
+   "id": "https://openalex.org/T10181",
+   "display_name": "Natural Language Processing Techniques",
+   "score": 0.7821999788284302,
+   "subfield": {
+    "id": "https://openalex.org/subfields/1702",
+    "display_name": "Artificial Intelligence"
+   },
+   "field": {
+    "id": "https://openalex.org/fields/17",
+    "display_name": "Computer Science"
+   },
+   "domain": {
+    "id": "https://openalex.org/domains/3",
+    "display_name": "Physical Sciences"
+   }
+  },
+  {
+   "id": "https://openalex.org/T10028",
+   "display_name": "Topic Modeling",
+   "score": 0.19449999928474426,
+   "subfield": {
+    "id": "https://openalex.org/subfields/1702",
+    "display_name": "Artificial Intelligence"
+   },
+   "field": {
+    "id": "https://openalex.org/fields/17",
+    "display_name": "Computer Science"
+   },
+   "domain": {
+    "id": "https://openalex.org/domains/3",
+    "display_name": "Physical Sciences"
+   }
+  }
+ ],
+ "keywords": [
+  {
+   "id": "https://openalex.org/keywords/transformer",
+   "display_name": "transformer models",
+   "score": 0.9100000262260437
+  },
+  {
+   "id": "https://openalex.org/keywords/attention-mechanism",
+   "display_name": "attention mechanism",
+   "score": 0.8870000243186951
+  },
+  {
+   "id": "https://openalex.org/keywords/machine-translation",
+   "display_name": "machine translation",
+   "score": 0.8980000019073486
+  }
+ ],
+ "concepts": [
+  {
+   "id": "https://openalex.org/C41008148",
+   "wikidata": "https://www.wikidata.org/wiki/Q21198",
+   "display_name": "Computer science",
+   "level": 0,
+   "score": 0.8567242622375488
+  },
+  {
+   "id": "https://openalex.org/C203005215",
+   "wikidata": "https://www.wikidata.org/wiki/Q79798",
+   "display_name": "Machine translation",
+   "level": 2,
+   "score": 0.8367122411727905
+  }
+ ],
+ "is_retracted": false,
+ "is_pulled": false,
+ "pull_notice_works": [],
+ "abstract_inverted_index": {
+  "The": [
+   0,
+   18
+  ],
+  "dominant": [
+   1
+  ],
+  "sequence": [
+   2
+  ],
+  "transduction": [
+   3
+  ],
+  "models": [
+   4,
+   21
+  ],
+  "are": [
+   5
+  ],
+  "based": [
+   6
+  ],
+  "on": [
+   7
+  ],
+  "complex": [
+   8
+  ],
+  "recurrent": [
+   9
+  ],
+  "or": [
+   10
+  ],
+  "convolutional": [
+   11
+  ],
+  "neural": [
+   12
+  ],
+  "networks": [
+   13
+  ],
+  "in": [
+   14
+  ],
+  "an": [
+   15
+  ],
+  "encoder-decoder": [
+   16
+  ],
+  "configuration.": [
+   17
+  ],
+  "best": [
+   19
+  ],
+  "performing": [
+   20
+  ],
+  "also": [
+   22
+  ],
+  "connect": [
+   23
+  ],
+  "the": [
+   24
+  ]
+ }
+}

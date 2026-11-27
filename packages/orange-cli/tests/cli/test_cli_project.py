@@ -1,0 +1,516 @@
+"""init / web / server / config / doctor / export / migrate / self update, in en and zh-CN."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from orange_cli import __version__, sdk
+from orange_cli.commands import project
+from orange_cli.testing import BASE_URL, FakeServer, make_workspace, run_cli, write_server_json
+from orange_core.i18n import t
+
+LOCALES = ["en", "zh-CN"]
+
+
+@pytest.fixture(autouse=True)
+def _no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("the CLI must not spawn a server here"))
+    monkeypatch.delenv("ORANGE_LOCALE", raising=False)
+
+
+@pytest.fixture
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = make_workspace(tmp_path / "ws")
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.fixture
+def server(orange_home: Path, ws: Path) -> Iterator[FakeServer]:
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/workspaces", {"id": fake.ws, "name": "Demo project", "path": str(ws)})
+        yield fake
+
+
+def body(route: Any, index: int = -1) -> Any:
+    return json.loads(route.calls[index].request.content)
+
+
+# ============================================================================================
+# init
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_init_creates_workspace_locally(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "thesis"
+    result = run_cli(["init", str(target), "--name", "Thesis", "--no-git", "--locale", lang, "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert (target / "orange.toml").is_file() and (target / ".orange" / "events").is_dir()
+    assert t("workspace.init.created", lang, name="Thesis", path=str(target.resolve())) in result.output
+    assert t("workspace.init.git.skipped", lang) in result.output
+    assert t("cli.init.next_steps", lang) in result.output
+    from orange_core.config import load_project_config
+
+    assert load_project_config(target / "orange.toml").locale.ui_locale == lang
+    # a second init of the same folder is refused with a localized message
+    again = run_cli(["init", str(target), "--no-git", "--lang", lang])
+    assert again.exit_code == 1
+    assert t("errors.workspace.already_exists", lang) in again.output
+
+
+def test_init_json_and_default_locale_from_env(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORANGE_LOCALE", "zh_CN.UTF-8")
+    result = run_cli(["--json", "init", "--no-git"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["path"] == str(tmp_path.resolve()) and data["locale"] == "zh-CN" and data["git"] == "skipped"
+    assert sorted(data) == ["git", "locale", "name", "path", "storage_warnings", "workspace_id"]
+
+
+def test_init_rejects_unknown_locale(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["init", "--no-git", "--locale", "fr"])
+    assert result.exit_code == 1
+    assert t("errors.cli.invalid_locale", "en", value="fr") in result.output
+
+
+# ============================================================================================
+# web
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_web_no_open_prints_single_use_link(server: FakeServer, lang: str) -> None:
+    code = server.json("POST", "/auth/code", {"code": "one-time-abc", "expires_at": "2026-11-27T12:05:00Z"})
+    result = run_cli(["web", "--no-open", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert code.calls.last.request.headers["X-Orange-Client"] == "cli"
+    assert f"{BASE_URL}/w/{server.ws}?code=one-time-abc" in result.output
+    assert t("cli.web.single_use_warning", lang) in result.output
+
+
+def test_web_opens_browser_without_printing_code(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    server.json("POST", "/auth/code", {"code": "one-time-xyz"})
+    opened: list[str] = []
+    monkeypatch.setattr(project, "open_browser", lambda url: opened.append(url) or True)
+    result = run_cli(["web"])
+    assert result.exit_code == 0, result.output
+    assert opened == [f"{BASE_URL}/w/{server.ws}?code=one-time-xyz"]
+    assert "one-time-xyz" not in result.output
+    assert t("cli.web.opened", "en", url=f"{BASE_URL}/w/{server.ws}") in result.output
+
+
+def test_web_falls_back_when_browser_fails(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # outside any workspace → root page
+    monkeypatch.setattr(project, "open_browser", lambda url: False)
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/auth/code", {"code": "c0de"})
+        result = run_cli(["--json", "web"])
+    data = json.loads(result.stdout)
+    assert data == {"url": f"{BASE_URL}/", "opened": False, "login_url": f"{BASE_URL}/?code=c0de"}
+
+
+# ============================================================================================
+# server
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_server_status_running_and_stopped(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["server", "status", "--lang", lang])
+    assert result.exit_code == 3
+    assert t("cli.server.stopped", lang) in result.output
+    with FakeServer(orange_home):
+        result = run_cli(["server", "status", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert t("cli.server.running", lang) in result.output and BASE_URL in result.output
+
+
+def test_server_status_incompatible(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home, version={"api_version": 2, "version": "2.0.0"}):
+        result = run_cli(["--json", "server", "status"])
+    assert result.exit_code == 3
+    data = json.loads(result.stdout)
+    assert data["running"] is True and data["compatible"] is False
+    assert "2.0.0" in data["error"]
+
+
+def test_server_start_existing_and_spawned(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home):
+        result = run_cli(["server", "start"])
+    assert result.exit_code == 0
+    assert t("cli.server.already_running", "en") in result.output
+
+    (orange_home / "server.json").unlink()
+
+    class Proc:
+        def poll(self) -> None:
+            write_server_json(orange_home)
+
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: Proc())
+    monkeypatch.setattr(sdk, "_sleep", lambda s: None)
+    with respx.mock(base_url=BASE_URL + "/api") as router:
+        router.get("/version").mock(
+            return_value=httpx.Response(200, json={"api_version": 1, "version": "0.1.0"})
+        )
+        result = run_cli(["server", "start", "--lang", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    assert t("cli.server.starting", "zh-CN") in result.output
+    assert t("cli.server.started", "zh-CN") in result.output
+
+
+def test_server_start_failure_exit_code(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    class Proc:
+        def poll(self) -> int:
+            return 1
+
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: Proc())
+    result = run_cli(["server", "start", "--lang", "zh-CN"])
+    assert result.exit_code == 3
+    log = str(orange_home / "cache" / "server-start.log")
+    assert t("errors.cli.server_start_failed", "zh-CN", exit_code=1, log=log) in result.output
+    assert t("cli.hint.cli.server_start_failed", "zh-CN") in result.output
+
+
+@pytest.mark.parametrize("outcome", ["stopped", "not_running", "timeout", "unresponsive"])
+def test_server_stop_messages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(project, "stop_server", lambda home, force=False: outcome)
+    result = run_cli(["server", "stop", "--lang", "zh-CN"])
+    assert result.exit_code == (0 if outcome in ("stopped", "not_running") else 1)
+    assert t(f"cli.server.stop.{outcome}", "zh-CN") in result.output
+
+
+# ============================================================================================
+# config
+# ============================================================================================
+
+CONFIG = {
+    "schema_version": 1,
+    "project": {
+        "workspace_id": "11111111-2222-4333-8444-555555555555",
+        "name": "Demo project",
+        "created_at": "2026-11-27T10:00:00Z",
+    },
+    "locale": {"ui_locale": "en", "agent_language": "en", "paper_language": "en"},
+    "budget": {"currency": "CNY", "usd_to_cny": 7.2, "project_limit": None, "explore_window": 50.0},
+    "explore": {"max_rounds": 10, "top_k": 3},
+}
+
+
+def test_config_show_project_toml_and_key(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/config"), CONFIG)
+    result = run_cli(["config", "show"])
+    assert result.exit_code == 0, result.output
+    assert "[budget]" in result.output and 'currency = "CNY"' in result.output
+    result = run_cli(["config", "show", "explore.max_rounds"])
+    assert result.output.strip() == "10"
+    result = run_cli(["--json", "config", "show", "budget"])
+    assert json.loads(result.stdout)["usd_to_cny"] == 7.2
+    result = run_cli(["config", "show", "nope.key", "--lang", "zh-CN"])
+    assert result.exit_code == 1
+    assert t("errors.cli.config.unknown_key", "zh-CN", key="nope.key") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_config_set_project(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/config"), CONFIG)
+    patch = server.json("PATCH", server.wpath("/config"), CONFIG)
+    result = run_cli(["config", "set", "explore.max_rounds", "20", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(patch) == {"explore": {"max_rounds": 20}}
+    assert (
+        t(
+            "cli.config.set_done",
+            lang,
+            key="explore.max_rounds",
+            value="20",
+            scope=t("cli.scope.project", lang),
+        )
+        in result.output
+    )
+    run_cli(["config", "set", "budget.project_limit", "null"])
+    assert body(patch) == {"budget": {"project_limit": None}}
+    result = run_cli(["config", "set", "venues.systems", '["ccf", "cas"]', "--lang", lang])
+    assert body(patch) == {"venues": {"systems": ["ccf", "cas"]}}
+    assert t("cli.config.new_key_warning", lang, key="venues.systems") in result.output
+    run_cli(["config", "set", "project.name", "Plain text"])
+    assert body(patch) == {"project": {"name": "Plain text"}}
+
+
+def test_config_set_invalid_value_from_server(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/config"), CONFIG)
+    server.error("PATCH", server.wpath("/config"), "config.invalid", 422, "explore.max_rounds: must be >= 1")
+    result = run_cli(["config", "set", "explore.max_rounds", "0", "--lang", "zh-CN"])
+    assert result.exit_code == 1
+    assert t("errors.config.invalid", "zh-CN") in result.output
+    assert "explore.max_rounds: must be >= 1" in result.output
+
+
+def test_config_app_scope_is_local(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["config", "set", "--app", "locale.ui_locale", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    from orange_core.config import load_app_config
+
+    assert load_app_config().locale.ui_locale == "zh-CN"
+    # the app default now localizes the CLI outside workspaces
+    result = run_cli(["config", "show", "--app"])
+    assert "[locale]" in result.output
+    assert t("cli.help.orange", "zh-CN") in run_cli(["--help"]).output
+    bad = run_cli(["config", "set", "--app", "server.port", "99999"])
+    assert bad.exit_code == 1
+    assert t("errors.config.invalid", "zh-CN") in bad.output
+
+
+# ============================================================================================
+# doctor
+# ============================================================================================
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_merges_local_and_server_checks(server: FakeServer, lang: str) -> None:
+    route = server.json(
+        "GET",
+        "/doctor",
+        {
+            "checks": [
+                {"id": "keyring", "status": "ok", "message": "macOS Keychain"},
+                {"id": "orphaned_jobs", "status": "warning", "message": "1 orphaned job"},
+            ]
+        },
+    )
+    result = run_cli(["doctor", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["workspace"] == server.ws
+    out = result.output
+    for check in (
+        "home",
+        "app_config",
+        "workspace",
+        "schema",
+        "storage",
+        "server",
+        "keyring",
+        "orphaned_jobs",
+    ):
+        assert t(f"cli.doctor.check.{check}", lang) in out
+    assert "1 orphaned job" in out
+    assert t("cli.doctor.summary", lang, failed=0, warned=1) in out
+
+
+def test_doctor_reports_server_failure(orange_home: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Proc:
+        def poll(self) -> int:
+            return 2
+
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: Proc())
+    result = run_cli(["--json", "doctor"])
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert data["ok"] is False
+    server_check = next(c for c in data["checks"] if c["id"] == "connection")
+    assert server_check["status"] == "fail" and "2" in server_check["message"]
+
+
+def test_doctor_rebuild_requires_stopped_server(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.workspace import init_workspace
+
+    root = tmp_path / "real"
+    init_workspace(root, name="Real", git=False).close()
+    monkeypatch.chdir(root)
+    with FakeServer(orange_home):
+        refused = run_cli(["doctor", "--rebuild"])
+    assert refused.exit_code == 1
+    assert t("errors.cli.doctor.server_running", "en") in refused.output
+    (orange_home / "server.json").unlink()
+    result = run_cli(["doctor", "--rebuild", "--lang", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    assert t("cli.doctor.rebuilt", "zh-CN", seq=1) in result.output
+
+
+# ============================================================================================
+# export / migrate / self update
+# ============================================================================================
+
+
+def test_export_zip_contents(tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from orange_core.workspace import init_workspace
+
+    root = tmp_path / "proj"
+    init_workspace(root, name="Proj", git=False).close()
+    files = {
+        "direction/direction.md": "My direction",
+        "points/P0001-x/point.md": "card",
+        "references/pdf/paper.pdf": "PDF",
+        "references/parsed/paper.json": "{}",
+        "references/notes/n.md": "note",
+        "experiments/E0001/code/train.py": "print()",
+        "experiments/E0001/run.json": "{}",
+        ".orange-cache/state.db": "x",
+        ".git/HEAD": "ref",
+        "data/raw/a.csv": "1,2",
+        ".DS_Store": "junk",
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / "outside-link").symlink_to(tmp_path)
+    monkeypatch.chdir(root)
+    out = tmp_path / "out" / "export.zip"
+    result = run_cli(["export", "--out", str(out), "--lang", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(out) as zf:
+        names = set(zf.namelist())
+        manifest = json.loads(zf.read("orange-export.json"))
+    expected_in = {
+        "proj/orange.toml",
+        "proj/ORANGE.md",
+        "proj/direction/direction.md",
+        "proj/points/P0001-x/point.md",
+        "proj/references/notes/n.md",
+        "proj/experiments/E0001/run.json",
+        "proj/data/raw/a.csv",
+    }
+    assert expected_in <= names
+    assert any(n.startswith("proj/.orange/events/") and n.endswith(".jsonl") for n in names)
+    for excluded in (
+        "pdf/paper.pdf",
+        "parsed/paper.json",
+        "code/train.py",
+        "state.db",
+        ".git/HEAD",
+        ".DS_Store",
+        "outside-link",
+    ):
+        assert not any(n.endswith(excluded) for n in names), excluded
+    assert not any(n.endswith("/.lock") for n in names)
+    assert manifest["name"] == "Proj" and manifest["format"] == 1 and manifest["root"] == "proj"
+    assert t("cli.export.symlinks", "zh-CN", count=1) in result.output
+    assert str(out.resolve()) in result.output
+
+
+def test_export_include_git_and_default_name(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_workspace(tmp_path / "proj")
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref", encoding="utf-8")
+    monkeypatch.chdir(root)
+    dest = tmp_path / "exports"
+    dest.mkdir()
+    result = run_cli(["--json", "export", "-o", str(dest), "--include-git"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert Path(data["path"]).parent == dest.resolve() and data["path"].endswith(".orange.zip")
+    with zipfile.ZipFile(data["path"]) as zf:
+        assert "proj/.git/HEAD" in zf.namelist()
+    assert data["files"] == 2
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_migrate_reports_schema(ws: Path, lang: str) -> None:
+    result = run_cli(["migrate", "--dry-run", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert t("cli.migrate.version", lang, version=1, supported=1) in result.output
+    assert t("cli.migrate.status.current", lang) in result.output
+    assert t("cli.migrate.dry_run", lang) in result.output
+
+
+def test_migrate_newer_workspace(ws: Path) -> None:
+    toml = ws / "orange.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("schema_version = 1", "schema_version = 7"), encoding="utf-8"
+    )
+    result = run_cli(["--json", "migrate"])
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert (data["schema_version"], data["status"], data["migrations"]) == (7, "newer", [])
+
+
+def test_migrate_needs_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["migrate", "--lang", "zh-CN"])
+    assert result.exit_code == 1
+    assert t("errors.cli.no_workspace", "zh-CN") in result.output
+    assert t("cli.hint.cli.no_workspace", "zh-CN") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_self_update_prints_command_only(lang: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        project.subprocess if hasattr(project, "subprocess") else sdk.subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("must not run anything"),
+        raising=False,
+    )
+    result = run_cli(["self", "update", "--lang", lang])
+    assert result.exit_code == 0
+    assert "uv tool upgrade orange-cli" in result.output
+    assert t("cli.self.never_auto", lang) in result.output
+    data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
+    assert data == {
+        "channel": "beta",
+        "command": "uv tool upgrade orange-cli --prerelease allow",
+        "current_version": __version__,
+    }
+
+
+def test_version_flag() -> None:
+    result = run_cli(["--version"])
+    assert result.exit_code == 0 and result.output.strip() == f"orange {__version__}"
+
+
+def test_workspace_option_by_path_and_registry(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.workspace import init_workspace
+
+    root = tmp_path / "reg"
+    ws = init_workspace(root, name="Registered", git=False, locale="zh-CN")
+    ws_id = ws.id
+    ws.close()
+    monkeypatch.chdir(tmp_path)
+    # by path, by registry id and by name; the workspace ui_locale (zh-CN) localizes output
+    for ref in (str(root), ws_id, "Registered"):
+        result = run_cli(["migrate", "-w", ref])
+        assert t("cli.migrate.status.current", "zh-CN") in result.output, ref
+    result = run_cli(["migrate", "--workspace", str(tmp_path / "missing")])
+    assert result.exit_code == 1

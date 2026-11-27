@@ -1,0 +1,3 @@
+{
+  "chat.demo.reply": "Orange is running in demo mode, so no AI model is connected and I can't chat right now. Background jobs (domain scan, exploration, verification) use a scripted demo engine with sample literature, so you can try the whole flow. To talk to the assistant, add a model provider in Settings and restart Orange without demo mode."
+}

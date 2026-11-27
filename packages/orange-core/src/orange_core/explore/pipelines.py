@@ -1,0 +1,2005 @@
+"""Durable pipelines of the exploration engine (docs/dev/EXPLORE-PIPELINE.md).
+
+``analyze_direction_pipeline``, ``scan_pipeline``, ``explore_pipeline`` and ``verify_pipeline`` are
+plain ``async`` functions over a :class:`~orange_core.jobs.JobContext`. **Flow is deterministic code;
+only judgments are LLM calls** (plan §3 principle 2). Determinism rules (ARCHITECTURE.md §6):
+
+* every side effect or read of mutable state (LLM calls, literature lookups, event writes, file
+  writes, budget / control / question reads) happens inside ``await ctx.step(name, fn, ...)``;
+* step results are JSON-safe dicts / lists; the pipeline only branches on step results, ``ctx.now()``
+  and answers from ``ctx.wait_for_answer``;
+* parallel work is one ``asyncio.gather`` over *single* steps created in a fixed order (explorers,
+  literature lookups, critics, judges, reasoning verifiers) — never over multi-step coroutines;
+* every event write passes an idempotency key ``<job>:a<attempt>:<step>[:<item>]`` (``attempt`` =
+  number of resumes of the job), so a step that runs twice writes once and a resumed job never
+  collides with an earlier attempt.
+
+Step names are unique within one run (they embed the round, the point id and the item index), so a
+recorded run can be replayed step by step.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+from collections.abc import Awaitable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+from rapidfuzz import fuzz
+
+from orange_core.errors import BudgetExceeded, OrangeError
+from orange_core.events import Actor, NewEvent
+from orange_core.explore import events as xev
+from orange_core.explore.contracts import (
+    AnalyzeParams,
+    AnalyzeResult,
+    ExploreParams,
+    ExploreResult,
+    ScanParams,
+    ScanResult,
+    VerifyParams,
+    VerifyResult,
+)
+from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
+from orange_core.explore.jobs import allowed_transition
+from orange_core.explore.report import finding_text, render_explore_report, report_relpath
+from orange_core.explore.schemas import (
+    CompletedCard,
+    DirectionAnalysis,
+    ExplorerCards,
+    JudgeScores,
+    NoveltyScreen,
+    ReasoningVerdict,
+    ScanSynthesis,
+)
+from orange_core.explore.services import ExploreServices
+from orange_core.i18n import t
+from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
+from orange_core.literature import LiteratureError, build_queries, cheap_novelty_candidates
+from orange_core.points import Action, InvalidTransition, PointStatus
+from orange_core.points.scoring import (
+    ANCHORS,
+    classify_verification,
+    passes_ranking_gates,
+    pre_gate_failures,
+)
+from orange_core.runtime_api import (
+    AgentCall,
+    AgentResult,
+    ModelRef,
+    ModelUnavailable,
+    NeedsInput,
+    RuntimeFailure,
+)
+from orange_core.shared_types import Dimension, EvidenceType, WorkRef
+
+__all__ = [
+    "DEDUPE_THRESHOLD",
+    "KNOWN_PERSPECTIVES",
+    "LlmSpec",
+    "analyze_direction_pipeline",
+    "dedupe_cards",
+    "explore_pipeline",
+    "sanitize_screen",
+    "scan_pipeline",
+    "ucb_score",
+    "verify_pipeline",
+]
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+KNOWN_PERSPECTIVES: tuple[str, ...] = ("gap", "transfer", "data")
+#: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
+DEDUPE_THRESHOLD = 85.0
+MAX_ROUNDS_CAP = 50
+LLM_ATTEMPTS = 2
+SCAN_WORKS = 20
+CARD_WORKS = 10
+VERIFY_WORKS = 15
+#: Queued points verified per round on top of ``top_k`` (user-added / selected points).
+VERIFY_EXTRA_PER_ROUND = 3
+MAX_VERIFY_FAILURES = 3
+KNOWN_POINTS_IN_CONTEXT = 40
+FINDINGS_IN_CONTEXT = 20
+_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
+_DIMS = ("N", "S", "F", "V", "C")
+
+
+class _Blocked(Exception):
+    """Internal: the pipeline cannot continue until the user acts (result already prepared)."""
+
+    def __init__(self, reason: str, question_ids: Sequence[str] = ()) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.question_ids = list(question_ids)
+
+
+#: Blocks that no answer can lift: the job fails with this error code.
+_FATAL_BLOCKS: dict[str, str] = {
+    "direction_missing": "direction.empty",
+    "no_subdirections": "direction.no_subdirections",
+    "direction_unclear": "direction.unclear",
+}
+
+
+class _StepFailed(OrangeError):
+    """Internal: a required LLM step failed after its retries."""
+
+    code = "explore.step_failed"
+
+
+# ============================================================================================
+# pure helpers (public ones are tested directly)
+# ============================================================================================
+
+
+def _dedupe_text(title: str, hypothesis: str) -> str:
+    return f"{title} {hypothesis}".casefold()
+
+
+def dedupe_cards(
+    cards: Sequence[dict[str, Any]],
+    existing: Sequence[dict[str, Any]],
+    *,
+    threshold: float = DEDUPE_THRESHOLD,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Drop cards whose ``title + hypothesis`` is a near duplicate (rapidfuzz ``token_set_ratio`` ≥
+    ``threshold``) of an existing point / negative-memory item (``{id, title, hypothesis}``) or of an
+    earlier card of the same round. Returns ``(kept, dropped)``; dropped entries are
+    ``{"card", "duplicate_of", "similarity"}`` where ``duplicate_of`` is a point id or ``round:<n>``."""
+    pool = [(str(e.get("id")), _dedupe_text(str(e.get("title", "")), str(e.get("hypothesis", "")))) for e in existing]
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    for index, entry in enumerate(cards):
+        card = entry["card"]
+        text = _dedupe_text(card.get("title", ""), card.get("hypothesis", ""))
+        best: tuple[float, str] | None = None
+        for ref, other in pool:
+            score = fuzz.token_set_ratio(text, other)
+            if score >= threshold and (best is None or score > best[0]):
+                best = (score, ref)
+        if best is not None:
+            dropped.append({**entry, "duplicate_of": best[1], "similarity": round(best[0], 1)})
+            continue
+        kept.append(entry)
+        pool.append((f"round:{index}", text))
+    return kept, dropped
+
+
+def sanitize_screen(output: dict[str, Any], allowed: set[str]) -> tuple[dict[str, Any], list[str]]:
+    """Keep only work keys from the retrieved set (anti-hallucination, EXPLORE-PIPELINE §2.5).
+    ``refuted_by`` citing an unknown key is ignored; if the model's 0 rested on it, the score becomes
+    2 (no verifiable evidence either way). Returns ``(clean, discarded_keys)``."""
+    discarded: list[str] = []
+    closest: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in output.get("closest") or []:
+        key = str(item.get("key") or "").strip()
+        if key in allowed and key not in seen:
+            seen.add(key)
+            closest.append({"key": key, "differences": dict(item.get("differences") or {})})
+        elif key and key not in allowed:
+            discarded.append(key)
+    n_score = int(output.get("n_score", 0))
+    refuted = output.get("refuted_by")
+    refuted = str(refuted).strip() if refuted else None
+    if refuted and refuted not in allowed:
+        discarded.append(refuted)
+        refuted = None
+        if n_score == 0:
+            n_score = 2
+    if refuted:
+        n_score = 0
+    return (
+        {"n_score": n_score, "refuted_by": refuted, "closest": closest, "rationale": output.get("rationale", "")},
+        list(dict.fromkeys(discarded)),
+    )
+
+
+def ucb_score(composite: float | None, round_no: int, rounds_considered: int, c: float) -> float:
+    """``composite/100 + c * sqrt(ln(R+1) / (1 + rounds_considered))`` (EXPLORE-PIPELINE §2.8)."""
+    base = (composite or 0.0) / 100.0
+    return base + c * math.sqrt(math.log(round_no + 1) / (1 + max(0, rounds_considered)))
+
+
+def _clean_evidence(items: Iterable[str], allowed: set[str]) -> list[str]:
+    out: list[str] = []
+    for item in items:
+        keys = {k.rstrip(".") for k in _KEY_RE.findall(item)}
+        if any(k not in allowed for k in keys):
+            continue  # cites a work that was not retrieved
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _mean(values: Sequence[float]) -> float:
+    return round(sum(values) / len(values), 6) if values else 0.0
+
+
+def _build_scores(
+    judgements: Sequence[dict[str, Any]], *, n_cap: int | None, allowed: set[str]
+) -> dict[str, Any] | None:
+    """Aggregate judge outputs into the ``scores`` argument of PointService (``None`` when fewer than
+    3 judges from 2 families answered)."""
+    valid = [j for j in judgements if j.get("output")]
+    families = {j["family"] for j in valid if j.get("family")}
+    if len(valid) < 3 or len(families) < 2:
+        return None
+    scores: dict[str, Any] = {}
+    for dim in _DIMS:
+        judges = []
+        evidence: list[str] = []
+        for j in valid:
+            raw = j["output"][dim]
+            value = float(raw["value"])
+            if dim == "N" and n_cap is not None:
+                value = min(value, float(n_cap))
+            judges.append(
+                {
+                    "model": j["model"],
+                    "family": j.get("family") or "",
+                    "value": value,
+                    "rationale": str(j["output"].get("rationale") or "")[:300],
+                    "prompt_ref": j["prompt_ref"],
+                }
+            )
+            evidence.extend(raw.get("evidence") or [])
+        clean = _clean_evidence(evidence, allowed)[:6] or [f"{dim}: judged on the idea card"]
+        scores[dim] = {"value": _mean([j["value"] for j in judges]), "evidence": clean, "judges": judges}
+    return scores
+
+
+def _capped_n(existing: dict[str, Any], cap: int) -> dict[str, Any] | None:
+    """Existing N score with every judge capped at ``cap`` (``None`` when nothing changes)."""
+    judges = existing.get("judges") or []
+    if not judges or all(float(j["value"]) <= cap for j in judges):
+        return None
+    capped = [{**j, "value": min(float(j["value"]), float(cap))} for j in judges]
+    evidence = [*existing.get("evidence", []), f"N capped at {cap} by the verification novelty re-check"]
+    return {"value": _mean([j["value"] for j in capped]), "evidence": evidence, "judges": capped}
+
+
+def _work_summary(work: Any) -> dict[str, Any]:
+    return {
+        "key": work.key,
+        "title": work.title,
+        "year": work.year,
+        "venue": work.venue,
+        "cited_by": work.cited_by,
+        "url": work.url,
+        "abstract": (work.abstract or "")[:400],
+    }
+
+
+def _works_text(works: Sequence[dict[str, Any]]) -> str:
+    if not works:
+        return "No works were retrieved."
+    lines = []
+    for w in works:
+        meta = ", ".join(str(x) for x in (w.get("year"), w.get("venue")) if x)
+        if isinstance(w.get("cited_by"), int):
+            meta = f"{meta}; cited by {w['cited_by']}" if meta else f"cited by {w['cited_by']}"
+        line = f"[{w['key']}] {w.get('title', '')}" + (f" ({meta})" if meta else "")
+        if w.get("abstract"):
+            line += f"\n    {w['abstract']}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _card_text(card: dict[str, Any]) -> str:
+    parts = [
+        ("Title", card.get("title")),
+        ("Problem", card.get("problem")),
+        ("Hypothesis", card.get("hypothesis")),
+        ("Motivation", card.get("motivation")),
+        ("Method", card.get("method")),
+        ("Datasets", ", ".join(card.get("datasets") or [])),
+        ("Claimed delta", card.get("claimed_delta")),
+        ("Validation idea", card.get("validation_idea")),
+        ("Risks", "; ".join(card.get("risks") or [])),
+    ]
+    return "\n".join(f"{label}: {value}" for label, value in parts if value)
+
+
+def _n_anchors() -> str:
+    return "\n".join(f"- {i}: {text}" for i, text in enumerate(ANCHORS[Dimension.N]))
+
+
+def _work_ref(work: dict[str, Any], differences: dict[str, str] | None = None) -> dict[str, Any]:
+    return WorkRef(
+        key=work["key"],
+        title=work.get("title") or work["key"],
+        year=work.get("year"),
+        venue=work.get("venue"),
+        url=work.get("url"),
+        verified=True,  # comes from a real literature lookup in this run
+        differences={k: v for k, v in (differences or {}).items() if v},
+    ).model_dump(mode="json")
+
+
+async def _gather(aws: Sequence[Awaitable[T]]) -> list[T]:
+    """Await steps started in a fixed order; re-raise the first failure (in list order) after all ended."""
+    results = await asyncio.gather(*aws, return_exceptions=True)
+    for r in results:
+        if isinstance(r, BaseException):
+            raise r
+    return list(results)  # type: ignore[arg-type]
+
+
+# ============================================================================================
+# step functions (run inside ctx.step; module-level so they are easy to reason about)
+# ============================================================================================
+
+
+@dataclass(frozen=True)
+class LlmSpec:
+    """Everything an LLM step needs; the call is built *inside* the step (prompt files and routing
+    are read there)."""
+
+    role: str
+    prompt_id: str
+    vars: dict[str, Any]
+    output_type: type[BaseModel]
+    stage: str
+    idem: str
+    job_id: str | None = None
+    point_id: str | None = None
+    allow_needs_input: bool = False
+    model_override: str | None = None
+
+
+def _result_payload(s: ExploreServices, result: AgentResult[Any]) -> dict[str, Any]:
+    return {
+        "output": result.output.model_dump(mode="json") if result.output is not None else None,
+        "needs_input": result.needs_input.model_dump(mode="json") if result.needs_input is not None else None,
+        "model": result.model.ref,
+        "family": s.family_of(result.model) or "",
+        "prompt_ref": result.prompt_ref,
+        "trace_id": result.trace_id,
+        "cost_usd": result.usage.cost_usd,
+    }
+
+
+async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
+    """Run one structured call through the metered runtime. Runtime failures are retried once and
+    then returned as ``{"error": {...}}`` (the pipeline decides); budget and routing errors raise."""
+    attribution = s.attribution(spec.role, stage=spec.stage, job_id=spec.job_id, point_id=spec.point_id)
+    last: RuntimeFailure | None = None
+    for attempt in range(LLM_ATTEMPTS):
+        call: AgentCall[Any] = s.make_call(
+            spec.role,
+            spec.prompt_id,
+            spec.vars,
+            spec.output_type,
+            attribution=attribution,
+            allow_needs_input=spec.allow_needs_input,
+            model_override=spec.model_override,
+            metadata={"idem": spec.idem if attempt == 0 else f"{spec.idem}#retry{attempt}"},
+        )
+        try:
+            result = await s.runtime.run(call)
+        except ModelUnavailable as exc:
+            last = exc
+            break
+        except RuntimeFailure as exc:
+            last = exc
+            log.warning("%s (%s) failed: %s", spec.prompt_id, spec.role, exc.code)
+            continue
+        if result.output is None and result.needs_input is None:
+            last = RuntimeFailure("empty agent result")
+            continue
+        return _result_payload(s, result)
+    assert last is not None
+    return {"error": {"code": last.code, "message": last.message}, "model": None, "family": ""}
+
+
+def _start_job(s: ExploreServices, job_id: str) -> dict[str, Any]:
+    if not s.jobs.exists(job_id):
+        return {"has_job": False, "attempt": 0, "rounds_completed": 0, "progress": {}, "terminal": None}
+    job = s.jobs.get(job_id)
+    attempt = job.resumes
+    if job.state in (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED):
+        return {"has_job": True, "attempt": attempt, "terminal": job.state.value, "rounds_completed": 0, "progress": {}}
+    s.jobs.set_state(job_id, JobState.RUNNING, actor=Actor.system("explore"), idem=f"{job_id}:a{attempt}:start")
+    return {
+        "has_job": True,
+        "attempt": attempt,
+        "rounds_completed": job.rounds_completed,
+        "progress": dict(job.progress),
+        "terminal": None,
+    }
+
+
+def _set_job_state(
+    s: ExploreServices, job_id: str, state: str, reason: str | None, error: str | None, idem: str
+) -> str:
+    if not s.jobs.exists(job_id):
+        return state
+    current = s.jobs.get(job_id).state
+    if current.value == state:
+        return state
+    if not allowed_transition(current, state):
+        return current.value
+    s.jobs.set_state(job_id, state, reason=reason, error=error, actor=Actor.system("explore"), idem=idem)
+    return state
+
+
+def _write_progress(s: ExploreServices, job_id: str, progress: dict[str, Any], idem: str) -> None:
+    if not s.jobs.exists(job_id):
+        return
+    status = s.budget.status("job", job_id)
+    data = {
+        **progress,
+        "spent": round(status.spent, 4),
+        "budget": None if status.limit is None else round(status.limit, 4),
+        "currency": status.currency,
+        "open_questions": len(s.questions.list()),
+    }
+    s.jobs.progress(job_id, data, state=s.jobs.get(job_id).state, idem=idem)
+
+
+def _control(s: ExploreServices, job_id: str) -> str:
+    return s.jobs.control_of(job_id).value if s.jobs.exists(job_id) else "run"
+
+
+def _read_direction(s: ExploreServices) -> dict[str, Any]:
+    view = s.direction.get()
+    return {
+        "text": view.text,
+        "sha": view.text_sha256,
+        "kind": view.kind,
+        "analyzed": view.analyzed,
+        "scanned": view.scanned,
+        "selected": list(view.selected),
+        "scope_question_id": view.scope_question_id,
+        "clarification_questions": dict(view.clarification_questions),
+        "subdirections": [sd.model_dump(mode="json") for sd in view.subdirections],
+    }
+
+
+def _question_state(s: ExploreServices, qid: str) -> dict[str, Any] | None:
+    try:
+        q = s.questions.get(qid)
+    except OrangeError:
+        return None
+    return {"status": q.status.value, "answer": q.answer, "option_index": q.option_index, "blocking": q.blocking}
+
+
+def _explore_settings(s: ExploreServices, params: ExploreParams, start: dict[str, Any], job_id: str) -> dict[str, Any]:
+    cfg = s.workspace.config
+    available = set(s.prompts.ids())
+    explorers = [
+        p for p in dict.fromkeys(cfg.explore.explorers) if p != "complete_card" and f"explorer.{p}" in available
+    ] or list(KNOWN_PERSPECTIVES)
+    progress = start.get("progress") or {}
+    if params.budget is not None:
+        status = s.budget.status("job", job_id)
+        if status.limit_source != "set":
+            s.budget.set_limit(
+                "job", job_id, float(params.budget), cfg.budget.currency, actor=Actor.user(), idem=f"{job_id}:budget"
+            )
+    return {
+        **_common_settings(s, params.depth),
+        "hours": float(params.hours or cfg.explore.max_hours),
+        "max_rounds": max(1, min(int(params.max_rounds or cfg.explore.max_rounds), MAX_ROUNDS_CAP)),
+        "top_k": max(1, int(params.top_k or cfg.explore.top_k)),
+        "explorers": explorers,
+        "cards_per_explorer": int(cfg.explore.cards_per_explorer),
+        "idle_rounds_stop": int(cfg.explore.idle_rounds_stop),
+        "exploration_c": float(cfg.explore.exploration_c),
+        "verify_mode": cfg.points.verify_mode,
+        "start_round": int(start.get("rounds_completed") or 0) + 1,
+        "idle_rounds": int(progress.get("idle_rounds") or 0),
+        "points_added": int(progress.get("points_added") or 0),
+        "points_dropped": int(progress.get("points_dropped") or 0),
+        "budget": params.budget,
+    }
+
+
+def _common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
+    cfg = s.workspace.config
+    return {
+        "depth": str(getattr(depth, "value", depth) or cfg.points.verify_depth),
+        "locale": cfg.locale.agent_language,
+        "currency": cfg.budget.currency,
+        "targets": [{"id": t.id, "priority": t.priority} for t in cfg.venues.targets],
+        "save_threshold": cfg.venues.save_threshold,
+        "constraints": (
+            f"Minimal verification experiment limits: at most {cfg.mve.wall_clock_hours:g} h wall-clock, "
+            f"{cfg.mve.gpu_hours:g} GPU-hours (CPU only if no GPU), {cfg.mve.llm_cost_per_point:g} "
+            f"{cfg.budget.currency} of LLM cost per point; public data subsets or synthetic data only. "
+            f"Verification budget per point: {cfg.budget.per_point_verify:g} {cfg.budget.currency}."
+        ),
+    }
+
+
+def _panel(s: ExploreServices) -> list[dict[str, Any]]:
+    return [{"model": m.ref, "family": s.family_of(m) or ""} for m in s.judge_panel()]
+
+
+def _pick_critic(s: ExploreServices, avoid: list[str]) -> str:
+    return s.pick_model("novelty_critic", avoid_families=avoid).ref
+
+
+def _families(s: ExploreServices, refs: Iterable[str | None]) -> list[str]:
+    out = []
+    for ref in refs:
+        if ref:
+            fam = s.family_of(ref)
+            if fam and fam not in out:
+                out.append(fam)
+    return out
+
+
+def _round_context(s: ExploreServices) -> dict[str, Any]:
+    view = s.direction.get()
+    selected = [sd for sd in view.subdirections if sd.selected]
+    known = [
+        {"id": p.id, "title": p.title, "hypothesis": p.hypothesis}
+        for p in s.points.all()
+        if p.status is not PointStatus.ARCHIVED
+    ]
+    negative = [
+        {"id": n.id, "title": n.title, "hypothesis": n.hypothesis, "reason": n.reason}
+        for n in s.points.negative_memory(include_rejected=True)
+    ]
+    findings = [f.text for f in s.workspace.state.memory.latest(FINDINGS_IN_CONTEXT)]
+    return {
+        "direction": view.text,
+        "clarifications": s.direction.clarifications_text(),
+        "subdirections": [
+            {"id": sd.id, "title": sd.title, "summary": sd.summary} for sd in selected
+        ],
+        "known": known,
+        "negative": negative,
+        "findings": findings,
+    }
+
+
+async def _kb_snippets(s: ExploreServices, text: str) -> str:
+    if s.kb is None:
+        return "none"
+    try:
+        hits = await s.kb.search(text[:500], k=4)
+    except Exception as exc:  # the knowledge base is optional context
+        log.warning("knowledge-base search failed: %s", exc)
+        return "none"
+    lines = [f"- {h.title or h.doc_id}: {' '.join(h.text.split())[:300]}" for h in hits]
+    return "\n".join(lines) or "none"
+
+
+async def _card_literature(s: ExploreServices, queries: list[str], limit: int) -> dict[str, Any]:
+    try:
+        found = await cheap_novelty_candidates(s.literature, queries, per_query=5, limit=limit)
+    except LiteratureError as exc:
+        return {"works": [], "outgoing": [], "errors": {"*": exc.code}}
+    return {
+        "works": [_work_summary(w) for w in found.works],
+        "outgoing": list(found.outgoing_queries),
+        "errors": dict(found.errors),
+    }
+
+
+async def _scan_literature(s: ExploreServices, text: str, year_from: int) -> dict[str, Any]:
+    first = next((line.strip() for line in text.splitlines() if line.strip()), text)
+    queries = build_queries(title=first[:300], problem=text[:2000], max_queries=3).queries
+    sources = ["openalex"] if "openalex" in s.literature.enabled_sources else None
+    collected: dict[str, Any] = {}
+    outgoing: list[str] = []
+    errors: dict[str, str] = {}
+    for query in queries:
+        try:
+            res = await s.literature.search(query, limit=25, sources=sources, year_from=year_from)
+        except LiteratureError as exc:
+            errors[query] = exc.code
+            continue
+        outgoing.append(res.outgoing_query)
+        for w in res.works:
+            collected.setdefault(w.key, w)
+    works = list(collected.values())
+    top_cited = sorted(works, key=lambda w: (-(w.cited_by or 0), w.key))[: SCAN_WORKS * 3 // 4]
+    newest = sorted(works, key=lambda w: (-(w.year or 0), w.key))
+    chosen: dict[str, Any] = {w.key: w for w in top_cited}
+    for w in newest:
+        if len(chosen) >= SCAN_WORKS:
+            break
+        chosen.setdefault(w.key, w)
+    return {"works": [_work_summary(w) for w in chosen.values()], "queries": outgoing, "errors": errors}
+
+
+def _record_findings(s: ExploreServices, job_id: str, rnd: int | None, findings: list[dict[str, Any]], idem: str) -> int:
+    events = []
+    for k, f in enumerate(findings):
+        events.append(
+            NewEvent(
+                type=xev.MEMORY_FINDING_ADDED,
+                actor=Actor.system("explore"),
+                subject=job_id,
+                data={
+                    "text": f["text"],
+                    "kind": f["kind"],
+                    "job_id": job_id,
+                    "round": rnd,
+                    "point_id": f.get("point_id"),
+                    "data": f.get("data") or {},
+                },
+                idem=f"{idem}:{k}",
+            )
+        )
+    if events:
+        s.workspace.commit(events)
+    return len(events)
+
+
+def _finding(kind: str, *, point_id: str | None = None, **data: Any) -> dict[str, Any]:
+    clean = {k: v for k, v in data.items() if v is not None}
+    text = finding_text(kind, clean, kind, "en")
+    return {"kind": kind, "point_id": point_id, "data": clean, "text": text}
+
+
+def _create_candidate(s: ExploreServices, payload: dict[str, Any]) -> dict[str, Any]:
+    idem = payload["idem"]
+    try:
+        point = s.points.create_candidate(
+            payload["draft"],
+            scores=payload["scores"],
+            provenance=payload["provenance"],
+            actor=Actor.agent("explorer"),
+            idem=idem,
+        )
+    except OrangeError as exc:
+        return {"error": exc.code, "message": exc.message}
+    failures = pre_gate_failures(point.scores, refuted=point.refuted_by is not None, ethics_blocked=bool(point.ethics_block))
+    archived = False
+    if failures:
+        if point.status is PointStatus.CANDIDATE:
+            point = s.points.archive(
+                point.id,
+                ",".join(failures),
+                negative_memory=True,
+                actor=Actor.agent("explorer"),
+                idem=f"{idem}:archive",
+            )
+        archived = point.status is PointStatus.ARCHIVED
+    return {"pid": point.id, "failures": failures, "archived": archived}
+
+
+def _select_candidates(s: ExploreServices, rnd: int, top_k: int, c: float) -> dict[str, Any]:
+    rows = []
+    for p in s.points.all():
+        if p.status is not PointStatus.CANDIDATE or not passes_ranking_gates(p):
+            continue
+        score = ucb_score(s.points.primary_score(p), rnd, p.rounds_unselected, c)
+        rows.append((0 if p.pinned else 1, -score, p.id))
+    rows.sort()
+    return {"selected": [pid for _, _, pid in rows[:top_k]], "considered": len(rows)}
+
+
+def _apply_selection(s: ExploreServices, selected: list[str], idem: str) -> dict[str, Any]:
+    for pid in selected:
+        if s.points.get(pid).status is PointStatus.CANDIDATE:
+            s.points.transition(
+                pid, Action.ENQUEUE, actor=Actor.system("explore"), reason="selected", idem=f"{idem}:enqueue:{pid}"
+            )
+    age_idem = f"{idem}:age"
+    s.points.age_candidates(selected, actor=Actor.system("explore"), idem=age_idem)
+    aged = []
+    for p in s.points.all():
+        event = s.workspace.events.get_by_idem(f"{age_idem}:{p.id}")
+        if event is not None and event.type == "point.archived":
+            aged.append({"pid": p.id, "title": p.title})
+    return {"selected": list(selected), "aged_out": aged}
+
+
+def _verification_queue(s: ExploreServices, limit: int) -> list[str]:
+    return [p.id for p in s.points.verification_queue() if not p.flags.failed][:limit]
+
+
+def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
+    if not s.points.exists(pid):
+        return None
+    p = s.points.get(pid)
+    return {
+        "id": p.id,
+        "title": p.title,
+        "problem": p.problem,
+        "hypothesis": p.hypothesis,
+        "motivation": p.motivation,
+        "method": p.method,
+        "claimed_delta": p.claimed_delta,
+        "datasets": list(p.resources.datasets),
+        "validation_idea": p.validation.mve_plan,
+        "risks": list(p.risks),
+        "status": p.status.value,
+        "origin": p.origin.value,
+        "needs_input": p.flags.needs_input,
+        "paused": p.flags.paused,
+        "failed": p.flags.failed,
+        "queries": list(p.provenance.search_queries),
+        "models": list(p.provenance.models),
+        "closest": [w.model_dump(mode="json") for w in p.closest_work],
+        "scores": {d.value: sc.model_dump(mode="json") for d, sc in p.scores.items()},
+        "has_pre_scores": all(Dimension(d) in p.scores for d in _DIMS),
+        "user_inputs": p.user_inputs.model_dump(mode="json") if p.user_inputs else None,
+        "ethics_block": p.ethics_block,
+    }
+
+
+def _point_answers(s: ExploreServices, pid: str) -> str:
+    from orange_core.questions import QuestionStatus
+
+    answered = s.questions.list(QuestionStatus.ANSWERED, point_id=pid)
+    return "\n".join(f"Q: {q.text}\nA: {q.answer}" for q in answered) or "none"
+
+
+def _ask_point_question(
+    s: ExploreServices, pid: str, needs_input: dict[str, Any], job_id: str | None, idem: str
+) -> dict[str, Any]:
+    q = s.questions.from_needs_input(
+        NeedsInput.model_validate(needs_input),
+        point_id=pid,
+        job_id=job_id,
+        stage="verify.complete_card",
+        asked_by="explorer",
+        idem=idem,
+    )
+    return {"question_id": q.id, "blocking": q.blocking, "text": q.text}
+
+
+def _fill_card(s: ExploreServices, pid: str, out: dict[str, Any], idem: str) -> dict[str, Any]:
+    p = s.points.get(pid)
+    patch: dict[str, Any] = {}
+    if not p.hypothesis.strip():
+        patch["hypothesis"] = out["hypothesis"]
+    if not p.method.strip():
+        patch["method"] = out["method"]
+    if not p.problem.strip() and out.get("problem"):
+        patch["problem"] = out["problem"]
+    if not p.resources.datasets and out.get("datasets"):
+        patch["resources"] = {**p.resources.model_dump(mode="json"), "datasets": out["datasets"]}
+    if not p.validation.mve_plan and out.get("validation_idea"):
+        patch["validation"] = {**p.validation.model_dump(mode="json"), "mve_plan": out["validation_idea"]}
+    if out.get("search_queries"):
+        prov = p.provenance.model_dump(mode="json")
+        prov["search_queries"] = list(dict.fromkeys([*prov["search_queries"], *out["search_queries"]]))
+        patch["provenance"] = prov
+    if patch:
+        s.points.update_fields(pid, patch, actor=Actor.agent("explorer"), idem=idem)
+    return {"filled": sorted(patch)}
+
+
+def _begin_verification(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
+    p = s.points.get(pid)
+    if p.status is PointStatus.QUEUED:
+        try:
+            p = s.points.transition(pid, Action.START_VERIFY, actor=Actor.agent("verifier"), idem=idem) or p
+        except InvalidTransition as exc:
+            return {"error": exc.reason, "status": p.status.value}
+    if p.status is not PointStatus.VERIFYING:
+        return {"error": "not_queued", "status": p.status.value}
+    return {"status": p.status.value}
+
+
+def _abort_verification(s: ExploreServices, pid: str, reason: str, idem: str) -> dict[str, Any]:
+    p = s.points.get(pid)
+    if p.status is PointStatus.VERIFYING:
+        s.points.transition(pid, Action.ABORT, actor=Actor.agent("verifier"), reason=reason, idem=idem)
+    p = s.points.get(pid)
+    failures = sum(1 for h in p.history if h.action == Action.ABORT.value and h.reason == "verification_error")
+    failed = False
+    if reason == "verification_error" and failures >= MAX_VERIFY_FAILURES and not p.flags.failed:
+        s.points.set_flag(pid, "failed", True, "verification_error", actor=Actor.agent("verifier"), idem=f"{idem}:failed")
+        failed = True
+    return {"failures": failures, "failed": failed or p.flags.failed}
+
+
+async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str, Any]:
+    from orange_core.venues.assess import assess_point
+    from orange_core.venues.errors import VenueAssessmentFailed, VenueNotFound
+
+    try:
+        profile = s.venues.get(payload["target"])
+    except VenueNotFound:
+        return {"error": "venue.not_found"}
+    runtime = _IdemRuntime(s.runtime, payload["idem"])
+    extra = [ModelRef.parse(m) for m in payload.get("extra_models") or []]
+
+    def router(role: str) -> list[ModelRef]:
+        models = s.router_fn(role)
+        return models + [m for m in extra if m not in models]
+
+    attribution = s.attribution(
+        "venue_assessor", stage="venue_assess", job_id=payload.get("job_id"), point_id=payload.get("point_id")
+    )
+    try:
+        verdict = await assess_point(
+            runtime, router, payload["point"], profile, locale=payload["locale"], attribution=attribution, prompts=s.prompts
+        )
+    except BudgetExceeded:
+        raise
+    except (VenueAssessmentFailed, RuntimeFailure, OrangeError) as exc:
+        return {"error": exc.code}
+    return {"verdict": verdict.model_dump(mode="json")}
+
+
+class _IdemRuntime:
+    """Gives every call an idempotency key ``<prefix>#<n>`` (calls made inside one step, e.g. the venue
+    assessor's judges), so a re-executed step is not charged twice."""
+
+    def __init__(self, inner: Any, prefix: str) -> None:
+        self.inner = inner
+        self.prefix = prefix
+        self.count = 0
+
+    def describe(self) -> dict[str, Any]:
+        return self.inner.describe()
+
+    async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
+        self.count += 1
+        call = call.model_copy(update={"metadata": {**call.metadata, "idem": f"{self.prefix}#{self.count}"}})
+        return await self.inner.run(call)
+
+
+def _finish_point(s: ExploreServices, pid: str, payload: dict[str, Any]) -> dict[str, Any]:
+    idem = payload["idem"]
+    p = s.points.get(pid)
+    if p.status is PointStatus.VERIFYING and p.validation.kind.value != "reasoning":
+        validation = {**p.validation.model_dump(mode="json"), "kind": "reasoning"}
+        s.points.update_fields(pid, {"validation": validation}, actor=Actor.agent("verifier"), idem=f"{idem}:plan")
+    p = s.points.get(pid)
+    if p.status is PointStatus.VERIFYING:
+        s.points.finish_verification(
+            pid,
+            payload["outcome"],
+            evidence_type=EvidenceType.REASONING,
+            scores=payload.get("scores") or None,
+            reasoning_reviews=payload.get("reviews") or None,
+            refuted_by=payload.get("refuted_by"),
+            verdicts=payload.get("verdicts") or None,
+            upgrade_experiment=payload.get("upgrade") or None,
+            reason=payload.get("reason"),
+            actor=Actor.agent("verifier"),
+            idem=idem,
+        )
+    return {"outcome": payload["outcome"]}
+
+
+def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem: str) -> str:
+    from orange_core.explore.direction import atomic_write_text
+
+    rel = report_relpath(job_id)
+    text = render_explore_report(
+        s,
+        job_id,
+        outcome=payload["outcome"],
+        reason=payload.get("reason"),
+        rounds=payload.get("rounds", 0),
+        dropped=payload.get("dropped", []),
+        locale=payload["locale"],
+        started_at=payload.get("started_at"),
+        finished_at=payload.get("finished_at"),
+    )
+    atomic_write_text(s.workspace.root / rel, text)
+    s.workspace.commit(
+        NewEvent(
+            type=xev.REPORT_GENERATED,
+            actor=Actor.agent("reporter"),
+            subject=job_id,
+            data={
+                "path": rel,
+                "sha256": sha256_text(text),
+                "job_id": job_id,
+                "points": payload.get("points", 0),
+                "kind": payload.get("kind", "explore"),
+            },
+            idem=idem,
+        )
+    )
+    return rel
+
+
+def _cancel_job(s: ExploreServices, job_id: str, idem: str) -> None:
+    _set_job_state(s, job_id, JobState.CANCELLED.value, "user", None, idem)
+    try:
+        s.questions.cancel_open("job_cancelled", Actor.system("explore"), job_id=job_id)
+    except OrangeError as exc:  # pragma: no cover - defensive
+        log.warning("could not cancel the questions of %s: %s", job_id, exc.code)
+
+
+# ============================================================================================
+# run context
+# ============================================================================================
+
+
+@dataclass
+class _Acc:
+    """Everything the pipeline learned so far (built only from step results)."""
+
+    rounds: int = 0
+    points_added: list[str] = field(default_factory=list)
+    points_verified: list[str] = field(default_factory=list)
+    negative: list[str] = field(default_factory=list)
+    """Points created this run and archived at once (failed pre-gates)."""
+    outcomes: dict[str, str] = field(default_factory=dict)
+    dropped: list[dict[str, Any]] = field(default_factory=list)
+    added_count: int = 0
+    dropped_count: int = 0
+    idle_rounds: int = 0
+    question_ids: list[str] = field(default_factory=list)
+    verdicts: list[str] = field(default_factory=list)
+    stop_reason: str | None = None
+    started_at: str | None = None
+    settings: dict[str, Any] = field(default_factory=dict)
+
+
+class _Run:
+    def __init__(self, ctx: JobContext, s: ExploreServices, job_id: str, kind: str) -> None:
+        self.ctx = ctx
+        self.s = s
+        self.job_id = job_id
+        self.kind = kind
+        self.attempt = 0
+        self.has_job = False
+        self.acc = _Acc()
+        self.max_rounds = 0
+        self.round = 0
+
+    @property
+    def prefix(self) -> str:
+        return f"{self.job_id}:a{self.attempt}"
+
+    def idem(self, *parts: Any) -> str:
+        return ":".join([self.prefix, *(str(p) for p in parts)])
+
+    async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        return await self.ctx.step(name, fn, *args, **kwargs)
+
+    async def start(self) -> dict[str, Any]:
+        info = await self.step(f"{self.kind}:start", _start_job, self.s, self.job_id)
+        self.attempt = int(info["attempt"])
+        self.has_job = bool(info["has_job"])
+        return info
+
+    @property
+    def locale(self) -> str:
+        return str(self.acc.settings.get("locale") or "en")
+
+    async def set_state(self, name: str, state: JobState, reason: str | None = None, error: str | None = None) -> None:
+        if self.has_job:
+            await self.step(name, _set_job_state, self.s, self.job_id, state.value, reason, error, self.idem(name))
+
+    async def progress(self, name: str, phase: str, *, agents: Sequence[dict[str, str]] = (), verdict: str = "continue") -> None:
+        if not self.has_job:
+            return
+        acc = self.acc
+        data = {
+            "round": self.round,
+            "max_rounds": self.max_rounds,
+            "phase": phase,
+            "agents": list(agents),
+            "points_added": acc.added_count,
+            "points_dropped": acc.dropped_count,
+            "rounds_completed": acc.rounds,
+            "idle_rounds": acc.idle_rounds,
+            "verdict": verdict,
+        }
+        await self.step(f"{name}:progress:{phase}", _write_progress, self.s, self.job_id, data, self.idem(name, "progress", phase))
+
+    async def control(self, name: str) -> None:
+        await self.ctx.checkpoint()
+        control = await self.step(name, _control, self.s, self.job_id)
+        if control == "pause":
+            raise JobPaused("pause requested")
+        if control == "cancel":
+            raise JobCancelled("cancel requested")
+
+    def agent(self, role: str, activity: str) -> dict[str, str]:
+        return {"role": role, "activity": t(f"explore.activity.{activity}", self.locale)}
+
+    async def findings(self, name: str, rnd: int | None, items: list[dict[str, Any]]) -> None:
+        if items:
+            await self.step(name, _record_findings, self.s, self.job_id, rnd, items, self.idem(name))
+
+    async def llm(self, name: str, spec: LlmSpec) -> dict[str, Any]:
+        return await self.step(name, _llm_step, self.s, spec)
+
+    def spec(self, name: str, role: str, prompt_id: str, vars: dict[str, Any], output: type[BaseModel], stage: str, **kw: Any) -> LlmSpec:
+        return LlmSpec(
+            role=role,
+            prompt_id=prompt_id,
+            vars=vars,
+            output_type=output,
+            stage=stage,
+            idem=self.idem(name),
+            job_id=self.job_id,
+            **kw,
+        )
+
+
+async def _guard(run: _Run, body: Any, make_result: Any) -> Any:
+    """Run ``body`` and turn pause / cancel / budget / domain errors into results and job states."""
+    try:
+        return await body()
+    except _Blocked as blocked:
+        if blocked.reason in _FATAL_BLOCKS:
+            code = _FATAL_BLOCKS[blocked.reason]
+            await run.set_state(f"{run.kind}:blocked", JobState.FAILED, blocked.reason, code)
+        elif run.kind == "explore":
+            # nothing is waiting any more (the question was cancelled): resuming asks again
+            await run.set_state(f"{run.kind}:blocked", JobState.PAUSED, f"blocked:{blocked.reason}")
+        else:
+            await run.set_state(f"{run.kind}:blocked", JobState.COMPLETED, blocked.reason)
+        await run.progress(f"{run.kind}:blocked", "blocked", verdict="blocked")
+        return make_result("blocked", blocked.reason, question_ids=blocked.question_ids)
+    except JobCancelled:
+        if run.has_job:
+            await run.step(f"{run.kind}:cancelled", _cancel_job, run.s, run.job_id, run.idem("cancelled"))
+        return make_result("cancelled", "user")
+    except (JobPaused, BudgetExceeded) as exc:
+        reason = "budget" if isinstance(exc, BudgetExceeded) else "user"
+        await run.set_state(f"{run.kind}:paused", JobState.PAUSED, reason)
+        await run.progress(f"{run.kind}:paused", "paused", verdict="paused")
+        if run.kind == "explore" and run.has_job:
+            await _report(run, "paused", reason)
+        return make_result("paused", reason)
+    except OrangeError as exc:
+        log.warning("%s job %s failed: %s (%s)", run.kind, run.job_id, exc.code, exc.message)
+        await run.set_state(f"{run.kind}:failed", JobState.FAILED, exc.code, exc.message[:500])
+        return make_result("failed", exc.code)
+
+
+async def _report(run: _Run, outcome: str, reason: str | None) -> str:
+    acc = run.acc
+    finished = (await run.ctx.now()).isoformat()
+    payload = {
+        "outcome": outcome,
+        "reason": reason,
+        "rounds": acc.rounds,
+        "dropped": acc.dropped,
+        "locale": run.locale,
+        "started_at": acc.started_at,
+        "finished_at": finished,
+        "points": len(acc.points_added),
+        "kind": run.kind,
+    }
+    return await run.step(f"{run.kind}:report:{outcome}", _write_report, run.s, run.job_id, payload, run.idem("report", outcome))
+
+
+# ============================================================================================
+# direction: analyze / scan / wait
+# ============================================================================================
+
+
+async def _wait_question(run: _Run, qid: str, name: str) -> dict[str, Any] | None:
+    """Answer state of ``qid``; waits durably (job ``waiting_input``) while it is open."""
+    state = await run.step(f"{name}:check", _question_state, run.s, qid)
+    if state is None or state["status"] == "cancelled":
+        return None
+    if state["status"] == "answered":
+        return state
+    await run.set_state(f"{name}:waiting", JobState.WAITING_INPUT, f"question:{qid}")
+    await run.progress(name, "waiting", agents=[run.agent("direction_clarifier", "waiting")], verdict="blocked")
+    answer = await run.ctx.wait_for_answer(qid)
+    if answer is None:
+        return None
+    await run.set_state(f"{name}:resumed", JobState.RUNNING)
+    return {"status": "answered", "answer": answer.answer, "option_index": answer.option_index}
+
+
+async def _analyze(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
+    """Clarifier checklist → ``direction.analyzed`` (+ questions). Returns ``{kind, missing,
+    questions}`` or ``{needs_input: qid}``."""
+    s = run.s
+    clar = await run.step(f"{name}:context", lambda: s.direction.clarifications_text())
+    res = await run.llm(
+        f"{name}:llm",
+        run.spec(
+            f"{name}:llm",
+            "direction_clarifier",
+            "direction_clarifier.analyze",
+            {"direction": text, "clarifications": clar},
+            DirectionAnalysis,
+            "direction",
+            allow_needs_input=True,
+        ),
+    )
+    if res.get("error"):
+        raise _StepFailed(f"direction analysis failed: {res['error']['code']}", details=res["error"])
+    if res.get("needs_input"):
+        ni = res["needs_input"]
+        q = await run.step(
+            f"{name}:ask",
+            lambda: s.direction.ask_note(
+                ni["question"], ni["why"], ni.get("options") or [], ni.get("category") or "other",
+                job_id=run.job_id if run.has_job else None, idem=run.idem(name, "ask"),
+            ).id,
+        )
+        return {"needs_input": q}
+    out = res["output"]
+    return await run.step(
+        f"{name}:record",
+        lambda: s.direction.record_analysis(
+            out["checklist"],
+            text_sha256=sha,
+            summary=out.get("summary"),
+            job_id=run.job_id if run.has_job else None,
+            locale=run.locale,
+            idem=run.idem(name, "analyzed", sha[:12]),
+        ),
+    )
+
+
+async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
+    """Deterministic retrieval + LLM synthesis → ``scan.md``, scope question, ``direction.scanned``."""
+    s = run.s
+    now = await run.ctx.now()
+    await run.progress(name, "scanning", agents=[run.agent("direction_clarifier", "scanning")])
+    lit = await run.step(f"{name}:literature", _scan_literature, s, text, now.year - 3)
+    works = lit["works"]
+    allowed = {w["key"] for w in works}
+    targets = ", ".join(t["id"] for t in run.acc.settings.get("targets", [])) or "none given"
+    res = await run.llm(
+        f"{name}:synthesis",
+        run.spec(
+            f"{name}:synthesis",
+            "direction_clarifier",
+            "direction_clarifier.scan_synthesis",
+            {"direction": text, "works": _works_text(works), "targets": targets},
+            ScanSynthesis,
+            "scan",
+        ),
+    )
+    if res.get("error"):
+        raise _StepFailed(f"domain scan synthesis failed: {res['error']['code']}", details=res["error"])
+    out = res["output"]
+    subs = []
+    dropped: list[str] = []
+    for sub in out["subdirections"]:
+        keys = [k for k in sub.get("key_works") or [] if k in allowed]
+        dropped += [k for k in sub.get("key_works") or [] if k not in allowed]
+        subs.append({**sub, "key_works": keys})
+    if dropped:
+        log.info("scan: dropped %d work key(s) that were not retrieved: %s", len(dropped), dropped)
+    return await run.step(
+        f"{name}:record",
+        lambda: s.direction.record_scan(
+            subs,
+            text_sha256=sha,
+            job_id=run.job_id if run.has_job else None,
+            queries=lit["queries"],
+            works=works,
+            dropped_keys=list(dict.fromkeys(dropped)),
+            overview=out.get("overview", ""),
+            locale=run.locale,
+            idem=run.idem(name, "scanned", sha[:12]),
+        ),
+    )
+
+
+async def _direction_gate(run: _Run) -> dict[str, Any]:
+    """Make sure the direction is analysed, clarified (detailed) or narrowed to sub-directions
+    (coarse) before layer 1. Raises :class:`_Blocked` when it cannot continue."""
+    s = run.s
+    d = await run.step("dir:read", _read_direction, s)
+    if not (d["text"] or "").strip() or not d["sha"]:
+        raise _Blocked("direction_missing")
+    text, sha = d["text"], d["sha"]
+    kind = d["kind"] if d["analyzed"] else None
+    questions = dict(d["clarification_questions"]) if d["analyzed"] else {}
+    if kind is None:
+        await run.progress("dir", "clarifying", agents=[run.agent("direction_clarifier", "clarifying")])
+        for attempt in range(2):
+            res = await _analyze(run, text, sha, f"dir:analyze{attempt}")
+            if "needs_input" not in res:
+                kind, questions = res["kind"], dict(res["questions"])
+                break
+            qid = res["needs_input"]
+            run.acc.question_ids.append(qid)
+            if await _wait_question(run, qid, f"dir:note{attempt}") is None:
+                raise _Blocked("question_unanswered", [qid])
+            await run.step(
+                f"dir:note{attempt}:sync",
+                lambda a=attempt: s.direction.sync_clarifications(locale=run.locale, idem_prefix=run.idem("dir", f"note{a}")),
+            )
+        if kind is None:
+            raise _Blocked("direction_unclear", run.acc.question_ids)
+    if kind == "coarse":
+        if not (d["scanned"] and d["selected"]):
+            scope_qid = d["scope_question_id"] if d["scanned"] else None
+            if not d["scanned"]:
+                scan = await _scan(run, text, sha, "dir:scan")
+                scope_qid = scan["question_id"]
+            if not scope_qid:
+                raise _Blocked("no_subdirections")
+            run.acc.question_ids.append(scope_qid)
+            answer = await _wait_question(run, scope_qid, "dir:scope")
+            if answer is None:
+                raise _Blocked("scope_unanswered", [scope_qid])
+            await run.step(
+                "dir:scope:apply",
+                lambda: s.direction.apply_scope_answer(
+                    answer.get("answer") or "",
+                    answer.get("option_index"),
+                    question_id=scope_qid,
+                    idem=run.idem("dir", "scope", "selected"),
+                ),
+            )
+    else:
+        for item in CHECKLIST_ITEMS:
+            qid = questions.get(item)
+            if not qid:
+                continue
+            run.acc.question_ids.append(qid)
+            if await _wait_question(run, qid, f"dir:clarify:{item}") is None:
+                raise _Blocked("question_unanswered", [qid])
+        if questions:
+            await run.step(
+                "dir:clarified",
+                lambda: s.direction.sync_clarifications(locale=run.locale, idem_prefix=run.idem("dir")),
+            )
+    return {"kind": kind}
+
+
+# ============================================================================================
+# verification (shared by explore and verify jobs)
+# ============================================================================================
+
+
+async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str) -> str:
+    s = run.s
+    answers = await run.step(f"{tag}:answers", _point_answers, s, pid)
+    direction = await run.step(f"{tag}:direction", lambda: s.direction.read_text() or "none")
+    user = snap.get("user_inputs") or {}
+    res = await run.llm(
+        f"{tag}:complete",
+        run.spec(
+            f"{tag}:complete",
+            "explorer",
+            "explorer.complete_card",
+            {
+                "direction": direction,
+                "idea": user.get("idea") or snap["problem"] or snap["title"],
+                "card": _card_text(snap),
+                "papers": ", ".join(user.get("papers") or []) or "none",
+                "answers": answers,
+            },
+            CompletedCard,
+            "complete_card",
+            point_id=pid,
+            allow_needs_input=True,
+        ),
+    )
+    if res.get("error"):
+        return "error"
+    if res.get("needs_input"):
+        q = await run.step(
+            f"{tag}:ask", _ask_point_question, s, pid, res["needs_input"], run.job_id if run.has_job else None, run.idem(tag, "ask")
+        )
+        run.acc.question_ids.append(q["question_id"])
+        await run.findings(
+            f"{tag}:ask:findings",
+            run.round or None,
+            [_finding("needs_input", point_id=pid, pid=pid, question=q["question_id"])],
+        )
+        return "needs_input"
+    await run.step(f"{tag}:fill", _fill_card, s, pid, res["output"], run.idem(tag, "fill"))
+    return "ok"
+
+
+async def _verify_point(run: _Run, pid: str, tag: str) -> str:
+    """Quick verification of one queued point (EXPLORE-PIPELINE §3); returns the outcome."""
+    s = run.s
+    st = run.acc.settings
+    snap = await run.step(f"{tag}:load", _load_point, s, pid)
+    if snap is None:
+        return "not_found"
+    if snap["status"] not in ("queued", "verifying") or snap["needs_input"] or snap["paused"] or snap["failed"]:
+        return "skipped"
+    if not snap["hypothesis"].strip() or not snap["method"].strip():
+        completed = await _complete_card(run, pid, snap, tag)
+        if completed != "ok":
+            return completed
+        snap = await run.step(f"{tag}:reload", _load_point, s, pid)
+    began = await run.step(f"{tag}:begin", _begin_verification, s, pid, run.idem(tag, "begin"))
+    if began.get("error"):
+        return "skipped"
+    try:
+        return await _verify_body(run, pid, snap, st, tag)
+    except BudgetExceeded:
+        await run.step(f"{tag}:abort", _abort_verification, s, pid, "budget", run.idem(tag, "abort"))
+        raise
+
+
+async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, Any], tag: str) -> str:
+    s = run.s
+    job = run.job_id if run.has_job else None
+    depth = st["depth"]
+    queries = list(snap["queries"][:4])
+    queries += build_queries(title=snap["title"], problem=snap["problem"], method=snap["method"], max_queries=3).queries
+    queries += [w["title"] for w in snap["closest"][:3]]
+    queries = list(dict.fromkeys(q for q in queries if q))
+    lit = await run.step(f"{tag}:lit", _card_literature, s, queries, VERIFY_WORKS)
+    works = lit["works"]
+    allowed = {w["key"] for w in works}
+    by_key = {w["key"]: w for w in works}
+    critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, snap["models"]))
+    card = _card_text(snap)
+    screen_res = await run.llm(
+        f"{tag}:screen",
+        run.spec(
+            f"{tag}:screen",
+            "novelty_critic",
+            "novelty_critic.screen",
+            {"card": card, "works": _works_text(works), "n_anchors": _n_anchors()},
+            NoveltyScreen,
+            "verify",
+            point_id=pid,
+            model_override=critic,
+        ),
+    )
+    panel = st["panel"]
+    findings: list[dict[str, Any]] = []
+    if screen_res.get("error"):
+        await run.step(f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort"))
+        return "error"
+    screen, discarded = sanitize_screen(screen_res["output"], allowed)
+    if discarded:
+        findings.append(_finding("hallucinated_keys", point_id=pid, count=len(discarded), title=snap["title"]))
+    n_cap = 0 if screen["refuted_by"] else int(screen["n_score"])
+    novelty_text = f"n_score={screen['n_score']}; refuted_by={screen['refuted_by'] or 'none'}; {screen['rationale']}"
+
+    # scores: existing pre-verification scores (N capped by the re-check) or a fresh panel
+    score_update: dict[str, Any] = {}
+    scores_now: dict[str, float] = {k: float(v["value"]) for k, v in snap["scores"].items()}
+    if snap["has_pre_scores"]:
+        capped = _capped_n(snap["scores"]["N"], n_cap)
+        if capped is not None:
+            score_update["N"] = capped
+            scores_now["N"] = capped["value"]
+    else:
+        judge_specs = []
+        for j, member in enumerate(panel):
+            name = f"{tag}:judge:{j}"
+            judge_specs.append(
+                run.llm(
+                    name,
+                    run.spec(
+                        name,
+                        "judge",
+                        f"judge.score_v{j % 3 + 1}",
+                        {"card": card, "novelty": novelty_text, "works": _works_text(works), "constraints": st["constraints"]},
+                        JudgeScores,
+                        "score",
+                        point_id=pid,
+                        model_override=member["model"],
+                    ),
+                )
+            )
+        judged = await _gather(judge_specs)
+        judgements = [
+            {**r, "family": r.get("family") or member["family"], "model": r.get("model") or member["model"]}
+            for r, member in zip(judged, panel, strict=True)
+        ]
+        built = _build_scores(judgements, n_cap=n_cap, allowed=allowed)
+        if built is None:
+            await run.step(f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort"))
+            return "error"
+        score_update = built
+        scores_now = {k: v["value"] for k, v in built.items()}
+
+    # reasoning verification by >= 2 model families (3 for deep)
+    verifiers: list[dict[str, Any]] = []
+    for member in panel:
+        if member["family"] and member["family"] not in {v["family"] for v in verifiers}:
+            verifiers.append(member)
+    verifiers = verifiers[: 3 if depth == "deep" else 2]
+    await run.progress(tag, "verifying", agents=[run.agent("judge", "reasoning")])
+    reason_calls = []
+    for k, member in enumerate(verifiers):
+        name = f"{tag}:reason:{k}"
+        reason_calls.append(
+            run.llm(
+                name,
+                run.spec(
+                    name,
+                    "judge",
+                    "judge.reasoning_verify",
+                    {
+                        "card": card,
+                        "works": _works_text(works),
+                        "scores": ", ".join(f"{d}={scores_now[d]:.1f}" for d in _DIMS if d in scores_now) or "none",
+                        "novelty": novelty_text,
+                        "mve_limits": st["constraints"],
+                    },
+                    ReasoningVerdict,
+                    "verify",
+                    point_id=pid,
+                    model_override=member["model"],
+                ),
+            )
+        )
+    reasoned = await _gather(reason_calls)
+    reviews = []
+    upgrades: list[tuple[int, str]] = []
+    for r, member in zip(reasoned, verifiers, strict=True):
+        if r.get("error") or not r.get("output"):
+            continue
+        out = r["output"]
+        links = [link for link in out.get("literature_chain") or [] if link.get("key") in allowed]
+        dropped_links = len(out.get("literature_chain") or []) - len(links)
+        if dropped_links:
+            findings.append(_finding("hallucinated_keys", point_id=pid, count=dropped_links, title=snap["title"]))
+        reviews.append(
+            {
+                "model": r.get("model") or member["model"],
+                "family": r.get("family") or member["family"],
+                "passed": bool(out["passes"]),
+                "rationale": out["argument"][:500],
+            }
+        )
+        if (out.get("upgrade_experiment") or "").strip():
+            upgrades.append((0 if out["passes"] else 1, out["upgrade_experiment"].strip()))
+    upgrade = min(upgrades, key=lambda u: u[0])[1] if upgrades else ""
+    if len({r["family"] for r in reviews}) < 2:
+        await run.step(f"{tag}:abort", _abort_verification, s, pid, "verification_error", run.idem(tag, "abort"))
+        return "error"
+
+    refuted_ref = _work_ref(by_key[screen["refuted_by"]]) if screen["refuted_by"] else None
+    from orange_core.points import ReasoningReview
+
+    review_models = [ReasoningReview.model_validate(r) for r in reviews]
+    dims = {Dimension(k): v for k, v in scores_now.items()}
+    ethics = bool(snap.get("ethics_block"))
+    provisional = classify_verification(
+        dims,
+        evidence_type=EvidenceType.REASONING,
+        meets_save_rule=True,
+        reasoning_reviews=review_models,
+        refuted=refuted_ref is not None,
+        ethics_blocked=ethics,
+    )
+    verdicts: list[dict[str, Any]] = []
+    meets = True
+    venue_failed = False
+    targets = st["targets"]
+    if provisional.outcome is PointStatus.VERIFIED and targets:
+        await run.progress(tag, "assessing", agents=[run.agent("venue_assessor", "assessing")])
+        chosen = targets if depth == "deep" else _primary_targets(targets)
+        point_like = {
+            "id": pid,
+            "title": snap["title"],
+            "problem": snap["problem"],
+            "hypothesis": snap["hypothesis"],
+            "method": snap["method"],
+            "claimed_increment": snap["claimed_delta"],
+            "scores": scores_now,
+            "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in screen["closest"]] or snap["closest"],
+            "evidence_type": "reasoning",
+        }
+        extra = [m["model"] for m in panel] if depth == "deep" else []
+        for k, target in enumerate(chosen):
+            name = f"{tag}:venue:{k}"
+            res = await run.step(
+                name,
+                _assess_venue,
+                s,
+                {
+                    "target": target["id"],
+                    "point": point_like,
+                    "locale": run.locale,
+                    "job_id": job,
+                    "point_id": pid,
+                    "idem": run.idem(name),
+                    "extra_models": extra,
+                },
+            )
+            if res.get("verdict"):
+                verdicts.append(res["verdict"])
+            else:
+                findings.append(_finding("venue_failed", point_id=pid, target=target["id"], error=res.get("error")))
+        from orange_core.shared_types import VenueVerdict
+        from orange_core.venues.save_rule import save_decision
+
+        if verdicts:
+            decision = save_decision(
+                [VenueVerdict.model_validate(v) for v in verdicts], targets, st["save_threshold"]
+            )
+            meets = decision.saved
+        else:
+            venue_failed = True
+    final = classify_verification(
+        dims,
+        evidence_type=EvidenceType.REASONING,
+        meets_save_rule=meets,
+        reasoning_reviews=review_models,
+        refuted=refuted_ref is not None,
+        ethics_blocked=ethics,
+    )
+    outcome = final.outcome
+    reasons = list(final.reasons)
+    if outcome is PointStatus.VERIFIED and venue_failed:
+        outcome, reasons = PointStatus.INCONCLUSIVE, ["venue_assessment_failed"]
+    if outcome is PointStatus.VERIFIED and not upgrade.strip():
+        outcome, reasons = PointStatus.INCONCLUSIVE, ["upgrade_experiment_missing"]
+    if depth != "quick":
+        reasons.append("mve_fallback_reasoning")
+    await run.step(
+        f"{tag}:finish",
+        _finish_point,
+        s,
+        pid,
+        {
+            "outcome": outcome.value,
+            "scores": score_update,
+            "reviews": reviews,
+            "refuted_by": refuted_ref,
+            "verdicts": verdicts,
+            "upgrade": upgrade,
+            "reason": ",".join(reasons),
+            "idem": run.idem(tag, "finish"),
+        },
+    )
+    if refuted_ref:
+        findings.append(_finding("refuted", point_id=pid, title=snap["title"], key=refuted_ref["key"], work=refuted_ref["title"]))
+    findings.append(_finding(outcome.value, point_id=pid, pid=pid, title=snap["title"], reasons=", ".join(reasons)))
+    await run.findings(f"{tag}:findings", run.round or None, findings)
+    return outcome.value
+
+
+def _primary_targets(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    primary = [t for t in targets if t.get("priority") == "primary"]
+    return (primary or targets)[:1]
+
+
+# ============================================================================================
+# explore rounds
+# ============================================================================================
+
+
+async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> int:
+    """One round (EXPLORE-PIPELINE §2 steps 2-10). Returns the number of new live candidates."""
+    s = run.s
+    st = run.acc.settings
+    acc = run.acc
+    tag = f"r{rnd}"
+    findings: list[dict[str, Any]] = []
+
+    await run.progress(tag, "context")
+    context = await run.step(f"{tag}:context", _round_context, s)
+    knowledge = await run.step(f"{tag}:kb", _kb_snippets, s, context["direction"]) if s.kb is not None else "none"
+    known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
+    negative = context["negative"][-KNOWN_POINTS_IN_CONTEXT:]
+    common = {
+        "direction": context["direction"],
+        "clarifications": context["clarifications"],
+        "subdirections": "\n".join(f"- {sd['id']}: {sd['title']} — {sd['summary']}" for sd in context["subdirections"]) or "none",
+        "known_points": "\n".join(f"- {p['id']}: {p['title']} | {p['hypothesis']}" for p in known) or "none",
+        "negative_memory": "\n".join(
+            f"- {n['title']} | {n['hypothesis']} | reason: {n['reason'] or 'unknown'}" for n in negative
+        )
+        or "none",
+        "findings": "\n".join(f"- {f}" for f in context["findings"]) or "none",
+        "knowledge": knowledge,
+        "max_cards": str(st["cards_per_explorer"]),
+        "round": str(rnd),
+    }
+
+    # --- layer 1: explorers in parallel
+    perspectives = list(st["explorers"])
+    await run.progress(tag, "exploring", agents=[run.agent(f"explorer.{p}", "exploring") for p in perspectives])
+    explored = await _gather(
+        [
+            run.llm(
+                f"{tag}:explore:{p}",
+                run.spec(f"{tag}:explore:{p}", f"explorer.{p}", f"explorer.{p}", common, ExplorerCards, "explore"),
+            )
+            for p in perspectives
+        ]
+    )
+    cards: list[dict[str, Any]] = []
+    for p, res in zip(perspectives, explored, strict=True):
+        if res.get("error"):
+            findings.append(_finding("explorer_failed", perspective=p, error=res["error"]["code"]))
+            continue
+        for card in res["output"]["cards"][: st["cards_per_explorer"]]:
+            cards.append({"perspective": p, "card": card, "model": res["model"], "prompt_ref": res["prompt_ref"], "trace_id": res["trace_id"]})
+
+    # --- dedupe (pure)
+    await run.progress(tag, "deduplicating")
+    kept, dups = dedupe_cards(cards, [*context["known"], *context["negative"]])
+    for d in dups:
+        title = d["card"]["title"]
+        acc.dropped.append({"title": title, "reason": "duplicate", "reason_text": t("explore.drop.duplicate", run.locale, of=d["duplicate_of"])})
+        findings.append(_finding("duplicate", title=title, duplicate_of=d["duplicate_of"]))
+    acc.dropped_count += len(dups)
+
+    # --- cheap novelty screen
+    await run.progress(tag, "screening", agents=[run.agent("novelty_critic", "screening")])
+    lits = await _gather(
+        [
+            run.step(f"{tag}:lit:{i}", _card_literature, s, list(entry["card"]["search_queries"]), CARD_WORKS)
+            for i, entry in enumerate(kept)
+        ]
+    )
+    critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, [e["model"] for e in kept])) if kept else None
+    screens = await _gather(
+        [
+            run.llm(
+                f"{tag}:screen:{i}",
+                run.spec(
+                    f"{tag}:screen:{i}",
+                    "novelty_critic",
+                    "novelty_critic.screen",
+                    {"card": _card_text(entry["card"]), "works": _works_text(lit["works"]), "n_anchors": _n_anchors()},
+                    NoveltyScreen,
+                    "screen",
+                    model_override=critic,
+                ),
+            )
+            for i, (entry, lit) in enumerate(zip(kept, lits, strict=True))
+        ]
+    )
+    screened: list[tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    for i, (entry, lit, res) in enumerate(zip(kept, lits, screens, strict=True)):
+        title = entry["card"]["title"]
+        if res.get("error"):
+            acc.dropped.append({"title": title, "reason": "screen_failed", "reason_text": t("explore.drop.screen_failed", run.locale)})
+            acc.dropped_count += 1
+            findings.append(_finding("screen_failed", title=title, error=res["error"]["code"]))
+            continue
+        allowed = {w["key"] for w in lit["works"]}
+        clean, discarded = sanitize_screen(res["output"], allowed)
+        if discarded:
+            findings.append(_finding("hallucinated_keys", count=len(discarded), title=title))
+        screened.append((i, entry, lit, clean, res))
+
+    # --- pre-verification scoring by the judge panel (paraphrased prompts)
+    await run.progress(tag, "scoring", agents=[run.agent("judge", "scoring")])
+    judge_steps = []
+    for i, entry, lit, clean, _res in screened:
+        novelty_text = f"n_score={clean['n_score']}; refuted_by={clean['refuted_by'] or 'none'}; {clean['rationale']}"
+        for j, member in enumerate(panel):
+            name = f"{tag}:judge:{i}:{j}"
+            judge_steps.append(
+                run.llm(
+                    name,
+                    run.spec(
+                        name,
+                        "judge",
+                        f"judge.score_v{j % 3 + 1}",
+                        {
+                            "card": _card_text(entry["card"]),
+                            "novelty": novelty_text,
+                            "works": _works_text(lit["works"]),
+                            "constraints": st["constraints"],
+                        },
+                        JudgeScores,
+                        "score",
+                        model_override=member["model"],
+                    ),
+                )
+            )
+    judged = await _gather(judge_steps)
+
+    # --- candidates (and immediate negative memory for gate failures)
+    new_live = 0
+    selected_ids = {sd["id"] for sd in context["subdirections"]}
+    for n, (i, entry, lit, clean, res) in enumerate(screened):
+        card = entry["card"]
+        results = judged[n * len(panel) : (n + 1) * len(panel)]
+        judgements = [
+            {**r, "family": r.get("family") or m["family"], "model": r.get("model") or m["model"]}
+            for r, m in zip(results, panel, strict=True)
+        ]
+        allowed = {w["key"] for w in lit["works"]}
+        n_cap = 0 if clean["refuted_by"] else int(clean["n_score"])
+        scores = _build_scores(judgements, n_cap=n_cap, allowed=allowed)
+        if scores is None:
+            acc.dropped.append({"title": card["title"], "reason": "scoring_failed", "reason_text": t("explore.drop.scoring_failed", run.locale)})
+            acc.dropped_count += 1
+            findings.append(_finding("scoring_failed", title=card["title"]))
+            continue
+        by_key = {w["key"]: w for w in lit["works"]}
+        draft = {
+            "title": card["title"],
+            "problem": card["problem"],
+            "hypothesis": card["hypothesis"],
+            "motivation": card.get("motivation", ""),
+            "closest_work": [_work_ref(by_key[c["key"]], c["differences"]) for c in clean["closest"]],
+            "claimed_delta": card.get("claimed_delta", ""),
+            "method": card["method"],
+            "validation": {"kind": "undecided", "mve_plan": card.get("validation_idea", "")},
+            "resources": {"datasets": list(card.get("datasets") or [])},
+            "risks": list(card.get("risks") or []),
+            "direction_id": card.get("subdirection") if card.get("subdirection") in selected_ids else None,
+            "refuted_by": _work_ref(by_key[clean["refuted_by"]]) if clean["refuted_by"] else None,
+        }
+        provenance = {
+            "models": list(dict.fromkeys([entry["model"], res["model"], *[j["model"] for j in judgements if j.get("output")]])),
+            "prompts": list(
+                dict.fromkeys([entry["prompt_ref"], res["prompt_ref"], *[j["prompt_ref"] for j in judgements if j.get("output")]])
+            ),
+            "search_queries": list(lit["outgoing"]),
+            "traces": [x for x in [entry["trace_id"], res["trace_id"]] if x],
+        }
+        created = await run.step(
+            f"{tag}:create:{i}",
+            _create_candidate,
+            s,
+            {"draft": draft, "scores": scores, "provenance": provenance, "idem": run.idem(tag, "create", i)},
+        )
+        if created.get("error"):
+            acc.dropped.append({"title": card["title"], "reason": created["error"], "reason_text": created.get("message")})
+            acc.dropped_count += 1
+            findings.append(_finding("create_failed", title=card["title"], error=created["error"]))
+            continue
+        pid = created["pid"]
+        if created["archived"]:
+            acc.negative.append(pid)
+            acc.dropped_count += 1
+            if clean["refuted_by"]:
+                w = by_key[clean["refuted_by"]]
+                findings.append(_finding("refuted", point_id=pid, title=card["title"], key=w["key"], work=w["title"]))
+            else:
+                findings.append(_finding("gate_failed", point_id=pid, title=card["title"], gates=",".join(created["failures"])))
+        else:
+            acc.points_added.append(pid)
+            new_live += 1
+            acc.added_count += 1
+
+    # --- layer 2: UCB selection + ageing
+    await run.progress(tag, "selecting")
+    sel = await run.step(f"{tag}:select", _select_candidates, s, rnd, st["top_k"], st["exploration_c"])
+    applied = await run.step(f"{tag}:enqueue", _apply_selection, s, sel["selected"], run.idem(tag, "select"))
+    for item in applied["aged_out"]:
+        acc.dropped_count += 1
+        findings.append(_finding("aged_out", point_id=item["pid"], pid=item["pid"], title=item["title"]))
+    await run.findings(f"{tag}:findings", rnd, findings)
+
+    # --- verification of queued points (auto mode)
+    if st["verify_mode"] == "auto":
+        queue = await run.step(f"{tag}:queue", _verification_queue, s, st["top_k"] + VERIFY_EXTRA_PER_ROUND)
+        if queue:
+            await run.progress(tag, "verifying", agents=[run.agent("judge", "reasoning")])
+        for pid in queue:
+            await run.control(f"{tag}:v:{pid}:control")
+            outcome = await _verify_point(run, pid, f"{tag}:v:{pid}")
+            acc.outcomes[pid] = outcome
+            if outcome == "verified":
+                acc.points_verified.append(pid)
+    return new_live
+
+
+async def _explore_body(run: _Run, params: ExploreParams) -> ExploreResult:
+    s = run.s
+    acc = run.acc
+    start = await run.start()
+    if start.get("terminal"):
+        return _explore_result(run, start["terminal"] if start["terminal"] != "completed" else "done", "already_finished")
+    st = dict(await run.step("explore:settings", _explore_settings, s, params, start, run.job_id))
+    acc.settings = st
+    acc.added_count = st["points_added"]
+    acc.dropped_count = st["points_dropped"]
+    acc.idle_rounds = st["idle_rounds"]
+    acc.rounds = st["start_round"] - 1
+    run.max_rounds = st["max_rounds"]
+    started = await run.ctx.now()
+    acc.started_at = started.isoformat()
+    deadline = started + timedelta(hours=st["hours"])
+    await run.progress("explore", "starting", agents=[run.agent("orchestrator", "starting")])
+    # resolve the judge panel first: a routing problem fails the job before the user is asked anything
+    panel = await run.step("explore:panel", _panel, s)
+    st["panel"] = panel
+
+    await _direction_gate(run)
+
+    rnd = st["start_round"]
+    while True:
+        run.round = rnd
+        await run.control(f"r{rnd}:control")
+        now = await run.ctx.now()
+        gate = await run.step(f"r{rnd}:gate", _budget_gate, s, run.job_id)
+        verdict, reason = _decide(rnd, now, deadline, acc.idle_rounds, st, gate)
+        acc.verdicts.append(verdict)
+        if verdict == "paused":
+            raise BudgetExceeded("budget exhausted", details=gate)
+        if verdict == "done":
+            acc.stop_reason = reason
+            break
+        new_live = await _explore_round(run, rnd, panel)
+        acc.idle_rounds = 0 if new_live else acc.idle_rounds + 1
+        acc.rounds = rnd
+        await run.progress(f"r{rnd}", "round_completed")
+        rnd += 1
+
+    run.round = acc.rounds
+    await run.progress("explore", "reporting", agents=[run.agent("reporter", "reporting")])
+    path = await _report(run, "done", acc.stop_reason)
+    await run.set_state("explore:completed", JobState.COMPLETED, acc.stop_reason)
+    await run.progress("explore", "done", verdict="done")
+    result = _explore_result(run, "done", acc.stop_reason)
+    result.report_path = path
+    return result
+
+
+def _budget_gate(s: ExploreServices, job_id: str) -> dict[str, Any]:
+    project = s.budget.status("project")
+    job = s.budget.status("job", job_id)
+    scope = "project" if project.exhausted else "job" if job.exhausted else None
+    return {"exhausted": scope is not None, "scope": scope, "spent": round(job.spent, 6)}
+
+
+def _decide(
+    rnd: int, now: datetime, deadline: datetime, idle: int, st: dict[str, Any], gate: dict[str, Any]
+) -> tuple[str, str | None]:
+    """Round verdict of the /goal contract: ``done`` / ``continue`` / ``paused``."""
+    if rnd > st["max_rounds"]:
+        return "done", "max_rounds"
+    if now >= deadline:
+        return "done", "time_window"
+    if idle >= st["idle_rounds_stop"]:
+        return "done", "idle"
+    if gate["exhausted"]:
+        return "paused", "budget"
+    return "continue", None
+
+
+def _explore_result(run: _Run, outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> ExploreResult:
+    acc = run.acc
+    return ExploreResult(
+        job_id=run.job_id,
+        outcome=outcome,
+        reason=reason,
+        rounds=acc.rounds,
+        points_added=list(acc.points_added),
+        points_verified=list(acc.points_verified),
+        summary={
+            "attempt": run.attempt,
+            "outcomes": dict(acc.outcomes),
+            "verdicts": list(acc.verdicts),
+            "dropped": len(acc.dropped),
+            "negative_memory": list(acc.negative),
+            "question_ids": list(dict.fromkeys([*acc.question_ids, *question_ids])),
+        },
+    )
+
+
+# ============================================================================================
+# public pipelines
+# ============================================================================================
+
+
+async def explore_pipeline(ctx: JobContext, services: ExploreServices, params: ExploreParams) -> ExploreResult:
+    """Multi-round autonomous exploration (EXPLORE-PIPELINE §2) for ``params.job_id``."""
+    run = _Run(ctx, services, params.job_id, "explore")
+
+    def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> ExploreResult:
+        return _explore_result(run, outcome, reason, question_ids)
+
+    return await _guard(run, lambda: _explore_body(run, params), make)
+
+
+async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: VerifyParams) -> VerifyResult:
+    """Verify the given points (quick depth = literature + reasoning, EXPLORE-PIPELINE §3)."""
+    run = _Run(ctx, services, params.job_id, "verify")
+    s = services
+    outcomes: dict[str, str] = {}
+
+    def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> VerifyResult:
+        return VerifyResult(
+            job_id=params.job_id,
+            outcome=outcome,
+            reason=reason,
+            outcomes=dict(outcomes),
+            summary={"question_ids": list(dict.fromkeys([*run.acc.question_ids, *question_ids]))},
+        )
+
+    async def body() -> VerifyResult:
+        start = await run.start()
+        if start.get("terminal"):
+            return make(start["terminal"], "already_finished")
+        st = dict(await run.step("verify:settings", _common_settings, s, params.depth))
+        run.acc.settings = st
+        st["panel"] = await run.step("verify:panel", _panel, s)
+        run.max_rounds = 1
+        await run.progress("verify", "verifying", agents=[run.agent("judge", "reasoning")])
+        for k, pid in enumerate(dict.fromkeys(params.point_ids)):
+            await run.control(f"v{k}:control")
+            prep = await run.step(f"v{k}:request", _request_verification, s, pid, run.idem("v", k, "request"))
+            if prep.get("error"):
+                outcomes[pid] = prep["error"]
+                continue
+            outcomes[pid] = await _verify_point(run, pid, f"v{k}:{pid}")
+            if outcomes[pid] == "verified":
+                run.acc.points_verified.append(pid)
+        await run.set_state("verify:completed", JobState.COMPLETED)
+        await run.progress("verify", "done", verdict="done")
+        return make("done", None)
+
+    return await _guard(run, body, make)
+
+
+def _request_verification(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
+    if not s.points.exists(pid):
+        return {"error": "not_found"}
+    try:
+        p = s.points.request_verification(pid, actor=Actor.system("verify"), reason="verify_job", idem=idem)
+    except InvalidTransition as exc:
+        return {"error": f"skipped:{exc.status}"}
+    return {"status": p.status.value}
+
+
+async def scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult:
+    """Domain scan of a (coarse) direction: retrieval + synthesis + scope question (EXPLORE-PIPELINE §1)."""
+    run = _Run(ctx, services, params.job_id, "scan")
+    result: dict[str, Any] = {}
+
+    def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> ScanResult:
+        return ScanResult(
+            job_id=params.job_id,
+            outcome=outcome,
+            reason=reason,
+            subdirections=list(result.get("subdirections") or []),
+            question_id=result.get("question_id"),
+            summary={"question_ids": list(question_ids)},
+        )
+
+    async def body() -> ScanResult:
+        start = await run.start()
+        if start.get("terminal"):
+            return make(start["terminal"], "already_finished")
+        run.acc.settings = dict(await run.step("scan:settings", _common_settings, services, None))
+        run.max_rounds = 1
+        d = await run.step("scan:read", _read_direction, services)
+        if not (d["text"] or "").strip() or not d["sha"]:
+            raise _Blocked("direction_missing")
+        result.update(await _scan(run, d["text"], d["sha"], "scan"))
+        await run.set_state("scan:completed", JobState.COMPLETED)
+        await run.progress("scan", "done", verdict="done")
+        return make("done", None)
+
+    return await _guard(run, body, make)
+
+
+async def analyze_direction_pipeline(ctx: JobContext, services: ExploreServices, params: AnalyzeParams) -> AnalyzeResult:
+    """Clarification checklist of the current direction (EXPLORE-PIPELINE §1): ``coarse`` /
+    ``detailed``; for a detailed direction one blocking question per missing item."""
+    run = _Run(ctx, services, params.job_id, "analyze")
+    result: dict[str, Any] = {}
+
+    def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> AnalyzeResult:
+        qids = list(dict.fromkeys([*(result.get("questions") or {}).values(), *question_ids]))
+        return AnalyzeResult(
+            job_id=params.job_id,
+            outcome=outcome,
+            reason=reason,
+            kind=result.get("kind"),
+            missing=list(result.get("missing") or []),
+            question_ids=qids,
+        )
+
+    async def body() -> AnalyzeResult:
+        start = await run.start()
+        if start.get("terminal"):
+            return make(start["terminal"], "already_finished")
+        run.acc.settings = dict(await run.step("analyze:settings", _common_settings, services, None))
+        d = await run.step("analyze:read", _read_direction, services)
+        if not (d["text"] or "").strip() or not d["sha"]:
+            raise _Blocked("direction_missing")
+        res = await _analyze(run, d["text"], d["sha"], "analyze")
+        if "needs_input" in res:
+            raise _Blocked("question_open", [res["needs_input"]])
+        result.update(res)
+        await run.set_state("analyze:completed", JobState.COMPLETED)
+        return make("done", None)
+
+    return await _guard(run, body, make)
+

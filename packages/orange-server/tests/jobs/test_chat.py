@@ -1,0 +1,91 @@
+"""``POST /api/workspaces/{ws}/chat`` (AG-UI): real agent on a scripted model, demo mode, auth."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from orange_core.config import AppConfig
+from orange_core.i18n import t
+from orange_runtime.testing import FakeResolver, Turn, function_model, text
+
+
+def run_input(content: str, thread: str = "thread-1") -> dict[str, Any]:
+    return {
+        "threadId": thread,
+        "runId": "run-1",
+        "state": {},
+        "messages": [{"id": "u1", "role": "user", "content": content}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+
+
+def events(response: Any) -> list[dict[str, Any]]:
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def message_text(evs: list[dict[str, Any]]) -> str:
+    return "".join(e.get("delta", "") for e in evs if e["type"] == "TEXT_MESSAGE_CONTENT")
+
+
+async def test_chat_runs_the_orchestrator_with_orange_tools(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    seen: dict[str, Any] = {}
+
+    def script(turn: Turn) -> Any:
+        seen["tools"] = sorted(turn.tools)
+        seen["instructions"] = turn.instructions
+        return text("There are no research points yet.")
+
+    state = jobs_server.state
+    state.app_config = AppConfig.model_validate({"models": {"roles": {"orchestrator": "fake:chat-model-1"}}})
+    state.extras["chat_resolver"] = FakeResolver()
+    state.extras["chat_model_factory"] = lambda ref, provider: function_model(script, model_name=ref.model)
+
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/chat",
+        json=run_input("What do we have?"),
+        headers={"Accept": "text/event-stream"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("text/event-stream")
+    evs = events(r)
+    assert evs[0]["type"] == "RUN_STARTED" and evs[-1]["type"] == "RUN_FINISHED"
+    assert message_text(evs) == "There are no research points yet."
+    assert "You are Orange" in seen["instructions"]
+    assert {"list_points", "list_open_questions", "start_exploration"} <= set(seen["tools"])
+
+    # the conversation is server-held in the workspace cache
+    store = jobs_server.ows(ws).workspace.paths.sessions / "conversations.sqlite"
+    assert store.exists()
+
+
+async def test_chat_without_a_configured_model_is_a_clean_error(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    r = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+    assert r.status_code >= 400
+    error = r.json()["error"]
+    assert error["code"].startswith("models.") or error["code"].startswith("runtime.")
+
+
+async def test_chat_requires_authentication(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/chat",
+        json=run_input("hi"),
+        headers={"Authorization": "", "X-Orange-Client": "web"},
+    )
+    assert r.status_code == 401
+
+
+async def test_chat_in_demo_mode_explains_itself(demo_server: Any) -> None:
+    ws = await demo_server.new_workspace()
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hello", thread="t-demo"))
+    assert r.status_code == 200, r.text
+    evs = events(r)
+    assert [e["type"] for e in evs][:2] == ["RUN_STARTED", "TEXT_MESSAGE_START"]
+    assert evs[-2]["type"] == "TEXT_MESSAGE_END" and evs[-1]["type"] == "RUN_FINISHED"
+    assert evs[0]["threadId"] == "t-demo" and evs[0]["runId"] == "run-1"
+    assert message_text(evs) == t("chat.demo.reply", "en")

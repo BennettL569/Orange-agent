@@ -1,0 +1,131 @@
+"""DBOS determinism (ARCHITECTURE.md §6, EXPLORE-PIPELINE §6): replaying recorded step results
+reproduces the identical step sequence and final state with no side effects, and steps that run
+twice (at-least-once execution) write every event once."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_core.config import VenueTarget
+from orange_core.events import Actor
+from orange_core.explore.contracts import ExploreParams, VerifyParams
+from orange_core.explore.pipelines import explore_pipeline, verify_pipeline
+from orange_core.explore.testing import (
+    AutoAnswerJobContext,
+    DoubleExecJobContext,
+    RecordingJobContext,
+    ReplayDivergence,
+    ReplayJobContext,
+    make_demo_services,
+)
+from orange_core.literature.testing import FakeLiteratureService
+from orange_core.testing import FakeRuntime
+from orange_core.workspace import Workspace, init_workspace
+
+DIRECTION = "Retrieval-augmented generation"
+
+
+def _prepare(ws: Workspace) -> Any:
+    cfg = ws.config.model_copy(deep=True)
+    cfg.venues.targets = [VenueTarget(id="tier/ccf-b-ai-ml-conf")]
+    cfg.points.verify_depth = "quick"
+    ws.save_config(cfg)
+    services = make_demo_services(ws)
+    services.direction.set_text(DIRECTION, expected_revision=0, actor=Actor.user())
+    return services
+
+
+def _snapshot(ws: Workspace) -> dict[str, Any]:
+    return {
+        "last_seq": ws.events.last_seq,
+        "points": {p.id: p.model_dump(mode="json") for p in ws.state.points.points.values()},
+        "jobs": {j: vars(r).copy() for j, r in ws.state.jobs.jobs.items()},
+        "direction": vars(ws.state.direction).copy(),
+        "findings": len(ws.state.memory.findings),
+        "questions": {q: v.model_dump(mode="json") for q, v in ws.state.questions.questions.items()},
+    }
+
+
+async def test_replay_reproduces_steps_and_state_without_side_effects(workspace: Workspace) -> None:
+    services = _prepare(workspace)
+    job = services.jobs.create("explore", {}, actor=Actor.user())
+    params = ExploreParams(job_id=job.id, max_rounds=2)
+    recording = RecordingJobContext(services, job.id, answer=lambda q: "1,2")
+    first = await explore_pipeline(recording, services, params)
+    assert first.outcome == "done"
+    assert len(recording.steps) == len(set(recording.steps)), "step names must be unique within a run"
+    before = _snapshot(workspace)
+    report = (workspace.root / (first.report_path or "")).read_text(encoding="utf-8")
+
+    # replay on services whose runtime / literature would fail if anything were executed
+    dead = make_demo_services(workspace, runtime=FakeRuntime(), literature=FakeLiteratureService([]))
+    replay = ReplayJobContext(recording.records, job.id, workspace.id)
+    second = await explore_pipeline(replay, dead, params)
+
+    assert second.model_dump() == first.model_dump()
+    assert replay.steps == recording.steps
+    assert replay.exhausted
+    assert _snapshot(workspace) == before  # no event, no state change
+    assert (workspace.root / (first.report_path or "")).read_text(encoding="utf-8") == report
+
+
+async def test_replay_detects_divergence(workspace: Workspace) -> None:
+    services = _prepare(workspace)
+    job = services.jobs.create("explore", {}, actor=Actor.user())
+    recording = RecordingJobContext(services, job.id, answer=lambda q: "1")
+    await explore_pipeline(recording, services, ExploreParams(job_id=job.id, max_rounds=1))
+    tampered = [r for r in recording.records if r[1] != "dir:read"]
+    with pytest.raises(ReplayDivergence):
+        await explore_pipeline(ReplayJobContext(tampered, job.id, workspace.id), services, ExploreParams(job_id=job.id, max_rounds=1))
+
+
+def _events(ws: Workspace) -> list[tuple[str, str | None, str | None]]:
+    """(type, subject, idem) of every event; the workspace's own id is masked (it differs)."""
+    return [(e.type, "<ws>" if e.subject == ws.id else e.subject, e.idem) for e in ws.events.iter_events()]
+
+
+async def test_double_execution_writes_every_event_once(tmp_path: Path, orange_home: Path) -> None:
+    single = init_workspace(tmp_path / "single", name="single", git=False, strict_reducers=True)
+    double = init_workspace(tmp_path / "double", name="double", git=False, strict_reducers=True)
+    try:
+        results = []
+        for ws, ctx_cls in ((single, AutoAnswerJobContext), (double, DoubleExecJobContext)):
+            services = _prepare(ws)
+            user_point = services.points.add_user_point(
+                "Self-consistency voting for multi-hop questions on HotpotQA data",
+                hypothesis="Voting over 5 samples improves exact match by 2 points.",
+                method="Sample 5 chains and majority-vote the answer.",
+            )
+            job = services.jobs.create("explore", {}, actor=Actor.user())
+            ctx = ctx_cls(services, job.id, answer=lambda q: "1,3")
+            results.append(await explore_pipeline(ctx, services, ExploreParams(job_id=job.id, max_rounds=2)))
+            vjob = services.jobs.create("verify", {}, actor=Actor.user())
+            vctx = ctx_cls(services, vjob.id)
+            results.append(
+                await verify_pipeline(vctx, services, VerifyParams(job_id=vjob.id, point_ids=[user_point.id]))
+            )
+        assert results[0].model_dump(exclude={"summary"}) == results[2].model_dump(exclude={"summary"})
+        assert results[0].summary["outcomes"] == results[2].summary["outcomes"]
+        assert results[1].outcomes == results[3].outcomes
+        a, b = _events(single), _events(double)
+        assert Counter(t for t, _, _ in a) == Counter(t for t, _, _ in b)
+        # concurrent steps (a judge panel) may commit in any order; the set of writes is identical
+        assert Counter(a) == Counter(b)
+        idems = [i for _, _, i in b if i]
+        assert len(idems) == len(set(idems))
+    finally:
+        single.close()
+        double.close()
+
+
+async def test_step_results_are_json_round_trippable(workspace: Workspace) -> None:
+    services = _prepare(workspace)
+    job = services.jobs.create("explore", {}, actor=Actor.user())
+    recording = RecordingJobContext(services, job.id, answer=lambda q: "2")
+    result = await explore_pipeline(recording, services, ExploreParams(job_id=job.id, max_rounds=1))
+    assert result.outcome == "done"
+    kinds = Counter(kind for kind, _, _ in recording.records)
+    assert kinds["step"] > 50 and kinds["now"] >= 2 and kinds["answer"] == 1 and kinds["checkpoint"] >= 1

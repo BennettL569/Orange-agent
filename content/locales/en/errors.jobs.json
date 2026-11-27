@@ -1,0 +1,8 @@
+{
+  "errors.jobs.unavailable": "Background jobs are not running in this Orange server. Restart the server and try again.",
+  "errors.jobs.invalid_kind": "This kind of job cannot be started.",
+  "errors.jobs.invalid_params": "The job settings are not valid.",
+  "errors.jobs.orphan_not_found": "No interrupted job with this id is waiting for a decision.",
+  "errors.jobs.workspace_unreachable": "The workspace folder still cannot be reached. Connect the drive or folder and try again.",
+  "errors.jobs.step_failed": "A step of the background job failed."
+}

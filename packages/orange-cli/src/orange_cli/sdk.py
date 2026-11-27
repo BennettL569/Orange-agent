@@ -1,0 +1,1054 @@
+"""HTTP SDK for the local Orange server (docs/dev/ARCHITECTURE.md §7, docs/dev/API-WEB-EXPECTATIONS.md).
+
+The CLI never imports the server: everything goes through :class:`OrangeClient`.
+
+Connection
+----------
+``~/.orange/server.json`` (0600, written by the server) describes the running server::
+
+    {"pid": 4242, "port": 51234, "token": "...", "version": "0.1.0", "api_version": 1,
+     "socket": "/Users/me/.orange/server.sock"}
+
+Only ``pid``, ``port`` and ``token`` are required; ``socket`` defaults to ``~/.orange/server.sock``.
+The client prefers the unix socket (``httpx.HTTPTransport(uds=...)`` with the base URL
+``http://orange``) and falls back to TCP ``http://127.0.0.1:<port>`` when the socket is missing or
+refuses the connection. Every request carries ``Authorization: Bearer <token>`` and
+``X-Orange-Client: cli``. Proxy environment variables are ignored (``trust_env=False``).
+
+Errors
+------
+Non-2xx responses become :class:`OrangeApiError` built from the envelope
+``{"error": {"code", "message", "details"}}`` (FastAPI ``{"detail": ...}`` bodies are tolerated).
+Transport failures raise :class:`ServerUnavailable`; a server speaking another API version raises
+:class:`ServerIncompatible`.
+
+Starting the server
+-------------------
+:func:`ensure_server` returns a client for a live, compatible server, spawning
+``<sys.executable> -m orange_server --detach`` and waiting up to 15 s when none is running.
+
+Events
+------
+:meth:`OrangeClient.stream_events` iterates the workspace SSE stream (``id: <seq>``), resuming with
+``Last-Event-ID`` / ``?since=`` after a disconnect and dropping replayed events.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import socket as _socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from orange_core.paths import HomePaths, orange_home
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from orange_cli import __version__
+
+__all__ = [
+    "ACTIVE_JOB_STATES",
+    "API_VERSION",
+    "CLIENT_ID",
+    "DEFAULT_START_TIMEOUT",
+    "TERMINAL_JOB_STATES",
+    "UDS_BASE_URL",
+    "OrangeApiError",
+    "OrangeClient",
+    "ServerIncompatible",
+    "ServerInfo",
+    "ServerUnavailable",
+    "SseMessage",
+    "check_compatible",
+    "ensure_server",
+    "error_from_response",
+    "parse_sse",
+    "pid_alive",
+    "probe_server",
+    "read_server_info",
+    "spawn_server",
+    "stop_server",
+    "unwrap_items",
+]
+
+log = logging.getLogger(__name__)
+
+#: API major version this client speaks (``GET /api/version`` → ``api_version``).
+API_VERSION = 1
+CLIENT_ID = "cli"
+#: Base URL used over the unix socket (the host part is ignored by the transport).
+UDS_BASE_URL = "http://orange"
+DEFAULT_START_TIMEOUT = 15.0
+SERVER_MODULE = "orange_server"
+
+ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused"})
+TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled", "orphaned"})
+
+JSON = Any
+
+# Indirections so tests can replace time without sleeping for real.
+_sleep: Callable[[float], None] = time.sleep
+_monotonic: Callable[[], float] = time.monotonic
+
+
+# ============================================================================================
+# errors
+# ============================================================================================
+
+
+class OrangeApiError(Exception):
+    """A failed API call. ``status`` is the HTTP status (0 when no response was received)."""
+
+    default_code = "orange.error"
+
+    def __init__(
+        self,
+        code: str | None = None,
+        message: str = "",
+        details: dict[str, Any] | None = None,
+        status: int = 0,
+    ) -> None:
+        self.code = code or self.default_code
+        self.message = message or self.code
+        self.details = details or {}
+        self.status = status
+        super().__init__(self.message)
+
+    @property
+    def is_conflict(self) -> bool:
+        """Stale ``revision`` (optimistic concurrency); other 409s carry their own codes."""
+        return self.status == 409 and self.code == "conflict"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message, "details": self.details, "status": self.status}
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(code={self.code!r}, status={self.status}, message={self.message!r})"
+
+
+class ServerUnavailable(OrangeApiError):
+    """No server answered (not running, failed to start, connection refused, timeout)."""
+
+    default_code = "cli.server_unavailable"
+
+
+class ServerIncompatible(OrangeApiError):
+    """The running server speaks another API version or requires a newer client."""
+
+    default_code = "cli.server_incompatible"
+
+
+_DEFAULT_CODES = {
+    400: "validation_failed",
+    401: "unauthorized",
+    403: "permission_denied",
+    404: "not_found",
+    409: "conflict",
+    422: "validation_failed",
+    423: "workspace.read_only",
+}
+
+
+def error_from_response(resp: httpx.Response) -> OrangeApiError:
+    """Build an :class:`OrangeApiError` from a non-2xx response (envelope, ``{detail}`` or text)."""
+    status = resp.status_code
+    code = _DEFAULT_CODES.get(status, f"http_{status}")
+    try:
+        text = resp.text
+    except (httpx.HTTPError, UnicodeDecodeError):  # pragma: no cover - body unreadable
+        text = ""
+    body: Any = None
+    if text:
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and isinstance(err.get("code"), str):
+            details = err.get("details")
+            return OrangeApiError(
+                err["code"],
+                str(err.get("message") or err["code"]),
+                details if isinstance(details, dict) else {},
+                status,
+            )
+        if "detail" in body:
+            detail = body["detail"]
+            message = detail if isinstance(detail, str) else (resp.reason_phrase or f"HTTP {status}")
+            return OrangeApiError(code, message, {"detail": detail}, status)
+    message = text[:300] if text else (resp.reason_phrase or f"HTTP {status}")
+    return OrangeApiError(code, message, {}, status)
+
+
+# ============================================================================================
+# server.json
+# ============================================================================================
+
+
+class ServerInfo(BaseModel):
+    """``~/.orange/server.json``. Unknown keys are kept; the token is never shown in ``repr``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    pid: int | None = None
+    port: int | None = None
+    host: str = "127.0.0.1"
+    token: str | None = Field(default=None, repr=False)
+    version: str | None = None
+    api_version: int | None = None
+    socket: str | None = None
+    """Unix socket path; ``None`` → ``<home>/server.sock``."""
+    url: str | None = None
+    """Browser-facing base URL announced by the server (``http://127.0.0.1:<port>``)."""
+
+    def tcp_base_url(self) -> str | None:
+        """``http://127.0.0.1:<port>`` (wildcard bind addresses are reached via loopback)."""
+        if not self.port:
+            return None
+        host = (self.host or "127.0.0.1").strip()
+        if host in ("", "0.0.0.0", "localhost"):
+            host = "127.0.0.1"
+        elif host == "::":
+            host = "::1"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}"
+
+
+def read_server_info(home: Path | None = None) -> ServerInfo | None:
+    """Parse ``server.json`` under ``home``; ``None`` when missing or unreadable."""
+    path = HomePaths(Path(home) if home else orange_home(create=False)).server_json
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        log.warning("cannot read %s: %s", path, exc)
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return ServerInfo.model_validate(data)
+    except ValidationError as exc:
+        log.warning("ignoring malformed %s: %s", path, exc.errors(include_url=False)[:3])
+        return None
+
+
+def pid_alive(pid: int | None) -> bool:
+    """True if a process with ``pid`` exists (on Windows the HTTP probe decides: always True)."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":  # pragma: no cover - os.kill(pid, 0) would terminate the process there
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _version_tuple(text: str | None) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in (text or "").split("."):
+        digits = ""
+        for ch in piece:
+            if not ch.isdigit():
+                break
+            digits += ch
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def check_compatible(version_info: dict[str, Any]) -> None:
+    """Raise :class:`ServerIncompatible` unless the server speaks :data:`API_VERSION` and accepts us."""
+    api = version_info.get("api_version")
+    server_version = str(version_info.get("version") or "?")
+    details = {"server_version": server_version, "server_api": api, "client_api": API_VERSION}
+    if api != API_VERSION:
+        raise ServerIncompatible(
+            message=f"server API version {api} is not supported by this CLI (expects {API_VERSION})",
+            details=details,
+        )
+    minimum = version_info.get("min_client_version")
+    if minimum and _version_tuple(__version__) < _version_tuple(str(minimum)):
+        raise ServerIncompatible(
+            "cli.client_too_old",
+            f"the server requires orange-cli >= {minimum} (this is {__version__})",
+            {**details, "min_client_version": str(minimum), "client_version": __version__},
+        )
+
+
+# ============================================================================================
+# SSE
+# ============================================================================================
+
+
+@dataclass
+class SseMessage:
+    """One dispatched server-sent event."""
+
+    event: str = "message"
+    data: str = ""
+    id: str | None = None
+    retry: int | None = None
+
+    def json(self) -> Any:
+        try:
+            return json.loads(self.data)
+        except ValueError:
+            return None
+
+
+def parse_sse(lines: Iterable[str]) -> Iterator[SseMessage]:
+    """Parse ``text/event-stream`` lines (HTML spec): ``data`` lines are joined with ``\\n``,
+    comments (``: ping``) are skipped, an incomplete trailing event is discarded."""
+    data: list[str] = []
+    event: str | None = None
+    last_id: str | None = None
+    retry: int | None = None
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        if line == "":
+            if data:
+                yield SseMessage(event or "message", "\n".join(data), last_id, retry)
+            data = []
+            event = None
+            continue
+        if line.startswith(":"):
+            continue
+        name, sep, value = line.partition(":")
+        if sep and value.startswith(" "):
+            value = value[1:]
+        if name == "data":
+            data.append(value)
+        elif name == "event":
+            event = value
+        elif name == "id":
+            if "\0" not in value:
+                last_id = value
+        elif name == "retry" and value.isdigit():
+            retry = int(value)
+
+
+def unwrap_items(body: Any) -> list[Any]:
+    """``{"items": [...]}`` or a bare list → list (anything else → ``[]``)."""
+    if isinstance(body, list):
+        return body
+    if isinstance(body, dict):
+        items = body.get("items")
+        if isinstance(items, list):
+            return items
+    return []
+
+
+def _seg(value: str) -> str:
+    return quote(str(value), safe="")
+
+
+def _clean_params(params: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not params:
+        return None
+    out: dict[str, Any] = {}
+    for key, value in params.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            out[key] = "true" if value else "false"
+        elif isinstance(value, (list, tuple)):
+            if value:
+                out[key] = [str(v) for v in value]
+        else:
+            out[key] = value
+    return out or None
+
+
+def _drop_none(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in body.items() if v is not None}
+
+
+# ============================================================================================
+# client
+# ============================================================================================
+
+
+class OrangeClient:
+    """Synchronous client for the Orange REST + SSE API.
+
+    ``home`` is the Orange home (default ``$ORANGE_HOME`` / ``~/.orange``); ``info`` overrides
+    ``server.json``; ``transport`` replaces the network transport (tests).
+    """
+
+    def __init__(
+        self,
+        home: Path | str | None = None,
+        *,
+        info: ServerInfo | None = None,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+        prefer_socket: bool = True,
+    ) -> None:
+        self.home = Path(home) if home is not None else orange_home(create=False)
+        self.paths = HomePaths(self.home)
+        self.info = info if info is not None else read_server_info(self.home)
+        self.timeout = timeout
+        self.prefer_socket = prefer_socket
+        self._transport_override = transport
+        self._http: httpx.Client | None = None
+        #: ``"uds"`` or ``"tcp"`` once connected.
+        self.transport_kind: str | None = None
+        #: ``GET /version`` body seen by :func:`probe_server`, if any.
+        self.server_version: dict[str, Any] | None = None
+
+    # --- lifecycle ---------------------------------------------------------------------------
+    def __enter__(self) -> OrangeClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._http is not None:
+            self._http.close()
+            self._http = None
+
+    def __repr__(self) -> str:
+        return f"OrangeClient(home={str(self.home)!r}, transport={self.transport_kind!r})"
+
+    # --- transport ---------------------------------------------------------------------------
+    @property
+    def socket_path(self) -> Path:
+        if self.info is not None and self.info.socket:
+            return Path(self.info.socket)
+        return self.paths.server_sock
+
+    @property
+    def tcp_base_url(self) -> str | None:
+        return self.info.tcp_base_url() if self.info is not None else None
+
+    @property
+    def web_url(self) -> str | None:
+        """Browser-facing URL of the server (always TCP; the server's own ``url`` when announced)."""
+        if self.info is not None and self.info.url and self.info.url.startswith(("http://", "https://")):
+            return self.info.url.rstrip("/")
+        return self.tcp_base_url
+
+    def _uds_usable(self) -> bool:
+        return self.prefer_socket and hasattr(_socket, "AF_UNIX") and self.socket_path.exists()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"X-Orange-Client": CLIENT_ID, "User-Agent": f"orange-cli/{__version__}"}
+        if self.info is not None and self.info.token:
+            headers["Authorization"] = f"Bearer {self.info.token}"
+        return headers
+
+    def _build(self, kind: str) -> httpx.Client:
+        timeout = httpx.Timeout(self.timeout, connect=min(5.0, self.timeout))
+        if kind == "uds":
+            transport: httpx.BaseTransport = self._transport_override or httpx.HTTPTransport(
+                uds=str(self.socket_path)
+            )
+            base = UDS_BASE_URL
+        else:
+            base_url = self.tcp_base_url
+            if base_url is None:
+                raise ServerUnavailable(message="server.json has no port", details={"home": str(self.home)})
+            transport = self._transport_override or httpx.HTTPTransport()
+            base = base_url
+        self.transport_kind = kind
+        return httpx.Client(
+            base_url=base, headers=self._headers(), timeout=timeout, transport=transport, trust_env=False
+        )
+
+    @property
+    def http(self) -> httpx.Client:
+        if self._http is None:
+            if self.info is None:
+                raise ServerUnavailable(message="no server.json", details={"home": str(self.home)})
+            self._http = self._build("uds" if self._uds_usable() else "tcp")
+        return self._http
+
+    def _fallback_to_tcp(self, exc: Exception) -> bool:
+        """After a failed unix-socket connect, switch to TCP if a port is known."""
+        if self.transport_kind != "uds" or self.tcp_base_url is None:
+            return False
+        log.debug("unix socket %s unusable (%s); falling back to TCP", self.socket_path, exc)
+        self.close()
+        self._http = self._build("tcp")
+        return True
+
+    @staticmethod
+    def _unavailable(exc: httpx.TransportError) -> ServerUnavailable:
+        if isinstance(exc, httpx.TimeoutException):
+            return ServerUnavailable("cli.timeout", str(exc) or "timeout", {})
+        return ServerUnavailable(message=str(exc) or type(exc).__name__)
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        url = "/api" + path
+        try:
+            return self.http.request(method, url, **kwargs)
+        except (httpx.ConnectError, OSError) as exc:
+            if not self._fallback_to_tcp(exc):
+                if isinstance(exc, httpx.TransportError):
+                    raise self._unavailable(exc) from exc
+                raise ServerUnavailable(message=str(exc)) from exc
+        except httpx.TransportError as exc:
+            raise self._unavailable(exc) from exc
+        try:
+            return self.http.request(method, url, **kwargs)
+        except httpx.TransportError as exc:
+            raise self._unavailable(exc) from exc
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """Send ``method /api<path>``; returns parsed JSON, text (non-JSON bodies) or ``None`` (204)."""
+        kwargs: dict[str, Any] = {}
+        if json_body is not None:
+            kwargs["json"] = json_body
+        cleaned = _clean_params(params)
+        if cleaned:
+            kwargs["params"] = cleaned
+        if headers:
+            kwargs["headers"] = headers
+        resp = self._send(method, path, **kwargs)
+        if resp.status_code >= 400:
+            raise error_from_response(resp)
+        if resp.status_code == 204 or not resp.content:
+            return None
+        ctype = resp.headers.get("content-type", "")
+        if "json" in ctype:
+            try:
+                return resp.json()
+            except ValueError:
+                return resp.text
+        return resp.text
+
+    def _get(self, path: str, **params: Any) -> Any:
+        return self.request("GET", path, params=params)
+
+    def _post(self, path: str, body: Any = None) -> Any:
+        return self.request("POST", path, json_body={} if body is None else body)
+
+    # --- meta & auth -------------------------------------------------------------------------
+    def version(self) -> dict[str, Any]:
+        """``GET /version`` → ``{name, version, api_version, min_client_version}`` (no auth needed)."""
+        return self._get("/version")
+
+    def create_auth_code(self) -> dict[str, Any]:
+        """``POST /auth/code`` → ``{code, expires_in?, url?}``: one-time code for ``orange web``."""
+        return self._post("/auth/code")
+
+    def doctor(self, workspace: str | None = None) -> dict[str, Any]:
+        """``GET /doctor`` → ``{checks: [{id, status, message, ...}]}``."""
+        return self._get("/doctor", workspace=workspace)
+
+    # --- workspaces ----------------------------------------------------------------------------
+    def list_workspaces(self) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/workspaces"))
+
+    def open_workspace(
+        self, path: str | Path, *, init: bool = False, name: str | None = None, locale: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /workspaces`` (open-or-init) → WorkspaceRef ``{id, name, path, ...}``."""
+        body = _drop_none({"path": str(path), "init": init, "name": name, "locale": locale})
+        return self._post("/workspaces", body)
+
+    def workspace_summary(self, ws: str) -> dict[str, Any]:
+        """Counts by status, open questions, running jobs, budget, ``last_seq``."""
+        return self._get(f"/workspaces/{_seg(ws)}")
+
+    def get_config(self, ws: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/config")
+
+    def patch_config(self, ws: str, patch: dict[str, Any]) -> dict[str, Any]:
+        """JSON merge patch of ``orange.toml`` (``None`` resets a key to its default)."""
+        return self.request("PATCH", f"/workspaces/{_seg(ws)}/config", json_body=patch)
+
+    # --- direction -----------------------------------------------------------------------------
+    def get_direction(self, ws: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/direction")
+
+    def put_direction(self, ws: str, text: str, revision: int) -> dict[str, Any]:
+        return self.request(
+            "PUT", f"/workspaces/{_seg(ws)}/direction", json_body={"text": text, "revision": revision}
+        )
+
+    def scan_direction(self, ws: str) -> dict[str, Any]:
+        """Start the domain-scan job → Job."""
+        return self._post(f"/workspaces/{_seg(ws)}/direction/scan")
+
+    def select_subdirections(self, ws: str, ids: list[str], revision: int) -> dict[str, Any]:
+        return self._post(
+            f"/workspaces/{_seg(ws)}/direction/subdirections", {"selected": list(ids), "revision": revision}
+        )
+
+    # --- points --------------------------------------------------------------------------------
+    def list_points(
+        self,
+        ws: str,
+        *,
+        status: str | list[str] | None = None,
+        origin: str | None = None,
+        archived: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        return unwrap_items(
+            self._get(f"/workspaces/{_seg(ws)}/points", status=status, origin=origin, archived=archived)
+        )
+
+    def get_point(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}")
+
+    def add_point(
+        self,
+        ws: str,
+        idea: str,
+        *,
+        title: str | None = None,
+        hypothesis: str | None = None,
+        method: str | None = None,
+        dataset: str | None = None,
+        papers: list[str] | None = None,
+        venue: str | None = None,
+    ) -> dict[str, Any]:
+        body = _drop_none(
+            {
+                "idea": idea,
+                "title": title,
+                "hypothesis": hypothesis,
+                "method": method,
+                "dataset": dataset,
+                "papers": list(papers) if papers else None,
+                "venue": venue,
+            }
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/points", body)
+
+    def edit_point(self, ws: str, pid: str, revision: int, fields: dict[str, Any]) -> dict[str, Any]:
+        """``PATCH /points/{pid}`` with ``{revision, <field>: value, ...}`` (stale revision → 409)."""
+        return self.request(
+            "PATCH", f"/workspaces/{_seg(ws)}/points/{_seg(pid)}", json_body={**fields, "revision": revision}
+        )
+
+    def point_action(
+        self,
+        ws: str,
+        pid: str,
+        action: str,
+        revision: int,
+        *,
+        reason: str | None = None,
+        direction_confirmed: bool | None = None,
+        primary_venue: str | None = None,
+    ) -> dict[str, Any] | None:
+        """``POST /points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``."""
+        body = _drop_none(
+            {
+                "revision": revision,
+                "reason": reason,
+                "direction_confirmed": direction_confirmed,
+                "primary_venue": primary_venue,
+            }
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
+
+    def batch_verify(self, ws: str, ids: list[str]) -> dict[str, Any]:
+        """``POST /points:verify {ids}`` → Job."""
+        return self._post(f"/workspaces/{_seg(ws)}/points:verify", {"ids": list(ids)})
+
+    # --- questions -----------------------------------------------------------------------------
+    def list_questions(self, ws: str, status: str = "open") -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/questions", status=status))
+
+    def answer_question(
+        self, ws: str, qid: str, answer: str, option_index: int | None = None
+    ) -> dict[str, Any]:
+        """``option_index`` is 0-based."""
+        body = _drop_none({"answer": answer, "option_index": option_index})
+        return self._post(f"/workspaces/{_seg(ws)}/questions/{_seg(qid)}/answer", body)
+
+    # --- jobs ----------------------------------------------------------------------------------
+    def list_jobs(self, ws: str, kind: str | None = None) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/jobs", kind=kind))
+
+    def start_job(self, ws: str, kind: str, params: dict[str, Any]) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/jobs", {"kind": kind, "params": params})
+
+    def get_job(self, ws: str, jid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/jobs/{_seg(jid)}")
+
+    def control_job(self, ws: str, jid: str, control: str) -> dict[str, Any]:
+        """``control`` ∈ ``pause | resume | cancel``."""
+        return self._post(f"/workspaces/{_seg(ws)}/jobs/{_seg(jid)}/{_seg(control)}")
+
+    def job_report(self, ws: str, jid: str) -> str:
+        """Markdown report (``text/markdown`` or JSON ``{markdown}``)."""
+        body = self.request(
+            "GET",
+            f"/workspaces/{_seg(ws)}/jobs/{_seg(jid)}/report",
+            headers={"Accept": "text/markdown, text/plain, application/json"},
+        )
+        if isinstance(body, dict):
+            return str(body.get("markdown") or body.get("text") or "")
+        return body or ""
+
+    # --- venues & budget -----------------------------------------------------------------------
+    def venues(self, ws: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/venues")
+
+    def budget(self, ws: str, by: str | None = None) -> dict[str, Any]:
+        """``{currency, limit, spent, by_role, by_stage, by_point, ...}``; ``by`` asks for one breakdown."""
+        return self._get(f"/workspaces/{_seg(ws)}/budget", by=by)
+
+    def raise_budget(self, ws: str, amount: float, *, job_id: str | None = None) -> dict[str, Any]:
+        """``POST /budget/raise {amount, scope: project|job, scope_id?}`` (amount in project currency)."""
+        body = _drop_none({"amount": amount, "scope": "job" if job_id else "project", "scope_id": job_id})
+        return self._post(f"/workspaces/{_seg(ws)}/budget/raise", body)
+
+    # --- models, providers, APIs ---------------------------------------------------------------
+    def list_models(self, provider: str | None = None) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/models", provider=provider))
+
+    def get_routing(self, workspace: str | None = None) -> dict[str, Any]:
+        return self._get("/models/routing", workspace=workspace)
+
+    def put_routing(
+        self,
+        scope: str,
+        roles: dict[str, str | None],
+        *,
+        workspace: str | None = None,
+        fallbacks: dict[str, list[str]] | None = None,
+    ) -> dict[str, Any]:
+        body = _drop_none({"scope": scope, "workspace": workspace, "roles": roles, "fallbacks": fallbacks})
+        return self.request("PUT", "/models/routing", json_body=body)
+
+    def list_providers(self) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/providers"))
+
+    def add_provider(
+        self,
+        provider_id: str,
+        *,
+        kind: str | None = None,
+        preset: str | None = None,
+        base_url: str | None = None,
+        region: str | None = None,
+        label: str | None = None,
+        api_key: str | None = None,
+    ) -> dict[str, Any]:
+        """The key is sent once and stored in the keyring by the server; it is never echoed."""
+        body = _drop_none(
+            {
+                "id": provider_id,
+                "kind": kind,
+                "preset": preset,
+                "base_url": base_url,
+                "region": region,
+                "label": label,
+                "api_key": api_key,
+            }
+        )
+        return self._post("/providers", body)
+
+    def set_provider_key(self, provider_id: str, api_key: str) -> dict[str, Any]:
+        return self.request("PUT", f"/providers/{_seg(provider_id)}/key", json_body={"api_key": api_key})
+
+    def test_provider(self, provider_id: str) -> dict[str, Any]:
+        return self._post(f"/providers/{_seg(provider_id)}/test")
+
+    def list_apis(self) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/apis"))
+
+    def save_api(
+        self,
+        api_id: str,
+        kind: str,
+        *,
+        api_key: str | None = None,
+        mailto: str | None = None,
+        base_url: str | None = None,
+    ) -> dict[str, Any]:
+        body = _drop_none(
+            {"id": api_id, "kind": kind, "api_key": api_key, "mailto": mailto, "base_url": base_url}
+        )
+        return self._post("/apis", body)
+
+    def test_api(self, api_id: str) -> dict[str, Any]:
+        return self._post(f"/apis/{_seg(api_id)}/test")
+
+    # --- knowledge & skills --------------------------------------------------------------------
+    def list_kb(self, workspace: str | None = None) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/kb", workspace=workspace))
+
+    def add_kb(
+        self, path: str | Path, scope: str = "project", *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        return self._post("/kb", _drop_none({"path": str(path), "scope": scope, "workspace": workspace}))
+
+    def list_skills(self, workspace: str | None = None) -> list[dict[str, Any]]:
+        return unwrap_items(self._get("/skills", workspace=workspace))
+
+    def add_skill(
+        self, path: str | Path, scope: str = "project", *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        return self._post("/skills", _drop_none({"path": str(path), "scope": scope, "workspace": workspace}))
+
+    # --- events (SSE) --------------------------------------------------------------------------
+    @contextmanager
+    def _stream(
+        self, path: str, *, headers: dict[str, str], params: dict[str, Any] | None
+    ) -> Iterator[httpx.Response]:
+        url = "/api" + path
+        timeout = httpx.Timeout(60.0, connect=5.0)  # pings arrive every 15 s
+        kwargs: dict[str, Any] = {"headers": headers, "params": _clean_params(params), "timeout": timeout}
+        with ExitStack() as stack:
+            try:
+                resp = stack.enter_context(self.http.stream("GET", url, **kwargs))
+            except (httpx.ConnectError, OSError) as exc:
+                if not self._fallback_to_tcp(exc):
+                    raise
+                resp = stack.enter_context(self.http.stream("GET", url, **kwargs))
+            yield resp
+
+    def stream_events(
+        self,
+        ws: str,
+        *,
+        since: int | None = None,
+        reconnect: bool = True,
+        max_retries: int = 5,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield domain events (dicts with ``seq``, ``type``, ``subject``, ``data``) from the SSE stream.
+
+        Resumes after a disconnect with ``Last-Event-ID`` (and ``?since=``) set to the last seen
+        ``seq``; events at or below it are dropped. A stream the server closes cleanly is reopened
+        after a short pause (like ``tail -f``); connection failures are retried with back-off and
+        give up with :class:`ServerUnavailable` after ``max_retries`` consecutive failures. Close
+        the generator to close the stream.
+        """
+        last = since
+        failures = 0
+        path = f"/workspaces/{_seg(ws)}/events"
+        while True:
+            headers = {"Accept": "text/event-stream", "Cache-Control": "no-cache"}
+            params: dict[str, Any] = {}
+            if last is not None:
+                headers["Last-Event-ID"] = str(last)
+                params["since"] = last
+            try:
+                with self._stream(path, headers=headers, params=params) as resp:
+                    if resp.status_code >= 400:
+                        resp.read()
+                        raise error_from_response(resp)
+                    failures = 0
+                    for msg in parse_sse(resp.iter_lines()):
+                        event = msg.json()
+                        if not isinstance(event, dict):
+                            continue
+                        seq = event.get("seq")
+                        if not isinstance(seq, int):
+                            try:
+                                seq = int(msg.id) if msg.id is not None else None
+                            except ValueError:
+                                seq = None
+                        if seq is not None:
+                            if last is not None and seq <= last:
+                                continue
+                            last = seq
+                            event.setdefault("seq", seq)
+                        if not event.get("type"):
+                            event["type"] = msg.event
+                        yield event
+            except (httpx.TransportError, OSError) as exc:
+                failures += 1
+                if not reconnect or failures > max_retries:
+                    if isinstance(exc, httpx.TransportError):
+                        raise self._unavailable(exc) from exc
+                    raise ServerUnavailable(message=str(exc)) from exc
+                log.debug("event stream interrupted (%s); resuming after seq %s", exc, last)
+                _sleep(min(10.0, 0.5 * 2 ** (failures - 1)))
+                continue
+            # The server closed the stream cleanly: reopen it (resuming after ``last``).
+            if not reconnect:
+                return
+            _sleep(1.0)
+
+
+# ============================================================================================
+# server lifecycle
+# ============================================================================================
+
+
+def probe_server(home: Path | None = None, *, timeout: float = 5.0) -> OrangeClient | None:
+    """A client for the live server described by ``server.json``, or ``None`` if there is none.
+
+    Raises :class:`ServerIncompatible` when a live server speaks another API version.
+    """
+    home = Path(home) if home is not None else orange_home(create=False)
+    info = read_server_info(home)
+    if info is None or (info.pid is not None and not pid_alive(info.pid)):
+        return None
+    if info.port is None and not HomePaths(home).server_sock.exists() and not info.socket:
+        return None
+    client = OrangeClient(home, info=info, timeout=timeout)
+    try:
+        version = client.version()
+    except ServerUnavailable:
+        client.close()
+        return None
+    except OrangeApiError as exc:
+        log.debug("server at %s did not answer /api/version: %s", client.tcp_base_url, exc)
+        client.close()
+        return None
+    if not isinstance(version, dict):
+        client.close()
+        return None
+    try:
+        check_compatible(version)
+    except ServerIncompatible:
+        client.close()
+        raise
+    client.close()
+    live = OrangeClient(home, info=info)
+    live.server_version = version
+    return live
+
+
+def server_log_path(home: Path) -> Path:
+    """Where the start-up output of a spawned server goes (diagnostics when it fails to start)."""
+    return HomePaths(home).cache / "server-start.log"
+
+
+def spawn_server(home: Path) -> subprocess.Popen[bytes]:
+    """Start ``<python> -m orange_server --detach`` in its own session; returns the launcher process."""
+    paths = HomePaths(home)
+    paths.ensure(paths.cache)
+    log_path = server_log_path(home)
+    env = dict(os.environ)
+    env["ORANGE_HOME"] = str(home)
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "env": env, "close_fds": True}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    else:  # pragma: no cover - Windows
+        kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+    with open(log_path, "ab") as out:
+        return subprocess.Popen(
+            [sys.executable, "-m", SERVER_MODULE, "--detach"], stdout=out, stderr=subprocess.STDOUT, **kwargs
+        )
+
+
+def ensure_server(
+    home: Path | None = None,
+    *,
+    timeout: float = DEFAULT_START_TIMEOUT,
+    spawn: bool = True,
+    on_spawn: Callable[[], None] | None = None,
+) -> OrangeClient:
+    """Return a client for a live, compatible server, starting one if needed.
+
+    * live + compatible → client;
+    * live but another API version → :class:`ServerIncompatible` (never starts a second server);
+    * nothing running (no ``server.json``, dead pid, connection refused, ``/api/version`` failing) →
+      spawn ``<sys.executable> -m orange_server --detach`` and poll for up to ``timeout`` seconds;
+      a launcher exiting with a non-zero status fails fast (``cli.server_start_failed``), a timeout
+      raises ``cli.server_start_timeout``.
+    """
+    home = Path(home) if home is not None else orange_home()
+    client = probe_server(home)
+    if client is not None:
+        return client
+    if not spawn:
+        raise ServerUnavailable(message="the Orange server is not running", details={"home": str(home)})
+    if on_spawn is not None:
+        on_spawn()
+    proc = spawn_server(home)
+    deadline = _monotonic() + timeout
+    log_path = str(server_log_path(home))
+    while True:
+        code = proc.poll()
+        client = probe_server(home)
+        if client is not None:
+            return client  # (also when our launcher lost a start race against another one)
+        if code not in (None, 0):
+            raise ServerUnavailable(
+                "cli.server_start_failed",
+                f"the server exited with status {code}",
+                {"exit_code": code, "log": log_path},
+            )
+        if _monotonic() >= deadline:
+            break
+        _sleep(0.2)
+    raise ServerUnavailable(
+        "cli.server_start_timeout",
+        f"the server did not start within {timeout:g} s",
+        {"timeout": timeout, "log": log_path},
+    )
+
+
+def stop_server(home: Path | None = None, *, timeout: float = 10.0, force: bool = False) -> str:
+    """Stop the server of ``server.json`` with SIGTERM.
+
+    Returns ``not_running``, ``stopped``, ``timeout`` (still alive after ``timeout`` s) or
+    ``unresponsive`` (the pid is alive but no Orange server answers there; nothing was signalled
+    unless ``force``).
+    """
+    home = Path(home) if home is not None else orange_home(create=False)
+    info = read_server_info(home)
+    if info is None or info.pid is None or not pid_alive(info.pid):
+        return "not_running"
+    if not force:
+        try:
+            probed = probe_server(home)
+        except ServerIncompatible:
+            probed = OrangeClient(home, info=info)  # an Orange server of another version: still ours
+        if probed is None:
+            return "unresponsive"
+        probed.close()
+    try:
+        os.kill(info.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return "stopped"
+    deadline = _monotonic() + timeout
+    while _still_running(home, info.pid):
+        if _monotonic() >= deadline:
+            return "timeout"
+        _sleep(0.1)
+    return "stopped"
+
+
+def _still_running(home: Path, pid: int) -> bool:
+    if os.name != "nt":
+        return pid_alive(pid)
+    try:  # pragma: no cover - Windows: no cheap pid probe, ask the server instead
+        client = probe_server(home, timeout=1.0)
+    except ServerIncompatible:
+        return True
+    if client is None:
+        return False
+    client.close()
+    return True

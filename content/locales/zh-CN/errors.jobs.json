@@ -1,0 +1,8 @@
+{
+  "errors.jobs.unavailable": "这个 Orange 服务没有运行后台任务。请重启服务后再试。",
+  "errors.jobs.invalid_kind": "无法启动这种类型的任务。",
+  "errors.jobs.invalid_params": "任务设置无效。",
+  "errors.jobs.orphan_not_found": "没有找到等待处理的中断任务。",
+  "errors.jobs.workspace_unreachable": "仍然无法访问工作空间文件夹。请连接对应的磁盘或文件夹后再试。",
+  "errors.jobs.step_failed": "后台任务中的某一步执行失败。"
+}

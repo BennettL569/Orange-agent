@@ -1,0 +1,99 @@
+"""REST routes (ARCHITECTURE.md §7, docs/dev/API-WEB-EXPECTATIONS.md), all mounted under ``/api``.
+
+Shared FastAPI dependencies live here:
+
+* :func:`get_state` — the :class:`~orange_server.state.AppState`;
+* :func:`get_workspace` — the :class:`~orange_server.workspaces.OpenWorkspace` for the ``{ws}`` path
+  parameter (404 ``workspace.not_found``);
+* :func:`get_actor` — ``Actor.user(via=<X-Orange-Client>)`` for events written on behalf of the user.
+
+Handlers that call domain services are plain ``def`` (FastAPI runs them in its thread pool): domain
+calls may block on the workspace event-log lock.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Path, Request
+from orange_core.events import Actor
+
+from orange_server.state import AppState
+from orange_server.workspaces import OpenWorkspace
+
+__all__ = [
+    "ActorDep",
+    "StateDep",
+    "WorkspaceDep",
+    "api_routers",
+    "get_actor",
+    "get_state",
+    "get_workspace",
+    "items",
+]
+
+_KNOWN_CLIENTS = frozenset({"cli", "web"})
+
+
+def get_state(request: Request) -> AppState:
+    return request.app.state.orange
+
+
+def get_workspace(
+    request: Request, ws: Annotated[str, Path(description="Workspace id (registry UUID)")]
+) -> OpenWorkspace:
+    return get_state(request).workspaces.get(ws)
+
+
+def get_actor(request: Request) -> Actor:
+    client = getattr(request.state, "orange_client", None)
+    return Actor.user(client if client in _KNOWN_CLIENTS else "api")
+
+
+StateDep = Annotated[AppState, Depends(get_state)]
+WorkspaceDep = Annotated[OpenWorkspace, Depends(get_workspace)]
+ActorDep = Annotated[Actor, Depends(get_actor)]
+
+
+def items(values: list[Any], **extra: Any) -> dict[str, Any]:
+    """List response ``{"items": [...]}`` (plus optional extra keys)."""
+    return {"items": values, **extra}
+
+
+def api_routers() -> list[APIRouter]:
+    """Every server-core router, in registration order (all are mounted under ``/api``)."""
+    from orange_server.routes import (
+        apis,
+        budget,
+        config,
+        direction,
+        doctor,
+        kb,
+        meta,
+        models,
+        points,
+        providers,
+        questions,
+        skills,
+        venues,
+        workspaces,
+    )
+    from orange_server.sse import router as sse_router
+
+    return [
+        meta.router,
+        workspaces.router,
+        config.router,
+        direction.router,
+        points.router,
+        questions.router,
+        venues.router,
+        budget.router,
+        sse_router,
+        models.router,
+        providers.router,
+        apis.router,
+        kb.router,
+        skills.router,
+        doctor.router,
+    ]

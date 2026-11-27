@@ -1,0 +1,34 @@
+: ping
+
+retry: 1000
+
+id: 41
+event: point.created
+data: {"v": 1, "seq": 41, "id": "evt_0041", "ts": "2026-11-27T12:00:41Z", "type": "point.created", "actor": {"kind": "agent", "id": "explorer"}, "subject": "P0010", "data": {"display_id": "P0010", "title": "Unrelated"}}
+
+id: 42
+event: job.progress
+data: {"v": 1, "seq": 42, "id": "evt_0042", "ts": "2026-11-27T12:00:42Z", "type": "job.progress", "actor": {"kind": "agent", "id": "explorer"}, "subject": "J0001", "data": {"progress": {"round": 1, "max_rounds": 3, "phase": "exploring", "agents": [{"role": "explorer.gap", "activity": "searching"}, {"role": "novelty_critic", "activity": "screening"}], "points_added": 0, "points_dropped": 0, "spent": 1.5, "budget": 50, "open_questions": 0}, "state": "running"}}
+
+id: 43
+event: job.progress
+data: {"v": 1, "seq": 43, "id": "evt_0043", "ts": "2026-11-27T12:00:43Z", "type": "job.progress", "actor": {"kind": "agent", "id": "explorer"}, "subject": "J0002", "data": {"progress": {"round": 9, "max_rounds": 9, "phase": "scoring", "spent": 99}}}
+
+id: 44
+event: job.progress
+data: {"v": 1, "seq": 44, "id": "evt_0044", "ts": "2026-11-27T12:00:44Z", "type": "job.progress", "actor": {"kind": "agent", "id": "explorer"}, "subject": "J0001", "data": {"progress": {"round": 2, "max_rounds": 3, "phase": "verifying", "agents": [{"role": "judge", "activity": "scoring"}], "points_added": 3, "points_dropped": 1, "spent": 12.25, "budget": 50, "open_questions": 1}}}
+
+: ping
+
+id: 45
+event: question.created
+data: {"v": 1, "seq": 45, "id": "evt_0045", "ts": "2026-11-27T12:00:45Z", "type": "question.created", "actor": {"kind": "agent", "id": "explorer"}, "subject": "Q0004", "data": {"display_id": "Q0004", "blocking": false, "job_id": "J0001", "category": "dataset"}}
+
+id: 46
+event: job.progress
+data: {"v": 1, "seq": 46, "id": "evt_0046", "ts": "2026-11-27T12:00:46Z", "type": "job.progress", "actor": {"kind": "agent", "id": "explorer"}, "subject": "J0001", "data": {"progress": {"round": 3, "max_rounds": 3, "phase": "reporting", "agents": [], "points_added": 4, "points_dropped": 2, "spent": 20.5, "budget": 50, "open_questions": 1}}}
+
+id: 47
+event: job.completed
+data: {"v": 1, "seq": 47, "id": "evt_0047", "ts": "2026-11-27T12:00:47Z", "type": "job.completed", "actor": {"kind": "system", "id": "explore"}, "subject": "J0001", "data": {"job_id": "J0001", "report_path": "direction/reports/J0001.md"}}
+

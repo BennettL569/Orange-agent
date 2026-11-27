@@ -1,0 +1,490 @@
+"""Rich renderables for API payloads. Everything user-facing is localized through
+:func:`orange_core.i18n.t` (namespace ``cli`` plus the domain namespaces for status, dimension,
+verdict and role labels). Renderers are tolerant: missing or unknown fields never crash a command."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from rich.console import Group, RenderableType
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+
+from orange_cli.state import label, msg
+
+__all__ = [
+    "DIMENSIONS",
+    "RIGOR_ITEMS",
+    "bar",
+    "conclusion_line",
+    "money",
+    "point_detail",
+    "point_table",
+    "questions_view",
+    "role_label",
+    "status_label",
+]
+
+DIMENSIONS = ("N", "S", "F", "V", "C", "E")
+RIGOR_ITEMS = (
+    "preregistered_metric",
+    "fair_baseline",
+    "no_leakage",
+    "sealed_evaluator",
+    "no_post_hoc_metric_swap",
+)
+
+STATUS_STYLE = {
+    "candidate": "dim",
+    "unverified": "white",
+    "queued": "cyan",
+    "verifying": "bold cyan",
+    "verified": "bold green",
+    "inconclusive": "yellow",
+    "below_bar": "yellow",
+    "rejected": "red",
+    "selected": "bold magenta",
+    "in_progress": "magenta",
+    "completed": "green",
+    "archived": "dim",
+}
+VERDICT_STYLE = {"meets": "bold green", "borderline": "yellow", "below": "red", "out_of_scope": "dim"}
+CONCLUSION_STYLE = {"recommend": "bold green", "doable_with_gaps": "yellow", "not_recommended": "red"}
+JOB_STATE_STYLE = {
+    "pending": "cyan",
+    "running": "bold cyan",
+    "waiting_input": "bold yellow",
+    "paused": "yellow",
+    "completed": "bold green",
+    "failed": "bold red",
+    "cancelled": "dim",
+    "orphaned": "red",
+}
+
+
+# ============================================================================================
+# small helpers
+# ============================================================================================
+
+
+def s(value: Any) -> str:
+    """Display string of a scalar (``—`` for empty)."""
+    if value is None or value == "" or value == []:
+        return "—"
+    return str(value)
+
+
+def num(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def fmt_num(value: Any, digits: int = 1) -> str:
+    v = num(value)
+    if v is None:
+        return "—"
+    text = f"{v:.{digits}f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def money(amount: Any, currency: str | None) -> str:
+    v = num(amount)
+    if v is None:
+        return "—"
+    cur = (currency or "USD").upper()
+    if cur == "CNY":
+        return msg("common.money.cny", amount=round(v, 2))
+    if cur == "USD":
+        return msg("common.money.usd", amount=round(v, 2))
+    return f"{round(v, 2)} {cur}"
+
+
+def usd_in(currency_info: Mapping[str, Any] | None, usd: Any) -> str:
+    """Format a USD amount in the project currency (``{currency, usd_to_cny}``)."""
+    v = num(usd)
+    if v is None:
+        return "—"
+    info = currency_info or {}
+    if str(info.get("currency") or "").upper() == "CNY":
+        rate = num(info.get("usd_to_cny")) or 7.2
+        return money(v * rate, "CNY")
+    return money(v, "USD")
+
+
+def status_label(status: Any) -> str:
+    return label(f"points.status.{status}", s(status))
+
+
+def styled_status(status: Any) -> Text:
+    return Text(status_label(status), style=STATUS_STYLE.get(str(status), ""))
+
+
+def origin_label(origin: Any) -> str:
+    return label(f"points.origin.{origin}", s(origin))
+
+
+def conclusion_label(value: Any) -> str:
+    return label(f"points.conclusion.{value}", s(value))
+
+
+def verdict_label(level: Any) -> str:
+    return label(f"points.verdict.{level}", s(level))
+
+
+def confidence_label(value: Any) -> str:
+    return label(f"venues.confidence.{value}", s(value))
+
+
+def dimension_label(dim: str) -> str:
+    return label(f"points.dimension.{dim}", dim)
+
+
+def job_state_label(state: Any) -> str:
+    return label(f"cli.job.state.{state}", s(state))
+
+
+def styled_job_state(state: Any) -> Text:
+    return Text(job_state_label(state), style=JOB_STATE_STYLE.get(str(state), ""))
+
+
+def role_label(role: Any) -> str:
+    """``explorer.gap`` → "Explorer (literature gaps)"; unknown roles are shown as given."""
+    text = s(role)
+    base, _, sub = text.partition(".")
+    name = label(f"models.role.{base}.name", label(f"cli.role_name.{base}", base))
+    if sub:
+        return msg("cli.role.with_perspective", role=name, perspective=label(f"cli.perspective.{sub}", sub))
+    return name
+
+
+def bar(value: Any, maximum: float = 5.0, width: int = 10) -> Text:
+    """``███████░░░`` for ``value`` in ``0..maximum`` (empty track when unknown)."""
+    v = num(value)
+    if v is None:
+        return Text("░" * width, style="dim")
+    filled = max(0, min(width, round(v / maximum * width))) if maximum else 0
+    style = "green" if v >= maximum * 0.6 else ("yellow" if v >= maximum * 0.4 else "red")
+    out = Text("█" * filled, style=style)
+    out.append("░" * (width - filled), style="dim")
+    return out
+
+
+def check_mark(value: Any) -> Text:
+    if value is True:
+        return Text("✓", style="green")
+    if value is False:
+        return Text("✗", style="red")
+    return Text("·", style="dim")
+
+
+def _items(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def kv_table(rows: Iterable[tuple[str, Any]]) -> Table:
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="bold")
+    table.add_column()
+    for key, value in rows:
+        table.add_row(key, value if isinstance(value, (Text, Table)) else Text(s(value)))
+    return table
+
+
+# ============================================================================================
+# points
+# ============================================================================================
+
+
+def _flags_text(row: Mapping[str, Any]) -> Text:
+    flags = _dict(row.get("flags")) or row
+    out = Text()
+    if row.get("pinned"):
+        out.append("★", style="yellow")
+    if flags.get("needs_input") or _items(flags.get("open_blocking_questions")):
+        out.append("?", style="bold yellow")
+    if flags.get("paused"):
+        out.append("‖", style="yellow")
+    if flags.get("failed"):
+        out.append("!", style="red")
+    if flags.get("stale"):
+        out.append("~", style="cyan")
+    if row.get("needs_human_review"):
+        out.append("±", style="magenta")
+    return out
+
+
+def _conclusion_value(row: Mapping[str, Any]) -> Any:
+    value = row.get("conclusion")
+    return value.get("value") if isinstance(value, dict) else value
+
+
+def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | None = None) -> Table:
+    """List columns of plan §5.3.1: ID, title, origin, status, conclusion, primary-target score,
+    highest target reached, cost — plus flags."""
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.col.id"), no_wrap=True)
+    table.add_column(msg("cli.col.title"), overflow="fold", ratio=3)
+    table.add_column(msg("cli.col.origin"), no_wrap=True)
+    table.add_column(msg("cli.col.status"), no_wrap=True)
+    table.add_column(msg("cli.col.conclusion"))
+    table.add_column(msg("cli.col.score"), justify="right", no_wrap=True)
+    table.add_column(msg("cli.col.best_target"), no_wrap=True)
+    table.add_column(msg("cli.col.cost"), justify="right", no_wrap=True)
+    table.add_column(msg("cli.col.flags"), no_wrap=True)
+    for row in rows:
+        conclusion = _conclusion_value(row)
+        score = row.get("primary_score", row.get("composite"))
+        best_target = row.get("best_target")
+        best_level = row.get("best_level")
+        best = Text("—", style="dim")
+        if best_target:
+            best = Text(f"{best_target} ", style="")
+            best.append(
+                verdict_label(best_level) if best_level else "", style=VERDICT_STYLE.get(str(best_level), "")
+            )
+        score_text = Text(fmt_num(score, 0))
+        if row.get("legacy_scores"):
+            score_text.append("*", style="dim")
+        table.add_row(
+            Text(s(row.get("id")), style="bold"),
+            Text(s(row.get("title"))),
+            origin_label(row.get("origin")),
+            styled_status(row.get("status")),
+            Text(conclusion_label(conclusion), style=CONCLUSION_STYLE.get(str(conclusion), "dim"))
+            if conclusion
+            else Text("—", style="dim"),
+            score_text,
+            best,
+            usd_in(currency_info, row.get("cost_usd")),
+            _flags_text(row),
+        )
+    return table
+
+
+def conclusion_line(point: Mapping[str, Any]) -> Text | None:
+    """ "Recommended — reason. Next: step." (plan §5.3.1)."""
+    raw = point.get("conclusion")
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("value")
+    args = {
+        k: v for k, v in _dict(raw.get("args")).items() if isinstance(v, (str, int, float)) and k != "locale"
+    }
+    out = Text(conclusion_label(value), style=CONCLUSION_STYLE.get(str(value), "bold"))
+    reason_key = raw.get("reason_key")
+    if isinstance(reason_key, str) and reason_key:
+        out.append(" — " + label(reason_key, reason_key, **args))
+    next_key = raw.get("next_step_key")
+    if isinstance(next_key, str) and next_key:
+        out.append("  " + msg("cli.point.next_step", step=label(next_key, next_key, **args)), style="cyan")
+    note = raw.get("note")
+    if isinstance(note, str) and note:
+        out.append(f"  ({note})", style="dim")
+    return out
+
+
+def _scores_table(point: Mapping[str, Any]) -> Table:
+    scores = _dict(point.get("scores"))
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.col.dimension"))
+    table.add_column("0–5", no_wrap=True)
+    table.add_column(msg("cli.col.score"), justify="right")
+    table.add_column("±", justify="right")
+    table.add_column("")
+    for dim in DIMENSIONS:
+        score = _dict(scores.get(dim))
+        value = score.get("value")
+        disagreement = num(score.get("disagreement"))
+        review = Text("")
+        if score.get("needs_human_review"):
+            review = Text(msg("cli.point.needs_review"), style="magenta")
+        table.add_row(
+            f"{dim} {dimension_label(dim)}",
+            bar(value),
+            fmt_num(value),
+            f"±{fmt_num(disagreement)}" if disagreement is not None else "—",
+            review,
+        )
+    rigor = _dict(point.get("rigor"))
+    passed = sum(1 for item in RIGOR_ITEMS if rigor.get(item) is True)
+    assessed = sum(1 for item in RIGOR_ITEMS if isinstance(rigor.get(item), bool))
+    marks = Text()
+    for item in RIGOR_ITEMS:
+        marks.append_text(check_mark(rigor.get(item)))
+    table.add_row(
+        f"R {msg('cli.point.rigor')}",
+        bar(passed, maximum=len(RIGOR_ITEMS)) if assessed else bar(None),
+        f"{passed}/{len(RIGOR_ITEMS)}" if assessed else "—",
+        "",
+        marks,
+    )
+    return table
+
+
+def _venue_table(point: Mapping[str, Any]) -> Table | None:
+    fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
+    if not fits:
+        return None
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.col.target"))
+    table.add_column(msg("cli.col.verdict"))
+    table.add_column(msg("cli.col.gaps"))
+    table.add_column(msg("cli.col.confidence"))
+    table.add_column("±", justify="right")
+    primary = point.get("primary_venue") or point.get("primary_target")
+    for fit in fits:
+        target = s(fit.get("target_id"))
+        gaps = _items(fit.get("gaps"))
+        level = fit.get("level")
+        table.add_row(
+            Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else ""),
+            Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), "")),
+            msg("venues.matrix.gaps", count=len(gaps)),
+            confidence_label(fit.get("confidence")),
+            fmt_num(fit.get("disagreement")),
+        )
+    return table
+
+
+def _closest_table(point: Mapping[str, Any]) -> Table | None:
+    works = [w for w in _items(point.get("closest_work")) if isinstance(w, dict)]
+    if not works:
+        return None
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.col.work"), overflow="fold", ratio=3)
+    table.add_column(msg("cli.col.year"), no_wrap=True)
+    table.add_column(msg("cli.col.key"), overflow="fold")
+    table.add_column(msg("cli.col.verified"), justify="center")
+    for work in works:
+        table.add_row(
+            s(work.get("title")), s(work.get("year")), s(work.get("key")), check_mark(work.get("verified"))
+        )
+    return table
+
+
+def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | None = None) -> RenderableType:
+    """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work."""
+    parts: list[RenderableType] = []
+    head = Text(f"{s(point.get('id'))}  ", style="bold")
+    head.append(s(point.get("title")), style="bold")
+    parts.append(head)
+
+    meta = Text()
+    meta.append_text(styled_status(point.get("status")))
+    meta.append(" · " + origin_label(point.get("origin")))
+    if point.get("stage"):
+        meta.append(" · " + label(f"points.stage.{point['stage']}", str(point["stage"])))
+    if point.get("evidence_type"):
+        meta.append(
+            " · " + label(f"points.evidence_type.{point['evidence_type']}", str(point["evidence_type"]))
+        )
+    composite = num(point.get("composite"))
+    if composite is not None:
+        meta.append(
+            " · " + msg("cli.point.composite", score=round(composite), target=s(point.get("primary_target")))
+        )
+    if point.get("legacy_scores"):
+        meta.append(" · " + msg("points.reason.legacy_scores"), style="dim")
+    meta.append(" · " + msg("cli.point.cost", cost=usd_in(currency_info, point.get("cost_usd"))))
+    flags = _flags_text(point)
+    if flags.plain:
+        meta.append("  ")
+        meta.append_text(flags)
+    parts.append(meta)
+
+    line = conclusion_line(point)
+    if line is not None:
+        parts.append(Text(""))
+        parts.append(line)
+
+    fields = [
+        ("problem", "cli.point.field.problem"),
+        ("hypothesis", "cli.point.field.hypothesis"),
+        ("method", "cli.point.field.method"),
+        ("claimed_delta", "cli.point.field.claimed_delta"),
+    ]
+    rows = [(msg(key), Text(str(point[name]))) for name, key in fields if point.get(name)]
+    if rows:
+        parts.append(Text(""))
+        parts.append(kv_table(rows))
+
+    parts.append(Text(""))
+    parts.append(Text(msg("cli.point.scores"), style="bold underline"))
+    parts.append(_scores_table(point))
+
+    venue = _venue_table(point)
+    parts.append(Text(""))
+    parts.append(Text(msg("cli.point.venues"), style="bold underline"))
+    parts.append(venue if venue is not None else Text(msg("points.view.no_verdicts"), style="dim"))
+
+    closest = _closest_table(point)
+    if closest is not None:
+        parts.append(Text(""))
+        parts.append(Text(msg("cli.point.closest"), style="bold underline"))
+        parts.append(closest)
+
+    flags_obj = _dict(point.get("flags"))
+    blocking = _items(flags_obj.get("open_blocking_questions"))
+    if blocking:
+        parts.append(Text(""))
+        parts.append(Text(msg("cli.point.waiting_for", ids=", ".join(map(str, blocking))), style="yellow"))
+    return Group(*parts)
+
+
+# ============================================================================================
+# questions
+# ============================================================================================
+
+
+def question_block(q: Mapping[str, Any]) -> RenderableType:
+    head = Text(s(q.get("id")), style="bold")
+    category = q.get("category")
+    head.append("  " + label(f"questions.category.{category}", s(category)), style="cyan")
+    head.append(
+        "  " + msg("questions.blocking.yes" if q.get("blocking") else "questions.blocking.no"),
+        style="bold yellow" if q.get("blocking") else "dim",
+    )
+    status = q.get("status")
+    if status and status != "open":
+        head.append("  " + label(f"questions.status.{status}", str(status)), style="dim")
+    refs = [str(q[k]) for k in ("point_id", "job_id") if q.get(k)]
+    if refs:
+        head.append("  · " + ", ".join(refs), style="dim")
+    lines: list[RenderableType] = [head, Text("  " + s(q.get("text")))]
+    if q.get("why"):
+        lines.append(Text("  " + str(q["why"]), style="dim"))
+    for i, option in enumerate(_items(q.get("options")), start=1):
+        lines.append(Text(f"    {i}. {option}"))
+    if q.get("answer"):
+        lines.append(Text("  " + msg("cli.inbox.answered_with", answer=str(q["answer"])), style="green"))
+    return Group(*lines)
+
+
+def questions_view(items: list[dict[str, Any]]) -> RenderableType:
+    open_items = [q for q in items if q.get("status", "open") == "open"]
+    blocking = sum(1 for q in open_items if q.get("blocking"))
+    parts: list[RenderableType] = [
+        Text(msg("questions.inbox.summary", open=len(open_items), blocking=blocking), style="bold")
+    ]
+    for q in items:
+        parts.append(Text(""))
+        parts.append(question_block(q))
+    if open_items:
+        first = open_items[0]
+        command = f"orange answer {s(first.get('id'))} " + (
+            "--option 1" if _items(first.get("options")) else '"…"'
+        )
+        parts.append(Text(""))
+        parts.append(Text(msg("questions.hint.answer", command=command), style="dim"))
+    return Group(*parts)
+
+
+def titled(title: str, body: RenderableType) -> Panel:
+    return Panel(body, title=title, title_align="left", expand=False)

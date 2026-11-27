@@ -1,0 +1,62 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "_comment": "HAND-MADE fixture (not recorded): one genuine match among look-alikes, for strict-match tests.",
+ "message": {
+  "total-results": 5,
+  "items": [
+   {
+    "DOI": "10.65215/fake0001",
+    "type": "posted-content",
+    "title": ["Deep Residual Learning for Image Recognition"],
+    "author": [{"given": "Kaiming", "family": "He", "sequence": "first"}, {"given": "Xiangyu", "family": "Zhang", "sequence": "additional"}],
+    "issued": {"date-parts": [[2025, 8, 23]]},
+    "score": 50.1
+   },
+   {
+    "DOI": "10.1109/cvpr.2016.90/review",
+    "type": "peer-review",
+    "title": ["Deep Residual Learning for Image Recognition"],
+    "author": [{"given": "Kaiming", "family": "He", "sequence": "first"}],
+    "issued": {"date-parts": [[2016]]},
+    "score": 49.0
+   },
+   {
+    "DOI": "10.5555/someone-else",
+    "type": "journal-article",
+    "title": ["Deep Residual Learning for Image Recognition"],
+    "author": [{"given": "John", "family": "Smith", "sequence": "first"}],
+    "issued": {"date-parts": [[2016]]},
+    "container-title": ["Journal of Copies"],
+    "score": 48.0
+   },
+   {
+    "DOI": "10.1109/CVPR.2016.90",
+    "type": "proceedings-article",
+    "title": ["Deep Residual Learning for Image Recognition"],
+    "author": [
+     {"given": "Kaiming", "family": "He", "sequence": "first", "ORCID": "http://orcid.org/0000-0002-1694-233X"},
+     {"given": "Xiangyu", "family": "Zhang", "sequence": "additional"},
+     {"given": "Shaoqing", "family": "Ren", "sequence": "additional"},
+     {"given": "Jian", "family": "Sun", "sequence": "additional"}
+    ],
+    "issued": {"date-parts": [[2016, 6]]},
+    "container-title": ["2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)"],
+    "is-referenced-by-count": 200000,
+    "abstract": "<jats:p>Deeper neural networks are more difficult to train.</jats:p>",
+    "score": 47.5
+   },
+   {
+    "DOI": "10.48550/preprint-copy",
+    "type": "posted-content",
+    "title": ["Deep Residual Learning for Image Recognition"],
+    "author": [{"given": "Kaiming", "family": "He", "sequence": "first"}, {"given": "Jian", "family": "Sun", "sequence": "additional"}],
+    "issued": {"date-parts": [[2015, 12, 10]]},
+    "score": 47.0
+   }
+  ],
+  "items-per-page": 5,
+  "query": {"start-index": 0, "search-terms": null}
+ }
+}

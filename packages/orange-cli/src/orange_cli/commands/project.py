@@ -1,0 +1,652 @@
+"""Project commands: ``init``, ``web``, ``server``, ``config``, ``doctor``, ``export``, ``migrate``, ``self``."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import webbrowser
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import quote
+
+import typer
+from orange_core.errors import OrangeError
+from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale
+from orange_core.paths import orange_home
+from rich.table import Table
+from rich.text import Text
+
+from orange_cli import __version__
+from orange_cli.commands.common import human_bytes
+from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace
+from orange_cli.sdk import (
+    ServerIncompatible,
+    ServerUnavailable,
+    ensure_server,
+    probe_server,
+    read_server_info,
+    stop_server,
+)
+from orange_cli.state import (
+    EXIT_SERVER,
+    AppState,
+    CliError,
+    cli_command,
+    get_state,
+    label,
+    localized_error,
+    msg,
+)
+
+__all__ = [
+    "config_app",
+    "doctor_cmd",
+    "export_cmd",
+    "init_cmd",
+    "migrate_cmd",
+    "parse_value",
+    "self_app",
+    "server_app",
+    "web_cmd",
+]
+
+server_app = typer.Typer(no_args_is_help=True)
+config_app = typer.Typer(no_args_is_help=True)
+self_app = typer.Typer(no_args_is_help=True)
+
+#: Indirection so tests can intercept the browser.
+open_browser = webbrowser.open
+
+UPDATE_COMMAND = "uv tool upgrade orange-cli"
+
+
+# ============================================================================================
+# init
+# ============================================================================================
+
+
+@cli_command
+def init_cmd(
+    ctx: typer.Context,
+    path: Annotated[Path | None, typer.Argument()] = None,
+    name: Annotated[str | None, typer.Option("--name")] = None,
+    locale: Annotated[str | None, typer.Option("--locale")] = None,
+    no_git: Annotated[bool, typer.Option("--no-git")] = False,
+) -> None:
+    """Create a workspace locally with orange_core (works without a running server)."""
+    from orange_core.workspace import init_workspace
+
+    state = get_state(ctx)
+    target = (path or Path.cwd()).expanduser().resolve()
+    ws_locale = normalize_locale(locale) if locale else state.locale
+    if ws_locale not in SUPPORTED_LOCALES:
+        raise CliError("cli.invalid_locale", f"unsupported locale {locale!r}", details={"value": str(locale)})
+    ws = init_workspace(target, name=name, locale=ws_locale, git=not no_git)
+    try:
+        git_status = "skipped"
+        for event in ws.events.iter_events():
+            if event.type == "workspace.initialized":
+                git_status = str(event.data.get("git") or git_status)
+                break
+        warnings = list(ws.storage_warnings)
+        result = {
+            "workspace_id": ws.id,
+            "name": ws.name,
+            "path": str(target),
+            "locale": ws_locale,
+            "git": git_status,
+            "storage_warnings": warnings,
+        }
+    finally:
+        ws.close()
+
+    def show() -> None:
+        state.text(
+            msg("workspace.init.created", name=result["name"], path=result["path"]), style="bold green"
+        )
+        state.text(label(f"workspace.init.git.{git_status}", git_status), style="dim")
+        for code in warnings:
+            state.text(label(f"workspace.{code}", code), style="yellow")
+        state.text(msg("cli.init.next_steps"), style="cyan")
+
+    state.result(result, show)
+
+
+# ============================================================================================
+# web
+# ============================================================================================
+
+
+@cli_command
+def web_cmd(ctx: typer.Context, no_open: Annotated[bool, typer.Option("--no-open")] = False) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    base = client.web_url
+    if not base:
+        raise CliError("cli.web.no_port", "the server has no TCP port")
+    path = "/"
+    if state.workspace(required=False) is not None:
+        path = f"/w/{quote(state.open_on_server(), safe='')}"
+    minted = client.create_auth_code()
+    code = minted.get("code") if isinstance(minted, dict) else None
+    if not isinstance(code, str) or not code:
+        raise CliError("cli.web.no_code", "the server did not return a login code")
+    url = base + path
+    login_url = f"{url}?code={quote(code, safe='')}"
+    opened = False
+    if not no_open:
+        try:
+            opened = bool(open_browser(login_url))
+        except Exception:
+            opened = False
+    result: dict[str, Any] = {"url": url, "opened": opened}
+    if not opened:
+        result["login_url"] = login_url
+        for key in ("expires_in", "expires_at"):
+            if minted.get(key) is not None:
+                result[key] = minted[key]
+
+    def show() -> None:
+        if opened:
+            state.text(msg("cli.web.opened", url=url), style="green")
+            return
+        if not no_open:
+            state.text(msg("cli.web.no_browser"), style="yellow")
+        state.text(msg("cli.web.open_this"))
+        state.text(f"  {login_url}", style="bold cyan")
+        state.text(msg("cli.web.single_use_warning"), style="yellow")
+
+    state.result(result, show)
+
+
+# ============================================================================================
+# server
+# ============================================================================================
+
+
+def _status_payload(client: Any, info: Any) -> dict[str, Any]:
+    version = getattr(client, "server_version", None) or {}
+    return {
+        "running": True,
+        "pid": info.pid if info else None,
+        "url": client.web_url,
+        "socket": str(client.socket_path) if client.socket_path.exists() else None,
+        "version": version.get("version") or (info.version if info else None),
+        "api_version": version.get("api_version"),
+    }
+
+
+def _render_status(state: AppState, payload: dict[str, Any]) -> None:
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="bold")
+    table.add_column()
+    running = payload.get("running")
+    table.add_row(
+        msg("cli.server.col.state"),
+        Text(msg("cli.server.running"), style="bold green")
+        if running
+        else Text(msg("cli.server.stopped"), style="yellow"),
+    )
+    for key in ("pid", "url", "socket", "version", "api_version"):
+        if payload.get(key) is not None:
+            table.add_row(msg(f"cli.server.col.{key}"), str(payload[key]))
+    if payload.get("error"):
+        table.add_row(msg("cli.server.col.error"), Text(str(payload["error"]), style="red"))
+    state.print(table)
+
+
+@server_app.command("start")
+@cli_command
+def server_start(ctx: typer.Context) -> None:
+    state = get_state(ctx)
+    home = orange_home()
+    existing = probe_server(home)
+    started = existing is None
+    client = existing or ensure_server(home, on_spawn=lambda: state.note(msg("cli.server.starting")))
+    try:
+        payload = {**_status_payload(client, client.info), "started": started}
+    finally:
+        client.close()
+
+    def show() -> None:
+        state.text(msg("cli.server.started" if started else "cli.server.already_running"), style="green")
+        _render_status(state, payload)
+
+    state.result(payload, show)
+
+
+@server_app.command("stop")
+@cli_command
+def server_stop(ctx: typer.Context, force: Annotated[bool, typer.Option("--force")] = False) -> None:
+    state = get_state(ctx)
+    outcome = stop_server(orange_home(create=False), force=force)
+    state.result(
+        {"result": outcome},
+        lambda: state.text(
+            msg(f"cli.server.stop.{outcome}"),
+            style="green" if outcome in ("stopped", "not_running") else "yellow",
+        ),
+    )
+    if outcome in ("timeout", "unresponsive"):
+        raise typer.Exit(1)
+
+
+@server_app.command("status")
+@cli_command
+def server_status(ctx: typer.Context) -> None:
+    state = get_state(ctx)
+    home = orange_home(create=False)
+    info = read_server_info(home)
+    payload: dict[str, Any] = {"running": False, "pid": info.pid if info else None}
+    try:
+        client = probe_server(home)
+    except ServerIncompatible as exc:
+        client = None
+        payload.update(
+            running=True, compatible=False, error=localized_error(exc.code, exc.message, exc.details)
+        )
+    if client is not None:
+        try:
+            payload = {**_status_payload(client, info), "compatible": True}
+        finally:
+            client.close()
+    state.result(payload, lambda: _render_status(state, payload))
+    if not payload.get("running") or payload.get("compatible") is False:
+        raise typer.Exit(EXIT_SERVER)
+
+
+# ============================================================================================
+# config
+# ============================================================================================
+
+
+def parse_value(text: str) -> Any:
+    """``3`` / ``2.5`` / ``true`` / ``null`` / ``["a","b"]`` / ``{"x":1}`` as JSON, else the raw string."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def _nest(key: str, value: Any) -> dict[str, Any]:
+    parts = [p for p in key.split(".") if p]
+    if not parts:
+        raise CliError("cli.config.bad_key", "empty key", details={"key": key})
+    out: Any = value
+    for part in reversed(parts):
+        out = {part: out}
+    return out
+
+
+def _dig(data: Any, key: str) -> tuple[bool, Any]:
+    node = data
+    for part in [p for p in key.split(".") if p]:
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            return False, None
+    return True, node
+
+
+def _drop_none(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_drop_none(v) for v in value if v is not None]
+    return value
+
+
+def _as_toml(data: dict[str, Any], *, app: bool) -> str:
+    from orange_core.config import AppConfig, ProjectConfig, dump_toml
+    from pydantic import BaseModel
+
+    model_cls: type[BaseModel] = AppConfig if app else ProjectConfig
+    try:
+        return dump_toml(model_cls.model_validate(_drop_none(data)))
+    except Exception:
+        return json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _app_config_json() -> dict[str, Any]:
+    from orange_core.config import load_app_config
+
+    return load_app_config().model_dump(mode="json", exclude_none=True)
+
+
+@config_app.command("show")
+@cli_command
+def config_show(
+    ctx: typer.Context,
+    key: Annotated[str | None, typer.Argument()] = None,
+    app_scope: Annotated[bool, typer.Option("--app")] = False,
+) -> None:
+    state = get_state(ctx)
+    data = _app_config_json() if app_scope else state.ws_call(state.client().get_config)
+    if key:
+        found, value = _dig(data, key)
+        if not found:
+            raise CliError("cli.config.unknown_key", f"no setting {key}", details={"key": key})
+        if state.json_output:
+            state.emit_json(value)
+        elif isinstance(value, dict):
+            state.text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            state.text(json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value)
+        return
+    state.result(data, lambda: state.text(_as_toml(data, app=app_scope).rstrip()))
+
+
+@config_app.command("set")
+@cli_command
+def config_set(
+    ctx: typer.Context,
+    key: Annotated[str, typer.Argument()],
+    value: Annotated[str, typer.Argument()],
+    app_scope: Annotated[bool, typer.Option("--app")] = False,
+) -> None:
+    state = get_state(ctx)
+    parsed = parse_value(value)
+    patch = _nest(key, parsed)
+    if app_scope:
+        from orange_core.config import load_app_config, patch_config, save_app_config
+
+        current = load_app_config()
+        known, _ = _dig(current.model_dump(mode="json"), key)
+        updated = patch_config(current, patch)
+        save_app_config(updated)
+        data = updated.model_dump(mode="json", exclude_none=True)
+    else:
+        client = state.client()
+        known, _ = _dig(state.ws_call(client.get_config), key)
+        data = state.ws_call(client.patch_config, patch)
+    if not known:
+        state.note(msg("cli.config.new_key_warning", key=key), style="yellow")
+    shown = json.dumps(parsed, ensure_ascii=False) if not isinstance(parsed, str) else parsed
+    scope = msg("cli.scope.app" if app_scope else "cli.scope.project")
+    state.result(
+        data, lambda: state.text(msg("cli.config.set_done", key=key, value=shown, scope=scope), style="green")
+    )
+
+
+# ============================================================================================
+# doctor
+# ============================================================================================
+
+
+def _check(check_id: str, status: str, message: str = "") -> dict[str, Any]:
+    return {"id": check_id, "status": status, "message": message, "source": "cli"}
+
+
+def _mode_ok(path: Path, mask: int) -> bool:
+    if os.name != "posix":
+        return True
+    try:
+        return not (stat.S_IMODE(path.stat().st_mode) & mask)
+    except OSError:
+        return True
+
+
+def _local_checks(state: AppState) -> list[dict[str, Any]]:
+    from orange_core.config import (
+        SUPPORTED_SCHEMA_VERSION,
+        config_schema_version,
+        load_app_config,
+        read_toml,
+        validate_project_config,
+    )
+    from orange_core.paths import HomePaths
+    from orange_core.workspace import detect_storage_warnings
+
+    checks: list[dict[str, Any]] = []
+    home = orange_home(create=False)
+    paths = HomePaths(home)
+    if not home.is_dir():
+        checks.append(_check("home", "warn", msg("cli.doctor.msg.home_missing", path=str(home))))
+    elif not _mode_ok(home, 0o077):
+        checks.append(_check("home", "warn", msg("cli.doctor.msg.home_permissions", path=str(home))))
+    else:
+        checks.append(_check("home", "ok", str(home)))
+    if paths.server_json.exists() and not _mode_ok(paths.server_json, 0o077):
+        checks.append(_check("server_json", "fail", msg("cli.doctor.msg.server_json_permissions")))
+    try:
+        load_app_config()
+        checks.append(_check("app_config", "ok", str(paths.config_toml)))
+    except OrangeError as exc:
+        checks.append(_check("app_config", "fail", localized_error(exc.code, exc.message, exc.details)))
+    try:
+        handle = state.workspace(required=False)
+    except (CliError, OrangeError) as exc:
+        checks.append(_check("workspace", "fail", str(exc)))
+        return checks
+    if handle is None:
+        checks.append(_check("workspace", "warn", msg("cli.doctor.msg.no_workspace")))
+        return checks
+    checks.append(_check("workspace", "ok", f"{handle.name} — {handle.root}"))
+    toml_path = handle.root / "orange.toml"
+    try:
+        raw = read_toml(toml_path)
+        version = config_schema_version(raw, toml_path)
+        if version > SUPPORTED_SCHEMA_VERSION:
+            checks.append(
+                _check(
+                    "schema",
+                    "warn",
+                    msg(
+                        "workspace.open.read_only", schema_version=version, supported=SUPPORTED_SCHEMA_VERSION
+                    ),
+                )
+            )
+        else:
+            validate_project_config(raw, toml_path)
+            checks.append(_check("schema", "ok", msg("cli.doctor.msg.schema_ok", version=version)))
+    except OrangeError as exc:
+        checks.append(_check("schema", "fail", localized_error(exc.code, exc.message, exc.details)))
+    warnings = detect_storage_warnings(handle.root)
+    for code in warnings:
+        checks.append(_check("storage", "warn", label(f"workspace.{code}", code)))
+    if not warnings:
+        checks.append(_check("storage", "ok", msg("cli.doctor.msg.storage_ok")))
+    return checks
+
+
+_STATUS_ALIASES = {
+    "pass": "ok",
+    "passed": "ok",
+    "success": "ok",
+    "warning": "warn",
+    "error": "fail",
+    "failed": "fail",
+    "critical": "fail",
+}
+
+
+def _normalize_remote(check: dict[str, Any]) -> dict[str, Any]:
+    status = check.get("status")
+    if not isinstance(status, str):
+        status = "ok" if check.get("ok", True) else "fail"
+    status = _STATUS_ALIASES.get(status.lower(), status.lower())
+    message = str(check.get("message") or check.get("detail") or "")
+    code = check.get("code")
+    if isinstance(code, str) and code and status != "ok":
+        details = check.get("details") if isinstance(check.get("details"), dict) else {}
+        message = localized_error(code, message, details)
+    check_id = str(check.get("id") or check.get("name") or check.get("check") or "server")
+    return {**check, "id": check_id, "status": status, "message": message, "source": "server"}
+
+
+_STATUS_TEXT = {
+    "ok": ("✓", "green"),
+    "warn": ("!", "yellow"),
+    "fail": ("✗", "bold red"),
+    "info": ("·", "cyan"),
+}
+
+
+def _render_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
+    table = Table(show_header=False, box=None, pad_edge=False)
+    table.add_column(no_wrap=True)
+    table.add_column(no_wrap=True, style="bold")
+    table.add_column(overflow="fold")
+    for c in checks:
+        mark, style = _STATUS_TEXT.get(c["status"], ("?", ""))
+        table.add_row(
+            Text(mark, style=style), label(f"cli.doctor.check.{c['id']}", c["id"]), c.get("message") or ""
+        )
+    state.print(table)
+    failed = sum(1 for c in checks if c["status"] == "fail")
+    warned = sum(1 for c in checks if c["status"] == "warn")
+    style = "bold red" if failed else ("yellow" if warned else "bold green")
+    state.text(msg("cli.doctor.summary", failed=failed, warned=warned), style=style)
+
+
+def _rebuild(state: AppState) -> dict[str, Any]:
+    from orange_core.workspace import open_workspace
+
+    handle = state.require_workspace()
+    try:
+        live = probe_server(orange_home(create=False))
+    except ServerIncompatible:
+        live = True  # type: ignore[assignment]
+    if live:
+        if not isinstance(live, bool):
+            live.close()
+        raise CliError("cli.doctor.server_running", "stop the server before rebuilding (orange server stop)")
+    ws = open_workspace(handle.root)
+    try:
+        ws.rebuild_state()
+        last_seq = ws.events.last_seq
+    finally:
+        ws.close()
+    return {"rebuilt": True, "last_seq": last_seq}
+
+
+@cli_command
+def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebuild")] = False) -> None:
+    state = get_state(ctx)
+    if rebuild:
+        result = _rebuild(state)
+        state.result(
+            result, lambda: state.text(msg("cli.doctor.rebuilt", seq=result["last_seq"]), style="green")
+        )
+        return
+    checks = _local_checks(state)
+    try:
+        client = state.client()
+        version = client.server_version or {}
+        checks.append(
+            _check(
+                "connection",
+                "ok",
+                msg(
+                    "cli.doctor.msg.server_ok",
+                    version=str(version.get("version") or "?"),
+                    url=str(client.web_url or client.socket_path),
+                ),
+            )
+        )
+        handle = state.workspace(required=False)
+        workspace = state.open_on_server() if handle is not None else None
+        remote = client.doctor(workspace)
+        items = remote.get("checks") if isinstance(remote, dict) else remote
+        local_ok = {c["id"] for c in checks if c["status"] == "ok"}
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                remote_check = _normalize_remote(item)
+                # the same check passed locally (localized message): only repeat it if the server disagrees
+                if remote_check["id"] in local_ok and remote_check["status"] == "ok":
+                    continue
+                checks.append(remote_check)
+    except (ServerUnavailable, ServerIncompatible) as exc:
+        checks.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
+    ok = not any(c["status"] == "fail" for c in checks)
+    state.result({"ok": ok, "checks": checks}, lambda: _render_checks(state, checks))
+    if not ok:
+        raise typer.Exit(1)
+
+
+# ============================================================================================
+# export / migrate / self update
+# ============================================================================================
+
+
+@cli_command
+def export_cmd(
+    ctx: typer.Context,
+    out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
+    include_git: Annotated[bool, typer.Option("--include-git")] = False,
+) -> None:
+    state = get_state(ctx)
+    handle = state.require_workspace()
+    target = out.expanduser() if out else default_export_path(handle.root)
+    if target.is_dir():
+        target = default_export_path(handle.root, target)
+    result = export_workspace(
+        handle.root,
+        target,
+        include_git=include_git,
+        manifest={"workspace_id": handle.id, "name": handle.name, "schema_version": handle.schema_version},
+    )
+    payload = result.as_json()
+
+    def show() -> None:
+        state.text(
+            msg("cli.export.done", files=result.files, size=human_bytes(result.bytes), path=str(result.path)),
+            style="green",
+        )
+        state.text(msg("cli.export.excluded", patterns=", ".join(EXCLUDED_PATTERNS)), style="dim")
+        if result.skipped_symlinks:
+            state.text(msg("cli.export.symlinks", count=len(result.skipped_symlinks)), style="yellow")
+
+    state.result(payload, show)
+
+
+@cli_command
+def migrate_cmd(ctx: typer.Context, dry_run: Annotated[bool, typer.Option("--dry-run")] = False) -> None:
+    from orange_core.config import SUPPORTED_SCHEMA_VERSION, config_schema_version, read_toml
+
+    state = get_state(ctx)
+    handle = state.require_workspace()
+    toml_path = handle.root / "orange.toml"
+    version = config_schema_version(read_toml(toml_path), toml_path)
+    if version == SUPPORTED_SCHEMA_VERSION:
+        status = "current"
+    elif version > SUPPORTED_SCHEMA_VERSION:
+        status = "newer"
+    else:
+        status = "older"
+    payload = {
+        "workspace": str(handle.root),
+        "schema_version": version,
+        "supported": SUPPORTED_SCHEMA_VERSION,
+        "status": status,
+        "migrations": [],
+        "dry_run": dry_run,
+        "changed": False,
+    }
+
+    def show() -> None:
+        state.text(msg("cli.migrate.version", version=version, supported=SUPPORTED_SCHEMA_VERSION))
+        state.text(msg(f"cli.migrate.status.{status}"), style="green" if status == "current" else "yellow")
+        if dry_run:
+            state.text(msg("cli.migrate.dry_run"), style="dim")
+
+    state.result(payload, show)
+    if status != "current":
+        raise typer.Exit(1)
+
+
+@self_app.command("update")
+@cli_command
+def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")] = False) -> None:
+    state = get_state(ctx)
+    command = UPDATE_COMMAND + (" --prerelease allow" if beta else "")
+    payload = {"current_version": __version__, "channel": "beta" if beta else "stable", "command": command}
+
+    def show() -> None:
+        state.text(msg("cli.self.current", version=__version__))
+        state.text(msg("cli.self.never_auto"))
+        state.text(f"  {command}", style="bold cyan")
+        state.text(msg("cli.self.after_update"), style="dim")
+
+    state.result(payload, show)

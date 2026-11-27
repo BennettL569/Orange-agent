@@ -1,0 +1,260 @@
+"""Questions (+ on_answer hook), config GET/PATCH, direction, venues and budget endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from orange_core.questions import QuestionService
+
+
+def _ask(ow: Any, text: str = "Which dataset?", **kwargs: Any) -> Any:
+    kwargs.setdefault("category", "dataset")
+    kwargs.setdefault("asked_by", "verifier")
+    return QuestionService(ow.workspace).ask(text, "It decides the test.", **kwargs)
+
+
+# --- questions --------------------------------------------------------------------------------
+def test_list_and_answer_questions(api: Any, ws_id: str, ow: Any, state: Any, err: Any) -> None:
+    calls: list[tuple[str, str, str | None]] = []
+    state.on_answer = lambda wid, q: calls.append((wid, q.id, q.answer))
+    q1 = _ask(ow, options=["CIFAR-10", "ImageNet"])
+    _ask(ow, "Wording?", category="wording")
+    listed = api.get(f"/api/workspaces/{ws_id}/questions").json()
+    assert [q["id"] for q in listed["items"]] == ["Q0001", "Q0002"]
+    assert listed["items"][0]["blocking"] is True
+    assert listed["summary"] == {"open": 2, "open_blocking": 1, "answered": 0}
+
+    answered = api.post(
+        f"/api/workspaces/{ws_id}/questions/{q1.id}/answer", {"answer": "", "option_index": 1}
+    )
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["status"] == "answered"
+    assert answered.json()["answer"] == "ImageNet"
+    assert answered.json()["answered_by"] == "user"
+    assert calls == [(ws_id, "Q0001", "ImageNet")]
+
+    err(
+        api.post(f"/api/workspaces/{ws_id}/questions/{q1.id}/answer", {"answer": "x"}),
+        409,
+        "question.not_open",
+    )
+    assert [q["id"] for q in api.get(f"/api/workspaces/{ws_id}/questions").json()["items"]] == ["Q0002"]
+    assert [
+        q["id"]
+        for q in api.get(f"/api/workspaces/{ws_id}/questions", params={"status": "answered"}).json()["items"]
+    ] == ["Q0001"]
+    assert len(api.get(f"/api/workspaces/{ws_id}/questions", params={"status": "all"}).json()["items"]) == 2
+    assert api.get(f"/api/workspaces/{ws_id}/questions/q1").json()["id"] == "Q0001"
+
+
+async def _async_hook_target(store: list[str], qid: str) -> None:
+    store.append(qid)
+
+
+def test_async_answer_hook_and_failing_hook(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    seen: list[str] = []
+    state.on_answer = lambda wid, q: _async_hook_target(seen, q.id)
+    q = _ask(ow)
+    assert api.post(f"/api/workspaces/{ws_id}/questions/{q.id}/answer", {"answer": "mine"}).status_code == 200
+    assert seen == [q.id]
+
+    def broken(wid: str, question: Any) -> None:
+        raise RuntimeError("DBOS is down")
+
+    state.on_answer = broken
+    q2 = _ask(ow, "Another?")
+    response = api.post(f"/api/workspaces/{ws_id}/questions/{q2.id}/answer", {"answer": "still answered"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "answered"
+
+
+def test_answer_errors(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    q = _ask(ow, options=["A", "B"])
+    err(
+        api.post(f"/api/workspaces/{ws_id}/questions/{q.id}/answer", {"answer": "", "option_index": 5}),
+        422,
+        "question.invalid_answer",
+    )
+    err(
+        api.post(f"/api/workspaces/{ws_id}/questions/{q.id}/answer", {"answer": ""}),
+        422,
+        "question.invalid_answer",
+    )
+    err(
+        api.post(f"/api/workspaces/{ws_id}/questions/Q0042/answer", {"answer": "x"}),
+        404,
+        "question.not_found",
+    )
+    err(api.get(f"/api/workspaces/{ws_id}/questions", params={"status": "weird"}), 422, "validation_failed")
+    err(
+        api.post(f"/api/workspaces/{ws_id}/questions/{q.id}/answer", {"answer": "A", "revision": 7}),
+        409,
+        "conflict",
+    )
+
+
+def test_answering_clears_needs_input(api: Any, ws_id: str, ow: Any) -> None:
+    api.patch(f"/api/workspaces/{ws_id}/config", {"points": {"verify_mode": "manual"}})
+    point = api.post(f"/api/workspaces/{ws_id}/points", {"idea": "Needs data"}).json()
+    q = _ask(ow, point_id=point["id"])
+    assert api.get(f"/api/workspaces/{ws_id}/points/{point['id']}").json()["flags"]["needs_input"] is True
+    rows = api.get(f"/api/workspaces/{ws_id}/points").json()["items"]
+    assert rows[0]["needs_input"] is True
+    api.post(f"/api/workspaces/{ws_id}/questions/{q.id}/answer", {"answer": "ImageNet"})
+    assert api.get(f"/api/workspaces/{ws_id}/points/{point['id']}").json()["flags"]["needs_input"] is False
+
+
+# --- config -----------------------------------------------------------------------------------
+def test_get_and_patch_config(api: Any, ws_id: str, ow: Any) -> None:
+    config = api.get(f"/api/workspaces/{ws_id}/config").json()
+    assert config["schema_version"] == 1
+    assert config["project"]["workspace_id"] == ws_id
+    assert config["budget"]["currency"] == "CNY"
+    patched = api.patch(
+        f"/api/workspaces/{ws_id}/config",
+        {
+            "budget": {"currency": "USD", "project_limit": 25},
+            "venues": {"targets": [{"id": "ccf-a", "priority": "primary"}]},
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["budget"]["currency"] == "USD"
+    assert body["budget"]["usd_to_cny"] == 7.2  # deep merge keeps siblings
+    assert body["venues"]["targets"] == [{"id": "ccf-a", "priority": "primary"}]
+    assert ow.workspace.config.budget.project_limit == 25
+    assert "project_limit = 25" in (ow.workspace.root / "orange.toml").read_text(encoding="utf-8")
+    # null resets to the default
+    reset = api.patch(f"/api/workspaces/{ws_id}/config", {"budget": {"project_limit": None}}).json()
+    assert reset["budget"]["project_limit"] is None
+    budget = api.get(f"/api/workspaces/{ws_id}/budget").json()
+    assert budget["currency"] == "USD"
+
+
+def test_patch_config_errors(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    err(api.patch(f"/api/workspaces/{ws_id}/config", {"budget": {"currency": "EUR"}}), 422, "config.invalid")
+    err(api.patch(f"/api/workspaces/{ws_id}/config", {"schema_version": 2}), 422, "validation_failed")
+    err(
+        api.patch(f"/api/workspaces/{ws_id}/config", {"project": {"workspace_id": "x"}}),
+        422,
+        "validation_failed",
+    )
+    err(api.patch(f"/api/workspaces/{ws_id}/config", ["not", "an", "object"]), 422, "validation_failed")
+
+
+def test_patch_config_conflict_after_hand_edit(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    toml = ow.workspace.root / "orange.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("max_rounds = 10", "max_rounds = 12"), encoding="utf-8"
+    )
+    err(api.patch(f"/api/workspaces/{ws_id}/config", {"explore": {"top_k": 4}}), 409, "config.conflict")
+    reloaded = api.post(f"/api/workspaces/{ws_id}/config/reload")
+    assert reloaded.status_code == 200
+    assert "explore.max_rounds" in reloaded.json()["changed"]
+    ok = api.patch(f"/api/workspaces/{ws_id}/config", {"explore": {"top_k": 4}}).json()
+    assert ok["explore"] == {**ok["explore"], "max_rounds": 12, "top_k": 4}
+
+
+# --- direction --------------------------------------------------------------------------------
+def test_direction_get_put_and_conflict(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    view = api.get(f"/api/workspaces/{ws_id}/direction").json()
+    assert view["revision"] == 0
+    assert view["checklist"][0] == {
+        "item": "domain",
+        "present": True,
+        "value": "structural mechanics",
+        "evidence": "line 1",
+    }
+    assert view["subdirections"] == []
+    put = api.put(f"/api/workspaces/{ws_id}/direction", {"text": "Neural operators", "revision": 0})
+    assert put.status_code == 200, put.text
+    assert put.json()["text"] == "Neural operators" and put.json()["revision"] == 1
+    assert ow.direction.calls[0][1].kind == "user"
+    e = err(api.put(f"/api/workspaces/{ws_id}/direction", {"text": "stale", "revision": 0}), 409, "conflict")
+    assert e["details"]["revision"] == 1
+
+
+def test_direction_subdirections(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    ow.direction.kind = "coarse"
+    ow.direction.subdirections = [
+        {"id": "s1", "title": "Operators", "compute_need": "1 GPU", "selected": False},
+        {"id": "s2", "title": "PINNs", "selected": False},
+    ]
+    view = api.get(f"/api/workspaces/{ws_id}/direction").json()
+    assert view["kind"] == "rough"
+    assert view["subdirections"][0]["compute"] == "1 GPU"
+    chosen = api.post(f"/api/workspaces/{ws_id}/direction/subdirections", {"selected": ["s2"], "revision": 0})
+    assert chosen.status_code == 200, chosen.text
+    assert [s["selected"] for s in chosen.json()["subdirections"]] == [False, True]
+    err(
+        api.post(f"/api/workspaces/{ws_id}/direction/subdirections", {"selected": [], "revision": 0}),
+        409,
+        "conflict",
+    )
+
+
+def test_direction_unavailable_without_engine(
+    api: Any, ws_id: str, ow: Any, err: Any, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(ow, "_direction", None)
+    err(api.get(f"/api/workspaces/{ws_id}/direction"), 503, "server.feature_unavailable")
+
+
+# --- venues & budget --------------------------------------------------------------------------
+def test_venues(api: Any, ws_id: str) -> None:
+    api.patch(
+        f"/api/workspaces/{ws_id}/config",
+        {
+            "venues": {
+                "targets": [{"id": "neurips", "priority": "primary"}, {"id": "nope", "priority": "fallback"}]
+            }
+        },
+    )
+    body = api.get(f"/api/workspaces/{ws_id}/venues").json()
+    ids = {p["id"] for p in body["profiles"]}
+    assert "venue/neurips" in ids and "tier/workshop-preprint" in ids
+    neurips = next(p for p in body["profiles"] if p["id"] == "venue/neurips")
+    assert neurips["kind"] == "venue" and neurips["system"] == "ccf" and neurips["tier"] == "A"
+    assert body["targets"][0] == {
+        "id": "neurips",
+        "priority": "primary",
+        "profile_id": "venue/neurips",
+        "weight_profile": "top",
+    }
+    assert body["targets"][1]["profile_id"] is None
+    zh = api.get(f"/api/workspaces/{ws_id}/venues", params={"locale": "zh-CN"}).json()
+    workshop = next(p for p in zh["profiles"] if p["id"] == "tier/workshop-preprint")
+    assert "研讨会" in workshop["name"]
+
+
+def test_weight_profiles(ow: Any) -> None:
+    assert ow.profile_for("ccf-a-ai-ml-conf") == "top"
+    assert ow.profile_for("tier/ccf-b-ai-ml-conf") == "standard"
+    assert ow.profile_for("tier/ccf-c-ai-ml-conf") == "entry"
+    assert ow.profile_for("tier/workshop-preprint") == "entry"
+    assert ow.profile_for("tier/ei-engineering-journal") == "standard"
+    assert ow.profile_for("unknown-target") == "standard"
+
+
+def test_budget_and_raise(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    from orange_core.budget import ChargeData
+
+    api.patch(f"/api/workspaces/{ws_id}/config", {"budget": {"project_limit": 10}})
+    ow.budget.record_charge(
+        ChargeData(role="explorer", cost_usd=0.5, point_id="P0001", stage="explore", model="a:b")
+    )
+    budget = api.get(f"/api/workspaces/{ws_id}/budget").json()
+    assert budget["limit"] == 10
+    assert budget["spent"] == pytest.approx(3.6)
+    assert budget["by_role"] == {"explorer": pytest.approx(3.6)}
+    assert budget["by_point"] == {"P0001": pytest.approx(3.6)}
+    assert budget["by_stage"] == {"explore": pytest.approx(3.6)}
+    raised = api.post(f"/api/workspaces/{ws_id}/budget/raise", {"amount": 5})
+    assert raised.status_code == 200, raised.text
+    assert raised.json()["limit"] == 15
+    err(api.post(f"/api/workspaces/{ws_id}/budget/raise", {"amount": -1}), 422, "validation_failed")
+    job = api.post(
+        f"/api/workspaces/{ws_id}/budget/raise", {"amount": 2, "scope": "job", "scope_id": "J0001"}
+    ).json()
+    assert job["scope_status"]["scope"] == "job"

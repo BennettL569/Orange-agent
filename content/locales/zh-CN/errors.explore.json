@@ -1,0 +1,13 @@
+{
+  "errors.job.not_found": "找不到这个作业。",
+  "errors.job.already_running": "这个工作空间里已经有一次探索在运行。请先暂停或取消它，再开始新的探索。",
+  "errors.job.invalid_transition": "作业当前的状态不允许这样做。",
+  "errors.report.not_found": "这个作业还没有报告。",
+  "errors.direction.no_scan": "还没有做过领域扫描，所以没有可选的子方向。请先运行领域扫描。",
+  "errors.direction.unknown_subdirection": "所选的子方向中有一个不存在（或已失效）。请刷新方向页面后重新选择。",
+  "errors.direction.empty_selection": "请至少选择一个子方向。",
+  "errors.direction.empty": "还没有研究方向。请先在 direction/direction.md 或方向页面里写下方向。",
+  "errors.direction.no_subdirections": "领域扫描没有得出可供选择的子方向。",
+  "errors.direction.unclear": "根据你的回答，方向仍然不够清楚。请把方向写得更具体一些。",
+  "errors.explore.step_failed": "探索中的某一步在多次尝试后仍然失败。"
+}

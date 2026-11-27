@@ -1,0 +1,70 @@
+"""``GET /workspaces/{ws}/budget`` (+ ``POST …/budget/raise``)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Body
+from pydantic import BaseModel, Field
+
+from orange_server.routes import ActorDep, WorkspaceDep
+from orange_server.workspaces import OpenWorkspace
+
+router = APIRouter(tags=["budget"])
+
+UNATTRIBUTED = "unattributed"
+
+
+def _money(value: float | None) -> float | None:
+    """Display amount (USD ↔ CNY conversions leave float noise such as 14.999999999999998)."""
+    return None if value is None else round(value, 6)
+
+
+def _rows(ow: OpenWorkspace, by: str) -> dict[str, float]:
+    summary = ow.budget.summary(by)
+    return {(row.key if row.key is not None else UNATTRIBUTED): round(row.cost, 6) for row in summary.rows}
+
+
+def budget_summary(ow: OpenWorkspace) -> dict[str, Any]:
+    """Project budget in the display currency: ``{currency, limit, spent, remaining, exhausted, by_role,
+    by_stage, by_point, by_job, by_model, spent_usd, unknown_cost_calls}`` (``limit=None`` = no limit)."""
+    status = ow.budget.status("project")
+    total = ow.budget.summary("role").total
+    return {
+        "currency": status.currency,
+        "limit": _money(status.limit),
+        "spent": _money(status.spent),
+        "remaining": _money(status.remaining),
+        "exhausted": status.exhausted,
+        "spent_usd": round(status.spent_usd, 6),
+        "usd_to_cny": ow.budget.usd_to_cny,
+        "calls": total.calls,
+        "unknown_cost_calls": total.unknown_cost_calls,
+        "by_role": _rows(ow, "role"),
+        "by_stage": _rows(ow, "stage"),
+        "by_point": _rows(ow, "point"),
+        "by_job": _rows(ow, "job"),
+        "by_model": _rows(ow, "model"),
+    }
+
+
+class RaiseRequest(BaseModel):
+    amount: float = Field(gt=0, description="Amount to add, in `currency` (default: the project currency)")
+    currency: Literal["CNY", "USD"] | None = None
+    scope: Literal["project", "job", "point"] = "project"
+    scope_id: str | None = Field(default=None, description="Job / point id for scope job / point")
+
+
+@router.get("/workspaces/{ws}/budget")
+def get_budget(ow: WorkspaceDep) -> dict[str, Any]:
+    return budget_summary(ow)
+
+
+@router.post("/workspaces/{ws}/budget/raise")
+def raise_budget(ow: WorkspaceDep, actor: ActorDep, body: Annotated[RaiseRequest, Body()]) -> dict[str, Any]:
+    """ "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards."""
+    ow.budget.raise_limit(body.scope, body.scope_id, body.amount, body.currency, actor=actor)
+    out = budget_summary(ow)
+    if body.scope != "project":
+        out["scope_status"] = ow.budget.status(body.scope, body.scope_id).model_dump(mode="json")
+    return out
