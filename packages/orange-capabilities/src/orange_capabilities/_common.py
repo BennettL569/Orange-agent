@@ -228,8 +228,9 @@ def _file_url_path(url: str) -> str:
     return path
 
 
-#: An absolute POSIX path inside free text (not part of a URL, DOI or relative path).
-_EMBEDDED_PATH_RE = re.compile(r"(?<![\w:/.~<-])/(?:[\w.\-]+/)+[\w.\-]+")
+#: An absolute POSIX path inside free text (not part of a URL, DOI or relative path). Directory names
+#: may contain spaces ("/Volumes/My Drive/x/y.pdf"); in doubt more text is hidden, never less.
+_EMBEDDED_PATH_RE = re.compile(r"(?<![\w:/.~<-])/(?:[\w.\-]+(?: [\w.\-]+)*/)+[\w.\-]+")
 
 
 # --- generic compaction ---------------------------------------------------------------------------

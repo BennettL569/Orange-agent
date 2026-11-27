@@ -16,6 +16,7 @@
   "errors.cli.answer.missing": "Give an answer, or choose an option with --option N.",
   "errors.cli.config.bad_key": "The setting name is empty.",
   "errors.cli.config.unknown_key": "There is no setting “{key}”.",
+  "errors.cli.config.server_running": "Stop the server first (“orange server stop”): it keeps its own copy of the app settings and would overwrite this change.",
   "errors.cli.direction.one_source": "Give the direction as text, with --file, or with --edit (exactly one of them).",
   "errors.cli.direction.empty_text": "The research direction is empty.",
   "errors.cli.direction.no_subdirections": "There are no sub-directions yet.",

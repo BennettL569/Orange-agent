@@ -9,10 +9,16 @@ jobs. Domain services are built once per workspace:
 * ``jobs`` / ``direction`` — from the exploration engine (``orange_core.explore.jobs`` /
   ``.direction``); ``None`` while that engine is not installed;
 * ``services`` — :func:`orange_core.explore.services.build_services` with the server's runtime,
-  built lazily on first use (raises ``server.feature_unavailable`` without the engine).
+  built lazily on first use (raises ``server.feature_unavailable`` without the engine) and rebuilt
+  after every app-config change (:meth:`OpenWorkspace.invalidate_services`): the bundle captures the
+  app config (routing, catalog, literature API settings).
+
+Target score weights use the engine's mapping (:func:`orange_core.explore.services.tier_weight_profile`)
+so REST, jobs and conclusions always rank points the same way.
 
 Workspaces are found through the machine registry ``~/.orange/workspaces.json`` (opening / creating
-one registers it).
+one registers it). One id is open at most once: opening a *copy* of an open workspace (same
+``workspace_id`` in another folder) is refused with ``workspace.duplicate_id`` (409).
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.budget import BudgetService
 from orange_core.config import load_app_config
+from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.points import PointService
 from orange_core.questions import QuestionService
 from orange_core.venues.loader import VenueRegistry
@@ -36,6 +43,7 @@ from orange_core.workspace import (
     init_workspace,
     list_registered_workspaces,
     open_workspace,
+    register_workspace,
 )
 
 from orange_server.errors import FeatureUnavailable
@@ -44,6 +52,7 @@ if TYPE_CHECKING:
     from orange_server.state import AppState
 
 __all__ = [
+    "DuplicateWorkspaceId",
     "OpenWorkspace",
     "ServiceFactories",
     "WorkspaceManager",
@@ -54,6 +63,12 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _UNSET: Any = object()
+
+
+class DuplicateWorkspaceId(ConflictError):
+    """Another folder with the same ``workspace_id`` (a copied workspace) is already open."""
+
+    code = "workspace.duplicate_id"
 
 
 def optional_import(module: str, attr: str | None = None) -> Any:
@@ -107,12 +122,12 @@ class ServiceFactories:
 def weight_profile_for(registry: VenueRegistry, target_id: str) -> str:
     """Score-weight profile (``top`` / ``standard`` / ``entry``) of a target venue or tier class.
 
-    Ranked evaluation systems decide: best tier → ``top``, worst tier of a ladder with ≥ 3 tiers →
-    ``entry``, anything else → ``standard`` (the best system wins). Workshop / preprint classes are
-    ``entry``; unknown targets and membership-only profiles (EI, 北大核心) are ``standard``.
+    The exploration engine's mapping (:func:`orange_core.explore.services.tier_weight_profile`, also
+    used by ``ExploreServices.profile_for``), so REST and jobs rank and conclude alike. Unknown or
+    unreadable targets are ``standard``; without the engine only workshop / preprint classes are
+    ``entry``.
     """
     from orange_core.venues.errors import VenueNotFound
-    from orange_core.venues.systems import SystemKind, get_system, tier_index
 
     try:
         profile = registry.get(target_id)
@@ -121,24 +136,10 @@ def weight_profile_for(registry: VenueRegistry, target_id: str) -> str:
     except Exception:  # a broken profile must not break scoring
         log.warning("cannot load venue profile %r for score weights", target_id, exc_info=True)
         return "standard"
-    order = {"top": 0, "standard": 1, "entry": 2}
-    best: str | None = None
-    for system_id, rank in profile.systems.items():
-        try:
-            system = get_system(system_id)
-            if system.kind is not SystemKind.RANKED or len(system.tiers) < 2:
-                continue
-            idx = tier_index(system_id, rank.tier)
-        except Exception:
-            continue
-        n = len(system.tiers)
-        name = "top" if idx == 0 else ("entry" if n >= 3 and idx == n - 1 else "standard")
-        if best is None or order[name] < order[best]:
-            best = name
-    if best is not None:
-        return best
-    slug = profile.id.split("/", 1)[-1]
-    if any(word in slug for word in ("workshop", "preprint")):
+    mapping = optional_import("orange_core.explore.services", "tier_weight_profile")
+    if mapping is not None:
+        return str(mapping(profile.systems, profile.id))
+    if "workshop" in profile.id or "preprint" in profile.id:
         return "entry"
     return "standard"
 
@@ -159,6 +160,8 @@ class OpenWorkspace:
         self._jobs: Any = _UNSET
         self._direction: Any = _UNSET
         self._services: Any = _UNSET
+        self._services_gen = 0
+        self._services_gen_lock = threading.Lock()
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -204,7 +207,8 @@ class OpenWorkspace:
 
     @property
     def services(self) -> Any:
-        """``ExploreServices`` (built on first use with the server's runtime factory)."""
+        """``ExploreServices`` (built on first use with the server's runtime factory; rebuilt after an
+        app-config change — running jobs keep the bundle they already hold)."""
         factory = self._manager.factories.services
         if factory is None:
             raise FeatureUnavailable(
@@ -212,7 +216,27 @@ class OpenWorkspace:
                 details={"feature": "explore"},
             )
         state = self._manager.app_state
-        return self._lazy("_services", lambda: factory(self, state))
+        state.refresh_app_config()  # picks up edits of config.toml made outside the server
+        value = self._services
+        if value is not _UNSET:
+            return value
+        with self.lock:
+            value = self._services
+            if value is not _UNSET:
+                return value
+            generation = self._services_gen
+            value = factory(self, state)
+            with self._services_gen_lock:
+                if self._services_gen == generation:  # not invalidated while building
+                    self._services = value
+            return value
+
+    def invalidate_services(self) -> None:
+        """Forget the cached ``ExploreServices`` (the app config changed). Never blocks on a build in
+        progress; a build that started before this call is not cached."""
+        with self._services_gen_lock:
+            self._services_gen += 1
+            self._services = _UNSET
 
     def require_direction(self) -> Any:
         service = self.direction
@@ -265,12 +289,27 @@ class WorkspaceManager:
                     return ow
         return None
 
+    def invalidate_services(self) -> None:
+        """Drop the cached exploration services of every open workspace (app config changed)."""
+        for ow in self.opened():
+            ow.invalidate_services()
+
     def _register(self, workspace: Workspace) -> OpenWorkspace:
         with self._lock:
             existing = self._open.get(workspace.id)
             if existing is not None:
-                if existing.workspace is not workspace:
-                    workspace.close()
+                if existing.workspace is workspace:
+                    return existing
+                workspace.close()
+                if existing.root != workspace.root:
+                    raise DuplicateWorkspaceId(
+                        "another folder with the same workspace id is already open (a copied workspace?)",
+                        details={
+                            "workspace_id": workspace.id,
+                            "open_path": str(existing.root),
+                            "requested_path": str(workspace.root),
+                        },
+                    )
                 return existing
             ow = OpenWorkspace(workspace, self)
             self._open[workspace.id] = ow
@@ -318,21 +357,36 @@ class WorkspaceManager:
         ``init`` on a folder that already holds a workspace raises ``workspace.already_exists``
         (409); opening a folder without one raises ``workspace.not_found`` (404).
         """
-        root = Path(path).expanduser().resolve()
+        if "\x00" in str(path):
+            raise ValidationFailed("the path contains a NUL character", details={"field": "path"})
+        try:
+            root = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValidationFailed(
+                f"the path cannot be used: {type(exc).__name__}", details={"field": "path"}
+            ) from None
         with self._key_lock(str(root)):
             ow = self._find_open_by_root(root)
             if ow is not None and not init:
                 return ow
             if init:
                 if locale is None:
-                    try:
-                        locale = load_app_config().locale.ui_locale
-                    except Exception:  # a broken app config must not block creating a workspace
-                        locale = "en"
+                    locale = self._default_locale()
                 ws = init_workspace(root, name=name, locale=locale, strict_reducers=self._strict)
-            else:
-                ws = open_workspace(root, strict_reducers=self._strict)
-            return self._register(ws)
+                return self._register(ws)
+            ws = open_workspace(root, strict_reducers=self._strict, register=False)
+            ow = self._register(ws)  # refuses a copy of an open workspace before it is registered
+            register_workspace(ws.id, ws.root, ws.name)
+            return ow
+
+    def _default_locale(self) -> str:
+        """UI locale of the app config (``en`` when it cannot be read)."""
+        try:
+            if self._app_state is not None:
+                return self._app_state.app_config.locale.ui_locale
+            return load_app_config().locale.ui_locale
+        except Exception:  # a broken app config must not block creating a workspace
+            return "en"
 
     def list(self) -> list[dict[str, Any]]:
         """Registered workspaces (most recently opened first) with open-state information."""

@@ -17,6 +17,7 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 from orange_core.paths import orange_home
 from rich.console import Console
+from typer.core import TyperCommand, TyperGroup
 
 from orange_cli.sdk import OrangeApiError, OrangeClient, ServerIncompatible, ServerUnavailable, ensure_server
 
@@ -26,6 +27,8 @@ __all__ = [
     "EXIT_SERVER",
     "AppState",
     "CliError",
+    "LocalizedCommand",
+    "LocalizedGroup",
     "WorkspaceHandle",
     "apply_locale",
     "cli_command",
@@ -211,7 +214,8 @@ def _make_console(*, stderr: bool = False) -> Console:
             width = int(os.environ.get("COLUMNS", "120"))
         except ValueError:
             width = 120
-    return Console(file=stream, highlight=False, width=width, soft_wrap=False)
+    # markup=False: strings from the server / papers / LLMs must never be parsed as Rich markup
+    return Console(file=stream, highlight=False, markup=False, width=width, soft_wrap=False)
 
 
 @dataclass
@@ -325,6 +329,34 @@ class AppState:
         if self._client is not None:
             self._client.close()
             self._client = None
+
+
+# ============================================================================================
+# localized help option
+# ============================================================================================
+
+
+def _localize_help_option(option: Any) -> Any:
+    if option is not None:
+        text = t("cli.help_ui.help")
+        if text != "cli.help_ui.help":
+            option.help = text
+    return option
+
+
+class LocalizedCommand(TyperCommand):
+    """Command whose ``--help`` option text follows the interface language (click creates that
+    option lazily, after :func:`orange_cli.main.localize_help` ran)."""
+
+    def get_help_option(self, ctx: Any) -> Any:
+        return _localize_help_option(super().get_help_option(ctx))
+
+
+class LocalizedGroup(TyperGroup):
+    """Group counterpart of :class:`LocalizedCommand` (``cls`` of every sub-app)."""
+
+    def get_help_option(self, ctx: Any) -> Any:
+        return _localize_help_option(super().get_help_option(ctx))
 
 
 def get_state(ctx: typer.Context) -> AppState:

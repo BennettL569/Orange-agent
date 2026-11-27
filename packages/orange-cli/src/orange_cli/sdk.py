@@ -26,6 +26,11 @@ Starting the server
 -------------------
 :func:`ensure_server` returns a client for a live, compatible server, spawning
 ``<sys.executable> -m orange_server --detach`` and waiting up to 15 s when none is running.
+Concurrent CLIs serialize the spawn on ``<home>/cache/spawn.lock``; a launcher that loses the start
+race to another server (``server.lock`` held / live ``server.json``) keeps waiting for the winner.
+
+A restarted server mints a new token (and may get a new port): on a ``401`` and before every
+event-stream reconnect the client re-reads ``server.json`` (:meth:`OrangeClient.refresh_server_info`).
 
 Events
 ------
@@ -50,6 +55,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import filelock
 import httpx
 from orange_core.paths import HomePaths, orange_home
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -76,6 +82,7 @@ __all__ = [
     "pid_alive",
     "probe_server",
     "read_server_info",
+    "server_lock_held",
     "spawn_server",
     "stop_server",
     "unwrap_items",
@@ -90,6 +97,10 @@ CLIENT_ID = "cli"
 UDS_BASE_URL = "http://orange"
 DEFAULT_START_TIMEOUT = 15.0
 SERVER_MODULE = "orange_server"
+#: Held by a running server for its whole life (``orange_server.lifecycle.lock_path``).
+SERVER_LOCK_NAME = "server.lock"
+#: CLI-side lock (under ``<home>/cache``) so that only one CLI spawns a server at a time.
+SPAWN_LOCK_NAME = "spawn.lock"
 
 ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused"})
 TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled", "orphaned"})
@@ -150,7 +161,7 @@ class ServerIncompatible(OrangeApiError):
 
 _DEFAULT_CODES = {
     400: "validation_failed",
-    401: "unauthorized",
+    401: "auth.required",  # the server's own 401 code (orange_server/errors.py)
     403: "permission_denied",
     404: "not_found",
     409: "conflict",
@@ -383,6 +394,11 @@ def _drop_none(body: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in body.items() if v is not None}
 
 
+def _endpoint(info: ServerInfo) -> tuple[Any, ...]:
+    """What identifies one server instance for the client (token, address, socket)."""
+    return (info.token, info.host, info.port, info.socket, info.pid)
+
+
 # ============================================================================================
 # client
 # ============================================================================================
@@ -484,6 +500,20 @@ class OrangeClient:
             self._http = self._build("uds" if self._uds_usable() else "tcp")
         return self._http
 
+    def refresh_server_info(self) -> bool:
+        """Re-read ``server.json``; when the server was restarted (new token, port or socket), drop the
+        connection so the next request uses the new descriptor. Returns True when something changed."""
+        fresh = read_server_info(self.home)
+        if fresh is None:
+            return False
+        current = self.info
+        if current is not None and _endpoint(fresh) == _endpoint(current):
+            return False
+        log.debug("server.json changed (server restarted); reconnecting")
+        self.info = fresh
+        self.close()
+        return True
+
     def _fallback_to_tcp(self, exc: Exception) -> bool:
         """After a failed unix-socket connect, switch to TCP if a port is known."""
         if self.transport_kind != "uds" or self.tcp_base_url is None:
@@ -534,6 +564,8 @@ class OrangeClient:
         if headers:
             kwargs["headers"] = headers
         resp = self._send(method, path, **kwargs)
+        if resp.status_code == 401 and self.refresh_server_info():
+            resp = self._send(method, path, **kwargs)  # the server restarted with a new token
         if resp.status_code >= 400:
             raise error_from_response(resp)
         if resp.status_code == 204 or not resp.content:
@@ -673,6 +705,12 @@ class OrangeClient:
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
+
+    def sync_point(self, ws: str, pid: str) -> dict[str, Any]:
+        """``POST /points/{pid}/sync`` → ``{result: {point_id, patch, conflicts, missing_fields, ...},
+        point}``: the server imports the edited sections of ``point.md`` (nothing is written on
+        conflicts) and rewrites the view afterwards."""
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/sync")
 
     def batch_verify(self, ws: str, ids: list[str]) -> dict[str, Any]:
         """``POST /points:verify {ids}`` → Job."""
@@ -846,11 +884,13 @@ class OrangeClient:
         Resumes after a disconnect with ``Last-Event-ID`` (and ``?since=``) set to the last seen
         ``seq``; events at or below it are dropped. A stream the server closes cleanly is reopened
         after a short pause (like ``tail -f``); connection failures are retried with back-off and
-        give up with :class:`ServerUnavailable` after ``max_retries`` consecutive failures. Close
-        the generator to close the stream.
+        give up with :class:`ServerUnavailable` after ``max_retries`` consecutive failures. Before
+        every reconnect ``server.json`` is re-read (a restarted server has a new token / port), and
+        a ``401`` is retried once with the fresh descriptor. Close the generator to close the stream.
         """
         last = since
         failures = 0
+        auth_retried = False
         path = f"/workspaces/{_seg(ws)}/events"
         while True:
             headers = {"Accept": "text/event-stream", "Cache-Control": "no-cache"}
@@ -864,6 +904,7 @@ class OrangeClient:
                         resp.read()
                         raise error_from_response(resp)
                     failures = 0
+                    auth_retried = False
                     for msg in parse_sse(resp.iter_lines()):
                         event = msg.json()
                         if not isinstance(event, dict):
@@ -882,6 +923,11 @@ class OrangeClient:
                         if not event.get("type"):
                             event["type"] = msg.event
                         yield event
+            except OrangeApiError as exc:
+                if exc.status == 401 and not auth_retried and self.refresh_server_info():
+                    auth_retried = True  # the server restarted with a new token: retry once
+                    continue
+                raise
             except (httpx.TransportError, OSError) as exc:
                 failures += 1
                 if not reconnect or failures > max_retries:
@@ -890,11 +936,13 @@ class OrangeClient:
                     raise ServerUnavailable(message=str(exc)) from exc
                 log.debug("event stream interrupted (%s); resuming after seq %s", exc, last)
                 _sleep(min(10.0, 0.5 * 2 ** (failures - 1)))
+                self.refresh_server_info()
                 continue
             # The server closed the stream cleanly: reopen it (resuming after ``last``).
             if not reconnect:
                 return
             _sleep(1.0)
+            self.refresh_server_info()
 
 
 # ============================================================================================
@@ -962,6 +1010,47 @@ def spawn_server(home: Path) -> subprocess.Popen[bytes]:
         )
 
 
+def server_lock_held(home: Path) -> bool:
+    """True while some process holds ``<home>/server.lock`` (a server is running or starting)."""
+    path = Path(home) / SERVER_LOCK_NAME
+    if not path.exists():
+        return False
+    probe = filelock.FileLock(str(path), timeout=0)
+    try:
+        probe.acquire()
+    except filelock.Timeout:
+        return True
+    except OSError:  # pragma: no cover - unreadable lock file: let the HTTP probe decide
+        return False
+    probe.release()
+    return False
+
+
+def _other_server_starting(home: Path) -> bool:
+    """After our launcher failed: is another server (that won the start race) on its way up?"""
+    if server_lock_held(home):
+        return True
+    info = read_server_info(home)
+    return info is not None and pid_alive(info.pid)
+
+
+@contextmanager
+def _spawn_lock(home: Path, timeout: float) -> Iterator[bool]:
+    """Serialize spawning among concurrent CLIs; yields False when the lock was not free in time."""
+    paths = HomePaths(home)
+    paths.ensure(paths.cache)
+    lock = filelock.FileLock(str(paths.cache / SPAWN_LOCK_NAME), timeout=timeout)
+    try:
+        lock.acquire()
+    except filelock.Timeout:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.release()
+
+
 def ensure_server(
     home: Path | None = None,
     *,
@@ -974,9 +1063,12 @@ def ensure_server(
     * live + compatible → client;
     * live but another API version → :class:`ServerIncompatible` (never starts a second server);
     * nothing running (no ``server.json``, dead pid, connection refused, ``/api/version`` failing) →
-      spawn ``<sys.executable> -m orange_server --detach`` and poll for up to ``timeout`` seconds;
-      a launcher exiting with a non-zero status fails fast (``cli.server_start_failed``), a timeout
-      raises ``cli.server_start_timeout``.
+      take ``<home>/cache/spawn.lock`` (another CLI spawning at the same time makes us wait, then we
+      use its server), spawn ``<sys.executable> -m orange_server --detach`` and poll for up to
+      ``timeout`` seconds. A launcher exiting with a non-zero status fails fast
+      (``cli.server_start_failed``) unless another server holds ``server.lock`` / a live
+      ``server.json`` (it won the start race and is still booting: keep polling); a timeout raises
+      ``cli.server_start_timeout``.
     """
     home = Path(home) if home is not None else orange_home()
     client = probe_server(home)
@@ -984,25 +1076,30 @@ def ensure_server(
         return client
     if not spawn:
         raise ServerUnavailable(message="the Orange server is not running", details={"home": str(home)})
-    if on_spawn is not None:
-        on_spawn()
-    proc = spawn_server(home)
-    deadline = _monotonic() + timeout
     log_path = str(server_log_path(home))
-    while True:
-        code = proc.poll()
-        client = probe_server(home)
+    with _spawn_lock(home, timeout + 5.0) as locked:
+        client = probe_server(home)  # another CLI may have started it while we waited for the lock
         if client is not None:
-            return client  # (also when our launcher lost a start race against another one)
-        if code not in (None, 0):
-            raise ServerUnavailable(
-                "cli.server_start_failed",
-                f"the server exited with status {code}",
-                {"exit_code": code, "log": log_path},
-            )
-        if _monotonic() >= deadline:
-            break
-        _sleep(0.2)
+            return client
+        if locked:
+            if on_spawn is not None:
+                on_spawn()
+            proc = spawn_server(home)
+            deadline = _monotonic() + timeout
+            while True:
+                code = proc.poll()
+                client = probe_server(home)
+                if client is not None:
+                    return client  # (also when our launcher lost a start race against another one)
+                if code not in (None, 0) and not _other_server_starting(home):
+                    raise ServerUnavailable(
+                        "cli.server_start_failed",
+                        f"the server exited with status {code}",
+                        {"exit_code": code, "log": log_path},
+                    )
+                if _monotonic() >= deadline:
+                    break
+                _sleep(0.2)
     raise ServerUnavailable(
         "cli.server_start_timeout",
         f"the server did not start within {timeout:g} s",

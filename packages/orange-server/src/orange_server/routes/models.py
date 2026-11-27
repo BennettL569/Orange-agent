@@ -181,9 +181,10 @@ def put_routing(
     state: StateDep, actor: ActorDep, body: Annotated[PutRoutingRequest, Body()]
 ) -> dict[str, Any]:
     if body.scope == "app":
-        with state._config_lock:  # read-modify-write of config.toml (providers / apis use it too)
-            new_models = _apply(state.app_config.models, body)
-            state.update_app_config(state.app_config.model_copy(update={"models": new_models}))
+        # read-modify-write of config.toml as it is on disk (providers / apis use the same lock)
+        state.edit_app_config(
+            lambda current: current.model_copy(update={"models": _apply(current.models, body)})
+        )
         ow = state.workspaces.get(body.workspace) if body.workspace else None
         return routing_json(state, ow)
     if not body.workspace:

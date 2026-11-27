@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 __all__ = [
+    "MAX_CARDS_PER_EXPLORER",
     "ChecklistItemOut",
     "ClosestWorkOut",
     "CompletedCard",
@@ -27,6 +28,9 @@ __all__ = [
     "SubDirectionOut",
     "WorkDifferences",
 ]
+
+#: Upper bound of ``ExplorerCards.cards``; ``[explore].cards_per_explorer`` is clamped to it.
+MAX_CARDS_PER_EXPLORER = 5
 
 ChecklistItemName = Literal["domain", "problem", "method", "data", "metric", "compute"]
 Level = Literal["low", "medium", "high"]
@@ -54,7 +58,9 @@ class ChecklistItemOut(_Out):
     item: ChecklistItemName
     present: bool = Field(description="True only if the direction text states this item explicitly.")
     value: str | None = Field(default=None, max_length=300, description="What the text says about the item.")
-    evidence: str | None = Field(default=None, max_length=300, description="Short quote from the direction text.")
+    evidence: str | None = Field(
+        default=None, max_length=300, description="Short quote from the direction text."
+    )
     question: str | None = Field(
         default=None, max_length=240, description="For a missing item: one concrete question to the user."
     )
@@ -73,7 +79,9 @@ class DirectionAnalysis(_Out):
     decided by code from ``checklist``, never by the model."""
 
     checklist: list[ChecklistItemOut] = Field(min_length=1, max_length=6)
-    summary: str = Field(default="", max_length=400, description="One or two sentences restating the direction.")
+    summary: str = Field(
+        default="", max_length=400, description="One or two sentences restating the direction."
+    )
 
 
 class SubDirectionOut(_Out):
@@ -83,7 +91,9 @@ class SubDirectionOut(_Out):
     competition: Level = "medium"
     compute_need: Level = "medium"
     venue_match: Level = "medium"
-    key_works: list[str] = Field(default_factory=list, max_length=6, description="Keys of provided works only.")
+    key_works: list[str] = Field(
+        default_factory=list, max_length=6, description="Keys of provided works only."
+    )
     datasets: list[str] = Field(default_factory=list, max_length=5)
     open_problems: list[str] = Field(default_factory=list, max_length=4)
 
@@ -115,7 +125,9 @@ class ExplorerCard(_Out):
 
     title: str = Field(min_length=5, max_length=120)
     problem: str = Field(min_length=10, max_length=800)
-    hypothesis: str = Field(min_length=10, max_length=600, description="Falsifiable: states what result would refute it.")
+    hypothesis: str = Field(
+        min_length=10, max_length=600, description="Falsifiable: states what result would refute it."
+    )
     motivation: str = Field(default="", max_length=800)
     method: str = Field(min_length=10, max_length=1000)
     datasets: list[str] = Field(default_factory=list, max_length=5)
@@ -123,7 +135,9 @@ class ExplorerCard(_Out):
     validation_idea: str = Field(default="", max_length=600)
     search_queries: list[str] = Field(min_length=2, max_length=4)
     risks: list[str] = Field(default_factory=list, max_length=5)
-    subdirection: str | None = Field(default=None, max_length=60, description="Id of the sub-direction addressed.")
+    subdirection: str | None = Field(
+        default=None, max_length=60, description="Id of the sub-direction addressed."
+    )
 
     @field_validator("datasets")
     @classmethod
@@ -145,7 +159,7 @@ class ExplorerCard(_Out):
 
 
 class ExplorerCards(_Out):
-    cards: list[ExplorerCard] = Field(default_factory=list, max_length=5)
+    cards: list[ExplorerCard] = Field(default_factory=list, max_length=MAX_CARDS_PER_EXPLORER)
 
 
 class CompletedCard(_Out):
@@ -192,8 +206,12 @@ class ClosestWorkOut(_Out):
 class NoveltyScreen(_Out):
     """``novelty_critic.screen``."""
 
-    n_score: int = Field(ge=0, le=5, description="Novelty 0-5 on the N anchors, judged against the provided works only.")
-    refuted_by: str | None = Field(default=None, max_length=200, description="Key of a provided work that already does this.")
+    n_score: int = Field(
+        ge=0, le=5, description="Novelty 0-5 on the N anchors, judged against the provided works only."
+    )
+    refuted_by: str | None = Field(
+        default=None, max_length=200, description="Key of a provided work that already does this."
+    )
     closest: list[ClosestWorkOut] = Field(default_factory=list, max_length=5)
     rationale: str = Field(default="", max_length=1000)
 
@@ -229,7 +247,9 @@ class JudgeScores(_Out):
 
 class LiteratureLink(_Out):
     key: str = Field(min_length=3, max_length=200)
-    supports: str = Field(default="", max_length=300, description="What this provided work establishes for the argument.")
+    supports: str = Field(
+        default="", max_length=300, description="What this provided work establishes for the argument."
+    )
 
 
 class ReasoningVerdict(_Out):
@@ -241,7 +261,9 @@ class ReasoningVerdict(_Out):
     counterexamples_considered: list[str] = Field(default_factory=list, max_length=6)
     failure_modes: list[str] = Field(default_factory=list, max_length=6)
     upgrade_experiment: str = Field(
-        default="", max_length=600, description="The minimal experiment that would upgrade this to experiment-verified."
+        default="",
+        max_length=600,
+        description="The minimal experiment that would upgrade this to experiment-verified.",
     )
 
     @field_validator("counterexamples_considered", "failure_modes")

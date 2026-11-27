@@ -3,7 +3,7 @@
 
 Event types (``subject`` in brackets)::
 
-    direction.set                    [direction]  {text_sha256, chars, previous_sha256}
+    direction.set                    [direction]  {text_sha256, chars, previous_sha256, source?: hand_edit}
     direction.analyzed               [direction]  {text_sha256, kind: coarse|detailed, missing: [item],
                                                    checklist: [{item, present, value, evidence}],
                                                    summary, questions: {item: Q-id}, job_id}
@@ -13,6 +13,11 @@ Event types (``subject`` in brackets)::
                                                    queries: [str], works: int, dropped_keys: [str]}
     direction.subdirections_selected [direction]  {selected: [id], question_id, source: user|answer}
     direction.clarified              [direction]  {item, question_id, answer, category}
+    direction.question_reasked       [direction]  {item: scope|<checklist item>, question_id,
+                                                   previous_question_id, job_id, reason}
+                                                  (the scope / clarification question was cancelled
+                                                   or answered without naming a sub-direction; the
+                                                   new question replaces it)
     job.created                      [J0001]      {display_id, kind, params, workspace_id}
     job.state_changed                [J0001]      {from, to, reason?, error?}
     job.progress                     [J0001]      {progress: {round, max_rounds, phase, agents, ...}, state?}
@@ -43,6 +48,7 @@ from orange_core.events import EntityRow, Event, register_slice
 __all__ = [
     "DIRECTION_ANALYZED",
     "DIRECTION_CLARIFIED",
+    "DIRECTION_QUESTION_REASKED",
     "DIRECTION_SCANNED",
     "DIRECTION_SET",
     "DIRECTION_SUBDIRECTIONS_SELECTED",
@@ -72,6 +78,7 @@ DIRECTION_ANALYZED = "direction.analyzed"
 DIRECTION_SCANNED = "direction.scanned"
 DIRECTION_SUBDIRECTIONS_SELECTED = "direction.subdirections_selected"
 DIRECTION_CLARIFIED = "direction.clarified"
+DIRECTION_QUESTION_REASKED = "direction.question_reasked"
 JOB_CREATED = "job.created"
 JOB_STATE_CHANGED = "job.state_changed"
 JOB_PROGRESS = "job.progress"
@@ -86,6 +93,7 @@ EVENT_TYPES: tuple[str, ...] = (
     DIRECTION_SCANNED,
     DIRECTION_SUBDIRECTIONS_SELECTED,
     DIRECTION_CLARIFIED,
+    DIRECTION_QUESTION_REASKED,
     JOB_CREATED,
     JOB_STATE_CHANGED,
     JOB_PROGRESS,
@@ -195,6 +203,26 @@ def _on_direction_clarified(state: DirectionState, event: Event) -> None:
     }
 
 
+def _on_direction_question_reasked(state: DirectionState, event: Event) -> None:
+    item = _str(event.data.get("item"))
+    qid = _str(event.data.get("question_id"))
+    if item is None or qid is None:
+        return
+    previous = _str(event.data.get("previous_question_id"))
+    if item == "scope":
+        if state.scan is not None and _str(state.scan.get("question_id")) == previous:
+            state.scan["question_id"] = qid
+        return
+    if state.analysis is None:
+        return
+    questions = state.analysis.get("questions")
+    if not isinstance(questions, dict):
+        questions = {}
+        state.analysis["questions"] = questions
+    if _str(questions.get(item)) == previous:
+        questions[item] = qid
+
+
 def _direction_rows(state: DirectionState) -> Iterator[EntityRow]:
     if state.set_count or state.analysis or state.scan:
         yield EntityRow(
@@ -221,6 +249,7 @@ register_slice(
         DIRECTION_SCANNED: _on_direction_scanned,
         DIRECTION_SUBDIRECTIONS_SELECTED: _on_subdirections_selected,
         DIRECTION_CLARIFIED: _on_direction_clarified,
+        DIRECTION_QUESTION_REASKED: _on_direction_question_reasked,
     },
     entity_rows=_direction_rows,
 )
@@ -300,8 +329,8 @@ def _on_job_state_changed(state: JobsState, event: Event) -> None:
     record.state = to
     record.reason = _str(event.data.get("reason"))
     record.error = _str(event.data.get("error"))
-    if to == "running" and record.control != "run":
-        record.control = "run"
+    # ``control`` is left alone: a pause / cancel requested while the job was pending or waiting for
+    # an answer must survive the job becoming ``running`` (only ``job.control_requested`` changes it)
     _touch(record, event)
 
 
@@ -462,4 +491,6 @@ def _report_rows(state: ReportsState) -> Iterator[EntityRow]:
         )
 
 
-register_slice("report", initial=ReportsState, reducers={REPORT_GENERATED: _on_report}, entity_rows=_report_rows)
+register_slice(
+    "report", initial=ReportsState, reducers={REPORT_GENERATED: _on_report}, entity_rows=_report_rows
+)

@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from orange_cli import sdk
-from orange_cli.testing import FakeServer, make_workspace, run_cli
+from orange_cli.testing import FakeServer, make_workspace, run_cli, sse_frames
 from orange_core.i18n import t
 
 LOCALES = ["en", "zh-CN"]
@@ -382,6 +382,84 @@ def test_explore_start_follow(server: FakeServer) -> None:
     assert t("cli.job.state.completed", "en") in result.output
 
 
+def _ordered(order: list[str], name: str, response: httpx.Response) -> Any:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        order.append(name)
+        return response
+
+    return handler
+
+
+FAILED_EVENT = {
+    "seq": 41,
+    "type": "job.state_changed",
+    "subject": "J0001",
+    "data": {"job_id": "J0001", "state": "failed", "reason": "models.role_unset"},
+}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_explore_start_follow_reads_resume_point_before_the_job_exists(server: FakeServer, lang: str) -> None:
+    """Regression: `last_seq` was read after `start_job`, so a job failing at once (its terminal
+    event landing in between) was never streamed and --follow hung forever."""
+    order: list[str] = []
+    server.route("GET", server.wpath("")).mock(
+        side_effect=_ordered(order, "summary", httpx.Response(200, json={"last_seq": 40}))
+    )
+    server.route("POST", server.wpath("/jobs")).mock(
+        side_effect=_ordered(
+            order, "start", httpx.Response(200, json={**JOB, "state": "pending", "progress": None})
+        )
+    )
+    events = server.route("GET", server.wpath("/events")).mock(
+        return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse_frames([FAILED_EVENT])
+        )
+    )
+    result = run_cli(["explore", "start", "--follow", "--lang", lang])
+    assert order == ["summary", "start"]
+    assert events.calls.last.request.headers["Last-Event-ID"] == "40"
+    # a failed exploration is visible to scripts
+    assert result.exit_code == 1, result.output
+    assert t("cli.job.state.failed", lang) in result.output
+
+
+def test_explore_status_follow_reads_resume_point_before_the_snapshot(server: FakeServer) -> None:
+    order: list[str] = []
+    server.route("GET", server.wpath("")).mock(
+        side_effect=_ordered(order, "summary", httpx.Response(200, json={"last_seq": 40}))
+    )
+    server.route("GET", server.wpath("/jobs")).mock(
+        side_effect=_ordered(order, "jobs", httpx.Response(200, json={"items": [JOB]}))
+    )
+    server.route("GET", server.wpath("/events")).mock(
+        return_value=httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse_frames([FAILED_EVENT])
+        )
+    )
+    result = run_cli(["--json", "explore", "status", "--follow"])
+    assert order == ["summary", "jobs"]
+    assert result.exit_code == 1
+    lines = [json.loads(line) for line in result.stdout.splitlines()]
+    assert lines[0]["type"] == "job.snapshot" and lines[-1]["seq"] == 41
+
+
+@pytest.mark.parametrize(
+    ("final", "code"), [("failed", 1), ("cancelled", 1), ("orphaned", 1), ("completed", 0)]
+)
+def test_follow_exit_code_of_an_already_finished_job(server: FakeServer, final: str, code: int) -> None:
+    server.json("GET", server.wpath(""), {"last_seq": 40})
+    server.json("GET", server.wpath("/jobs/J0001"), {**JOB, "state": final})
+    events = server.route("GET", server.wpath("/events"))
+    assert run_cli(["explore", "status", "--job", "J0001", "--follow"]).exit_code == code
+    result = run_cli(["--json", "explore", "status", "--job", "J0001", "--follow"])
+    assert result.exit_code == code
+    assert json.loads(result.stdout)["data"]["state"] == final
+    assert not events.called
+    # without --follow, status is a plain query
+    assert run_cli(["explore", "status", "--job", "J0001"]).exit_code == 0
+
+
 @pytest.mark.parametrize("lang", LOCALES)
 def test_explore_report(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/jobs"), {"items": [{**JOB, "state": "completed", "has_report": True}]})
@@ -615,54 +693,67 @@ def test_point_select_declined(server: FakeServer) -> None:
     assert result.exit_code == 1 and not route.called
 
 
-def _write_point_md(ws: Path, title: str, hypothesis: str) -> Path:
-    from orange_core.points.model import ResearchPoint
-    from orange_core.points.views import render_views
-
-    point = ResearchPoint.model_validate(POINT)
-    text = render_views(point, "en")["point.md"]
-    text = text.replace(POINT["title"], title, 1).replace(POINT["hypothesis"], hypothesis, 1)
-    folder = ws / "points" / point.views_dirname()
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "point.md").write_text(text, encoding="utf-8")
-    return folder / "point.md"
+def _sync_response(
+    patch: dict[str, str] | None = None,
+    conflicts: list[dict[str, str]] | None = None,
+    missing: list[str] | None = None,
+    point: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """``POST /points/{pid}/sync`` body (``SyncResult`` + the point after the import)."""
+    return {
+        "result": {
+            "point_id": "P0007",
+            "view_revision": 4,
+            "current_revision": 4,
+            "patch": patch or {},
+            "conflicts": conflicts or [],
+            "missing_fields": missing or [],
+        },
+        "point": point or POINT,
+    }
 
 
 @pytest.mark.parametrize("lang", LOCALES)
-def test_point_sync_patches_edited_sections(server: FakeServer, ws: Path, lang: str) -> None:
-    _write_point_md(ws, POINT["title"], "A sharper hypothesis.")
-    server.json("GET", server.wpath("/points/P0007"), POINT)
+def test_point_sync_uses_server_sync(server: FakeServer, ws: Path, lang: str) -> None:
+    """Regression: the CLI used to diff point.md locally and PATCH the point, which left the view's
+    header hashes stale (false conflicts later, point.md never refreshed). The server's /sync does
+    the three-way check, the edit and the forced view rewrite in one step."""
+    updated = {**POINT, "hypothesis": "A sharper hypothesis.", "revision": 5}
     route = server.json(
-        "PATCH",
-        server.wpath("/points/P0007"),
-        {**POINT, "hypothesis": "A sharper hypothesis.", "revision": 5},
+        "POST",
+        server.wpath("/points/P0007/sync"),
+        _sync_response({"hypothesis": "A sharper hypothesis."}, point=updated),
     )
-    result = run_cli(["point", "sync", "P0007", "--lang", lang])
+    patch = server.json("PATCH", server.wpath("/points/P0007"), updated)
+    result = run_cli(["point", "sync", "7", "--lang", lang])
     assert result.exit_code == 0, result.output
-    assert body(route) == {"hypothesis": "A sharper hypothesis.", "revision": 4}
+    assert route.call_count == 1 and not patch.called
     assert t("cli.point.sync_done", lang, id="P0007", fields="hypothesis") in result.output
+    data = json.loads(run_cli(["--json", "point", "sync", "P0007"]).stdout)
+    assert data["applied"] is True and data["patch"] == {"hypothesis": "A sharper hypothesis."}
+    assert data["point"]["revision"] == 5 and data["conflicts"] == [] and data["missing_fields"] == []
 
 
-def test_point_sync_nothing_and_conflict(server: FakeServer, ws: Path) -> None:
-    _write_point_md(ws, POINT["title"], POINT["hypothesis"])
-    server.json("GET", server.wpath("/points/P0007"), POINT)
-    patch = server.json("PATCH", server.wpath("/points/P0007"), POINT)
+def test_point_sync_nothing_missing_and_conflict(server: FakeServer) -> None:
+    route = server.route("POST", server.wpath("/points/P0007/sync"))
+    route.mock(return_value=httpx.Response(200, json=_sync_response(missing=["method"])))
     result = run_cli(["point", "sync", "P0007"])
-    assert result.exit_code == 0 and t("cli.point.sync_nothing", "en", id="P0007") in result.output
-    # the user edited the hypothesis, but the point changed meanwhile (newer revision, other value)
-    _write_point_md(ws, POINT["title"], "My edit.")
-    server.json(
-        "GET", server.wpath("/points/P0007"), {**POINT, "revision": 6, "hypothesis": "Changed by Orange."}
-    )
-    result = run_cli(["point", "sync", "P0007"])
+    assert result.exit_code == 0, result.output
+    assert t("cli.point.sync_nothing", "en", id="P0007") in result.output
+    assert t("cli.point.sync_missing", "en", id="P0007", fields="method") in result.output
+    # edited in point.md and changed in Orange meanwhile: nothing imported, exit 1
+    conflict = {"field": "hypothesis", "file_value": "My edit.", "current_value": "Changed by Orange."}
+    route.mock(return_value=httpx.Response(200, json=_sync_response(conflicts=[conflict])))
+    result = run_cli(["point", "sync", "P0007", "--lang", "zh-CN"])
     assert result.exit_code == 1
-    assert t("cli.point.sync_conflicts", "en", id="P0007", count=1) in result.output
-    assert "Changed by Orange." in result.output
-    assert not patch.called
+    assert t("cli.point.sync_conflicts", "zh-CN", id="P0007", count=1) in result.output
+    assert "Changed by Orange." in result.output and "My edit." in result.output
+    data = json.loads(run_cli(["--json", "point", "sync", "P0007"]).stdout)
+    assert data["applied"] is False and data["conflicts"] == [conflict]
 
 
 def test_point_sync_without_view(server: FakeServer) -> None:
-    server.json("GET", server.wpath("/points/P0007"), POINT)
+    server.error("POST", server.wpath("/points/P0007/sync"), "points.view_missing", 404, "no point.md")
     result = run_cli(["point", "sync", "P0007"])
     assert result.exit_code == 1
 
@@ -757,7 +848,6 @@ def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> N
     from orange_cli.state import AppState
     from rich.console import Console
 
-    server.json("GET", server.wpath(""), {"last_seq": 40})
     stream = (FIXTURES / "explore_follow.sse").read_bytes()
     server.route("GET", server.wpath("/events")).mock(
         return_value=httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream)
@@ -767,7 +857,7 @@ def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> N
     state._console = Console(file=buffer, force_terminal=True, width=100, color_system=None)
     view = JobView.from_job({**JOB, "progress": {}}, "CNY")
     try:
-        _follow(state, state.client(), view)
+        _follow(state, state.client(), view, 40)
     finally:
         state.close()
     out = buffer.getvalue()
@@ -775,3 +865,50 @@ def test_follow_uses_live_panel_on_a_terminal(server: FakeServer, ws: Path) -> N
     assert "\x1b[" in out  # cursor movement: the panel was redrawn in place
     assert t("cli.job.state.completed", "en") in out
     assert t("cli.explore.report_hint", "en", id="J0001") in out
+
+
+# ============================================================================================
+# untrusted text is never parsed as Rich markup
+# ============================================================================================
+
+TRAP = "[/INST] [bold]x[/bold] [link=https://evil.example/x]docs[/link]"
+
+
+@pytest.fixture
+def markup_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Consoles that *do* parse markup (the CLI's own consoles do not, as a second line of defence),
+    so these tests prove that every dynamic cell is escaped by the renderer itself."""
+    import sys
+
+    from orange_cli import state as state_module
+    from rich.console import Console
+
+    def make(*, stderr: bool = False) -> Console:
+        stream = sys.stderr if stderr else sys.stdout
+        return Console(file=stream, highlight=False, markup=True, width=250, soft_wrap=False)
+
+    monkeypatch.setattr(state_module, "_make_console", make)
+
+
+@pytest.mark.usefixtures("markup_console")
+def test_point_show_prints_closest_work_title_verbatim(server: FakeServer) -> None:
+    """Regression: `[/INST]` in a paper title crashed `point show` with a MarkupError."""
+    work = {"key": "doi:10.1/[a-z]", "title": TRAP, "year": 2025, "verified": False}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "closest_work": [work]})
+    result = run_cli(["point", "show", "P0007"], env={"COLUMNS": "250"})
+    assert result.exit_code == 0, result.output
+    assert TRAP in result.output and "doi:10.1/[a-z]" in result.output
+
+
+@pytest.mark.usefixtures("markup_console")
+def test_direction_show_prints_llm_text_verbatim(server: FakeServer) -> None:
+    subs = [{"id": "sd1", "title": "Transformers [/s] " + TRAP, "heat": "[red]hot", "selected": False}]
+    checklist = [{"item": "metric", "present": True, "value": "[link=https://evil.example]F1[/link]"}]
+    server.json(
+        "GET", server.wpath("/direction"), {**DIRECTION, "subdirections": subs, "checklist": checklist}
+    )
+    result = run_cli(["direction", "show"], env={"COLUMNS": "250"})
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Transformers [/s] " + TRAP in out and "[red]hot" in out
+    assert "[link=https://evil.example]F1[/link]" in out

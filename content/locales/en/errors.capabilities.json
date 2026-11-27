@@ -2,5 +2,6 @@
   "errors.capability.unavailable": "This feature is not available in this workspace.",
   "errors.capability.unknown_role": "No tool permissions are defined for this agent role.",
   "errors.capability.unknown_tool": "This tool does not exist.",
-  "errors.capability.reference_not_verified": "The cited work could not be verified. Only verified works can be cited."
+  "errors.capability.reference_not_verified": "The cited work could not be verified. Only verified works can be cited.",
+  "errors.capability.not_permitted": "This agent role is not allowed to use this tool."
 }

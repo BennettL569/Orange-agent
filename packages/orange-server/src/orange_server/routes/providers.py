@@ -18,11 +18,13 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import APIRouter, Body, Query, Response
+from orange_core.config import AppConfig
 from orange_core.errors import OrangeError
 from orange_core.runtime_api import ApiProtocol, ResolvedProvider
 from pydantic import BaseModel, Field
 
 from orange_server.routes import StateDep, items
+from orange_server.settings import is_loopback_host
 from orange_server.state import AppState
 
 router = APIRouter(tags=["providers"])
@@ -83,8 +85,8 @@ def add_provider(state: StateDep, body: Annotated[AddProviderRequest, Body()]) -
     """Add ``[providers.<id>]`` (409 ``models.provider_exists`` unless ``replace``)."""
     resolver = state.provider_resolver
     preset = body.preset or (body.id if body.id in resolver.presets else None)
-    with state._config_lock:
-        new_config = resolver.add_provider(
+    state.edit_app_config(
+        lambda _current: resolver.add_provider(
             body.id,
             preset=preset,
             kind=body.kind,
@@ -95,7 +97,7 @@ def add_provider(state: StateDep, body: Annotated[AddProviderRequest, Body()]) -
             enabled=body.enabled,
             replace=body.replace,
         )
-        state.update_app_config(new_config)
+    )
     return _status(state, body.id)
 
 
@@ -105,12 +107,13 @@ def set_provider_key(
 ) -> dict[str, Any]:
     """Store (or replace) the provider's API key in the keyring; also for unconfigured presets."""
     resolver = state.provider_resolver
-    with state._config_lock:
-        if provider_id not in state.app_config.providers and provider_id in resolver.presets:
-            new_config = resolver.add_provider(provider_id, preset=provider_id, api_key=body.api_key)
-        else:
-            new_config = resolver.set_api_key(provider_id, body.api_key)
-        state.update_app_config(new_config)
+
+    def edit(current: AppConfig) -> AppConfig:
+        if provider_id not in current.providers and provider_id in resolver.presets:
+            return resolver.add_provider(provider_id, preset=provider_id, api_key=body.api_key)
+        return resolver.set_api_key(provider_id, body.api_key)
+
+    state.edit_app_config(edit)
     return _status(state, provider_id)
 
 
@@ -119,8 +122,7 @@ def set_provider_enabled(
     state: StateDep, provider_id: str, body: Annotated[EnableRequest, Body()]
 ) -> dict[str, Any]:
     resolver = state.provider_resolver
-    with state._config_lock:
-        state.update_app_config(resolver.set_enabled(provider_id, body.enabled))
+    state.edit_app_config(lambda _current: resolver.set_enabled(provider_id, body.enabled))
     return _status(state, provider_id)
 
 
@@ -128,8 +130,7 @@ def set_provider_enabled(
 def remove_provider(state: StateDep, provider_id: str) -> Response:
     """Remove ``[providers.<id>]`` and its key (unless another provider shares the key id)."""
     resolver = state.provider_resolver
-    with state._config_lock:
-        state.update_app_config(resolver.remove_provider(provider_id))
+    state.edit_app_config(lambda _current: resolver.remove_provider(provider_id))
     return Response(status_code=204)
 
 
@@ -161,8 +162,10 @@ def probe_request(resolved: ResolvedProvider) -> tuple[str, dict[str, str]]:
 def run_probe(url: str, headers: dict[str, str], *, timeout: float = TEST_TIMEOUT_S) -> dict[str, Any]:
     """Perform one GET and classify the outcome (no secrets in the result)."""
     started = time.perf_counter()
+    # environment proxies are for remote endpoints; a local one (Ollama, LM Studio …) is never proxied
+    local = is_loopback_host(httpx.URL(url).host or "")
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not local) as client:
             response = client.get(url, headers=headers)
     except httpx.TimeoutException:
         return {

@@ -162,6 +162,7 @@
   "cli.help_ui.options": "Options",
   "cli.help_ui.commands": "Commands",
   "cli.help_ui.error": "Error",
+  "cli.help_ui.help": "Show this help and exit.",
 
   "cli.error.prefix": "Error: {message}",
   "cli.error.reason": "Reason: {reason}",
@@ -240,6 +241,7 @@
   "cli.doctor.check.content": "Built-in content",
   "cli.doctor.check.web": "Web interface",
   "cli.doctor.check.connection": "Server connection",
+  "cli.doctor.check.workspace_server": "Workspace on the server",
   "cli.doctor.check.telemetry": "Telemetry",
   "cli.doctor.check.web_assets": "Web interface files",
   "cli.doctor.check.tex": "TeX tools",
@@ -327,16 +329,6 @@
   "cli.phase.paused": "Paused",
   "cli.phase.round_completed": "Round finished",
   "cli.role_name.reporter": "Report writer",
-  "cli.activity.thinking": "thinking",
-  "cli.activity.searching": "searching the literature",
-  "cli.activity.reading": "reading papers",
-  "cli.activity.screening": "checking novelty",
-  "cli.activity.scoring": "scoring",
-  "cli.activity.verifying": "verifying",
-  "cli.activity.assessing": "assessing venue fit",
-  "cli.activity.writing": "writing",
-  "cli.activity.waiting": "waiting",
-  "cli.activity.idle": "idle",
 
   "cli.explore.panel_title": "{kind} {id}",
   "cli.explore.state": "State",
@@ -392,6 +384,7 @@
   "cli.point.sync_file_value": "In point.md",
   "cli.point.sync_current_value": "In Orange",
   "cli.point.sync_conflict_hint": "Copy what you want to keep into point.md so it matches one version, then run the command again.",
+  "cli.point.sync_missing": "The markers of these sections are missing from point.md, so they were left unchanged: {fields}.",
 
   "cli.inbox.answered_with": "Answer: {answer}",
 
@@ -438,6 +431,7 @@
   "cli.skill.col.scripts": "Scripts",
 
   "cli.budget.no_spend": "Nothing spent yet.",
+  "cli.budget.breakdown_unavailable": "This server does not provide this breakdown yet. Try another one with --by role, stage, point or model.",
   "cli.budget.col.calls": "Calls",
   "cli.budget.raised": "Added {amount} {currency} to the budget of {kind, select, job {job {id}} other {the project}}.",
   "cli.budget.resume_hint": "Resume it with “orange explore resume --job {id}”.",
@@ -449,7 +443,7 @@
   "cli.hint.cli.server_incompatible": "Stop the old server with “orange server stop” and run the command again.",
   "cli.hint.cli.client_too_old": "Update Orange; “orange self update” shows how.",
   "cli.hint.cli.timeout": "The server is busy. Try again in a moment.",
-  "cli.hint.unauthorized": "The server's access token changed. Run “orange server stop” and try again.",
+  "cli.hint.auth.required": "The command line's access token is out of date (the server was restarted). Run the command again; if it still fails, run “orange server stop” and try again.",
   "cli.hint.conflict": "Run the command again to use the latest version.",
   "cli.hint.cli.explore.no_job": "Start one with “orange explore start”.",
   "cli.hint.cli.explore.no_active_job": "See all jobs with “orange explore status”.",

@@ -16,6 +16,7 @@
   "errors.cli.answer.missing": "请给出回答，或用 --option N 选择一个选项。",
   "errors.cli.config.bad_key": "设置名不能为空。",
   "errors.cli.config.unknown_key": "没有名为“{key}”的设置。",
+  "errors.cli.config.server_running": "请先停止服务（“orange server stop”）：服务运行时保存着自己的一份应用设置，会覆盖这次修改。",
   "errors.cli.direction.one_source": "请用文本、--file 或 --edit 中的一种方式（只能选一种）给出研究方向。",
   "errors.cli.direction.empty_text": "研究方向不能为空。",
   "errors.cli.direction.no_subdirections": "还没有子方向。",

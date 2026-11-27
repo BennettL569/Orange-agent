@@ -11,6 +11,9 @@ Typical use::
             server.json("GET", f"/workspaces/{server.ws}/points", {"items": []})
             result = run_cli(["point", "list"])
         assert result.exit_code == 0
+
+``respx`` (a development dependency, not a dependency of the orange-cli wheel) is imported only when
+a :class:`FakeServer` is created, so importing this module works in an installed CLI.
 """
 
 from __future__ import annotations
@@ -19,13 +22,15 @@ import json
 import os
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-import respx
 from typer.testing import CliRunner
 
 from orange_cli.sdk import API_VERSION
+
+if TYPE_CHECKING:
+    import respx
 
 __all__ = [
     "BASE_URL",
@@ -101,6 +106,8 @@ class FakeServer:
     """
 
     def __init__(self, home: Path, *, ws: str = WORKSPACE_ID, version: dict[str, Any] | None = None) -> None:
+        import respx  # dev-only dependency: imported lazily (see the module docstring)
+
         self.home = home
         self.ws = ws
         self.router = respx.mock(base_url=BASE_URL + "/api", assert_all_called=False)

@@ -145,7 +145,9 @@ class ExploreServices:
 
     def judge_panel(self) -> list[ModelRef]:
         """The validated judge panel (≥3 members from ≥2 families); raises the routing errors."""
-        return plan_panel("judge", app=self.app_config, project=self.workspace.config, catalog=self.catalog).members
+        return plan_panel(
+            "judge", app=self.app_config, project=self.workspace.config, catalog=self.catalog
+        ).members
 
     def family_of(self, ref: ModelRef | str) -> str | None:
         if self.catalog is not None:

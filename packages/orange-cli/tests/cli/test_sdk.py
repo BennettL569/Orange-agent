@@ -93,7 +93,27 @@ def test_error_from_envelope_detail_and_text() -> None:
     assert fastapi.code == "validation_failed" and fastapi.details["detail"][0]["msg"] == "bad"
     text = error_from_response(httpx.Response(502, text="Bad gateway"))
     assert (text.code, text.message) == ("http_502", "Bad gateway")
-    assert error_from_response(httpx.Response(401)).code == "unauthorized"
+    # same code as the server's own 401 envelope, so `cli.hint.auth.required` applies to both
+    assert error_from_response(httpx.Response(401)).code == "auth.required"
+
+
+def test_auth_hint_matches_server_code(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the hint was keyed `unauthorized`, a code the server never sends."""
+    from orange_cli.testing import make_workspace, run_cli
+    from orange_core.i18n import t
+
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("must not spawn"))
+    monkeypatch.delenv("ORANGE_LOCALE", raising=False)
+    monkeypatch.chdir(make_workspace(tmp_path / "ws"))
+    for lang in ("en", "zh-CN"):
+        assert t("cli.hint.auth.required", lang) != "cli.hint.auth.required"
+        with FakeServer(orange_home) as server:
+            server.error("GET", server.wpath("/questions"), "auth.required", 401)
+            result = run_cli(["inbox", "--lang", lang])
+        assert result.exit_code == 1
+        assert t("cli.hint.auth.required", lang) in result.output
 
 
 def test_check_compatible() -> None:
@@ -295,6 +315,66 @@ def test_stream_events_gives_up_after_retries(orange_home: Path, monkeypatch: py
         assert route.call_count == 3
 
 
+def _sse(events: list[dict[str, Any]]) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_frames(events))
+
+
+def test_stream_events_reconnects_with_the_restarted_servers_token(
+    orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: after a server restart (new token in server.json) the resumed stream still sent
+    the old token, got 401 and `--follow` aborted."""
+    monkeypatch.setattr(sdk, "_sleep", lambda _s: None)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["Authorization"])
+        if len(seen) == 1:
+            write_server_json(orange_home, token="NEW-token")  # the server restarts after this
+            return _sse([{"seq": 5, "type": "job.progress", "subject": "J0001", "data": {}}])
+        if request.headers["Authorization"] != "Bearer NEW-token":
+            return httpx.Response(401, json={"error": {"code": "auth.required", "message": "no"}})
+        return _sse([{"seq": 6, "type": "job.completed", "subject": "J0001", "data": {}}])
+
+    with FakeServer(orange_home) as server:
+        server.route("GET", server.wpath("/events")).mock(side_effect=handler)
+        with OrangeClient(orange_home) as client:
+            stream = client.stream_events(WORKSPACE_ID, since=4)
+            seqs = [next(stream)["seq"] for _ in range(2)]
+            stream.close()
+    assert seqs == [5, 6]
+    assert seen == [f"Bearer {TOKEN}", "Bearer NEW-token"]
+
+
+def test_401_is_retried_once_with_a_fresh_server_json(orange_home: Path) -> None:
+    with FakeServer(orange_home) as server:
+        client = OrangeClient(orange_home)  # reads the current token
+        write_server_json(orange_home, token="NEW-token")  # the server was restarted meanwhile
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.headers["Authorization"] != "Bearer NEW-token":
+                return httpx.Response(401, json={"error": {"code": "auth.required", "message": "no"}})
+            return httpx.Response(200, json={"items": []})
+
+        route = server.route("GET", "/workspaces").mock(side_effect=handler)
+        stream_route = server.route("GET", server.wpath("/events")).mock(side_effect=handler)
+        with client:
+            assert client.list_workspaces() == []
+            assert route.call_count == 2
+            # a token that is still wrong after the refresh is reported (no endless retry)
+            write_server_json(orange_home, token="OTHER")
+            client.refresh_server_info()
+            write_server_json(orange_home, token="OTHER")
+            with pytest.raises(OrangeApiError) as exc:
+                client.list_workspaces()
+            assert exc.value.code == "auth.required" and route.call_count == 3
+            # the event stream retries a 401 once with the fresh descriptor, then gives up
+            write_server_json(orange_home, token="YET-ANOTHER")
+            with pytest.raises(OrangeApiError):
+                next(client.stream_events(WORKSPACE_ID))
+            assert stream_route.call_count == 2
+
+
 def test_canned_stream_fixture_parses() -> None:
     lines = (FIXTURES / "explore_follow.sse").read_text(encoding="utf-8").splitlines()
     events = [m.json() for m in parse_sse(lines)]
@@ -451,6 +531,88 @@ def test_stop_server_paths(
     alive["value"] = True
     monkeypatch.setattr(sdk.os, "kill", lambda pid, sig: None)
     assert stop_server(orange_home, force=True, timeout=1) == "timeout"
+
+
+def test_ensure_server_waits_for_a_server_that_won_the_start_race(
+    orange_home: Path, monkeypatch: pytest.MonkeyPatch, fake_time: list[float]
+) -> None:
+    """Regression: two CLIs started together; the losing launcher exits 1 ("already running") long
+    before the winner answers /api/version, and the CLI failed with cli.server_start_failed."""
+    import filelock
+
+    winner = filelock.FileLock(str(orange_home / "server.lock"))  # held by the booting server
+    winner.acquire()
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: _FakeProc(1))
+    real_probe = sdk.probe_server
+    polls = {"n": 0}
+
+    def probe(home: Path | None = None, **kw: Any) -> OrangeClient | None:
+        polls["n"] += 1
+        if polls["n"] == 6:  # the winner finally writes server.json and serves
+            write_server_json(orange_home)
+        return real_probe(home, **kw)
+
+    monkeypatch.setattr(sdk, "probe_server", probe)
+    try:
+        with respx.mock(base_url=BASE_URL + "/api") as router:
+            router.get("/version").mock(return_value=httpx.Response(200, json={"api_version": 1}))
+            client = ensure_server(orange_home)
+        assert client.server_version == {"api_version": 1}
+        assert polls["n"] == 6 and fake_time[0] < 15
+    finally:
+        winner.release()
+    (orange_home / "server.json").unlink()
+    # nobody holds the lock and no live server.json: our launcher's failure is final
+    with pytest.raises(ServerUnavailable) as exc:
+        ensure_server(orange_home)
+    assert exc.value.code == "cli.server_start_failed"
+
+
+def test_concurrent_clis_spawn_only_one_server(orange_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI that finds another CLI spawning (spawn.lock held) waits, then uses that server."""
+    import filelock
+
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("the second CLI must not spawn"))
+    other_cli = filelock.FileLock(str(orange_home / "cache" / "spawn.lock"))
+    (orange_home / "cache").mkdir(parents=True, exist_ok=True)
+    other_cli.acquire()
+    up = threading.Event()
+    result: dict[str, Any] = {}
+    with respx.mock(base_url=BASE_URL + "/api") as router:
+
+        def version(_request: httpx.Request) -> httpx.Response:
+            if not up.is_set():
+                raise httpx.ConnectError("not yet")
+            return httpx.Response(200, json={"api_version": 1})
+
+        router.get("/version").mock(side_effect=version)
+        write_server_json(orange_home)
+
+        def run() -> None:
+            try:
+                result["client"] = ensure_server(orange_home, timeout=5)
+            except Exception as exc:  # pragma: no cover - reported below
+                result["error"] = exc
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive()  # blocked on the other CLI's spawn lock
+        up.set()  # the other CLI's server is ready …
+        other_cli.release()  # … and it releases the lock
+        thread.join(5)
+    assert not thread.is_alive()
+    assert "error" not in result and result["client"].server_version == {"api_version": 1}
+
+
+def test_testing_helpers_import_without_respx() -> None:
+    """orange_cli.testing ships in the wheel, where respx (a dev dependency) is not installed."""
+    import subprocess
+
+    code = "import sys; sys.modules['respx'] = None; import orange_cli.testing as t; print(t.TOKEN)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == TOKEN
 
 
 def test_ensure_server_lost_start_race_uses_winner(

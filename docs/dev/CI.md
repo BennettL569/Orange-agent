@@ -1,0 +1,248 @@
+# CI, license policy and dependency upgrades
+
+Plan references: D2 (library dependencies, weekly upstream trial, at most monthly upgrades), D12 and
+D1′ (Apache-2.0-compatible dependencies, porting rules), §5.14 (tests, regression gate), §5.15
+(import boundaries), §5.16 (hash-locked dependencies, 7-day delay).
+
+## 1. Gates
+
+One local command runs the same checks as CI:
+
+```sh
+scripts/check_all.sh              # Python gate + web gate (web skipped if web/node_modules is missing)
+scripts/check_all.sh --no-web     # Python only            --web-only   web only
+scripts/check_all.sh --install    # pnpm install --frozen-lockfile first (needs network)
+scripts/check_all.sh --slow       # also the slow tests (nightly set)
+scripts/check_all.sh --fail-fast
+```
+
+It runs every step, prints a PASS/SKIP/FAIL summary and exits 1 if any step failed. It only checks:
+it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
+
+| Gate | Command | CI job | Plan |
+|---|---|---|---|
+| lock matches pyproject | `uv lock --check` | python | §5.16 |
+| env matches lock (local) / frozen install (CI) | `uv sync --all-packages --frozen [--check]` | python | §5.16 |
+| lint | `uv run --frozen ruff check .` | python | |
+| package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
+| i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
+| gate self-tests (license policy table, eval-gate decision) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test` | python | D12, §5.14 |
+| licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
+| tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
+| web install | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
+| web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
+| web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
+| licenses (web deps) | `python3 scripts/check_licenses.py --only web` | web | D12 |
+| eval regression gate (fails only when worse than the base) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
+| slow tests (DBOS crash recovery P0-2, subprocess servers) | `uv run --frozen pytest -m "slow and not live"` | nightly | §5.14 |
+| next upstream pydantic-ai-slim + harness | trial lock + runtime contract tests (P0-3) | upstream-canary (weekly) | D2 |
+
+`ruff format --check` is not a gate yet (35 files would be reformatted on 2026-11-27); turn it on
+after one repo-wide `ruff format` commit.
+
+## 2. Workflows (`.github/`)
+
+* **`workflows/ci.yml`**: on push to `main`, every pull request and manual dispatch.
+  * `python`: matrix `ubuntu-latest` + `macos-latest` (the two M1 platforms, §5.16). Python comes from
+    `.python-version` (3.12) via uv. Uploads the license report as an artifact.
+  * `web`: Node `NODE_VERSION` + pnpm from `"packageManager"` in `web/package.json` (12.18.0).
+  * `eval-gate` (PRs only): runs when the PR touches `content/{prompts,skills,catalog,kb-venues}/`,
+    `orange_core/prompts.py`, `orange_core/points/scoring.py`, `orange_core/models/{presets,roles,routing,catalog}.py`,
+    prompt text that lives inline in Python (`orange_core/explore/` incl. `services.py`
+    `DEFAULT_USER_PROMPT`, `orange_core/venues/assess.py`, `orange_runtime/{chat,runtime}.py`,
+    `orange_server/routes/chat.py` orchestrator instructions), the code the gold sets measure
+    (`orange_core/{explore,literature,questions}/`), `evals/`, or the gate itself
+    (`.github/scripts/eval_gate.py`, `ci.yml`). Prefer moving inline prompt text into `content/prompts/`;
+    a new inline prompt elsewhere must be added to the `gated` regex in `ci.yml`.
+    How it decides (plan §5.14 "worse than main"): it runs
+    `uv run python evals/run.py all --runtime demo --offline --out DIR` on the PR's base commit (in a
+    `git worktree`), then on the PR with `--baseline <base summary.json>`. The harness exits 1 for *any*
+    failing gate or erroring set, including ones the base fails just the same, so that exit code is not
+    the verdict. `.github/scripts/eval_gate.py` compares the two `summary.json` files and fails the job
+    only for:
+    1. a regression reported by the harness (a gated metric worse than on the base);
+    2. a gate that passed on the base and fails (or can't be computed) on the PR;
+    3. a set that ran on the base and errors or disappears on the PR;
+    4. no PR summary although the base produced one (the PR broke the harness).
+
+    Gates that fail on the base too, sets without gold data or fixtures, and new sets or gates are
+    listed as warnings, not enforced. Without a baseline (base has no harness, can't be installed, or
+    produced no summary) nothing is enforced. The job summary always shows the PR's eval report and
+    the decision, also when the job fails. The demo runtime and recorded HTTP fixtures mean no LLM
+    calls, no network and no cost. State on 2026-11-27: only `citation-fake` has a gold set and
+    fixtures (its `detection_rate` gate, 0.972 < 1.0, fails on main too); the other five sets have no
+    gold set yet, so they are warnings on every gated PR until someone adds them.
+* **`workflows/nightly.yml`**: daily 18:23 UTC (02:23 Beijing): slow tests on ubuntu. A manual
+  dispatch with `live: true` also runs the `live` tests (`ORANGE_LIVE_TESTS=1`, real literature APIs,
+  no LLM keys). Never scheduled against live services.
+* **`workflows/upstream-canary.yml`**: Mondays 01:41 UTC. See §4.
+* **`dependabot.yml`**: monthly, grouped PR for the SHA-pinned GitHub Actions only, 7-day cooldown.
+
+Toolchain pins live in the workflow `env:` blocks: `UV_VERSION` (0.13.9) and `NODE_VERSION`
+(24.22.3), with `UV_VERSION` repeated in `nightly.yml` and `upstream-canary.yml`. `check_all.sh` reads
+them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
+`^22.22.2 || >=24.15.0`; older local Node 24 releases are outside that range.
+
+Required status checks (`python (ubuntu-latest)`, `python (macos-latest)`, `web`,
+`regression gate (§5.14)`) must be set in the GitHub branch-protection settings; a workflow file can't
+enforce them. The regression gate can be required from day one: it passes on PRs that don't touch
+gated files and on PRs that leave the eval results as they are on `main`.
+
+## 3. License policy (D12, D1′)
+
+Rule: every dependency must be compatible with Orange being distributed under Apache-2.0 later, even
+though Orange is used privately for now. `scripts/check_licenses.py` enforces it:
+
+| Verdict | Licenses | Effect |
+|---|---|---|
+| allow | MIT, MIT-0, X11, Apache-2.0, BSD-2/3-Clause, 0BSD, ISC, PSF-2.0 / Python-2.0 / CNRI-Python, HPND, BSL-1.0 (Boost), Zlib, BlueOak-1.0.0, Unlicense, CC0-1.0, public domain; MPL-2.0 (file-level copyleft: fine as an unmodified dependency) | pass |
+| review | LGPL (acceptable only when dynamically linked: a separate shared library or Python import, never vendored or statically linked); GPL with a linking exception; CC-BY / CC-BY-SA (content/data licenses: fine for a data package such as caniuse-lite once signed off as data); proprietary or npm `UNLICENSED`; several license classifiers that disagree (dual or mixed?); anything unknown or unparseable | printed and annotated; exit 0 (`--strict` makes it exit 1) |
+| deny | GPL, AGPL, SSPL, Elastic, BUSL, FSL, Commons Clause, CC-BY-NC / other non-commercial, PolyForm, RAIL-type licenses | exit 1 |
+
+How a package is judged:
+
+* Python: `pip-licenses --format=json --from=all --with-system` over the project venv (`.venv`, or
+  `--python PATH`). The PEP 639 `License-Expression` wins over the free-form `License` field, which wins
+  over trove classifiers. If a lower-priority source says *deny* while the chosen one says *allow*, the
+  package goes to review ("conflicting license metadata"). Scope (runtime / dev) and "required by" come
+  from `uv export --frozen` (offline).
+* Web: `pnpm --dir web -r licenses list --json` (all workspace packages; `--prod` marks runtime ones).
+* SPDX expressions: `OR` takes the most permissive branch, `AND` the most restrictive.
+* Free-form strings that are not SPDX ids ("GNU GPL v3", "Affero GPL", "MIT License, GPL",
+  "CC BY-NC 4.0") also go through an unanchored keyword scan (AGPL/Affero, GPL / GNU General Public,
+  LGPL / Lesser General Public, BY-NC / non-commercial, SSPL, Elastic, BUSL, Commons Clause, RAIL,
+  PolyForm); the strictest hit wins. This matters most for npm, where the free-form `license` string
+  is the only metadata.
+* Several trove classifiers (`MIT License` + `GPLv2+`) usually mean a dual license but may mean mixed
+  parts: when the OR and AND readings disagree the package goes to review, not deny.
+* First-party workspace packages (`orange-*`, `@orange/*`) are skipped.
+* Packages locked only for other platforms or Python versions (Windows-only, Python-3.11-only,
+  emscripten) are not installed, so they are judged from PyPI's JSON metadata for the exact locked
+  version (`https://pypi.org/pypi/<name>/<version>/json`); a version bump in `uv.lock` is therefore
+  re-checked automatically. `--offline` skips the lookup (those packages are then listed as not
+  checked); if PyPI can't be reached, the same note is printed. On 2026-11-27 these were 10 packages,
+  all permissive.
+* Vendored and ported material (D1′):
+  * `third_party/<project>/`: a LICENSE/COPYING file with a permissive license (GPL/AGPL/RAIL/no license
+    means deny: re-implement it, don't copy it) and an `UPSTREAM.md` that records the full 40-hex
+    upstream commit (missing means review). If `UPSTREAM.md` records the sha256 of the upstream
+    `LICENSE`, the local copy must match it. For Apache-2.0 code, keep the upstream NOTICE (any
+    `NOTICE*` file) or say in UPSTREAM.md that there is none.
+  * `schemas/third_party/<project>/`: its own LICENSE (same rules) and a matching
+    `third_party/<project>/UPSTREAM.md` (name compared case-insensitively).
+  * `content/skills/<skill>/` whose `SKILL.md` front matter has `metadata.orange.source:
+    "<Project>@<commit>"`: a LICENSE*/NOTICE* file with an allowed license (missing means deny),
+    `third_party/<Project>/UPSTREAM.md` recording that commit, and the LICENSE sha256 recorded there.
+    A front-matter `license:` naming a denied license is denied. A skill with a LICENSE file but no
+    `metadata.orange.source` goes to review (record where it came from).
+  * Any other LICENSE*/NOTICE* file under `content/` or `schemas/` (third-party data such as
+    `content/catalog/NOTICE.md` for the models.dev snapshot) must carry an allowed license text.
+
+Overrides: `scripts/license_overrides.toml`. Use it only after a human has read the actual license, and cite an `https://`
+URL (ideally the LICENSE file at the release tag). Rules (`apply_override()` in the checker):
+
+* `license = "…"` alone may only correct metadata that is already allowed (e.g. a generic "BSD License"
+  classifier to `BSD-3-Clause`).
+* `decision = "allow"` + `reason` (who decided and why) is the human sign-off. It is required whenever
+  the package's own metadata is missing, unknown or needs review (an LGPL library linked dynamically, a
+  CC-BY data package, a wheel without metadata whose LICENSE was read by hand). Without it, such a
+  relabel is not applied and the package stays in review.
+* A denied license can't be waved through: if the metadata is denied, the override is ignored and the
+  package stays denied; an override can't set a denied license either. Replace the dependency.
+* Entries are pinned to a version, exact or a glob with a fixed leading component (`3.3.9`, `3.3.*`);
+  a bare `*` is rejected. After an upgrade they stop matching, the checker calls them stale and the
+  package is judged on its metadata again.
+
+The report shows both values when an override changed the license (`[MIT; metadata: …]`).
+
+Output: human report on stdout, `--json FILE` for a machine-readable report (uploaded by CI); in GitHub
+Actions, denied and review items become annotations and a table in the job summary.
+
+State on 2026-11-27: 103 Python packages (93 installed on macOS + 10 lock-only, judged from PyPI),
+338 web packages and 9 vendored/ported locations, **0 denied**. Review items: `psycopg` and
+`psycopg-binary` 3.3.9 (LGPL-3.0-only, runtime). They are a hard dependency of `dbos` 3.6.0
+(`psycopg[binary]`), which orange-server and `pydantic-ai-slim[dbos]` require (plan D5). Orange uses
+DBOS on SQLite, imports them only dynamically and doesn't vendor them, so they are acceptable under
+the LGPL rule once a human signs off with a `decision = "allow"` override. Removing them would mean
+replacing DBOS. `caniuse-lite` 1.0.30001828 (CC-BY-4.0, browser-support data) is allowed through an
+override entry that the CI agent added after checking the LICENSE and `package.json` at the release
+tag; a human should confirm or delete it. Vendored/ported material (`third_party/AI-Scientist-v3`,
+`third_party/EvoSkills`, `schemas/third_party/ai-scientist-v3`, the five EvoSkills-derived skills,
+`content/catalog/NOTICE.md`) passes, including the LICENSE sha256 checks.
+
+## 4. Dependency upgrade policy (§5.16, D2)
+
+* **Hash-locked.** `uv.lock` records the sha256 of every wheel/sdist; CI installs with
+  `uv sync --all-packages --frozen`, which never re-resolves and verifies the hashes. `uv lock --check` fails CI when
+  `pyproject.toml` and `uv.lock` disagree. Web: `pnpm-lock.yaml` (integrity hashes) +
+  `pnpm install --frozen-lockfile`. Exact versions in every `package.json`. pnpm runs dependency build
+  scripts only for packages in `allowBuilds`.
+* **7-day delay.** `[tool.uv] exclude-newer` in the root `pyproject.toml` (currently
+  `2026-11-20T00:00:00Z`) stops uv from considering any release uploaded after that instant. It must
+  always be at least 7 days in the past. CI toolchain pins (uv, Node, actions) follow the same rule:
+  each pinned release predates the `exclude-newer` cutoff. Dependabot's cooldown is 7 days.
+  Recommended (not set yet): `minimumReleaseAge: 10080` (minutes) in `web/pnpm-workspace.yaml`, so the
+  same 7-day rule holds for npm packages.
+* **Weekly trial, monthly upgrade, never `main`.** `orange-runtime` pins
+  `pydantic-ai-slim[…]==X` and `pydantic-ai-harness==Y` exactly (and `orange-server` pins `dbos==Z`),
+  and `uv lock --upgrade-package` can't move past an `==` pin. So `upstream-canary.yml` first runs
+  `.github/scripts/canary_relax_pins.py`, which turns those three pins into `>=` in the job's throwaway
+  checkout, then re-locks only `pydantic-ai-slim` and `pydantic-ai-harness` to the newest releases at
+  least 7 days old (`--exclude-newer now-7d`; dbos moves only if the new pair needs it), installs that
+  trial lock and runs the AgentRuntime contract tests, the rest of `packages/orange-runtime/tests` and
+  `lint-imports`. The job is `continue-on-error`, has a read-only token, doesn't persist credentials and
+  never commits or pushes. Read its job summary (locked vs candidate pins, newest release on PyPI, test
+  results); the trial diff (`uv.lock` + the relaxed pyproject pins) is attached as an artifact. If the
+  pins can't be relaxed (pyproject format changed) the summary says "blocked by the exact pin", never
+  "nothing new".
+* **Monthly paired upgrade** (at most once a month, one PR, by a human):
+  1. Read the last canary summaries; if the candidate broke the contract tests, fix
+     `orange-runtime` first.
+  2. Set `exclude-newer` to a UTC instant at least 7 days ago.
+  3. Bump the `==` pair in `packages/orange-runtime/pyproject.toml` (`pydantic-ai-slim[…]==` and
+     `pydantic-ai-harness==`, always together, to the candidate the canary tested; `pydantic-graph`
+     follows `pydantic-ai-slim`), and `dbos==` in `packages/orange-server/pyproject.toml` if it is
+     upgraded too, then `uv lock`. `uv lock --upgrade-package …` alone changes nothing for these
+     exact pins. For the general monthly refresh of everything else use `uv lock --upgrade`.
+  4. Web: bump the exact versions in `web/*/package.json` to releases at least 7 days old, then
+     `pnpm --dir web install`.
+  5. Toolchain: bump `UV_VERSION` / `NODE_VERSION` in the three workflows and `packageManager` in
+     `web/package.json` under the same 7-day rule; merge the Dependabot actions PR.
+  6. `uv sync --all-packages --frozen && scripts/check_all.sh --slow`, read the `uv.lock` diff and the
+     license report, then merge.
+* **Security exception.** A fix for an exploited vulnerability may skip the delay for that one
+  package: `[tool.uv] exclude-newer-package = { "<pkg>" = "<instant>" }`, with the advisory linked in
+  the PR. Remove it at the next monthly upgrade.
+* Never depend on a git branch or `main` of anything. Code copied from upstream lives in `third_party/`
+  with its LICENSE and `UPSTREAM.md` (D2, D1′).
+
+## 5. CI hardening (§5.16)
+
+* Every `uses:` is pinned to a full commit SHA, with the tag in a trailing comment. The tags were
+  resolved with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`; annotated tags were dereferenced to
+  their commit. Pinned on 2026-11-27: actions/checkout v7.0.1, astral-sh/setup-uv v10.3.3,
+  actions/setup-node v7.1.0, pnpm/action-setup v6.1.1, actions/upload-artifact v7.0.2.
+* `permissions: contents: read` at workflow level; `persist-credentials: false` on every checkout; no
+  `pull_request_target`, no secrets, no untrusted `${{ }}` expansion inside `run:` (values go through
+  `env:`).
+* The workflows pass `actionlint` (with shellcheck) and `zizmor --persona=pedantic` with no findings,
+  and `scripts/check_all.sh` passes shellcheck:
+
+  ```sh
+  uvx --from actionlint-py --with shellcheck-py actionlint .github/workflows/*.yml
+  uvx --from shellcheck-py shellcheck scripts/check_all.sh
+  uvx zizmor --offline --persona=pedantic .github/
+  ```
+
+  actionlint runs shellcheck on the `run:` scripts only if `shellcheck` is on `PATH`, hence
+  `--with shellcheck-py`; without it the shell checks are skipped silently.
+* Helper scripts under `.github/scripts/` are stdlib-only Python: `eval_gate.py` (regression-gate
+  decision) and `canary_relax_pins.py` (throwaway pin relaxation for the canary).
+
+## 6. Not covered yet
+
+* §5.14 nightly smoke test with a cheap real model and the weekly full eval: they need an LLM key as a
+  repository secret plus a monthly eval budget. Add them as a separate scheduled job that reads the key
+  from `ORANGE_SECRET_<ID>`.
+* Native Windows is M2 (§5.16), so there is no Windows CI leg. Python 3.11 compatibility (`requires-python >=3.11`)
+  isn't exercised; add a 3.11 leg if 3.11 support matters.

@@ -22,7 +22,9 @@ def _services(workspace: Workspace):  # type: ignore[no-untyped-def]
 
 async def test_verify_user_point_needs_input_then_verifies(workspace: Workspace) -> None:
     s = _services(workspace)
-    s.direction.set_text("Medical report triage with language models", expected_revision=0, actor=Actor.user())
+    s.direction.set_text(
+        "Medical report triage with language models", expected_revision=0, actor=Actor.user()
+    )
     vague = s.points.add_user_point("Contrastive pre-training for rare-disease report triage")
     ready = s.points.add_user_point(
         "Self-consistency voting for multi-hop questions",
@@ -53,7 +55,9 @@ async def test_verify_user_point_needs_input_then_verifies(workspace: Workspace)
     s.questions.answer(q[0].id, "A public benchmark", actor=Actor.user("web"))
     assert not s.points.get(vague.id).flags.needs_input
     job2 = s.jobs.create("verify", {"ids": [vague.id]}, actor=Actor.user())
-    result2 = await verify_pipeline(AutoAnswerJobContext(s, job2.id), s, VerifyParams(job_id=job2.id, point_ids=[vague.id]))
+    result2 = await verify_pipeline(
+        AutoAnswerJobContext(s, job2.id), s, VerifyParams(job_id=job2.id, point_ids=[vague.id])
+    )
     assert result2.outcome == "done"
     assert result2.outcomes[vague.id] in {"verified", "inconclusive", "rejected", "below_bar"}
     filled = s.points.get(vague.id)
@@ -66,7 +70,9 @@ async def test_verify_unknown_and_finished_points(workspace: Workspace) -> None:
     s = _services(workspace)
     s.direction.set_text("Anything", expected_revision=0, actor=Actor.user())
     job = s.jobs.create("verify", {}, actor=Actor.user())
-    result = await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=["P0099"]))
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=["P0099"])
+    )
     assert result.outcomes == {"P0099": "not_found"}
     assert result.outcome == "done"
 
@@ -74,7 +80,9 @@ async def test_verify_unknown_and_finished_points(workspace: Workspace) -> None:
 async def test_analyze_pipeline_coarse_and_scan_pipeline(workspace: Workspace) -> None:
     s = _services(workspace)
     s.direction.set_text("Retrieval-augmented generation", expected_revision=0, actor=Actor.user())
-    analyzed = await analyze_direction_pipeline(AutoAnswerJobContext(s, "local"), s, AnalyzeParams(job_id="local"))
+    analyzed = await analyze_direction_pipeline(
+        AutoAnswerJobContext(s, "local"), s, AnalyzeParams(job_id="local")
+    )
     assert analyzed.outcome == "done" and analyzed.kind == "coarse"
     assert len(analyzed.missing) >= 3 and analyzed.question_ids == []  # coarse → scan instead of questions
 

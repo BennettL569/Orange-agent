@@ -15,6 +15,10 @@ Rules this module enforces (all verified in the API notes):
   recovered async workflows all run on it.
 * System database: ``<home>/durable.sqlite`` (0600), short notification polling interval (SQLite has
   no LISTEN/NOTIFY: ``recv`` latency is the polling interval), no Conductor, no OTLP.
+* **DBOS Cloud environment ignored.** dbos reads ``DBOS__CLOUD`` once, at import time
+  (``GlobalParams.dbos_cloud``); in "cloud mode" it ignores the pinned version / executor id, takes
+  the database URL and app name from the environment, enables OTLP and connects to Conductor.
+  :func:`launch` forces the flag off and drops the cloud variables (:data:`CLOUD_ENV_VARS`) first.
 * ``DBOS(config)`` is a process-wide singleton that ignores a second config, so :func:`launch` /
   :func:`shutdown` own it; tests use :func:`fresh_dbos` (fresh SQLite file per test).
 """
@@ -33,6 +37,7 @@ from pathlib import Path
 from dbos import DBOS, DBOSConfig
 
 __all__ = [
+    "CLOUD_ENV_VARS",
     "DBOS_APP_NAME",
     "DB_FILENAME",
     "DEFAULT_POLLING_INTERVAL_S",
@@ -58,6 +63,21 @@ EXECUTOR_ID = "orange-local"
 #: SQLite has no LISTEN/NOTIFY: ``recv`` / ``get_event`` poll at this interval.
 DEFAULT_POLLING_INTERVAL_S = 0.2
 DB_FILENAME = "durable.sqlite"
+#: DBOS Cloud / Conductor environment variables that must never configure the local server.
+CLOUD_ENV_VARS = (
+    "DBOS__CLOUD",
+    "DBOS__CONDUCTOR_KEY",
+    "DBOS__CONDUCTOR_URL",
+    "DBOS__CONDUCTOR_APP_NAME",
+    "DBOS__VMID",
+    "DBOS__APPVERSION",
+    "DBOS__APPID",
+    "DBOS__OTLP_TRACES_ENDPOINT",
+    "DBOS__OTLP_LOGS_ENDPOINT",
+    "DBOS_SYSTEM_DATABASE_URL",
+    "DBOS_APP_NAME",
+    "DBOS_DOMAIN",
+)
 
 _lock = threading.Lock()
 _launched_db: Path | None = None
@@ -83,6 +103,18 @@ def dbos_config(
         "log_level": log_level,
         "notification_listener_polling_interval_sec": polling_interval_s,
     }
+
+
+def _disable_cloud_mode() -> None:
+    """Never run in DBOS Cloud mode (no Conductor, pinned version / executor id, our database)."""
+    from dbos._utils import GlobalParams  # the flag is read at import time; reset it explicitly
+
+    dropped = [name for name in CLOUD_ENV_VARS if os.environ.pop(name, None) is not None]
+    if dropped:
+        log.warning("ignoring DBOS Cloud environment variables: %s", ", ".join(dropped))
+    GlobalParams.dbos_cloud = False
+    GlobalParams.app_version = ORANGE_WF_VERSION
+    GlobalParams.executor_id = EXECUTOR_ID
 
 
 def _private(path: Path) -> None:
@@ -117,7 +149,6 @@ def launch(
             home = orange_home()
         db_path = system_db_path(home)
     db_path = Path(db_path).absolute()
-    os.environ.pop("DBOS__CLOUD", None)  # never connect to DBOS Conductor (plan §5.18)
     global _launched_db
     with _lock:
         if _launched_db is not None:
@@ -125,6 +156,7 @@ def launch(
                 return db_path
             raise RuntimeError(f"DBOS is already launched with {_launched_db}")
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        _disable_cloud_mode()  # never connect to DBOS Conductor (plan §5.18)
         DBOS.destroy()  # drop a stale, never-launched instance (no-op when there is none)
         DBOS(config=dbos_config(db_path, polling_interval_s=polling_interval_s, log_level=log_level))
         try:

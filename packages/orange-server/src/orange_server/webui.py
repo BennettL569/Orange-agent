@@ -3,6 +3,8 @@
 * existing files are served as is (real-path containment: nothing outside the web root);
   ``/assets/*`` (content-hashed names) are cached long, everything else is revalidated;
 * any other ``GET`` outside ``/api`` gets ``index.html`` (SPA client-side routing);
+* under ``/api`` the catch-all only produces errors: ``405 method_not_allowed`` (with ``Allow``) when
+  an API route exists for the path with other methods, else ``404 not_found``;
 * without a build, a small page (English or Chinese, from ``Accept-Language``) explains how to
   build the UI with ``scripts/build_web.sh``.
 """
@@ -10,11 +12,13 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from orange_core.i18n import normalize_locale, t
+from starlette.routing import Match
 
 from orange_server.errors import error_response
 
@@ -67,12 +71,52 @@ def _resolve(root: Path, rel: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+_PROBE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+
+
+def _allowed_methods(request: Request, skip: Callable[[object], bool]) -> set[str]:
+    """Methods for which another (non catch-all) route fully matches this request's path.
+
+    Each method is probed with a fresh minimal scope (the live scope carries the catch-all's routing
+    state); a route that cannot be probed counts as no match.
+    """
+    allowed: set[str] = set()
+    path = request.scope.get("path", "")
+    root_path = request.scope.get("root_path", "")
+    routes = [route for route in request.app.router.routes if not skip(route)]
+    for method in _PROBE_METHODS:
+        probe = {"type": "http", "method": method, "path": path, "root_path": root_path, "headers": []}
+        for route in routes:
+            try:
+                match, _ = route.matches(dict(probe))
+            except Exception:  # pragma: no cover - defensive: unknown route types
+                continue
+            if match is Match.FULL:
+                allowed.add(method)
+                break
+    if "GET" in allowed:
+        allowed.add("HEAD")
+    return allowed
+
+
 def web_router(web_root: Path) -> APIRouter:
-    """Catch-all ``GET``/``HEAD`` route; register it after every API router."""
+    """Catch-all route for every method; register it after every API router."""
     router = APIRouter(include_in_schema=False)
+
+    def is_catch_all(route: object) -> bool:
+        return getattr(route, "original_router", None) is router or getattr(route, "endpoint", None) is serve
 
     async def serve(request: Request, full_path: str = "") -> Response:
         if full_path == "api" or full_path.startswith("api/"):
+            allowed = _allowed_methods(request, is_catch_all)
+            if allowed and request.method not in allowed:
+                return error_response(
+                    405,
+                    "method_not_allowed",
+                    f"{request.method} is not allowed for /{full_path}",
+                    {"allowed": sorted(allowed)},
+                    headers={"Allow": ", ".join(sorted(allowed))},
+                )
             return error_response(404, "not_found", f"no API route {request.method} /{full_path}")
         if request.method not in ("GET", "HEAD"):
             return error_response(405, "method_not_allowed", f"{request.method} is not allowed here")

@@ -86,6 +86,20 @@ def test_job_control_requests(workspace: Workspace) -> None:
     assert cancelled.state is JobState.CANCELLED  # nothing runs a pending job: cancelled at once
 
 
+def test_pending_control_request_survives_the_job_becoming_running(workspace: Workspace) -> None:
+    """Regression: ``job.state_changed`` to running reset ``control`` to run, silently dropping a pause
+    or cancel requested while the job was pending or waiting for an answer."""
+    jobs = JobService(workspace)
+    job = jobs.create("explore", {}, actor=Actor.user())
+    jobs.request_control(job.id, Control.PAUSE, actor=Actor.user())
+    jobs.set_state(job.id, JobState.RUNNING, actor=Actor.system("x"))
+    assert jobs.control_of(job.id) is Control.PAUSE
+    jobs.set_state(job.id, JobState.WAITING_INPUT, actor=Actor.system("x"))
+    jobs.request_control(job.id, Control.CANCEL, actor=Actor.user())
+    jobs.set_state(job.id, JobState.RUNNING, actor=Actor.system("x"))
+    assert jobs.control_of(job.id) is Control.CANCEL
+
+
 def test_allowed_transitions() -> None:
     assert allowed_transition("paused", "running")
     assert allowed_transition("running", "running")
@@ -113,7 +127,27 @@ def test_set_text_revision_conflict_and_hand_edit(workspace: Workspace) -> None:
     assert d.get().revision == 2 and d.get().text == "hand edited\n"
     with pytest.raises(ConflictError):
         d.set_text("stale", expected_revision=1, actor=Actor.user())
-    assert d.set_text("fresh", expected_revision=2, actor=Actor.user()).revision == 2
+    # the hand edit is recorded first, so the revision ends above the one clients saw
+    assert d.set_text("fresh", expected_revision=2, actor=Actor.user()).revision == 3
+    sets = [e for e in workspace.events.iter_events() if e.type == "direction.set"]
+    assert [e.data.get("source") for e in sets] == [None, "hand_edit", None]
+    assert sets[1].data["text_sha256"] == sha256_text("hand edited\n")
+
+
+def test_two_clients_after_hand_edit_second_put_conflicts(workspace: Workspace) -> None:
+    """Regression: after a hand edit both clients saw revision 2; A's PUT kept the revision at 2, so
+    B's stale PUT with 2 silently overwrote A's text instead of getting 409."""
+    d = DirectionService(workspace)
+    d.set_text("Original direction", expected_revision=0, actor=Actor.user())
+    d.path.write_text("Hand edited in an editor\n", encoding="utf-8")
+    seen_by_a = d.get().revision
+    seen_by_b = d.get().revision
+    assert seen_by_a == seen_by_b == 2
+    after_a = d.set_text("Text from client A", expected_revision=seen_by_a, actor=Actor.user())
+    assert after_a.revision > seen_by_a
+    with pytest.raises(ConflictError):
+        d.set_text("Text from client B", expected_revision=seen_by_b, actor=Actor.user())
+    assert d.read_text() == "Text from client A\n"
 
 
 def test_direction_change_marks_points_stale(workspace: Workspace) -> None:
@@ -147,7 +181,9 @@ def test_record_analysis_detailed_asks_blocking_questions(workspace: Workspace) 
         idem="an-1",
     )
     assert res["kind"] == "detailed" and res["missing"] == ["metric", "compute"]
-    again = d.record_analysis(_checklist(set()), text_sha256="x", summary=None, job_id=None, locale="en", idem="an-1")
+    again = d.record_analysis(
+        _checklist(set()), text_sha256="x", summary=None, job_id=None, locale="en", idem="an-1"
+    )
     assert again == res  # idempotent per key
     from orange_core.questions import QuestionService
 
@@ -167,11 +203,52 @@ def test_record_analysis_detailed_asks_blocking_questions(workspace: Workspace) 
     assert "# Clarifications" in text and "exact match" in text
 
 
+def test_reask_question_replaces_a_cancelled_question(workspace: Workspace) -> None:
+    from orange_core.questions import QuestionService, QuestionStatus
+
+    d = DirectionService(workspace)
+    view = d.set_text("medical imaging", expected_revision=0, actor=Actor.user())
+    res = d.record_analysis(
+        _checklist({"domain", "problem", "method", "data"}),
+        text_sha256=view.text_sha256 or "",
+        summary=None,
+        job_id="J0001",
+        locale="en",
+        idem="an",
+    )
+    qs = QuestionService(workspace)
+    old = res["questions"]["metric"]
+    # still open / answered: kept as it is
+    assert d.reask_question("metric", job_id="J0002", locale="en", idem="r0") == old
+    qs.cancel_open("job cancelled", Actor.system("t"), job_id="J0001")
+    assert qs.get(old).status is QuestionStatus.CANCELLED
+    new = d.reask_question("metric", job_id="J0002", locale="en", idem="r1")
+    assert new and new != old
+    assert d.reask_question("metric", job_id="J0002", locale="en", idem="r1") == new  # idempotent
+    q = qs.get(new)
+    assert (
+        q.is_open and q.job_ids == ["J0002"] and q.text == qs.get(old).text and q.stage == qs.get(old).stage
+    )
+    assert d.get().clarification_questions["metric"] == new
+    assert d.get().revision == view.revision  # an agent action, not a user edit
+    # the projection rebuilt from the log agrees
+    rebuilt = open_workspace(workspace.root, register=False)
+    try:
+        assert DirectionService(rebuilt).get().clarification_questions["metric"] == new
+    finally:
+        rebuilt.close()
+
+
 def test_record_analysis_coarse_asks_nothing(workspace: Workspace) -> None:
     d = DirectionService(workspace)
     view = d.set_text("medical imaging", expected_revision=0, actor=Actor.user())
     res = d.record_analysis(
-        _checklist({"domain"}), text_sha256=view.text_sha256 or "", summary=None, job_id=None, locale="en", idem="a"
+        _checklist({"domain"}),
+        text_sha256=view.text_sha256 or "",
+        summary=None,
+        job_id=None,
+        locale="en",
+        idem="a",
     )
     assert res["kind"] == "coarse" and res["questions"] == {}
     assert d.get().api_dict()["kind"] == "rough"  # the web's name for coarse
@@ -185,7 +262,12 @@ def test_scan_selection_answers_scope_question(workspace: Workspace) -> None:
     with pytest.raises(NoScan):
         d.select_subdirections(["x"], expected_revision=1, actor=Actor.user())
     subs = [
-        {"title": "Fatigue & fracture surrogates", "summary": "s1", "heat": "high", "key_works": ["doi:10.1/x"]},
+        {
+            "title": "Fatigue & fracture surrogates",
+            "summary": "s1",
+            "heat": "high",
+            "key_works": ["doi:10.1/x"],
+        },
         {"title": "Sparse sensing", "summary": "s2", "heat": "low", "key_works": []},
         {"title": "超声图像分割", "summary": "s3", "heat": "medium", "key_works": []},
     ]

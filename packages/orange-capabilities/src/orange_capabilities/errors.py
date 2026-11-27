@@ -7,9 +7,15 @@ functions directly get these :class:`~orange_core.errors.OrangeError` subclasses
 
 from __future__ import annotations
 
-from orange_core.errors import OrangeError, ValidationFailed
+from orange_core.errors import OrangeError, PermissionDenied, ValidationFailed
 
-__all__ = ["CapabilityUnavailable", "ReferenceNotVerified", "UnknownRole", "UnknownTool"]
+__all__ = [
+    "CapabilityUnavailable",
+    "ReferenceNotVerified",
+    "ToolNotPermitted",
+    "UnknownRole",
+    "UnknownTool",
+]
 
 
 class CapabilityUnavailable(OrangeError):
@@ -17,6 +23,12 @@ class CapabilityUnavailable(OrangeError):
 
     code = "capability.unavailable"
     http_status = 503
+
+
+class ToolNotPermitted(PermissionDenied):
+    """The calling agent role may not use this tool (``ROLE_TOOLSETS``; ``details.role``, ``details.tool``)."""
+
+    code = "capability.not_permitted"
 
 
 class UnknownRole(ValidationFailed):

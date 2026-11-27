@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Response
 from orange_core.jobs import JobInfo
 from pydantic import BaseModel, Field
 
-from orange_server.routes import StateDep, WorkspaceDep, items
+from orange_server.routes import LocalPath, StateDep, WorkspaceDep, items
 from orange_server.routes.budget import budget_summary
 from orange_server.workspaces import OpenWorkspace
 
@@ -21,7 +21,7 @@ ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused"})
 
 
 class OpenWorkspaceRequest(BaseModel):
-    path: str = Field(min_length=1, max_length=4096, description="Folder of the workspace")
+    path: LocalPath = Field(description="Folder of the workspace")
     init: bool = Field(default=False, description="Create a new workspace in the folder")
     name: str | None = Field(default=None, max_length=200)
     locale: Literal["en", "zh-CN"] | None = None

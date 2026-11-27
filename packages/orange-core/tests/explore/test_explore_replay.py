@@ -79,7 +79,11 @@ async def test_replay_detects_divergence(workspace: Workspace) -> None:
     await explore_pipeline(recording, services, ExploreParams(job_id=job.id, max_rounds=1))
     tampered = [r for r in recording.records if r[1] != "dir:read"]
     with pytest.raises(ReplayDivergence):
-        await explore_pipeline(ReplayJobContext(tampered, job.id, workspace.id), services, ExploreParams(job_id=job.id, max_rounds=1))
+        await explore_pipeline(
+            ReplayJobContext(tampered, job.id, workspace.id),
+            services,
+            ExploreParams(job_id=job.id, max_rounds=1),
+        )
 
 
 def _events(ws: Workspace) -> list[tuple[str, str | None, str | None]]:

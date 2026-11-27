@@ -296,6 +296,27 @@ def test_config_app_scope_is_local(
     assert t("errors.config.invalid", "zh-CN") in bad.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_config_set_app_refused_while_a_server_runs(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    """Regression: the running server keeps the app settings in memory and saved its stale copy
+    over config.toml on its next settings change, silently losing `config set --app`."""
+    monkeypatch.chdir(tmp_path)
+    config = orange_home / "config.toml"
+    with FakeServer(orange_home):
+        result = run_cli(["config", "set", "--app", "locale.ui_locale", "zh-CN", "--lang", lang])
+    assert result.exit_code == 1
+    assert t("errors.cli.config.server_running", lang) in result.output
+    assert not config.exists()
+    # a server of another API version is just as live
+    with FakeServer(orange_home, version={"api_version": 99, "version": "9.0.0"}):
+        result = run_cli(["--json", "config", "set", "--app", "locale.ui_locale", "zh-CN"])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["error"]["code"] == "cli.config.server_running"
+    assert not config.exists()
+
+
 # ============================================================================================
 # doctor
 # ============================================================================================
@@ -344,6 +365,46 @@ def test_doctor_reports_server_failure(orange_home: Path, ws: Path, monkeypatch:
     assert data["ok"] is False
     server_check = next(c for c in data["checks"] if c["id"] == "connection")
     assert server_check["status"] == "fail" and "2" in server_check["message"]
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_keeps_reporting_when_the_server_refuses_the_workspace(
+    orange_home: Path, ws: Path, lang: str
+) -> None:
+    """Regression: an invalid orange.toml made the server refuse the workspace and doctor printed
+    only that one error instead of its report."""
+    with FakeServer(orange_home) as server:
+        server.error("POST", "/workspaces", "config.invalid", 422, "explore.max_rounds: not an integer")
+        route = server.json(
+            "GET", "/doctor", {"checks": [{"id": "keyring", "status": "ok", "message": "ok"}]}
+        )
+        result = run_cli(["doctor", "--lang", lang])
+        assert result.exit_code == 1
+        assert "workspace" not in route.calls.last.request.url.params
+        assert t("cli.doctor.check.workspace_server", lang) in result.output
+        assert t("errors.config.invalid", lang) in result.output
+        assert t("cli.doctor.check.keyring", lang) in result.output  # the server's own checks
+        assert t("cli.doctor.check.home", lang) in result.output  # and the local ones
+        data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    assert data["ok"] is False
+    failed = [c for c in data["checks"] if c["status"] == "fail"]
+    assert [c["id"] for c in failed] == ["workspace_server"]
+
+
+def test_doctor_falls_back_to_general_server_checks(orange_home: Path, ws: Path) -> None:
+    with FakeServer(orange_home) as server:
+        server.json("POST", "/workspaces", {"id": server.ws, "path": str(ws)})
+
+        def doctor(request: httpx.Request) -> httpx.Response:
+            if "workspace" in request.url.params:
+                return httpx.Response(500, json={"error": {"code": "internal", "message": "boom"}})
+            return httpx.Response(200, json={"checks": [{"id": "keyring", "status": "ok"}]})
+
+        route = server.route("GET", "/doctor").mock(side_effect=doctor)
+        data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    assert route.call_count == 2
+    ids = {c["id"]: c["status"] for c in data["checks"]}
+    assert ids["workspace_server"] == "fail" and ids["keyring"] == "ok" and data["ok"] is False
 
 
 def test_doctor_rebuild_requires_stopped_server(
@@ -442,6 +503,38 @@ def test_export_include_git_and_default_name(
     with zipfile.ZipFile(data["path"]) as zf:
         assert "proj/.git/HEAD" in zf.namelist()
     assert data["files"] == 2
+
+
+def test_export_default_goes_next_to_the_workspace_and_skips_old_exports(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the default archive was written into the workspace (cwd) and the next export
+    swallowed it, so archives grew with every run."""
+    root = make_workspace(tmp_path / "proj")
+    (root / "notes").mkdir()
+    (root / "notes" / "a.md").write_text("a", encoding="utf-8")
+    # leftovers of earlier exports kept inside the workspace (e.g. with --out .)
+    (root / "proj-20260101-000000.orange.zip").write_bytes(b"old archive")
+    (root / "notes" / ".proj-x.orange.zip.abc123.tmp").write_bytes(b"partial")
+    monkeypatch.chdir(root / "notes")
+    paths = []
+    for _ in range(2):
+        result = run_cli(["--json", "export"])
+        assert result.exit_code == 0, result.output
+        paths.append(Path(json.loads(result.stdout)["path"]))
+    for path in paths:
+        assert path.parent == tmp_path.resolve() and path.name.endswith(".orange.zip")
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+        assert "proj/notes/a.md" in names
+        assert not any(n.endswith(".orange.zip") or n.endswith(".tmp") for n in names), names
+    assert sorted(p.name for p in root.rglob("*.orange.zip")) == ["proj-20260101-000000.orange.zip"]
+    # outside the workspace the archive still goes to the current directory
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    result = run_cli(["--json", "--workspace", str(root), "export"])
+    assert Path(json.loads(result.stdout)["path"]).parent == elsewhere.resolve()
 
 
 @pytest.mark.parametrize("lang", LOCALES)

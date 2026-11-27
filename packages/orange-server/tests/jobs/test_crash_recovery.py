@@ -8,9 +8,17 @@ A real server subprocess (``python -m orange_server``, ``ORANGE_RUNTIME=demo``, 
    must reach the recovered workflow),
 3. in the middle of the exploration rounds.
 
-After every restart DBOS recovers the workflow by itself. Checks: the job completes; every event
-``idem`` key appears once (nothing written twice); no duplicated candidate points; one scope
-question; recovery (restart -> progress again) under 30 s.
+After every restart DBOS recovers the workflow by itself. Checks:
+
+* the job completes in its first run (recovered three times, never restarted as a new attempt);
+* nothing was executed twice with new effects: the demo exploration is deterministic, so the crashed
+  job's workspace must hold exactly the events a crash-free baseline exploration (same direction and
+  settings, run afterwards in a second workspace) produces - the same number of ``budget.charged``
+  (model calls), ``point.created``, ``question.created``, ``job.progress``... and the same candidate
+  titles;
+* the recorded DBOS steps of the crashed run are the baseline's (same names, same order; ``DBOS.*``
+  bookkeeping aside), and no named step is recorded twice;
+* every recovery (respawn of the process -> the job makes progress again) takes under 30 s.
 """
 
 from __future__ import annotations
@@ -35,6 +43,11 @@ pytestmark = [pytest.mark.slow, pytest.mark.timeout(600)]
 
 RECOVERY_LIMIT_S = 30.0
 DEMO_LATENCY_S = "0.04"
+
+#: Step names a run records more than once by design (one per call).
+REPEATED_STEPS = frozenset({"clock:now", "control:check"})
+EXPLORE_PARAMS = {"max_rounds": 3, "hours": 2, "budget": 50, "depth": "quick", "prevent_sleep": False}
+DIRECTION = "Machine learning for structural engineering."
 
 
 class ServerProcess:
@@ -139,78 +152,98 @@ def wait_for(predicate: Callable[[], bool], timeout: float, what: str, interval:
     raise AssertionError(f"timeout ({timeout}s) waiting for {what}")
 
 
+def start_exploration(server: ServerProcess, ws_root: Path, name: str) -> tuple[str, str]:
+    r = server.http.post("/api/workspaces", json={"path": str(ws_root), "init": True, "name": name})
+    assert r.status_code in (200, 201), r.text
+    ws = r.json()["id"]
+    r = server.http.get(f"/api/workspaces/{ws}/direction")
+    r = server.http.put(
+        f"/api/workspaces/{ws}/direction",
+        json={"text": DIRECTION, "revision": r.json().get("revision", 0)},
+    )
+    assert r.status_code == 200, r.text
+    r = server.http.post(f"/api/workspaces/{ws}/jobs", json={"kind": "explore", "params": EXPLORE_PARAMS})
+    assert r.status_code == 202, r.text
+    return ws, r.json()["id"]
+
+
+def scope_question(server: ServerProcess, ws: str) -> dict[str, Any]:
+    r = server.http.get(f"/api/workspaces/{ws}/questions", params={"status": "open"})
+    scope = [q for q in r.json()["items"] if q["blocking"]]
+    assert len(scope) == 1, r.json()
+    return scope[0]
+
+
+def answer_first_option(server: ServerProcess, ws: str, q: dict[str, Any]) -> None:
+    r = server.http.post(
+        f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+        json={"answer": q["options"][0], "option_index": 0},
+    )
+    assert r.status_code == 200, r.text
+
+
+def wait_final(server: ServerProcess, ws: str, jid: str) -> dict[str, Any]:
+    wait_for(
+        lambda: server.job(ws, jid)["state"] in ("completed", "failed", "cancelled", "paused"),
+        180,
+        "the job to end",
+        interval=0.1,
+    )
+    return server.job(ws, jid)
+
+
+def job_effects(events: list[dict[str, Any]]) -> Counter[str]:
+    """Event types written by the exploration (everything but the workspace's own setup)."""
+    return Counter(e["type"] for e in events if e["type"] != "workspace.initialized")
+
+
+def recorded_steps(home: Path, workflow_id: str) -> list[str]:
+    """Names of the recorded steps of a workflow (read without launching DBOS)."""
+    from dbos import DBOSClient
+
+    client = DBOSClient(system_database_url=f"sqlite:///{home / 'durable.sqlite'}")
+    try:
+        return [s["function_name"] for s in client.list_workflow_steps(workflow_id)]
+    finally:
+        client.destroy()
+
+
 def test_explore_job_survives_three_sigkills(orange_home: Path, tmp_path: Path) -> None:
     server = ServerProcess(orange_home, tmp_path)
     ws_root = tmp_path / "project"
+    base_root = tmp_path / "baseline"
     recoveries: list[float] = []
     try:
         server.start()
-        r = server.http.post("/api/workspaces", json={"path": str(ws_root), "init": True, "name": "crash"})
-        assert r.status_code in (200, 201), r.text
-        ws = r.json()["id"]
-        r = server.http.get(f"/api/workspaces/{ws}/direction")
-        r = server.http.put(
-            f"/api/workspaces/{ws}/direction",
-            json={
-                "text": "Machine learning for structural engineering.",
-                "revision": r.json().get("revision", 0),
-            },
-        )
-        assert r.status_code == 200, r.text
-        r = server.http.post(
-            f"/api/workspaces/{ws}/jobs",
-            json={
-                "kind": "explore",
-                "params": {
-                    "max_rounds": 3,
-                    "hours": 2,
-                    "budget": 50,
-                    "depth": "quick",
-                    "prevent_sleep": False,
-                },
-            },
-        )
-        assert r.status_code == 202, r.text
-        jid = r.json()["id"]
+        ws, jid = start_exploration(server, ws_root, "crash")
 
-        def count(kind: str, **data: Any) -> int:
-            return sum(
-                1
-                for e in read_events(ws_root)
-                if e["type"] == kind and all(e.get("data", {}).get(k) == v for k, v in data.items())
-            )
+        def count(kind: str) -> int:
+            return sum(1 for e in read_events(ws_root) if e["type"] == kind)
 
         # --- kill 1: during the direction analysis (model calls in flight) ------------------------
         wait_for(lambda: count("budget.charged") >= 1, 60, "the first model call")
         server.kill()
         before = len(read_events(ws_root))
         server.start()
-        recoveries.append(
-            wait_for(lambda: len(read_events(ws_root)) > before, 60, "progress after restart 1")
-        )
+        wait_for(lambda: len(read_events(ws_root)) > before, 60, "progress after restart 1")
+        recoveries.append(time.monotonic() - server.started_at)  # from the respawn
 
         # --- kill 2: while the job waits for the scope answer ---------------------------------------
         wait_for(
             lambda: server.job(ws, jid)["state"] == "waiting_input", 60, "the scope question", interval=0.05
         )
-        r = server.http.get(f"/api/workspaces/{ws}/questions", params={"status": "open"})
-        scope = [q for q in r.json()["items"] if q["blocking"]]
-        assert len(scope) == 1, r.json()
+        scope = scope_question(server, ws)
         server.kill()
         server.start()
-        restart = time.monotonic()
-        r = server.http.post(
-            f"/api/workspaces/{ws}/questions/{scope[0]['id']}/answer",
-            json={"answer": scope[0]["options"][0], "option_index": 0},
-        )
-        assert r.status_code == 200, r.text
+        # the answer is given after the restart and must reach the recovered workflow
+        answer_first_option(server, ws, scope)
         wait_for(
             lambda: server.job(ws, jid)["state"] != "waiting_input",
             60,
             "the recovered job to resume",
             interval=0.05,
         )
-        recoveries.append(time.monotonic() - restart + (restart - server.started_at))
+        recoveries.append(time.monotonic() - server.started_at)
 
         # --- kill 3: in the middle of the rounds ----------------------------------------------------
         wait_for(
@@ -226,44 +259,62 @@ def test_explore_job_survives_three_sigkills(orange_home: Path, tmp_path: Path) 
         server.kill()
         before = len(read_events(ws_root))
         server.start()
-        recoveries.append(
-            wait_for(lambda: len(read_events(ws_root)) > before, 60, "progress after restart 3")
-        )
+        wait_for(lambda: len(read_events(ws_root)) > before, 60, "progress after restart 3")
+        recoveries.append(time.monotonic() - server.started_at)
 
         # --- the job finishes ------------------------------------------------------------------------
-        wait_for(
-            lambda: server.job(ws, jid)["state"] in ("completed", "failed", "cancelled"),
-            180,
-            "the job to end",
-            interval=0.1,
-        )
-        job = server.job(ws, jid)
+        job = wait_final(server, ws, jid)
         assert job["state"] == "completed", job
         assert job["rounds_completed"] == 3
+        assert job["resumes"] == 0
         assert job["workflow_id"] == f"{ws}:{jid}:1"  # one run, recovered three times
         r = server.http.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
         assert r.status_code == 200 and r.text.strip()
 
-        events = read_events(ws_root)
-        assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
-        idems = Counter(e["idem"] for e in events if e.get("idem"))
-        dupes = [k for k, n in idems.items() if n > 1]
-        assert not dupes, f"events written twice: {dupes[:5]}"
+        # --- a crash-free baseline: same direction and settings, second workspace -----------------
+        base_ws, base_jid = start_exploration(server, base_root, "baseline")
+        wait_for(
+            lambda: server.job(base_ws, base_jid)["state"] == "waiting_input",
+            60,
+            "the baseline scope question",
+            interval=0.05,
+        )
+        answer_first_option(server, base_ws, scope_question(server, base_ws))
+        base_job = wait_final(server, base_ws, base_jid)
+        assert base_job["state"] == "completed", base_job
 
-        points: dict[str, dict[str, Any]] = {}
-        for archived in ("true", "false"):
-            r = server.http.get(f"/api/workspaces/{ws}/points", params={"archived": archived})
-            points.update({p["id"]: p for p in r.json()["items"]})
-        assert points
-        titles = Counter(p["title"] for p in points.values())
-        assert not [t for t, n in titles.items() if n > 1], "duplicated candidate points"
-        created = Counter(e["subject"] for e in events if e["type"] == "point.created")
-        assert all(n == 1 for n in created.values())
+        events = read_events(ws_root)
+        base_events = read_events(base_root)
+        assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+        # nothing ran again with new effects (model calls, points, questions, progress, findings...)
+        assert job_effects(events) == job_effects(base_events)
+        effects = job_effects(events)
+        assert effects["budget.charged"] > 0 and effects["point.created"] > 0
+        assert effects["question.created"] == 1
+
+        def titles(root_events: list[dict[str, Any]]) -> list[str]:
+            return sorted(
+                str((e["data"].get("point") or {}).get("title"))
+                for e in root_events
+                if e["type"] == "point.created"
+            )
+
+        assert titles(events) == titles(base_events)
+        assert all(t != "None" for t in titles(events))
+        assert len(set(titles(events))) == len(titles(events)), "duplicated candidate points"
 
         r = server.http.get(f"/api/workspaces/{ws}/questions", params={"status": "all"})
-        scope_questions = [q for q in r.json()["items"] if q["category"] == "scope"]
-        assert len(scope_questions) == 1
+        assert len([q for q in r.json()["items"] if q["category"] == "scope"]) == 1
 
         assert all(t < RECOVERY_LIMIT_S for t in recoveries), recoveries
     finally:
         server.stop()
+
+    # --- the recorded steps: the crashed run recorded exactly the baseline's steps -------------------
+    steps = [n for n in recorded_steps(orange_home, f"{ws}:{jid}:1") if not n.startswith("DBOS.")]
+    base_steps = [
+        n for n in recorded_steps(orange_home, f"{base_ws}:{base_jid}:1") if not n.startswith("DBOS.")
+    ]
+    repeated = {n: c for n, c in Counter(steps).items() if c > 1 and n not in REPEATED_STEPS}
+    assert not repeated, f"steps recorded twice: {repeated}"
+    assert steps == base_steps

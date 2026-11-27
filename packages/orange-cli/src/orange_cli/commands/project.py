@@ -20,7 +20,9 @@ from rich.text import Text
 from orange_cli import __version__
 from orange_cli.commands.common import human_bytes
 from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace
+from orange_cli.render import cell
 from orange_cli.sdk import (
+    OrangeApiError,
     ServerIncompatible,
     ServerUnavailable,
     ensure_server,
@@ -32,6 +34,8 @@ from orange_cli.state import (
     EXIT_SERVER,
     AppState,
     CliError,
+    LocalizedCommand,
+    LocalizedGroup,
     cli_command,
     get_state,
     label,
@@ -51,9 +55,9 @@ __all__ = [
     "web_cmd",
 ]
 
-server_app = typer.Typer(no_args_is_help=True)
-config_app = typer.Typer(no_args_is_help=True)
-self_app = typer.Typer(no_args_is_help=True)
+server_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+config_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+self_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 #: Indirection so tests can intercept the browser.
 open_browser = webbrowser.open
@@ -190,13 +194,13 @@ def _render_status(state: AppState, payload: dict[str, Any]) -> None:
     )
     for key in ("pid", "url", "socket", "version", "api_version"):
         if payload.get(key) is not None:
-            table.add_row(msg(f"cli.server.col.{key}"), str(payload[key]))
+            table.add_row(msg(f"cli.server.col.{key}"), cell(payload[key]))
     if payload.get("error"):
         table.add_row(msg("cli.server.col.error"), Text(str(payload["error"]), style="red"))
     state.print(table)
 
 
-@server_app.command("start")
+@server_app.command("start", cls=LocalizedCommand)
 @cli_command
 def server_start(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -216,7 +220,7 @@ def server_start(ctx: typer.Context) -> None:
     state.result(payload, show)
 
 
-@server_app.command("stop")
+@server_app.command("stop", cls=LocalizedCommand)
 @cli_command
 def server_stop(ctx: typer.Context, force: Annotated[bool, typer.Option("--force")] = False) -> None:
     state = get_state(ctx)
@@ -232,7 +236,7 @@ def server_stop(ctx: typer.Context, force: Annotated[bool, typer.Option("--force
         raise typer.Exit(1)
 
 
-@server_app.command("status")
+@server_app.command("status", cls=LocalizedCommand)
 @cli_command
 def server_status(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -259,6 +263,19 @@ def server_status(ctx: typer.Context) -> None:
 # ============================================================================================
 # config
 # ============================================================================================
+
+
+def _server_live() -> bool:
+    """Whether an Orange server answers (any API version) — it keeps its own copy of the app settings
+    and the workspace state, so some local writes must wait until it is stopped."""
+    try:
+        live = probe_server(orange_home(create=False))
+    except ServerIncompatible:
+        return True
+    if live is None:
+        return False
+    live.close()
+    return True
 
 
 def parse_value(text: str) -> Any:
@@ -314,7 +331,7 @@ def _app_config_json() -> dict[str, Any]:
     return load_app_config().model_dump(mode="json", exclude_none=True)
 
 
-@config_app.command("show")
+@config_app.command("show", cls=LocalizedCommand)
 @cli_command
 def config_show(
     ctx: typer.Context,
@@ -337,7 +354,7 @@ def config_show(
     state.result(data, lambda: state.text(_as_toml(data, app=app_scope).rstrip()))
 
 
-@config_app.command("set")
+@config_app.command("set", cls=LocalizedCommand)
 @cli_command
 def config_set(
     ctx: typer.Context,
@@ -351,6 +368,13 @@ def config_set(
     if app_scope:
         from orange_core.config import load_app_config, patch_config, save_app_config
 
+        # A running server holds the app settings in memory and would overwrite this file with its
+        # stale copy on its next settings change (there is no endpoint for app settings yet).
+        if _server_live():
+            raise CliError(
+                "cli.config.server_running",
+                "stop the server before changing app settings (orange server stop)",
+            )
         current = load_app_config()
         known, _ = _dig(current.model_dump(mode="json"), key)
         updated = patch_config(current, patch)
@@ -491,7 +515,9 @@ def _render_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
     for c in checks:
         mark, style = _STATUS_TEXT.get(c["status"], ("?", ""))
         table.add_row(
-            Text(mark, style=style), label(f"cli.doctor.check.{c['id']}", c["id"]), c.get("message") or ""
+            Text(mark, style=style),
+            cell(label(f"cli.doctor.check.{c['id']}", c["id"])),
+            Text(str(c.get("message") or "")),
         )
     state.print(table)
     failed = sum(1 for c in checks if c["status"] == "fail")
@@ -504,13 +530,7 @@ def _rebuild(state: AppState) -> dict[str, Any]:
     from orange_core.workspace import open_workspace
 
     handle = state.require_workspace()
-    try:
-        live = probe_server(orange_home(create=False))
-    except ServerIncompatible:
-        live = True  # type: ignore[assignment]
-    if live:
-        if not isinstance(live, bool):
-            live.close()
+    if _server_live():
         raise CliError("cli.doctor.server_running", "stop the server before rebuilding (orange server stop)")
     ws = open_workspace(handle.root)
     try:
@@ -519,6 +539,58 @@ def _rebuild(state: AppState) -> dict[str, Any]:
     finally:
         ws.close()
     return {"rebuilt": True, "last_seq": last_seq}
+
+
+def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
+    """Connection + the server's own checks. API errors (e.g. an invalid orange.toml the server
+    refuses to open) become failed checks so the rest of the report is still shown."""
+    client = state.client()
+    version = client.server_version or {}
+    checks.append(
+        _check(
+            "connection",
+            "ok",
+            msg(
+                "cli.doctor.msg.server_ok",
+                version=str(version.get("version") or "?"),
+                url=str(client.web_url or client.socket_path),
+            ),
+        )
+    )
+    try:
+        handle = state.workspace(required=False)
+    except (CliError, OrangeError):
+        handle = None  # already reported by the local checks
+    workspace: str | None = None
+    if handle is not None:
+        try:
+            workspace = state.open_on_server()
+        except (ServerUnavailable, ServerIncompatible):
+            raise
+        except OrangeApiError as exc:
+            checks.append(
+                _check("workspace_server", "fail", localized_error(exc.code, exc.message, exc.details))
+            )
+    remote: Any = None
+    # the workspace-specific report first; if the server refuses it, at least its general checks
+    for target in [workspace, None] if workspace is not None else [None]:
+        try:
+            remote = client.doctor(target)
+            break
+        except (ServerUnavailable, ServerIncompatible):
+            raise
+        except OrangeApiError as exc:
+            check_id = "workspace_server" if target is not None else "server"
+            checks.append(_check(check_id, "fail", localized_error(exc.code, exc.message, exc.details)))
+    items = remote.get("checks") if isinstance(remote, dict) else remote
+    local_ok = {c["id"] for c in checks if c["status"] == "ok"}
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            remote_check = _normalize_remote(item)
+            # the same check passed locally (localized message): only repeat it if the server disagrees
+            if remote_check["id"] in local_ok and remote_check["status"] == "ok":
+                continue
+            checks.append(remote_check)
 
 
 @cli_command
@@ -532,31 +604,7 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
         return
     checks = _local_checks(state)
     try:
-        client = state.client()
-        version = client.server_version or {}
-        checks.append(
-            _check(
-                "connection",
-                "ok",
-                msg(
-                    "cli.doctor.msg.server_ok",
-                    version=str(version.get("version") or "?"),
-                    url=str(client.web_url or client.socket_path),
-                ),
-            )
-        )
-        handle = state.workspace(required=False)
-        workspace = state.open_on_server() if handle is not None else None
-        remote = client.doctor(workspace)
-        items = remote.get("checks") if isinstance(remote, dict) else remote
-        local_ok = {c["id"] for c in checks if c["status"] == "ok"}
-        for item in items if isinstance(items, list) else []:
-            if isinstance(item, dict):
-                remote_check = _normalize_remote(item)
-                # the same check passed locally (localized message): only repeat it if the server disagrees
-                if remote_check["id"] in local_ok and remote_check["status"] == "ok":
-                    continue
-                checks.append(remote_check)
+        _server_checks(state, checks)
     except (ServerUnavailable, ServerIncompatible) as exc:
         checks.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
     ok = not any(c["status"] == "fail" for c in checks)
@@ -636,7 +684,7 @@ def migrate_cmd(ctx: typer.Context, dry_run: Annotated[bool, typer.Option("--dry
         raise typer.Exit(1)
 
 
-@self_app.command("update")
+@self_app.command("update", cls=LocalizedCommand)
 @cli_command
 def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")] = False) -> None:
     state = get_state(ctx)

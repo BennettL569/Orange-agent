@@ -2,5 +2,6 @@
   "errors.capability.unavailable": "当前工作区没有启用这个功能。",
   "errors.capability.unknown_role": "这个智能体角色没有配置工具权限。",
   "errors.capability.unknown_tool": "没有这个工具。",
-  "errors.capability.reference_not_verified": "引用的文献未能通过核验。只能引用已核验的文献。"
+  "errors.capability.reference_not_verified": "引用的文献未能通过核验。只能引用已核验的文献。",
+  "errors.capability.not_permitted": "这个智能体角色无权使用该工具。"
 }

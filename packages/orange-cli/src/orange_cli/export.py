@@ -3,8 +3,12 @@
 Excluded (plan §5.1 / §5.19): ``.orange-cache/`` (rebuildable), ``references/pdf/`` and
 ``references/parsed/`` (third-party PDFs and extracted full text never leave the machine in an
 export), ``experiments/*/code/`` (nested git repositories), ``.git/`` (unless ``include_git``),
-lock files and ``.DS_Store``. Symbolic links are never followed or stored. The archive holds the
-workspace under one top folder plus ``orange-export.json`` (manifest) at its root.
+earlier exports (``*.orange.zip`` and their temporary files), lock files and ``.DS_Store``.
+Symbolic links are never followed or stored. The archive holds the workspace under one top folder
+plus ``orange-export.json`` (manifest) at its root.
+
+The default archive goes next to the workspace (its parent folder) when the command runs inside the
+workspace, so exports never pile up inside the folder they archive.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ __all__ = [
 
 MANIFEST_NAME = "orange-export.json"
 EXPORT_FORMAT = 1
+EXPORT_SUFFIX = ".orange.zip"
 EXCLUDED_PATTERNS = (".orange-cache/", "references/pdf/", "references/parsed/", "experiments/*/code/")
 _SKIP_NAMES = frozenset({".DS_Store", "Thumbs.db"})
 
@@ -71,12 +76,27 @@ def is_excluded(rel: PurePosixPath, *, is_dir: bool, include_git: bool = False) 
         name in _SKIP_NAMES or name == ".lock" or (parts[0] == ".orange" and name.endswith(".lock"))
     ):
         return True
+    if not is_dir and _is_export_archive(name):
+        return True
     return False
 
 
+def _is_export_archive(name: str) -> bool:
+    """An earlier export (``<name>.orange.zip``) or the temp file of one being written."""
+    if name.endswith(EXPORT_SUFFIX):
+        return True
+    return name.startswith(".") and name.endswith(".tmp") and f"{EXPORT_SUFFIX}." in name
+
+
 def default_export_path(root: Path, directory: Path | None = None) -> Path:
+    """``<dir>/<workspace>-<UTC stamp>.orange.zip``. Without ``directory``: the current directory,
+    or the workspace's parent folder when the current directory is inside the workspace."""
     stamp = utcnow().strftime("%Y%m%d-%H%M%S")
-    return (directory or Path.cwd()) / f"{root.name}-{stamp}.orange.zip"
+    if directory is None:
+        cwd = Path.cwd().resolve()
+        resolved = root.resolve()
+        directory = resolved.parent if cwd == resolved or resolved in cwd.parents else cwd
+    return directory / f"{root.name}-{stamp}{EXPORT_SUFFIX}"
 
 
 def export_workspace(

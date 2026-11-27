@@ -17,12 +17,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Request
 from orange_core.events import Actor
+from pydantic import AfterValidator, Field
 
 from orange_server.state import AppState
 from orange_server.workspaces import OpenWorkspace
 
 __all__ = [
     "ActorDep",
+    "LocalPath",
     "StateDep",
     "WorkspaceDep",
     "api_routers",
@@ -33,6 +35,16 @@ __all__ = [
 ]
 
 _KNOWN_CLIENTS = frozenset({"cli", "web"})
+
+
+def _no_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("the path contains a NUL character")
+    return value
+
+
+LocalPath = Annotated[str, Field(min_length=1, max_length=4096), AfterValidator(_no_nul)]
+"""A file-system path in a request body (no NUL: ``os`` calls would raise ``ValueError``)."""
 
 
 def get_state(request: Request) -> AppState:

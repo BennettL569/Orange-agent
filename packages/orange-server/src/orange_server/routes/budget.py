@@ -49,7 +49,11 @@ def budget_summary(ow: OpenWorkspace) -> dict[str, Any]:
 
 
 class RaiseRequest(BaseModel):
-    amount: float = Field(gt=0, description="Amount to add, in `currency` (default: the project currency)")
+    amount: float = Field(
+        gt=0,
+        allow_inf_nan=False,
+        description="Amount to add, in `currency` (default: the project currency)",
+    )
     currency: Literal["CNY", "USD"] | None = None
     scope: Literal["project", "job", "point"] = "project"
     scope_id: str | None = Field(default=None, description="Job / point id for scope job / point")

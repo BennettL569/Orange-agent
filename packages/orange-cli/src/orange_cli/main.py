@@ -7,11 +7,14 @@ Global options (accepted before or after the subcommand)::
     --lang en|zh-CN            interface language (default: $ORANGE_LOCALE, workspace ui_locale,
                                app config, en)
 
-Exit codes: 0 ok · 1 error · 2 usage · 3 server unavailable/incompatible · 130 interrupted.
+Exit codes: 0 ok · 1 error (also: a job followed with ``explore start|status --follow`` ended
+failed, cancelled or orphaned; ``point sync`` conflicts; failed ``doctor`` / ``provider test`` checks)
+· 2 usage · 3 server unavailable/incompatible · 130 interrupted.
 
 Help texts live in the ``cli`` message catalog (``cli.help.<command path>`` for commands,
 ``cli.opt.<command path>.<parameter>`` for options) and are applied for the resolved locale before
-the command line is parsed, so ``--help`` is localized too.
+the command line is parsed, so ``--help`` is localized too (the ``--help`` option's own text comes
+from ``cli.help_ui.help`` via :class:`~orange_cli.state.LocalizedCommand` / ``LocalizedGroup``).
 """
 
 from __future__ import annotations
@@ -23,11 +26,18 @@ from typing import Annotated, Any
 import typer
 from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
-from typer.core import TyperGroup
 
 from orange_cli import __version__
 from orange_cli.commands import project, research, settings
-from orange_cli.state import AppState, CliError, apply_locale, discover_workspace, resolve_locale
+from orange_cli.state import (
+    AppState,
+    CliError,
+    LocalizedCommand,
+    LocalizedGroup,
+    apply_locale,
+    discover_workspace,
+    resolve_locale,
+)
 
 __all__ = ["app", "hoist_global_options", "localize_help", "main"]
 
@@ -131,7 +141,7 @@ def _localize_chrome(locale: str) -> None:
             setattr(rich_utils, attr, text)
 
 
-class OrangeGroup(TyperGroup):
+class OrangeGroup(LocalizedGroup):
     """Root group: hoists global options and localizes help before parsing."""
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
@@ -177,20 +187,20 @@ def root(
 
 
 # --- project -----------------------------------------------------------------------------------
-app.command("init")(project.init_cmd)
-app.command("web")(project.web_cmd)
+app.command("init", cls=LocalizedCommand)(project.init_cmd)
+app.command("web", cls=LocalizedCommand)(project.web_cmd)
 app.add_typer(project.server_app, name="server")
 app.add_typer(project.config_app, name="config")
-app.command("doctor")(project.doctor_cmd)
-app.command("export")(project.export_cmd)
-app.command("migrate")(project.migrate_cmd)
+app.command("doctor", cls=LocalizedCommand)(project.doctor_cmd)
+app.command("export", cls=LocalizedCommand)(project.export_cmd)
+app.command("migrate", cls=LocalizedCommand)(project.migrate_cmd)
 app.add_typer(project.self_app, name="self")
 # --- research ----------------------------------------------------------------------------------
 app.add_typer(research.direction_app, name="direction")
 app.add_typer(research.explore_app, name="explore")
 app.add_typer(research.point_app, name="point")
-app.command("inbox")(research.inbox_cmd)
-app.command("answer")(research.answer_cmd)
+app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
+app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
 # --- settings ----------------------------------------------------------------------------------
 app.add_typer(settings.model_app, name="model")
 app.add_typer(settings.provider_app, name="provider")

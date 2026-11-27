@@ -113,16 +113,18 @@ def test_schema_details() -> None:
 # --- a scripted run on PydanticAIRuntime --------------------------------------------------------------------
 
 
-def make_call(services: ToolServices, *, read_only: bool) -> AgentCall[Summary]:
+def make_call(
+    services: ToolServices, *, read_only: bool, role: str = "orchestrator", tools: list[Any] | None = None
+) -> AgentCall[Summary]:
     return AgentCall[Summary](
-        role="orchestrator",
+        role=role,
         prompt_ref="test.tools@1#00000000",
         instructions="Use the tools.",
         user_prompt="What is going on in this project?",
         output_type=Summary,
         model=ModelRef(provider="test", model="scripted"),
-        tools=toolset(services, read_only=read_only),
-        attribution=CallAttribution(role="orchestrator", workspace_id="ws_test"),
+        tools=toolset(services, read_only=read_only) if tools is None else tools,
+        attribution=CallAttribution(role=role, workspace_id="ws_test"),
         max_requests=6,
     )
 
@@ -211,6 +213,36 @@ async def test_approval_tools_are_refused_when_nobody_can_approve(services: Tool
         assert seen["results"][name].content == APPROVAL_UNAVAILABLE.format(name=name)
     assert services.points.get(point.id).title == point.title
     assert services.start_job.calls == []  # type: ignore[union-attr]
+
+
+async def test_roles_cannot_call_tools_outside_their_toolset(services: ToolServices) -> None:
+    """Regression: ROLE_TOOLSETS was documentation only. A host that hands the full toolset to a
+    read-only role (no restrict_to_role) still cannot make it run a tool outside the role's set."""
+    point = services.points.add_user_point("Idea")
+    count = len(services.points.list())
+    seen: dict[str, Any] = {}
+
+    def script(turn: Turn) -> Any:
+        if turn.index == 0:
+            seen["tools"] = set(turn.tools)
+            return CallTools(
+                calls=[
+                    ("get_point", {"point_id": point.id}),
+                    ("list_points", {}),
+                    ("add_point", {"idea": "smuggled in"}),
+                ]
+            )
+        seen["results"] = {r.name: r for r in turn.tool_results}
+        seen["feedback"] = " ".join(turn.retry_feedback) + " ".join(str(r.content) for r in turn.tool_results)
+        return final(Summary(text="ok"))
+
+    call = make_call(services, read_only=False, role="judge.panel", tools=toolset(services))
+    await function_model_runtime(script).run(call)
+    assert {"list_points", "add_point"} <= seen["tools"]  # offered (unfiltered host) ...
+    assert seen["results"]["get_point"].outcome == "success"  # ... in the judge's set: runs
+    assert seen["results"]["get_point"].content["id"] == point.id
+    assert seen["feedback"].count("capability.not_permitted") == 2  # ... outside it: refused
+    assert len(services.points.list()) == count  # add_point never ran
 
 
 # --- the foreground chat agent ------------------------------------------------------------------------------

@@ -13,6 +13,7 @@ Messages and details are passed through :func:`orange_core.secrets.redact` befor
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -105,6 +106,8 @@ def _clean(value: Any, depth: int = 0) -> Any:
         return None
     if isinstance(value, str):
         return redact(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # JSON has no inf / nan (the response encoder refuses them)
     if isinstance(value, bool | int | float) or value is None:
         return value
     if isinstance(value, Mapping):
@@ -193,6 +196,8 @@ class InternalErrorMiddleware:
         try:
             await self.app(scope, receive, tracking_send)
         except Exception as exc:
+            if type(exc).__module__.startswith("starlette.middleware.body_limit"):
+                raise  # control flow of Starlette's body-size limiter (it answers 413 itself)
             log.error(
                 "unhandled error in %s %s: %s",
                 scope.get("method"),

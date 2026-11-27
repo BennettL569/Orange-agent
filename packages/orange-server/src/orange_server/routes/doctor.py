@@ -1,46 +1,153 @@
 """``GET /doctor`` — health checks (plan §5.19 ``orange doctor``).
 
-Each check is ``{id, status: ok|warn|error|info, message, details}`` (``message`` in English; ``id``
-is the stable key ``doctor.<id>`` for localized UIs). Workspace checks run for ``?workspace=<id>`` or
-for every workspace the server has open: schema version, state mirror vs. event log, orphaned jobs,
-storage location. Machine checks: secret store (keyring), web assets, telemetry switches, and
-informational TeX / MATLAB detection.
+Each check is ``{id, status: ok|warn|error|info, message, code, details}``:
+
+* ``id`` — stable check id (label key ``server.doctor.<id>``; the CLI uses ``cli.doctor.check.<id>``);
+* ``message`` — localized for ``?locale=`` (default: the app's ``ui_locale``);
+* ``code`` — set on every check that is not ``ok``: the message key is ``errors.<code>`` and every
+  placeholder of that message is a scalar in ``details``, so a client can localize it itself;
+* ``details`` — machine-readable facts (lists included).
+
+Machine checks: secret store (keyring), web assets, telemetry switches, knowledge index of the user /
+built-in layers, jobs waiting in the home-level orphan registry (``~/.orange/jobs_orphaned.json``,
+server-jobs), informational TeX / MATLAB detection. Workspace checks run for ``?workspace=<id>`` or
+for every workspace the server has open: schema version, state mirror vs. event log, project
+knowledge index, orphaned jobs, storage location.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import time
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from orange_core import __version__ as core_version
 from orange_core.config import SUPPORTED_SCHEMA_VERSION
+from orange_core.i18n import t
+from orange_core.kb import KbLayer, KnowledgeBase
 from orange_core.secrets import UnavailableBackend
 
 from orange_server import API_VERSION, __version__
 from orange_server.routes import StateDep
 from orange_server.settings import PRIVACY_ENV_DEFAULTS
 from orange_server.state import AppState
-from orange_server.workspaces import OpenWorkspace
+from orange_server.workspaces import OpenWorkspace, optional_import
 
 router = APIRouter(tags=["doctor"])
+log = logging.getLogger(__name__)
 
 TEX_TOOLS = ("latexmk", "xelatex", "lualatex", "pdflatex", "tectonic", "bibtex", "biber")
 MATLAB_TOOLS = ("matlab",)
+_ORPHANS_MODULE = "orange_server.jobs.orphans"
+
+Status = Literal["ok", "warn", "error", "info"]
 
 
-def _check(check_id: str, status: str, message: str, **details: Any) -> dict[str, Any]:
-    return {"id": check_id, "status": status, "message": message, "details": details}
+def _scalars(details: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in details.items() if isinstance(v, str | int | float) and not isinstance(v, bool)}
 
 
-def machine_checks(state: AppState) -> list[dict[str, Any]]:
+def _check(
+    check_id: str,
+    status: Status,
+    locale: str,
+    *,
+    code: str | None = None,
+    key: str | None = None,
+    **details: Any,
+) -> dict[str, Any]:
+    """One check; the message is ``errors.<code>`` (not-ok checks) or ``server.doctor.msg.<key>``."""
+    message_key = f"errors.{code}" if code is not None else f"server.doctor.msg.{key or check_id}"
+    return {
+        "id": check_id,
+        "status": status,
+        "message": t(message_key, locale, **_scalars(details)),
+        "code": code,
+        "details": details,
+    }
+
+
+def _error_name(exc: BaseException) -> str:
+    return type(exc).__name__
+
+
+# --- machine ----------------------------------------------------------------------------------
+def _keyring_check(state: AppState, locale: str) -> dict[str, Any]:
+    try:
+        backend = state.secrets.backend
+    except Exception as exc:
+        return _check("keyring", "error", locale, code="doctor.keyring_error", error=_error_name(exc))
+    name = str(getattr(backend, "name", type(backend).__name__))
+    if isinstance(backend, UnavailableBackend):
+        return _check("keyring", "warn", locale, code="doctor.keyring_unavailable", backend=name)
+    return _check("keyring", "ok", locale, key="keyring_ok", backend=name)
+
+
+def _index_check(kb: KnowledgeBase, layers: list[KbLayer], locale: str, **base: Any) -> dict[str, Any]:
+    """Knowledge-index health of ``layers``: ``warn`` when one needs a rebuild."""
+    try:
+        statuses = [kb.retriever(layer).status() for layer in layers]
+    except Exception as exc:
+        log.warning("knowledge index status failed", exc_info=True)
+        return _check("index", "warn", locale, code="doctor.index_unreadable", error=_error_name(exc), **base)
+    stale = [s for s in statuses if s.needs_rebuild]
+    info = [
+        {
+            "layer": s.layer.value,
+            "exists": s.exists,
+            "docs": s.docs,
+            "chunks": s.chunks,
+            "needs_rebuild": s.needs_rebuild,
+            "reasons": list(s.reasons),
+        }
+        for s in statuses
+    ]
+    if stale:
+        names = ", ".join(s.layer.value for s in stale)
+        return _check(
+            "index",
+            "warn",
+            locale,
+            code="doctor.index_rebuild",
+            layers=names,
+            count=len(stale),
+            indexes=info,
+            **base,
+        )
+    return _check("index", "ok", locale, key="index_ok", indexes=info, **base)
+
+
+def _pending_orphans(state: AppState) -> list[dict[str, Any]] | None:
+    """Undecided entries of the home-level orphan registry, or ``None`` without server-jobs."""
+    registry_cls = optional_import(_ORPHANS_MODULE, "OrphanRegistry")
+    if registry_cls is None:
+        return None
+    entries = registry_cls(state.settings.home).list()
+    return [
+        {
+            "workspace_id": e.workspace_id,
+            "job_id": e.job_id,
+            "workspace_path": e.workspace_path,
+            "kind": e.kind,
+            "since": e.since,
+        }
+        for e in entries
+        if e.decision is None
+    ]
+
+
+def machine_checks(
+    state: AppState, locale: str = "en", *, orphans: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     out = [
         _check(
             "server",
             "info",
-            f"Orange server {__version__} (API {API_VERSION}), runtime {state.settings.runtime_mode}",
+            locale,
+            code="doctor.server",
             version=__version__,
             core_version=core_version,
             api_version=API_VERSION,
@@ -49,34 +156,14 @@ def machine_checks(state: AppState) -> list[dict[str, Any]]:
             dbos_enabled=state.settings.dbos_enabled,
             started_at=state.started_at.isoformat(),
             open_workspaces=len(state.workspaces.opened()),
-        )
+        ),
+        _keyring_check(state, locale),
     ]
-    try:
-        backend = state.secrets.backend
-    except Exception as exc:
-        out.append(_check("keyring", "error", f"The secret store cannot be used: {type(exc).__name__}"))
-    else:
-        name = getattr(backend, "name", type(backend).__name__)
-        if isinstance(backend, UnavailableBackend):
-            out.append(
-                _check(
-                    "keyring",
-                    "warn",
-                    "No secure key storage is available; set keys with ORANGE_SECRET_* variables or install a keyring backend",
-                    backend=name,
-                )
-            )
-        else:
-            out.append(_check("keyring", "ok", f"API keys are stored in: {name}", backend=name))
     web_root = state.settings.effective_web_root
     if (web_root / "index.html").is_file():
-        out.append(_check("web_assets", "ok", "The web UI is installed", path=str(web_root)))
+        out.append(_check("web_assets", "ok", locale, key="web_assets_ok", path=str(web_root)))
     else:
-        out.append(
-            _check(
-                "web_assets", "warn", "The web UI is not built: run scripts/build_web.sh", path=str(web_root)
-            )
-        )
+        out.append(_check("web_assets", "warn", locale, code="doctor.web_assets_missing", path=str(web_root)))
     off = {k: os.environ.get(k) for k in PRIVACY_ENV_DEFAULTS}
     changed = sorted(k for k, v in off.items() if v != PRIVACY_ENV_DEFAULTS[k])
     if changed:
@@ -84,63 +171,49 @@ def machine_checks(state: AppState) -> list[dict[str, Any]]:
             _check(
                 "telemetry",
                 "warn",
-                "Some telemetry / banner switches were changed in the environment",
+                locale,
+                code="doctor.telemetry_changed",
+                names=", ".join(changed),
                 variables=changed,
             )
         )
     else:
-        out.append(_check("telemetry", "ok", "Telemetry of all dependencies is switched off"))
+        out.append(_check("telemetry", "ok", locale, key="telemetry_ok"))
+    out.append(_index_check(KnowledgeBase(None), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
+    if orphans is not None:
+        if orphans:
+            out.append(
+                _check(
+                    "orphaned_jobs",
+                    "warn",
+                    locale,
+                    code="doctor.orphans_waiting",
+                    count=len(orphans),
+                    scope="home",
+                    orphans=orphans,
+                )
+            )
+        else:
+            out.append(_check("orphaned_jobs", "ok", locale, key="orphans_none", scope="home"))
     tex = {tool: shutil.which(tool) for tool in TEX_TOOLS}
     found_tex = {k: v for k, v in tex.items() if v}
-    out.append(
-        _check(
-            "tex",
-            "info",
-            "TeX tools found: "
-            + (", ".join(sorted(found_tex)) if found_tex else "none (needed for papers, M2)"),
-            tools=found_tex,
-        )
-    )
+    if found_tex:
+        names = ", ".join(sorted(found_tex))
+        out.append(_check("tex", "info", locale, code="doctor.tex_found", names=names, tools=found_tex))
+    else:
+        out.append(_check("tex", "info", locale, code="doctor.tex_missing", tools={}))
     matlab = {tool: shutil.which(tool) for tool in MATLAB_TOOLS}
     found_matlab = {k: v for k, v in matlab.items() if v}
-    out.append(
-        _check(
-            "matlab",
-            "info",
-            "MATLAB found" if found_matlab else "MATLAB not found on PATH (optional)",
-            tools=found_matlab,
-        )
-    )
+    if found_matlab:
+        out.append(_check("matlab", "info", locale, code="doctor.matlab_found", tools=found_matlab))
+    else:
+        out.append(_check("matlab", "info", locale, code="doctor.matlab_missing", tools={}))
     return out
 
 
-def workspace_checks(ow: OpenWorkspace) -> list[dict[str, Any]]:
+# --- workspaces -------------------------------------------------------------------------------
+def _state_mirror_check(ow: OpenWorkspace, locale: str, base: dict[str, Any]) -> dict[str, Any]:
     ws = ow.workspace
-    base = {"workspace_id": ws.id, "path": str(ws.root)}
-    out: list[dict[str, Any]] = []
-    version = ws.config.schema_version
-    if ws.read_only:
-        out.append(
-            _check(
-                "schema",
-                "error",
-                "This workspace was written by a newer Orange and is read-only; upgrade Orange",
-                schema_version=version,
-                supported=SUPPORTED_SCHEMA_VERSION,
-                **base,
-            )
-        )
-    else:
-        out.append(
-            _check(
-                "schema",
-                "ok",
-                f"Schema version {version}",
-                schema_version=version,
-                supported=SUPPORTED_SCHEMA_VERSION,
-                **base,
-            )
-        )
     started = time.perf_counter()
     try:
         log_seq = ws.events.last_seq
@@ -149,96 +222,104 @@ def workspace_checks(ow: OpenWorkspace) -> list[dict[str, Any]]:
         if not ws.read_only:  # read-only workspaces keep no state.db mirror
             ws.query_entities("point")
     except Exception as exc:
-        out.append(
-            _check("state_mirror", "error", f"The state cache cannot be read: {type(exc).__name__}", **base)
-        )
-    else:
-        details = {
-            "event_log_seq": log_seq,
-            "projected_seq": projected,
-            "state_db": str(ws.paths.state_db),
+        return _check(
+            "state_mirror",
+            "error",
+            locale,
+            code="doctor.state_mirror_unreadable",
+            error=_error_name(exc),
             **base,
-        }
-        if projected > log_seq:
-            out.append(
-                _check(
-                    "state_mirror",
-                    "error",
-                    "The state cache is ahead of the event log; run `orange doctor --rebuild`",
-                    **details,
-                )
-            )
-        elif not mirror_ok:
-            out.append(
-                _check(
-                    "state_mirror", "warn", "The state cache file is missing; it will be rebuilt", **details
-                )
-            )
-        elif projected < log_seq:
-            out.append(
-                _check(
-                    "state_mirror", "info", "New events from another process are not projected yet", **details
-                )
-            )
-        else:
-            out.append(
-                _check(
-                    "state_mirror",
-                    "ok",
-                    "State cache matches the event log",
-                    elapsed_ms=round((time.perf_counter() - started) * 1000),
-                    **details,
-                )
-            )
-    jobs = ow.jobs
-    if jobs is None:
-        out.append(
-            _check("orphaned_jobs", "info", "Job tracking is not available in this installation", **base)
         )
+    details = {
+        "event_log_seq": log_seq,
+        "projected_seq": projected,
+        "state_db": str(ws.paths.state_db),
+        **base,
+    }
+    if projected > log_seq:
+        return _check("state_mirror", "error", locale, code="doctor.state_mirror_ahead", **details)
+    if not mirror_ok:
+        return _check("state_mirror", "warn", locale, code="doctor.state_mirror_missing", **details)
+    if projected < log_seq:
+        return _check("state_mirror", "info", locale, code="doctor.state_mirror_behind", **details)
+    elapsed = round((time.perf_counter() - started) * 1000)
+    return _check("state_mirror", "ok", locale, key="state_mirror_ok", elapsed_ms=elapsed, **details)
+
+
+def _orphaned_jobs_check(
+    ow: OpenWorkspace, locale: str, base: dict[str, Any], orphans: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    waiting = [o["job_id"] for o in orphans or [] if o["workspace_id"] == ow.id]
+    jobs = ow.jobs
+    orphaned: list[str] = []
+    if jobs is None:
+        if not waiting:
+            return _check("orphaned_jobs", "info", locale, code="doctor.jobs_unavailable", **base)
     else:
         try:
             orphaned = [j.id for j in jobs.list(state="orphaned")]
         except Exception as exc:
-            out.append(
-                _check("orphaned_jobs", "warn", f"Jobs could not be listed: {type(exc).__name__}", **base)
+            return _check(
+                "orphaned_jobs", "warn", locale, code="doctor.jobs_unlisted", error=_error_name(exc), **base
             )
-        else:
-            if orphaned:
-                out.append(
-                    _check(
-                        "orphaned_jobs",
-                        "warn",
-                        f"{len(orphaned)} orphaned job(s) need to be restarted",
-                        jobs=orphaned,
-                        **base,
-                    )
-                )
-            else:
-                out.append(_check("orphaned_jobs", "ok", "No orphaned jobs", **base))
+    ids = sorted(set(orphaned) | set(waiting))
+    if ids:
+        return _check(
+            "orphaned_jobs", "warn", locale, code="doctor.orphaned_jobs", count=len(ids), jobs=ids, **base
+        )
+    return _check("orphaned_jobs", "ok", locale, key="orphaned_jobs_ok", **base)
+
+
+def workspace_checks(
+    ow: OpenWorkspace, locale: str = "en", *, orphans: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    ws = ow.workspace
+    base = {"workspace_id": ws.id, "path": str(ws.root), "workspace_name": ws.name}
+    out: list[dict[str, Any]] = []
+    version = ws.config.schema_version
+    versions = {"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION}
+    if ws.read_only:
+        out.append(_check("schema", "error", locale, code="doctor.schema_newer", **versions, **base))
+    else:
+        out.append(_check("schema", "ok", locale, key="schema_ok", **versions, **base))
+    out.append(_state_mirror_check(ow, locale, base))
+    out.append(_index_check(KnowledgeBase(ws), [KbLayer.PROJECT], locale, **base))
+    out.append(_orphaned_jobs_check(ow, locale, base, orphans))
     warnings = list(ws.storage_warnings)
     if warnings:
         out.append(
             _check(
                 "storage",
                 "warn",
-                "The workspace is on a sync drive or network file system; keep it on a local disk",
+                locale,
+                code="doctor.storage_unsafe",
                 warnings=warnings,
                 **base,
             )
         )
     else:
-        out.append(_check("storage", "ok", "The workspace is on a local disk", **base))
+        out.append(_check("storage", "ok", locale, key="storage_ok", **base))
     return out
 
 
 @router.get("/doctor")
 def doctor(
-    state: StateDep, workspace: Annotated[str | None, Query(description="Check only this workspace")] = None
+    state: StateDep,
+    workspace: Annotated[str | None, Query(description="Check only this workspace")] = None,
+    locale: Annotated[
+        Literal["en", "zh-CN"] | None, Query(description="Message language (default: the app ui_locale)")
+    ] = None,
 ) -> dict[str, Any]:
-    checks = machine_checks(state)
+    loc = locale or state.app_config.locale.ui_locale
+    try:
+        orphans = _pending_orphans(state)
+    except Exception:
+        log.warning("the orphaned-job registry cannot be read", exc_info=True)
+        orphans = None
+    checks = machine_checks(state, loc, orphans=orphans)
     targets = [state.workspaces.get(workspace)] if workspace else state.workspaces.opened()
     for ow in targets:
-        checks.extend(workspace_checks(ow))
+        checks.extend(workspace_checks(ow, loc, orphans=orphans))
     statuses = {c["status"] for c in checks}
     overall = "error" if "error" in statuses else ("warn" if "warn" in statuses else "ok")
     return {"status": overall, "ok": overall != "error", "checks": checks}

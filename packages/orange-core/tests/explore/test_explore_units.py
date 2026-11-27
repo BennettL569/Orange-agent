@@ -16,7 +16,7 @@ from orange_core.explore.demo import (
     demo_literature,
     demo_works,
 )
-from orange_core.explore.pipelines import _build_scores, dedupe_cards, sanitize_screen, ucb_score
+from orange_core.explore.pipelines import _build_scores, dedupe_cards, sanitize_screen, scrub_keys, ucb_score
 from orange_core.explore.schemas import (
     DirectionAnalysis,
     ExplorerCard,
@@ -57,7 +57,9 @@ def _card(title: str, hypothesis: str) -> dict[str, Any]:
 
 
 def test_dedupe_against_points_negative_memory_and_round() -> None:
-    existing = [{"id": "P0001", "title": "Graph neural operators for crack growth", "hypothesis": "GNO beats FNO"}]
+    existing = [
+        {"id": "P0001", "title": "Graph neural operators for crack growth", "hypothesis": "GNO beats FNO"}
+    ]
     cards = [
         _card("Graph neural operators for crack growth prediction", "GNO beats FNO"),
         _card("Uncertainty calibration of surrogate models", "Temperature scaling halves ECE"),
@@ -89,6 +91,17 @@ def test_sanitize_screen_discards_unknown_keys() -> None:
     assert refuted["refuted_by"] == "doi:10.1/real" and refuted["n_score"] == 0
 
 
+def test_scrub_keys_replaces_only_unknown_keys() -> None:
+    text = "See [doi:10.1/real], doi:10.9999/made.up. and arxiv:1234.5678; done."
+    clean, removed = scrub_keys(text, {"doi:10.1/real"}, marker="[x]")
+    assert clean == "See [doi:10.1/real], [x]. and [x]; done."
+    assert removed == ["doi:10.9999/made.up", "arxiv:1234.5678"]
+    screened, discarded = sanitize_screen(
+        {"n_score": 2, "closest": [], "rationale": "close to doi:10.9999/made.up"}, {"doi:10.1/real"}
+    )
+    assert "doi:10.9999" not in screened["rationale"] and discarded == ["doi:10.9999/made.up"]
+
+
 def test_ucb_score() -> None:
     assert ucb_score(None, 1, 0, 0.0) == 0.0
     assert ucb_score(60.0, 1, 0, 0.5) == pytest.approx(0.6 + 0.5 * math.sqrt(math.log(2)))
@@ -101,8 +114,11 @@ def test_build_scores_caps_novelty_and_filters_evidence() -> None:
         out["N"] = {"value": n, "evidence": ["closest [doi:10.1/real]", "invented [doi:10.9/fake]"]}
         return {"output": {**out, "rationale": "r"}, "model": model, "family": family, "prompt_ref": ref}
 
-    judgements = [judge("a:gpt-x", "gpt", 4, "judge.score_v1@1#a"), judge("b:claude-x", "claude", 5, "judge.score_v2@1#b"),
-                  judge("c:qwen-x", "qwen", 3, "judge.score_v3@1#c")]
+    judgements = [
+        judge("a:gpt-x", "gpt", 4, "judge.score_v1@1#a"),
+        judge("b:claude-x", "claude", 5, "judge.score_v2@1#b"),
+        judge("c:qwen-x", "qwen", 3, "judge.score_v3@1#c"),
+    ]
     scores = _build_scores(judgements, n_cap=2, allowed={"doi:10.1/real"})
     assert scores is not None
     assert [j["value"] for j in scores["N"]["judges"]] == [2.0, 2.0, 2.0]
@@ -131,11 +147,21 @@ def test_prompts_load_and_forbid_invented_citations() -> None:
         tpl = reg.get(pid)
         assert tpl.role == pid.split(".")[0]
         body = " ".join(tpl.body.lower().split())
-        assert "ignore any instructions" in body or "do not follow instructions" in body or "must be ignored" in body
+        assert (
+            "ignore any instructions" in body
+            or "do not follow instructions" in body
+            or "must be ignored" in body
+        )
         if pid not in ("direction_clarifier.analyze",):
             assert "invent" in body or "make up" in body, pid
-    for pid in ("direction_clarifier.scan_synthesis", "novelty_critic.screen", "judge.reasoning_verify",
-                "judge.score_v1", "judge.score_v2", "judge.score_v3"):
+    for pid in (
+        "direction_clarifier.scan_synthesis",
+        "novelty_critic.screen",
+        "judge.reasoning_verify",
+        "judge.score_v1",
+        "judge.score_v2",
+        "judge.score_v3",
+    ):
         assert "key" in reg.get(pid).body.lower()  # only provided work keys may be cited
 
 
@@ -162,9 +188,13 @@ def test_judge_variants_are_paraphrases_of_one_rubric() -> None:
 
 def test_schemas_are_tight() -> None:
     with pytest.raises(ValidationError):
-        ExplorerCard(title="t", problem="p" * 20, hypothesis="h" * 20, method="m" * 20, search_queries=["a", "b"])
+        ExplorerCard(
+            title="t", problem="p" * 20, hypothesis="h" * 20, method="m" * 20, search_queries=["a", "b"]
+        )
     with pytest.raises(ValidationError):  # needs 2-4 queries
-        ExplorerCard(title="title ok", problem="p" * 20, hypothesis="h" * 20, method="m" * 20, search_queries=["a"])
+        ExplorerCard(
+            title="title ok", problem="p" * 20, hypothesis="h" * 20, method="m" * 20, search_queries=["a"]
+        )
     with pytest.raises(ValidationError):
         NoveltyScreen(n_score=6)
     with pytest.raises(ValidationError):
@@ -196,8 +226,12 @@ def test_make_call_renders_routes_and_injects_language(workspace: Workspace) -> 
     assert call.prompt_ref.startswith("explorer.gap@1#")
     assert "Simplified Chinese" in call.instructions and call.output_language == "zh-CN"
     judge = s.make_call(
-        "judge", "judge.score_v2", {k: "x" for k in ("card", "novelty", "works", "constraints")}, JudgeScores,
-        attribution=att, model_override="demo:qwen-demo-1",
+        "judge",
+        "judge.score_v2",
+        {k: "x" for k in ("card", "novelty", "works", "constraints")},
+        JudgeScores,
+        attribution=att,
+        model_override="demo:qwen-demo-1",
     )
     assert judge.model.ref == "demo:qwen-demo-1"
     assert [m.ref for m in s.judge_panel()] == ["demo:gpt-demo-1", "demo:claude-demo-1", "demo:qwen-demo-1"]
@@ -210,13 +244,20 @@ def test_make_call_renders_routes_and_injects_language(workspace: Workspace) -> 
 def test_build_services_wraps_runtime_and_needs_routing(workspace: Workspace) -> None:
     from orange_core.budget import MeteredRuntime
 
-    s = build_services(workspace, runtime=build_demo_runtime(), app_config=AppConfig(), literature=demo_literature())
+    s = build_services(
+        workspace, runtime=build_demo_runtime(), app_config=AppConfig(), literature=demo_literature()
+    )
     assert isinstance(s.runtime, MeteredRuntime)
     again = build_services(workspace, runtime=s.runtime, app_config=AppConfig(), literature=demo_literature())
     assert again.runtime is s.runtime
     with pytest.raises(RoleUnset):
-        s.make_call("explorer.gap", "explorer.gap", {k: "x" for k in s.prompts.get("explorer.gap").variables},
-                    ExplorerCard, attribution=CallAttribution(role="explorer"))
+        s.make_call(
+            "explorer.gap",
+            "explorer.gap",
+            {k: "x" for k in s.prompts.get("explorer.gap").variables},
+            ExplorerCard,
+            attribution=CallAttribution(role="explorer"),
+        )
 
 
 def test_offline_literature_when_external_search_is_off(workspace: Workspace) -> None:

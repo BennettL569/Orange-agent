@@ -12,14 +12,14 @@ from fastapi import APIRouter, Body, Query
 from orange_core.skills import SkillLayer, add_skill, discover_skills
 from pydantic import BaseModel, Field
 
-from orange_server.routes import StateDep, items
+from orange_server.routes import LocalPath, StateDep, items
 from orange_server.state import AppState
 
 router = APIRouter(tags=["skills"])
 
 
 class AddSkillRequest(BaseModel):
-    path: str = Field(min_length=1, max_length=4096, description="Skill folder containing SKILL.md")
+    path: LocalPath = Field(description="Skill folder containing SKILL.md")
     scope: Literal["user", "project"] = "project"
     workspace: str | None = Field(default=None, description="Workspace id (required for scope=project)")
     overwrite: bool = False

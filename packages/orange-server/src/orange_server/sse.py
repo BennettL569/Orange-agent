@@ -7,7 +7,9 @@ reconnect) wins over ``?since=<seq>``; without either the stream starts at the c
 Events are always read **from the event log** in ``seq`` order, so the stream is contiguous by
 construction (any gap would make the web UI refetch everything): the workspace subscription only
 wakes the stream up, and a 1 s poll also picks up events appended by other processes (the workspace
-is refreshed so its projection follows). The stream ends when the client disconnects.
+is refreshed so its projection follows). The stream ends when the client disconnects or when the
+server begins to shut down (:meth:`~orange_server.state.AppState.begin_shutdown`), so a stop never
+waits for open browser tabs.
 """
 
 from __future__ import annotations
@@ -74,22 +76,29 @@ def _read_since(ws: Workspace, since: int) -> tuple[list[str], int]:
 
 
 async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIterator[str]:
-    """Async iterator of SSE text: replay after ``start``, then live events, pings, until disconnect."""
+    """Async iterator of SSE text: replay after ``start``, then live events, pings, until the client
+    disconnects or the server shuts down."""
     loop = asyncio.get_running_loop()
     wake: asyncio.Queue[int] = asyncio.Queue()
 
-    def on_events(events: list[Event]) -> None:  # called in the committing thread
+    def notify(seq: int) -> None:  # from any thread
         try:
-            loop.call_soon_threadsafe(wake.put_nowait, events[-1].seq if events else 0)
+            loop.call_soon_threadsafe(wake.put_nowait, seq)
         except RuntimeError:  # loop closed: the stream is gone
             pass
 
+    def on_events(events: list[Event]) -> None:  # called in the committing thread
+        notify(events[-1].seq if events else 0)
+
+    state = getattr(request.app.state, "orange", None)
+    shutting_down = getattr(state, "shutting_down", None)
     unsubscribe = ws.subscribe(on_events)
+    stop_watching = state.on_shutdown(lambda: notify(-1)) if hasattr(state, "on_shutdown") else None
     last_sent = start
     last_write = time.monotonic()
     try:
         yield f"retry: {RETRY_MS}\n: connected\n\n"
-        while True:
+        while shutting_down is None or not shutting_down.is_set():
             while True:
                 frames, last_sent = await run_in_threadpool(_read_since, ws, last_sent)
                 if frames:
@@ -103,6 +112,8 @@ async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIter
                     wake.get_nowait()
             except TimeoutError:
                 pass
+            if shutting_down is not None and shutting_down.is_set():
+                break
             if await request.is_disconnected():
                 break
             if time.monotonic() - last_write >= PING_INTERVAL_S:
@@ -110,6 +121,8 @@ async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIter
                 last_write = time.monotonic()
     finally:
         unsubscribe()
+        if stop_watching is not None:
+            stop_watching()
 
 
 @router.get(

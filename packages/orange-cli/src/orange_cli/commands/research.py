@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Annotated, Any
 
 import typer
@@ -25,13 +24,22 @@ from orange_cli.commands.common import (
 )
 from orange_cli.progress import JobView, event_job_id, render_job_line, render_job_panel
 from orange_cli.sdk import OrangeClient
-from orange_cli.state import AppState, CliError, cli_command, get_state, label, msg
+from orange_cli.state import (
+    AppState,
+    CliError,
+    LocalizedCommand,
+    LocalizedGroup,
+    cli_command,
+    get_state,
+    label,
+    msg,
+)
 
 __all__ = ["answer_cmd", "direction_app", "explore_app", "inbox_cmd", "point_app"]
 
-direction_app = typer.Typer(no_args_is_help=True)
-explore_app = typer.Typer(no_args_is_help=True)
-point_app = typer.Typer(no_args_is_help=True)
+direction_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+explore_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+point_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 
 class Depth(StrEnum):
@@ -82,7 +90,7 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
     kind = direction.get("kind")
     if kind:
         title += " · " + label(f"cli.direction.kind.{kind}", str(kind))
-    state.print(Panel(Text(text), title=title, title_align="left"))
+    state.print(Panel(Text(text), title=Text(title), title_align="left"))
     checklist = _checklist(direction)
     if checklist:
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
@@ -92,9 +100,9 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
         for entry in checklist:
             item = str(entry.get("item") or "")
             table.add_row(
-                label(f"cli.direction.item.{item}", item),
+                render.cell(label(f"cli.direction.item.{item}", item)),
                 render.check_mark(bool(entry.get("present"))),
-                render.s(entry.get("value")),
+                render.cell(entry.get("value")),
             )
         state.print(Text(msg("cli.direction.checklist"), style="bold underline"))
         state.print(table)
@@ -112,11 +120,11 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
             table.add_row(
                 str(i),
                 Text("■", style="green") if sub.get("selected") else Text("□", style="dim"),
-                render.s(sub.get("title")),
-                render.s(sub.get("heat")),
-                render.s(sub.get("competition")),
-                render.s(sub.get("compute") or sub.get("compute_need")),
-                render.s(sub.get("venue_match")),
+                render.cell(sub.get("title")),
+                render.cell(sub.get("heat")),
+                render.cell(sub.get("competition")),
+                render.cell(sub.get("compute") or sub.get("compute_need")),
+                render.cell(sub.get("venue_match")),
             )
         state.print(Text(""))
         state.print(Text(msg("cli.direction.subdirections"), style="bold underline"))
@@ -125,7 +133,7 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
             state.text(msg("cli.direction.select_hint"), style="dim")
 
 
-@direction_app.command("set")
+@direction_app.command("set", cls=LocalizedCommand)
 @cli_command
 def direction_set(
     ctx: typer.Context,
@@ -168,7 +176,7 @@ def direction_set(
     state.result(result, show)
 
 
-@direction_app.command("show")
+@direction_app.command("show", cls=LocalizedCommand)
 @cli_command
 def direction_show(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -176,7 +184,7 @@ def direction_show(ctx: typer.Context) -> None:
     state.result(direction, lambda: _render_direction(state, direction))
 
 
-@direction_app.command("scan")
+@direction_app.command("scan", cls=LocalizedCommand)
 @cli_command
 def direction_scan(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -189,7 +197,7 @@ def direction_scan(ctx: typer.Context) -> None:
     state.result(job, show)
 
 
-@direction_app.command("select")
+@direction_app.command("select", cls=LocalizedCommand)
 @cli_command
 def direction_select(ctx: typer.Context, selection: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
@@ -260,8 +268,21 @@ def _snapshot(view: JobView) -> dict[str, Any]:
     }
 
 
-def _follow(state: AppState, client: OrangeClient, view: JobView) -> None:
-    """Stream ``job.*`` events of ``view.id`` until the job ends (Ctrl-C stops following only).
+#: A followed job ending in one of these states makes the command exit with status 1.
+FAILED_JOB_STATES = frozenset({"failed", "cancelled", "orphaned"})
+
+
+def _resume_point(state: AppState, client: OrangeClient) -> int | None:
+    """``last_seq`` of the workspace. Read it *before* taking the job snapshot: the stream replays
+    everything after it, so no ``job.*`` event between snapshot and subscription is lost."""
+    summary = state.ws_call(client.workspace_summary)
+    since = summary.get("last_seq") if isinstance(summary, dict) else None
+    return since if isinstance(since, int) and not isinstance(since, bool) else None
+
+
+def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | None) -> None:
+    """Stream ``job.*`` events of ``view.id`` after ``since`` until the job ends (Ctrl-C stops
+    following only). Exits with status 1 when the job ends failed, cancelled or orphaned.
 
     Human output: a live panel on a terminal, one line per change otherwise. ``--json``: NDJSON —
     a ``job.snapshot`` line, then every event concerning the job.
@@ -271,10 +292,9 @@ def _follow(state: AppState, client: OrangeClient, view: JobView) -> None:
             state.emit_json_line(_snapshot(view))
         else:
             state.print(render_job_panel(view))
+        _exit_for(view)
         return
-    summary = state.ws_call(client.workspace_summary)
-    since = summary.get("last_seq") if isinstance(summary, dict) else None
-    events = client.stream_events(state.ws_id(), since=since if isinstance(since, int) else None)
+    events = client.stream_events(state.ws_id(), since=since)
     live: Live | None = None
     try:
         if state.json_output:
@@ -309,9 +329,15 @@ def _follow(state: AppState, client: OrangeClient, view: JobView) -> None:
             state.print(render_job_panel(view))
         if view.state == "completed":
             state.text(msg("cli.explore.report_hint", id=view.id), style="dim")
+    _exit_for(view)
 
 
-@explore_app.command("start")
+def _exit_for(view: JobView) -> None:
+    if view.state in FAILED_JOB_STATES:
+        raise typer.Exit(1)
+
+
+@explore_app.command("start", cls=LocalizedCommand)
 @cli_command
 def explore_start(
     ctx: typer.Context,
@@ -336,13 +362,14 @@ def explore_start(
             params[key] = value
     if depth is not None:
         params["depth"] = depth.value
+    since = _resume_point(state, client) if follow else None
     job = state.ws_call(client.start_job, "explore", params)
     if follow:
         if state.json_output:
             state.emit_json_line(job)
         else:
             state.text(msg("cli.explore.started", id=job.get("id", "?")), style="green")
-        _follow(state, client, JobView.from_job(job, _currency(state)))
+        _follow(state, client, JobView.from_job(job, _currency(state)), since)
         return
 
     def show() -> None:
@@ -372,13 +399,13 @@ def _control(ctx: typer.Context, control: str, job: str | None, *, yes: bool = T
     state.result(result, show)
 
 
-@explore_app.command("pause")
+@explore_app.command("pause", cls=LocalizedCommand)
 @cli_command
 def explore_pause(ctx: typer.Context, job: Annotated[str | None, typer.Option("--job", "-j")] = None) -> None:
     _control(ctx, "pause", job)
 
 
-@explore_app.command("resume")
+@explore_app.command("resume", cls=LocalizedCommand)
 @cli_command
 def explore_resume(
     ctx: typer.Context, job: Annotated[str | None, typer.Option("--job", "-j")] = None
@@ -386,7 +413,7 @@ def explore_resume(
     _control(ctx, "resume", job)
 
 
-@explore_app.command("cancel")
+@explore_app.command("cancel", cls=LocalizedCommand)
 @cli_command
 def explore_cancel(
     ctx: typer.Context,
@@ -396,7 +423,7 @@ def explore_cancel(
     _control(ctx, "cancel", job, yes=yes)
 
 
-@explore_app.command("status")
+@explore_app.command("status", cls=LocalizedCommand)
 @cli_command
 def explore_status(
     ctx: typer.Context,
@@ -405,15 +432,16 @@ def explore_status(
 ) -> None:
     state = get_state(ctx)
     client = state.client()
+    since = _resume_point(state, client) if follow else None
     target = _pick_job(state, client, job, active_only=False)
     view = JobView.from_job(target, _currency(state))
     if follow:
-        _follow(state, client, view)
+        _follow(state, client, view, since)
         return
     state.result(target, lambda: state.print(render_job_panel(view)))
 
 
-@explore_app.command("report")
+@explore_app.command("report", cls=LocalizedCommand)
 @cli_command
 def explore_report(ctx: typer.Context, job: Annotated[str | None, typer.Argument()] = None) -> None:
     state = get_state(ctx)
@@ -469,7 +497,7 @@ def _action(
     return result
 
 
-@point_app.command("add")
+@point_app.command("add", cls=LocalizedCommand)
 @cli_command
 def point_add(
     ctx: typer.Context,
@@ -529,7 +557,7 @@ def _sort_points(rows: list[dict[str, Any]], key: SortKey) -> list[dict[str, Any
     return sorted(rows, key=lambda r: str(r.get("updated_at") or ""), reverse=True)
 
 
-@point_app.command("list")
+@point_app.command("list", cls=LocalizedCommand)
 @cli_command
 def point_list(
     ctx: typer.Context,
@@ -559,7 +587,7 @@ def point_list(
     state.result({"items": rows}, show)
 
 
-@point_app.command("show")
+@point_app.command("show", cls=LocalizedCommand)
 @cli_command
 def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
@@ -567,7 +595,7 @@ def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> Non
     state.result(point, lambda: state.print(render.point_detail(point, currency_info(state))))
 
 
-@point_app.command("verify")
+@point_app.command("verify", cls=LocalizedCommand)
 @cli_command
 def point_verify(ctx: typer.Context, pids: Annotated[list[str], typer.Argument()]) -> None:
     state = get_state(ctx)
@@ -583,7 +611,7 @@ def point_verify(ctx: typer.Context, pids: Annotated[list[str], typer.Argument()
     state.result(job, show)
 
 
-@point_app.command("select")
+@point_app.command("select", cls=LocalizedCommand)
 @cli_command
 def point_select(
     ctx: typer.Context,
@@ -623,7 +651,7 @@ def point_select(
     state.result(result, show)
 
 
-@point_app.command("archive")
+@point_app.command("archive", cls=LocalizedCommand)
 @cli_command
 def point_archive(
     ctx: typer.Context,
@@ -633,75 +661,79 @@ def point_archive(
     _action(ctx, pid, "archive", reason=reason)
 
 
-@point_app.command("restore")
+@point_app.command("restore", cls=LocalizedCommand)
 @cli_command
 def point_restore(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     _action(ctx, pid, "restore")
 
 
-@point_app.command("pin")
+@point_app.command("pin", cls=LocalizedCommand)
 @cli_command
 def point_pin(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     _action(ctx, pid, "pin")
 
 
-@point_app.command("unpin")
+@point_app.command("unpin", cls=LocalizedCommand)
 @cli_command
 def point_unpin(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     _action(ctx, pid, "unpin")
 
 
-@point_app.command("sync")
+@point_app.command("sync", cls=LocalizedCommand)
 @cli_command
 def point_sync(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
-    """Import edits of ``points/<id>-<slug>/point.md`` (three-way check in orange_core) via PATCH."""
-    from orange_core.paths import WorkspacePaths
-    from orange_core.points.model import ResearchPoint
-    from orange_core.points.views import sync_from_markdown
-    from pydantic import ValidationError
-
+    """Import edits of ``points/<id>-<slug>/point.md``: the server compares the file with the point
+    (three-way check), applies the edited sections and rewrites the view; nothing is written on
+    conflicts (exit status 1)."""
     state = get_state(ctx)
-    handle = state.require_workspace()
     client = state.client()
-    raw = _get_point(state, client, pid)
-    try:
-        point = ResearchPoint.model_validate(raw)
-    except ValidationError as exc:
-        raise CliError("cli.point.unreadable", str(exc), details={"point_id": str(raw.get("id"))}) from exc
-    # sync_from_markdown only needs ``state.points.get`` and ``paths.points``.
-    view = SimpleNamespace(state=SimpleNamespace(points={point.id: point}), paths=WorkspacePaths(handle.root))
-    sync = sync_from_markdown(view, point.id)  # type: ignore[arg-type]
+    response = state.ws_call(client.sync_point, normalize_id(pid, "P"))
+    sync = response.get("result") if isinstance(response, dict) else None
+    sync = sync if isinstance(sync, dict) else {}
+    point = response.get("point") if isinstance(response, dict) else None
+    real_id = str(sync.get("point_id") or normalize_id(pid, "P"))
+    patch = sync.get("patch") if isinstance(sync.get("patch"), dict) else {}
+    conflicts = [c for c in sync.get("conflicts") or [] if isinstance(c, dict)]
+    missing = [str(f) for f in sync.get("missing_fields") or []]
     payload: dict[str, Any] = {
-        "point_id": point.id,
-        "patch": sync.patch,
-        "conflicts": [c.model_dump() for c in sync.conflicts],
-        "applied": False,
+        "point_id": real_id,
+        "patch": patch,
+        "conflicts": conflicts,
+        "missing_fields": missing,
+        "applied": bool(patch) and not conflicts,
+        "point": point,
     }
-    if sync.conflicts:
+
+    def show_missing() -> None:
+        if missing:
+            state.text(msg("cli.point.sync_missing", id=real_id, fields=", ".join(missing)), style="yellow")
+
+    if conflicts:
         if state.json_output:
             state.emit_json(payload)
         else:
-            state.text(
-                msg("cli.point.sync_conflicts", id=point.id, count=len(sync.conflicts)), style="bold red"
-            )
+            state.text(msg("cli.point.sync_conflicts", id=real_id, count=len(conflicts)), style="bold red")
             table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
             table.add_column(msg("cli.col.field"))
             table.add_column(msg("cli.point.sync_file_value"), overflow="fold")
             table.add_column(msg("cli.point.sync_current_value"), overflow="fold")
-            for c in sync.conflicts:
-                table.add_row(c.field, c.file_value, c.current_value)
+            for c in conflicts:
+                table.add_row(
+                    render.cell(c.get("field")),
+                    render.cell(c.get("file_value")),
+                    render.cell(c.get("current_value")),
+                )
             state.print(table)
+            show_missing()
             state.text(msg("cli.point.sync_conflict_hint"), style="dim")
         raise typer.Exit(1)
-    if not sync.patch:
-        state.result(payload, lambda: state.text(msg("cli.point.sync_nothing", id=point.id)))
-        return
-    updated = state.ws_call(client.edit_point, point.id, sync.current_revision, sync.patch)
-    payload.update(applied=True, point=updated)
 
     def show() -> None:
-        fields = ", ".join(sync.patch)
-        state.text(msg("cli.point.sync_done", id=point.id, fields=fields), style="green")
+        if patch:
+            state.text(msg("cli.point.sync_done", id=real_id, fields=", ".join(patch)), style="green")
+        else:
+            state.text(msg("cli.point.sync_nothing", id=real_id))
+        show_missing()
 
     state.result(payload, show)
 

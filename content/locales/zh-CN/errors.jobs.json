@@ -4,5 +4,13 @@
   "errors.jobs.invalid_params": "任务设置无效。",
   "errors.jobs.orphan_not_found": "没有找到等待处理的中断任务。",
   "errors.jobs.workspace_unreachable": "仍然无法访问工作空间文件夹。请连接对应的磁盘或文件夹后再试。",
-  "errors.jobs.step_failed": "后台任务中的某一步执行失败。"
+  "errors.jobs.step_failed": "后台任务中的某一步执行失败。",
+  "errors.jobs.lost": "任务的后台运行在启动前丢失了。请重新开始这个任务。",
+  "errors.jobs.nondeterministic": "Orange 更新后任务的步骤发生了变化，任务无法继续。请重新开始这个任务。",
+  "errors.jobs.workflow_error": "任务的后台运行出错停止了。详细信息见服务日志。",
+  "errors.jobs.workflow_max_recovery_attempts_exceeded": "任务的后台运行在多次重启后仍然失败，已被停止。",
+  "errors.jobs.start_failed": "无法启动任务的后台运行。请再试一次。",
+  "errors.jobs.orphaned": "Orange 重启时无法访问工作空间文件夹。你可以继续这个任务，也可以取消它。",
+  "errors.jobs.orphan_abandoned": "由于无法访问工作空间文件夹，这个任务已被放弃。",
+  "errors.jobs.upgraded": "任务运行期间 Orange 已更新。继续这个任务即可接着运行。"
 }

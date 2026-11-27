@@ -10,7 +10,8 @@
 | POST ``/workspaces/{ws}/direction/scan`` | ``{}`` -> 202 Job (domain-scan job) |
 | POST ``/workspaces/{ws}/points:verify`` | ``{ids, depth?}`` -> 202 Job (batch verification) |
 | GET ``/jobs/orphaned`` | ``{items: [orphan]}`` jobs whose workspace was unreachable at recovery |
-| POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision |
+| POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision (also possible with the |
+| | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
 
 Explore params: ``{hours, budget, max_rounds (1..50), depth: quick|standard|deep, top_k?,
 gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``. Job JSON is
@@ -126,7 +127,9 @@ async def control(
     action: Literal["pause", "resume", "cancel"],
 ) -> dict[str, Any]:
     """Pause (cooperative; immediate while waiting for an answer), resume (new run from the persisted
-    state) or cancel a job."""
+    state) or cancel a job. Orphaned jobs (folder unreachable at the last restart, reachable now):
+    resume continues the interrupted run, cancel ends it; pause is refused once the job shows
+    ``orphaned``."""
     from orange_server.jobs.runner import control_job
 
     _jobs(ow)

@@ -229,12 +229,32 @@ def test_venues(api: Any, ws_id: str) -> None:
 
 
 def test_weight_profiles(ow: Any) -> None:
+    from orange_core.explore.services import tier_weight_profile
+
     assert ow.profile_for("ccf-a-ai-ml-conf") == "top"
     assert ow.profile_for("tier/ccf-b-ai-ml-conf") == "standard"
     assert ow.profile_for("tier/ccf-c-ai-ml-conf") == "entry"
     assert ow.profile_for("tier/workshop-preprint") == "entry"
-    assert ow.profile_for("tier/ei-engineering-journal") == "standard"
     assert ow.profile_for("unknown-target") == "standard"
+    # regression: REST scoring used its own ladder mapping and disagreed with the engine (jobs) on
+    # EI, PKU core and OpenAlex-listed targets; one mapping for every built-in profile now
+    assert ow.profile_for("tier/ei-engineering-journal") == "entry"
+    assert ow.profile_for("tier/pku-core-engineering") == "entry"
+    profiles = ow.venues.list()
+    assert len(profiles) >= 18
+    for profile in profiles:
+        assert ow.profile_for(profile.id) == tier_weight_profile(profile.systems, profile.id), profile.id
+
+
+def test_rest_scoring_matches_the_engine(ow: Any) -> None:
+    """The REST PointService and the jobs' ExploreServices weigh targets the same way."""
+    from orange_core.config import AppConfig
+    from orange_core.explore.services import build_services
+    from orange_core.testing import FakeRuntime
+
+    services = build_services(ow.workspace, runtime=FakeRuntime(), app_config=AppConfig(), secrets=None)
+    for target in ("tier/ei-engineering-journal", "venue/jcp", "neurips", "tier/workshop-preprint"):
+        assert ow.profile_for(target) == services.profile_for(target), target
 
 
 def test_budget_and_raise(api: Any, ws_id: str, ow: Any, err: Any) -> None:

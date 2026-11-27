@@ -19,11 +19,13 @@ from orange_capabilities import (
     WRITE_ROLES,
     CapabilityServices,
     CapabilityUnavailable,
+    ToolNotPermitted,
     ToolServices,
     UnknownRole,
     UnknownTool,
     approval_summary,
     restrict_to_role,
+    role_may_use,
     tool_label,
     tools_for_role,
     toolset,
@@ -152,6 +154,34 @@ def test_restrict_to_role_enforces_the_matrix(
     assert restrict_to_role("judge", [reader, writer, disguised]) == []
     assert restrict_to_role("judge", [reader, writer], allow_foreign=True) == [reader]
     assert restrict_to_role("orchestrator", [reader, writer], allow_foreign=True) == [reader, writer]
+
+
+async def test_tools_refuse_roles_outside_their_toolset_at_call_time(services: ToolServices) -> None:
+    """Regression: nothing enforced ROLE_TOOLSETS when a host skipped restrict_to_role. Every bound
+    tool checks the calling role; schemas (signature, docstring, sync / async) are unchanged."""
+    specs = {s.name: s for s in toolset(services)}
+    for info in TOOLS:
+        func = info.spec(services).func
+        assert inspect.signature(func) == inspect.signature(info.func), info.name
+        assert inspect.getdoc(func) == inspect.getdoc(info.func)
+        assert inspect.iscoroutinefunction(func) == inspect.iscoroutinefunction(info.func)
+    point = services.points.add_user_point("Idea")
+    assert specs["get_point"].func(tool_context(services, role="explorer.gap"), point.id)["id"] == point.id
+    for role in ("literature_scout", "writer", "hacker", ""):
+        with pytest.raises(ToolNotPermitted) as err:
+            specs["get_point"].func(tool_context(services, role=role), point.id)
+        assert err.value.details == {"role": role, "tool": "get_point"}
+    # side effects need a write role even if a read-only role's set were to list the tool
+    with pytest.raises(ToolNotPermitted):
+        await specs["start_exploration"].func(tool_context(services, role="explorer"), hours=1)
+    with pytest.raises(ToolNotPermitted):
+        specs["add_point"].func(tool_context(services, role="judge"), "idea")
+    assert services.start_job.calls == []  # type: ignore[union-attr]
+    assert [p.id for p in services.points.list()] == [point.id]
+    out = await specs["start_exploration"].func(tool_context(services, role="chat"), hours=1)
+    assert out["started"] is True
+    assert role_may_use("orchestrator", "update_point") and not role_may_use("judge", "update_point")
+    assert not role_may_use("chat", "answer_question")
 
 
 # --- services ---------------------------------------------------------------------------------------------
@@ -346,6 +376,11 @@ def test_path_scrubber(tmp_path: Path, orange_home: Path) -> None:
     assert scrub.display("https://arxiv.org/abs/1706.03762") == "https://arxiv.org/abs/1706.03762"
     leaked = scrub.safe_text("cannot open file:///Volumes/Secret/clientX/paper.pdf: denied") or ""
     assert "Secret" not in leaked and "clientX" not in leaked and leaked.endswith("…/paper.pdf: denied")
+    # directory names with spaces (regression: "/Volumes/My Drive/clientX/x" kept "My Drive/clientX")
+    spaced = scrub.safe_text("failed reading /Volumes/My Drive/clientX/secret.txt: denied") or ""
+    assert spaced == "failed reading …/secret.txt: denied"
+    kept = "see https://arxiv.org/abs/1706.03762 and doi 10.1109/cvpr.2016.90 in notes/a b/c.md"
+    assert scrub.safe_text(kept, limit=200) == kept
     safe = scrub.safe_text(f"failed: api_key=abcdef1234567890 in {root}/x.md", limit=200) or ""
     assert "abcdef1234567890" not in safe and safe.endswith("in x.md")
     assert len(scrub.safe_text("word " * 300, limit=50) or "") == 50

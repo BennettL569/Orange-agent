@@ -5,8 +5,11 @@ Every workflow has the same picklable arguments ``(ws_id, ws_path, job_id, param
 
 1. **finds the workspace** (registry path first, then ``ws_path``). If it is unreachable the job is
    *orphaned*: recorded in ``~/.orange/jobs_orphaned.json`` and the execution waits for the user's
-   decision (``resume`` once the folder is back, or ``abandon``). This gate runs **before any DBOS
-   operation and is not a step**, so the recorded step sequence is identical whether or not an
+   decision (``resume`` once the folder is back, or ``abandon``). The folder is probed again every
+   :data:`ORPHAN_RECHECK_S` seconds and whenever the server opens the workspace; once it is reachable
+   while no decision was made, the job is shown as ``orphaned`` in the workspace (``jobs.orphaned``)
+   until the user resumes (the recorded run continues) or cancels it. This gate runs **before any
+   DBOS operation and is not a step**, so the recorded step sequence is identical whether or not an
    execution had to wait (a DBOS ``recv`` here would shift every later step id and make the replay
    fail with ``DBOSUnexpectedStepError``);
 2. builds the services (real runtime, or the offline demo runtime when ``ORANGE_RUNTIME=demo``);
@@ -15,14 +18,17 @@ Every workflow has the same picklable arguments ``(ws_id, ws_path, job_id, param
    only durable steps of the workflow;
 4. maps the outcome to the job state (``JobService.set_state``): ``done`` -> completed,
    ``JobPaused`` -> paused (reason ``user``), ``BudgetExceeded`` -> paused (reason ``budget``),
-   ``JobCancelled`` -> cancelled (open questions of the job are released), other errors -> failed.
+   ``JobCancelled`` -> cancelled (open questions of the job are released), other errors -> failed
+   (``reason`` is always a stable error code: ``errors.<reason>`` is a message key).
 
 Job-state bookkeeping (running / waiting_input / final state) is written **outside** the step
 sequence, "only if different" and under the host's per-job lock, so a recovery re-execution simply
 re-asserts the right state without affecting determinism.
 
 Workflow names (``orange.job.<kind>``) and :data:`~orange_server.jobs.dbos_setup.ORANGE_WF_VERSION`
-are persisted compatibility data: renaming a workflow orphans its in-flight runs.
+are persisted compatibility data: renaming a workflow orphans its in-flight runs. The workflows have
+no recovery-attempt limit (``max_recovery_attempts=None``): DBOS counts every dispatch of a recovered
+workflow, including each graceful server restart, and a job may wait for an answer for weeks.
 """
 
 from __future__ import annotations
@@ -52,18 +58,25 @@ __all__ = [
     "JOB_KINDS",
     "ORPHAN_RECHECK_S",
     "PIPELINES",
+    "REASON_INTERNAL",
+    "REASON_NONDETERMINISTIC",
+    "REASON_ORPHANED",
+    "REASON_ORPHAN_ABANDONED",
     "WORKFLOWS",
     "WORKFLOW_NAMES",
     "analyze_workflow",
     "clear_pipeline_overrides",
     "explore_workflow",
+    "mark_orphaned",
     "mark_running",
     "normalize_params",
     "params_model",
+    "restore_from_orphan",
     "run_job",
     "scan_workflow",
     "set_pipeline_override",
     "set_state_if_changed",
+    "settle_orphan",
     "try_open_workspace",
     "verify_workflow",
 ]
@@ -80,8 +93,14 @@ PIPELINES: dict[str, tuple[str, str]] = {
 JOB_KINDS: tuple[str, ...] = tuple(PIPELINES)
 WORKFLOW_NAMES: dict[str, str] = {kind: f"orange.job.{kind}" for kind in JOB_KINDS}
 
-#: While orphaned with a ``resume`` decision, how often the workspace is probed again.
+#: While orphaned, how often the workspace folder is probed again (also on every workspace open).
 ORPHAN_RECHECK_S = 30.0
+
+# Job ``reason`` values written by server-jobs: stable error codes (``errors.<code>`` messages).
+REASON_ORPHANED = "jobs.orphaned"
+REASON_ORPHAN_ABANDONED = "jobs.orphan_abandoned"
+REASON_NONDETERMINISTIC = "jobs.nondeterministic"
+REASON_INTERNAL = "internal"
 MAX_EXPLORE_ROUNDS = 50
 
 Pipeline = Callable[[Any, Any, Any], Awaitable[Any]]
@@ -169,22 +188,22 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
 # --- the workflows ----------------------------------------------------------------------------------
 
 
-@DBOS.workflow(name=WORKFLOW_NAMES["explore"])
+@DBOS.workflow(name=WORKFLOW_NAMES["explore"], max_recovery_attempts=None)
 async def explore_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
     return await run_job("explore", ws_id, ws_path, job_id, params_json)
 
 
-@DBOS.workflow(name=WORKFLOW_NAMES["verify"])
+@DBOS.workflow(name=WORKFLOW_NAMES["verify"], max_recovery_attempts=None)
 async def verify_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
     return await run_job("verify", ws_id, ws_path, job_id, params_json)
 
 
-@DBOS.workflow(name=WORKFLOW_NAMES["scan"])
+@DBOS.workflow(name=WORKFLOW_NAMES["scan"], max_recovery_attempts=None)
 async def scan_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
     return await run_job("scan", ws_id, ws_path, job_id, params_json)
 
 
-@DBOS.workflow(name=WORKFLOW_NAMES["analyze"])
+@DBOS.workflow(name=WORKFLOW_NAMES["analyze"], max_recovery_attempts=None)
 async def analyze_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
     return await run_job("analyze", ws_id, ws_path, job_id, params_json)
 
@@ -269,16 +288,16 @@ def _make_context(host: JobHost, ows: Any, job_id: str) -> DbosJobContext:
     def read_control() -> Control:
         return ows.jobs.control_of(job_id)
 
-    def before_wait(question_id: str, n: int) -> None:
-        # Control and state change under the job lock: a pause / cancel request either sees
-        # waiting_input (and stops the workflow itself) or is seen here.
+    def before_wait(question_id: str, n: int) -> str | None:
+        # Runs inside the wait's first check step (its result is recorded). Control and state change
+        # under the job lock: a pause / cancel request either sees waiting_input (and stops the
+        # workflow itself) or is returned here and honoured instead of waiting.
         with host.job_lock(ows.id, job_id):
             control = ows.jobs.control_of(job_id)
-            if control == Control.PAUSE:
-                raise JobPaused("job paused", details={"job_id": job_id})
-            if control == Control.CANCEL:
-                raise JobCancelled("job cancelled", details={"job_id": job_id})
+            if control in (Control.PAUSE, Control.CANCEL):
+                return control.value
             set_state_if_changed(host, ows, job_id, JobState.WAITING_INPUT, reason=f"question:{question_id}")
+            return None
 
     def after_wait(question_id: str, n: int) -> None:
         mark_running(host, ows, job_id, only_from=frozenset({JobState.WAITING_INPUT}))
@@ -336,37 +355,104 @@ async def _acquire_workspace(
         ows = await asyncio.to_thread(try_open_workspace, host, ws_id, ws_path)
         entry = await asyncio.to_thread(registry.get, ws_id, job_id)
         if ows is not None:
-            if entry is not None:
-                await asyncio.to_thread(_settle_orphan, host, ows, job_id, entry.decision)
-                if entry.decision == "abandon":
-                    return None
-            return ows
-        if entry is None:
-            entry = await asyncio.to_thread(
-                registry.mark,
-                workspace_id=ws_id,
-                job_id=job_id,
-                workspace_path=ws_path,
-                workflow_id=wf_id,
-                kind=kind,
-            )
-            log.warning("job %s of workspace %s is orphaned: workspace unreachable", job_id, ws_id)
-        if entry.decision == "abandon":
-            return None
-        timeout = ORPHAN_RECHECK_S if entry.decision == "resume" else None
+            if entry is None:
+                return ows
+            if entry.decision is None:
+                # Reachable again but nobody decided yet: show the job as orphaned (once) and keep
+                # waiting. ``False``: the entry changed meanwhile (decided / dropped because the job
+                # has ended) - look again at once.
+                if not await asyncio.to_thread(mark_orphaned, host, ows, job_id):
+                    continue
+            else:
+                await asyncio.to_thread(settle_orphan, host, ows, job_id, entry.decision)
+                return None if entry.decision == "abandon" else ows
+        else:
+            if entry is None:
+                entry = await asyncio.to_thread(
+                    registry.mark,
+                    workspace_id=ws_id,
+                    job_id=job_id,
+                    workspace_path=ws_path,
+                    workflow_id=wf_id,
+                    kind=kind,
+                )
+                log.warning("job %s of workspace %s is orphaned: workspace unreachable", job_id, ws_id)
+            if entry.decision == "abandon":
+                return None
         try:
-            await asyncio.wait_for(event.wait(), timeout=timeout)
+            await asyncio.wait_for(event.wait(), timeout=ORPHAN_RECHECK_S)
         except TimeoutError:
             pass
 
 
-def _settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) -> None:
-    """The workspace is reachable again: write what happened while it was not, drop the entry."""
-    set_state_if_changed(host, ows, job_id, JobState.ORPHANED, reason="workspace_unreachable")
+def mark_orphaned(host: JobHost, ows: Any, job_id: str) -> bool:
+    """The workspace of an orphaned job is reachable again and no decision was made: write
+    ``job.state_changed -> orphaned`` once (remembering the state it replaces, restored on resume).
+
+    Returns whether the job still waits for a decision; ``False`` when the entry is gone or decided
+    meanwhile, or the job has already ended (nothing to decide: the entry is dropped and the replay
+    may finish)."""
+    registry = OrphanRegistry(host.home)
+    with host.job_lock(ows.id, job_id):
+        entry = registry.get(ows.id, job_id)
+        if entry is None or entry.decision is not None:
+            return False
+        try:
+            view = ows.jobs.get(job_id)
+        except Exception as exc:
+            log.warning("job %s: cannot read its state: %s", job_id, redact(str(exc))[:200])
+            return True
+        if view.state in TERMINAL_STATES:
+            registry.remove(ows.id, job_id)
+            return False
+        if view.control in (Control.PAUSE, Control.CANCEL):
+            return True  # the user is acting through the job routes, which stop this execution
+        if view.state != JobState.ORPHANED:
+            prior_state, prior_reason = view.state.value, view.reason
+            if set_state_if_changed(host, ows, job_id, JobState.ORPHANED, reason=REASON_ORPHANED):
+                registry.remember_prior(ows.id, job_id, prior_state, prior_reason)
+        return True
+
+
+def restore_from_orphan(host: JobHost, ows: Any, job_id: str, entry: Any) -> None:
+    """Resume decision: ``orphaned`` -> the state the job had before (``running``, or
+    ``waiting_input`` when it was waiting for an answer). Keeps a pending pause / cancel request."""
+    with host.job_lock(ows.id, job_id):
+        try:
+            state = ows.jobs.get(job_id).state
+        except Exception as exc:
+            log.warning("job %s: cannot read its state: %s", job_id, redact(str(exc))[:200])
+            return
+        if state != JobState.ORPHANED:
+            return
+        mark_running(host, ows, job_id, only_from=frozenset({JobState.ORPHANED}))
+        prior = getattr(entry, "prior_state", None)
+        if prior == JobState.WAITING_INPUT.value:
+            set_state_if_changed(
+                host,
+                ows,
+                job_id,
+                JobState.WAITING_INPUT,
+                reason=getattr(entry, "prior_reason", None),
+                only_from=frozenset({JobState.RUNNING}),
+            )
+
+
+def settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) -> None:
+    """The workspace is reachable again and a decision exists: apply it and drop the entry.
+
+    ``abandon`` -> cancelled (``jobs.orphan_abandoned``, open questions released); ``resume`` -> the
+    pre-orphan state (:func:`restore_from_orphan`)."""
+    registry = OrphanRegistry(host.home)
+    with host.job_lock(ows.id, job_id):
+        entry = registry.get(ows.id, job_id)
+        if decision == "abandon":
+            set_state_if_changed(host, ows, job_id, JobState.CANCELLED, reason=REASON_ORPHAN_ABANDONED)
+        elif entry is not None:
+            restore_from_orphan(host, ows, job_id, entry)
+        registry.remove(ows.id, job_id)
     if decision == "abandon":
-        set_state_if_changed(host, ows, job_id, JobState.CANCELLED, reason="orphan_abandoned")
         _release_questions(ows, job_id)
-    OrphanRegistry(host.home).remove(ows.id, job_id)
 
 
 def _release_questions(ows: Any, job_id: str) -> None:
@@ -436,12 +522,15 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
     try:
         ows = await _acquire_workspace(host, kind, ws_id, ws_path, job_id, wf_id)
         if ows is None:
-            return {"outcome": "abandoned", "state": JobState.CANCELLED.value, "reason": "orphan_abandoned"}
+            return {
+                "outcome": "abandoned",
+                "state": JobState.CANCELLED.value,
+                "reason": REASON_ORPHAN_ABANDONED,
+            }
         host.watch_workspace(ows.workspace)
-        current = await asyncio.to_thread(lambda: ows.jobs.get(job_id).state)
-        if current in TERMINAL_STATES:
-            # A previous execution finished the job but crashed before DBOS recorded the result.
-            return {"outcome": "noop", "state": JobState(current).value, "reason": "already_final"}
+        # A job that is already final still replays: a crash right after the engine recorded its
+        # final state leaves later recorded steps (e.g. the last progress) to finish; the engine's
+        # own state writes ignore final jobs, and so does the bookkeeping below.
         await asyncio.to_thread(
             mark_running,
             host,
@@ -471,12 +560,14 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             # The pipeline asked for other steps than the recorded ones (code changed without a
             # version bump): the run cannot continue; a new run starts from the persisted state.
             log.error("job %s (%s): non-deterministic replay: %s", job_id, kind, exc)
-            state, reason, error = JobState.FAILED, "nondeterministic", "jobs.nondeterministic"
+            state, reason = JobState.FAILED, REASON_NONDETERMINISTIC
+            error = "the recorded steps do not match the job's code; start the job again"
         except Exception as exc:
             if host.shutting_down or isinstance(exc, dbos_error.DBOSException):
                 raise  # shutdown / DBOS internals: leave the workflow to DBOS (recovered later)
             log.exception("job %s (%s) failed", job_id, kind)
-            state, reason, error = JobState.FAILED, "error", _public_error(exc)
+            state, error = JobState.FAILED, _public_error(exc)
+            reason = exc.code if isinstance(exc, OrangeError) else REASON_INTERNAL
         else:
             state, reason, error = _final_state(kind, result)
 

@@ -1,6 +1,10 @@
 """Rich renderables for API payloads. Everything user-facing is localized through
 :func:`orange_core.i18n.t` (namespace ``cli`` plus the domain namespaces for status, dimension,
-verdict and role labels). Renderers are tolerant: missing or unknown fields never crash a command."""
+verdict and role labels). Renderers are tolerant: missing or unknown fields never crash a command.
+
+Strings from the server, papers or LLM output are never given to Rich as ``str`` (Rich would parse
+``[bold]`` / ``[link=…]`` markup in them, crash on ``[/x]`` or forge hyperlinks): table cells and
+titles go through :func:`cell` (a plain :class:`~rich.text.Text`)."""
 
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ __all__ = [
     "DIMENSIONS",
     "RIGOR_ITEMS",
     "bar",
+    "cell",
     "conclusion_line",
     "money",
     "point_detail",
@@ -74,6 +79,13 @@ def s(value: Any) -> str:
     if value is None or value == "" or value == []:
         return "—"
     return str(value)
+
+
+def cell(value: Any, style: str = "") -> Text:
+    """A table cell / title that is shown verbatim (no Rich markup), ``—`` when empty."""
+    if isinstance(value, Text):
+        return value
+    return Text(s(value), style=style)
 
 
 def num(value: Any) -> float | None:
@@ -193,7 +205,7 @@ def kv_table(rows: Iterable[tuple[str, Any]]) -> Table:
     table.add_column(style="bold")
     table.add_column()
     for key, value in rows:
-        table.add_row(key, value if isinstance(value, (Text, Table)) else Text(s(value)))
+        table.add_row(cell(key), value if isinstance(value, (Text, Table)) else Text(s(value)))
     return table
 
 
@@ -255,7 +267,7 @@ def point_table(rows: list[dict[str, Any]], currency_info: Mapping[str, Any] | N
         table.add_row(
             Text(s(row.get("id")), style="bold"),
             Text(s(row.get("title"))),
-            origin_label(row.get("origin")),
+            cell(origin_label(row.get("origin"))),
             styled_status(row.get("status")),
             Text(conclusion_label(conclusion), style=CONCLUSION_STYLE.get(str(conclusion), "dim"))
             if conclusion
@@ -306,7 +318,7 @@ def _scores_table(point: Mapping[str, Any]) -> Table:
         if score.get("needs_human_review"):
             review = Text(msg("cli.point.needs_review"), style="magenta")
         table.add_row(
-            f"{dim} {dimension_label(dim)}",
+            cell(f"{dim} {dimension_label(dim)}"),
             bar(value),
             fmt_num(value),
             f"±{fmt_num(disagreement)}" if disagreement is not None else "—",
@@ -347,7 +359,7 @@ def _venue_table(point: Mapping[str, Any]) -> Table | None:
             Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else ""),
             Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), "")),
             msg("venues.matrix.gaps", count=len(gaps)),
-            confidence_label(fit.get("confidence")),
+            cell(confidence_label(fit.get("confidence"))),
             fmt_num(fit.get("disagreement")),
         )
     return table
@@ -364,7 +376,10 @@ def _closest_table(point: Mapping[str, Any]) -> Table | None:
     table.add_column(msg("cli.col.verified"), justify="center")
     for work in works:
         table.add_row(
-            s(work.get("title")), s(work.get("year")), s(work.get("key")), check_mark(work.get("verified"))
+            cell(work.get("title")),
+            cell(work.get("year")),
+            cell(work.get("key")),
+            check_mark(work.get("verified")),
         )
     return table
 
@@ -487,4 +502,4 @@ def questions_view(items: list[dict[str, Any]]) -> RenderableType:
 
 
 def titled(title: str, body: RenderableType) -> Panel:
-    return Panel(body, title=title, title_align="left", expand=False)
+    return Panel(body, title=cell(title), title_align="left", expand=False)

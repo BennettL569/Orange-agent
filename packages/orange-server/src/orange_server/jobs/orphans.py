@@ -7,8 +7,13 @@ workflow waits for the user's decision:
 
 * ``resume`` - accepted only once the workspace is reachable again; the workflow continues where
   it stopped (the recorded steps replay, nothing runs twice);
-* ``abandon`` - the workflow ends; the job is marked ``cancelled`` (reason ``orphan_abandoned``)
-  in the workspace as soon as it is reachable again.
+* ``abandon`` - the workflow ends; the job is marked ``cancelled`` (reason
+  ``jobs.orphan_abandoned``) in the workspace as soon as it is reachable again.
+
+The normal job routes decide too, once the workspace is reachable (``resume`` / ``cancel``; see
+:func:`orange_server.jobs.runner.control_job`). When the folder is back before a decision, the job
+is shown as ``orphaned`` in the workspace; ``prior_state`` / ``prior_reason`` keep the state it
+replaced so that a resume restores it (e.g. ``waiting_input``).
 
 Only the server process writes this file (one server per Orange home), so a process-local lock and
 an atomic replace are enough. Entries are keyed ``<workspace_id>:<job_id>``.
@@ -50,6 +55,8 @@ class OrphanEntry(BaseModel):
     decision: Decision | None = None
     decided_at: str | None = None
     episodes: int = 1
+    prior_state: str | None = None
+    prior_reason: str | None = None
 
     @property
     def key(self) -> str:
@@ -142,6 +149,20 @@ class OrphanRegistry:
             entry = entry.model_copy(
                 update={"decision": decision, "decided_at": format_ts(utcnow()) if decision else None}
             )
+            entries[entry.key] = entry
+            self._write(entries)
+            return entry
+
+    def remember_prior(
+        self, workspace_id: str, job_id: str, state: str, reason: str | None
+    ) -> OrphanEntry | None:
+        """Record the job state that ``orphaned`` replaced in the workspace."""
+        with self._lock:
+            entries = self._read()
+            entry = entries.get(f"{workspace_id}:{job_id}")
+            if entry is None:
+                return None
+            entry = entry.model_copy(update={"prior_state": state, "prior_reason": reason})
             entries[entry.key] = entry
             self._write(entries)
             return entry

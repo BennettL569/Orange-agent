@@ -4,5 +4,13 @@
   "errors.jobs.invalid_params": "The job settings are not valid.",
   "errors.jobs.orphan_not_found": "No interrupted job with this id is waiting for a decision.",
   "errors.jobs.workspace_unreachable": "The workspace folder still cannot be reached. Connect the drive or folder and try again.",
-  "errors.jobs.step_failed": "A step of the background job failed."
+  "errors.jobs.step_failed": "A step of the background job failed.",
+  "errors.jobs.lost": "The job's background run was lost before it started. Start the job again.",
+  "errors.jobs.nondeterministic": "The job could not continue after an update of Orange changed its steps. Start the job again.",
+  "errors.jobs.workflow_error": "The job's background run stopped with an error. The details are in the server log.",
+  "errors.jobs.workflow_max_recovery_attempts_exceeded": "The job's background run failed again and again after restarts and was stopped.",
+  "errors.jobs.start_failed": "The job's background run could not be started. Try again.",
+  "errors.jobs.orphaned": "The workspace folder could not be reached when Orange restarted. Resume the job to continue, or cancel it.",
+  "errors.jobs.orphan_abandoned": "The job was abandoned because its workspace folder could not be reached.",
+  "errors.jobs.upgraded": "Orange was updated while this job was running. Resume it to continue."
 }

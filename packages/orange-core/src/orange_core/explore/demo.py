@@ -105,8 +105,30 @@ def _words(text: str, n: int) -> str:
 
 
 _HAS = {
-    "problem": ("problem", "question", "challenge", "predict", "improve", "detect", "reduce", "问题", "预测", "提升"),
-    "method": ("method", "model", "network", "transformer", "operator", "learning", "algorithm", "方法", "模型", "网络"),
+    "problem": (
+        "problem",
+        "question",
+        "challenge",
+        "predict",
+        "improve",
+        "detect",
+        "reduce",
+        "问题",
+        "预测",
+        "提升",
+    ),
+    "method": (
+        "method",
+        "model",
+        "network",
+        "transformer",
+        "operator",
+        "learning",
+        "algorithm",
+        "方法",
+        "模型",
+        "网络",
+    ),
     "data": ("dataset", "data ", "benchmark", "corpus", "数据"),
     "metric": ("accuracy", "f1", "metric", "error", "auc", "bleu", "rmse", "recall", "指标", "精度", "误差"),
     "compute": ("gpu", "cpu", "compute", "budget", "hour", "算力", "显卡"),
@@ -145,7 +167,14 @@ _TARGETS = (
     "mutually contradicting source documents",
     "rare-disease case reports",
 )
-_METRICS = ("error rate", "expected calibration error", "recall@10", "macro-F1", "robust accuracy", "exact match")
+_METRICS = (
+    "error rate",
+    "expected calibration error",
+    "recall@10",
+    "macro-F1",
+    "robust accuracy",
+    "exact match",
+)
 _THEMES = (
     ("Robust evaluation under shift", "high", "high", "low"),
     ("Efficient methods at small compute", "medium", "medium", "low"),
@@ -250,7 +279,9 @@ def _explore(call: AgentCall[Any], perspective: str) -> dict[str, Any]:
     rnd = int(m.group(1)) if m else 1
     m = re.search(r"at most (\d+) research idea cards", call.instructions)
     max_cards = int(m.group(1)) if m else 2
-    subs = re.findall(r"^- (sd\d+[\w-]*): ", _section(call.instructions, "selected_subdirections"), re.MULTILINE)
+    subs = re.findall(
+        r"^- (sd\d+[\w-]*): ", _section(call.instructions, "selected_subdirections"), re.MULTILINE
+    )
     topic = _words(direction, 4)
     cards = []
     for k in range(min(max_cards, 2)):
@@ -346,7 +377,9 @@ def _reason(call: AgentCall[Any]) -> dict[str, Any]:
         passes = _h(call.model.model) % 2 == 0
     return {
         "passes": passes,
-        "literature_chain": [{"key": k, "supports": f"{DEMO_TAG} establishes the baseline setting"} for k in keys[:2]],
+        "literature_chain": [
+            {"key": k, "supports": f"{DEMO_TAG} establishes the baseline setting"} for k in keys[:2]
+        ],
         "argument": f"{DEMO_TAG} The mechanism is plausible for '{title[:80]}' under the stated assumptions.",
         "counterexamples_considered": [f"{DEMO_TAG} a stronger tuned baseline"],
         "failure_modes": [f"{DEMO_TAG} the effect is within seed noise"],
@@ -425,7 +458,9 @@ def demo_handler(call: AgentCall[Any]) -> BaseModel | NeedsInput | dict[str, Any
         raise FakeRuntimeError(f"DEMO runtime has no output for prompt {prompt_id!r} (role {call.role!r})")
     produced = handler(call)
     if isinstance(produced, NeedsInput) and not call.allow_needs_input:
-        raise FakeRuntimeError(f"DEMO handler for {prompt_id!r} asked a question but the call does not allow it")
+        raise FakeRuntimeError(
+            f"DEMO handler for {prompt_id!r} asked a question but the call does not allow it"
+        )
     return produced
 
 
@@ -443,7 +478,12 @@ _EMBEDDED: tuple[tuple[str, str, int, str], ...] = (
     ("1706.03762", "Attention Is All You Need", 2017, "NeurIPS"),
     ("2005.11401", "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks", 2020, "NeurIPS"),
     ("2005.14165", "Language Models are Few-Shot Learners", 2020, "NeurIPS"),
-    ("1810.04805", "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", 2019, "NAACL"),
+    (
+        "1810.04805",
+        "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+        2019,
+        "NAACL",
+    ),
     ("1512.03385", "Deep Residual Learning for Image Recognition", 2016, "CVPR"),
     ("2010.08895", "Fourier Neural Operator for Parametric Partial Differential Equations", 2021, "ICLR"),
 )

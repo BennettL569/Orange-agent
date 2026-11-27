@@ -13,12 +13,14 @@ both are imported lazily and skipped (with a log line) only while those modules 
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
 from orange_core.events import load_all_slices
+from orange_core.paths import ENV_ORANGE_HOME, orange_home
 from orange_core.runtime_api import AgentRuntime
 
 from orange_server import API_VERSION, __version__
@@ -56,6 +58,18 @@ def _demo_runtime_factory(state: AppState) -> Callable[[], AgentRuntime] | None:
     return make(state)
 
 
+def _use_home(settings: ServerSettings) -> None:
+    """Make ``settings.home`` the Orange home of the whole process.
+
+    The domain layer (workspace registry, knowledge base, skills, venue imports …) finds the home
+    through ``ORANGE_HOME``; a server whose ``settings.home`` differs would otherwise split its state
+    between two homes (config and keys in one, token, lock and job database in the other).
+    """
+    if settings.home != orange_home(create=False):
+        log.info("using %s as the Orange home (%s)", settings.home, ENV_ORANGE_HOME)
+        os.environ[ENV_ORANGE_HOME] = str(settings.home)
+
+
 def create_app(
     settings: ServerSettings | None = None,
     *,
@@ -74,6 +88,7 @@ def create_app(
     apply_privacy_env()
     load_all_slices()
     settings = settings or ServerSettings()
+    _use_home(settings)
     state = app_state or AppState.create(
         settings, workspaces=workspaces, runtime_factory=runtime_factory, auth=auth
     )
@@ -106,6 +121,7 @@ def create_app(
             try:
                 yield
             finally:
+                state.begin_shutdown()
                 state.auth.revoke_all()
         state.workspaces.close_all()
 
@@ -124,7 +140,8 @@ def create_app(
             "operation_spans": False,
             "auto_configure": False,
         },
-        max_body_size=MAX_BODY_BYTES,
+        # no max_body_size here: SecurityMiddleware enforces MAX_BODY_BYTES itself, so a too-large
+        # request gets the JSON error envelope (Starlette's limiter answers in plain text)
     )
     app.state.orange = state
     install_error_handlers(app)
@@ -135,5 +152,5 @@ def create_app(
     app.include_router(web_router(settings.effective_web_root))
     # add_middleware: the last one added is the outermost.
     app.add_middleware(InternalErrorMiddleware)
-    app.add_middleware(SecurityMiddleware, app_state=state)
+    app.add_middleware(SecurityMiddleware, app_state=state, max_body_bytes=MAX_BODY_BYTES)
     return app

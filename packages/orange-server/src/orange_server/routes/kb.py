@@ -12,14 +12,14 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Query
 from pydantic import BaseModel, Field
 
-from orange_server.routes import ActorDep, StateDep, items
+from orange_server.routes import ActorDep, LocalPath, StateDep, items
 from orange_server.state import AppState
 
 router = APIRouter(tags=["knowledge"])
 
 
 class AddPackRequest(BaseModel):
-    path: str = Field(min_length=1, max_length=4096, description="Pack folder (or its kbpack.toml)")
+    path: LocalPath = Field(description="Pack folder (or its kbpack.toml)")
     scope: Literal["user", "project"] = "project"
     workspace: str | None = Field(default=None, description="Workspace id (required for scope=project)")
     replace: bool = False

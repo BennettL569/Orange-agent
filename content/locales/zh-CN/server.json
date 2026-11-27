@@ -22,5 +22,15 @@
   "server.doctor.status.ok": "正常",
   "server.doctor.status.warn": "警告",
   "server.doctor.status.error": "有问题",
-  "server.doctor.status.info": "信息"
+  "server.doctor.status.info": "信息",
+  "server.doctor.index": "检索索引",
+  "server.doctor.msg.keyring_ok": "API 密钥保存在：{backend}。",
+  "server.doctor.msg.web_assets_ok": "网页界面已安装。",
+  "server.doctor.msg.telemetry_ok": "所有组件的遥测均已关闭。",
+  "server.doctor.msg.index_ok": "检索索引是最新的。",
+  "server.doctor.msg.orphans_none": "没有等待处理的中断作业。",
+  "server.doctor.msg.schema_ok": "格式版本 {schema_version}。",
+  "server.doctor.msg.state_mirror_ok": "状态缓存与事件日志一致。",
+  "server.doctor.msg.orphaned_jobs_ok": "没有孤儿作业。",
+  "server.doctor.msg.storage_ok": "工作空间位于本地磁盘。"
 }

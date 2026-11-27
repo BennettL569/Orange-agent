@@ -14,7 +14,11 @@ in this order:
 3. **CSRF header**: ``POST/PUT/PATCH/DELETE`` need ``X-Orange-Client`` (``cli`` / ``web`` …); a
    custom header forces a CORS preflight, which this server never grants.
 4. **Authentication** for ``/api/*`` except ``GET /api/version`` and ``POST /api/auth/session``:
-   ``Authorization: Bearer <token>`` or the ``orange_session`` cookie. Static assets are public.
+   ``Authorization: Bearer <token>`` or the ``orange_session`` cookie (parsed as tolerantly as
+   browsers do: other cookies of ``localhost`` — any port — must not hide it). Static assets are
+   public.
+5. **Body size**: a request body over ``max_body_bytes`` gets ``413 request_too_large`` (from its
+   ``Content-Length`` before anything is read, or while a chunked body is read).
 
 Every response gets ``nosniff``, ``Referrer-Policy: no-referrer``, ``X-Frame-Options: DENY`` and
 ``Cross-Origin-Resource-Policy: same-origin``; API responses ``Cache-Control: no-store``; HTML a
@@ -26,10 +30,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from http.cookies import CookieError, SimpleCookie
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from starlette.exceptions import HTTPException
+from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from orange_server.auth import COOKIE_NAME, Principal
@@ -52,6 +57,7 @@ __all__ = [
     "MUTATING_METHODS",
     "PUBLIC_API",
     "SOCKET_HOST",
+    "BodyTooLarge",
     "SecurityMiddleware",
     "allowed_origins",
     "host_allowed",
@@ -132,31 +138,43 @@ def allowed_origins(server_port: int, extra_hosts: tuple[str, ...] = ()) -> list
 
 
 def _headers(scope: Scope) -> dict[str, str]:
-    """Lower-cased header map; repeated headers are joined with ``,`` (Host / Origin must not repeat)."""
+    """Lower-cased header map; repeated headers are joined with ``,`` (Host / Origin must not repeat),
+    repeated ``Cookie`` headers with ``; `` (their own separator)."""
     out: dict[str, str] = {}
     for raw_key, raw_value in scope.get("headers") or []:
         key = raw_key.decode("latin-1").lower()
         value = raw_value.decode("latin-1")
-        out[key] = f"{out[key]},{value}" if key in out else value
+        if key in out:
+            value = f"{out[key]}{'; ' if key == 'cookie' else ','}{value}"
+        out[key] = value
     return out
 
 
 def _cookie(headers: dict[str, str], name: str) -> str | None:
+    """Value of cookie ``name``. Starlette's tolerant parser (the one behind ``request.cookies``):
+    ``http.cookies.SimpleCookie`` silently stops at the first cookie it dislikes (a space, quotes,
+    JSON, a nameless cookie, a reserved name such as ``path``), and other apps on ``localhost`` can
+    set such cookies for this host."""
     raw = headers.get("cookie")
     if not raw:
         return None
-    jar = SimpleCookie()
-    try:
-        jar.load(raw)
-    except CookieError:
-        # one malformed cookie must not hide ours: fall back to a tolerant split
-        for part in raw.split(";"):
-            key, _, value = part.strip().partition("=")
-            if key == name:
-                return value.strip('"') or None
+    return cookie_parser(raw).get(name) or None
+
+
+class BodyTooLarge(HTTPException):
+    """Raised while reading a request body over the limit (FastAPI re-raises ``HTTPException`` from
+    body parsing; the error handler answers ``413 request_too_large``)."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(status_code=413, detail=f"the request body is larger than {limit} bytes")
+
+
+def _content_length(headers: dict[str, str]) -> int | None:
+    raw = headers.get("content-length")
+    if raw is None:
         return None
-    morsel = jar.get(name)
-    return morsel.value if morsel is not None and morsel.value else None
+    raw = raw.strip()
+    return int(raw) if raw.isdigit() else None
 
 
 def _bearer(headers: dict[str, str]) -> str | None:
@@ -171,9 +189,15 @@ def _bearer(headers: dict[str, str]) -> str | None:
 class SecurityMiddleware:
     """See the module docstring. ``app_state`` supplies the bound port, settings and credentials."""
 
-    def __init__(self, app: ASGIApp, app_state: AppState | Callable[[], AppState]) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        app_state: AppState | Callable[[], AppState],
+        max_body_bytes: int | None = None,
+    ) -> None:
         self.app = app
         self._state_ref = app_state
+        self.max_body_bytes = max_body_bytes
 
     @property
     def state(self) -> AppState:
@@ -277,11 +301,40 @@ class SecurityMiddleware:
             response = error_response(error.http_status, error.code, error.message, error.details)
             await response(scope, receive, self._wrap_send(send, is_api))
             return
+        limit = self.max_body_bytes
+        if limit is not None:
+            length = _content_length(headers)
+            if length is not None and length > limit:
+                response = error_response(
+                    413,
+                    "request_too_large",
+                    f"the request body is larger than {limit} bytes",
+                    {"limit": limit},
+                    headers={"Connection": "close"},
+                )
+                await response(scope, receive, self._wrap_send(send, is_api))
+                return
+            receive = self._limited_receive(receive, limit)
 
         state = scope.setdefault("state", {})
         state["orange_principal"] = principal
         state["orange_client"] = client.lower() if client else None
         await self.app(scope, receive, self._wrap_send(send, is_api))
+
+    @staticmethod
+    def _limited_receive(receive: Receive, limit: int) -> Receive:
+        total = 0
+
+        async def limited() -> Message:
+            nonlocal total
+            message = await receive()
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > limit:
+                    raise BodyTooLarge(limit)
+            return message
+
+        return limited
 
     def _authenticate(self, headers: dict[str, str]) -> Principal | None:
         auth = self.state.auth

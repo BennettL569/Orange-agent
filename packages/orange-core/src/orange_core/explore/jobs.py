@@ -204,7 +204,9 @@ class JobService:
         """The job ``J0001``; raises :class:`JobNotFound`."""
         return _view(self._require(job_id))
 
-    def list(self, kind: JobKind | str | None = None, state: JobState | str | None = None) -> builtins.list[JobView]:
+    def list(
+        self, kind: JobKind | str | None = None, state: JobState | str | None = None
+    ) -> builtins.list[JobView]:
         """Jobs, newest first, optionally filtered by kind and state."""
         out = []
         for record in builtins.list(self._state.jobs.values()):
@@ -300,11 +302,18 @@ class JobService:
                 data["reason"] = reason
             if error:
                 data["error"] = error
-            self.ws.commit(NewEvent(type=xev.JOB_STATE_CHANGED, actor=actor, subject=job_id, data=data, idem=idem))
+            self.ws.commit(
+                NewEvent(type=xev.JOB_STATE_CHANGED, actor=actor, subject=job_id, data=data, idem=idem)
+            )
         return self.get(job_id)
 
     def progress(
-        self, job_id: str, progress: dict[str, Any], *, state: JobState | str | None = None, idem: str | None = None
+        self,
+        job_id: str,
+        progress: dict[str, Any],
+        *,
+        state: JobState | str | None = None,
+        idem: str | None = None,
     ) -> None:
         """Record a ``job.progress`` event (``{progress, state?}``)."""
         with self.ws.transaction():

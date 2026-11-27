@@ -70,6 +70,19 @@ def _app_defaults() -> tuple[int, str | None]:
         return 0, None
 
 
+def localized_error(exc: OrangeError) -> str:
+    """``errors.<code>`` in the current locale (scalar details as arguments); the raw message if the
+    catalog has no entry."""
+    args = {
+        k: v
+        for k, v in (exc.details or {}).items()
+        if isinstance(v, str | int | float) and not isinstance(v, bool) and k != "locale"
+    }
+    key = f"errors.{exc.code}"
+    text = t(key, **args)
+    return exc.message if text == key else text
+
+
 def _forward_args(args: argparse.Namespace, port: int) -> list[str]:
     argv = ["--host", args.host, "--port", str(port), "--log-level", args.log_level]
     if args.insecure_remote:
@@ -88,8 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = main_settings(args.host, port, args.insecure_remote)
         settings.check_bind()
-    except (OrangeError, ValueError) as exc:
-        print(str(getattr(exc, "message", exc)), file=sys.stderr)
+    except OrangeError as exc:
+        print(localized_error(exc), file=sys.stderr)
+        return EXIT_ERROR
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return EXIT_ERROR
     home = settings.home
 

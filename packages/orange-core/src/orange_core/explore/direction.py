@@ -3,13 +3,17 @@
 File authority (plan §5.1): ``direction/direction.md`` is written by the user (directly or through
 :meth:`DirectionService.set_text`) and is the authoritative text. The event log records its sha256
 (``direction.set``), the clarifier's checklist (``direction.analyzed``), the domain scan
-(``direction.scanned``), the user's sub-direction choice (``direction.subdirections_selected``) and
-answered clarification questions (``direction.clarified``). Orange writes two derived files:
-``direction/clarifications.md`` (answers and sourced assumptions) and ``direction/scan.md``.
+(``direction.scanned``), the user's sub-direction choice (``direction.subdirections_selected``),
+answered clarification questions and scope notes (``direction.clarified``) and scope / clarification
+questions asked again after they were cancelled or answered without a usable choice
+(``direction.question_reasked``). Orange writes two derived files: ``direction/clarifications.md``
+(answers and sourced assumptions) and ``direction/scan.md``.
 
 Revision: ``direction.set`` and ``direction.subdirections_selected`` count as edits; a hand edit of
 ``direction.md`` that was not recorded yet counts as one more, so a client that read the old text gets
-``409 conflict`` instead of silently overwriting the hand edit.
+``409 conflict`` instead of silently overwriting the hand edit. :meth:`DirectionService.set_text`
+records such a hand edit (``direction.set`` with ``source: hand_edit``) before the new text, so the
+revision after the edit is above the one every client saw.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ __all__ = [
     "SubDirection",
     "UnknownSubdirection",
     "atomic_write_text",
+    "means_all",
     "parse_scope_answer",
     "sha256_text",
 ]
@@ -115,6 +120,37 @@ def _normalize_text(text: str) -> str:
 
 
 _LEADING_NUMBERS = re.compile(r"^\s*(\d+(?:\s*(?:[,，、;；/]|\band\b|和|\s)\s*\d+)*)")
+
+
+_ALL_ANSWERS = frozenset(
+    {
+        "all",
+        "all of them",
+        "all of these",
+        "all of the above",
+        "all sub-directions",
+        "all subdirections",
+        "every one",
+        "everything",
+        "全部",
+        "全部都要",
+        "全都要",
+        "所有",
+        "所有方向",
+        "全选",
+        "都要",
+        "都选",
+        "以上全部",
+        "以上都要",
+        "以上所有",
+    }
+)
+
+
+def means_all(answer: str) -> bool:
+    """Whether a scope answer explicitly asks for every proposed sub-direction ("all", "全部", ...)."""
+    text = re.sub(r"[\s.!。！,，;；:：\"'“”]+", " ", (answer or "").casefold()).strip()
+    return text in _ALL_ANSWERS
 
 
 def parse_scope_answer(answer: str, option_index: int | None, subdirection_ids: list[str]) -> list[str]:
@@ -195,9 +231,7 @@ class DirectionView(BaseModel):
         ``detailed``, sub-directions carry ``compute``)."""
         data = self.model_dump(mode="json")
         data["kind"] = {"coarse": "rough", "detailed": "detailed"}.get(self.kind or "", None)
-        data["checklist"] = [
-            {"item": c.item, "present": c.present, "value": c.value} for c in self.checklist
-        ]
+        data["checklist"] = [{"item": c.item, "present": c.present, "value": c.value} for c in self.checklist]
         data["subdirections"] = [
             {
                 "id": s.id,
@@ -324,10 +358,31 @@ class DirectionService:
                     f"the direction changed (revision {current.revision}, expected {expected_revision})",
                     details={"revision": current.revision, "expected_revision": expected_revision},
                 )
-            previous = self._state.text_sha256 or current.text_sha256
+            recorded = self._state.text_sha256
+            previous = recorded or current.text_sha256
             new_sha = sha256_text(body) if body.strip() else None
+            earlier = {recorded, current.text_sha256} - {None}
+            events = []
+            if current.revision != self._state.revision:
+                # an unrecorded hand edit of direction.md (counted by get()) is recorded first, so the
+                # revision after this edit is strictly above the one every client saw: a second client
+                # still holding that revision gets 409 instead of overwriting this edit
+                events.append(
+                    NewEvent(
+                        type=xev.DIRECTION_SET,
+                        actor=Actor.system("direction"),
+                        subject=xev.DIRECTION_SUBJECT,
+                        data={
+                            "text_sha256": current.text_sha256,
+                            "chars": len(current.text),
+                            "previous_sha256": recorded,
+                            "source": "hand_edit",
+                        },
+                    )
+                )
+                previous = current.text_sha256 or previous
             atomic_write_text(self.path, body)
-            self.ws.commit(
+            events.append(
                 NewEvent(
                     type=xev.DIRECTION_SET,
                     actor=actor,
@@ -335,7 +390,8 @@ class DirectionService:
                     data={"text_sha256": new_sha, "chars": len(body), "previous_sha256": previous},
                 )
             )
-            if previous is not None and previous != new_sha:
+            self.ws.commit(events)
+            if any(sha != new_sha for sha in earlier):
                 from orange_core.points.service import PointService
 
                 PointService(self.ws).mark_stale("direction_changed", actor=Actor.system("direction"))
@@ -359,7 +415,8 @@ class DirectionService:
             unknown = [i for i in wanted if i not in known]
             if unknown:
                 raise UnknownSubdirection(
-                    f"unknown sub-direction(s): {', '.join(unknown)}", details={"unknown": unknown, "known": known}
+                    f"unknown sub-direction(s): {', '.join(unknown)}",
+                    details={"unknown": unknown, "known": known},
                 )
             if not wanted:
                 raise EmptySelection("select at least one sub-direction", details={"known": known})
@@ -438,7 +495,9 @@ class DirectionService:
                 for item in missing:
                     entry = by_item.get(item) or {}
                     label = t(f"explore.checklist.{item}", locale)
-                    text = (entry.get("question") or "").strip() or t(f"explore.clarify.question.{item}", locale)
+                    text = (entry.get("question") or "").strip() or t(
+                        f"explore.clarify.question.{item}", locale
+                    )
                     why = t("explore.clarify.why", locale, item=label)
                     q = qs.ask(
                         text,
@@ -557,11 +616,22 @@ class DirectionService:
         return {"subdirections": subs, "question_id": qid}
 
     def apply_scope_answer(
-        self, answer: str, option_index: int | None, *, question_id: str | None, idem: str
+        self,
+        answer: str,
+        option_index: int | None,
+        *,
+        question_id: str | None,
+        idem: str,
+        locale: str = "en",
     ) -> list[str]:
         """Record the sub-directions chosen by answering the scope question (unless the user already
-        selected them for this scan through :meth:`select_subdirections`). An answer that names no
-        sub-direction selects all of them. Returns the selected ids."""
+        selected them for this scan through :meth:`select_subdirections`). Returns the selected ids.
+
+        The scope question is blocking, so it has no default: only an answer that names
+        sub-directions (numbers, ids, the chosen option, titles) or explicitly says "all" selects
+        anything. Any other answer selects nothing, is kept as a clarification note (it usually says
+        what the user wants instead) and ``[]`` is returned; the caller asks again
+        (:meth:`reask_question`)."""
         with self.ws.transaction():
             state = self._state
             scan = state.scan or {}
@@ -572,17 +642,144 @@ class DirectionService:
             prior = self.ws.events.get_by_idem(idem)
             if prior is not None:
                 return list(prior.data.get("selected") or [])
-            chosen = parse_scope_answer(answer, option_index, ids) or list(ids)
+            chosen = parse_scope_answer(answer, option_index, ids) or (list(ids) if means_all(answer) else [])
+            if not chosen:
+                note_key = f"note:{question_id}" if question_id else None
+                if note_key and (answer or "").strip() and note_key not in state.clarifications:
+                    self.ws.commit(
+                        NewEvent(
+                            type=xev.DIRECTION_CLARIFIED,
+                            actor=Actor.user(),
+                            subject=xev.DIRECTION_SUBJECT,
+                            data={
+                                "item": note_key,
+                                "question_id": question_id,
+                                "answer": answer.strip(),
+                                "category": QuestionCategory.SCOPE.value,
+                            },
+                            idem=f"{idem}:note",
+                        )
+                    )
+                    self.write_clarifications_md(locale)
+                return []
             self.ws.commit(
                 NewEvent(
                     type=xev.DIRECTION_SUBDIRECTIONS_SELECTED,
                     actor=Actor.system("direction"),
                     subject=xev.DIRECTION_SUBJECT,
-                    data={"selected": chosen, "question_id": question_id, "source": "answer", "answer": answer},
+                    data={
+                        "selected": chosen,
+                        "question_id": question_id,
+                        "source": "answer",
+                        "answer": answer,
+                    },
                     idem=idem,
                 )
             )
             return chosen
+
+    def reask_question(
+        self,
+        item: str,
+        *,
+        job_id: str | None,
+        locale: str,
+        idem: str,
+        unclear_answer: str | None = None,
+    ) -> str | None:
+        """Make sure the scope question (``item="scope"``) or the clarification question of a
+        checklist item can still be answered and return the id to wait for.
+
+        The recorded question is kept while it is open or answered. When it was cancelled (e.g. the
+        job that asked it was cancelled) or is missing, the same question is asked again; with
+        ``unclear_answer`` (the scope answer named no sub-direction) the scope question is asked again
+        quoting that answer. The new id replaces the old one in the direction state
+        (``direction.question_reasked``), so selecting sub-directions in the web UI answers it.
+        Idempotent per ``idem``. Returns ``None`` when there is nothing to ask (no scan proposals /
+        no question for the item)."""
+        from orange_core.errors import OrangeError
+        from orange_core.questions import QuestionService, QuestionStatus
+
+        if item != "scope" and item not in CHECKLIST_ITEMS:
+            raise ValueError(f"unknown direction question item {item!r}")
+        qs = QuestionService(self.ws)
+        with self.ws.transaction():
+            prior = self.ws.events.get_by_idem(idem)
+            if prior is not None:
+                return prior.data.get("question_id") or None
+            state = self._state
+            scan = state.scan or {}
+            analysis = state.analysis or {}
+            subs = [s for s in scan.get("subdirections", []) if isinstance(s, dict)]
+            if item == "scope":
+                current = scan.get("question_id") or None
+                if not subs:
+                    return current
+            else:
+                current = (analysis.get("questions") or {}).get(item) or None
+                if current is None:
+                    return None
+            old: Question | None = None
+            if current:
+                try:
+                    old = qs.get(current)
+                except OrangeError:
+                    old = None
+            if old is not None and (
+                old.status is QuestionStatus.OPEN
+                or (old.status is QuestionStatus.ANSWERED and unclear_answer is None)
+            ):
+                return old.id
+            if item == "scope":
+                n = len(subs)
+                text = (
+                    t("explore.scope.reask", locale, n=n, answer=" ".join(unclear_answer.split())[:200])
+                    if unclear_answer is not None
+                    else t("explore.scope.question", locale, n=n)
+                )
+                why = t("explore.scope.why", locale)
+                options = [f"{i}. {s.get('title', '')}" for i, s in enumerate(subs, start=1)]
+                category: QuestionCategory | str = QuestionCategory.SCOPE
+                stage = SCOPE_STAGE
+            elif old is not None:
+                text, why, options, category, stage = (
+                    old.text,
+                    old.why,
+                    list(old.options),
+                    old.category,
+                    old.stage or f"{CLARIFY_STAGE_PREFIX}{item}",
+                )
+            else:
+                label = t(f"explore.checklist.{item}", locale)
+                text = t(f"explore.clarify.question.{item}", locale)
+                why = t("explore.clarify.why", locale, item=label)
+                options, category, stage = [], ITEM_CATEGORY[item], f"{CLARIFY_STAGE_PREFIX}{item}"
+            q = qs.ask(
+                text,
+                why,
+                options=options,
+                category=category,
+                job_id=job_id,
+                stage=stage,
+                asked_by=ASKER,
+                idem=f"{idem}:ask",
+            )
+            self.ws.commit(
+                NewEvent(
+                    type=xev.DIRECTION_QUESTION_REASKED,
+                    actor=Actor.agent(ASKER),
+                    subject=xev.DIRECTION_SUBJECT,
+                    data={
+                        "item": item,
+                        "question_id": q.id,
+                        "previous_question_id": current,
+                        "job_id": job_id,
+                        "reason": "unclear_answer" if unclear_answer is not None else "not_answerable",
+                    },
+                    idem=idem,
+                )
+            )
+            return q.id
 
     def sync_clarifications(self, *, locale: str, idem_prefix: str) -> list[str]:
         """Record ``direction.clarified`` for every answered clarification question not recorded yet
@@ -623,7 +820,12 @@ class DirectionService:
         from orange_core.questions import QuestionService
 
         qs = QuestionService(self.ws)
-        lines = [f"# {t('explore.clarifications.title', locale)}", "", t("explore.clarifications.note", locale), ""]
+        lines = [
+            f"# {t('explore.clarifications.title', locale)}",
+            "",
+            t("explore.clarifications.note", locale),
+            "",
+        ]
         entries = sorted(self._state.clarifications.values(), key=lambda c: c.get("ts") or "")
         if not entries:
             lines += [t("explore.clarifications.none", locale), ""]
@@ -699,7 +901,9 @@ def render_scan_md(
         meta = ", ".join(str(x) for x in (w.get("year"), w.get("venue")) if x)
         cited = w.get("cited_by")
         extra = f"; {t('explore.scan.cited_by', locale, n=cited)}" if isinstance(cited, int) else ""
-        lines.append(f"- `{w.get('key')}` {w.get('title', '')}" + (f" ({meta}{extra})" if meta or extra else ""))
+        lines.append(
+            f"- `{w.get('key')}` {w.get('title', '')}" + (f" ({meta}{extra})" if meta or extra else "")
+        )
     lines.append("")
     if queries:
         lines += [f"## {t('explore.scan.queries', locale)}", ""]

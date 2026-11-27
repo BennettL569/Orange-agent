@@ -150,16 +150,27 @@ class JobHost:
         task.get_loop().call_soon_threadsafe(task.cancel)
         return True
 
-    async def stop_workflow(self, workflow_id: str) -> None:
+    async def stop_workflow(self, workflow_id: str, *, wait_s: float = 5.0) -> None:
         """Cancel a workflow in DBOS (terminal ``CANCELLED``) and stop its live execution now.
 
         DBOS cancellation alone only takes effect at the next step boundary (a ``recv`` keeps
-        waiting until its timeout), hence the task cancellation."""
+        waiting until its timeout), hence the task cancellation. Waits (up to ``wait_s``) until the
+        execution has ended, so that callers can write the job's state after it."""
         try:
             await DBOS.cancel_workflow_async(workflow_id)
         except Exception as exc:
             log.warning("cannot cancel workflow %s: %s", workflow_id, redact(str(exc))[:200])
-        self.cancel_task(workflow_id)
+        with self._tasks_lock:
+            task = self._tasks.get(workflow_id)
+        if not self.cancel_task(workflow_id) or task is None:
+            return
+        try:
+            same_loop = task.get_loop() is asyncio.get_running_loop()
+        except RuntimeError:
+            same_loop = False
+        if same_loop and wait_s > 0:
+            with contextlib.suppress(Exception):
+                await asyncio.wait({task}, timeout=wait_s)
 
     async def cancel_all_tasks(self, timeout_s: float = 5.0) -> None:
         """Shutdown: cancel every live execution; DBOS keeps them ``PENDING`` and recovers them."""

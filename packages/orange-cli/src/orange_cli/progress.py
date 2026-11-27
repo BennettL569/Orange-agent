@@ -1,6 +1,11 @@
 """Explore progress: the live job panel fed by ``job.progress`` / ``job.*`` SSE events
 (EXPLORE-PIPELINE.md §2 item 11: ``{round, max_rounds, phase, agents:[{role, activity}],
-points_added, points_dropped, spent, budget, open_questions}``)."""
+points_added, points_dropped, spent, budget, open_questions}``).
+
+Agent activities are localized in the interface language from the stable key
+(``explore.activity.<key>``): ``activity_key`` when the event carries one, else ``activity`` when it
+is a known key. Text that is not a key (older engines put the sentence, already translated in the
+agent language, into ``activity``) is shown as given."""
 
 from __future__ import annotations
 
@@ -13,11 +18,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from orange_cli.render import bar, fmt_num, job_state_label, money, num, role_label, styled_job_state
+from orange_cli.render import bar, cell, fmt_num, job_state_label, money, num, role_label, styled_job_state
 from orange_cli.sdk import TERMINAL_JOB_STATES
 from orange_cli.state import label, msg
 
-__all__ = ["JobView", "event_job_id", "render_job_line", "render_job_panel"]
+__all__ = ["JobView", "activity_label", "event_job_id", "render_job_line", "render_job_panel"]
 
 #: Job lifecycle events → state (``job.state_changed`` carries ``data.state`` instead).
 STATE_BY_EVENT = {
@@ -120,6 +125,18 @@ def _phase_label(phase: Any) -> str:
     return label(f"cli.phase.{phase}", str(phase)) if phase else "—"
 
 
+def activity_label(agent: Mapping[str, Any]) -> str:
+    """Localized activity of one ``progress.agents`` entry (see the module docstring)."""
+    key = agent.get("activity_key")
+    if isinstance(key, str) and key:
+        return label(f"explore.activity.{key}", key)
+    activity = agent.get("activity")
+    if not activity:
+        return ""
+    text = str(activity)
+    return label(f"explore.activity.{text}", text)
+
+
 def _spent_text(progress: Mapping[str, Any], currency: str | None) -> Text:
     spent = num(progress.get("spent"))
     budget = num(progress.get("budget"))
@@ -144,7 +161,7 @@ def render_job_panel(view: JobView) -> RenderableType:
     rnd = p.get("round")
     if rnd is not None:
         grid.add_row(msg("cli.explore.round"), f"{s_int(rnd)}/{s_int(p.get('max_rounds'))}")
-    grid.add_row(msg("cli.explore.phase"), _phase_label(p.get("phase")))
+    grid.add_row(msg("cli.explore.phase"), cell(_phase_label(p.get("phase"))))
     agents = [a for a in p.get("agents") or [] if isinstance(a, dict)]
     if agents:
         lines = Text()
@@ -152,9 +169,9 @@ def render_job_panel(view: JobView) -> RenderableType:
             if i:
                 lines.append("\n")
             lines.append(role_label(agent.get("role")), style="cyan")
-            activity = agent.get("activity")
+            activity = activity_label(agent)
             if activity:
-                lines.append(" — " + label(f"cli.activity.{activity}", str(activity)))
+                lines.append(" — " + activity)
         grid.add_row(msg("cli.explore.agents"), lines)
     added = p.get("points_added")
     dropped = p.get("points_dropped")
@@ -179,7 +196,7 @@ def render_job_panel(view: JobView) -> RenderableType:
     if view.error and view.error != problem:
         parts.append(Text(view.error, style="dim" if problem else style))
     title = msg("cli.explore.panel_title", kind=label(f"cli.job.kind.{view.kind}", view.kind), id=view.id)
-    return Panel(Group(*parts), title=title, title_align="left", expand=False)
+    return Panel(Group(*parts), title=cell(title), title_align="left", expand=False)
 
 
 def render_job_line(view: JobView) -> str:

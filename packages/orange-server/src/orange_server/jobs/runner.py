@@ -7,15 +7,20 @@ Lifecycle (:func:`jobs_lifespan`, entered by ``create_app``'s lifespan when jobs
    recovers the ``PENDING`` workflows of this executor and version on that loop by itself;
 2. reconcile in the background: job states for workflows that ended (or can never resume, e.g. an
    older workflow version) while the server was down, and orphan decisions;
-3. hourly inbox reminders (:mod:`.reminders`);
-4. on exit: cancel the live executions (they stay ``PENDING`` and are recovered next time), stop
+3. every time a workspace is opened (by a route or by a recovered workflow): answers already given
+   to questions of its waiting jobs are delivered again (an answer committed just before a crash may
+   never have been sent; delivery is idempotent per workflow), and orphaned jobs of the workspace
+   are told to look at their folder again;
+4. hourly inbox reminders (:mod:`.reminders`);
+5. on exit: cancel the live executions (they stay ``PENDING`` and are recovered next time), stop
    keep-awake helpers, ``DBOS.destroy()``.
 
 Jobs and workflow runs: a job (``J0003``, ``JobService``) has one or more DBOS workflow runs with ids
 ``<workspace_id>:<job_id>:<n>``. A pause while running is cooperative (``ctx.checkpoint()`` raises
-``JobPaused``); a pause/cancel while the job waits for an answer stops the run at once. ``resume``
-starts run ``n+1``, which continues from the persisted workspace state (the pipelines are written
-to pick up where the event log says they are).
+``JobPaused``); a pause/cancel while the job waits for an answer - or, orphaned, for the user's
+decision - stops the run at once. ``resume`` starts run ``n+1``, which continues from the persisted
+workspace state (the pipelines are written to pick up where the event log says they are); resuming
+an orphaned job whose execution still waits for the decision lets that execution continue instead.
 """
 
 from __future__ import annotations
@@ -30,10 +35,11 @@ from pathlib import Path
 from typing import Any
 
 from dbos import DBOS, SetWorkflowID
+from orange_core.clock import format_ts, utcnow
 from orange_core.errors import OrangeError
 from orange_core.events import Actor
-from orange_core.explore.jobs import InvalidJobTransition
-from orange_core.jobs import Control, JobInfo, JobState
+from orange_core.explore.jobs import InvalidJobTransition, JobAlreadyRunning
+from orange_core.jobs import Control, JobInfo, JobKind, JobState
 from orange_core.secrets import redact
 from starlette.concurrency import run_in_threadpool
 
@@ -59,11 +65,16 @@ from orange_server.jobs.workflows import (
     job_kind_enum,
     mark_running,
     normalize_params,
+    restore_from_orphan,
     set_state_if_changed,
+    settle_orphan,
     try_open_workspace,
 )
 
 __all__ = [
+    "REASON_LOST",
+    "REASON_START_FAILED",
+    "REASON_UPGRADED",
     "control_job",
     "decide_orphan",
     "deliver_answer",
@@ -71,12 +82,24 @@ __all__ = [
     "list_orphans",
     "reconcile_jobs",
     "reconcile_workspace",
+    "redeliver_answers",
     "start_job",
 ]
 
 log = logging.getLogger(__name__)
 
 _LIVE = ["PENDING", "ENQUEUED"]
+
+# Job ``reason`` values written here: stable error codes (``errors.<code>`` messages).
+REASON_LOST = "jobs.lost"
+REASON_START_FAILED = "jobs.start_failed"
+REASON_UPGRADED = "jobs.upgraded"
+_REASON_WORKFLOW = {
+    "ERROR": "jobs.workflow_error",
+    "MAX_RECOVERY_ATTEMPTS_EXCEEDED": "jobs.workflow_max_recovery_attempts_exceeded",
+}
+#: States whose jobs may have a workflow blocked on an answer (answers are re-delivered to them).
+_WAITING_STATES = frozenset({JobState.WAITING_INPUT, JobState.ORPHANED})
 
 
 # --- lifespan -------------------------------------------------------------------------------------
@@ -98,6 +121,7 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
 
     def on_open(ows: Any) -> None:
         host.watch_workspace(ows.workspace)
+        _workspace_opened(host, ows)
 
     if isinstance(hooks, list):
         hooks.append(on_open)
@@ -112,6 +136,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         uninstall_host(host)
         app_state.on_answer = _noop_answer
         raise
+    for ows in _opened(app_state):
+        _workspace_opened(host, ows)
     _spawn(host, reconcile_jobs(host), "reconcile")
     if reminders:
         from orange_server.jobs.reminders import reminder_loop
@@ -158,11 +184,71 @@ def _spawn(host: JobHost, coro: Any, name: str) -> None:
     task.add_done_callback(host.background.discard)
 
 
+def _workspace_opened(host: JobHost, ows: Any) -> None:
+    """A workspace was opened (any thread, possibly inside a workflow's gate): wake its orphaned
+    jobs (their folder is reachable now), settle abandoned ones and re-deliver answers to its
+    waiting jobs (in the background)."""
+    if host.shutting_down:
+        return
+    try:
+        for entry in OrphanRegistry(host.home).for_workspace(ows.id):
+            host.signal_orphan(ows.id, entry.job_id)
+    except Exception as exc:
+        log.warning("cannot read the orphaned jobs of %s: %s", ows.id, redact(str(exc))[:200])
+    host.submit(_after_open(host, ows))
+
+
+async def _after_open(host: JobHost, ows: Any) -> None:
+    try:
+        entries = await run_in_threadpool(OrphanRegistry(host.home).for_workspace, ows.id)
+        for entry in entries:
+            if entry.decision == "abandon" and not await _live_runs(ows.id, entry.job_id):
+                await run_in_threadpool(_settle_abandoned, host, ows, entry.job_id)
+    except Exception as exc:
+        log.warning("cannot settle the abandoned jobs of %s: %s", ows.id, redact(str(exc))[:200])
+    await redeliver_answers(host, ows)
+
+
 def deliver_answer(workspace: Any, question: Any) -> None:
     """Module-level form of ``AppState.on_answer`` (no-op when jobs are not running)."""
     host = get_host()
     if host is not None:
         host.deliver_answer(workspace, question)
+
+
+async def redeliver_answers(host: JobHost, ows: Any, job_ids: list[str] | None = None) -> int:
+    """Send the answers of answered questions again to the waiting jobs of ``ows`` (all jobs in
+    ``waiting_input`` / ``orphaned``, or ``job_ids``); returns the number of messages sent.
+
+    The answer route commits first and sends the DBOS message afterwards; a crash (or shutdown) in
+    between leaves a recovered workflow waiting for a message that never comes. Re-sending is safe:
+    the idempotency key ``answer:<qid>`` is scoped per destination workflow."""
+    if host.shutting_down or not dbos_setup.is_launched():
+        return 0
+
+    def collect() -> list[tuple[Any, list[str]]]:
+        from orange_core.questions import QuestionStatus
+
+        wanted = job_ids
+        if wanted is None:
+            wanted = [j.id for j in ows.jobs.list() if j.state in _WAITING_STATES]
+        out: list[tuple[Any, list[str]]] = []
+        for job_id in wanted:
+            for q in ows.questions.list(QuestionStatus.ANSWERED, job_id=job_id):
+                answer = q.to_job_answer()
+                if answer is not None:
+                    out.append((answer, [job_id]))
+        return out
+
+    try:
+        pending = await run_in_threadpool(collect)
+    except Exception as exc:
+        log.warning("cannot collect the answers of %s: %s", ows.id, redact(str(exc))[:200])
+        return 0
+    sent = 0
+    for answer, targets in pending:
+        sent += await host.deliver_answer_async(ows.id, answer, targets)
+    return sent
 
 
 # --- start ----------------------------------------------------------------------------------------
@@ -196,21 +282,38 @@ async def _launch_run(host: JobHost, ows: Any, job: JobInfo, run: int) -> str:
     return wf_id
 
 
+def _refuse_beside_orphaned_exploration(ows: Any) -> None:
+    """The core refuses a second *active* exploration; an orphaned one counts too (it continues
+    when the user resumes it)."""
+    orphaned = ows.jobs.list(JobKind.EXPLORE, JobState.ORPHANED)
+    if orphaned:
+        raise JobAlreadyRunning(
+            f"exploration {orphaned[0].id} is still {JobState.ORPHANED.value}",
+            details={"job_id": orphaned[0].id, "state": JobState.ORPHANED.value},
+        )
+
+
 async def start_job(
     state: Any, ows: Any, kind: str, params: dict[str, Any] | None = None, *, actor: Actor | None = None
 ) -> JobInfo:
     """Create job ``kind`` in ``ows`` and start its durable workflow.
 
     Raises ``jobs.invalid_kind`` / ``jobs.invalid_params`` (422), ``job.already_running`` (409, from
-    ``JobService.create``) for a second active exploration, ``jobs.unavailable`` (503) when DBOS is
-    not running."""
+    ``JobService.create``) for a second active (or orphaned) exploration, ``jobs.unavailable`` (503)
+    when DBOS is not running."""
     host = require_host()
     job_kind = job_kind_enum(kind)
     clean = normalize_params(kind, params)
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
-        job = await run_in_threadpool(lambda: ows.jobs.create(job_kind, clean, actor=actor))
+
+        def create() -> JobInfo:
+            if job_kind is JobKind.EXPLORE:
+                _refuse_beside_orphaned_exploration(ows)
+            return ows.jobs.create(job_kind, clean, actor=actor)
+
+        job = await run_in_threadpool(create)
         key = (ows.id, job.id)
         host.starting.add(key)
         try:
@@ -223,7 +326,7 @@ async def start_job(
                 ows,
                 job.id,
                 JobState.FAILED,
-                reason="start_failed",
+                reason=REASON_START_FAILED,
                 error=_short(exc),
             )
             raise
@@ -246,16 +349,23 @@ async def control_job(
 ) -> JobInfo:
     """``pause`` | ``resume`` | ``cancel`` a job (see the module docstring); returns the job.
 
+    Orphaned jobs (an entry in ``jobs_orphaned.json``; the route resolved the workspace, so its
+    folder is reachable again): ``cancel`` stops the waiting execution and cancels the job;
+    ``pause`` stops it and pauses the job (refused once the job shows ``orphaned``: resume or cancel
+    it); ``resume`` lets the waiting execution continue the recorded run, or starts a new run when
+    nothing waits any more.
+
     Refusals raise ``job.invalid_transition`` (409); an unknown job ``job.not_found`` (404)."""
     host = require_host()
     actor = actor or Actor.user("api")
     job = await run_in_threadpool(ows.jobs.get, job_id)
+    orphan = await run_in_threadpool(OrphanRegistry(host.home).get, ows.id, job_id)
     if action == "pause":
-        await _pause(host, ows, job, actor)
+        await _pause(host, ows, job, actor, orphan)
     elif action == "cancel":
-        await _cancel(host, ows, job, actor)
+        await _cancel(host, ows, job, actor, orphan)
     elif action == "resume":
-        await _resume(host, ows, job, actor)
+        await _resume(host, ows, job, actor, orphan)
     else:
         raise InvalidJobTransition(f"unknown job action {action!r}", details={"action": action})
     return await run_in_threadpool(ows.jobs.get, job_id)
@@ -272,25 +382,46 @@ async def _stop_live_runs(host: JobHost, ows: Any, job_id: str) -> None:
         await host.stop_workflow(wf.workflow_id)
 
 
-async def _pause(host: JobHost, ows: Any, job: JobInfo, actor: Actor) -> None:
-    if job.state not in (JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT):
+def _finish_stopped(host: JobHost, ows: Any, job_id: str, state: JobState, reason: str) -> None:
+    """After the runs were stopped: drop a stale orphan entry and write the job's state."""
+    with host.job_lock(ows.id, job_id):
+        OrphanRegistry(host.home).remove(ows.id, job_id)
+        set_state_if_changed(host, ows, job_id, state, reason=reason)
+    if state == JobState.CANCELLED:
+        try:
+            ows.questions.cancel_open("job cancelled", SYSTEM_ACTOR, job_id=job_id)
+        except Exception as exc:
+            log.warning("cannot release the questions of job %s: %s", job_id, redact(str(exc))[:200])
+
+
+_PAUSABLE = frozenset({JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT})
+
+
+async def _pause(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: OrphanEntry | None) -> None:
+    if job.state not in _PAUSABLE:
         raise _refuse("only a running job can be paused", job, "pause")
 
     def request() -> JobState:
+        # under the job lock: an orphaned job's execution either shows it as orphaned first (then
+        # the pause is refused: resume or cancel it) or sees this request and leaves the state alone
         with host.job_lock(ows.id, job.id):
+            current = ows.jobs.get(job.id)
+            if current.state not in _PAUSABLE:
+                raise _refuse("only a running job can be paused", current, "pause")
             ows.jobs.request_control(job.id, Control.PAUSE, actor=actor)
             return ows.jobs.get(job.id).state
 
     current = await run_in_threadpool(request)
     live = host.live_workflow_ids_for(ows.id, job.id)
-    if current == JobState.WAITING_INPUT or (current == JobState.RUNNING and not live):
-        # Blocked on an answer (or nothing executes it): stop the run now; resume starts a new one.
+    if orphan is not None or current == JobState.WAITING_INPUT or (current == JobState.RUNNING and not live):
+        # Blocked on an answer or on the orphan decision (or nothing executes it): stop the run now;
+        # resume starts a new one.
         await _stop_live_runs(host, ows, job.id)
-        await run_in_threadpool(set_state_if_changed, host, ows, job.id, JobState.PAUSED, reason="user")
+        await run_in_threadpool(_finish_stopped, host, ows, job.id, JobState.PAUSED, "user")
     # running / pending: cooperative, the next ctx.checkpoint() raises JobPaused
 
 
-async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor) -> None:
+async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: OrphanEntry | None) -> None:
     if job.state in TERMINAL_STATES:
         raise _refuse("the job has already ended", job, "cancel")
 
@@ -300,50 +431,80 @@ async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor) -> None:
             return ows.jobs.get(job.id).state
 
     current = await run_in_threadpool(request)
-    if current in (JobState.RUNNING, JobState.PENDING) and host.live_workflow_ids_for(ows.id, job.id):
-        return  # cooperative: the next ctx.checkpoint() raises JobCancelled
+    cooperative = current in (JobState.RUNNING, JobState.PENDING) and host.live_workflow_ids_for(
+        ows.id, job.id
+    )
+    if cooperative and orphan is None:
+        return  # the next ctx.checkpoint() raises JobCancelled
+    # waiting for an answer / for the orphan decision, paused, or nothing executes it: stop now
     await _stop_live_runs(host, ows, job.id)
-    OrphanRegistry(host.home).remove(ows.id, job.id)
-
-    def finish() -> None:
-        set_state_if_changed(host, ows, job.id, JobState.CANCELLED, reason="user")
-        try:
-            ows.questions.cancel_open("job cancelled", SYSTEM_ACTOR, job_id=job.id)
-        except Exception as exc:
-            log.warning("cannot release the questions of job %s: %s", job.id, redact(str(exc))[:200])
-
-    await run_in_threadpool(finish)
+    await run_in_threadpool(_finish_stopped, host, ows, job.id, JobState.CANCELLED, "user")
 
 
-async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor) -> None:
-    if await run_in_threadpool(OrphanRegistry(host.home).get, ows.id, job.id) is not None:
-        await decide_orphan(host.state, ows.id, job.id, "resume")
-        return
+async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: OrphanEntry | None) -> None:
+    if orphan is not None:
+        if await _live_runs(ows.id, job.id):
+            # its execution waits for the decision: continue the recorded run (nothing runs twice)
+            await _resume_orphan_waiter(host, ows, job.id)
+            return
+        # nothing waits for the decision any more: a new run continues from the persisted state
+        await run_in_threadpool(OrphanRegistry(host.home).remove, ows.id, job.id)
+        job = await run_in_threadpool(ows.jobs.get, job.id)
     control = await run_in_threadpool(ows.jobs.control_of, job.id)
     if job.state in (JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT):
         if control == Control.PAUSE:  # withdraw a pause that was not honoured yet
             await run_in_threadpool(lambda: ows.jobs.request_control(job.id, Control.RUN, actor=actor))
             return
         raise _refuse("the job is already running", job, "run")
-    if job.state != JobState.PAUSED:
+    resumable = frozenset({JobState.PAUSED, JobState.ORPHANED})
+    if job.state not in resumable:
         raise _refuse("only a paused job can be resumed", job, "run")
-    if await _live_runs(ows.id, job.id):
-        raise _refuse("the job is still stopping; try again in a moment", job, "run")
+    key = (ows.id, job.id)
     async with host.start_lock(ows.id):
-        # ``run`` bumps the job's ``resumes`` counter: the new run's idempotency keys differ from the
-        # previous attempt's, while its pipeline continues from the persisted state.
-        await run_in_threadpool(lambda: ows.jobs.request_control(job.id, Control.RUN, actor=actor))
-        # running right away (clients see the resume take effect); the new run continues from here
-        await run_in_threadpool(mark_running, host, ows, job.id, only_from=frozenset({JobState.PAUSED}))
-        run = await _next_run(ows.id, job.id)
+        host.starting.add(key)  # the reconciliation leaves the job alone meanwhile
         try:
-            await _launch_run(host, ows, job, run)
-        except Exception:
-            log.exception("cannot start run %d of job %s", run, job.id)
-            await run_in_threadpool(
-                set_state_if_changed, host, ows, job.id, JobState.PAUSED, reason="start_failed"
-            )
-            raise
+            job = await run_in_threadpool(ows.jobs.get, job.id)
+            if job.state not in resumable:
+                raise _refuse("only a paused job can be resumed", job, "run")
+            if await _live_runs(ows.id, job.id) or host.live_workflow_ids_for(ows.id, job.id):
+                raise _refuse("the job is still stopping; try again in a moment", job, "run")
+            # ``run`` bumps the job's ``resumes`` counter: the new run's idempotency keys differ from
+            # the previous attempt's, while its pipeline continues from the persisted state.
+            await run_in_threadpool(lambda: ows.jobs.request_control(job.id, Control.RUN, actor=actor))
+            # running right away (clients see the resume take effect); the new run continues from here
+            await run_in_threadpool(mark_running, host, ows, job.id, only_from=resumable)
+            run = await _next_run(ows.id, job.id)
+            try:
+                await _launch_run(host, ows, job, run)
+            except Exception:
+                log.exception("cannot start run %d of job %s", run, job.id)
+                await run_in_threadpool(
+                    set_state_if_changed, host, ows, job.id, JobState.PAUSED, reason=REASON_START_FAILED
+                )
+                raise
+        finally:
+            host.starting.discard(key)
+
+
+async def _resume_orphan_waiter(host: JobHost, ows: Any, job_id: str) -> OrphanEntry | None:
+    """Resume an orphaned job whose execution waits in the gate (its folder is reachable): restore
+    the state it had before and drop the entry (clients see the resume at once), then wake the
+    execution - finding no entry and a reachable folder, it continues the recorded run."""
+    registry = OrphanRegistry(host.home)
+
+    def apply() -> OrphanEntry | None:
+        with host.job_lock(ows.id, job_id):
+            entry = registry.get(ows.id, job_id)
+            if entry is None:
+                return None
+            restore_from_orphan(host, ows, job_id, entry)
+            registry.remove(ows.id, job_id)
+            return entry.model_copy(update={"decision": "resume", "decided_at": format_ts(utcnow())})
+
+    entry = await run_in_threadpool(apply)
+    host.signal_orphan(ows.id, job_id)
+    await redeliver_answers(host, ows, [job_id])
+    return entry
 
 
 # --- orphans --------------------------------------------------------------------------------------
@@ -356,7 +517,10 @@ def list_orphans(state: Any) -> list[OrphanEntry]:
 async def decide_orphan(state: Any, workspace_id: str, job_id: str, decision: str) -> OrphanEntry:
     """Record the user's decision for an orphaned job and wake its waiting execution.
 
-    ``resume`` requires the workspace to be reachable again (``jobs.workspace_unreachable`` 409)."""
+    ``resume`` requires the workspace to be reachable again (``jobs.workspace_unreachable`` 409); it
+    continues the waiting execution, or starts a new run when nothing waits any more. ``abandon``
+    ends the waiting execution; the job is cancelled now if the workspace is reachable, else as soon
+    as it is."""
     host = require_host()
     registry = OrphanRegistry(host.home)
     entry = registry.get(workspace_id, job_id)
@@ -366,29 +530,32 @@ async def decide_orphan(state: Any, workspace_id: str, job_id: str, decision: st
         )
     if decision not in ("resume", "abandon"):
         raise InvalidJobTransition("decision must be resume or abandon", details={"decision": decision})
+    ows = await run_in_threadpool(try_open_workspace, host, workspace_id, entry.workspace_path)
     if decision == "resume":
-        ows = await run_in_threadpool(try_open_workspace, host, workspace_id, entry.workspace_path)
         if ows is None:
             raise WorkspaceUnreachable(
                 "the workspace folder is still not reachable",
                 details={"workspace_id": workspace_id, "path": entry.workspace_path},
             )
-    updated = registry.decide(workspace_id, job_id, decision)  # type: ignore[arg-type]
-    host.signal_orphan(workspace_id, job_id)
-    live = await _live_runs(workspace_id, job_id)
-    if not live and decision == "abandon":
-        # No execution is waiting (e.g. it was cancelled): settle when the workspace is reachable.
-        ows = await run_in_threadpool(try_open_workspace, host, workspace_id, entry.workspace_path)
-        if ows is not None:
-            await run_in_threadpool(_settle_abandoned, host, ows, job_id)
+        if await _live_runs(workspace_id, job_id):
+            updated = await _resume_orphan_waiter(host, ows, job_id)
+            return updated or entry.model_copy(update={"decision": "resume"})
+        job = await run_in_threadpool(ows.jobs.get, job_id)
+        await _resume(host, ows, job, Actor.user("api"), entry)
+        return entry.model_copy(update={"decision": "resume"})
+    updated = registry.decide(workspace_id, job_id, "abandon")
+    if ows is not None:
+        # reachable: stop the waiting execution and settle now
+        await _stop_live_runs(host, ows, job_id)
+        await run_in_threadpool(settle_orphan, host, ows, job_id, "abandon")
+    else:
+        host.signal_orphan(workspace_id, job_id)  # the execution ends; settled once reachable
     assert updated is not None
     return updated
 
 
 def _settle_abandoned(host: JobHost, ows: Any, job_id: str) -> None:
-    from orange_server.jobs.workflows import _settle_orphan
-
-    _settle_orphan(host, ows, job_id, "abandon")
+    settle_orphan(host, ows, job_id, "abandon")
 
 
 # --- reconcile ------------------------------------------------------------------------------------
@@ -404,7 +571,7 @@ async def reconcile_jobs(host: JobHost) -> None:
     await asyncio.sleep(0)  # let the lifespan finish first
     try:
         workflows = await DBOS.list_workflows_async(
-            name=list(WORKFLOW_NAMES.values()), load_input=True, load_output=True
+            name=list(WORKFLOW_NAMES.values()), load_input=True, load_output=False
         )
     except Exception as exc:
         log.warning("job reconciliation skipped: %s", redact(str(exc))[:200])
@@ -425,6 +592,7 @@ async def reconcile_jobs(host: JobHost) -> None:
             paths.setdefault(ws_id, str(inputs["args"][1]))  # type: ignore[index]
     # A run that returned (SUCCESS) wrote its final job state before returning, and live runs of this
     # version are being recovered by DBOS: only workspaces with other runs (or orphans) need a look.
+    # The snapshot only selects workspaces; each job is reconciled against fresh data.
     attention = {
         ws_id
         for (ws_id, _), wf in latest.items()
@@ -442,8 +610,7 @@ async def reconcile_jobs(host: JobHost) -> None:
         try:
             ows = await run_in_threadpool(try_open_workspace, host, ws_id, path)
             if ows is not None:
-                runs = {job: wf for (w, job), wf in latest.items() if w == ws_id}
-                await reconcile_workspace(host, ows, runs)
+                await reconcile_workspace(host, ows)
         except Exception as exc:
             log.warning("job reconciliation of %s failed: %s", ws_id, redact(str(exc))[:200])
 
@@ -455,9 +622,13 @@ async def reconcile_workspace(host: JobHost, ows: Any, runs: dict[str, Any] | No
     * latest run ``CANCELLED`` -> paused if a pause was requested, else cancelled;
     * latest run ``SUCCESS`` -> the state the run reported;
     * latest run ``PENDING`` but from another workflow version (never recovered) -> the run is
-      cancelled and the job paused (reason ``upgrade``; resume starts a new run);
-    * no run at all for an active job -> failed (reason ``lost``);
+      cancelled and the job paused (reason ``jobs.upgraded``; resume starts a new run);
+    * no run at all for an active job -> failed (reason ``jobs.lost``);
     * orphan entries of this workspace whose decision is ``abandon`` -> cancelled.
+
+    Each job is handled under the workspace's start lock (serialised with starts and resumes) with a
+    fresh job state and run list; jobs being started or with a live execution are left alone, and
+    the state is only written if it did not change meanwhile. ``runs`` is ignored (kept for callers).
     """
     if ows.id in host.reconciled:
         return
@@ -467,24 +638,60 @@ async def reconcile_workspace(host: JobHost, ows: Any, runs: dict[str, Any] | No
         if entry.decision == "abandon" and not await _live_runs(ows.id, entry.job_id):
             await run_in_threadpool(_settle_abandoned, host, ows, entry.job_id)
     jobs = await run_in_threadpool(ows.jobs.list)
-    for job in jobs:
-        if job.state in TERMINAL_STATES or (ows.id, job.id) in host.starting:
+    for listed in jobs:
+        if listed.state in TERMINAL_STATES:
             continue
-        wf = (runs or {}).get(job.id)
-        if wf is None:
+        async with host.start_lock(ows.id):
+            if (ows.id, listed.id) in host.starting or host.live_workflow_ids_for(ows.id, listed.id):
+                continue
+            job = await run_in_threadpool(ows.jobs.get, listed.id)
+            if job.state in TERMINAL_STATES:
+                continue
             found = await DBOS.list_workflows_async(
                 workflow_id_prefix=workflow_prefix(ows.id, job.id), load_input=False, load_output=True
             )
             found = [w for w in found if parse_workflow_id(w.workflow_id)]
             wf = max(found, key=lambda w: parse_workflow_id(w.workflow_id)[2], default=None)  # type: ignore[index]
-        await _reconcile_job(host, ows, job, wf)
+            if wf is not None and job.workflow_id and job.workflow_id != wf.workflow_id:
+                continue  # a newer run is being attached right now
+            await _reconcile_job(host, ows, job, wf)
+
+
+def _apply_if_unchanged(
+    host: JobHost,
+    ows: Any,
+    job: JobInfo,
+    target: JobState,
+    *,
+    reason: str | None = None,
+    error: str | None = None,
+) -> bool:
+    """Write ``target`` only if the job is still in the state the reconciliation decided on and no
+    execution of it is live (serialised with the workflows' own bookkeeping)."""
+    with host.job_lock(ows.id, job.id):
+        try:
+            current = ows.jobs.get(job.id)
+        except Exception:
+            return False
+        if current.state != job.state or current.workflow_id != job.workflow_id:
+            return False
+        if host.live_workflow_ids_for(ows.id, job.id):
+            return False
+        return set_state_if_changed(host, ows, job.id, target, reason=reason, error=error)
 
 
 async def _reconcile_job(host: JobHost, ows: Any, job: JobInfo, wf: Any) -> None:
     if wf is None:
         if job.state in (JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT):
             await run_in_threadpool(
-                set_state_if_changed, host, ows, job.id, JobState.FAILED, reason="lost", error="jobs.lost"
+                lambda: _apply_if_unchanged(
+                    host,
+                    ows,
+                    job,
+                    JobState.FAILED,
+                    reason=REASON_LOST,
+                    error="no background run exists for this job (it was interrupted before it started)",
+                )
             )
         return
     status = str(wf.status)
@@ -496,29 +703,32 @@ async def _reconcile_job(host: JobHost, ows: Any, job: JobInfo, wf: Any) -> None
             with contextlib.suppress(Exception):
                 await DBOS.cancel_workflow_async(wf.workflow_id)
             await run_in_threadpool(
-                set_state_if_changed, host, ows, job.id, JobState.PAUSED, reason="upgrade"
+                lambda: set_state_if_changed(host, ows, job.id, JobState.PAUSED, reason=REASON_UPGRADED)
             )
         return
     if job.state == JobState.PAUSED:
         return
-    if status in ("ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"):
+    if status in _REASON_WORKFLOW:
         await run_in_threadpool(
-            set_state_if_changed,
-            host,
-            ows,
-            job.id,
-            JobState.FAILED,
-            reason="error",
-            error=f"jobs.workflow_{status.lower()}",
+            lambda: _apply_if_unchanged(
+                host,
+                ows,
+                job,
+                JobState.FAILED,
+                reason=_REASON_WORKFLOW[status],
+                error=f"the background run ended with status {status}",
+            )
         )
     elif status == "CANCELLED":
         control = await run_in_threadpool(ows.jobs.control_of, job.id)
         target = JobState.PAUSED if control == Control.PAUSE else JobState.CANCELLED
-        await run_in_threadpool(set_state_if_changed, host, ows, job.id, target, reason="user")
+        await run_in_threadpool(lambda: _apply_if_unchanged(host, ows, job, target, reason="user"))
     elif status == "SUCCESS":
         output = wf.output if isinstance(wf.output, dict) else {}
         try:
             target = JobState(output.get("state") or JobState.COMPLETED.value)
         except ValueError:
             target = JobState.COMPLETED
-        await run_in_threadpool(set_state_if_changed, host, ows, job.id, target, reason=output.get("reason"))
+        await run_in_threadpool(
+            lambda: _apply_if_unchanged(host, ows, job, target, reason=output.get("reason"))
+        )

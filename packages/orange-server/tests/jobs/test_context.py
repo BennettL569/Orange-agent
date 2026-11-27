@@ -310,3 +310,88 @@ async def test_parallel_steps_replay_deterministically_after_a_restart(tmp_path:
         handle = await DBOS.retrieve_workflow_async("ctx-par-1")
         assert await asyncio.wait_for(handle.get_result(), 10) == [0, 10, 20, "tail", "go"]
     assert sorted(PARALLEL_RUNS) == ["w0", "w1", "w2"]  # nothing ran twice
+
+
+# --- the decision to honour a pause / cancel instead of waiting is recorded (replay-safe) -------------
+
+DECISION: dict[str, Any] = {}
+
+
+@DBOS.workflow(name="test.ctx.wait_decision")
+async def decision_wf() -> list[str]:
+    """``on_waiting`` reads non-durable state; after a pause the workflow records more steps and then
+    blocks (the server dies there). A recovered execution must take the same path."""
+    out: list[str] = []
+    ctx = _ctx(on_waiting=lambda q, n: DECISION["control"], read_answer=lambda q: {"status": "open"})
+    try:
+        await ctx.wait_for_answer("Q0200")
+        out.append("answered")
+    except JobPaused:
+        out.append("paused")
+        await ctx.step("explore:paused", lambda: "state written")
+
+        async def report() -> str:
+            if DECISION.get("hold"):
+                await asyncio.Event().wait()  # never set: the process "dies" here
+            return "report"
+
+        out.append(await ctx.step("explore:report:paused", report))
+    except JobCancelled:
+        out.append("cancelled")
+    return out
+
+
+async def test_wait_decision_is_recorded_and_replayed_after_a_restart(tmp_path: Any) -> None:
+    from orange_server.jobs import dbos_setup
+
+    db = tmp_path / "decision.sqlite"
+    DECISION.update(control="pause", hold=True)
+    with dbos_setup.fresh_dbos(db, polling_interval_s=0.02):
+        with SetWorkflowID("ctx-decision-1"):
+            await DBOS.start_workflow_async(decision_wf)
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            steps = await DBOS.list_workflow_steps_async("ctx-decision-1")
+            if any(s["function_name"] == "explore:paused" for s in steps):
+                break
+        await asyncio.sleep(0.05)  # now blocked in the report step
+        names = [s["function_name"] for s in steps]
+        assert names == ["answer:Q0200:1:check:0", "explore:paused"]
+        assert steps[0]["output"] == {"status": "open", "control": "pause"}
+        for task in list(asyncio.all_tasks()):
+            if task is not asyncio.current_task() and "decision_wf" in repr(task.get_coro()):
+                task.cancel()
+        await asyncio.sleep(0.05)
+
+    # The pause request is gone now (e.g. the job state changed): the recovered execution must still
+    # follow the recorded decision instead of waiting (which would hit the recorded 'explore:paused'
+    # step where DBOS expects 'DBOS.recv' -> DBOSUnexpectedStepError).
+    DECISION.update(control=None, hold=False)
+    with dbos_setup.fresh_dbos(db, polling_interval_s=0.02):
+        handle = await DBOS.retrieve_workflow_async("ctx-decision-1")
+        assert await asyncio.wait_for(handle.get_result(), 10) == ["paused", "report"]
+        steps = await DBOS.list_workflow_steps_async("ctx-decision-1")
+        assert [s["function_name"] for s in steps] == [
+            "answer:Q0200:1:check:0",
+            "explore:paused",
+            "explore:report:paused",
+        ]
+
+
+async def test_on_waiting_may_return_the_control_to_honour(dbos_fresh: Any) -> None:
+    DECISION.update(control="cancel", hold=False)
+    with SetWorkflowID("ctx-decision-2"):
+        assert await decision_wf() == ["cancelled"]
+    steps = await DBOS.list_workflow_steps_async("ctx-decision-2")
+    assert steps[0]["output"] == {"status": "open", "control": "cancel"}
+    # a control value that is not pause / cancel means: wait
+    DECISION.update(control="run")
+    with SetWorkflowID("ctx-decision-3"):
+        handle = await DBOS.start_workflow_async(decision_wf)
+    await asyncio.sleep(0.2)
+    await DBOS.send_async(
+        "ctx-decision-3",
+        answer_message(Answer(question_id="Q0200", answer="ok")),
+        topic=answer_topic("Q0200"),
+    )
+    assert await asyncio.wait_for(handle.get_result(), 5) == ["answered"]

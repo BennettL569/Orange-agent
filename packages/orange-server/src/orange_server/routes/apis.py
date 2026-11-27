@@ -11,7 +11,7 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body
-from orange_core.config import ApiConfig
+from orange_core.config import ApiConfig, AppConfig
 from orange_core.errors import NotFoundError, ValidationFailed
 from orange_core.models.providers import validate_base_url
 from pydantic import BaseModel, Field
@@ -125,8 +125,10 @@ def save_api(state: StateDep, body: Annotated[SaveApiRequest, Body()]) -> dict[s
     """Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed)."""
     if not _ID_RE.match(body.id):
         raise ValidationFailed("API ids are lower-case letters, digits, '-' and '_'", details={"field": "id"})
-    with state._config_lock:  # read-modify-write of config.toml
-        existing = state.app_config.apis.get(body.id)
+    saved: dict[str, ApiConfig] = {}
+
+    def edit(current: AppConfig) -> AppConfig:  # read-modify-write of config.toml as it is on disk
+        existing = current.apis.get(body.id)
         kind = (body.kind or (existing.kind if existing else None) or body.id).strip().lower()
         mailto = body.mailto.strip() if body.mailto is not None else (existing.mailto if existing else None)
         mailto = mailto or None
@@ -156,8 +158,11 @@ def save_api(state: StateDep, body: Annotated[SaveApiRequest, Body()]) -> dict[s
             raise ValidationFailed(str(exc), details={"api": body.id}) from None
         if new_key and key_ref is not None:
             state.secrets.set(key_ref, new_key)
-        apis = {**state.app_config.apis, body.id: cfg}
-        state.update_app_config(state.app_config.model_copy(update={"apis": apis}))
+        saved["cfg"] = cfg
+        return current.model_copy(update={"apis": {**current.apis, body.id: cfg}})
+
+    state.edit_app_config(edit)
+    cfg = saved["cfg"]
     return api_json(state, body.id, cfg)
 
 

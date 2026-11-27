@@ -254,11 +254,16 @@ class _Uvicorn(uvicorn.Server):
     """
 
     def __init__(
-        self, config: uvicorn.Config, on_started: Callable[[], None], on_shutdown: Callable[[], None]
+        self,
+        config: uvicorn.Config,
+        on_started: Callable[[], None],
+        on_shutdown: Callable[[], None],
+        on_stopping: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(config)
         self._on_started = on_started
         self._on_shutdown = on_shutdown
+        self._on_stopping = on_stopping
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets)
@@ -266,6 +271,11 @@ class _Uvicorn(uvicorn.Server):
             self._on_started()
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        if self._on_stopping is not None:  # end long-lived responses (SSE) before uvicorn waits for them
+            try:
+                self._on_stopping()
+            except Exception:
+                log.exception("shutdown notification failed")
         try:
             await super().shutdown(sockets)
         finally:
@@ -389,11 +399,16 @@ class OrangeServer:
         if self.app is None:
             self.prepare()
         sockets = [s for s in (self._tcp, self._unix) if s is not None]
-        self._server = _Uvicorn(self._config(), self._write_info, self.cleanup)
+        self._server = _Uvicorn(self._config(), self._write_info, self.cleanup, self._begin_shutdown)
         try:
             await self._server.serve(sockets=sockets)
         finally:
             self.cleanup()
+
+    def _begin_shutdown(self) -> None:
+        begin = getattr(getattr(self.app.state, "orange", None), "begin_shutdown", None)
+        if callable(begin):
+            begin()
 
     def run(self) -> None:
         asyncio.run(self.serve())
@@ -553,7 +568,9 @@ def server_status(home: Path, *, probe: bool = True) -> dict[str, Any]:
         import httpx
 
         try:
-            response = httpx.get(f"{url}/api/version", timeout=3.0)
+            # trust_env=False: a proxy from the environment (HTTP_PROXY, system settings) must never
+            # see — or break — this loopback request
+            response = httpx.get(f"{url}/api/version", timeout=3.0, trust_env=False)
             out["reachable"] = response.status_code == 200
         except httpx.HTTPError:
             out["reachable"] = False

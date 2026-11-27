@@ -21,17 +21,20 @@ silently accepted).
 
 Waiting for answers
 -------------------
-``wait_for_answer(qid)`` first checks (in a step) whether the question is already answered or was
-cancelled, then loops on ``DBOS.recv_async(topic="answer:<qid>")`` in chunks of
-:data:`RECV_CHUNK_S`, re-checking the inbox after every chunk (a fallback for answers whose message
-was lost, e.g. given while the delivery hook was not installed). Every recorded ``recv`` and check
+``wait_for_answer(qid)`` first checks (in the step ``answer:<qid>:<n>:check:0``) whether the
+question is already answered or was cancelled, then loops on
+``DBOS.recv_async(topic="answer:<qid>")`` in chunks of :data:`RECV_CHUNK_S`, re-checking the inbox
+after every chunk (a fallback for answers whose message was lost). Every recorded ``recv`` and check
 is replayed from the database, so the step sequence is deterministic.
 
-The bookkeeping callbacks (``on_waiting`` / ``on_resumed``: job state ``waiting_input`` and back) run
-*outside* steps, in a worker thread, and must be idempotent ("set the state only if different");
-keeping them out of the step sequence means they can never break a replay. ``on_waiting`` may raise
-:class:`~orange_core.jobs.JobPaused` / :class:`~orange_core.jobs.JobCancelled` to honour a pause /
-cancel requested just before the job started to wait (other exceptions are logged and ignored).
+``on_waiting`` (job state ``waiting_input``) runs **inside** the first check step, so its decision
+is recorded: it returns the control to honour instead of waiting (``"pause"`` / ``"cancel"``, or
+raises :class:`~orange_core.jobs.JobPaused` / :class:`~orange_core.jobs.JobCancelled`), the step
+records ``{"status": "open", "control": ...}`` and ``wait_for_answer`` raises from the *recorded*
+value - a recovered execution takes exactly the same path (a decision made outside the step sequence
+would be skipped on replay and the next recorded step would no longer match). ``on_waiting`` must be
+idempotent (the step is at-least-once). ``on_resumed`` (back to ``running``) runs outside steps, in a
+worker thread, and can never change the step sequence (its exceptions are logged and ignored).
 """
 
 from __future__ import annotations
@@ -155,8 +158,10 @@ class DbosJobContext:
         job_id / workspace_id: identity (``J0001`` / workspace UUID).
         read_control: sync callable returning the requested control (``JobService.control_of``).
         read_answer: sync callable ``qid -> AnswerStatus`` (inbox lookup).
-        on_waiting / on_resumed: sync, idempotent bookkeeping ``(question_id, n)`` around a wait;
-            ``on_waiting`` may raise ``JobPaused`` / ``JobCancelled``.
+        on_waiting: sync, idempotent ``(question_id, n) -> control | None`` run inside the first
+            check step of a new wait; returning ``"pause"`` / ``"cancel"`` (or raising ``JobPaused`` /
+            ``JobCancelled``) ends the wait with that exception, recorded for replays.
+        on_resumed: sync, idempotent bookkeeping ``(question_id, n)`` after a wait (outside steps).
         step_retries: extra attempts for transient step failures.
     """
 
@@ -167,7 +172,7 @@ class DbosJobContext:
         *,
         read_control: Callable[[], Control | str] | None = None,
         read_answer: Callable[[str], AnswerStatus] | None = None,
-        on_waiting: Callable[[str, int], None] | None = None,
+        on_waiting: Callable[[str, int], Control | str | None] | None = None,
         on_resumed: Callable[[str, int], None] | None = None,
         step_retries: int = STEP_RETRIES,
         recv_chunk_s: float = RECV_CHUNK_S,
@@ -219,20 +224,17 @@ class DbosJobContext:
     async def wait_for_answer(self, question_id: str, timeout_s: float | None = None) -> Answer | None:
         n = self._waits[question_id] = self._waits.get(question_id, 0) + 1
         tag = f"{question_id}:{n}"
-        executed: list[bool] = []
-
-        def first_check(qid: str) -> AnswerStatus:
-            executed.append(True)
-            return self._answer_status(qid)
-
-        status = await self.step(f"answer:{tag}:check:0", first_check, question_id)
+        # The control decision is part of the recorded step output: a replay raises (or waits)
+        # exactly like the original execution, whatever the job's control is now.
+        status = await self.step(f"answer:{tag}:check:0", self._first_check, question_id, n)
         done, answer = _settled(status)
         if done:
             return answer
-        if executed:
-            # Only when this wait is new: a recovery replaying a wait that already ended must not
-            # flip the job back to waiting_input (the state was written when the wait began).
-            await self._bookkeep(self._on_waiting, question_id, n)
+        control = (status or {}).get("control")
+        if control == Control.PAUSE.value:
+            raise JobPaused("job paused", details={"job_id": self.job_id})
+        if control == Control.CANCEL.value:
+            raise JobCancelled("job cancelled", details={"job_id": self.job_id})
         remaining = timeout_s
         i = 0
         while True:
@@ -284,15 +286,33 @@ class DbosJobContext:
             return {"status": "open"}
         return self._read_answer(question_id)
 
+    def _first_check(self, question_id: str, n: int) -> AnswerStatus:
+        """Body of the ``check:0`` step: the inbox status plus, for a wait that really starts, the
+        control ``on_waiting`` asks to honour (``pause`` / ``cancel``) - recorded with the status."""
+        status = dict(self._answer_status(question_id) or {"status": "open"})
+        if _settled(status)[0] or self._on_waiting is None:
+            return status
+        try:
+            control = self._on_waiting(question_id, n)
+        except JobPaused:
+            control = Control.PAUSE
+        except JobCancelled:
+            control = Control.CANCEL
+        except Exception as exc:  # bookkeeping must never break the workflow
+            log.warning("job bookkeeping for %s failed: %s", question_id, redact(str(exc))[:300])
+            control = None
+        value = control.value if isinstance(control, Control) else control
+        if value in (Control.PAUSE.value, Control.CANCEL.value):
+            status["control"] = value
+        return status
+
     @staticmethod
     async def _bookkeep(callback: Callable[[str, int], None] | None, question_id: str, n: int) -> None:
         if callback is None:
             return
         try:
             await asyncio.to_thread(callback, question_id, n)
-        except (JobPaused, JobCancelled):
-            raise
-        except Exception as exc:  # bookkeeping must never break the workflow
+        except Exception as exc:  # outside the step sequence: must never change the workflow's path
             log.warning("job bookkeeping for %s failed: %s", question_id, redact(str(exc))[:300])
 
 

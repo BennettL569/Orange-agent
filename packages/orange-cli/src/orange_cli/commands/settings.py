@@ -12,16 +12,25 @@ from rich.text import Text
 
 from orange_cli import render
 from orange_cli.commands.common import is_interactive, normalize_id, read_secret
-from orange_cli.state import AppState, CliError, cli_command, get_state, label, msg
+from orange_cli.state import (
+    AppState,
+    CliError,
+    LocalizedCommand,
+    LocalizedGroup,
+    cli_command,
+    get_state,
+    label,
+    msg,
+)
 
 __all__ = ["api_app", "budget_app", "kb_app", "model_app", "provider_app", "skill_app"]
 
-model_app = typer.Typer(no_args_is_help=True)
-provider_app = typer.Typer(no_args_is_help=True)
-api_app = typer.Typer(no_args_is_help=True)
-kb_app = typer.Typer(no_args_is_help=True)
-skill_app = typer.Typer(no_args_is_help=True)
-budget_app = typer.Typer(invoke_without_command=True)
+model_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+provider_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+api_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+kb_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+skill_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
+budget_app = typer.Typer(invoke_without_command=True, cls=LocalizedGroup)
 
 
 class Scope(StrEnum):
@@ -73,7 +82,7 @@ def _scope_workspace(state: AppState, scope: Scope) -> str | None:
 # ============================================================================================
 
 
-@model_app.command("list")
+@model_app.command("list", cls=LocalizedCommand)
 @cli_command
 def model_list(
     ctx: typer.Context, provider: Annotated[str | None, typer.Option("--provider")] = None
@@ -101,11 +110,11 @@ def model_list(
         for m in items:
             ctx_window = m.get("context_window")
             table.add_row(
-                render.s(m.get("id")),
-                render.s(m.get("name")),
-                render.s(m.get("family")),
+                render.cell(m.get("id")),
+                render.cell(m.get("name")),
+                render.cell(m.get("family")),
                 f"{int(ctx_window):,}" if isinstance(ctx_window, (int, float)) else "—",
-                label(f"models.protocol.{m.get('protocol')}", render.s(m.get("protocol"))),
+                render.cell(label(f"models.protocol.{m.get('protocol')}", render.s(m.get("protocol")))),
             )
         state.print(table)
         state.text(msg("cli.model.count", count=len(items)), style="dim")
@@ -133,15 +142,15 @@ def _render_routing(state: AppState, routing: dict[str, Any]) -> None:
         source = r.get("source")
         fallbacks = r.get("fallbacks") if isinstance(r.get("fallbacks"), list) else []
         table.add_row(
-            render.role_label(r.get("role")),
+            render.cell(render.role_label(r.get("role"))),
             Text(str(model), style="cyan") if model else Text(msg("models.source.unset"), style="dim"),
-            label(f"models.source.{source}", render.s(source)),
-            ", ".join(map(str, fallbacks)) or "—",
+            render.cell(label(f"models.source.{source}", render.s(source))),
+            render.cell(", ".join(map(str, fallbacks))),
         )
     state.print(table)
 
 
-@model_app.command("set")
+@model_app.command("set", cls=LocalizedCommand)
 @cli_command
 def model_set(
     ctx: typer.Context,
@@ -178,7 +187,7 @@ def model_set(
     state.result(routing, show)
 
 
-@model_app.command("routing")
+@model_app.command("routing", cls=LocalizedCommand)
 @cli_command
 def model_routing(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -209,20 +218,22 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
             else Text(msg("models.status.key_missing"), style="yellow")
         )
         table.add_row(
-            render.s(p.get("id")),
-            render.s(
+            render.cell(p.get("id")),
+            render.cell(
                 p.get("label")
                 or label(f"models.provider.{p.get('preset') or p.get('id')}", render.s(p.get("id")))
             ),
-            label(f"models.kind.{p.get('kind')}", render.s(p.get("kind"))),
-            label(f"models.region.{p.get('region')}", render.s(p.get("region"))) if p.get("region") else "—",
+            render.cell(label(f"models.kind.{p.get('kind')}", render.s(p.get("kind")))),
+            render.cell(label(f"models.region.{p.get('region')}", render.s(p.get("region"))))
+            if p.get("region")
+            else "—",
             key,
             _yes_no(p.get("enabled", True)),
         )
     state.print(table)
 
 
-@provider_app.command("list")
+@provider_app.command("list", cls=LocalizedCommand)
 @cli_command
 def provider_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -235,7 +246,7 @@ def provider_list(ctx: typer.Context) -> None:
     )
 
 
-@provider_app.command("add")
+@provider_app.command("add", cls=LocalizedCommand)
 @cli_command
 def provider_add(
     ctx: typer.Context,
@@ -282,7 +293,7 @@ def provider_add(
     state.result(info, show)
 
 
-@provider_app.command("key")
+@provider_app.command("key", cls=LocalizedCommand)
 @cli_command
 def provider_key(
     ctx: typer.Context,
@@ -313,7 +324,7 @@ def _render_test(state: AppState, target: str, result: dict[str, Any]) -> None:
         state.text(msg("cli.test.failed", id=target, message=detail or "—"), style="bold red")
 
 
-@provider_app.command("test")
+@provider_app.command("test", cls=LocalizedCommand)
 @cli_command
 def provider_test(ctx: typer.Context, provider_id: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
@@ -328,7 +339,7 @@ def provider_test(ctx: typer.Context, provider_id: Annotated[str, typer.Argument
 # ============================================================================================
 
 
-@api_app.command("list")
+@api_app.command("list", cls=LocalizedCommand)
 @cli_command
 def api_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -350,13 +361,13 @@ def api_list(ctx: typer.Context) -> None:
             usage = a.get("usage_today")
             limit = a.get("daily_limit")
             table.add_row(
-                render.s(a.get("id")),
-                render.s(a.get("kind")),
+                render.cell(a.get("id")),
+                render.cell(a.get("kind")),
                 Text(msg("models.status.key_present"), style="green")
                 if a.get("key_present")
                 else Text("—", style="dim"),
-                render.s(a.get("mailto")),
-                f"{usage}/{limit}" if usage is not None and limit else render.s(usage),
+                render.cell(a.get("mailto")),
+                render.cell(f"{usage}/{limit}" if usage is not None and limit else usage),
                 _yes_no(a.get("enabled", True)),
             )
         state.print(table)
@@ -364,7 +375,7 @@ def api_list(ctx: typer.Context) -> None:
     state.result({"items": items}, show)
 
 
-@api_app.command("add")
+@api_app.command("add", cls=LocalizedCommand)
 @cli_command
 def api_add(
     ctx: typer.Context,
@@ -380,7 +391,7 @@ def api_add(
     state.result(info, lambda: state.text(msg("cli.api.saved", id=api_id), style="green"))
 
 
-@api_app.command("test")
+@api_app.command("test", cls=LocalizedCommand)
 @cli_command
 def api_test(ctx: typer.Context, api_id: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
@@ -399,7 +410,7 @@ def _layer_label(value: Any) -> str:
     return label(f"cli.layer.{value}", render.s(value))
 
 
-@kb_app.command("add")
+@kb_app.command("add", cls=LocalizedCommand)
 @cli_command
 def kb_add(
     ctx: typer.Context,
@@ -420,7 +431,7 @@ def kb_add(
     state.result(result, show)
 
 
-@kb_app.command("list")
+@kb_app.command("list", cls=LocalizedCommand)
 @cli_command
 def kb_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -442,18 +453,18 @@ def kb_list(ctx: typer.Context) -> None:
         for item in items:
             manifest = item.get("manifest") if isinstance(item.get("manifest"), dict) else {}
             table.add_row(
-                render.s(item.get("id") or manifest.get("id")),
-                render.s(item.get("name") or item.get("title") or manifest.get("name")),
-                _layer_label(item.get("layer")),
-                render.s(item.get("version") or manifest.get("version")),
-                render.s(item.get("files")),
+                render.cell(item.get("id") or manifest.get("id")),
+                render.cell(item.get("name") or item.get("title") or manifest.get("name")),
+                render.cell(_layer_label(item.get("layer"))),
+                render.cell(item.get("version") or manifest.get("version")),
+                render.cell(item.get("files")),
             )
         state.print(table)
 
     state.result({"items": items}, show)
 
 
-@skill_app.command("add")
+@skill_app.command("add", cls=LocalizedCommand)
 @cli_command
 def skill_add(
     ctx: typer.Context,
@@ -479,7 +490,7 @@ def skill_add(
     state.result(result, show)
 
 
-@skill_app.command("list")
+@skill_app.command("list", cls=LocalizedCommand)
 @cli_command
 def skill_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
@@ -499,9 +510,9 @@ def skill_list(ctx: typer.Context) -> None:
         )
         for item in items:
             table.add_row(
-                render.s(item.get("name") or item.get("id")),
-                _layer_label(item.get("layer")),
-                render.s(item.get("description")),
+                render.cell(item.get("name") or item.get("id")),
+                render.cell(_layer_label(item.get("layer"))),
+                render.cell(item.get("description")),
                 Text("!", style="yellow")
                 if item.get("requires_confirmation") or item.get("has_scripts")
                 else Text(""),
@@ -516,8 +527,9 @@ def skill_list(ctx: typer.Context) -> None:
 # ============================================================================================
 
 
-def _breakdown(budget: dict[str, Any], by: str) -> list[tuple[str, float, int | None]]:
-    """Rows ``(key, amount, calls)`` from ``by_<x>`` maps or a core ``summary`` block."""
+def _breakdown(budget: dict[str, Any], by: str) -> list[tuple[str, float, int | None]] | None:
+    """Rows ``(key, amount, calls)`` from ``by_<x>`` maps or a core ``summary`` block; ``None`` when
+    the server did not send this breakdown at all (as opposed to an empty one)."""
     summary = budget.get("summary")
     if isinstance(summary, dict) and summary.get("by") == by and isinstance(summary.get("rows"), list):
         out = []
@@ -533,11 +545,15 @@ def _breakdown(budget: dict[str, Any], by: str) -> list[tuple[str, float, int | 
         if by == "day":
             return sorted(rows, key=lambda r: r[0])
         return sorted(rows, key=lambda r: -r[1])
-    return []
+    return None
+
+
+#: Keys the server uses for spending that has no role / point / model / stage.
+_UNATTRIBUTED_KEYS = frozenset({"None", "unattributed"})
 
 
 def _key_label(by: str, key: str) -> str:
-    if not key or key == "None":
+    if not key or key in _UNATTRIBUTED_KEYS:
         return msg("budget.key.none")
     if by == "role":
         return render.role_label(key)
@@ -564,6 +580,9 @@ def _render_budget(state: AppState, budget: dict[str, Any], by: str) -> None:
     rows = _breakdown(budget, by)
     state.print(Text(""))
     state.print(Text(msg(f"budget.by.{by}"), style="bold underline"))
+    if rows is None and spent > 0:  # this server does not offer the breakdown (e.g. by day)
+        state.text(msg("cli.budget.breakdown_unavailable"), style="dim")
+        return
     if not rows:
         state.text(msg("cli.budget.no_spend"), style="dim")
         return
@@ -574,9 +593,9 @@ def _render_budget(state: AppState, budget: dict[str, Any], by: str) -> None:
         *([(msg("cli.budget.col.calls"), {"justify": "right"})] if has_calls else []),
     )
     for key, amount, calls in rows:
-        cells: list[Any] = [_key_label(by, key), render.money(amount, currency)]
+        cells: list[Any] = [render.cell(_key_label(by, key)), render.money(amount, currency)]
         if has_calls:
-            cells.append(render.s(calls))
+            cells.append(render.cell(calls))
         table.add_row(*cells)
     state.print(table)
 
@@ -594,7 +613,7 @@ def budget_show(
     state.result(budget, lambda: _render_budget(state, budget, by.value))
 
 
-@budget_app.command("raise")
+@budget_app.command("raise", cls=LocalizedCommand)
 @cli_command
 def budget_raise(
     ctx: typer.Context,

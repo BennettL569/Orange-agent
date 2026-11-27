@@ -2235,6 +2235,28 @@
               "title": "Workspace"
             },
             "description": "Check only this workspace"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "en",
+                    "zh-CN"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Message language (default: the app ui_locale)",
+              "title": "Locale"
+            },
+            "description": "Message language (default: the app ui_locale)"
           }
         ],
         "responses": {

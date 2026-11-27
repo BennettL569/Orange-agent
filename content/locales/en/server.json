@@ -22,5 +22,15 @@
   "server.doctor.status.ok": "OK",
   "server.doctor.status.warn": "Warning",
   "server.doctor.status.error": "Problem",
-  "server.doctor.status.info": "Info"
+  "server.doctor.status.info": "Info",
+  "server.doctor.index": "Search index",
+  "server.doctor.msg.keyring_ok": "API keys are stored in: {backend}.",
+  "server.doctor.msg.web_assets_ok": "The web interface is installed.",
+  "server.doctor.msg.telemetry_ok": "Telemetry of all components is switched off.",
+  "server.doctor.msg.index_ok": "The search index is up to date.",
+  "server.doctor.msg.orphans_none": "No interrupted jobs are waiting for a decision.",
+  "server.doctor.msg.schema_ok": "Format version {schema_version}.",
+  "server.doctor.msg.state_mirror_ok": "The state cache matches the event log.",
+  "server.doctor.msg.orphaned_jobs_ok": "No orphaned jobs.",
+  "server.doctor.msg.storage_ok": "The workspace is on a local disk."
 }

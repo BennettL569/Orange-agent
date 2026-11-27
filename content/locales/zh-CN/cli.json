@@ -162,6 +162,7 @@
   "cli.help_ui.options": "选项",
   "cli.help_ui.commands": "命令",
   "cli.help_ui.error": "错误",
+  "cli.help_ui.help": "显示此帮助并退出。",
 
   "cli.error.prefix": "错误：{message}",
   "cli.error.reason": "原因：{reason}",
@@ -240,6 +241,7 @@
   "cli.doctor.check.content": "内置内容",
   "cli.doctor.check.web": "网页界面",
   "cli.doctor.check.connection": "服务连接",
+  "cli.doctor.check.workspace_server": "服务端的工作空间",
   "cli.doctor.check.telemetry": "遥测",
   "cli.doctor.check.web_assets": "网页界面文件",
   "cli.doctor.check.tex": "TeX 工具",
@@ -327,16 +329,6 @@
   "cli.phase.paused": "已暂停",
   "cli.phase.round_completed": "本轮结束",
   "cli.role_name.reporter": "报告撰写",
-  "cli.activity.thinking": "思考中",
-  "cli.activity.searching": "检索文献",
-  "cli.activity.reading": "阅读论文",
-  "cli.activity.screening": "检查新颖性",
-  "cli.activity.scoring": "评分",
-  "cli.activity.verifying": "验证中",
-  "cli.activity.assessing": "评估期刊适配",
-  "cli.activity.writing": "写作中",
-  "cli.activity.waiting": "等待中",
-  "cli.activity.idle": "空闲",
 
   "cli.explore.panel_title": "{kind} {id}",
   "cli.explore.state": "状态",
@@ -392,6 +384,7 @@
   "cli.point.sync_file_value": "point.md 中的内容",
   "cli.point.sync_current_value": "Orange 中的内容",
   "cli.point.sync_conflict_hint": "请把要保留的内容整理到 point.md 中，使它与其中一个版本一致，然后再运行一次这个命令。",
+  "cli.point.sync_missing": "point.md 中缺少以下部分的标记，这些部分保持不变：{fields}。",
 
   "cli.inbox.answered_with": "回答：{answer}",
 
@@ -438,6 +431,7 @@
   "cli.skill.col.scripts": "脚本",
 
   "cli.budget.no_spend": "还没有任何花费。",
+  "cli.budget.breakdown_unavailable": "当前服务暂不提供这种分类统计。可以用 --by role、stage、point 或 model 查看其他分类。",
   "cli.budget.col.calls": "调用次数",
   "cli.budget.raised": "已为{kind, select, job {作业 {id} } other {项目}}追加 {amount} {currency} 预算。",
   "cli.budget.resume_hint": "用“orange explore resume --job {id}”继续运行。",
@@ -449,7 +443,7 @@
   "cli.hint.cli.server_incompatible": "请用“orange server stop”停止旧的服务，然后重新运行命令。",
   "cli.hint.cli.client_too_old": "请更新 Orange，“orange self update”会说明更新方法。",
   "cli.hint.cli.timeout": "服务正忙，请稍后再试。",
-  "cli.hint.unauthorized": "服务的访问凭据已变化。请运行“orange server stop”后重试。",
+  "cli.hint.auth.required": "命令行的访问凭据已过期（服务已重启）。请再运行一次这个命令；如果仍然失败，请先运行“orange server stop”再重试。",
   "cli.hint.conflict": "重新运行命令即可基于最新版本操作。",
   "cli.hint.cli.explore.no_job": "可以用“orange explore start”开始一次探索。",
   "cli.hint.cli.explore.no_active_job": "用“orange explore status”查看所有作业。",

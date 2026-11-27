@@ -429,6 +429,30 @@ def test_budget_no_limit_and_no_spend(server: FakeServer) -> None:
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+def test_budget_breakdown_missing_from_server(server: FakeServer, lang: str) -> None:
+    """Regression: `--by day` printed "Nothing spent yet." although money was spent — the server
+    response has no `by_day` at all (an absent breakdown is not an empty one)."""
+    server.json("GET", server.wpath("/budget"), BUDGET)
+    result = run_cli(["budget", "--by", "day", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert t("cli.budget.breakdown_unavailable", lang) in result.output
+    assert t("cli.budget.no_spend", lang) not in result.output
+    # an empty breakdown the server did send still means nothing was spent on it
+    server.json("GET", server.wpath("/budget"), {**BUDGET, "by_day": {}})
+    assert t("cli.budget.no_spend", lang) in run_cli(["budget", "--by", "day", "--lang", lang]).output
+
+
+@pytest.mark.parametrize("by", ["point", "model", "stage", "role"])
+def test_budget_unattributed_key_is_localized(server: FakeServer, by: str) -> None:
+    """Regression: the server's "unattributed" key was shown as the raw English word."""
+    server.json("GET", server.wpath("/budget"), {**BUDGET, f"by_{by}": {"unattributed": 2.5, "x": 1.0}})
+    result = run_cli(["budget", "--by", by, "--lang", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    assert t("budget.key.none", "zh-CN") in result.output
+    assert "unattributed" not in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 def test_budget_raise(server: FakeServer, lang: str) -> None:
     route = server.json(
         "POST", server.wpath("/budget/raise"), {"currency": "CNY", "limit": 120, "spent": 42.5}
@@ -441,3 +465,50 @@ def test_budget_raise(server: FakeServer, lang: str) -> None:
     assert t("cli.budget.resume_hint", lang, id="J0001") in result.output
     run_cli(["budget", "raise", "5"])
     assert body(route) == {"amount": 5.0, "scope": "project"}
+
+
+# ============================================================================================
+# untrusted text is never parsed as Rich markup
+# ============================================================================================
+
+TRAP = "[/INST] [bold]x[/bold] [a-z] [link=https://evil.example/x]https://docs.python.org[/link]"
+
+
+@pytest.fixture
+def markup_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Consoles that *do* parse markup, so the tests prove the tables escape dynamic cells."""
+    import sys
+
+    from orange_cli import state as state_module
+    from rich.console import Console
+
+    def make(*, stderr: bool = False) -> Console:
+        stream = sys.stderr if stderr else sys.stdout
+        return Console(file=stream, highlight=False, markup=True, width=300, soft_wrap=False)
+
+    monkeypatch.setattr(state_module, "_make_console", make)
+
+
+@pytest.mark.usefixtures("markup_console")
+def test_settings_tables_print_server_text_verbatim(server: FakeServer) -> None:
+    """Regression: skill descriptions, model names, provider labels … were parsed as Rich markup
+    (`[bold]` vanished, `[/INST]` crashed, `[link=…]` forged a hyperlink)."""
+    server.json("GET", "/skills", {"items": [{"name": "[s]kill", "layer": "project", "description": TRAP}]})
+    server.json("GET", "/kb", {"items": [{"id": "kb[1]", "name": TRAP, "layer": "user"}]})
+    server.json("GET", "/models", {"items": [{"id": "x:[y]", "name": TRAP, "family": "[f]"}]})
+    server.json("GET", "/providers", {"items": [{"id": "p", "label": TRAP, "kind": "[k]"}]})
+    server.json("GET", "/apis", {"items": [{"id": "a", "kind": "[k]", "mailto": TRAP}]})
+    server.json("GET", "/models/routing", {"roles": [{"role": "judge", "model": "m", "fallbacks": [TRAP]}]})
+    server.json("GET", server.wpath("/budget"), {"currency": "CNY", "spent": 1.0, "by_model": {TRAP: 1.0}})
+    for args in (
+        ["skill", "list"],
+        ["kb", "list"],
+        ["model", "list"],
+        ["provider", "list"],
+        ["api", "list"],
+        ["model", "routing"],
+        ["budget", "--by", "model"],
+    ):
+        result = run_cli(args)
+        assert result.exit_code == 0, (args, result.output)
+        assert TRAP in result.output, (args, result.output)

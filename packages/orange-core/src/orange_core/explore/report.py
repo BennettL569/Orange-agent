@@ -121,7 +121,11 @@ def render_explore_report(
     lines.append(f"- {t('explore.report.points_new', locale, n=len(live))}")
     lines.append(f"- {t('explore.report.points_dropped', locale, n=len(archived) + len(dropped))}")
     spent = _money(services, status.spent_usd)
-    limit = _money(services, status.limit_usd) if status.limit_usd is not None else t("explore.report.no_limit", locale)
+    limit = (
+        _money(services, status.limit_usd)
+        if status.limit_usd is not None
+        else t("explore.report.no_limit", locale)
+    )
     lines.append(f"- {t('explore.report.spent', locale, spent=spent, limit=limit)}")
     lines.append("")
 
@@ -174,8 +178,10 @@ def render_explore_report(
         if not summary.rows:
             lines += [t("explore.report.none", locale), ""]
             continue
-        lines.append(f"| {t('explore.report.col.key', locale)} | {t('explore.report.col.calls', locale)} | "
-                     f"{t('explore.report.col.cost', locale)} |")
+        lines.append(
+            f"| {t('explore.report.col.key', locale)} | {t('explore.report.col.calls', locale)} | "
+            f"{t('explore.report.col.cost', locale)} |"
+        )
         lines.append("|---|---|---|")
         for row in summary.rows:
             lines.append(f"| {_cell(row.key or '-')} | {row.calls} | {row.cost:.4f} {summary.currency} |")

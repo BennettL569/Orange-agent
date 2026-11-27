@@ -105,7 +105,9 @@ async def test_cancel_request_cancels_job_and_its_questions(workspace: Workspace
     runtime.set_handler("explorer.gap", PauseDuringRound(s, job.id, Control.CANCEL))
     # a question this job is waiting for stays in the inbox until the job is cancelled
     q = s.questions.ask("Which metric?", "test", category="metric", job_id=job.id, asked_by="explorer")
-    res = await explore_pipeline(AutoAnswerJobContext(s, job.id), s, ExploreParams(job_id=job.id, max_rounds=2))
+    res = await explore_pipeline(
+        AutoAnswerJobContext(s, job.id), s, ExploreParams(job_id=job.id, max_rounds=2)
+    )
     assert res.outcome == "cancelled"
     assert s.jobs.get(job.id).state is JobState.CANCELLED
     assert s.questions.get(q.id).status.value == "cancelled"

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import typer.main
 from orange_cli.main import app
-from orange_cli.progress import JobView, render_job_line, render_job_panel
+from orange_cli.progress import JobView, activity_label, render_job_line, render_job_panel
 from orange_cli.render import bar, point_detail, role_label
 from orange_core.i18n import t, use_locale
 from rich.console import Console
@@ -146,7 +146,7 @@ def test_job_panel_rendering(lang: str) -> None:
             "budget": 50,
             "open_questions": 2,
             "agents": [
-                {"role": "explorer.transfer", "activity": "reading"},
+                {"role": "explorer.transfer", "activity": "screening"},
                 {"role": "judge", "activity": "x"},
             ],
         },
@@ -156,11 +156,67 @@ def test_job_panel_rendering(lang: str) -> None:
         line = render_job_line(view)
     assert t("cli.job.state.waiting_input", lang) in text
     assert "2/5" in text and t("cli.phase.verifying", lang) in text
-    assert t("cli.perspective.transfer", lang) in text and t("cli.activity.reading", lang) in text
+    assert t("cli.perspective.transfer", lang) in text and t("explore.activity.screening", lang) in text
     assert t("models.role.judge.name", lang) in text and " — x" in text
     assert "50%" in text and "¥25" in text
     assert t("cli.explore.answer_hint", lang) in text
     assert line.startswith("J0001 · ") and t("cli.explore.questions_short", lang, count=2) in line
+
+
+def test_activity_is_localized_in_the_interface_language() -> None:
+    """Regression: the panel looked up `cli.activity.<text>` although the engine emits
+    `explore.activity.*` keys (or, in older engines, a sentence already in the agent language)."""
+    with use_locale("zh-CN"):
+        assert activity_label({"activity": "scoring"}) == t("explore.activity.scoring", "zh-CN")
+        assert activity_label({"activity_key": "assessing", "activity": "Assessing fit"}) == t(
+            "explore.activity.assessing", "zh-CN"
+        )
+        # already-translated text (not a key) is shown as given; nothing → empty
+        sentence = t("explore.activity.scoring", "en")
+        assert activity_label({"activity": sentence}) == sentence
+        assert activity_label({"role": "judge"}) == ""
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_help_option_text_is_localized_everywhere(lang: str) -> None:
+    """Regression: click creates `--help` lazily, so its text stayed English with --lang zh-CN."""
+    from click import Context
+    from orange_cli.state import LocalizedCommand, LocalizedGroup
+    from orange_core.i18n import set_locale
+
+    root = typer.main.get_command(app)
+    unlocalized: list[str] = []
+
+    def walk(cmd: Any, path: tuple[str, ...], parent: Any) -> None:
+        if not isinstance(cmd, (LocalizedCommand, LocalizedGroup)):
+            unlocalized.append(" ".join(path) or "orange")
+        ctx = Context(cmd, info_name=path[-1] if path else "orange", parent=parent)
+        option = cmd.get_help_option(ctx)
+        assert option is not None and option.help == t("cli.help_ui.help", lang), path
+        for name, sub in (getattr(cmd, "commands", None) or {}).items():
+            walk(sub, (*path, name), ctx)
+
+    set_locale(lang)
+    try:
+        walk(root, (), Context(root, info_name="orange", help_option_names=["-h", "--help"]))
+    finally:
+        set_locale("en")
+    assert not unlocalized
+    from orange_cli.testing import run_cli
+
+    for args in (["--help"], ["explore", "start", "--help"], ["point", "--help"]):
+        out = run_cli(["--lang", lang, *args]).output
+        assert t("cli.help_ui.help", lang) in out, args
+        if lang == "zh-CN":
+            assert "Show this message and exit." not in out, args
+
+
+def test_cli_consoles_never_parse_markup(capsys: pytest.CaptureFixture[str]) -> None:
+    from orange_cli.state import AppState
+
+    state = AppState()
+    state.print("[bold]x[/bold] [/INST]")
+    assert "[bold]x[/bold] [/INST]" in capsys.readouterr().out
 
 
 def test_job_state_changed_and_failure() -> None:

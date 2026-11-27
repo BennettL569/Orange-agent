@@ -141,7 +141,9 @@ async def test_explore_report_is_localized(workspace: Workspace) -> None:
     cfg.locale.agent_language = "zh-CN"
     workspace.save_config(cfg)
     services, _ = _setup(workspace)
-    services.direction.set_text("检索增强生成 retrieval augmented generation", expected_revision=0, actor=Actor.user())
+    services.direction.set_text(
+        "检索增强生成 retrieval augmented generation", expected_revision=0, actor=Actor.user()
+    )
     job = services.jobs.create("explore", {}, actor=Actor.user())
     ctx = AutoAnswerJobContext(services, job.id, answer=lambda q: "2")
     result = await explore_pipeline(ctx, services, ExploreParams(job_id=job.id, max_rounds=1))
@@ -183,7 +185,9 @@ async def test_explore_detailed_direction_asks_missing_items_first(workspace: Wo
 async def test_explore_without_direction_fails_clearly(workspace: Workspace) -> None:
     services, _ = _setup(workspace)
     job = services.jobs.create("explore", {}, actor=Actor.user())
-    result = await explore_pipeline(AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id))
+    result = await explore_pipeline(
+        AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id)
+    )
     assert result.outcome == "blocked" and result.reason == "direction_missing"
     final = services.jobs.get(job.id)
     assert final.state is JobState.FAILED and final.error == "direction.empty"
@@ -223,7 +227,9 @@ async def test_hallucinated_work_keys_are_discarded(workspace: Workspace) -> Non
         actor=Actor.user(),
     )
     job = services.jobs.create("explore", {}, actor=Actor.user())
-    result = await explore_pipeline(AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id, max_rounds=1))
+    result = await explore_pipeline(
+        AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id, max_rounds=1)
+    )
     assert result.outcome == "done"
     real = {w.key for w in services.literature.works}  # type: ignore[attr-defined]
     points = services.points.all()
@@ -235,7 +241,17 @@ async def test_hallucinated_work_keys_are_discarded(workspace: Workspace) -> Non
     kinds = {f.kind for f in workspace.state.memory.findings}
     assert "hallucinated_keys" in kinds
     progress = services.jobs.get(job.id).progress
-    for key in ("round", "max_rounds", "phase", "agents", "points_added", "points_dropped", "spent", "budget", "open_questions"):
+    for key in (
+        "round",
+        "max_rounds",
+        "phase",
+        "agents",
+        "points_added",
+        "points_dropped",
+        "spent",
+        "budget",
+        "open_questions",
+    ):
         assert key in progress
 
 
@@ -260,8 +276,14 @@ async def test_knowledge_base_snippets_reach_the_explorers(workspace: Workspace)
         actor=Actor.user(),
     )
     job = services.jobs.create("explore", {}, actor=Actor.user())
-    result = await explore_pipeline(AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id, max_rounds=1))
+    result = await explore_pipeline(
+        AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id, max_rounds=1)
+    )
     assert result.outcome == "done" and kb.queries
-    explorer_calls = [c for c in runtime.calls if c.role.startswith("explorer.") and "complete" not in c.prompt_ref]
-    assert explorer_calls and all("Lab notes: Our GPU cluster has 4 A100 cards." in c.instructions for c in explorer_calls)
+    explorer_calls = [
+        c for c in runtime.calls if c.role.startswith("explorer.") and "complete" not in c.prompt_ref
+    ]
+    assert explorer_calls and all(
+        "Lab notes: Our GPU cluster has 4 A100 cards." in c.instructions for c in explorer_calls
+    )
     assert {c.role for c in explorer_calls} == {"explorer.gap", "explorer.transfer", "explorer.data"}

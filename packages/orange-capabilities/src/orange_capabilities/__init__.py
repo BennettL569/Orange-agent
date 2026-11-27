@@ -11,12 +11,19 @@ Tools are :class:`orange_core.runtime_api.ToolSpec`\\ s over the domain services
 
 Every tool takes ``ctx: ToolContext`` first (hidden from the model; ``ctx.services`` is the bundle)
 and returns a compact JSON-safe ``dict``. ``update_point`` and ``start_exploration`` require the
-user's approval; there is no tool to answer inbox questions.
+user's approval; there is no tool to answer inbox questions. Each tool refuses agent roles that may
+not use it (``ROLE_TOOLSETS``, checked on ``ctx.attribution.role`` at call time).
 """
 
 from __future__ import annotations
 
-from orange_capabilities.errors import CapabilityUnavailable, ReferenceNotVerified, UnknownRole, UnknownTool
+from orange_capabilities.errors import (
+    CapabilityUnavailable,
+    ReferenceNotVerified,
+    ToolNotPermitted,
+    UnknownRole,
+    UnknownTool,
+)
 from orange_capabilities.labels import approval_summary, tool_label
 from orange_capabilities.registry import (
     ALL_TOOL_NAMES,
@@ -29,6 +36,7 @@ from orange_capabilities.registry import (
     WRITE_ROLES,
     ToolInfo,
     restrict_to_role,
+    role_may_use,
     tools_for_role,
     toolset,
     toolset_for_role,
@@ -61,12 +69,14 @@ __all__ = [
     "ReferenceNotVerified",
     "StartJob",
     "ToolInfo",
+    "ToolNotPermitted",
     "ToolServices",
     "UnknownRole",
     "UnknownTool",
     "__version__",
     "approval_summary",
     "restrict_to_role",
+    "role_may_use",
     "tool_label",
     "tools_for_role",
     "toolset",

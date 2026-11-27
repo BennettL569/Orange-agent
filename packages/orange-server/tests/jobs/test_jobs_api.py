@@ -329,7 +329,7 @@ async def test_lost_jobs_are_reconciled(jobs_server: Any) -> None:
     r = await jobs_server.client.get(f"/api/workspaces/{ws}/jobs")
     item = next(j for j in r.json()["items"] if j["id"] == job.id)
     assert item["state"] == "failed"
-    assert item["reason"] == "lost"
+    assert item["reason"] == "jobs.lost"  # a stable code: errors.jobs.lost
 
 
 # --- restarts, recovery and orphans (two app lifespans on the same ORANGE_HOME) ---------------------
@@ -404,7 +404,7 @@ async def test_orphaned_job_resume_and_abandon(server_factory: Any) -> None:
         r = await client2.get(f"/api/workspaces/{ws_b}/jobs")
         item = next(j for j in r.json()["items"] if j["id"] == job_b)
         assert item["state"] == "cancelled"
-        assert item["reason"] == "orphan_abandoned"
+        assert item["reason"] == "jobs.orphan_abandoned"
         r = await client2.get("/api/jobs/orphaned")
         assert r.json()["items"] == []
 
@@ -514,7 +514,7 @@ async def test_runs_of_an_older_workflow_version_are_paused_for_resume(server_fa
 
     async with server_factory.serve() as server2:
         paused = await server2.wait_state(ws, jid, "paused")
-        assert paused["reason"] == "upgrade"
+        assert paused["reason"] == "jobs.upgraded"
         assert [w.status for w in await workflows_of(ws, jid)] == ["CANCELLED"]
         r = await server2.client.post(f"/api/workspaces/{ws}/jobs/{jid}/resume")
         assert r.status_code == 200, r.text
@@ -543,4 +543,5 @@ async def test_failed_workflows_are_reconciled_at_startup(server_factory: Any) -
 
     async with server_factory.serve() as server2:
         failed = await server2.wait_state(ws, jid, "failed")
-        assert failed["error"] == "jobs.workflow_max_recovery_attempts_exceeded"
+        assert failed["reason"] == "jobs.workflow_max_recovery_attempts_exceeded"
+        assert "MAX_RECOVERY_ATTEMPTS_EXCEEDED" in failed["error"]
