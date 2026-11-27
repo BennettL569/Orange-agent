@@ -1,0 +1,289 @@
+/**
+ * Defensive normalisation of server payloads into the shapes the UI renders.
+ *
+ * The UI is built against the core Pydantic models (orange_core/points/model.py, shared_types.py),
+ * but the server is developed concurrently: list rows may arrive as core `PointSummary` (flat
+ * flags, bare conclusion, `primary_score`, `best_target`/`best_level`) or as full points, and older
+ * shapes (string actors, string resources, `{reason, next_step}` conclusions) must not crash a
+ * page. Everything here is pure and tolerant: unknown or missing fields get safe defaults.
+ */
+import {
+  RIGOR_ITEMS,
+  SCORE_DIMENSIONS,
+  type CardConclusion,
+  type ConclusionValue,
+  type DimensionScore,
+  type EventActor,
+  type HistoryEntry,
+  type PointFlags,
+  type PointOrigin,
+  type PointStage,
+  type PointStatus,
+  type ResearchPoint,
+  type Resources,
+  type Rigor,
+  type VenueFit,
+  type VenueLevel,
+  type EvidenceType,
+} from './types';
+
+type Raw = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const bool = (v: unknown): boolean => v === true;
+const arr = <T = unknown>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+const strings = (v: unknown): string[] => arr(v).filter((x): x is string => typeof x === 'string');
+
+/** Board / list row: the union of what core `PointSummary` and a full point can tell us. */
+export interface PointRow {
+  id: string;
+  slug: string;
+  title: string;
+  origin: PointOrigin;
+  status: PointStatus;
+  stage: PointStage | null;
+  evidence_type: EvidenceType | null;
+  conclusion: ConclusionValue | null;
+  /** 0–100 composite for the primary target (`primary_score`). */
+  composite: number | null;
+  primary_target: string | null;
+  /** Highest target reached. */
+  best: { target_id: string; level: VenueLevel } | null;
+  /** Scored under an older rubric: marked, ranked after current scores. */
+  legacy_scores: boolean;
+  /** Hard gates pass (null = unknown). */
+  passes_gates: boolean | null;
+  needs_human_review: boolean;
+  flags: PointFlags;
+  cost_usd: number;
+  pinned: boolean;
+  revision: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export function normalizeFlags(raw: Raw): PointFlags {
+  const f = isObj(raw.flags) ? raw.flags : raw;
+  const blocking = strings(f.open_blocking_questions);
+  return {
+    needs_input: bool(f.needs_input) || blocking.length > 0,
+    paused: bool(f.paused),
+    failed: bool(f.failed),
+    stale: bool(f.stale),
+    open_blocking_questions: blocking,
+    stale_reasons: strings(f.stale_reasons),
+  };
+}
+
+function conclusionValue(v: unknown): ConclusionValue | null {
+  const value = isObj(v) ? v.value : v;
+  return value === 'recommend' || value === 'doable_with_gaps' || value === 'not_recommended' ? value : null;
+}
+
+/** First `meets`, else first `borderline` (target order). */
+function bestFromFits(fits: VenueFit[]): { target_id: string; level: VenueLevel } | null {
+  const hit = fits.find((f) => f.level === 'meets') ?? fits.find((f) => f.level === 'borderline');
+  return hit ? { target_id: hit.target_id, level: hit.level } : null;
+}
+
+function anyNeedsReview(scores: unknown): boolean {
+  if (!isObj(scores)) return false;
+  return Object.values(scores).some((s) => isObj(s) && s.needs_human_review === true);
+}
+
+/** Accepts a core `PointSummary`, a full `ResearchPoint`, or anything in between. */
+export function toPointRow(input: unknown): PointRow {
+  const raw: Raw = isObj(input) ? input : {};
+  const fits = arr(raw.venue_fit).filter(isObj) as unknown as VenueFit[];
+  const bestTarget = strOrNull(raw.best_target);
+  const highest = isObj(raw.highest_target) ? raw.highest_target : null;
+  const best = bestTarget
+    ? { target_id: bestTarget, level: (str(raw.best_level, 'borderline') as VenueLevel) }
+    : highest && typeof highest.target_id === 'string'
+      ? { target_id: highest.target_id, level: str(highest.level, 'borderline') as VenueLevel }
+      : bestFromFits(fits);
+  return {
+    id: str(raw.id),
+    slug: str(raw.slug),
+    title: str(raw.title, str(raw.id)),
+    origin: raw.origin === 'user' ? 'user' : 'agent',
+    status: str(raw.status, 'candidate') as PointStatus,
+    stage: (strOrNull(raw.stage) as PointStage | null) ?? null,
+    evidence_type: (strOrNull(raw.evidence_type) as EvidenceType | null) ?? null,
+    conclusion: conclusionValue(raw.conclusion),
+    composite: num(raw.primary_score) ?? num(raw.composite),
+    primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
+    best,
+    legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+    passes_gates: typeof raw.passes_gates === 'boolean' ? raw.passes_gates : null,
+    needs_human_review: bool(raw.needs_human_review) || anyNeedsReview(raw.scores),
+    flags: normalizeFlags(raw),
+    cost_usd: num(raw.cost_usd) ?? 0,
+    pinned: bool(raw.pinned),
+    revision: num(raw.revision) ?? 0,
+    created_at: strOrNull(raw.created_at),
+    updated_at: strOrNull(raw.updated_at),
+  };
+}
+
+/** Core `Actor {kind, id}`; tolerates legacy `"user:web"` / `"system"` strings. */
+export function normalizeActor(v: unknown): EventActor {
+  if (isObj(v) && typeof v.id === 'string') {
+    const kind = v.kind === 'user' || v.kind === 'agent' || v.kind === 'system' ? v.kind : 'system';
+    return { kind, id: v.id };
+  }
+  if (typeof v === 'string') {
+    const [kind, id] = v.split(':', 2);
+    if (kind === 'user' || kind === 'agent' || kind === 'system') return { kind, id: id ?? kind };
+    return { kind: 'system', id: v };
+  }
+  return { kind: 'system', id: 'orange' };
+}
+
+function normalizeResources(v: unknown): Resources {
+  if (typeof v === 'string') return { datasets: [], compute: v, est_cost_cny: null };
+  const r: Raw = isObj(v) ? v : {};
+  return { datasets: strings(r.datasets), compute: str(r.compute), est_cost_cny: num(r.est_cost_cny) };
+}
+
+function normalizeConclusion(v: unknown): CardConclusion | null {
+  if (!isObj(v)) return null;
+  const value = conclusionValue(v);
+  if (!value) return null;
+  const args: Record<string, string | number> = {};
+  if (isObj(v.args)) {
+    for (const [k, a] of Object.entries(v.args)) if (typeof a === 'string' || typeof a === 'number') args[k] = a;
+  }
+  // Legacy `{reason, next_step}` free text is kept as the note.
+  const legacy = [str(v.reason), str(v.next_step)].filter(Boolean).join(' ');
+  return {
+    value,
+    reason_key: str(v.reason_key),
+    next_step_key: str(v.next_step_key),
+    args,
+    note: strOrNull(v.note) ?? (legacy || null),
+  };
+}
+
+function normalizeScores(v: unknown): Partial<Record<(typeof SCORE_DIMENSIONS)[number], DimensionScore>> {
+  const out: Partial<Record<(typeof SCORE_DIMENSIONS)[number], DimensionScore>> = {};
+  if (!isObj(v)) return out;
+  for (const d of SCORE_DIMENSIONS) {
+    const s = v[d];
+    if (!isObj(s)) continue;
+    out[d] = {
+      value: num(s.value),
+      evidence: strings(s.evidence),
+      judges: arr(s.judges).filter(isObj).map((j) => ({
+        model: str(j.model),
+        family: str(j.family),
+        value: num(j.value) ?? 0,
+        rationale: strOrNull(j.rationale),
+      })),
+      disagreement: num(s.disagreement),
+      needs_human_review: bool(s.needs_human_review),
+    };
+  }
+  return out;
+}
+
+function normalizeRigor(v: unknown): Partial<Rigor> {
+  const out: Partial<Rigor> = {};
+  if (!isObj(v)) return out;
+  for (const item of RIGOR_ITEMS) {
+    const x = v[item];
+    out[item] = typeof x === 'boolean' ? x : null;
+  }
+  return out;
+}
+
+function normalizeHistory(v: unknown): HistoryEntry[] {
+  return arr(v)
+    .filter(isObj)
+    .map((h) => ({
+      from: (strOrNull(h.from) ?? strOrNull(h.from_)) as PointStatus | null,
+      to: strOrNull(h.to) as PointStatus | null,
+      action: str(h.action),
+      actor: normalizeActor(h.actor),
+      reason: strOrNull(h.reason),
+      ts: str(h.ts),
+      stage: strOrNull(h.stage) as PointStage | null,
+      seq: num(h.seq),
+    }));
+}
+
+/** GET /points/{pid}: fill defaults and coerce legacy shapes so no renderer can crash. */
+export function normalizePoint(input: unknown): ResearchPoint {
+  const raw: Raw = isObj(input) ? input : {};
+  const validation: Raw = isObj(raw.validation) ? raw.validation : {};
+  const kind = validation.kind === 'experiment' || validation.kind === 'reasoning' ? validation.kind : 'undecided';
+  return {
+    id: str(raw.id),
+    slug: str(raw.slug),
+    origin: raw.origin === 'user' ? 'user' : 'agent',
+    title: str(raw.title, str(raw.id)),
+    problem: strOrNull(raw.problem),
+    hypothesis: strOrNull(raw.hypothesis),
+    motivation: strOrNull(raw.motivation),
+    closest_work: arr(raw.closest_work)
+      .filter(isObj)
+      .map((w) => ({
+        key: str(w.key),
+        title: str(w.title, str(w.key)),
+        year: num(w.year),
+        venue: strOrNull(w.venue),
+        url: strOrNull(w.url),
+        verified: bool(w.verified),
+        differences: isObj(w.differences)
+          ? Object.fromEntries(Object.entries(w.differences).filter(([, d]) => typeof d === 'string'))
+          : {},
+      })),
+    claimed_delta: strOrNull(raw.claimed_delta),
+    method: strOrNull(raw.method),
+    validation: {
+      kind,
+      mve_plan: strOrNull(validation.mve_plan),
+      success_threshold: strOrNull(validation.success_threshold),
+      kill_criteria: strOrNull(validation.kill_criteria),
+      upgrade_experiment: strOrNull(validation.upgrade_experiment),
+    },
+    resources: normalizeResources(raw.resources),
+    risks: strings(raw.risks),
+    scores: normalizeScores(raw.scores),
+    rigor: normalizeRigor(raw.rigor),
+    rubric_version: strOrNull(raw.rubric_version),
+    venue_fit: arr(raw.venue_fit)
+      .filter(isObj)
+      .map((f) => ({
+        target_id: str(f.target_id),
+        level: str(f.level, 'below') as VenueLevel,
+        gaps: strings(f.gaps),
+        confidence: (f.confidence === 'high' || f.confidence === 'medium' ? f.confidence : 'low') as VenueFit['confidence'],
+        disagreement: num(f.disagreement),
+        rationale: strOrNull(f.rationale),
+        scope_match: num(f.scope_match),
+        judges: strings(f.judges),
+        profile_version: strOrNull(f.profile_version),
+        assessed_at: strOrNull(f.assessed_at),
+        rubric_version: strOrNull(f.rubric_version),
+      })),
+    primary_venue: strOrNull(raw.primary_venue),
+    status: str(raw.status, 'candidate') as PointStatus,
+    stage: strOrNull(raw.stage) as PointStage | null,
+    flags: normalizeFlags(raw),
+    evidence_type: strOrNull(raw.evidence_type) as EvidenceType | null,
+    conclusion: normalizeConclusion(raw.conclusion),
+    cost_usd: num(raw.cost_usd) ?? 0,
+    pinned: bool(raw.pinned),
+    history: normalizeHistory(raw.history),
+    created_at: strOrNull(raw.created_at),
+    updated_at: strOrNull(raw.updated_at),
+    revision: num(raw.revision) ?? 0,
+    composite: num(raw.composite) ?? num(raw.primary_score),
+    primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
+    legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+  };
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@orange/sdk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Typed client for the Orange REST + SSE API (hand-written types; to be replaced by openapi-typescript output)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

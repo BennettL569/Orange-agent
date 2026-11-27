@@ -1,0 +1,285 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  AddPointRequest,
+  AddProviderRequest,
+  AnswerRequest,
+  ConfigPatch,
+  JobControl,
+  JobKind,
+  PointAction,
+  PointActionRequest,
+  PutRoutingRequest,
+  QuestionStatus,
+  ResearchPoint,
+  SaveApiRequest,
+  SelectSubDirectionsRequest,
+  StartJobRequest,
+  WorkspaceId,
+} from '@orange/sdk';
+import type { OneTimeSecret } from '../lib/secret';
+import { useClient } from '../services';
+import { qk } from './keys';
+
+// -- queries ------------------------------------------------------------------------------------
+
+export const useWorkspaces = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.workspaces(), queryFn: () => client.listWorkspaces() });
+};
+
+export const useSummary = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.summary(ws), queryFn: () => client.getWorkspace(ws), enabled: enabled && Boolean(ws) });
+};
+
+export const usePoints = (ws: WorkspaceId, archived = false) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.pointList(ws, archived), queryFn: () => client.listPoints(ws, { archived }) });
+};
+
+export const usePoint = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.point(ws, pid), queryFn: () => client.getPoint(ws, pid) });
+};
+
+export const useQuestions = (ws: WorkspaceId, status: QuestionStatus | 'all' = 'open') => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.questionList(ws, status), queryFn: () => client.listQuestions(ws, status) });
+};
+
+export const useJobs = (ws: WorkspaceId, kind?: JobKind) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.jobList(ws, kind), queryFn: () => client.listJobs(ws, kind) });
+};
+
+export const useJob = (ws: WorkspaceId, jid: string | undefined) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.job(ws, jid ?? ''),
+    queryFn: () => client.getJob(ws, jid!),
+    enabled: Boolean(jid),
+  });
+};
+
+export const useReport = (ws: WorkspaceId, jid: string, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.report(ws, jid), queryFn: () => client.getJobReport(ws, jid), enabled });
+};
+
+export const useDirection = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.direction(ws), queryFn: () => client.getDirection(ws) });
+};
+
+export const useConfig = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws) });
+};
+
+export const useBudget = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.budget(ws), queryFn: () => client.getBudget(ws) });
+};
+
+export const useVenues = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.venues(ws), queryFn: () => client.getVenues(ws), staleTime: 5 * 60_000 });
+};
+
+export const useRouting = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.routing(ws), queryFn: () => client.getRouting(ws) });
+};
+
+export const useModels = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.models(), queryFn: () => client.listModels(), staleTime: 10 * 60_000 });
+};
+
+export const useProviders = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.providers(), queryFn: () => client.listProviders() });
+};
+
+export const useApis = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis() });
+};
+
+// -- mutations ----------------------------------------------------------------------------------
+
+export const usePointAction = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: {
+      point: Pick<ResearchPoint, 'id' | 'revision'>;
+      action: PointAction;
+      /** Extra body fields, e.g. `select`: `{direction_confirmed, primary_venue}`. */
+      extra?: Omit<PointActionRequest, 'revision'>;
+    }) => client.pointAction(ws, v.point.id, v.action, { revision: v.point.revision, ...v.extra }),
+    onSuccess: (updated) => {
+      if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const useAddPoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: AddPointRequest) => client.addPoint(ws, body),
+    onSuccess: (p) => qc.setQueryData(qk.point(ws, p.id), p),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const useAnswerQuestion = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { qid: string; body: AnswerRequest }) => client.answerQuestion(ws, v.qid, v.body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.questions(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+    },
+  });
+};
+
+export const useStartJob = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: StartJobRequest) => client.startJob(ws, body),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const useJobControl = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { jid: string; control: JobControl }) => client.controlJob(ws, v.jid, v.control),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const usePutDirection = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    /** `revision` = the revision the edit was based on, not the latest fetched one. */
+    mutationFn: (v: { text: string; revision: number }) => client.putDirection(ws, v),
+    onSuccess: (dir) => qc.setQueryData(qk.direction(ws), dir),
+  });
+};
+
+export const useSelectSubdirections = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SelectSubDirectionsRequest) => client.selectSubdirections(ws, body),
+    onSuccess: (dir) => qc.setQueryData(qk.direction(ws), dir),
+  });
+};
+
+export const useScanDirection = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => client.scanDirection(ws),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.jobs(ws) }),
+  });
+};
+
+export const usePatchConfig = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: ConfigPatch) => client.patchConfig(ws, patch),
+    onSuccess: (cfg) => {
+      qc.setQueryData(qk.config(ws), cfg);
+      void qc.invalidateQueries({ queryKey: qk.budget(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const usePutRouting = (ws?: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PutRoutingRequest) => client.putRouting(body),
+    onSuccess: (routing) => qc.setQueryData(qk.routing(ws), routing),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['routing'] }),
+  });
+};
+
+// Mutations that carry an API key: the key travels in a OneTimeSecret (emptied when sent, never
+// serialised), and `gcTime: 0` drops the finished mutation from the cache as soon as no component
+// observes it. Nothing key-related survives in the browser.
+
+export const useAddProvider = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (v: { body: Omit<AddProviderRequest, 'api_key'>; key?: OneTimeSecret }) =>
+      client.addProvider({ ...v.body, api_key: v.key?.take() }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: qk.models() });
+    },
+  });
+};
+
+export const useSetProviderKey = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (v: { id: string; key: OneTimeSecret }) => client.setProviderKey(v.id, { api_key: v.key.take() ?? '' }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+    },
+  });
+};
+
+export const useTestProvider = () => {
+  const client = useClient();
+  return useMutation({ mutationFn: (pid: string) => client.testProvider(pid) });
+};
+
+export const useSaveApi = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    mutationFn: (v: { body: Omit<SaveApiRequest, 'api_key'>; key?: OneTimeSecret }) =>
+      client.saveApi({ ...v.body, api_key: v.key?.take() }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.apis() }),
+  });
+};
+
+export const useTestApi = () => {
+  const client = useClient();
+  return useMutation({ mutationFn: (aid: string) => client.testApi(aid) });
+};

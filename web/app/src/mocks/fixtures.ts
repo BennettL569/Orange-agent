@@ -1,0 +1,638 @@
+/**
+ * Realistic fixture data for the dev mock backend (`VITE_ORANGE_MOCK=1`) and the tests.
+ * One workspace on neural-operator surrogates for structural mechanics; points in many statuses
+ * (incl. one reasoning-verified), inbox questions and a running explore job.
+ */
+import type {
+  ApiInfo,
+  BudgetSummary,
+  Direction,
+  Job,
+  ModelInfo,
+  ModelRouting,
+  ProjectConfig,
+  ProviderInfo,
+  Question,
+  ResearchPoint,
+  VenuesResponse,
+  WorkspaceRef,
+} from '@orange/sdk';
+
+export const WS_ID = '6f1c2a4e-3b7d-4c1a-9e2f-0a8b7c6d5e4f';
+
+export const workspaces: WorkspaceRef[] = [
+  {
+    id: WS_ID,
+    name: 'Neural operators for structural mechanics',
+    path: '~/research/neural-operators',
+    ui_locale: 'en',
+    last_opened_at: '2026-11-27T08:10:00Z',
+  },
+  {
+    id: '0b9d7e2c-55aa-4f0e-8c61-3d2f9a7b1e00',
+    name: 'Old thesis notes',
+    path: '~/Documents/thesis-2024',
+    missing: true,
+  },
+];
+
+const noRigor = {
+  preregistered_metric: null,
+  fair_baseline: null,
+  no_leakage: null,
+  sealed_evaluator: null,
+  no_post_hoc_metric_swap: null,
+};
+const noFlags = { needs_input: false, paused: false, failed: false, stale: false };
+const noResources = { datasets: [], compute: '', est_cost_cny: null };
+const agent = (id: string) => ({ kind: 'agent' as const, id });
+const system = { kind: 'system' as const, id: 'points' };
+const user = (via: 'web' | 'cli') => ({ kind: 'user' as const, id: via });
+
+const judges = (vals: [number, number, number], why: string[] = []) => [
+  { model: 'anthropic:claude-sonnet-4-5-20250929', family: 'claude', value: vals[0], rationale: why[0] ?? null },
+  { model: 'deepseek:deepseek-v3.2', family: 'deepseek', value: vals[1], rationale: why[1] ?? null },
+  { model: 'qwen:qwen3-max-2025-09-23', family: 'qwen', value: vals[2], rationale: why[2] ?? null },
+];
+
+const FNO = {
+  key: 'arxiv:2010.08895',
+  title: 'Fourier Neural Operator for Parametric Partial Differential Equations',
+  year: 2021,
+  venue: 'ICLR',
+  url: 'https://arxiv.org/abs/2010.08895',
+  verified: true,
+};
+const PINN = {
+  key: 'doi:10.1016/j.jcp.2018.10.045',
+  title: 'Physics-informed neural networks: A deep learning framework for solving forward and inverse problems involving nonlinear PDEs',
+  year: 2019,
+  venue: 'Journal of Computational Physics',
+  url: null,
+  verified: true,
+};
+const DEEPONET = {
+  key: 'arxiv:1910.03193',
+  title: 'DeepONet: Learning nonlinear operators for identifying differential equations based on the universal approximation theorem of operators',
+  year: 2021,
+  venue: 'Nature Machine Intelligence',
+  url: 'https://arxiv.org/abs/1910.03193',
+  verified: true,
+};
+
+function point(p: Partial<ResearchPoint> & Pick<ResearchPoint, 'id' | 'title' | 'status' | 'origin'>): ResearchPoint {
+  return {
+    slug: p.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .slice(0, 48)
+      .replace(/-$/, ''),
+    problem: null,
+    hypothesis: null,
+    motivation: null,
+    closest_work: [],
+    claimed_delta: null,
+    method: null,
+    validation: { kind: 'undecided' },
+    resources: noResources,
+    risks: [],
+    scores: {},
+    rigor: noRigor,
+    rubric_version: '2026.11',
+    venue_fit: [],
+    stage: null,
+    flags: noFlags,
+    evidence_type: null,
+    conclusion: null,
+    cost_usd: 0,
+    pinned: false,
+    composite: null,
+    history: [],
+    created_at: '2026-11-25T10:00:00Z',
+    updated_at: '2026-11-26T10:00:00Z',
+    revision: 1,
+    ...p,
+  };
+}
+
+export const points: ResearchPoint[] = [
+  point({
+    id: 'P0001',
+    origin: 'agent',
+    title: 'Physics-consistent neural operator for fatigue crack growth from sparse strain gauges',
+    status: 'verified',
+    evidence_type: 'reasoning',
+    pinned: true,
+    composite: 64,
+    cost_usd: 1.28,
+    problem:
+      'Data-driven crack-growth surrogates ignore Paris-law consistency and degrade sharply when only a handful of strain gauges are installed.',
+    hypothesis:
+      'Adding the Paris-law residual as a soft constraint to a Fourier neural operator reduces crack-length prediction error by ≥20% (relative L2) versus an unconstrained FNO when ≤8 sensors are available.',
+    motivation: 'Structural health monitoring of bridges and airframes rarely has dense sensing; physics consistency could replace missing data.',
+    claimed_delta: 'First operator-learning surrogate that enforces a fatigue growth law during training, evaluated under sensor sparsity.',
+    method: 'FNO backbone over the strain field; differentiable Paris-law residual on predicted crack length; curriculum over sensor counts (32 → 4).',
+    resources: { datasets: ['Synthetic FEM crack-growth plates (2D, public)'], compute: '1 GPU for ≈6 h', est_cost_cny: 35 },
+    risks: ['Paris-law constants vary with material and load ratio', 'Synthetic-to-real gap for sensor noise'],
+    closest_work: [
+      {
+        ...FNO,
+        differences: {
+          problem: 'Generic parametric PDEs, not fatigue or fracture.',
+          method: 'No physical law enforced during training.',
+          data: 'Dense grids; no sensor sparsity.',
+          finding: null,
+        },
+      },
+      {
+        ...PINN,
+        differences: {
+          problem: 'Forward/inverse PDE solving, not crack growth.',
+          method: 'Point-wise PINN, not operator learning.',
+          data: 'Collocation points instead of sensors.',
+          finding: 'Shows physics residuals help with scarce data.',
+        },
+      },
+    ],
+    validation: {
+      kind: 'reasoning',
+      mve_plan:
+        'Literature evidence chain (12 papers) + complexity argument that the residual adds O(N) cost; counter-example search found no prior operator model with a growth-law constraint.',
+      success_threshold: '≥20% lower relative L2 error at 8 sensors, 3 seeds.',
+      kill_criteria: 'No improvement at ≤8 sensors in the MVE, or the constraint destabilises training.',
+      upgrade_experiment: '3-seed MVE on the synthetic 2D plate dataset: FNO vs FNO + Paris residual at 4/8/16 sensors (≈2 GPU h).',
+    },
+    scores: {
+      N: {
+        value: 3.3,
+        disagreement: 0.5,
+        evidence: [
+          'No operator-learning work with a fatigue growth-law constraint found in OpenAlex, arXiv and DBLP (5 query rewrites).',
+          'Closest: FNO (arXiv:2010.08895) and PINNs (10.1016/j.jcp.2018.10.045) differ in problem and method.',
+        ],
+        judges: judges([3, 4, 3], ['Clear method delta.', 'Novel pairing for SHM.', 'Incremental on PINN ideas.']),
+      },
+      S: { value: 3.0, disagreement: 0.3, evidence: ['Sparse-sensor SHM is a recognised open problem (3 surveys 2024–2026).'], judges: judges([3, 3, 3]) },
+      F: { value: 4.0, disagreement: 0.0, evidence: ['Public synthetic data; FNO baselines available in two libraries.'], judges: judges([4, 4, 4]) },
+      V: { value: 3.7, disagreement: 0.5, evidence: ['Falsifiable within the MVE limit with an explicit threshold.'], judges: judges([4, 4, 3]) },
+      C: { value: 3.7, disagreement: 0.5, evidence: ['Problem, method, data, metric and baseline are stated.'], judges: judges([4, 3, 4]) },
+      E: { value: null, evidence: [], judges: [] },
+    },
+    venue_fit: [
+      {
+        target_id: 'ccf-b',
+        level: 'borderline',
+        gaps: ['Needs a 3-seed experiment, not only reasoning', 'Add an ablation on the constraint weight'],
+        confidence: 'medium',
+        disagreement: 0.4,
+        rationale: 'Method is new for the field; evidence strength below typical CCF-B papers.',
+        scope_match: 0.71,
+      },
+      {
+        target_id: 'ccf-a',
+        level: 'below',
+        gaps: ['Real-world dataset', 'Multiple materials', 'Statistical significance', 'Comparison with 3+ strong baselines'],
+        confidence: 'low',
+        disagreement: 0.8,
+        scope_match: 0.55,
+      },
+      { target_id: 'cas-q2', level: 'meets', gaps: ['Discussion of load-ratio sensitivity'], confidence: 'medium', disagreement: 0.2, scope_match: 0.82 },
+    ],
+    // Core CardConclusion: message keys + args (target ids are shown with their venue names).
+    conclusion: {
+      value: 'doable_with_gaps',
+      reason_key: 'points.reason.borderline_target',
+      next_step_key: 'points.next_step.close_gap',
+      args: { target: 'ccf-b', gaps: 2, gap: 'Needs a 3-seed experiment, not only reasoning' },
+      note: 'Run the 3-seed MVE at 4/8/16 sensors to aim for CCF-B.',
+    },
+    // Core Transition entries: action ids from points.action.*, actor {kind, id}.
+    history: [
+      { from: null, to: 'candidate', action: 'create', actor: agent('explorer.gap'), reason: 'Round 1 card', ts: '2026-11-25T21:14:00Z' },
+      { from: 'candidate', to: 'queued', action: 'enqueue', actor: system, reason: 'Top-k in round 1', ts: '2026-11-25T21:40:00Z' },
+      { from: 'queued', to: 'verifying', action: 'start_verify', actor: system, reason: null, ts: '2026-11-25T21:41:00Z' },
+      {
+        from: 'verifying',
+        to: 'verified',
+        action: 'finish_verify',
+        actor: agent('judge'),
+        reason: 'Reasoning verification passed (2 model families)',
+        ts: '2026-11-25T22:30:00Z',
+      },
+    ],
+    created_at: '2026-11-25T21:14:00Z',
+    updated_at: '2026-11-26T08:02:00Z',
+    revision: 5,
+  }),
+  point({
+    id: 'P0002',
+    origin: 'agent',
+    title: 'Graph neural surrogate for topology optimisation with manufacturability constraints',
+    status: 'candidate',
+    composite: 51,
+    cost_usd: 0.31,
+    hypothesis: 'A mesh-graph surrogate trained with overhang penalties reaches 95% of SIMP compliance at 10× lower cost.',
+    scores: {
+      N: { value: 2.7, disagreement: 0.5, evidence: ['Several GNN topology-optimisation papers since 2023.'], judges: judges([3, 3, 2]) },
+      S: { value: 3.0, disagreement: 0, evidence: [], judges: judges([3, 3, 3]) },
+      F: { value: 3.3, disagreement: 0.5, evidence: [], judges: judges([3, 4, 3]) },
+      V: { value: 3.0, disagreement: 0, evidence: [], judges: judges([3, 3, 3]) },
+      // Judges 2 points apart: needs human review (plan §5.3).
+      C: {
+        value: 2.7,
+        disagreement: 2,
+        needs_human_review: true,
+        evidence: ['The overhang penalty is described, the compliance target is not.'],
+        judges: judges([4, 2, 2], ['Clear enough to implement.', 'Metric missing.', 'Baseline unclear.']),
+      },
+    },
+    conclusion: {
+      value: 'doable_with_gaps',
+      reason_key: 'points.reason.judges_disagree',
+      next_step_key: 'points.next_step.review_scores',
+      args: { dimension: 'C' },
+    },
+    created_at: '2026-11-26T22:05:00Z',
+    updated_at: '2026-11-26T22:05:00Z',
+  }),
+  point({
+    id: 'P0003',
+    origin: 'user',
+    title: 'Transfer learning of constitutive models across titanium alloys',
+    status: 'unverified',
+    flags: { ...noFlags, needs_input: true },
+    cost_usd: 0.12,
+    hypothesis: 'Fine-tuning a Ti-6Al-4V constitutive network on 10% of Ti-5553 data matches a model trained from scratch.',
+    history: [{ from: null, to: 'unverified', action: 'create', actor: user('cli'), reason: null, ts: '2026-11-26T09:00:00Z' }],
+    created_at: '2026-11-26T09:00:00Z',
+    updated_at: '2026-11-26T09:05:00Z',
+    revision: 2,
+  }),
+  point({
+    id: 'P0004',
+    origin: 'agent',
+    title: 'Uncertainty-aware DeepONet for real-time digital twins of steel bridges',
+    status: 'verifying',
+    composite: 58,
+    cost_usd: 0.94,
+    closest_work: [{ ...DEEPONET, differences: { problem: 'No bridge digital twin.', method: 'No calibrated uncertainty.', data: null, finding: null } }],
+    created_at: '2026-11-26T22:30:00Z',
+    updated_at: '2026-11-27T07:50:00Z',
+    revision: 3,
+  }),
+  point({
+    id: 'P0005',
+    origin: 'agent',
+    title: 'Fourier neural operator for 2D linear elasticity',
+    status: 'rejected',
+    composite: 0,
+    cost_usd: 0.4,
+    scores: {
+      N: { value: 0, disagreement: 0, evidence: ['Negated by arXiv:2010.08895 (same operator, elasticity benchmark included).'], judges: judges([0, 0, 0]) },
+    },
+    conclusion: {
+      value: 'not_recommended',
+      reason_key: 'points.reason.novelty_refuted_by',
+      next_step_key: 'points.next_step.archive',
+      args: { work: 'Fourier Neural Operator for Parametric Partial Differential Equations' },
+    },
+    created_at: '2026-11-25T21:20:00Z',
+    updated_at: '2026-11-25T23:00:00Z',
+  }),
+  point({
+    id: 'P0006',
+    origin: 'user',
+    title: 'Mesh-independent defect localisation in composite laminates via neural operators',
+    status: 'selected',
+    stage: 'planning',
+    evidence_type: 'experiment',
+    composite: 78,
+    cost_usd: 6.75,
+    rigor: { preregistered_metric: true, fair_baseline: true, no_leakage: true, sealed_evaluator: true, no_post_hoc_metric_swap: true },
+    scores: {
+      N: { value: 3.7, disagreement: 0.5, evidence: [], judges: judges([4, 4, 3]) },
+      S: { value: 3.7, disagreement: 0.5, evidence: [], judges: judges([4, 3, 4]) },
+      F: { value: 4.0, disagreement: 0, evidence: [], judges: judges([4, 4, 4]) },
+      V: { value: 4.3, disagreement: 0.5, evidence: [], judges: judges([4, 5, 4]) },
+      C: { value: 4.0, disagreement: 0, evidence: [], judges: judges([4, 4, 4]) },
+      E: { value: 3.3, disagreement: 0.5, evidence: ['3 seeds, +7.9% localisation F1 over the CNN baseline (σ = 1.1).'], judges: judges([3, 4, 3]) },
+    },
+    venue_fit: [
+      { target_id: 'ccf-b', level: 'meets', gaps: [], confidence: 'high' },
+      { target_id: 'ccf-a', level: 'borderline', gaps: ['Ablation on mesh resolution'], confidence: 'medium' },
+    ],
+    primary_venue: 'ccf-b',
+    conclusion: {
+      value: 'recommend',
+      reason_key: 'points.reason.meets_target',
+      next_step_key: 'points.next_step.start_work',
+      args: { target: 'ccf-b' },
+    },
+    created_at: '2026-11-20T10:00:00Z',
+    updated_at: '2026-11-26T18:00:00Z',
+    revision: 9,
+  }),
+  point({
+    id: 'P0007',
+    origin: 'agent',
+    title: 'Self-supervised pre-training on FEM meshes for weld defect detection',
+    status: 'inconclusive',
+    composite: 41,
+    cost_usd: 2.1,
+    scores: { E: { value: 2, disagreement: 0.5, evidence: ['Gain within seed noise (+1.2 ± 1.5 F1).'], judges: judges([2, 2, 2]) } },
+    // Scored under the previous rubric: marked and ranked after current scores.
+    rubric_version: '2026.08',
+    legacy_scores: true,
+    conclusion: {
+      value: 'not_recommended',
+      reason_key: 'points.reason.legacy_scores',
+      next_step_key: 'points.next_step.rescore',
+      args: {},
+    },
+    created_at: '2026-11-24T10:00:00Z',
+    updated_at: '2026-11-25T10:00:00Z',
+  }),
+  point({
+    id: 'P0008',
+    origin: 'agent',
+    title: 'Operator learning for creep in nickel superalloys',
+    status: 'archived',
+    cost_usd: 0.2,
+    created_at: '2026-11-22T10:00:00Z',
+    updated_at: '2026-11-23T10:00:00Z',
+  }),
+  point({
+    id: 'P0009',
+    origin: 'user',
+    title: 'Neural-operator surrogate for wind loads on tall buildings',
+    status: 'below_bar',
+    composite: 36,
+    cost_usd: 0.88,
+    venue_fit: [{ target_id: 'ccf-b', level: 'below', gaps: ['Out-of-domain for the selected venues'], confidence: 'medium' }],
+    conclusion: {
+      value: 'not_recommended',
+      reason_key: 'points.reason.below_bar',
+      next_step_key: 'points.next_step.retarget',
+      args: {},
+      note: 'Consider a civil-engineering journal target instead.',
+    },
+    created_at: '2026-11-23T10:00:00Z',
+    updated_at: '2026-11-24T10:00:00Z',
+  }),
+  point({
+    id: 'P0010',
+    origin: 'agent',
+    title: 'Equivariant operator learning for anisotropic lattice metamaterials',
+    status: 'queued',
+    composite: 55,
+    cost_usd: 0.27,
+    created_at: '2026-11-27T07:10:00Z',
+    updated_at: '2026-11-27T07:12:00Z',
+  }),
+];
+
+export const questions: Question[] = [
+  {
+    id: 'Q0001',
+    text: 'Which alloy datasets may be used for the transfer experiments in P0003?',
+    why: 'The dataset choice changes the hypothesis and the data licence, so Orange will not pick one for you.',
+    options: ['Public NIMS fatigue database only', "NIMS plus your lab's Ti-6Al-4V tests", 'Synthetic data from crystal-plasticity FEM'],
+    category: 'dataset',
+    blocking: true,
+    point_id: 'P0003',
+    job_id: null,
+    status: 'open',
+    created_at: '2026-11-26T09:05:00Z',
+  },
+  {
+    id: 'Q0002',
+    text: 'Should the exploration report list dropped points with full reasons?',
+    why: 'Only affects the report layout; Orange will keep the short form until you answer.',
+    options: ['Short reasons', 'Full reasons'],
+    category: 'wording',
+    blocking: false,
+    point_id: null,
+    job_id: 'J0003',
+    status: 'open',
+    created_at: '2026-11-27T06:40:00Z',
+  },
+  {
+    id: 'Q0003',
+    text: 'The exploration has used 82% of its budget. Extend it by ¥20?',
+    why: 'Budget changes always need your approval.',
+    options: ['Extend by ¥20', 'Stop after this round'],
+    category: 'budget',
+    blocking: true,
+    point_id: null,
+    job_id: 'J0003',
+    status: 'open',
+    created_at: '2026-11-27T07:55:00Z',
+  },
+  {
+    id: 'Q0004',
+    text: 'Which error metric defines success for crack-length prediction?',
+    why: 'The metric is part of the hypothesis and must be fixed before verification.',
+    options: ['Relative L2 error', 'Mean absolute error (mm)'],
+    category: 'metric',
+    blocking: true,
+    point_id: 'P0001',
+    job_id: null,
+    status: 'answered',
+    answer: 'Relative L2 error',
+    answered_at: '2026-11-25T21:35:00Z',
+    created_at: '2026-11-25T21:30:00Z',
+  },
+];
+
+export const jobs: Job[] = [
+  {
+    id: 'J0003',
+    kind: 'explore',
+    state: 'running',
+    params: { hours: 8, budget: 50, max_rounds: 10, depth: 'standard' },
+    progress: {
+      round: 3,
+      max_rounds: 10,
+      phase: 'scoring',
+      agents: [
+        { role: 'explorer.gap', activity: 'Reading 12 papers on Paris-law surrogates' },
+        { role: 'explorer.transfer', activity: 'Mapping DeepONet results from fluids to solid mechanics' },
+        { role: 'explorer.data', activity: 'Checking licences of public prognostics datasets' },
+        { role: 'novelty_critic', activity: 'Comparing 4 new cards with prior work' },
+      ],
+      points_added: 4,
+      points_dropped: 2,
+      spent: 41.2,
+      budget: 50,
+      open_questions: 2,
+    },
+    has_report: false,
+    created_at: '2026-11-26T21:00:00Z',
+    updated_at: '2026-11-27T07:58:00Z',
+  },
+  {
+    id: 'J0002',
+    kind: 'verify',
+    state: 'completed',
+    params: { ids: 'P0001,P0005', depth: 'standard' },
+    progress: { round: 1, max_rounds: 1, phase: 'done', agents: [], points_added: 0, points_dropped: 1, spent: 3.4, budget: 20, open_questions: 0 },
+    has_report: true,
+    created_at: '2026-11-25T21:40:00Z',
+  },
+  {
+    id: 'J0001',
+    kind: 'scan',
+    state: 'completed',
+    params: {},
+    progress: { round: 1, max_rounds: 1, phase: 'done', agents: [], points_added: 0, points_dropped: 0, spent: 8.1, budget: 15, open_questions: 0 },
+    has_report: true,
+    created_at: '2026-11-25T20:00:00Z',
+  },
+];
+
+export const reports: Record<string, string> = {
+  J0001: `# Domain scan — neural operators for structural mechanics
+
+**Sub-directions** (heat = citations in the last 3 years, competition = active groups):
+
+| Sub-direction | Heat | Competition | Compute | Venue match |
+|---|---|---|---|---|
+| Fatigue & fracture surrogates | medium | low | 1 GPU | CCF-B, CAS Q2 |
+| Digital twins of bridges | high | medium | 1 GPU | CAS Q1 |
+| Topology optimisation | high | high | 2 GPU | CCF-A |
+
+Common datasets: synthetic FEM plates, public prognostics collections. Open problem: *sparse sensing*.
+
+<script>alert('raw HTML is never rendered')</script>
+`,
+  J0002: `# Verification report
+
+- **P0001** — verified (reasoning). Next: 3-seed MVE.
+- **P0005** — rejected: novelty negated by [arXiv:2010.08895](https://arxiv.org/abs/2010.08895).
+`,
+  J0003: `# Exploration report (in progress)
+
+Round 3 of 10. 4 points added, 2 dropped. Spent ¥41.20 of ¥50.00.
+`,
+};
+
+export const direction: Direction = {
+  text: 'Neural-operator surrogates for structural mechanics, focusing on fatigue and fracture under sparse sensing. Prefer public data; one GPU.',
+  checklist: [
+    { item: 'domain', present: true, value: 'Computational solid mechanics' },
+    { item: 'problem', present: true, value: 'Fatigue and fracture prediction under sparse sensing' },
+    { item: 'method', present: true, value: 'Neural operators (FNO / DeepONet)' },
+    { item: 'data', present: false },
+    { item: 'metric', present: false },
+    { item: 'compute', present: true, value: '1 GPU' },
+  ],
+  kind: 'detailed',
+  revision: 3,
+  updated_at: '2026-11-25T19:50:00Z',
+  last_scan_job_id: 'J0001',
+  subdirections: [
+    {
+      id: 'fatigue-fracture',
+      title: 'Fatigue & fracture surrogates',
+      summary: 'Crack growth and remaining-life prediction under sparse sensing.',
+      heat: 'medium',
+      competition: 'low',
+      compute: '1 GPU',
+      venue_match: 'CCF-B, CAS Q2',
+      selected: true,
+    },
+    {
+      id: 'bridge-twins',
+      title: 'Digital twins of bridges',
+      summary: 'Real-time structural state estimation for steel and concrete bridges.',
+      heat: 'high',
+      competition: 'medium',
+      compute: '1 GPU',
+      venue_match: 'CAS Q1',
+      selected: false,
+    },
+    {
+      id: 'topology-optimisation',
+      title: 'Topology optimisation',
+      summary: 'Learned surrogates replacing the inner FEM loop.',
+      heat: 'high',
+      competition: 'high',
+      compute: '2 GPU',
+      venue_match: 'CCF-A',
+      selected: false,
+    },
+  ],
+};
+
+export const budget: BudgetSummary = {
+  currency: 'CNY',
+  limit: 200,
+  spent: 63.75,
+  by_role: { explorer: 21.4, judge: 15.2, novelty_critic: 11.0, literature_scout: 9.8, venue_assessor: 6.35 },
+  by_stage: { scan: 8.1, explore: 41.2, verify: 14.45 },
+  by_point: { P0001: 9.2, P0006: 48.6, P0004: 6.8 },
+};
+
+export const config: ProjectConfig = {
+  schema_version: 1,
+  project: { workspace_id: WS_ID, name: 'Neural operators for structural mechanics', created_at: '2026-11-20T09:00:00Z' },
+  locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
+  budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, contract_approval_over: 20 },
+  points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced' },
+  explore: { max_rounds: 10, max_hours: 8, top_k: 3 },
+  venues: {
+    systems: ['ccf', 'cas'],
+    save_threshold: 'borderline',
+    targets: [
+      { id: 'ccf-b', priority: 'primary' },
+      { id: 'ccf-a', priority: 'secondary' },
+      { id: 'cas-q2', priority: 'fallback' },
+    ],
+  },
+};
+
+export const venues: VenuesResponse = {
+  profiles: [
+    { id: 'ccf-a', name: 'CCF-A', kind: 'tier', system: 'ccf', tier: 'A' },
+    { id: 'ccf-b', name: 'CCF-B', kind: 'tier', system: 'ccf', tier: 'B' },
+    { id: 'ccf-c', name: 'CCF-C', kind: 'tier', system: 'ccf', tier: 'C' },
+    { id: 'cas-q2', name: 'CAS Q2', kind: 'tier', system: 'cas', tier: 'Q2' },
+  ],
+  targets: config.venues!.targets as VenuesResponse['targets'],
+};
+
+export const providers: ProviderInfo[] = [
+  { id: 'deepseek', label: 'DeepSeek', kind: 'openai-compatible', base_url: 'https://api.deepseek.com', configured: true, key_present: true, enabled: true, region: 'cn', preset: 'deepseek' },
+  { id: 'anthropic', label: 'Anthropic', kind: 'anthropic-compatible', base_url: 'https://api.anthropic.com', configured: true, key_present: true, enabled: true, region: 'intl', preset: 'anthropic' },
+  { id: 'qwen', label: 'Qwen (DashScope)', kind: 'openai-compatible', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', configured: true, key_present: false, enabled: true, region: 'cn', preset: 'dashscope' },
+  { id: 'local', label: 'Local (Ollama)', kind: 'local', base_url: 'http://127.0.0.1:11434/v1', configured: true, key_present: false, enabled: true, region: null },
+];
+
+export const models: ModelInfo[] = [
+  { id: 'deepseek:deepseek-v3.2', provider: 'deepseek', name: 'DeepSeek V3.2', family: 'deepseek', protocol: 'openai-chat' },
+  { id: 'deepseek:deepseek-reasoner-v3.2', provider: 'deepseek', name: 'DeepSeek V3.2 (thinking)', family: 'deepseek', protocol: 'openai-chat' },
+  { id: 'anthropic:claude-sonnet-4-5-20250929', provider: 'anthropic', name: 'Claude Sonnet 4.5', family: 'claude', protocol: 'anthropic-messages' },
+  { id: 'anthropic:claude-haiku-4-5-20251001', provider: 'anthropic', name: 'Claude Haiku 4.5', family: 'claude', protocol: 'anthropic-messages' },
+  { id: 'qwen:qwen3-max-2025-09-23', provider: 'qwen', name: 'Qwen3 Max', family: 'qwen', protocol: 'openai-chat' },
+  { id: 'local:qwen3-8b', provider: 'local', name: 'Qwen3 8B (local)', family: 'qwen', protocol: 'openai-chat' },
+];
+
+export const routing: ModelRouting = {
+  roles: [
+    { role: 'orchestrator', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-reasoner-v3.2'], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'direction_clarifier', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'explorer', model: 'deepseek:deepseek-v3.2', source: 'project', fallbacks: ['qwen:qwen3-max-2025-09-23'], app: 'anthropic:claude-haiku-4-5-20251001', project: 'deepseek:deepseek-v3.2' },
+    { role: 'literature_scout', model: 'deepseek:deepseek-v3.2', source: 'app', fallbacks: [], app: 'deepseek:deepseek-v3.2', project: null },
+    { role: 'novelty_critic', model: 'deepseek:deepseek-reasoner-v3.2', source: 'project', fallbacks: [], app: null, project: 'deepseek:deepseek-reasoner-v3.2' },
+    { role: 'judge', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-v3.2', 'qwen:qwen3-max-2025-09-23'], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'venue_assessor', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'experiment_designer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
+    { role: 'reviewer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
+  ],
+  providers,
+};
+
+export const apis: ApiInfo[] = [
+  { id: 'openalex', kind: 'openalex', label: 'OpenAlex', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true, usage_today: 312, daily_limit: 100000 },
+  { id: 'crossref', kind: 'crossref', label: 'Crossref', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true },
+];

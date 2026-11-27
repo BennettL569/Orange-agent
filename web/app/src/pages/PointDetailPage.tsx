@@ -1,0 +1,580 @@
+import { Link, useParams } from 'react-router';
+import {
+  DIFFERENCE_AXES,
+  RIGOR_ITEMS,
+  SCORE_DIMENSIONS,
+  type DimensionScore,
+  type EventActor,
+  type ResearchPoint,
+  type ScoreDimension,
+  type WorkspaceId,
+} from '@orange/sdk';
+import { usePoint, useVenues } from '../api/hooks';
+import {
+  ConclusionLine,
+  ConfidenceText,
+  EvidenceBadge,
+  EvidenceNote,
+  FlagBadges,
+  LegacyBadge,
+  LevelBadge,
+  NeedsReviewBadge,
+  OriginBadge,
+  StatusBadge,
+} from '../components/domain';
+import { PointActions } from '../components/PointActions';
+import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES } from '../components/ui';
+import { useVenueName } from '../components/venueNames';
+import { useT, type Translator } from '../i18n/useT';
+import { rigorSummary } from '../lib/points';
+import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
+import { useMoney } from '../lib/useMoney';
+import { usePageTitle } from '../lib/usePageTitle';
+
+/** The composite refers to this target: the point's own primary target, else the configured primary. */
+function usePrimaryTarget(ws: WorkspaceId, p: ResearchPoint | undefined): string | null {
+  const venues = useVenues(ws);
+  if (!p) return null;
+  return p.primary_target ?? p.primary_venue ?? venues.data?.targets.find((x) => x.priority === 'primary')?.id ?? null;
+}
+
+export function PointDetailPage() {
+  const { ws = '', pid = '' } = useParams();
+  const { t, label } = useT();
+  const point = usePoint(ws, pid);
+  const base = `/w/${encodeURIComponent(ws)}`;
+  usePageTitle(point.data ? `${point.data.id} ${point.data.title}` : pid, ws);
+  const primaryTarget = usePrimaryTarget(ws, point.data);
+
+  if (point.isPending) return <Loading />;
+  if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
+  const p = point.data;
+
+  return (
+    <article aria-labelledby="point-title" className="grid grid-cols-1 gap-5">
+      <nav aria-label={t('web.common.breadcrumb')} className="text-sm">
+        <Link to={`${base}/points`}>← {t('web.nav.points')}</Link>
+      </nav>
+
+      <header className="grid grid-cols-1 gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="muted font-mono">{p.id}</span>
+          <StatusBadge status={p.status} />
+          <EvidenceBadge point={p} />
+          {p.stage && <Badge tone="accent">{label(`points.stage.${p.stage}`)}</Badge>}
+          <OriginBadge origin={p.origin} />
+          <FlagBadges flags={p.flags} ws={ws} pointId={p.id} />
+          {p.pinned && (
+            <Badge>
+              <span aria-hidden="true">📌</span> {t('web.points.pinned')}
+            </Badge>
+          )}
+          {Object.values(p.scores).some((s) => s?.needs_human_review) && <NeedsReviewBadge />}
+        </div>
+        <h1 id="point-title" className="text-2xl leading-tight sm:text-3xl">
+          {p.title}
+        </h1>
+        <EvidenceNote point={p} />
+        <ConclusionLine conclusion={p.conclusion} ws={ws} />
+        {p.flags.needs_input && (
+          <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
+            {t('web.point.needs_input')}{' '}
+            <Link to={`${base}/inbox?point=${encodeURIComponent(p.id)}`}>{t('web.point.go_inbox')}</Link>
+          </p>
+        )}
+        <PointActions ws={ws} point={p} size="md" />
+      </header>
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
+        <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-3">
+          <Overview ws={ws} point={p} />
+          <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
+          <VenueMatrix ws={ws} point={p} primaryTarget={primaryTarget} />
+          <ClosestWork point={p} />
+        </div>
+        <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
+          <ValidationPlan point={p} />
+          <History point={p} />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function Overview({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
+  const { t, label, formatMoney, formatDate } = useT();
+  const money = useMoney(ws);
+  const rows: [string, string | null | undefined][] = [
+    ['problem', p.problem],
+    ['hypothesis', p.hypothesis],
+    ['motivation', p.motivation],
+    ['claimed_delta', p.claimed_delta],
+    ['method', p.method],
+  ];
+  const r = p.resources;
+  const hasResources = r.datasets.length > 0 || Boolean(r.compute) || r.est_cost_cny !== null;
+  return (
+    <Section title={t('web.point.section.card')}>
+      <dl className="grid gap-3 text-sm">
+        {rows
+          .filter(([, v]) => v)
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt className="label">{t(`web.point.field.${k}`)}</dt>
+              <dd className="leading-relaxed whitespace-pre-line">{v}</dd>
+            </div>
+          ))}
+        {hasResources && (
+          <div>
+            <dt className="label">{t('web.point.field.resources')}</dt>
+            <dd>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="resources">
+                {r.datasets.length > 0 && (
+                  <>
+                    <dt className="muted">{label('points.view.label.datasets')}</dt>
+                    <dd>{r.datasets.join(', ')}</dd>
+                  </>
+                )}
+                {r.compute && (
+                  <>
+                    <dt className="muted">{label('points.view.label.compute')}</dt>
+                    <dd>{r.compute}</dd>
+                  </>
+                )}
+                {r.est_cost_cny !== null && (
+                  <>
+                    <dt className="muted">{label('points.view.label.est_cost')}</dt>
+                    <dd>{formatMoney(r.est_cost_cny, 'CNY')}</dd>
+                  </>
+                )}
+              </dl>
+            </dd>
+          </div>
+        )}
+        {p.risks.length > 0 && (
+          <div>
+            <dt className="label">{t('web.point.field.risks')}</dt>
+            <dd>
+              <ul className="list-disc pl-5">
+                {p.risks.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
+        <div className="muted flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <span>{t('web.point.cost', { cost: money.cost(p.cost_usd) })}</span>
+          {p.updated_at && <span>{t('web.point.updated', { time: formatDate(p.updated_at) })}</span>}
+          <span>{t('web.point.revision', { revision: p.revision })}</span>
+        </div>
+      </dl>
+    </Section>
+  );
+}
+
+/** Seven dimensions as 0–5 bars with ± disagreement and expandable evidence (plan §5.3.1). */
+function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
+  const { t } = useT();
+  const venueName = useVenueName(ws);
+  const rigor = rigorSummary(p.rigor);
+  return (
+    <Section
+      title={t('web.point.section.scores')}
+      actions={
+        <span className="muted text-sm" data-testid="composite">
+          {primaryTarget ? t('web.point.composite_for', { target: venueName(primaryTarget) }) : t('web.point.composite')}:{' '}
+          <strong className="font-serif text-lg text-ink tabular-nums dark:text-stone-100">{p.composite ?? '—'}</strong>
+          {p.rubric_version && <span className="ml-2 text-xs">{t('web.point.rubric', { version: p.rubric_version })}</span>}
+          {p.legacy_scores && (
+            <span className="ml-2">
+              <LegacyBadge />
+            </span>
+          )}
+        </span>
+      }
+    >
+      {p.legacy_scores && <p className={`mb-3 rounded border px-3 py-1.5 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.rubric_outdated')}</p>}
+      <p className="muted mb-2 text-xs" id={`legend-${p.id}`} data-testid="scores-legend">
+        {t('web.point.scores_legend')}
+      </p>
+      <ul className="grid gap-1" aria-label={t('web.point.section.scores')} aria-describedby={`legend-${p.id}`}>
+        {SCORE_DIMENSIONS.map((d) => (
+          <li key={d}>
+            <DimensionRow dim={d} score={p.scores[d]} />
+          </li>
+        ))}
+        <li>
+          <RigorRow point={p} passed={rigor.passed} known={rigor.known} total={rigor.total} />
+        </li>
+      </ul>
+    </Section>
+  );
+}
+
+function ScoreBar({ value, disagreement, label }: { value: number | null; disagreement?: number | null; label: string }) {
+  const pct = value === null ? 0 : (Math.max(0, Math.min(5, value)) / 5) * 100;
+  const lo = value === null || !disagreement ? null : (Math.max(0, value - disagreement) / 5) * 100;
+  const hi = value === null || !disagreement ? null : (Math.min(5, value + disagreement) / 5) * 100;
+  return (
+    <div
+      className="relative h-2.5 w-full rounded-full bg-stone-200 dark:bg-stone-800"
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={5}
+      aria-valuenow={value ?? undefined}
+    >
+      <div className="h-full rounded-full bg-accent-500" style={{ width: `${pct}%` }} />
+      {lo !== null && hi !== null && (
+        <div
+          className="absolute top-1/2 h-4 -translate-y-1/2 rounded-sm border-x-2 border-stone-700 dark:border-stone-300"
+          style={{ left: `${lo}%`, width: `${Math.max(1, hi - lo)}%` }}
+          aria-hidden="true"
+        />
+      )}
+      {[1, 2, 3, 4].map((tick) => (
+        <span key={tick} className="absolute top-0 h-full w-px bg-white/70 dark:bg-stone-950/70" style={{ left: `${tick * 20}%` }} aria-hidden="true" />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Score row layout: on phones the bar gets its own full-width line under "letter · name · value"
+ * (a 4-column row would leave the bar a few pixels wide); from `sm` up everything is one line.
+ */
+const ROW_GRID =
+  'grid cursor-pointer grid-cols-[0.75rem_1.5rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 text-sm marker:content-none sm:grid-cols-[0.75rem_2rem_minmax(6rem,9rem)_minmax(0,1fr)_6.5rem] [&::-webkit-details-marker]:hidden';
+const ROW_BAR = 'order-last col-span-4 sm:order-none sm:col-span-1';
+
+function Chevron() {
+  return (
+    <span aria-hidden="true" className="muted inline-block text-xs transition-transform group-open:rotate-90">
+      ▶
+    </span>
+  );
+}
+
+function DimensionRow({ dim, score }: { dim: ScoreDimension; score: DimensionScore | undefined }) {
+  const { t, label, formatNumber } = useT();
+  const name = label(`points.dimension.${dim}`);
+  const value = score?.value ?? null;
+  const evidence = score?.evidence ?? [];
+  const judges = score?.judges ?? [];
+  const spread = score?.disagreement ? formatNumber(score.disagreement, { maximumFractionDigits: 1 }) : null;
+  const shown = value === null ? '—' : formatNumber(value, { maximumFractionDigits: 1 });
+  const aria = spread ? t('web.point.score_aria_spread', { dim: name, value: shown, spread }) : t('web.point.score_aria', { dim: name, value: shown });
+  return (
+    <details className="group rounded-md px-1 py-1.5 open:bg-stone-50 dark:open:bg-stone-800/40" data-testid={`dim-${dim}`}>
+      <summary className={ROW_GRID} title={t('web.point.expand_hint')}>
+        <Chevron />
+        <span className="font-mono font-semibold">{dim}</span>
+        <span className="truncate">{name}</span>
+        <span className={ROW_BAR}>
+          <ScoreBar value={value} disagreement={score?.disagreement} label={aria} />
+        </span>
+        <span className="text-right whitespace-nowrap tabular-nums">
+          {value === null ? (
+            <span className="muted">{t('web.point.not_scored')}</span>
+          ) : (
+            <>
+              <strong>{shown}</strong>
+              {spread ? <span className="muted"> ±{spread}</span> : null}
+            </>
+          )}
+          {score?.needs_human_review && (
+            <span className="ml-1 text-amber-700 dark:text-amber-300" data-testid={`review-${dim}`}>
+              <span aria-hidden="true">⚠</span>
+              <span className="sr-only">{t('web.point.needs_review')}</span>
+            </span>
+          )}
+        </span>
+      </summary>
+      <div className="mt-2 ml-6 grid gap-2 text-sm sm:ml-14">
+        {score?.needs_human_review && <Badge tone="warning">{t('web.point.needs_review')}</Badge>}
+        {evidence.length === 0 ? (
+          <p className="muted text-xs">{t('web.point.no_evidence')}</p>
+        ) : (
+          <div>
+            <p className="label">{t('web.point.evidence')}</p>
+            <ul className="list-disc pl-5">
+              {evidence.map((e) => (
+                <li key={e}>{e}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {judges.length > 0 && (
+          <div>
+            <p className="label">{t('web.point.judges')}</p>
+            <ul className="grid gap-1">
+              {judges.map((j) => (
+                <li key={`${j.model}-${j.value}`} className="text-xs">
+                  <span className="font-mono">{j.model}</span> <span className="muted">({j.family})</span> — <strong>{j.value}</strong>
+                  {j.rationale && <span className="muted">: {j.rationale}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function RigorRow({ point, passed, known, total }: { point: ResearchPoint; passed: number; known: number; total: number }) {
+  const { t, label } = useT();
+  const name = label('points.view.heading.rigor');
+  const aria = known === 0 ? t('web.point.rigor_aria_unknown', { total }) : t('web.point.rigor_aria', { passed, total });
+  return (
+    <details className="group rounded-md px-1 py-1.5 open:bg-stone-50 dark:open:bg-stone-800/40" data-testid="dim-R">
+      <summary className={ROW_GRID} title={t('web.point.expand_hint')}>
+        <Chevron />
+        <span className="font-mono font-semibold">R</span>
+        <span className="truncate">{name}</span>
+        <span className={ROW_BAR}>
+          <ScoreBar value={known === 0 ? null : passed} label={aria} />
+        </span>
+        <span className="text-right whitespace-nowrap tabular-nums">
+          {known === 0 ? <span className="muted">{t('web.point.not_scored')}</span> : t('web.point.rigor_value', { passed, total })}
+        </span>
+      </summary>
+      <ul className="mt-2 ml-6 grid gap-1 text-sm sm:ml-14">
+        {RIGOR_ITEMS.map((item) => {
+          const v = point.rigor[item];
+          return (
+            <li key={item} className="flex items-center gap-2">
+              <span aria-hidden="true" className={v === true ? 'text-emerald-600' : v === false ? 'text-red-600' : 'muted'}>
+                {v === true ? '✓' : v === false ? '✗' : '○'}
+              </span>
+              <span>{label(`points.rigor.${item}`)}</span>
+              <span className="sr-only">{t(v === true ? 'web.point.rigor_pass' : v === false ? 'web.point.rigor_fail' : 'web.point.rigor_unknown')}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+const PRIORITY_ORDER = { primary: 0, secondary: 1, fallback: 2 } as const;
+
+/** Venue-fit matrix: one row per target, in priority order (plan §5.3.1, §5.4). */
+function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
+  const { t, label, formatNumber } = useT();
+  const venueName = useVenueName(ws);
+  const venues = useVenues(ws);
+  const targets = venues.data?.targets ?? [];
+  const priorityOf = (id: string) => (id === primaryTarget ? 'primary' : (targets.find((x) => x.id === id)?.priority ?? null));
+  const rows = [...point.venue_fit].sort((a, b) => {
+    const pa = priorityOf(a.target_id);
+    const pb = priorityOf(b.target_id);
+    return (pa ? PRIORITY_ORDER[pa] : 3) - (pb ? PRIORITY_ORDER[pb] : 3);
+  });
+  const anySpread = rows.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
+  return (
+    <Section title={t('web.point.section.venues')}>
+      {rows.length === 0 ? (
+        <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">{t('web.point.venue.target')}</th>
+                <th scope="col">{t('web.point.venue.priority')}</th>
+                <th scope="col">{t('web.point.venue.level')}</th>
+                <th scope="col">{t('web.point.venue.gaps')}</th>
+                <th scope="col">{t('web.point.venue.confidence')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((f) => {
+                const priority = priorityOf(f.target_id);
+                const spread =
+                  typeof f.disagreement === 'number' && f.disagreement > 0 ? formatNumber(f.disagreement, { maximumFractionDigits: 1 }) : null;
+                return (
+                <tr key={f.target_id} data-testid={`venue-${f.target_id}`}>
+                  <th scope="row" className="font-medium">
+                    {venueName(f.target_id)}
+                    {spread && (
+                      <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>
+                    )}
+                  </th>
+                  <td>
+                    {priority ? (
+                      <Badge tone={priority === 'primary' ? 'accent' : 'neutral'}>{label(`venues.priority.${priority}`)}</Badge>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                  <td>
+                    <LevelBadge level={f.level} />
+                  </td>
+                  <td>
+                    {f.gaps.length === 0 && !f.rationale ? (
+                      <span className="muted">0</span>
+                    ) : (
+                      <details>
+                        <summary className="cursor-pointer">{t('web.point.venue.gap_count', { count: f.gaps.length })}</summary>
+                        {f.gaps.length > 0 && (
+                          <ul className="mt-1 list-disc pl-5 text-xs">
+                            {f.gaps.map((g) => (
+                              <li key={g}>{g}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {f.rationale && (
+                          <p className="mt-1 text-xs">
+                            <span className="font-medium">{label('points.view.label.rationale')}:</span> {f.rationale}
+                          </p>
+                        )}
+                      </details>
+                    )}
+                  </td>
+                  <td>
+                    <ConfidenceText confidence={f.confidence} />
+                  </td>
+                </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {anySpread && <p className="muted mt-2 text-xs">{t('web.point.venue.spread_legend')}</p>}
+      <p className="muted mt-2 text-xs">
+        {label('venues.disclaimer.tier')} {label('venues.no_probability')}
+      </p>
+    </Section>
+  );
+}
+
+function ClosestWork({ point }: { point: ResearchPoint }) {
+  const { t } = useT();
+  return (
+    <Section title={t('web.point.section.closest')}>
+      {point.closest_work.length === 0 ? (
+        <EmptyState>{t('web.point.no_closest')}</EmptyState>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table min-w-[720px]">
+            <thead>
+              <tr>
+                <th scope="col">{t('web.point.closest.work')}</th>
+                {DIFFERENCE_AXES.map((axis) => (
+                  <th key={axis} scope="col">
+                    {t(`web.point.closest.diff.${axis}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {point.closest_work.map((w) => {
+                const href = safeHttpUrl(w.url) ?? workKeyUrl(w.key);
+                return (
+                  <tr key={w.key}>
+                    <th scope="row" className="max-w-xs font-normal">
+                      <div className="font-medium">
+                        {href ? (
+                          <a href={href} target="_blank" rel="noopener noreferrer">
+                            {w.title}
+                          </a>
+                        ) : (
+                          w.title
+                        )}
+                      </div>
+                      <div className="muted mt-0.5 text-xs">
+                        {[w.venue, w.year].filter(Boolean).join(' · ')} <span className="font-mono">{w.key}</span>
+                      </div>
+                      <div className="mt-1">
+                        {w.verified ? (
+                          <Badge tone="success">✓ {t('web.point.closest.verified')}</Badge>
+                        ) : (
+                          <Badge tone="warning">{t('web.point.closest.unverified')}</Badge>
+                        )}
+                      </div>
+                    </th>
+                    {DIFFERENCE_AXES.map((axis) => (
+                      <td key={axis} className="text-xs leading-relaxed">
+                        {w.differences[axis] || <span className="muted">—</span>}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function ValidationPlan({ point: p }: { point: ResearchPoint }) {
+  const { t, label } = useT();
+  const v = p.validation;
+  const rows: [string, string | null | undefined][] = [
+    ['mve_plan', v.mve_plan],
+    ['success_threshold', v.success_threshold],
+    ['kill_criteria', v.kill_criteria],
+    ['upgrade_experiment', v.upgrade_experiment],
+  ];
+  return (
+    <Section title={t('web.point.section.validation')} actions={<Badge tone="info">{label(`points.validation_kind.${v.kind}`)}</Badge>}>
+      <dl className="grid gap-3 text-sm">
+        {rows
+          .filter(([, val]) => val)
+          .map(([k, val]) => (
+            <div key={k}>
+              <dt className="label">{t(`web.point.validation.${k}`)}</dt>
+              <dd className="leading-relaxed whitespace-pre-line">{val}</dd>
+            </div>
+          ))}
+        {rows.every(([, val]) => !val) && <p className="muted">{t('web.point.validation.none')}</p>}
+      </dl>
+    </Section>
+  );
+}
+
+function History({ point }: { point: ResearchPoint }) {
+  const tr = useT();
+  const { t, label, formatDate } = tr;
+  const items = [...point.history].sort((a, b) => (b.ts ?? '').localeCompare(a.ts ?? ''));
+  return (
+    <Section title={t('web.point.section.history')}>
+      {items.length === 0 ? (
+        <EmptyState>{t('web.point.no_history')}</EmptyState>
+      ) : (
+        <ol className="relative ml-2 border-l border-stone-200 dark:border-stone-700">
+          {items.map((h, i) => (
+            <li key={`${h.ts}-${i}`} className="mb-4 ml-4">
+              <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-white bg-accent-500 dark:border-stone-900" aria-hidden="true" />
+              <time className="muted block text-xs" dateTime={h.ts}>
+                {formatDate(h.ts)}
+              </time>
+              <p className="text-sm">
+                {h.from && h.to && h.from !== h.to ? (
+                  <>
+                    {label(`points.status.${h.from}`)} → <strong>{label(`points.status.${h.to}`)}</strong>
+                  </>
+                ) : (
+                  <strong>{label(`points.action.${h.action}`)}</strong>
+                )}
+                <span className="muted"> · {actorText(h.actor, tr)}</span>
+              </p>
+              {h.reason && <p className="muted text-xs">{h.reason}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Section>
+  );
+}
+
+function actorText(actor: EventActor, { t, roleLabel }: Translator): string {
+  if (actor.kind === 'user') return t('common.actor.user');
+  if (actor.kind === 'agent') return t('common.actor.agent', { name: roleLabel(actor.id) });
+  return t('common.actor.system');
+}

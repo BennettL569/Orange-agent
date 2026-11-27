@@ -1,0 +1,202 @@
+import { Link } from 'react-router';
+import type {
+  CardConclusion,
+  ConclusionValue,
+  Confidence,
+  EvidenceType,
+  JobState,
+  PointFlags,
+  PointOrigin,
+  PointStatus,
+  VenueLevel,
+  WorkspaceId,
+} from '@orange/sdk';
+import { useT } from '../i18n/useT';
+import { Badge, TONE_CLASSES, type Tone } from './ui';
+import { useVenueName } from './venueNames';
+
+export const STATUS_TONE: Record<PointStatus, Tone> = {
+  candidate: 'neutral',
+  unverified: 'neutral',
+  queued: 'info',
+  verifying: 'progress',
+  verified: 'success',
+  inconclusive: 'warning',
+  below_bar: 'warning',
+  rejected: 'danger',
+  selected: 'violet',
+  in_progress: 'accent',
+  completed: 'teal',
+  archived: 'neutral',
+};
+
+export function StatusBadge({ status }: { status: PointStatus }) {
+  const { label } = useT();
+  return <Badge tone={STATUS_TONE[status]}>{label(`points.status.${status}`)}</Badge>;
+}
+
+export function OriginBadge({ origin }: { origin: PointOrigin }) {
+  const { label } = useT();
+  return <Badge tone={origin === 'user' ? 'accent' : 'neutral'}>{label(`points.origin.${origin}`)}</Badge>;
+}
+
+const VERIFIED_STATUSES: readonly PointStatus[] = ['verified', 'selected', 'in_progress', 'completed'];
+
+type EvidencePoint = { status: PointStatus; evidence_type: EvidenceType | null };
+
+/** "Verified (reasoning)" vs "Verified (experiment)" (plan §5.3). */
+export function EvidenceBadge({ point }: { point: EvidencePoint }) {
+  const { label } = useT();
+  if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
+  const reasoning = point.evidence_type === 'reasoning';
+  return (
+    <Badge tone={reasoning ? 'info' : 'success'}>
+      <span aria-hidden="true">{reasoning ? '∴' : '⚗'}</span>
+      {label(`points.status_label.verified_${point.evidence_type}`)}
+    </Badge>
+  );
+}
+
+/** Visible explanation of the evidence kind (no tooltip-only information). */
+export function EvidenceNote({ point }: { point: EvidencePoint }) {
+  const { t } = useT();
+  if (!point.evidence_type || !VERIFIED_STATUSES.includes(point.status)) return null;
+  return (
+    <p className="muted text-xs" data-testid="evidence-note">
+      {t(`web.point.evidence_hint.${point.evidence_type}`)}
+    </p>
+  );
+}
+
+/** Judges disagree by more than 1 point on some dimension (plan §5.3). */
+export function NeedsReviewBadge() {
+  const { t } = useT();
+  return (
+    <Badge tone="warning">
+      <span aria-hidden="true">⚠</span>
+      {t('web.point.needs_review_short')}
+    </Badge>
+  );
+}
+
+/** Scored under an older rubric: not ranked with current scores (plan §5.3). */
+export function LegacyBadge() {
+  const { t } = useT();
+  return <Badge tone="neutral">{t('web.points.legacy')}</Badge>;
+}
+
+const FLAG_TONE: Record<'needs_input' | 'paused' | 'failed' | 'stale', Tone> = {
+  needs_input: 'warning',
+  paused: 'neutral',
+  failed: 'danger',
+  stale: 'warning',
+};
+
+type FlagKey = keyof typeof FLAG_TONE;
+
+export function FlagBadges({ flags, ws, pointId }: { flags: Partial<PointFlags> | null | undefined; ws?: string; pointId?: string }) {
+  const { label } = useT();
+  const active = (Object.keys(FLAG_TONE) as FlagKey[]).filter((f) => flags?.[f] === true);
+  if (active.length === 0) return null;
+  return (
+    <>
+      {active.map((flag) =>
+        flag === 'needs_input' && ws ? (
+          <Link
+            key={flag}
+            to={`/w/${encodeURIComponent(ws)}/inbox${pointId ? `?point=${encodeURIComponent(pointId)}` : ''}`}
+            className={`badge no-underline hover:underline ${TONE_CLASSES[FLAG_TONE[flag]]}`}
+          >
+            {label(`points.flag.${flag}`)}
+          </Link>
+        ) : (
+          <Badge key={flag} tone={FLAG_TONE[flag]}>
+            {label(`points.flag.${flag}`)}
+          </Badge>
+        ),
+      )}
+    </>
+  );
+}
+
+export const CONCLUSION_TONE: Record<ConclusionValue, Tone> = {
+  recommend: 'success',
+  doable_with_gaps: 'warning',
+  not_recommended: 'danger',
+};
+
+export function ConclusionBadge({ value }: { value: ConclusionValue }) {
+  const { label } = useT();
+  return <Badge tone={CONCLUSION_TONE[value]}>{label(`points.conclusion.${value}`)}</Badge>;
+}
+
+/**
+ * Conclusion line on top of a card (plan §5.3.1): verdict + one-sentence reason + next step.
+ * `reason_key` / `next_step_key` are message keys formatted with `args`; target ids in `args`
+ * are shown with their venue names.
+ */
+export function ConclusionLine({ conclusion, ws }: { conclusion: CardConclusion | null; ws: WorkspaceId }) {
+  const { t, tryT } = useT();
+  const venueName = useVenueName(ws);
+  if (!conclusion) {
+    return <p className="muted text-sm italic">{t('web.point.no_conclusion')}</p>;
+  }
+  const args: Record<string, string | number> = { ...conclusion.args };
+  if (typeof args.target === 'string') args.target = venueName(args.target);
+  const reason = conclusion.reason_key ? tryT(conclusion.reason_key, args) : null;
+  const next = conclusion.next_step_key ? tryT(conclusion.next_step_key, args) : null;
+  return (
+    <div className={`rounded-md border px-4 py-3 ${TONE_CLASSES[CONCLUSION_TONE[conclusion.value]]}`} data-testid="conclusion">
+      <p className="flex flex-wrap items-baseline gap-2">
+        <strong className="font-serif text-base">
+          <ConclusionText value={conclusion.value} />
+        </strong>
+        {reason && <span>{reason}</span>}
+      </p>
+      {next && (
+        <p className="mt-1 text-sm">
+          <span className="font-medium">{t('web.point.next_step')}</span> {next}
+        </p>
+      )}
+      {conclusion.note && <p className="mt-1 text-sm italic">{conclusion.note}</p>}
+    </div>
+  );
+}
+
+function ConclusionText({ value }: { value: ConclusionValue }) {
+  const { label } = useT();
+  return <>{label(`points.conclusion.${value}`)}</>;
+}
+
+export const LEVEL_TONE: Record<VenueLevel, Tone> = {
+  meets: 'success',
+  borderline: 'warning',
+  below: 'danger',
+  out_of_scope: 'neutral',
+};
+
+export function LevelBadge({ level }: { level: VenueLevel }) {
+  const { label } = useT();
+  return <Badge tone={LEVEL_TONE[level]}>{label(`venues.level.${level}`)}</Badge>;
+}
+
+export function ConfidenceText({ confidence }: { confidence: Confidence }) {
+  const { label } = useT();
+  return <>{label(`venues.confidence.${confidence}`)}</>;
+}
+
+export const JOB_STATE_TONE: Record<JobState, Tone> = {
+  pending: 'neutral',
+  running: 'progress',
+  waiting_input: 'warning',
+  paused: 'neutral',
+  completed: 'success',
+  failed: 'danger',
+  cancelled: 'neutral',
+  orphaned: 'danger',
+};
+
+export function JobStateBadge({ state }: { state: JobState }) {
+  const { label } = useT();
+  return <Badge tone={JOB_STATE_TONE[state]}>{label([`jobs.state.${state}`, `web.jobs.state.${state}`])}</Badge>;
+}

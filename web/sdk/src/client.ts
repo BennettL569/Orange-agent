@@ -1,0 +1,328 @@
+/**
+ * Fetch wrapper for the Orange REST API (ARCHITECTURE.md §7).
+ *
+ * - base URL `/api` (same origin as the web app), `credentials: 'same-origin'` (session cookie);
+ * - `X-Orange-Client: web` on every mutating request (POST / PUT / PATCH / DELETE), CSRF control;
+ * - non-2xx responses become a typed {@link ApiError} built from the error envelope
+ *   `{"error": {"code", "message", "details"}}`.
+ *
+ * All endpoint calls live here so that swapping the hand-written types for generated ones only
+ * touches `types.ts` and this file.
+ */
+
+import type {
+  AddPointRequest,
+  AddProviderRequest,
+  AnswerRequest,
+  ApiInfo,
+  BudgetSummary,
+  ConfigPatch,
+  ConnectionTestResult,
+  Direction,
+  ErrorEnvelope,
+  Job,
+  JobControl,
+  JobKind,
+  ListResponse,
+  ModelInfo,
+  ModelRouting,
+  OpenWorkspaceRequest,
+  PointAction,
+  PointActionRequest,
+  PointListQuery,
+  PointSummary,
+  ProjectConfig,
+  ProviderInfo,
+  PutDirectionRequest,
+  PutRoutingRequest,
+  Question,
+  QuestionStatus,
+  ResearchPoint,
+  SaveApiRequest,
+  SelectSubDirectionsRequest,
+  SetProviderKeyRequest,
+  StartJobRequest,
+  VenuesResponse,
+  VersionInfo,
+  WorkspaceId,
+  WorkspaceRef,
+  WorkspaceSummary,
+} from './types';
+import { normalizePoint, toPointRow, type PointRow } from './normalize';
+
+export const CLIENT_HEADER = 'X-Orange-Client';
+export const CLIENT_ID = 'web';
+export const DEFAULT_BASE_URL = '/api';
+/** API major version this client was written for (`GET /version` → `api_version`). */
+export const SUPPORTED_API_VERSION = 1;
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+
+/** A failed API call. `status` is 0 for network failures. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+
+  /**
+   * Optimistic-concurrency conflict (stale `revision`): "changed elsewhere — refresh". Only the
+   * core base code `conflict` means that; other 409s (`point.invalid_transition`,
+   * `question.not_open`, `models.provider_exists`, `job.already_running`, …) are ordinary errors
+   * with their own message (`errors.<code>`).
+   */
+  get isConflict(): boolean {
+    return this.status === 409 && this.code === 'conflict';
+  }
+
+  get isUnauthorized(): boolean {
+    return this.status === 401;
+  }
+
+  get isNetwork(): boolean {
+    return this.status === 0;
+  }
+}
+
+export function isApiError(value: unknown): value is ApiError {
+  return value instanceof ApiError;
+}
+
+function isEnvelope(value: unknown): value is ErrorEnvelope {
+  if (typeof value !== 'object' || value === null || !('error' in value)) return false;
+  const err = (value as { error: unknown }).error;
+  return typeof err === 'object' && err !== null && typeof (err as { code?: unknown }).code === 'string';
+}
+
+/** Build an {@link ApiError} from a non-2xx response (envelope, FastAPI `{detail}`, or plain text). */
+export async function errorFromResponse(res: Response): Promise<ApiError> {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    /* body unreadable */
+  }
+  if (text) {
+    try {
+      const body: unknown = JSON.parse(text);
+      if (isEnvelope(body)) {
+        return new ApiError(res.status, body.error.code, body.error.message ?? '', body.error.details ?? {});
+      }
+      if (typeof body === 'object' && body !== null && 'detail' in body) {
+        const detail = (body as { detail: unknown }).detail;
+        return new ApiError(
+          res.status,
+          defaultCode(res.status),
+          typeof detail === 'string' ? detail : res.statusText || `HTTP ${res.status}`,
+          { detail },
+        );
+      }
+    } catch {
+      /* not JSON */
+    }
+  }
+  return new ApiError(res.status, defaultCode(res.status), text.slice(0, 300) || res.statusText || `HTTP ${res.status}`);
+}
+
+function defaultCode(status: number): string {
+  switch (status) {
+    case 401:
+      return 'unauthorized';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    case 409:
+      return 'conflict';
+    case 422:
+      return 'validation_failed';
+    default:
+      return `http_${status}`;
+  }
+}
+
+export type Query = Record<string, string | number | boolean | string[] | null | undefined>;
+
+export function buildUrl(baseUrl: string, path: string, query?: Query): string {
+  const base = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
+  let url = `${base}${path.startsWith('/') ? path : `/${path}`}`;
+  if (query) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) {
+        for (const v of value) params.append(key, v);
+      } else {
+        params.append(key, String(value));
+      }
+    }
+    const qs = params.toString();
+    if (qs) url += `?${qs}`;
+  }
+  return url;
+}
+
+export interface RequestOptions {
+  body?: unknown;
+  query?: Query;
+  /** Expect a text body (e.g. markdown) instead of JSON. */
+  text?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface ClientOptions {
+  baseUrl?: string;
+  /** Custom fetch (mock layer, tests). Defaults to the global `fetch`, resolved at call time. */
+  fetch?: FetchLike;
+  /** Called for every 401 before the error is thrown (the app shows the "run orange web" page). */
+  onUnauthorized?: (error: ApiError) => void;
+}
+
+const seg = (value: string) => encodeURIComponent(value);
+
+function unwrapList<T>(body: ListResponse<T> | T[]): T[] {
+  if (Array.isArray(body)) return body;
+  return body?.items ?? [];
+}
+
+export function createClient(options: ClientOptions = {}) {
+  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  const doFetch: FetchLike = (input, init) => (options.fetch ?? globalThis.fetch)(input, init);
+
+  async function request<T>(method: HttpMethod, path: string, opts: RequestOptions = {}): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: opts.text ? 'text/markdown, text/plain, application/json' : 'application/json',
+    };
+    if (MUTATING_METHODS.has(method)) headers[CLIENT_HEADER] = CLIENT_ID;
+    const init: RequestInit = { method, headers, credentials: 'same-origin', signal: opts.signal };
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    let res: Response;
+    try {
+      res = await doFetch(buildUrl(baseUrl, path, opts.query), init);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError(0, 'network', err instanceof Error ? err.message : String(err));
+    }
+    if (!res.ok) {
+      const error = await errorFromResponse(res);
+      if (error.isUnauthorized) options.onUnauthorized?.(error);
+      throw error;
+    }
+    if (res.status === 204) return undefined as T;
+    if (opts.text) {
+      const type = res.headers.get('Content-Type') ?? '';
+      if (type.includes('application/json')) {
+        const body = (await res.json()) as { markdown?: string; text?: string } | string;
+        return (typeof body === 'string' ? body : (body.markdown ?? body.text ?? '')) as T;
+      }
+      return (await res.text()) as T;
+    }
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  const ws = (id: WorkspaceId) => `/workspaces/${seg(id)}`;
+
+  return {
+    baseUrl,
+    request,
+
+    // -- meta & auth -------------------------------------------------------------------------
+    version: () => request<VersionInfo>('GET', '/version'),
+    /** Exchange the one-time code printed by `orange web` for an HttpOnly session cookie. */
+    createSession: (code: string) => request<void>('POST', '/auth/session', { body: { code } }),
+
+    // -- workspaces ----------------------------------------------------------------------------
+    listWorkspaces: async () => unwrapList(await request<ListResponse<WorkspaceRef>>('GET', '/workspaces')),
+    openWorkspace: (body: OpenWorkspaceRequest) => request<WorkspaceRef>('POST', '/workspaces', { body }),
+    getWorkspace: (id: WorkspaceId) => request<WorkspaceSummary>('GET', ws(id)),
+    getConfig: (id: WorkspaceId) => request<ProjectConfig>('GET', `${ws(id)}/config`),
+    patchConfig: (id: WorkspaceId, patch: ConfigPatch) =>
+      request<ProjectConfig>('PATCH', `${ws(id)}/config`, { body: patch }),
+
+    // -- direction -----------------------------------------------------------------------------
+    getDirection: (id: WorkspaceId) => request<Direction>('GET', `${ws(id)}/direction`),
+    putDirection: (id: WorkspaceId, body: PutDirectionRequest) =>
+      request<Direction>('PUT', `${ws(id)}/direction`, { body }),
+    scanDirection: (id: WorkspaceId) => request<Job>('POST', `${ws(id)}/direction/scan`, { body: {} }),
+    /** Tick the sub-directions proposed by the domain scan (exploration covers only these). */
+    selectSubdirections: (id: WorkspaceId, body: SelectSubDirectionsRequest) =>
+      request<Direction>('POST', `${ws(id)}/direction/subdirections`, { body }),
+
+    // -- points --------------------------------------------------------------------------------
+    /** Rows are normalised to {@link PointRow} (core `PointSummary` or full points both work). */
+    listPoints: async (id: WorkspaceId, query: PointListQuery = {}): Promise<PointRow[]> =>
+      unwrapList(
+        await request<ListResponse<PointSummary>>('GET', `${ws(id)}/points`, {
+          query: { status: query.status, origin: query.origin, archived: query.archived },
+        }),
+      ).map(toPointRow),
+    getPoint: async (id: WorkspaceId, pid: string): Promise<ResearchPoint> =>
+      normalizePoint(await request<unknown>('GET', `${ws(id)}/points/${seg(pid)}`)),
+    addPoint: async (id: WorkspaceId, body: AddPointRequest): Promise<ResearchPoint> =>
+      normalizePoint(await request<unknown>('POST', `${ws(id)}/points`, { body })),
+    /** Returns the updated point (or `null` when the server answers 204, e.g. after a purge). */
+    pointAction: async (id: WorkspaceId, pid: string, action: PointAction, body: PointActionRequest) => {
+      const res = await request<unknown>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });
+      return res && typeof res === 'object' ? normalizePoint(res) : null;
+    },
+    batchVerify: (id: WorkspaceId, ids: string[]) => request<Job>('POST', `${ws(id)}/points:verify`, { body: { ids } }),
+
+    // -- questions -----------------------------------------------------------------------------
+    listQuestions: async (id: WorkspaceId, status: QuestionStatus | 'all' = 'open') =>
+      unwrapList(await request<ListResponse<Question>>('GET', `${ws(id)}/questions`, { query: { status } })),
+    answerQuestion: (id: WorkspaceId, qid: string, body: AnswerRequest) =>
+      request<Question>('POST', `${ws(id)}/questions/${seg(qid)}/answer`, { body }),
+
+    // -- jobs ----------------------------------------------------------------------------------
+    listJobs: async (id: WorkspaceId, kind?: JobKind) =>
+      unwrapList(await request<ListResponse<Job>>('GET', `${ws(id)}/jobs`, { query: { kind } })),
+    startJob: (id: WorkspaceId, body: StartJobRequest) => request<Job>('POST', `${ws(id)}/jobs`, { body }),
+    getJob: (id: WorkspaceId, jid: string) => request<Job>('GET', `${ws(id)}/jobs/${seg(jid)}`),
+    controlJob: (id: WorkspaceId, jid: string, control: JobControl) =>
+      request<Job>('POST', `${ws(id)}/jobs/${seg(jid)}/${control}`, { body: {} }),
+    /** Markdown text (`text/markdown`, or JSON `{markdown}`). */
+    getJobReport: (id: WorkspaceId, jid: string) =>
+      request<string>('GET', `${ws(id)}/jobs/${seg(jid)}/report`, { text: true }),
+
+    // -- venues & budget -----------------------------------------------------------------------
+    getVenues: (id: WorkspaceId) => request<VenuesResponse>('GET', `${ws(id)}/venues`),
+    getBudget: (id: WorkspaceId) => request<BudgetSummary>('GET', `${ws(id)}/budget`),
+
+    // -- models, providers, APIs ---------------------------------------------------------------
+    listModels: async () => unwrapList(await request<ListResponse<ModelInfo>>('GET', '/models')),
+    /** Effective routing; with `workspace` the project scope is included. */
+    getRouting: (workspace?: WorkspaceId) =>
+      request<ModelRouting>('GET', '/models/routing', { query: { workspace } }),
+    putRouting: (body: PutRoutingRequest) => request<ModelRouting>('PUT', '/models/routing', { body }),
+    listProviders: async () => unwrapList(await request<ListResponse<ProviderInfo>>('GET', '/providers')),
+    addProvider: (body: AddProviderRequest) => request<ProviderInfo>('POST', '/providers', { body }),
+    /** Set or replace the API key of an existing provider (incl. built-in presets). */
+    setProviderKey: (pid: string, body: SetProviderKeyRequest) =>
+      request<ProviderInfo>('PUT', `/providers/${seg(pid)}/key`, { body }),
+    testProvider: (pid: string) =>
+      request<ConnectionTestResult>('POST', `/providers/${seg(pid)}/test`, { body: {} }),
+    listApis: async () => unwrapList(await request<ListResponse<ApiInfo>>('GET', '/apis')),
+    saveApi: (body: SaveApiRequest) => request<ApiInfo>('POST', '/apis', { body }),
+    testApi: (aid: string) => request<ConnectionTestResult>('POST', `/apis/${seg(aid)}/test`, { body: {} }),
+
+    // -- URLs for non-JSON transports (SSE: see sse.ts) ----------------------------------------
+    /** AG-UI endpoint for `@ag-ui/client` `HttpAgent`. */
+    chatUrl: (id: WorkspaceId) => buildUrl(baseUrl, `${ws(id)}/chat`),
+  };
+}
+
+export type OrangeClient = ReturnType<typeof createClient>;

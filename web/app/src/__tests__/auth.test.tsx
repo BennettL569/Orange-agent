@@ -1,0 +1,82 @@
+import { screen, waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { createMockBackend } from '../mocks/backend';
+import { renderApp, requestsTo } from '../test/renderApp';
+
+describe('auth bootstrap', () => {
+  it('exchanges ?code= for a session and removes it from the URL', async () => {
+    window.history.replaceState(null, '', '/?code=one-time-123&x=1#top');
+    const { backend } = renderApp('/');
+    expect(await screen.findByRole('heading', { name: 'Workspaces' })).toBeTruthy();
+    const [req] = requestsTo(backend, 'POST', /^\/auth\/session$/);
+    expect(req?.body).toEqual({ code: 'one-time-123' });
+    expect(req?.headers.get('X-Orange-Client')).toBe('web');
+    expect(window.location.search).toBe('?x=1');
+    expect(window.location.hash).toBe('#top');
+  });
+
+  it('shows the "run orange web again" page when the code was already used', async () => {
+    window.history.replaceState(null, '', '/?code=expired');
+    renderApp('/');
+    expect(await screen.findByRole('heading', { name: 'Not signed in' })).toBeTruthy();
+    expect(screen.getByText('orange web')).toBeTruthy();
+    expect(window.location.search).toBe('');
+  });
+
+  it('shows the same page on any 401', async () => {
+    const backend = createMockBackend();
+    backend.failNext('GET', /^\/workspaces$/, 401, 'auth.required', 'No session');
+    renderApp('/', { backend });
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Not signed in' })).toBeTruthy());
+  });
+});
+
+describe('auth bootstrap with the browser router (production wiring)', () => {
+  it('removes ?code= before the router reads the location, so filters never write it back', async () => {
+    const { render } = await import('@testing-library/react');
+    const userEvent = (await import('@testing-library/user-event')).default;
+    const { createBrowserRouter, RouterProvider } = await import('react-router');
+    const { createClient } = await import('@orange/sdk');
+    const { AppProviders, createQueryClient } = await import('../AppProviders');
+    const { takeAuthCode } = await import('../auth/AuthGate');
+    const { routes } = await import('../routes');
+    const { WS_ID } = await import('../mocks/fixtures');
+
+    window.history.replaceState(null, '', `/w/${WS_ID}/points?view=list&code=deep-link-code#top`);
+    const backend = createMockBackend();
+    const authCode = takeAuthCode(); // main.tsx order: before createBrowserRouter
+    expect(authCode).toBe('deep-link-code');
+    expect(window.location.search).toBe('?view=list');
+    const router = createBrowserRouter(routes);
+    expect(router.state.location.search).toBe('?view=list');
+
+    render(
+      <AppProviders services={{ client: createClient({ fetch: backend.fetch }), eventSource: backend.eventSource }} queryClient={createQueryClient()} initialLocale="en" authCode={authCode}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+    await screen.findByTestId('row-P0001');
+    expect(requestsTo(backend, 'POST', /^\/auth\/session$/)[0]?.body).toEqual({ code: 'deep-link-code' });
+
+    await userEvent.setup().click(screen.getByLabelText('Needs my input'));
+    await waitFor(() => expect(window.location.search).toContain('needs=1'));
+    expect(window.location.search).not.toContain('code');
+    expect(router.state.location.search).not.toContain('code');
+  });
+});
+
+describe('expired session on the event stream', () => {
+  it('probes an authenticated endpoint when the browser closes the stream and shows the sign-in page on 401', async () => {
+    const { wsPath } = await import('../test/renderApp');
+    const backend = createMockBackend();
+    renderApp(wsPath('/points'), { backend });
+    await screen.findByTestId('card-P0001');
+    await waitFor(() => expect(backend.sources.size).toBe(1));
+    const [source] = [...backend.sources];
+    backend.failNext('GET', /^\/workspaces\/[^/]+$/, 401, 'auth.required', 'No session');
+    // EventSource gives up after an HTTP 401 (readyState CLOSED) without exposing the status.
+    source!.readyState = 2;
+    source!.onerror?.(new Event('error'));
+    expect(await screen.findByRole('heading', { name: 'Not signed in' })).toBeTruthy();
+  });
+});

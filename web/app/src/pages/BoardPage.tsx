@@ -1,0 +1,416 @@
+import { useId, useMemo, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { POINT_STATUSES, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
+import { useAddPoint, usePoints, useVenues } from '../api/hooks';
+import {
+  ConclusionBadge,
+  EvidenceBadge,
+  FlagBadges,
+  LegacyBadge,
+  LevelBadge,
+  NeedsReviewBadge,
+  OriginBadge,
+  StatusBadge,
+} from '../components/domain';
+import { PointActions } from '../components/PointActions';
+import { useToast } from '../components/Toasts';
+import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, useErrorText } from '../components/ui';
+import { useVenueName } from '../components/venueNames';
+import { useT } from '../i18n/useT';
+import { BOARD_COLUMNS, filterPoints, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { useMoney } from '../lib/useMoney';
+import { usePageTitle } from '../lib/usePageTitle';
+
+const SORT_KEYS: SortKey[] = ['composite', 'updated', 'id', 'cost', 'title'];
+
+function readFilter(params: URLSearchParams): PointFilter & { sort: SortKey; view: 'board' | 'list' } {
+  const status = params.get('status');
+  const origin = params.get('origin');
+  const sort = params.get('sort') as SortKey | null;
+  return {
+    q: params.get('q') ?? '',
+    origin: origin === 'agent' || origin === 'user' ? origin : 'all',
+    status: status && (POINT_STATUSES as readonly string[]).includes(status) ? (status as PointStatus) : 'all',
+    needsInput: params.get('needs') === '1',
+    showArchived: params.get('archived') === '1' || status === 'archived',
+    sort: sort && SORT_KEYS.includes(sort) ? sort : 'composite',
+    view: params.get('view') === 'list' ? 'list' : 'board',
+  };
+}
+
+/** Research point board: kanban by status + list view (plan §5.3.1), with filters, sort and actions. */
+export function BoardPage() {
+  const { ws = '' } = useParams();
+  const { t, label } = useT();
+  const [params, setParams] = useSearchParams();
+  const f = readFilter(params);
+  const points = usePoints(ws, f.showArchived);
+  const [adding, setAdding] = useState(false);
+  usePageTitle(t('web.points.title'), ws);
+
+  const set = (key: string, value: string | null) => {
+    const next = new URLSearchParams(params);
+    if (value === null || value === '' || value === 'all') next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
+  };
+
+  const visible = useMemo(() => sortPoints(filterPoints(points.data ?? [], f), f.sort), [points.data, f.q, f.origin, f.status, f.needsInput, f.showArchived, f.sort]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <>
+      <PageHeader
+        title={t('web.points.title')}
+        subtitle={points.data ? t('web.points.count', { shown: visible.length, total: points.data.length }) : undefined}
+        actions={
+          <>
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+            {t('web.points.add.button')}
+          </button>
+          <div className="inline-flex rounded-md border border-stone-300 p-0.5 dark:border-stone-700" role="group" aria-label={t('web.points.view')}>
+            {(['board', 'list'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={f.view === v}
+                className={`rounded px-3 py-1 text-sm ${f.view === v ? 'bg-stone-800 text-white dark:bg-stone-200 dark:text-stone-900' : ''}`}
+                onClick={() => set('view', v === 'board' ? null : v)}
+              >
+                {t(`web.points.view_${v}`)}
+              </button>
+            ))}
+          </div>
+          </>
+        }
+      />
+
+      <form className="card mb-5 grid grid-cols-2 items-end gap-3 p-3 md:grid-cols-6" role="search" onSubmit={(e) => e.preventDefault()}>
+        <div className="col-span-2">
+          <label className="label" htmlFor="pf-q">
+            {t('web.points.filter.search')}
+          </label>
+          <input id="pf-q" type="search" className="input" value={f.q} onChange={(e) => set('q', e.target.value)} placeholder={t('web.points.filter.search_placeholder')} />
+        </div>
+        <div>
+          <label className="label" htmlFor="pf-origin">
+            {t('web.points.filter.origin')}
+          </label>
+          <select id="pf-origin" className="input" value={f.origin} onChange={(e) => set('origin', e.target.value)}>
+            <option value="all">{t('web.common.all')}</option>
+            {(['agent', 'user'] as PointOrigin[]).map((o) => (
+              <option key={o} value={o}>
+                {label(`points.origin.${o}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="pf-status">
+            {t('web.points.filter.status')}
+          </label>
+          <select id="pf-status" className="input" value={f.status} onChange={(e) => set('status', e.target.value)}>
+            <option value="all">{t('web.common.all')}</option>
+            {POINT_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {label(`points.status.${s}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="pf-sort">
+            {t('web.points.filter.sort')}
+          </label>
+          <select id="pf-sort" className="input" value={f.sort} onChange={(e) => set('sort', e.target.value === 'composite' ? null : e.target.value)}>
+            {SORT_KEYS.map((k) => (
+              <option key={k} value={k}>
+                {t(`web.points.sort.${k}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1 text-sm">
+          <label className="inline-flex items-center gap-2">
+            <input type="checkbox" checked={f.needsInput} onChange={(e) => set('needs', e.target.checked ? '1' : null)} />
+            {t('web.points.filter.needs_input')}
+          </label>
+          <label className="inline-flex items-center gap-2">
+            <input type="checkbox" checked={f.showArchived} onChange={(e) => set('archived', e.target.checked ? '1' : null)} />
+            {t('web.points.filter.show_archived')}
+          </label>
+        </div>
+      </form>
+
+      {points.isPending ? (
+        <Loading />
+      ) : points.isError ? (
+        <ErrorState error={points.error} onRetry={() => void points.refetch()} />
+      ) : points.data.length === 0 ? (
+        <EmptyState>{t('web.points.empty')}</EmptyState>
+      ) : f.view === 'list' ? (
+        <PointTable ws={ws} points={visible} />
+      ) : (
+        <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} />
+      )}
+      {adding && <AddPointDialog ws={ws} onClose={() => setAdding(false)} />}
+    </>
+  );
+}
+
+function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: PointRow[]; showArchived: boolean; onlyStatus: PointStatus | 'all' }) {
+  const { t, label } = useT();
+  const columns = BOARD_COLUMNS.filter((s) => (onlyStatus === 'all' ? showArchived || s !== 'archived' : s === onlyStatus));
+  const byStatus = new Map<PointStatus, PointRow[]>();
+  for (const p of points) byStatus.set(p.status, [...(byStatus.get(p.status) ?? []), p]);
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 pb-4" tabIndex={0} role="region" aria-label={t('web.points.board_label')}>
+      <div className="flex gap-3">
+        {columns.map((status) => {
+          const items = byStatus.get(status) ?? [];
+          return (
+            <section
+              key={status}
+              aria-labelledby={`col-${status}`}
+              className="flex w-72 shrink-0 flex-col rounded-lg bg-stone-100/70 p-2 dark:bg-stone-900/60"
+              data-testid={`column-${status}`}
+            >
+              <h2 id={`col-${status}`} className="mb-2 flex items-center justify-between px-1 font-sans text-sm font-semibold">
+                <span>{label(`points.status.${status}`)}</span>
+                <span className="muted tabular-nums">{items.length}</span>
+              </h2>
+              <ul className="flex flex-col gap-2">
+                {items.length === 0 && <li className="muted px-1 py-3 text-center text-xs">{t('web.points.column_empty')}</li>}
+                {items.map((p) => (
+                  <li key={p.id}>
+                    <PointCard ws={ws} point={p} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Pinned() {
+  const { t } = useT();
+  return (
+    <>
+      <span aria-hidden="true">📌</span>
+      <span className="sr-only">{t('web.points.pinned')}</span>
+    </>
+  );
+}
+
+function PointCard({ ws, point }: { ws: string; point: PointRow }) {
+  const { t } = useT();
+  const venueName = useVenueName(ws);
+  const money = useMoney(ws);
+  const top = point.best;
+  return (
+    <article className="card p-3" aria-labelledby={`card-${point.id}`} data-testid={`card-${point.id}`}>
+      <div className="mb-1 flex items-center gap-1.5 text-xs">
+        <span className="muted font-mono">{point.id}</span>
+        {point.pinned && <Pinned />}
+        <span className="ml-auto inline-flex items-baseline gap-1" data-testid={`composite-${point.id}`}>
+          <span className="muted">{t('web.points.composite_short')}</span>
+          <span className="font-serif text-sm font-semibold tabular-nums">{point.composite ?? '—'}</span>
+        </span>
+      </div>
+      <h3 id={`card-${point.id}`} className="mb-2 font-sans text-sm leading-snug font-semibold">
+        <Link to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(point.id)}`}>{point.title}</Link>
+      </h3>
+      <div className="mb-2 flex flex-wrap gap-1">
+        <OriginBadge origin={point.origin} />
+        <EvidenceBadge point={point} />
+        {point.conclusion && <ConclusionBadge value={point.conclusion} />}
+        <FlagBadges flags={point.flags} ws={ws} pointId={point.id} />
+        {point.needs_human_review && <NeedsReviewBadge />}
+        {point.legacy_scores && <LegacyBadge />}
+      </div>
+      <p className="muted mb-2 flex flex-wrap gap-x-3 text-xs">
+        {top && (
+          <span>
+            {t('web.points.top_target')}: {venueName(top.target_id)}
+          </span>
+        )}
+        <span>{money.cost(point.cost_usd)}</span>
+      </p>
+      <PointActions ws={ws} point={point} />
+    </article>
+  );
+}
+
+
+function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
+  const { t } = useT();
+  const venueName = useVenueName(ws);
+  const money = useMoney(ws);
+  if (points.length === 0) return <EmptyState>{t('web.points.no_match')}</EmptyState>;
+  return (
+    <div className="card overflow-x-auto">
+      <table className="data-table min-w-[960px]">
+        <caption className="sr-only">{t('web.points.title')}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t('web.points.col.id')}</th>
+            <th scope="col">{t('web.points.col.title')}</th>
+            <th scope="col">{t('web.points.col.origin')}</th>
+            <th scope="col">{t('web.points.col.status')}</th>
+            <th scope="col">{t('web.points.col.conclusion')}</th>
+            <th scope="col" className="text-right">
+              {t('web.points.col.composite')}
+            </th>
+            <th scope="col">{t('web.points.col.top_target')}</th>
+            <th scope="col" className="text-right">
+              {t('web.points.col.cost')}
+            </th>
+            <th scope="col">{t('web.points.col.actions')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {points.map((p) => {
+            const top = p.best;
+            return (
+              <tr key={p.id} data-testid={`row-${p.id}`}>
+                <td className="font-mono text-xs whitespace-nowrap">
+                  {p.pinned && (
+                    <>
+                      <Pinned />{' '}
+                    </>
+                  )}
+                  {p.id}
+                </td>
+                <td className="max-w-sm">
+                  <Link to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`} className="font-medium">
+                    {p.title}
+                  </Link>
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    <EvidenceBadge point={p} />
+                    <FlagBadges flags={p.flags} ws={ws} pointId={p.id} />
+                    {p.needs_human_review && <NeedsReviewBadge />}
+                  </div>
+                </td>
+                <td>
+                  <OriginBadge origin={p.origin} />
+                </td>
+                <td>
+                  <StatusBadge status={p.status} />
+                </td>
+                <td>{p.conclusion ? <ConclusionBadge value={p.conclusion} /> : <span className="muted">—</span>}</td>
+                <td className="text-right font-serif text-base tabular-nums">
+                  {p.composite ?? '—'}
+                  {p.legacy_scores && (
+                    <div className="font-sans">
+                      <LegacyBadge />
+                    </div>
+                  )}
+                </td>
+                <td>
+                  {top ? (
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      {venueName(top.target_id)} <LevelBadge level={top.level} />
+                    </span>
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                </td>
+                <td className="text-right tabular-nums">{money.cost(p.cost_usd)}</td>
+                <td>
+                  <PointActions ws={ws} point={p} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** "+ Add research point" (plan §5.2.1): one sentence is enough; papers and a target are optional. */
+function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void }) {
+  const { t } = useT();
+  const add = useAddPoint(ws);
+  const venues = useVenues(ws);
+  const venueName = useVenueName(ws);
+  const toast = useToast();
+  const errorText = useErrorText();
+  const navigate = useNavigate();
+  const [idea, setIdea] = useState('');
+  const [hypothesis, setHypothesis] = useState('');
+  const [papers, setPapers] = useState('');
+  const [venue, setVenue] = useState('');
+  const ids = { idea: useId(), hypothesis: useId(), papers: useId(), venue: useId() };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!idea.trim()) return;
+    add.mutate(
+      {
+        idea: idea.trim(),
+        hypothesis: hypothesis.trim() || undefined,
+        papers: papers
+          .split(/[\n,]+/)
+          .map((x) => x.trim())
+          .filter(Boolean),
+        venue: venue || undefined,
+      },
+      {
+        onSuccess: (p) => {
+          toast.push({ kind: 'success', message: t('web.points.add.done', { id: p.id }) });
+          onClose();
+          if (p.id) void navigate(`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`);
+        },
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.points.add.title')}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form="add-point" className="btn btn-primary" disabled={!idea.trim() || add.isPending}>
+            {t('web.points.add.submit')}
+          </button>
+        </>
+      }
+    >
+      <form id="add-point" onSubmit={submit}>
+        <Field label={t('web.points.add.idea')} htmlFor={ids.idea} hint={t('web.points.add.idea_hint')}>
+          <textarea id={ids.idea} className="input min-h-20" value={idea} onChange={(e) => setIdea(e.target.value)} required rows={3} />
+        </Field>
+        <Field label={t('web.points.add.hypothesis')} htmlFor={ids.hypothesis}>
+          <textarea id={ids.hypothesis} className="input" value={hypothesis} onChange={(e) => setHypothesis(e.target.value)} rows={2} />
+        </Field>
+        <Field label={t('web.points.add.papers')} htmlFor={ids.papers} hint={t('web.points.add.papers_hint')}>
+          <textarea id={ids.papers} className="input font-mono text-xs" value={papers} onChange={(e) => setPapers(e.target.value)} rows={2} />
+        </Field>
+        <Field label={t('web.points.add.venue')} htmlFor={ids.venue}>
+          <select id={ids.venue} className="input" value={venue} onChange={(e) => setVenue(e.target.value)}>
+            <option value="">{t('web.points.add.venue_default')}</option>
+            {(venues.data?.targets ?? []).map((target) => (
+              <option key={target.id} value={target.id}>
+                {venueName(target.id)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <p className="muted text-xs">{t('web.points.add.after')}</p>
+        {add.isError && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
+            {errorText(add.error)}
+          </p>
+        )}
+      </form>
+    </Dialog>
+  );
+}

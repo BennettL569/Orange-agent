@@ -1,0 +1,48 @@
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { ApiError } from '@orange/sdk';
+import { useErrorText } from '../components/ui';
+import { I18nProvider } from '../i18n/I18nProvider';
+
+function Probe({ errors }: { errors: unknown[] }) {
+  const text = useErrorText();
+  return (
+    <ul>
+      {errors.map((e, i) => (
+        <li key={i} data-testid={`e${i}`}>
+          {text(e)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+describe('useErrorText', () => {
+  it('formats errors.<code> with the envelope details and falls back safely', () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <Probe
+          errors={[
+            new ApiError(400, 'models.role_unknown', 'server text', { role: 'scribe' }),
+            new ApiError(409, 'models.provider_exists', 'provider x exists', { provider: 'deepseek' }),
+            // placeholder value missing → the server's message, never a raw ICU pattern
+            new ApiError(400, 'models.role_unknown', 'Unknown role (server message).'),
+            new ApiError(409, 'point.invalid_transition', 'x', { reason: 'direction_not_confirmed' }),
+            new ApiError(409, 'conflict', 'stale'),
+            new ApiError(418, 'teapot.unknown', 'I am a teapot.'),
+            new ApiError(0, 'network', 'Failed to fetch'),
+            new ApiError(409, 'question.not_open', 'x'),
+          ]}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('e0').textContent).toBe('“scribe” is not a known agent role.');
+    expect(screen.getByTestId('e1').textContent).toBe('A provider named “deepseek” already exists.');
+    expect(screen.getByTestId('e2').textContent).toBe('Unknown role (server message).');
+    expect(screen.getByTestId('e3').textContent).toBe('Confirm the research direction when selecting a point.');
+    expect(screen.getByTestId('e4').textContent).toMatch(/changed elsewhere/);
+    expect(screen.getByTestId('e5').textContent).toBe('I am a teapot.');
+    expect(screen.getByTestId('e6').textContent).toMatch(/Cannot reach the Orange server/);
+    expect(screen.getByTestId('e7').textContent).toBe('This question was already answered or cancelled.');
+  });
+});

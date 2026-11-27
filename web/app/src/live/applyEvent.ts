@@ -1,0 +1,119 @@
+import type { QueryClient } from '@tanstack/react-query';
+import type { Job, JobProgress, JobState, OrangeEvent, WorkspaceId, WorkspaceSummary } from '@orange/sdk';
+import { qk } from '../api/keys';
+
+const EMPTY_PROGRESS: JobProgress = {
+  round: 0,
+  max_rounds: 0,
+  phase: '',
+  agents: [],
+  points_added: 0,
+  points_dropped: 0,
+  spent: 0,
+  budget: null,
+  open_questions: 0,
+};
+
+/** `job.progress` data is `{progress, state?}` or a bare (partial) progress object. */
+export function readProgressEvent(data: unknown): { progress: Partial<JobProgress>; state?: JobState } {
+  if (data && typeof data === 'object' && 'progress' in data) {
+    const d = data as { progress?: Partial<JobProgress>; state?: JobState };
+    return { progress: d.progress ?? {}, state: d.state };
+  }
+  return { progress: (data ?? {}) as Partial<JobProgress> };
+}
+
+export function mergeJobProgress(job: Job, update: { progress: Partial<JobProgress>; state?: JobState }): Job {
+  return {
+    ...job,
+    state: update.state ?? job.state,
+    progress: { ...EMPTY_PROGRESS, ...(job.progress ?? {}), ...update.progress },
+  };
+}
+
+/**
+ * Map a domain event to cache updates. Most events just invalidate the affected queries (only
+ * mounted queries refetch); `job.progress` patches cached jobs in place because it is frequent.
+ */
+export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent): void {
+  const [aggregate] = event.type.split('.');
+  const subject = event.subject ?? undefined;
+  const invalidate = (queryKey: readonly unknown[]) => void qc.invalidateQueries({ queryKey });
+
+  switch (aggregate) {
+    case 'point':
+      invalidate(qk.points(ws));
+      invalidate(qk.summary(ws));
+      break;
+    case 'venue':
+      // Imported profiles / changed targets: names, priorities and verdict-derived columns.
+      invalidate(qk.venues(ws));
+      invalidate(qk.points(ws));
+      invalidate(qk.summary(ws));
+      invalidate(qk.config(ws));
+      break;
+    case 'question':
+    case 'assumption':
+      invalidate(qk.questions(ws));
+      invalidate(qk.summary(ws));
+      invalidate(qk.points(ws)); // needs_input flags
+      break;
+    case 'job': {
+      if (event.type === 'job.progress' && subject) {
+        const update = readProgressEvent(event.data);
+        let known = false;
+        qc.setQueryData<Job>(qk.job(ws, subject), (job) => {
+          if (!job) return job;
+          known = true;
+          return mergeJobProgress(job, update);
+        });
+        qc.setQueriesData<Job[]>({ queryKey: [...qk.jobs(ws), 'list'] }, (jobs) => {
+          if (!Array.isArray(jobs)) return jobs;
+          return jobs.map((j) => {
+            if (j.id !== subject) return j;
+            known = true;
+            return mergeJobProgress(j, update);
+          });
+        });
+        qc.setQueryData<WorkspaceSummary>(qk.summary(ws), (s) =>
+          s && Array.isArray(s.running_jobs)
+            ? { ...s, running_jobs: s.running_jobs.map((j) => (j.id === subject ? mergeJobProgress(j, update) : j)) }
+            : s,
+        );
+        if (!known) invalidate(qk.jobs(ws));
+      } else {
+        invalidate(qk.jobs(ws));
+        invalidate(qk.summary(ws));
+        if (subject) invalidate(qk.report(ws, subject));
+      }
+      break;
+    }
+    case 'report':
+      if (subject) invalidate(qk.report(ws, subject));
+      invalidate(qk.jobs(ws));
+      break;
+    case 'budget':
+      invalidate(qk.budget(ws));
+      invalidate(qk.summary(ws));
+      // budget.charged with data.point_id adds to that point's cost_usd (core points slice).
+      if (event.type === 'budget.charged') invalidate(qk.points(ws));
+      break;
+    case 'direction':
+      invalidate(qk.direction(ws));
+      break;
+    case 'config':
+      // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].
+      invalidate(qk.config(ws));
+      invalidate(qk.budget(ws));
+      invalidate(qk.summary(ws));
+      invalidate(qk.venues(ws));
+      invalidate(['routing']);
+      break;
+    case 'workspace':
+      invalidate(qk.summary(ws));
+      invalidate(qk.workspaces());
+      break;
+    default:
+      break;
+  }
+}

@@ -1,0 +1,86 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { subscribeEvents, type ConnectionState, type WorkspaceId, type WorkspaceSummary } from '@orange/sdk';
+import { useSummary } from '../api/hooks';
+import { qk } from '../api/keys';
+import { useT } from '../i18n/useT';
+import { useServices } from '../services';
+import { applyEvent } from './applyEvent';
+
+const LiveContext = createContext<ConnectionState>('closed');
+
+/**
+ * One SSE subscription per open workspace; events invalidate / patch React Query caches.
+ *
+ * - The stream starts at the summary's `last_seq` (`?since=`), so events committed between the REST
+ *   snapshot and the stream opening are replayed; without a `last_seq` the first open refetches.
+ * - A seq gap (missed or unknown event type) or a re-open without a known seq refetches the workspace.
+ * - When the browser closes the stream (EventSource hides the status) an authenticated GET probes
+ *   for an expired session; its 401 shows the "run orange web again" page.
+ */
+export function WorkspaceLive({ ws, children }: { ws: WorkspaceId; children: ReactNode }) {
+  const { client, eventSource } = useServices();
+  const qc = useQueryClient();
+  const [state, setState] = useState<ConnectionState>('connecting');
+  const summary = useSummary(ws);
+  const ready = summary.isSuccess || summary.isError;
+
+  useEffect(() => {
+    if (!ready) return;
+    const lastSeq = qc.getQueryData<WorkspaceSummary>(qk.summary(ws))?.last_seq;
+    const since = typeof lastSeq === 'number' ? lastSeq : undefined;
+    const resync = () => void qc.invalidateQueries({ queryKey: qk.ws(ws) });
+    let first = true;
+    let sub: ReturnType<typeof subscribeEvents> | undefined;
+    try {
+      sub = subscribeEvents(ws, (event) => applyEvent(qc, ws, event), {
+        baseUrl: client.baseUrl,
+        eventSource,
+        since,
+        onStateChange: (next) => {
+          setState(next);
+          if (next === 'open' && first) {
+            first = false;
+            if (since === undefined) resync();
+          }
+        },
+        onGap: resync,
+        onFatalClose: () => {
+          client.getWorkspace(ws).then(
+            (s) => qc.setQueryData(qk.summary(ws), s),
+            () => undefined, // a 401 already went to authStore via the client
+          );
+        },
+      });
+    } catch {
+      setState('closed');
+    }
+    return () => sub?.close();
+  }, [ws, ready, client, eventSource, qc]);
+
+  return <LiveContext.Provider value={state}>{children}</LiveContext.Provider>;
+}
+
+export function useLiveState(): ConnectionState {
+  return useContext(LiveContext);
+}
+
+const DOT: Record<ConnectionState, string> = {
+  open: 'bg-emerald-500',
+  connecting: 'bg-amber-400 animate-pulse',
+  reconnecting: 'bg-amber-500 animate-pulse',
+  closed: 'bg-stone-400',
+};
+
+export function ConnectionIndicator() {
+  const state = useLiveState();
+  const { t } = useT();
+  const text = t(`web.live.${state}`);
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs muted" role="status" title={text} data-state={state}>
+      <span className={`inline-block h-2 w-2 rounded-full ${DOT[state]}`} aria-hidden="true" />
+      <span className="hidden sm:inline">{text}</span>
+      <span className="sr-only sm:hidden">{text}</span>
+    </span>
+  );
+}
