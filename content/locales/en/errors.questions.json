@@ -1,0 +1,9 @@
+{
+  "errors.question.not_found": "The question was not found.",
+  "errors.question.not_open": "This question was already answered or cancelled.",
+  "errors.question.invalid": "The question is incomplete or not valid.",
+  "errors.question.invalid_answer": "The answer is not valid. Choose one of the listed options or write an answer.",
+  "errors.question.answer_forbidden": "Only you can answer a blocking question; an agent may not answer it itself.",
+  "errors.question.cancel_forbidden": "An agent may not cancel a blocking question; only you can withdraw it.",
+  "errors.question.assumption_not_allowed": "Orange may not assume this and has to ask you instead."
+}

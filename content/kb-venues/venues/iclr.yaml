@@ -1,0 +1,183 @@
+# Venue profile venue/iclr. Every factual field has field_provenance (fetched 2026-11-27).
+# Schema: orange_core.venues.schema.VenueProfile.
+id: venue/iclr
+kind: venue
+profile_version: 2026.11.0
+name:
+  en: International Conference on Learning Representations (ICLR)
+  zh: 国际学习表征会议（ICLR）
+venue_type: conference
+discipline: cs
+systems:
+  ccf:
+    tier: A
+    edition: 7th edition (2026)
+    source: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/iclr.yml
+    retrieved_at: '2026-11-27'
+  core:
+    tier: A*
+    edition: null
+    source: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/iclr.yml
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: 'Machine-learning conference centred on representation learning in a broad sense: deep learning methods,
+      theory, generative models, reinforcement learning, and applications including the physical sciences and neuroscience.
+      2027 call for papers (Orange summary).'
+    zh: 以广义表征学习为核心的机器学习会议：深度学习方法与理论、生成模型、强化学习，以及在物理科学、神经科学等领域的应用。依据 2027 年征稿启事（Orange 摘要）。
+  url: https://iclr.cc/Conferences/2027/CallForPapers
+  topics:
+  - feature learning
+  - metric learning
+  - compositional modeling
+  - structured prediction
+  - representation learning across modalities
+  - reinforcement learning
+  - probabilistic methods
+  - generative models
+  - causal reasoning
+  - optimization
+  - learning theory
+  - learning on graphs
+  - societal considerations (fairness, safety, privacy)
+  - datasets and benchmarks
+  - infrastructure
+  - neurosymbolic AI
+  - robotics
+  - applications to neuroscience and the physical sciences
+  - general machine learning
+article_types: []
+length:
+  pages: 9
+  words: null
+  notes: 'Main text 9 pages or fewer at submission; 10 pages for the rebuttal and camera-ready versions. References
+    do not count; appendices after the bibliography are unlimited. Reproducibility and ethics statements and the
+    required AI-use statement do not count toward the limit. Double-blind: identifying information leads to desk
+    rejection.'
+template: https://media.iclr.cc/Conferences/ICLR2027/iclr-2027-style-files.zip
+languages: []
+review_criteria:
+- id: problem
+  name:
+    en: Specific question or problem
+    zh: 具体的问题
+  weight: 0.2
+  description: What is the specific question and/or problem tackled by the paper?
+- id: motivation
+  name:
+    en: Motivation and positioning
+    zh: 动机与文献定位
+  weight: 0.2
+  description: Is the approach well motivated, including being well-placed in the literature?
+- id: claims_supported
+  name:
+    en: Claims supported
+    zh: 结论有支撑
+  weight: 0.35
+  description: Does the paper support the claims? Results correct and scientifically rigorous.
+- id: significance
+  name:
+    en: Significance
+    zh: 重要性
+  weight: 0.25
+  description: Does it contribute new knowledge and sufficient value to the community?
+evidence_bar:
+  N_min: 4
+  S_min: 3
+  E_min: 4
+  requires_experiment: true
+  min_seeds: 3
+  notes: Orange-authored.
+weights:
+  N: 0.25
+  S: 0.2
+  F: 0.1
+  V: 0.1
+  C: 0.1
+  E: 0.25
+acceptance_rate:
+  value: 0.274
+  source: https://blog.iclr.cc/2026/03/31/a-retrospective-on-the-iclr-2026-review-process/
+  year: 2026
+  submitted: 19525
+  accepted: 5355
+review_cycle: 'ICLR 2027: abstract 2026-09-18, paper 2026-09-25, reviews released 2026-11-05, author-reviewer discussion
+  until 2026-11-18, final decisions 2026-12-16 (AoE); about 12 weeks from paper deadline to decisions.'
+apc: null
+ai_policy:
+  summary: Authors must explicitly state how they used LLMs, in a mandatory paper section (not counted toward the
+    page limit) and in the submission form. Using LLMs to help draft is not prohibited. Authors are responsible
+    for the contents; LLM-produced falsehoods, plagiarism or misrepresentation count as Code of Ethics violations
+    and may lead to desk rejection.
+  url: https://iclr.cc/Conferences/2027/AIPolicyForAuthors
+  disclosure_required: true
+  ai_text_allowed: true
+  ai_authorship_allowed: null
+  retrieved_at: '2026-11-27'
+  expires_at: null
+warnings: []
+exemplars: []
+field_provenance:
+  name:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/iclr.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  systems.ccf:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/iclr.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  systems.core:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/iclr.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  scope:
+    source_url: https://iclr.cc/Conferences/2027/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  length:
+    source_url: https://iclr.cc/Conferences/2027/AuthorGuidelines
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  template:
+    source_url: https://iclr.cc/Conferences/2027/AuthorGuidelines
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  review_criteria:
+    source_url: https://iclr.cc/Conferences/2026/ReviewerGuide
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  acceptance_rate:
+    source_url: https://blog.iclr.cc/2026/03/31/a-retrospective-on-the-iclr-2026-review-process/
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  review_cycle:
+    source_url: https://iclr.cc/Conferences/2027/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  ai_policy:
+    source_url: https://iclr.cc/Conferences/2027/AIPolicyForAuthors
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  notes:
+    source_url: https://iclr.cc/Conferences/2027/AuthorGuidelines
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+disclaimer:
+  en: Facts carry sources (field_provenance). Evidence bar, dimension weights and criterion weights are Orange-authored
+    estimates, not official standards.
+  zh: 事实字段都注明了来源（field_provenance）。证据门槛、维度权重和审稿标准权重是 Orange 编写的估计，非官方标准。
+default_confidence: medium
+notes: 'Reciprocal reviewing: authors on 3 or more papers must review at least 6 papers, and every submission needs
+  at least one author registered to review at least 3 papers. Review criteria are the four key questions of the
+  ICLR 2026 reviewer guide (the 2027 guide was not yet published); weights are Orange-authored.'

@@ -1,0 +1,4 @@
+{
+  "errors.budget.invalid_scope": "“{scope}”不是有效的预算范围（可用 project、job 或 point；job 和 point 需要提供 id）。",
+  "errors.budget.invalid_amount": "预算金额无效。"
+}

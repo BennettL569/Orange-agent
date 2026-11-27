@@ -1,0 +1,947 @@
+"""LiteratureService: merged search, lookups, reference verification and retraction checks.
+
+Privacy (plan §5.8 保密模式, §5.18) follows ``[literature] external_search`` of the project:
+
+* ``keywords_only`` (default): free-text search queries are reduced by
+  :func:`~orange_core.literature.keywords.keywords_only` **before** anything is sent; semantic search
+  is refused (:class:`~orange_core.literature.errors.PrivacyRestricted`).
+* ``full``: queries are sent as typed (tidied); OpenAlex semantic search is allowed.
+* ``off``: nothing leaves the machine — every request is served from the HTTP cache only.
+
+Reference verification sends identifiers (DOI, arXiv id, dblp key) as they are. A claimed *title* is
+free text — a citation the writing agent hallucinated is often a paraphrase of the user's unpublished
+idea — so it is sent verbatim only in ``full`` mode. In ``keywords_only`` mode the title lookups use
+:func:`~orange_core.literature.keywords.extract_keywords` of the title instead (Crossref
+``query.bibliographic`` = keywords + claimed surnames + year, OpenAlex ``search.title`` = keywords,
+arXiv ``ti:"k1" AND ti:"k2" …``, dblp: titles containing the longest keywords); the candidates that
+come back are still checked locally against the full claimed title (similarity ≥ 0.9).
+
+The exact outgoing query is part of every :class:`SearchResults` (``outgoing_query`` and the per-source
+``requests``) and every :class:`VerificationResult` (``lookups``) for the provenance log — including
+requests that failed after they were sent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
+from datetime import datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Literal
+
+import httpx
+from pydantic import BaseModel, Field
+
+from orange_core.clock import utcnow
+from orange_core.config import AppConfig, LiteratureSection, load_app_config
+from orange_core.errors import OrangeError
+from orange_core.i18n import t
+from orange_core.literature.errors import (
+    InvalidIdentifier,
+    InvalidQuery,
+    LiteratureError,
+    OfflineCacheMiss,
+    PrivacyRestricted,
+    SourceUnavailable,
+)
+from orange_core.literature.http import SERVICES, LiteratureHttp, RateLimiterRegistry, Sleep, offline_scope
+from orange_core.literature.identifiers import (
+    KeyScheme,
+    is_arxiv_doi,
+    make_key,
+    normalize_arxiv_id,
+    normalize_dblp_key,
+    normalize_doi,
+    parse_identifier,
+)
+from orange_core.literature.keywords import extract_keywords, keywords_only, normalize_query
+from orange_core.literature.matching import CandidateCheck, check_candidate, group_duplicates, same_work
+from orange_core.literature.model import Author, RetractionNotice, RetractionStatus, Work, merge_works
+from orange_core.literature.sources.arxiv import ArxivSource, title_search_query, title_terms_query
+from orange_core.literature.sources.base import LiteratureSource, SourceSearch
+from orange_core.literature.sources.crossref import CrossrefSource
+from orange_core.literature.sources.dblp import DblpSource, title_needle, title_terms
+from orange_core.literature.sources.openalex import OpenAlexSource
+
+if TYPE_CHECKING:
+    from orange_core.secrets import SecretStore
+    from orange_core.workspace import Workspace
+
+__all__ = [
+    "IssueCode",
+    "LiteratureConfig",
+    "LiteratureService",
+    "LiteratureSettings",
+    "SearchResults",
+    "SourceQuery",
+    "VerificationIssue",
+    "VerificationMethod",
+    "VerificationRecord",
+    "VerificationResult",
+]
+
+log = logging.getLogger(__name__)
+
+#: The project-config section the service reads (``[literature]`` in ``orange.toml``).
+LiteratureConfig = LiteratureSection
+ExternalSearch = Literal["off", "keywords_only", "full"]
+_TITLE_LOOKUP_ORDER = ("dblp", "crossref", "openalex", "arxiv")
+_RESOLVERS: dict[KeyScheme, tuple[str, ...]] = {
+    KeyScheme.DOI: ("openalex", "crossref"),
+    KeyScheme.ARXIV: ("arxiv", "openalex"),
+    KeyScheme.OPENALEX: ("openalex",),
+    KeyScheme.DBLP: ("dblp",),
+}
+#: A "not found" from this source ends the lookup chain (it is the registry of that identifier).
+_AUTHORITATIVE: dict[KeyScheme, str] = {
+    KeyScheme.DOI: "crossref",
+    KeyScheme.ARXIV: "arxiv",
+    KeyScheme.OPENALEX: "openalex",
+    KeyScheme.DBLP: "dblp",
+}
+
+
+# ============================================================================================
+# settings
+# ============================================================================================
+
+
+class LiteratureSettings(BaseModel):
+    """Effective literature settings: project ``[literature]`` merged with app-level ``[apis.*]``."""
+
+    sources: list[str] = Field(default_factory=lambda: list(SERVICES))
+    """Enabled connectors in preference order (unknown names such as ``openreview`` are dropped)."""
+    external_search: ExternalSearch = "keywords_only"
+    mailto: str | None = None
+    """User's contact e-mail for polite pools (never invented)."""
+    openalex_key_ref: str | None = None
+    """Secret-store id of the OpenAlex API key (from an ``[apis.<id>]`` entry with ``kind = "openalex"``)."""
+
+    @classmethod
+    def resolve(
+        cls, project: LiteratureSection | None = None, app: AppConfig | None = None
+    ) -> LiteratureSettings:
+        section = project or LiteratureSection()
+        sources = [s for s in dict.fromkeys(section.sources) if s in SERVICES]
+        mailto = section.mailto
+        key_ref: str | None = None
+        disabled: set[str] = set()
+        for api in app.apis.values() if app else ():
+            kind = api.kind.lower()
+            if not api.enabled:
+                if kind in SERVICES:
+                    disabled.add(kind)
+                continue
+            if kind == "openalex" and api.key_ref and key_ref is None:
+                key_ref = api.key_ref
+            if mailto is None and api.mailto and kind in ("crossref", "openalex", "unpaywall"):
+                mailto = api.mailto
+        return cls(
+            sources=[s for s in sources if s not in disabled],
+            external_search=section.external_search,
+            mailto=mailto,
+            openalex_key_ref=key_ref,
+        )
+
+
+# ============================================================================================
+# results
+# ============================================================================================
+
+
+class SourceQuery(BaseModel):
+    """What was sent to one service (provenance)."""
+
+    source: str
+    query: str | None = None
+    """Exact query as sent. Identifier lookups are written ``<scheme>:<value>`` (e.g.
+    ``doi:10.1000/x``). For a failed search source: the privacy-reduced text handed to the connector
+    (it may have been sent before the failure)."""
+    count: int = 0
+    """Works returned (0 or 1 for identifier lookups)."""
+    from_cache: bool = False
+    """Answered from the HTTP cache (tracked for searches only; ``False`` for lookups)."""
+    error: str | None = None
+    """Error code (``literature.*``) when this source failed."""
+
+
+class SearchResults(BaseModel):
+    """Merged, de-duplicated search results. Iterates / indexes / ``len()`` like ``list[Work]``."""
+
+    query: str
+    """The caller's query (stays local)."""
+    outgoing_query: str
+    """The text actually sent to the services after privacy reduction."""
+    privacy_mode: ExternalSearch
+    semantic: bool = False
+    works: list[Work] = Field(default_factory=list)
+    requests: list[SourceQuery] = Field(default_factory=list)
+    searched_at: datetime = Field(default_factory=utcnow)
+
+    def __len__(self) -> int:
+        return len(self.works)
+
+    def __iter__(self) -> Iterator[Work]:  # type: ignore[override]
+        return iter(self.works)
+
+    def __getitem__(self, index: int) -> Work:
+        return self.works[index]
+
+    @property
+    def source_errors(self) -> dict[str, str]:
+        return {r.source: r.error for r in self.requests if r.error}
+
+    def provenance(self) -> dict[str, Any]:
+        """Compact record for the provenance log (no abstracts)."""
+        return {
+            "outgoing_query": self.outgoing_query,
+            "privacy_mode": self.privacy_mode,
+            "semantic": self.semantic,
+            "requests": [r.model_dump(mode="json") for r in self.requests],
+            "results": [w.key for w in self.works],
+            "searched_at": self.searched_at.isoformat(),
+        }
+
+
+class VerificationMethod(StrEnum):
+    DOI = "doi"
+    ARXIV = "arxiv"
+    DBLP = "dblp"
+    CROSSREF = "crossref"
+    OPENALEX = "openalex"
+    ARXIV_TITLE = "arxiv_title"
+    MANUAL = "manual"
+    NONE = "none"
+
+
+class IssueCode(StrEnum):
+    INSUFFICIENT_INPUT = "insufficient_input"
+    INVALID_IDENTIFIER = "invalid_identifier"
+    NOT_FOUND = "not_found"
+    IDENTIFIER_CONFLICT = "identifier_conflict"
+    TITLE_MISMATCH = "title_mismatch"
+    AUTHOR_MISMATCH = "author_mismatch"
+    YEAR_MISMATCH = "year_mismatch"
+    AUTHORS_UNCHECKED = "authors_unchecked"
+    YEAR_UNCHECKED = "year_unchecked"
+    RETRACTED = "retracted"
+    RETRACTION_UNCHECKED = "retraction_unchecked"
+    """The work has a DOI but no service could tell whether it was retracted. ``details.reason``:
+    ``error`` / ``no_source`` (blocking), ``unknown`` (no service knows the DOI; a warning)."""
+    EXPRESSION_OF_CONCERN = "expression_of_concern"
+    SOURCE_ERROR = "source_error"
+    OFFLINE = "offline"
+
+
+class VerificationIssue(BaseModel):
+    """One finding of :meth:`LiteratureService.verify_reference`. Blocking issues fail the citation gate."""
+
+    code: IssueCode
+    blocking: bool = True
+    details: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def message_key(self) -> str:
+        return f"literature.issue.{self.code.value}"
+
+    def message(self, locale: str | None = None) -> str:
+        """Localized explanation (catalog namespace ``literature``)."""
+        return t(self.message_key, locale, **self.details)
+
+
+class VerificationRecord(BaseModel):
+    """Compact verification record stored with a library entry."""
+
+    verified: bool
+    exists: bool
+    method: VerificationMethod
+    score: float | None = None
+    work_key: str | None = None
+    issues: list[VerificationIssue] = Field(default_factory=list)
+    note: str | None = None
+    """Free-text note (e.g. what the user checked for a ``manual`` confirmation)."""
+    checked_at: datetime = Field(default_factory=utcnow)
+
+
+class VerificationResult(BaseModel):
+    """Outcome of checking one claimed reference (citation gate, plan §5.11).
+
+    ``exists``: a real work was found for the reference (by identifier, or by title with matching
+    metadata). ``verified``: ``exists`` and no blocking issue — only verified entries may be cited.
+    """
+
+    exists: bool
+    verified: bool
+    work: Work | None = None
+    method: VerificationMethod = VerificationMethod.NONE
+    score: float | None = None
+    """Title similarity (0..1) between the claimed and the found title; ``None`` if no title was claimed."""
+    issues: list[VerificationIssue] = Field(default_factory=list)
+    candidates: list[Work] = Field(default_factory=list)
+    """Near misses when nothing matched (to help the user fix the reference)."""
+    reference: dict[str, Any] = Field(default_factory=dict)
+    """The reference as claimed."""
+    lookups: list[SourceQuery] = Field(default_factory=list)
+    """Every request made during the check, in order (provenance log): identifier lookups, title
+    lookups and retraction checks."""
+    checked_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def blocking_issues(self) -> list[VerificationIssue]:
+        return [i for i in self.issues if i.blocking]
+
+    def record(self) -> VerificationRecord:
+        return VerificationRecord(
+            verified=self.verified,
+            exists=self.exists,
+            method=self.method,
+            score=self.score,
+            work_key=self.work.key if self.work else None,
+            issues=list(self.issues),
+            checked_at=self.checked_at,
+        )
+
+
+def _issue(issue_code: IssueCode, /, *, blocking: bool = True, **details: Any) -> VerificationIssue:
+    return VerificationIssue(code=issue_code, blocking=blocking, details=details)
+
+
+def _error_issue(exc: LiteratureError, source: str | None = None) -> VerificationIssue:
+    src = source or str(exc.details.get("source") or "")
+    if isinstance(exc, OfflineCacheMiss):
+        return _issue(IssueCode.OFFLINE, source=src)
+    return _issue(IssueCode.SOURCE_ERROR, source=src, code=exc.code)
+
+
+def _check_issues(check: CandidateCheck, work: Work, *, year: int | None) -> list[VerificationIssue]:
+    out: list[VerificationIssue] = []
+    if "title" in check.failures:
+        out.append(
+            _issue(IssueCode.TITLE_MISMATCH, score=round((check.title_score or 0) * 100), found=work.title)
+        )
+    if "authors" in check.failures:
+        out.append(_issue(IssueCode.AUTHOR_MISMATCH, overlap=round((check.author_overlap or 0) * 100)))
+    if "year" in check.failures:
+        out.append(_issue(IssueCode.YEAR_MISMATCH, claimed=year, found=work.year))
+    if "authors" in check.unchecked:
+        out.append(_issue(IssueCode.AUTHORS_UNCHECKED, blocking=False))
+    if "year" in check.unchecked:
+        out.append(_issue(IssueCode.YEAR_UNCHECKED, blocking=False))
+    return out
+
+
+# ============================================================================================
+# service
+# ============================================================================================
+
+
+class LiteratureService:
+    """Facade over the connectors. Construct with :meth:`create` (wires cache, mailto, API key) or
+    directly with a :class:`LiteratureHttp` and the project's ``[literature]`` section."""
+
+    def __init__(
+        self,
+        http: LiteratureHttp,
+        config: LiteratureSection | LiteratureSettings | None = None,
+        secrets: SecretStore | None = None,
+        *,
+        app_config: AppConfig | None = None,
+        sources: Mapping[str, LiteratureSource] | None = None,
+    ) -> None:
+        self.http = http
+        self.settings = (
+            config
+            if isinstance(config, LiteratureSettings)
+            else LiteratureSettings.resolve(config, app_config)
+        )
+        if http.mailto is None and self.settings.mailto:
+            http.mailto = self.settings.mailto
+        api_key = None
+        if secrets is not None and self.settings.openalex_key_ref:
+            try:
+                api_key = secrets.get(self.settings.openalex_key_ref)
+            except OrangeError as exc:  # keyring locked / unavailable, invalid key id
+                log.warning(
+                    "OpenAlex key %r is not readable (%s); using the keyless budget",
+                    self.settings.openalex_key_ref,
+                    exc.code,
+                )
+        if sources is None:
+            sources = {
+                "openalex": OpenAlexSource(http, api_key=api_key),
+                "crossref": CrossrefSource(http),
+                "arxiv": ArxivSource(http),
+                "dblp": DblpSource(http),
+            }
+        self._sources: dict[str, LiteratureSource] = dict(sources)
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        workspace: Workspace | None = None,
+        config: LiteratureSection | None = None,
+        app_config: AppConfig | None = None,
+        secrets: SecretStore | None = None,
+        client: httpx.AsyncClient | None = None,
+        offline: bool = False,
+        limiters: RateLimiterRegistry | None = None,
+        sleep: Sleep | None = None,
+    ) -> LiteratureService:
+        """Service for a workspace (cache in ``<ws>/.orange-cache/http``) or for no workspace
+        (``~/.orange/cache/http``). ``app_config`` defaults to ``~/.orange/config.toml``."""
+        section = config or (workspace.config.literature if workspace is not None else None)
+        app = app_config if app_config is not None else load_app_config()
+        settings = LiteratureSettings.resolve(section, app)
+        http = LiteratureHttp(
+            client=client,
+            mailto=settings.mailto,
+            cache_dir=workspace.paths.http_cache if workspace is not None else None,
+            offline=offline,
+            limiters=limiters,
+            sleep=sleep,
+        )
+        return cls(http, settings, secrets)
+
+    async def aclose(self) -> None:
+        await self.http.aclose()
+
+    async def __aenter__(self) -> LiteratureService:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    # --- configuration ------------------------------------------------------------------------
+    @property
+    def enabled_sources(self) -> list[str]:
+        """Enabled connectors in preference order."""
+        return [s for s in self.settings.sources if s in self._sources]
+
+    def source(self, name: str) -> LiteratureSource | None:
+        return self._sources.get(name) if name in self.enabled_sources else None
+
+    def _scope(self) -> AbstractContextManager[None]:
+        return offline_scope(True) if self.settings.external_search == "off" else nullcontext()
+
+    def outgoing_query(self, text: str, *, semantic: bool = False) -> str:
+        """The text that :meth:`search` would send for ``text`` under the current privacy mode."""
+        if self.settings.external_search == "full":
+            return normalize_query(text, max_chars=2000 if semantic else 500)
+        return keywords_only(text)
+
+    # --- search -------------------------------------------------------------------------------
+    async def search(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        sources: Sequence[str] | None = None,
+        year_from: int | None = None,
+        semantic: bool = False,
+    ) -> SearchResults:
+        """Search the enabled sources concurrently and merge duplicates (DOI, arXiv id, then
+        normalised title + year).
+
+        A failing source is recorded in ``requests[].error``; if every source fails (other than
+        offline cache misses) :class:`SourceUnavailable` is raised. ``semantic=True`` uses OpenAlex
+        semantic search and requires ``external_search = "full"``.
+        """
+        if not query or not query.strip():
+            raise InvalidQuery("empty literature query")
+        mode = self.settings.external_search
+        if semantic and mode != "full":
+            raise PrivacyRestricted(
+                "semantic search sends abstract-level text; it needs literature.external_search = 'full'",
+                details={"external_search": mode},
+            )
+        outgoing = self.outgoing_query(query, semantic=semantic)
+        if not outgoing:
+            raise InvalidQuery(
+                "no searchable keywords left after privacy reduction", details={"external_search": mode}
+            )
+        wanted = list(sources) if sources is not None else self.enabled_sources
+        names = [n for n in dict.fromkeys(wanted) if n in self.enabled_sources]
+        if semantic:
+            names = [n for n in names if n == "openalex"]
+        if not names:
+            raise InvalidQuery("no enabled literature source for this search", details={"sources": wanted})
+
+        with self._scope():
+            outcomes = await asyncio.gather(
+                *(
+                    self._search_one(n, outgoing, limit=limit, year_from=year_from, semantic=semantic)
+                    for n in names
+                ),
+                return_exceptions=True,
+            )
+        requests: list[SourceQuery] = []
+        results: list[SourceSearch] = []
+        hard_errors: list[LiteratureError] = []
+        for name, outcome in zip(names, outcomes, strict=True):
+            if isinstance(outcome, LiteratureError):
+                log.warning("literature search on %s failed: %s", name, outcome.code)
+                # the (privacy-reduced) text handed to the connector — it may have left the machine
+                requests.append(SourceQuery(source=name, query=outgoing, error=outcome.code))
+                if not isinstance(outcome, OfflineCacheMiss):
+                    hard_errors.append(outcome)
+            elif isinstance(outcome, BaseException):
+                raise outcome
+            else:
+                results.append(outcome)
+                requests.append(
+                    SourceQuery(
+                        source=name,
+                        query=outcome.query,
+                        count=len(outcome.works),
+                        from_cache=outcome.from_cache,
+                    )
+                )
+        if not results and hard_errors and len(hard_errors) == len(names):
+            raise SourceUnavailable(
+                "every literature source failed",
+                details={
+                    "errors": {r.source: r.error for r in requests if r.error},
+                    "outgoing_query": outgoing,
+                },
+            )
+        works = self._merge_ranked(results)
+        if year_from is not None:
+            works = [w for w in works if w.year is None or w.year >= year_from]
+        return SearchResults(
+            query=query,
+            outgoing_query=outgoing,
+            privacy_mode=mode,
+            semantic=semantic,
+            works=works[: max(0, limit)],
+            requests=requests,
+        )
+
+    async def _search_one(
+        self, name: str, text: str, *, limit: int, year_from: int | None, semantic: bool
+    ) -> SourceSearch:
+        src = self._sources[name]
+        if semantic:
+            assert isinstance(src, OpenAlexSource)
+            return await src.semantic_search(text, limit=limit, year_from=year_from)
+        return await src.search(text, limit=limit, year_from=year_from)
+
+    @staticmethod
+    def _merge_ranked(results: Sequence[SourceSearch]) -> list[Work]:
+        works: list[Work] = []
+        ranks: list[float] = []
+        for res in results:
+            n = max(len(res.works), 1)
+            for i, w in enumerate(res.works):
+                works.append(w)
+                ranks.append(i / n)
+        merged: list[tuple[float, int, int, Work]] = []
+        for order, group in enumerate(group_duplicates(works)):
+            work = merge_works([works[i] for i in group])
+            merged.append((min(ranks[i] for i in group), -len(work.sources_seen), order, work))
+        merged.sort(key=lambda x: (x[0], x[1], x[2]))
+        return [m[3] for m in merged]
+
+    # --- lookups ------------------------------------------------------------------------------
+    async def get(self, key: str, *, enrich: bool = False) -> Work | None:
+        """Look a work up by key (``doi:``/``arxiv:``/``openalex:``/``dblp:``) or a bare identifier/URL.
+
+        Raises :class:`InvalidIdentifier` for malformed input; returns ``None`` when the registry of
+        that identifier does not know it. ``enrich=True`` merges in the other services' records.
+        """
+        parsed = parse_identifier(key)
+        if parsed is None:
+            raise InvalidIdentifier(f"not a recognised work identifier: {key!r}", details={"key": key})
+        scheme, value = parsed
+        with self._scope():
+            work = await self._resolve(scheme, value)
+            if work is not None and enrich:
+                work = await self._enrich(work)
+        return work
+
+    async def _resolve(
+        self, scheme: KeyScheme, value: str, trace: list[SourceQuery] | None = None
+    ) -> Work | None:
+        last_error: LiteratureError | None = None
+        for name in _RESOLVERS[scheme]:
+            src = self.source(name)
+            if src is None or scheme not in src.schemes:
+                continue
+            sent = f"{scheme.value}:{value}"
+            try:
+                work = await src.get(scheme, value)
+            except InvalidIdentifier as exc:
+                _trace(trace, name, sent, error=exc.code)
+                raise
+            except LiteratureError as exc:
+                log.info("lookup of %s:%s on %s failed: %s", scheme.value, value, name, exc.code)
+                _trace(trace, name, sent, error=exc.code)
+                last_error = exc
+                continue
+            _trace(trace, name, sent, count=0 if work is None else 1)
+            if work is not None:
+                return work
+            if _AUTHORITATIVE[scheme] == name:
+                if last_error is not None:
+                    # e.g. a DataCite DOI (Zenodo): Crossref does not hold it and OpenAlex, which
+                    # might, failed — "unknown", not "does not exist"
+                    raise last_error
+                return None
+        if last_error is not None:
+            raise last_error
+        return None
+
+    async def _enrich(self, work: Work) -> Work:
+        records = [work]
+        lookups: list[tuple[str, KeyScheme, str]] = []
+        if work.ids.doi and not is_arxiv_doi(work.ids.doi):
+            lookups += [("openalex", KeyScheme.DOI, work.ids.doi), ("crossref", KeyScheme.DOI, work.ids.doi)]
+        if work.ids.arxiv:
+            lookups += [
+                ("arxiv", KeyScheme.ARXIV, work.ids.arxiv),
+                ("openalex", KeyScheme.ARXIV, work.ids.arxiv),
+            ]
+        if work.ids.dblp:
+            lookups.append(("dblp", KeyScheme.DBLP, work.ids.dblp))
+        done: set[str] = set(work.sources_seen)
+        for name, scheme, value in lookups:
+            src = self.source(name)
+            if src is None or name in done:
+                continue
+            try:
+                other = await src.get(scheme, value)
+            except LiteratureError:
+                continue
+            if other is not None and same_work(work, other):
+                records.append(other)
+                done.add(name)
+        return merge_works(records)
+
+    # --- retractions --------------------------------------------------------------------------
+    async def retraction_status(self, doi: str) -> RetractionStatus:
+        """Retraction status of ``doi``: Crossref (Retraction Watch data, records ≤ 1 day old), then
+        OpenAlex ``is_retracted``. ``retracted=None`` when no service could tell (``error`` says why)."""
+        norm = normalize_doi(doi)
+        if norm is None:
+            raise InvalidIdentifier(f"not a DOI: {doi!r}", details={"value": doi})
+        with self._scope():
+            return await self._retraction_status(norm)
+
+    def can_check_retractions(self) -> bool:
+        """Crossref or OpenAlex is enabled (the services that know retractions)."""
+        return self.source("crossref") is not None or self.source("openalex") is not None
+
+    async def _retraction_status(self, norm: str, trace: list[SourceQuery] | None = None) -> RetractionStatus:
+        """Crossref (Retraction Watch data), then OpenAlex ``is_retracted`` / ``is_pulled``. Any service
+        saying "retracted" wins, so a Crossref "not retracted" is cross-checked with OpenAlex (a free
+        singleton, usually cached)."""
+        error: str | None = None
+        sent = f"doi:{norm}"
+        crossref_status: RetractionStatus | None = None
+        crossref = self.source("crossref")
+        if isinstance(crossref, CrossrefSource) and not is_arxiv_doi(norm):
+            try:
+                status = await crossref.retraction_status(norm)
+            except LiteratureError as exc:
+                error = exc.code
+                _trace(trace, "crossref", sent, error=exc.code)
+            else:
+                _trace(trace, "crossref", sent, count=0 if status is None else 1)
+                if status is not None and status.retracted is not False:
+                    return status
+                crossref_status = status
+        openalex = self.source("openalex")
+        if openalex is not None:
+            try:
+                work = await openalex.get(KeyScheme.DOI, norm)
+            except LiteratureError as exc:
+                _trace(trace, "openalex", sent, error=exc.code)
+                if crossref_status is not None:
+                    return crossref_status
+                error = exc.code
+            else:
+                _trace(trace, "openalex", sent, count=0 if work is None else 1)
+                if work is not None and work.retracted is True:
+                    notices = [
+                        *(crossref_status.notices if crossref_status else []),
+                        RetractionNotice(type="retraction", source="openalex"),
+                    ]
+                    return RetractionStatus(
+                        doi=norm,
+                        retracted=True,
+                        notices=notices,
+                        concerns=list(crossref_status.concerns) if crossref_status else [],
+                        checked_via="openalex",
+                    )
+                if crossref_status is not None:
+                    return crossref_status
+                if work is not None and work.retracted is False:
+                    return RetractionStatus(doi=norm, retracted=False, checked_via="openalex")
+        if crossref_status is not None:
+            return crossref_status
+        return RetractionStatus(doi=norm, retracted=None, error=error)
+
+    async def check_retraction(self, doi: str) -> bool | None:
+        """``True`` retracted/withdrawn, ``False`` not retracted, ``None`` unknown."""
+        return (await self.retraction_status(doi)).retracted
+
+    # --- verification -------------------------------------------------------------------------
+    async def verify_reference(
+        self,
+        title: str | None = None,
+        doi: str | None = None,
+        arxiv: str | None = None,
+        authors: Sequence[str | Author] | None = None,
+        year: int | None = None,
+        *,
+        dblp: str | None = None,
+        check_retraction: bool = True,
+    ) -> VerificationResult:
+        """Check that a claimed reference exists and matches (citation gate, plan §5.11).
+
+        Rules: the DOI / arXiv id / dblp key must resolve; a claimed title must match with similarity
+        ≥ 0.9; claimed author surnames must overlap ≥ 50 %; a claimed year must be within ±1. Without
+        a resolvable identifier the title is looked up (dblp → Crossref strict match → OpenAlex →
+        arXiv). Retracted works fail (blocking issue ``retracted``).
+        """
+        reference = {
+            k: v
+            for k, v in {
+                "title": title,
+                "doi": doi,
+                "arxiv": arxiv,
+                "dblp": dblp,
+                "authors": [a if isinstance(a, str) else a.display_name for a in authors or []] or None,
+                "year": year,
+            }.items()
+            if v is not None
+        }
+        issues: list[VerificationIssue] = []
+        lookups: list[SourceQuery] = []
+        resolved: list[tuple[VerificationMethod, Work]] = []
+        work: Work | None = None
+        method = VerificationMethod.NONE
+        score: float | None = None
+        candidates: list[Work] = []
+        with self._scope():
+            for raw, scheme, how in (
+                (doi, KeyScheme.DOI, VerificationMethod.DOI),
+                (arxiv, KeyScheme.ARXIV, VerificationMethod.ARXIV),
+                (dblp, KeyScheme.DBLP, VerificationMethod.DBLP),
+            ):
+                if not raw:
+                    continue
+                norm = {
+                    KeyScheme.DOI: normalize_doi,
+                    KeyScheme.ARXIV: normalize_arxiv_id,
+                    KeyScheme.DBLP: normalize_dblp_key,
+                }[scheme](raw)
+                if norm is None:
+                    issues.append(_issue(IssueCode.INVALID_IDENTIFIER, identifier=raw))
+                    continue
+                key = make_key(scheme, norm)
+                try:
+                    found = await self._resolve(*_split(key), lookups)
+                except InvalidIdentifier:
+                    issues.append(_issue(IssueCode.INVALID_IDENTIFIER, identifier=raw))
+                    continue
+                except LiteratureError as exc:
+                    issues.append(_error_issue(exc))
+                    continue
+                if found is None:
+                    issues.append(_issue(IssueCode.NOT_FOUND, identifier=key))
+                    continue
+                resolved.append((how, found))
+
+            if resolved:
+                method, work = resolved[0]
+                others = [w for _, w in resolved[1:]]
+                if any(not same_work(work, o, title_threshold=0.9) for o in others):
+                    issues.append(
+                        _issue(IssueCode.IDENTIFIER_CONFLICT, keys=", ".join(w.key for _, w in resolved))
+                    )
+                else:
+                    work = merge_works([work, *others])
+                check = check_candidate(work, title=title, authors=authors, year=year)
+                score = check.title_score
+                issues.extend(_check_issues(check, work, year=year))
+            elif title:
+                found_by_title, how, check, near, lookup_issues = await self._find_by_title(
+                    title, authors, year, lookups
+                )
+                if found_by_title is not None:
+                    work, method, score = found_by_title, how, check.title_score if check else None
+                    issues.extend(_check_issues(check, work, year=year) if check else [])
+                else:
+                    candidates = near
+                    issues.extend(lookup_issues)
+                    issues.append(_issue(IssueCode.NOT_FOUND, identifier=title))
+            elif not (doi or arxiv or dblp):
+                issues.append(_issue(IssueCode.INSUFFICIENT_INPUT))
+
+            if work is not None and check_retraction:
+                work, retraction_issues = await self._retraction_issues(work, lookups)
+                issues.extend(retraction_issues)
+
+        exists = work is not None
+        verified = exists and not any(i.blocking for i in issues)
+        return VerificationResult(
+            exists=exists,
+            verified=verified,
+            work=work,
+            method=method,
+            score=score,
+            issues=issues,
+            candidates=candidates,
+            reference=reference,
+            lookups=lookups,
+        )
+
+    async def _find_by_title(
+        self,
+        title: str,
+        authors: Sequence[str | Author] | None,
+        year: int | None,
+        trace: list[SourceQuery] | None = None,
+    ) -> tuple[Work | None, VerificationMethod, CandidateCheck | None, list[Work], list[VerificationIssue]]:
+        """Look a claimed title up (dblp → Crossref → OpenAlex → arXiv) and return the first candidate
+        passing every rule. Outside ``full`` mode only the title's keywords are sent (module
+        docstring). A candidate whose service lists no authors is not accepted when authors were
+        claimed: a title lookup alone is weak evidence, so the author check must be possible."""
+        near: list[Work] = []
+        errors: list[VerificationIssue] = []
+        terms = extract_keywords(title) if self.settings.external_search != "full" else None
+        query_title = " ".join(terms) if terms is not None else title
+        for name in _TITLE_LOOKUP_ORDER:
+            src = self.source(name)
+            if src is None:
+                continue
+            sent: str | None = None
+            try:
+                if isinstance(src, CrossrefSource):
+                    if not query_title.strip():
+                        continue
+                    sent = "query.bibliographic=" + src.bibliographic_text(
+                        query_title, authors=authors, year=year
+                    )
+                    match = await src.match(
+                        title,
+                        authors=authors,
+                        year=year,
+                        query_title=query_title if terms is not None else None,
+                    )
+                    _trace(trace, name, match.query, count=len(match.accepted) + len(match.rejected))
+                    if match.best is not None:
+                        return match.best, VerificationMethod.CROSSREF, match.checks[0], [], []
+                    near.extend(r.work for r in match.rejected[:3])
+                    continue
+                if isinstance(src, DblpSource):
+                    needles = title_terms(terms) if terms is not None else [title_needle(title)]
+                    if not any(needles):
+                        continue
+                    sent = f"title contains: {', '.join(needles)}" + (
+                        f"; year {year - 1}-{year + 1}" if year is not None else ""
+                    )
+                    works = await src.lookup_title(
+                        title, year=year, limit=10 if terms is None else 50, terms=terms
+                    )
+                    how = VerificationMethod.DBLP
+                elif isinstance(src, OpenAlexSource):
+                    if not query_title.strip():
+                        continue
+                    sent = f"search.title={query_title}"
+                    found = await src.search(query_title, limit=5, field="title")
+                    sent, works, how = found.query, found.works, VerificationMethod.OPENALEX
+                elif isinstance(src, ArxivSource):
+                    query = title_terms_query(terms) if terms is not None else title_search_query(title)
+                    if not query:
+                        continue
+                    sent = f"search_query={query}"
+                    works = await src.search_title(title, limit=5, terms=terms)
+                    how = VerificationMethod.ARXIV_TITLE
+                else:
+                    continue
+            except InvalidQuery as exc:
+                if sent is not None:
+                    _trace(trace, name, sent, error=exc.code)
+                continue
+            except LiteratureError as exc:
+                _trace(trace, name, sent, error=exc.code)
+                errors.append(_error_issue(exc, name))
+                continue
+            _trace(trace, name, sent, count=len(works))
+            best: tuple[Work, CandidateCheck] | None = None
+            for w in works:
+                check = check_candidate(w, title=title, authors=authors, year=year)
+                if not check.passed:
+                    continue
+                if "authors" in check.unchecked:
+                    near.append(w)  # right title, but the claimed authors cannot be checked
+                    continue
+                if best is None or (check.title_score or 0) > (best[1].title_score or 0):
+                    best = (w, check)
+            if best is not None:
+                return best[0], how, best[1], [], []
+            near.extend(works[:3])
+        unique: dict[str, Work] = {}
+        for w in near:
+            unique.setdefault(w.key, w)
+        return None, VerificationMethod.NONE, None, list(unique.values())[:5], errors
+
+    async def _retraction_issues(
+        self, work: Work, trace: list[SourceQuery] | None = None
+    ) -> tuple[Work, list[VerificationIssue]]:
+        """Retraction check of a found work (plan §5.11). A work with a real DOI whose status could not
+        be checked — a service failed, or Crossref and OpenAlex are both disabled — gets a blocking
+        ``retraction_unchecked`` issue: it must not become citable unchecked. When both services
+        answered but neither knows the DOI (no Retraction Watch data exists for it) the issue is a
+        warning. Works without a DOI (preprints, dblp-only records) have nothing to check."""
+        issues: list[VerificationIssue] = []
+        doi = work.ids.doi
+        status: RetractionStatus | None = None
+        if doi and not is_arxiv_doi(doi):
+            if self.can_check_retractions():
+                status = await self._retraction_status(doi, trace)
+            else:
+                status = RetractionStatus(doi=doi, retracted=None)
+            if status.retracted is True:  # any service saying "retracted" wins
+                work = work.model_copy(update={"retracted": True})
+            elif status.retracted is False and work.retracted is None:
+                work = work.model_copy(update={"retracted": False})
+            elif status.retracted is None and work.retracted is not True:
+                if status.error:  # a service failed (or offline): check again later
+                    issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="error", code=status.error))
+                elif not self.can_check_retractions():  # configuration: both services disabled
+                    issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="no_source", code=""))
+                else:  # both answered and neither knows the DOI (not a Crossref DOI: no Retraction Watch data)
+                    issues.append(
+                        _issue(IssueCode.RETRACTION_UNCHECKED, blocking=False, reason="unknown", code="")
+                    )
+        if work.retracted is True:
+            notice = status.notices[0].notice_doi if status and status.notices else None
+            issues.append(_issue(IssueCode.RETRACTED, notice=notice or ""))
+        if status is not None:
+            for concern in status.concerns:
+                issues.append(
+                    _issue(IssueCode.EXPRESSION_OF_CONCERN, blocking=False, notice=concern.notice_doi or "")
+                )
+        return work, issues
+
+
+def _trace(
+    trace: list[SourceQuery] | None,
+    source: str,
+    query: str | None,
+    *,
+    count: int = 0,
+    error: str | None = None,
+) -> None:
+    if trace is not None:
+        trace.append(SourceQuery(source=source, query=query, count=count, error=error))
+
+
+def _split(key: str) -> tuple[KeyScheme, str]:
+    scheme, _, value = key.partition(":")
+    return KeyScheme(scheme), value

@@ -1,0 +1,92 @@
+# Tier-class profile tier/ei-engineering-journal — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/ei-engineering-journal
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: EI-indexed engineering journal (tier class)
+  zh: EI 收录工程期刊（等级类）
+venue_type: journal
+discipline: engineering
+systems:
+  ei:
+    tier: indexed
+    edition: null
+    source: null
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: Engineering journals indexed in EI Compendex, in English or Chinese. Applied contributions with a working,
+      validated method are typical; novelty may be an adaptation of known methods to an engineering problem if it
+      measurably improves on current practice.
+    zh: EI Compendex 收录的工程期刊，中英文都有。常见的是方法可用、结果经过验证的应用型贡献；只要相对现有做法有可测的改进，把已知方法改造后用到工程问题上也可以算作创新。
+  url: null
+  topics:
+  - engineering applications
+  - numerical simulation
+  - intelligent control
+  - signal processing
+  - structural engineering
+  - energy systems
+  - manufacturing
+  - applied machine learning
+article_types:
+- research_article
+- short_communication
+- review_article
+length: null
+template: null
+languages:
+- en
+- zh-CN
+review_criteria:
+- id: practical_value
+  name:
+    en: Engineering value
+    zh: 工程价值
+  weight: 0.3
+  description: Solves a real engineering problem or clearly improves on current practice.
+- id: soundness
+  name:
+    en: Soundness of method and results
+    zh: 方法与结果的可靠性
+  weight: 0.3
+  description: Method is correct; results are validated by experiments, simulations or field data.
+- id: novelty
+  name:
+    en: Novelty
+    zh: 创新性
+  weight: 0.2
+  description: A new method or a non-trivial adaptation of known methods to the problem.
+- id: clarity
+  name:
+    en: Clarity and completeness
+    zh: 表述清晰与完整
+  weight: 0.2
+  description: Well organised, with enough detail to reproduce the results.
+evidence_bar:
+  N_min: 2
+  S_min: 2
+  E_min: 3
+  requires_experiment: true
+  min_seeds: null
+  notes: Validation by experiment, simulation or field data is expected.
+weights:
+  N: 0.15
+  S: 0.2
+  F: 0.2
+  V: 0.15
+  C: 0.1
+  E: 0.2
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

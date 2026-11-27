@@ -1,0 +1,464 @@
+{
+ "_comment": "HAND-MADE fixture (not recorded): describe-query shape (p pred o ord) of orange_core.literature.sources.dblp; author ordinals out of order, a dblp homonym number, a record without authors.",
+ "head": {
+  "vars": [
+   "p",
+   "pred",
+   "o",
+   "ord"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Publication"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Inproceedings"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#title"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Attention is All you Need."
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#yearOfPublication"
+    },
+    "o": {
+     "type": "literal",
+     "value": "2017",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedIn"
+    },
+    "o": {
+     "type": "literal",
+     "value": "NIPS"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#primaryDocumentPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Noam Shazeer"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "2",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Ashish Vaswani"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "1",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Niki Parmar"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "3",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Illia Polosukhin"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "8",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Jakob Uszkoreit"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "4",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Llion Jones"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "5",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Aidan N. Gomez"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "6",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Lukasz Kaiser"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "7",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Publication"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Informal"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#title"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Attention Is All You Need."
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#yearOfPublication"
+    },
+    "o": {
+     "type": "literal",
+     "value": "2017",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedIn"
+    },
+    "o": {
+     "type": "literal",
+     "value": "CoRR"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#doi"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://doi.org/10.48550/ARXIV.1706.03762"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#primaryDocumentPage"
+    },
+    "o": {
+     "type": "uri",
+     "value": "http://arxiv.org/abs/1706.03762"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Ashish Vaswani"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "1",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#signatureDblpName"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Noam Shazeer 0001"
+    },
+    "ord": {
+     "type": "literal",
+     "value": "2",
+     "datatype": "http://www.w3.org/2001/XMLSchema#int"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Publication"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    "o": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#Article"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#title"
+    },
+    "o": {
+     "type": "literal",
+     "value": "Language Models are Few-Shot Learners."
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#yearOfPublication"
+    },
+    "o": {
+     "type": "literal",
+     "value": "2020",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "pred": {
+     "type": "uri",
+     "value": "https://dblp.org/rdf/schema#publishedIn"
+    },
+    "o": {
+     "type": "literal",
+     "value": "CoRR"
+    }
+   }
+  ]
+ },
+ "meta": {
+  "query-time-ms": 40,
+  "result-size-total": 28
+ }
+}

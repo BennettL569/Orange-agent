@@ -1,0 +1,4 @@
+{
+  "errors.budget.invalid_scope": "“{scope}” is not a valid budget scope (use project, job or point, with an id for job and point).",
+  "errors.budget.invalid_amount": "The budget amount is not valid."
+}

@@ -1,0 +1,102 @@
+# Tier-class profile tier/sci-q1-comp-mechanics — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/sci-q1-comp-mechanics
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: SCI JCR Q1 computational mechanics journal (tier class)
+  zh: SCI JCR Q1 计算力学期刊（等级类）
+venue_type: journal
+discipline: engineering
+systems:
+  jcr:
+    tier: Q1
+    edition: null
+    source: https://jcr.clarivate.com/
+    retrieved_at: '2026-11-27'
+  sci:
+    tier: indexed
+    edition: null
+    source: https://mjl.clarivate.com/
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: SCI-indexed JCR Q1 journals in computational mechanics (solid, fluid and multiphysics). They expect new
+      numerical methods or models with rigorous verification, convergence studies and validation on established
+      benchmarks, compared against state-of-the-art solvers.
+    zh: SCI 收录、JCR Q1 的计算力学期刊（固体、流体与多物理场）。要求提出新的数值方法或模型，并有严格的验证、收敛性研究和在公认算例上的确认，且与当前最好的求解方法比较。
+  url: null
+  topics:
+  - finite element methods
+  - computational solid mechanics
+  - computational fluid dynamics
+  - multiscale modelling
+  - fracture and damage
+  - isogeometric analysis
+  - reduced-order models
+  - physics-informed machine learning
+  - uncertainty quantification
+  - fluid-structure interaction
+article_types:
+- research_article
+- short_communication
+- review_article
+length: null
+template: null
+languages:
+- en
+review_criteria:
+- id: accuracy
+  name:
+    en: Accuracy and verification
+    zh: 精度与验证
+  weight: 0.3
+  description: Verification against analytical or manufactured solutions, convergence studies, validation against
+    benchmarks or experiments.
+- id: novelty
+  name:
+    en: Methodological novelty
+    zh: 方法新颖性
+  weight: 0.25
+  description: A new numerical method, model or algorithm, or a clearly new capability, not just a new application
+    of standard tools.
+- id: efficiency
+  name:
+    en: Efficiency and robustness
+    zh: 效率与稳健性
+  weight: 0.2
+  description: Cost-accuracy trade-off and robustness compared with established methods or codes.
+- id: clarity
+  name:
+    en: Clarity and reproducibility
+    zh: 清晰度与可复现性
+  weight: 0.25
+  description: Algorithms, parameters and test cases described well enough to reproduce.
+evidence_bar:
+  N_min: 3
+  S_min: 3.5
+  E_min: 4
+  requires_experiment: true
+  min_seeds: null
+  notes: 'Experiments are numerical: verification against analytical or manufactured solutions, mesh and time-step
+    convergence, validation against benchmark or experimental data. E >= 4 means convergence plus sensitivity/robustness
+    studies. Seeds apply only to stochastic or learning-based components.'
+weights:
+  N: 0.2
+  S: 0.25
+  F: 0.1
+  V: 0.1
+  C: 0.1
+  E: 0.25
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

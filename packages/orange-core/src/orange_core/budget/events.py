@@ -1,0 +1,339 @@
+"""The ``budget`` projection slice and its event types (ARCHITECTURE.md §4, plan §5.9).
+
+Event types (all owned by this module)
+--------------------------------------
+``budget.charged``
+    One metered LLM call. ``subject`` = job id, else point id, else ``None``. ``data`` =
+    :class:`ChargeData` (``model_dump(mode="json")``)::
+
+        {"cost_usd": float | None, "cost_estimated": bool, "role", "model", "requested_model",
+         "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
+         "point_id", "job_id", "stage", "trace_id", "requests", "input_tokens", "output_tokens",
+         "cache_read_tokens", "cache_write_tokens", "duration_s"}
+
+    ``cost_usd`` is the runtime-reported price, or — with ``cost_estimated=true`` — Orange's
+    catalog price; ``None`` when no price is known (counted in ``unknown_cost_calls``, adds 0).
+    The points slice adds ``cost_usd`` to ``point.cost_usd`` when ``point_id`` is set
+    (``orange_core.shared_types``).
+
+    Model ids (plan §5.9 "only record exact snapshot ids"): ``model`` is the exact snapshot when the
+    catalog resolves the served id (``claude-sonnet-4-5`` → ``claude-sonnet-4-5-20250929``);
+    ``model_pinning`` is :class:`~orange_core.models.catalog.Pinning` (``exact`` / ``resolved`` /
+    ``undated`` / ``unpinned`` / ``unknown``, ``None`` without a catalog) and
+    ``model_release_date`` the catalog release date (recorded so undated ids stay interpretable).
+    ``requested_model`` = ``AgentCall.model`` and ``served_model`` = ``AgentResult.model``, each only
+    when it differs from ``model``.
+``budget.limit_set``
+    ``data = {"scope": "project" | "job" | "point", "id": str, "amount": float | None,
+    "currency": "CNY" | "USD" | None}``. Replaces the limit of the scope (``amount=None`` =
+    unlimited) and discards earlier raises. Project-scope ids are ignored (one project per workspace).
+``budget.raised``
+    ``data = {"scope", "id", "amount": float > 0, "currency"?}``. Adds to the current limit
+    ("追加预算").
+
+A missing / ``null`` ``currency`` means the workspace's ``[budget] currency`` at query time.
+
+Reducers are tolerant: malformed data is ignored (logged), never raised, so newer logs stay readable.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from orange_core.events import EntityRow, Event, register_slice
+
+__all__ = [
+    "EVENT_CHARGED",
+    "EVENT_LIMIT_SET",
+    "EVENT_RAISED",
+    "PROJECT_KEY",
+    "BudgetScope",
+    "BudgetState",
+    "Charge",
+    "ChargeData",
+    "LimitSetData",
+    "LimitState",
+    "RaisedData",
+    "Totals",
+]
+
+log = logging.getLogger(__name__)
+
+EVENT_CHARGED = "budget.charged"
+EVENT_LIMIT_SET = "budget.limit_set"
+EVENT_RAISED = "budget.raised"
+
+#: Internal id of the (single) project scope.
+PROJECT_KEY = ""
+
+Currency = Literal["CNY", "USD"]
+
+
+class BudgetScope(StrEnum):
+    PROJECT = "project"
+    JOB = "job"
+    POINT = "point"
+
+
+class ChargeData(BaseModel):
+    """``data`` of ``budget.charged``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cost_usd: float | None = None
+    cost_estimated: bool = False
+    role: str
+    model: str
+    requested_model: str | None = None
+    served_model: str | None = None
+    model_pinning: str | None = None
+    model_release_date: str | None = None
+    prompt_ref: str | None = None
+    workspace_id: str | None = None
+    point_id: str | None = None
+    job_id: str | None = None
+    stage: str | None = None
+    trace_id: str | None = None
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    duration_s: float | None = None
+
+
+class LimitSetData(BaseModel):
+    """``data`` of ``budget.limit_set``."""
+
+    scope: BudgetScope
+    id: str = ""
+    amount: float | None = Field(default=None, ge=0)
+    currency: Currency | None = None
+    """``None`` = the configured ``[budget] currency``."""
+
+
+class RaisedData(BaseModel):
+    """``data`` of ``budget.raised``."""
+
+    scope: BudgetScope
+    id: str = ""
+    amount: float = Field(gt=0)
+    currency: Currency | None = None
+    """``None`` = the configured ``[budget] currency`` (the brief's ``{scope, id, amount}`` shape)."""
+
+
+# ============================================================================================
+# state
+# ============================================================================================
+
+
+@dataclass(slots=True)
+class Charge:
+    """Compact ledger entry kept in memory for summaries."""
+
+    seq: int
+    day: str
+    role: str
+    stage: str | None
+    point_id: str | None
+    job_id: str | None
+    model: str
+    cost_usd: float | None
+    estimated: bool
+    requests: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+
+
+@dataclass(slots=True)
+class Totals:
+    calls: int = 0
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float = 0.0
+    estimated_usd: float = 0.0
+    """Part of ``cost_usd`` computed from catalog prices (runtime reported none)."""
+    unknown_cost_calls: int = 0
+    last_seq: int = 0
+
+    def add(self, c: Charge) -> None:
+        self.calls += 1
+        self.requests += c.requests
+        self.input_tokens += c.input_tokens
+        self.output_tokens += c.output_tokens
+        self.cache_read_tokens += c.cache_read_tokens
+        self.cache_write_tokens += c.cache_write_tokens
+        if c.cost_usd is None:
+            self.unknown_cost_calls += 1
+        else:
+            self.cost_usd += c.cost_usd
+            if c.estimated:
+                self.estimated_usd += c.cost_usd
+        self.last_seq = max(self.last_seq, c.seq)
+
+
+@dataclass(slots=True)
+class LimitState:
+    has_base: bool = False
+    base_amount: float | None = None
+    base_currency: str | None = None
+    """``None`` = the configured display currency."""
+    raises: list[tuple[float, str | None]] = field(default_factory=list)
+    revision: int = 0
+    last_seq: int = 0
+
+
+@dataclass
+class BudgetState:
+    """State of the ``budget`` slice (``workspace.state.budget``)."""
+
+    charges: list[Charge] = field(default_factory=list)
+    project: Totals = field(default_factory=Totals)
+    jobs: dict[str, Totals] = field(default_factory=dict)
+    points: dict[str, Totals] = field(default_factory=dict)
+    limits: dict[tuple[str, str], LimitState] = field(default_factory=dict)
+
+    def totals(self, scope: str, scope_id: str | None) -> Totals:
+        if scope == BudgetScope.PROJECT:
+            return self.project
+        table = self.jobs if scope == BudgetScope.JOB else self.points
+        return table.get(scope_id or "", Totals())
+
+
+# ============================================================================================
+# reducers
+# ============================================================================================
+
+
+def _int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return max(int(value), 0)
+
+
+def _cost(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if math.isnan(value) or math.isinf(value) or value < 0:
+        return None
+    return value
+
+
+def _str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _on_charged(state: BudgetState, event: Event) -> None:
+    data = event.data
+    charge = Charge(
+        seq=event.seq,
+        day=event.ts.date().isoformat(),
+        role=_str(data.get("role")) or "unknown",
+        stage=_str(data.get("stage")),
+        point_id=_str(data.get("point_id")),
+        job_id=_str(data.get("job_id")),
+        model=_str(data.get("model")) or "unknown",
+        cost_usd=_cost(data.get("cost_usd")),
+        estimated=bool(data.get("cost_estimated", False)),
+        requests=_int(data.get("requests")),
+        input_tokens=_int(data.get("input_tokens")),
+        output_tokens=_int(data.get("output_tokens")),
+        cache_read_tokens=_int(data.get("cache_read_tokens")),
+        cache_write_tokens=_int(data.get("cache_write_tokens")),
+    )
+    state.charges.append(charge)
+    state.project.add(charge)
+    if charge.job_id:
+        state.jobs.setdefault(charge.job_id, Totals()).add(charge)
+    if charge.point_id:
+        state.points.setdefault(charge.point_id, Totals()).add(charge)
+
+
+def _limit_key(scope: str, scope_id: str) -> tuple[str, str]:
+    return (scope, PROJECT_KEY if scope == BudgetScope.PROJECT else scope_id)
+
+
+def _parse(model: type[BaseModel], event: Event) -> Any:
+    try:
+        return model.model_validate(event.data)
+    except ValueError as exc:
+        log.warning("ignoring malformed %s event #%d: %s", event.type, event.seq, exc)
+        return None
+
+
+def _on_limit_set(state: BudgetState, event: Event) -> None:
+    data = _parse(LimitSetData, event)
+    if data is None or (data.scope != BudgetScope.PROJECT and not data.id):
+        return
+    entry = state.limits.setdefault(_limit_key(data.scope, data.id), LimitState())
+    entry.has_base = True
+    entry.base_amount = data.amount
+    entry.base_currency = data.currency
+    entry.raises = []
+    entry.revision += 1
+    entry.last_seq = event.seq
+
+
+def _on_raised(state: BudgetState, event: Event) -> None:
+    data = _parse(RaisedData, event)
+    if data is None or (data.scope != BudgetScope.PROJECT and not data.id):
+        return
+    entry = state.limits.setdefault(_limit_key(data.scope, data.id), LimitState())
+    entry.raises.append((data.amount, data.currency))
+    entry.revision += 1
+    entry.last_seq = event.seq
+
+
+def _rows(state: BudgetState) -> Iterator[EntityRow]:
+    """``state.db`` rows: one per scope that has spend or a limit (kind ``budget``, id ``scope:id``)."""
+    keys: set[tuple[str, str]] = set(state.limits)
+    if state.project.calls:
+        keys.add((BudgetScope.PROJECT.value, PROJECT_KEY))
+    keys.update((BudgetScope.JOB.value, j) for j in state.jobs)
+    keys.update((BudgetScope.POINT.value, p) for p in state.points)
+    for scope, scope_id in sorted(keys):
+        totals = state.totals(scope, scope_id)
+        limit = state.limits.get((scope, scope_id))
+        data: dict[str, Any] = {
+            "scope": scope,
+            "id": scope_id or None,
+            "calls": totals.calls,
+            "spent_usd": round(totals.cost_usd, 8),
+            "estimated_usd": round(totals.estimated_usd, 8),
+            "unknown_cost_calls": totals.unknown_cost_calls,
+            "input_tokens": totals.input_tokens,
+            "output_tokens": totals.output_tokens,
+        }
+        if limit is not None:
+            data["limit"] = (
+                {"amount": limit.base_amount, "currency": limit.base_currency} if limit.has_base else None
+            )
+            data["raised"] = [{"amount": a, "currency": c} for a, c in limit.raises]
+        yield EntityRow(
+            kind="budget",
+            id=f"{scope}:{scope_id}" if scope_id else scope,
+            revision=limit.revision if limit is not None else 0,
+            data=data,
+            updated_seq=max(totals.last_seq, limit.last_seq if limit is not None else 0) or None,
+        )
+
+
+register_slice(
+    "budget",
+    initial=BudgetState,
+    reducers={EVENT_CHARGED: _on_charged, EVENT_LIMIT_SET: _on_limit_set, EVENT_RAISED: _on_raised},
+    entity_rows=_rows,
+)

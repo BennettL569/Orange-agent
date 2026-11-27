@@ -1,0 +1,10 @@
+{
+  "errors.skills.error": "Skill 出错了。",
+  "errors.skills.invalid": "Skill 无效，请检查 SKILL.md 的文件头。",
+  "errors.skills.exists": "那里已经有同名的 Skill。",
+  "errors.skills.not_found": "找不到这个 Skill。",
+  "errors.skills.not_builtin_copy": "这个 Skill 不是从内置 Skill 复制来的，无法比较差异。",
+  "errors.skills.unsafe_source": "Skill 文件夹里不能包含符号链接。",
+  "errors.skills.no_workspace": "使用项目 Skill 需要先打开一个工作空间。",
+  "errors.skills.too_large": "Skill 文件夹太大。"
+}

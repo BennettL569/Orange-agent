@@ -1,0 +1,16 @@
+{
+  "errors.literature.error": "文献服务请求失败。",
+  "errors.literature.source_unavailable": "无法连接文献服务，请稍后再试。",
+  "errors.literature.rate_limited": "文献服务正在限流，请稍后再试。",
+  "errors.literature.credits_exhausted": "今天的 OpenAlex 额度已用完，将在北京时间 8:00（UTC 0:00）重置；添加免费 API key 可获得更多额度。",
+  "errors.literature.auth_failed": "文献服务拒绝了 API key，请在“设置 → API”中检查。",
+  "errors.literature.blocked": "文献服务拒绝了这次请求。",
+  "errors.literature.offline_miss": "本地缓存中没有这条结果，离线状态下无法获取。",
+  "errors.literature.invalid_identifier": "DOI、arXiv 编号或其他标识符无效。",
+  "errors.literature.invalid_query": "文献查询为空或无效。",
+  "errors.literature.privacy_restricted": "项目的隐私设置不允许这次文献请求。",
+  "errors.literature.library_invalid": "references/library.json 已损坏，或不是有效的 CSL-JSON。",
+  "errors.literature.entry_not_found": "文献库中没有这条参考文献。",
+  "errors.literature.library_conflict": "这条参考文献已在别处被修改，或 citekey 已被占用。请重新加载后再试。",
+  "errors.literature.verification_mismatch": "这条核验记录属于另一篇文献，不能用于此参考文献。"
+}

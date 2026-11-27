@@ -1,0 +1,127 @@
+# Venue profile venue/jcp. Every factual field has field_provenance (fetched 2026-11-27).
+# Schema: orange_core.venues.schema.VenueProfile.
+id: venue/jcp
+kind: venue
+profile_version: 2026.11.0
+name:
+  en: Journal of Computational Physics
+  zh: Journal of Computational Physics（计算物理杂志）
+venue_type: journal
+discipline: science
+issn: 0021-9991
+eissn: 1090-2716
+publisher: Elsevier BV
+systems:
+  openalex:
+    tier: listed
+    edition: null
+    source: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: 'Numerical methods and computational techniques for problems in physics and engineering: discretisations
+      of PDEs, computational fluid dynamics, kinetic and particle methods, solvers, model reduction and learning-based
+      methods, with an emphasis on accuracy and efficiency of the method itself (Orange summary based on the OpenAlex
+      topic profile).'
+    zh: 面向物理和工程问题的数值方法与计算技术：偏微分方程离散、计算流体力学、动理学与粒子方法、求解器、模型降阶与基于学习的方法，重点是方法本身的精度和效率（Orange 根据 OpenAlex 主题分布撰写的摘要）。
+  url: http://www.elsevier.com/locate/jcp
+  topics:
+  - Advanced Numerical Methods in Computational Mathematics
+  - Computational Fluid Dynamics and Aerodynamics
+  - Singular Perturbation, Asymptotics and Difference Schemes
+  - Numerical Solvers for Ordinary Differential Equations
+  - Fluid Dynamics and Turbulent Flows
+  - Model Reduction and Neural Networks
+  - Fluid Dynamics and Heat Transfer
+  - Gas Dynamics and Kinetic Theory
+  - Matrix Theory and Algorithms
+  - Electromagnetic Scattering and Analysis
+article_types: []
+length: null
+template: null
+languages: []
+review_criteria: []
+evidence_bar:
+  N_min: 3
+  S_min: 3.5
+  E_min: 4
+  requires_experiment: true
+  min_seeds: null
+  notes: 'Orange-authored, same as tier/sci-q1-comp-physics-chem: verification, convergence and comparison with
+    established methods are expected.'
+weights:
+  N: 0.2
+  S: 0.25
+  F: 0.1
+  V: 0.1
+  C: 0.1
+  E: 0.25
+acceptance_rate: null
+review_cycle: null
+apc:
+  amount: 3980
+  currency: USD
+  notes: 'Open-access APC as listed by OpenAlex (apc_prices also EUR 3720, GBP 3190, JPY 493640); OpenAlex reports
+    is_oa: false and is_in_doaj: false.'
+ai_policy:
+  summary: 'Elsevier journal policy: AI tools may support manuscript preparation under human oversight; authors
+    must verify all output, including references. AI use must be disclosed in a separate declaration section immediately
+    before the references (basic grammar and spelling checks excepted). AI tools cannot be authors. Generative AI
+    must not create or alter images of primary observed or experimental data.'
+  url: https://www.elsevier.com/about/policies-and-standards/generative-ai-policies-for-journals
+  disclosure_required: true
+  ai_text_allowed: true
+  ai_authorship_allowed: false
+  retrieved_at: '2026-11-27'
+  expires_at: null
+warnings: []
+exemplars: []
+field_provenance:
+  name:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  issn:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  eissn:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  publisher:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  systems.openalex:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  scope:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  apc:
+    source_url: https://api.openalex.org/sources/issn:0021-9991
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  ai_policy:
+    source_url: https://www.elsevier.com/about/policies-and-standards/generative-ai-policies-for-journals
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+disclaimer:
+  en: Facts carry sources (field_provenance). Evidence bar, dimension weights and criterion weights are Orange-authored
+    estimates, not official standards.
+  zh: 事实字段都注明了来源（field_provenance）。证据门槛、维度权重和审稿标准权重是 Orange 编写的估计，非官方标准。
+default_confidence: low
+notes: The Elsevier guide for authors and aims & scope pages refused automated access (HTTP 403) on 2026-11-27,
+  so article types, length, template, languages and review criteria are left empty. JCR / CAS ranks come from user
+  imports (orange_core.venues.importers.lookup_rank).

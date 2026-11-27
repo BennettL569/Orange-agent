@@ -1,0 +1,63 @@
+{
+ "_comment": "HAND-MADE fixture (not recorded): find-query shape (p title year) of orange_core.literature.sources.dblp.",
+ "head": {
+  "vars": [
+   "p",
+   "title",
+   "year"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Attention is All you Need."
+    },
+    "year": {
+     "type": "literal",
+     "value": "2017",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/VaswaniSPUJGKP17"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Attention Is All You Need."
+    },
+    "year": {
+     "type": "literal",
+     "value": "2017",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/journals/corr/abs-2005-14165"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Language Models are Few-Shot Learners."
+    },
+    "year": {
+     "type": "literal",
+     "value": "2020",
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear"
+    }
+   }
+  ]
+ },
+ "meta": {
+  "query-time-ms": 20,
+  "result-size-total": 3
+ }
+}

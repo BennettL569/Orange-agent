@@ -1,0 +1,202 @@
+# Venue profile venue/neurips. Every factual field has field_provenance (fetched 2026-11-27).
+# Schema: orange_core.venues.schema.VenueProfile.
+id: venue/neurips
+kind: venue
+profile_version: 2026.11.1
+name:
+  en: Conference on Neural Information Processing Systems (NeurIPS)
+  zh: 神经信息处理系统大会（NeurIPS）
+venue_type: conference
+discipline: cs
+systems:
+  ccf:
+    tier: A
+    edition: 7th edition (2026)
+    source: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+  core:
+    tier: A*
+    edition: null
+    source: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: 'Broad machine-learning and AI conference: methods, theory, systems and applications of learning, including
+      AI for the sciences, health and society. 2026 call for papers (Orange summary).'
+    zh: 覆盖面很广的机器学习与人工智能会议：学习方法、理论、系统和应用，包括面向科学、健康和社会的 AI。依据 2026 年征稿启事（Orange 摘要）。
+  url: https://neurips.cc/Conferences/2026/CallForPapers
+  topics:
+  - Computer vision
+  - Language and multimodal language models
+  - Robotics, embodied systems, and engineering
+  - AI/ML for physical sciences
+  - AI/ML for health and biotechnology
+  - AI/ML for sustainability
+  - AI/ML for social sciences
+  - AI/ML for creatives
+  - Neuroscience and cognitive science
+  - Socio-technical aspects of AI
+  - Human interaction in AI systems
+  - Decision-making, reinforcement learning, and control
+  - Generalization and multi-task learning
+  - Optimization
+  - Probabilistic methods
+  - AI and network science
+  - Data-centric aspects of AI
+  - SysML Infrastructure
+  - Theory
+  - Deep learning
+  - 'General machine learning: core contributions in supervised and unsupervised methods'
+article_types:
+- full_paper
+contribution_types:
+- general
+- theory
+- use_inspired
+- concept_and_feasibility
+- negative_results
+length:
+  pages: 9
+  words: null
+  notes: Main text limited to nine content pages including figures and tables; references, optional technical appendices
+    and the mandatory paper checklist do not count; one additional content page for the camera-ready version. Submissions
+    must be anonymized (desk rejection otherwise).
+template: https://media.neurips.cc/Conferences/NeurIPS2026/Formatting_Instructions_For_NeurIPS_2026.zip
+languages: []
+review_criteria:
+- id: quality
+  name:
+    en: Quality
+    zh: 质量
+  weight: 0.3
+  description: Is the submission technically sound?
+- id: clarity
+  name:
+    en: Clarity
+    zh: 清晰度
+  weight: 0.2
+  description: Is the submission clearly written?
+- id: significance
+  name:
+    en: Significance
+    zh: 重要性
+  weight: 0.25
+  description: Are the results impactful for the community?
+- id: originality
+  name:
+    en: Originality
+    zh: 原创性
+  weight: 0.25
+  description: Does the work provide new insights, deepen understanding, or highlight important properties of existing
+    methods?
+evidence_bar:
+  N_min: 4
+  S_min: 3
+  E_min: 4
+  requires_experiment: true
+  min_seeds: 3
+  notes: Orange-authored. Theory and negative-results contribution types are judged by type-specific criteria; use
+    reasoning evidence for pure theory.
+weights:
+  N: 0.25
+  S: 0.2
+  F: 0.1
+  V: 0.1
+  C: 0.1
+  E: 0.25
+acceptance_rate:
+  value: 0.2452
+  source: https://media.neurips.cc/Conferences/NeurIPS2025/press/NeurIPS2025-Fact_Sheet.pdf
+  year: 2025
+  submitted: 21575
+  accepted: 5290
+review_cycle: '2026 cycle: abstract deadline 2026-05-04 AoE, full-paper deadline 2026-05-06 AoE, rebuttal deadline
+  2026-08-03 AoE (2026-08-04 11:59 UTC, from ccf-deadlines), author notification 2026-09-24 AoE (about 4.5 months).'
+apc: null
+ai_policy:
+  summary: Use of LLMs or agents must be described (e.g. in the experimental setup) when it is an important, original
+    or non-standard part of the method; spelling, grammar, editing aid and basic code assistance need not be documented.
+    LLMs and agents cannot be listed as authors. Authors are responsible for all content, including text, figures
+    and references.
+  url: https://neurips.cc/Conferences/2026/MainTrackHandbook
+  disclosure_required: true
+  ai_text_allowed: null
+  ai_authorship_allowed: false
+  retrieved_at: '2026-11-27'
+  expires_at: null
+warnings: []
+exemplars: []
+field_provenance:
+  name:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  systems.ccf:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  systems.core:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  scope:
+    source_url: https://neurips.cc/Conferences/2026/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  article_types:
+    source_url: https://neurips.cc/Conferences/2026/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  contribution_types:
+    source_url: https://neurips.cc/Conferences/2026/MainTrackHandbook
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  length:
+    source_url: https://neurips.cc/Conferences/2026/MainTrackHandbook
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  template:
+    source_url: https://neurips.cc/Conferences/2026/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  review_criteria:
+    source_url: https://neurips.cc/Conferences/2026/ReviewerGuidelines
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  acceptance_rate:
+    source_url: https://media.neurips.cc/Conferences/NeurIPS2025/press/NeurIPS2025-Fact_Sheet.pdf
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  review_cycle:
+    source_url: https://neurips.cc/Conferences/2026/CallForPapers
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  review_cycle.rebuttal_deadline:
+    source_url: https://raw.githubusercontent.com/ccfddl/ccf-deadlines/main/conference/AI/nips.yml
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+  ai_policy:
+    source_url: https://neurips.cc/Conferences/2026/MainTrackHandbook
+    retrieved_at: '2026-11-27'
+    verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
+    expires_at: null
+disclaimer:
+  en: Facts carry sources (field_provenance). Evidence bar, dimension weights and criterion weights are Orange-authored
+    estimates, not official standards.
+  zh: 事实字段都注明了来源（field_provenance）。证据门槛、维度权重和审稿标准权重是 Orange 编写的估计，非官方标准。
+default_confidence: medium
+notes: contribution_types are the five NeurIPS 2026 contribution types (chosen at submission; reviewers judge the
+  paper in the context of its type). Review criterion weights are Orange-authored; the official form uses the same
+  four criteria for every contribution type.

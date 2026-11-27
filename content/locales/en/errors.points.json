@@ -1,0 +1,11 @@
+{
+  "errors.point.invalid_transition": "This action is not possible for the research point in its current status.",
+  "errors.point.not_found": "The research point does not exist.",
+  "errors.point.field_not_editable": "Some of these fields cannot be edited.",
+  "errors.point.invalid_flag": "This flag cannot be set directly.",
+  "errors.point.invalid_panel": "The judge panel needs at least 3 judges from at least 2 model families.",
+  "errors.point.view_missing": "The point.md file of this research point does not exist. Refresh the views first.",
+  "errors.point.unverified_reference": "Only verified DOI, arXiv, OpenAlex or DBLP works can be cited.",
+  "errors.point.invalid_score": "Every score must cite evidence, and scores before verification must come from a valid judge panel.",
+  "errors.point.upgrade_experiment_missing": "A reasoning verification must name the minimal experiment needed to upgrade it to an experiment verification."
+}

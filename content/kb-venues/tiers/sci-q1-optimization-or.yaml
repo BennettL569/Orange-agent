@@ -1,0 +1,95 @@
+# Tier-class profile tier/sci-q1-optimization-or — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/sci-q1-optimization-or
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: SCI JCR Q1 optimization / operations research journal (tier class)
+  zh: SCI JCR Q1 优化/运筹学期刊（等级类）
+venue_type: journal
+discipline: science
+systems:
+  jcr:
+    tier: Q1
+    edition: null
+    source: https://jcr.clarivate.com/
+    retrieved_at: '2026-11-27'
+  sci:
+    tier: indexed
+    edition: null
+    source: https://mjl.clarivate.com/
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: SCI-indexed JCR Q1 journals in mathematical optimization and operations research. Theoretical work needs
+      complete proofs (convergence, complexity, optimality); algorithmic work needs computational studies on standard
+      benchmark instances against state-of-the-art solvers under fair limits.
+    zh: SCI 收录、JCR Q1 的数学优化与运筹学期刊。理论工作需要完整证明（收敛性、复杂度、最优性）；算法工作需要在标准测试实例上、在公平的时间限制下与当前最好的求解器做计算对比。
+  url: null
+  topics:
+  - continuous optimization
+  - integer programming
+  - stochastic optimization
+  - scheduling
+  - network optimization
+  - heuristics and metaheuristics
+  - optimization for machine learning
+article_types:
+- research_article
+- short_communication
+- review_article
+length: null
+template: null
+languages:
+- en
+review_criteria:
+- id: novelty
+  name:
+    en: Originality
+    zh: 原创性
+  weight: 0.25
+  description: New results, methods or formulations relative to the closest literature.
+- id: rigor
+  name:
+    en: Rigor of analysis
+    zh: 分析的严谨性
+  weight: 0.3
+  description: Correct and complete proofs (stability, convergence, complexity or performance bounds).
+- id: validation
+  name:
+    en: Numerical or experimental validation
+    zh: 数值或实验验证
+  weight: 0.25
+  description: Simulations, benchmark instances or experiments that support the claims against strong baselines.
+- id: clarity
+  name:
+    en: Clarity
+    zh: 清晰度
+  weight: 0.2
+  description: Assumptions, problem statement and contributions are stated precisely.
+evidence_bar:
+  N_min: 3
+  S_min: 3
+  E_min: 3
+  requires_experiment: false
+  min_seeds: null
+  notes: For randomized algorithms report several runs per instance.
+weights:
+  N: 0.2
+  S: 0.2
+  F: 0.15
+  V: 0.15
+  C: 0.1
+  E: 0.2
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

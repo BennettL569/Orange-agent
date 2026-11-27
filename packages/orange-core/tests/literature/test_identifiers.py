@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from orange_core.literature.errors import InvalidIdentifier
+from orange_core.literature.identifiers import (
+    KeyScheme,
+    arxiv_doi,
+    arxiv_id_from_doi,
+    canonical_key,
+    make_key,
+    normalize_arxiv_id,
+    normalize_dblp_key,
+    normalize_doi,
+    normalize_openalex_id,
+    normalize_orcid,
+    parse_identifier,
+    parse_key,
+    split_arxiv_version,
+)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("10.1038/nature14539", "10.1038/nature14539"),
+        ("https://doi.org/10.48550/arXiv.1706.03762", "10.48550/arxiv.1706.03762"),
+        ("http://dx.doi.org/10.1016/S0140-6736(97)11096-0", "10.1016/s0140-6736(97)11096-0"),
+        ("doi:10.1609/AAAI.V38I16.29728", "10.1609/aaai.v38i16.29728"),
+        ("DOI: 10.1000/xyz.", "10.1000/xyz"),
+        ("https://doi.org/10.1000%2Fabc", "10.1000/abc"),
+        ("  10.1000/abc;  ", "10.1000/abc"),
+        ("not a doi", None),
+        ("10.12/too-short-prefix", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_normalize_doi(raw: str | None, expected: str | None) -> None:
+    assert normalize_doi(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1706.03762", "1706.03762"),
+        ("1706.03762v7", "1706.03762"),
+        ("arXiv:1512.03385v1", "1512.03385"),
+        ("https://arxiv.org/abs/1706.03762v5", "1706.03762"),
+        ("http://arxiv.org/abs/hep-th/9711200v3", "hep-th/9711200"),
+        ("https://arxiv.org/pdf/2101.00001.pdf", "2101.00001"),
+        ("https://export.arxiv.org/abs/1207.7214", "1207.7214"),
+        # the subject class is not part of an old-style id (arXiv returns math/0309136)
+        ("math.GT/0309136", "math/0309136"),
+        ("math.gt/0309136v2", "math/0309136"),
+        ("math/0309136", "math/0309136"),
+        ("cond-mat.str-el/0612345", "cond-mat/0612345"),
+        ("arXiv:math.GT/0309136", "math/0309136"),
+        ("10.48550/arxiv.1706.03762", "1706.03762"),
+        ("not_an_id", None),
+        ("1706.0376", None),  # 5 digits after 2015-01
+        ("1207.72140", None),  # 4 digits before 2015-01
+        ("1713.00001", None),  # month 13
+        ("1207.7214", "1207.7214"),
+        ("", None),
+    ],
+)
+def test_normalize_arxiv_id(raw: str, expected: str | None) -> None:
+    assert normalize_arxiv_id(raw) == expected
+
+
+def test_arxiv_versions() -> None:
+    assert normalize_arxiv_id("1706.03762v7", keep_version=True) == "1706.03762v7"
+    assert normalize_arxiv_id("1706.03762", keep_version=True) == "1706.03762"
+    assert split_arxiv_version("hep-th/9711200v3") == ("hep-th/9711200", 3)
+    assert split_arxiv_version("garbage") is None
+
+
+def test_arxiv_doi_roundtrip() -> None:
+    assert arxiv_doi("1706.03762") == "10.48550/arxiv.1706.03762"
+    assert arxiv_id_from_doi("https://doi.org/10.48550/arXiv.1706.03762") == "1706.03762"
+    assert arxiv_id_from_doi("10.48550/arxiv.math.gt/0309136") == "math/0309136"
+    assert arxiv_doi("math/0309136") == "10.48550/arxiv.math/0309136"
+
+
+def test_old_style_subject_class_gives_the_same_key() -> None:
+    assert make_key("arxiv", "math.GT/0309136") == make_key("arxiv", "math/0309136") == "arxiv:math/0309136"
+    assert parse_identifier("https://arxiv.org/abs/math.GT/0309136v1") == (KeyScheme.ARXIV, "math/0309136")
+    assert arxiv_id_from_doi("10.1038/nature14539") is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://openalex.org/W2626778328", "W2626778328"),
+        ("w2626778328", "W2626778328"),
+        ("https://api.openalex.org/works/W1", "W1"),
+        ("A5084254760", None),
+        ("", None),
+    ],
+)
+def test_normalize_openalex(raw: str, expected: str | None) -> None:
+    assert normalize_openalex_id(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17", "conf/nips/VaswaniSPUJGKP17"),
+        ("https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17.html", "conf/nips/VaswaniSPUJGKP17"),
+        ("dblp.uni-trier.de/rec/journals/corr/abs-1706-03762.bib", "journals/corr/abs-1706-03762"),
+        ("conf/aaai/0011LH024", "conf/aaai/0011LH024"),
+        ("nokey", None),
+        ("conf/nips/<script>", None),
+        ("conf/nips/a b", None),
+    ],
+)
+def test_normalize_dblp(raw: str, expected: str | None) -> None:
+    assert normalize_dblp_key(raw) == expected
+
+
+def test_normalize_orcid() -> None:
+    assert normalize_orcid("https://orcid.org/0000-0002-7794-2085") == "0000-0002-7794-2085"
+    assert normalize_orcid("http://orcid.org/0000-0002-1694-233x") == "0000-0002-1694-233X"
+    assert normalize_orcid("nope") is None
+
+
+@pytest.mark.parametrize(
+    ("ids", "expected"),
+    [
+        ({"doi": "10.1038/X", "arxiv": "1706.03762", "openalex": "W1", "dblp": "conf/a/b"}, "doi:10.1038/x"),
+        ({"doi": "10.48550/arXiv.1706.03762", "openalex": "W1"}, "arxiv:1706.03762"),
+        ({"arxiv": "1706.03762v3", "openalex": "W1", "dblp": "conf/a/b"}, "arxiv:1706.03762"),
+        ({"openalex": "https://openalex.org/W9", "dblp": "conf/a/b"}, "openalex:W9"),
+        ({"dblp": "https://dblp.org/rec/conf/a/b"}, "dblp:conf/a/b"),
+        ({"doi": "garbage", "dblp": "conf/a/b"}, "dblp:conf/a/b"),
+        ({}, None),
+    ],
+)
+def test_canonical_key_precedence(ids: dict[str, str], expected: str | None) -> None:
+    assert canonical_key(**ids) == expected
+
+
+def test_make_and_parse_key() -> None:
+    assert make_key("doi", "https://doi.org/10.1038/NATURE14539") == "doi:10.1038/nature14539"
+    assert make_key(KeyScheme.DOI, "10.48550/arXiv.1706.03762") == "arxiv:1706.03762"
+    assert parse_key("arxiv:1706.03762v2") == (KeyScheme.ARXIV, "1706.03762")
+    assert parse_key("DOI:10.1038/X") == (KeyScheme.DOI, "10.1038/x")
+    assert parse_key("openalex:w1") == (KeyScheme.OPENALEX, "W1")
+    with pytest.raises(InvalidIdentifier):
+        parse_key("isbn:123")
+    with pytest.raises(InvalidIdentifier):
+        parse_key("doi:")
+    with pytest.raises(InvalidIdentifier):
+        make_key("arxiv", "not_an_id")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("doi:10.1038/nature14539", (KeyScheme.DOI, "10.1038/nature14539")),
+        ("https://doi.org/10.1038/nature14539", (KeyScheme.DOI, "10.1038/nature14539")),
+        ("10.48550/arXiv.1706.03762", (KeyScheme.ARXIV, "1706.03762")),
+        ("arXiv:1706.03762", (KeyScheme.ARXIV, "1706.03762")),
+        ("https://arxiv.org/abs/1706.03762v7", (KeyScheme.ARXIV, "1706.03762")),
+        ("1706.03762", (KeyScheme.ARXIV, "1706.03762")),
+        ("W2626778328", (KeyScheme.OPENALEX, "W2626778328")),
+        ("https://openalex.org/W2626778328", (KeyScheme.OPENALEX, "W2626778328")),
+        ("dblp:conf/nips/VaswaniSPUJGKP17", (KeyScheme.DBLP, "conf/nips/VaswaniSPUJGKP17")),
+        ("https://dblp.org/rec/conf/nips/VaswaniSPUJGKP17", (KeyScheme.DBLP, "conf/nips/VaswaniSPUJGKP17")),
+        ("conf/nips/VaswaniSPUJGKP17", (KeyScheme.DBLP, "conf/nips/VaswaniSPUJGKP17")),
+        ("Attention is all you need", None),
+        ("doi:nonsense", None),
+        ("", None),
+    ],
+)
+def test_parse_identifier(text: str, expected: tuple[KeyScheme, str] | None) -> None:
+    assert parse_identifier(text) == expected
+
+
+_doi_suffix = st.text(alphabet=st.sampled_from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789-._()/:"), min_size=1, max_size=30)
+
+
+@given(prefix=st.integers(min_value=1000, max_value=999999999), suffix=_doi_suffix)
+def test_normalize_doi_is_idempotent_and_lowercase(prefix: int, suffix: str) -> None:
+    raw = f"10.{prefix}/{suffix}"
+    norm = normalize_doi(raw)
+    if norm is None:
+        return
+    assert norm == norm.lower()
+    assert normalize_doi(norm) == norm
+    assert normalize_doi(f"https://doi.org/{raw}") == norm
+
+
+@given(year=st.integers(min_value=7, max_value=99), month=st.integers(min_value=1, max_value=12),
+       number=st.integers(min_value=1, max_value=99999), version=st.integers(min_value=1, max_value=20))
+def test_arxiv_id_any_version_same_key(year: int, month: int, number: int, version: int) -> None:
+    yymm = f"{year:02d}{month:02d}"
+    ident = f"{yymm}.{number:05d}" if int(yymm) >= 1501 else f"{yymm}.{number % 10000:04d}"
+    assert make_key("arxiv", f"{ident}v{version}") == f"arxiv:{ident}"
+    assert make_key("doi", arxiv_doi(ident)) == f"arxiv:{ident}"

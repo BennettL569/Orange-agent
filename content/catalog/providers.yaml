@@ -1,0 +1,420 @@
+# Orange provider presets (plan §5.9). Loaded by orange_core.models.presets.
+#
+# Fields
+#   id                   preset key (also the default provider id when a user adds it)
+#   label                {en, zh} display name
+#   kind                 openai-compatible | anthropic-compatible | gemini | local   (config.ProviderConfig.kind)
+#   protocol             runtime_api.ApiProtocol: openai-chat | openai-responses | anthropic-messages | gemini
+#   native               pydantic_ai provider key the runtime should prefer, or null (generic adapter for `protocol`)
+#   keyless              true when the server needs no API key (local runtimes)
+#   default_region       region used when the user does not choose one (cn | intl | local)
+#   base_urls            {cn, intl} for cloud providers, {local} for local runtimes; null = SDK default / none
+#   alt_base_urls        optional {<kind>: {cn, intl}}: the vendor's endpoints for another wire protocol (used when a
+#                        provider created from this preset sets a different `kind`); same verification rules
+#   base_url_check       where the URLs were confirmed: {status: verified | unverified, source_url, checked_at, note}
+#   hosts                optional explicit hostnames for the data-flow panel (default: derived from base_urls)
+#   key_env              the vendor's conventional environment variable (informational only: Orange reads keys
+#                        from the keyring or ORANGE_SECRET_<KEY_REF>, never from vendor variables)
+#   docs_url             vendor documentation
+#   models_dev_provider  models.dev provider id, or {cn, intl} when the catalog differs per region; null = none
+#   default_family       model family assumed for unknown model ids of this vendor (routing diversity checks)
+#   data_policy          {basis, training_use: unknown | no | yes | opt_out, retention, source_url, checked_at, note}
+#                        basis: vendor_policy (default) | local_inference.
+#                        vendor_policy: facts are only recorded after reading the cited page on `checked_at`;
+#                        everything else stays `unknown` with a link to check.
+#                        local_inference (local runtimes only): NOT a vendor statement. The runtime runs on the
+#                        user's machine, so prompts never reach a vendor; this holds only while the provider stays
+#                        local (kind = local, private host), and UIs must show the basis, not a "checked" line.
+
+presets:
+  - id: openai
+    label: {en: OpenAI, zh: OpenAI}
+    kind: openai-compatible
+    protocol: openai-responses
+    native: openai
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: "https://api.openai.com/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://developers.openai.com/api/reference/overview"
+      checked_at: "2026-11-27"
+      note: "curl examples use https://api.openai.com/v1/<endpoint>"
+    key_env: OPENAI_API_KEY
+    docs_url: "https://developers.openai.com/api/reference/overview"
+    models_dev_provider: openai
+    default_family: gpt
+    data_policy:
+      training_use: "no"
+      retention: "Abuse-monitoring logs are kept for up to 30 days by default."
+      source_url: "https://developers.openai.com/api/docs/guides/your-data"
+      checked_at: "2026-11-27"
+      note: "\"As of March 1, 2023, data sent to the OpenAI API is not used to train or improve OpenAI models\"."
+
+  - id: anthropic
+    label: {en: Anthropic (Claude), zh: Anthropic（Claude）}
+    kind: anthropic-compatible
+    protocol: anthropic-messages
+    native: anthropic
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: "https://api.anthropic.com"}
+    base_url_check:
+      status: verified
+      source_url: "https://platform.claude.com/docs/en/api/overview"
+      checked_at: "2026-11-27"
+      note: "\"The Claude API is a RESTful API at https://api.anthropic.com\""
+    key_env: ANTHROPIC_API_KEY
+    docs_url: "https://platform.claude.com/docs/en/api/overview"
+    models_dev_provider: anthropic
+    default_family: claude
+    data_policy:
+      training_use: "no"
+      retention: null
+      source_url: "https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training"
+      checked_at: "2026-11-27"
+      note: "By default inputs and outputs of commercial products (including the Anthropic API) are not used to train models. Retention period not checked."
+
+  - id: google
+    label: {en: Google Gemini, zh: Google Gemini}
+    kind: gemini
+    protocol: gemini
+    native: google
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: null}
+    hosts: [generativelanguage.googleapis.com]
+    base_url_check:
+      status: verified
+      source_url: "https://aistudio.google.com/docs/openai"
+      checked_at: "2026-11-27"
+      note: "Native SDK uses its default endpoint; the OpenAI-compatible base URL is https://generativelanguage.googleapis.com/v1beta/openai/"
+    key_env: GEMINI_API_KEY
+    docs_url: "https://aistudio.google.com/docs/openai"
+    models_dev_provider: google
+    default_family: gemini
+    data_policy:
+      training_use: "yes"
+      retention: "Paid Services: prompts and responses are logged for a limited period, only to detect policy violations (no duration stated)."
+      source_url: "https://aistudio.google.com/docs/terms"
+      checked_at: "2026-11-27"
+      note: "Unpaid Services (free tier): submitted content and responses are used to provide, improve and develop Google products. Paid Services: prompts and responses are not used to improve products."
+
+  - id: deepseek
+    label: {en: DeepSeek, zh: 深度求索 DeepSeek}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: deepseek
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://api.deepseek.com", intl: null}
+    base_url_check:
+      status: verified
+      source_url: "https://api-docs.deepseek.com/"
+      checked_at: "2026-11-27"
+      note: "Single global endpoint (operated from mainland China)."
+    key_env: DEEPSEEK_API_KEY
+    docs_url: "https://api-docs.deepseek.com/"
+    models_dev_provider: deepseek
+    default_family: deepseek
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html"
+      checked_at: "2026-11-27"
+      note: "The (consumer) privacy policy lists training models on User Input, with a right to opt out, and keeps data for as long as the account exists; it does not separately address API / open-platform usage. Check the open-platform terms."
+
+  - id: moonshot
+    label: {en: Moonshot AI (Kimi), zh: 月之暗面 Kimi}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: moonshotai
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://api.moonshot.cn/v1", intl: "https://api.moonshot.ai/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
+      checked_at: "2026-11-27"
+      note: "cn from platform.kimi.com, intl from https://platform.kimi.ai/docs/guide/start-using-kimi-api"
+    key_env: MOONSHOT_API_KEY
+    docs_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
+    models_dev_provider: {cn: moonshotai-cn, intl: moonshotai}
+    default_family: kimi
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://platform.kimi.com/docs/guide/start-using-kimi-api"
+      checked_at: null
+      note: null
+
+  - id: dashscope
+    label: {en: Alibaba Cloud Model Studio (Qwen), zh: 阿里云百炼（通义千问）}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: alibaba
+    keyless: false
+    default_region: cn
+    base_urls:
+      cn: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+      intl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    base_url_check:
+      status: unverified
+      source_url: "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"
+      checked_at: "2026-11-27"
+      note: "The official page now recommends workspace-specific domains (https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1, https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1) and says the legacy dashscope.aliyuncs.com domain remains available; the exact legacy URLs above were not shown on the page. Set base_url to your workspace domain if possible."
+    key_env: DASHSCOPE_API_KEY
+    docs_url: "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"
+    models_dev_provider: {cn: alibaba-cn, intl: alibaba}
+    default_family: qwen
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://www.alibabacloud.com/help/en/model-studio/"
+      checked_at: null
+      note: null
+
+  - id: zai
+    label: {en: Zhipu GLM (BigModel / Z.ai), zh: 智谱 GLM（BigModel / Z.ai）}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: zai
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://open.bigmodel.cn/api/paas/v4", intl: "https://api.z.ai/api/paas/v4"}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.bigmodel.cn/cn/guide/start/quick-start"
+      checked_at: "2026-11-27"
+      note: "cn from the cURL example https://open.bigmodel.cn/api/paas/v4/chat/completions; intl from https://docs.z.ai/guides/overview/quick-start"
+    key_env: ZAI_API_KEY
+    docs_url: "https://docs.bigmodel.cn/cn/guide/start/quick-start"
+    models_dev_provider: {cn: zhipuai, intl: zai}
+    default_family: glm
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://docs.z.ai/guides/overview/quick-start"
+      checked_at: null
+      note: null
+
+  - id: minimax
+    label: {en: MiniMax, zh: MiniMax 稀宇科技}
+    kind: anthropic-compatible
+    protocol: anthropic-messages
+    native: null
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://api.minimax.cn/anthropic", intl: "https://api.minimax.io/anthropic"}
+    alt_base_urls:
+      openai-compatible: {cn: "https://api.minimax.cn/v1", intl: "https://api.minimax.io/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://platform.minimax.io/docs/guides/quickstart"
+      checked_at: "2026-11-27"
+      note: "Anthropic-compatible base URLs; cn from https://platform.minimax.cn/docs/guides/quickstart. The same quickstart pages list the OpenAI-compatible endpoints (alt_base_urls) https://api.minimax.io/v1 and https://api.minimax.cn/v1."
+    key_env: MINIMAX_API_KEY
+    docs_url: "https://platform.minimax.io/docs/guides/quickstart"
+    models_dev_provider: {cn: minimax-cn, intl: minimax}
+    default_family: minimax
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://platform.minimax.io/docs/guides/quickstart"
+      checked_at: null
+      note: null
+
+  - id: volcengine
+    label: {en: Volcengine Ark (Doubao), zh: 火山方舟（豆包）}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: null
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://ark.cn-beijing.volces.com/api/v3", intl: null}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.volcengine.com/docs/82379/1330626"
+      checked_at: "2026-11-27"
+      note: null
+    key_env: ARK_API_KEY
+    docs_url: "https://docs.volcengine.com/docs/82379/1330626"
+    models_dev_provider: volcengine
+    default_family: doubao
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://docs.volcengine.com/docs/82379/1330626"
+      checked_at: null
+      note: null
+
+  - id: siliconflow
+    label: {en: SiliconFlow, zh: 硅基流动 SiliconFlow}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: null
+    keyless: false
+    default_region: cn
+    base_urls: {cn: "https://api.siliconflow.cn/v1", intl: "https://api.siliconflow.com/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
+      checked_at: "2026-11-27"
+      note: "intl from https://docs.siliconflow.com/en/userguide/quickstart"
+    key_env: SILICONFLOW_API_KEY
+    docs_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
+    models_dev_provider: {cn: siliconflow-cn, intl: siliconflow}
+    default_family: null
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://docs.siliconflow.cn/cn/userguide/quickstart"
+      checked_at: null
+      note: null
+
+  - id: openrouter
+    label: {en: OpenRouter, zh: OpenRouter}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: openrouter
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: "https://openrouter.ai/api/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://openrouter.ai/docs/quickstart"
+      checked_at: "2026-11-27"
+      note: null
+    key_env: OPENROUTER_API_KEY
+    docs_url: "https://openrouter.ai/docs/quickstart"
+    models_dev_provider: openrouter
+    default_family: null
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://openrouter.ai/docs/quickstart"
+      checked_at: null
+      note: "Requests are forwarded to third-party model hosts whose own policies apply."
+
+  - id: xai
+    label: {en: xAI (Grok), zh: xAI（Grok）}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: null
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: "https://api.x.ai/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.x.ai/docs/api-reference"
+      checked_at: "2026-11-27"
+      note: null
+    key_env: XAI_API_KEY
+    docs_url: "https://docs.x.ai/docs/api-reference"
+    models_dev_provider: xai
+    default_family: grok
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://docs.x.ai/docs/api-reference"
+      checked_at: null
+      note: null
+
+  - id: mistral
+    label: {en: Mistral AI, zh: Mistral AI}
+    kind: openai-compatible
+    protocol: openai-chat
+    native: null
+    keyless: false
+    default_region: intl
+    base_urls: {cn: null, intl: "https://api.mistral.ai/v1"}
+    base_url_check:
+      status: unverified
+      source_url: "https://docs.mistral.ai/api/"
+      checked_at: "2026-11-27"
+      note: "The API reference pages fetched on 2026-11-27 only show endpoint paths (POST /v1/chat/completions), not the host."
+    key_env: MISTRAL_API_KEY
+    docs_url: "https://docs.mistral.ai/api/"
+    models_dev_provider: mistral
+    default_family: mistral
+    data_policy:
+      training_use: unknown
+      retention: null
+      source_url: "https://docs.mistral.ai/api/"
+      checked_at: null
+      note: null
+
+  - id: ollama
+    label: {en: Ollama (local), zh: Ollama（本地）}
+    kind: local
+    protocol: openai-chat
+    native: ollama
+    keyless: true
+    default_region: local
+    base_urls: {local: "http://localhost:11434/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.ollama.com/api/openai-compatibility"
+      checked_at: "2026-11-27"
+      note: "\"The client requires an API key value, but Ollama ignores it.\""
+    key_env: null
+    docs_url: "https://docs.ollama.com/api/openai-compatibility"
+    models_dev_provider: null
+    default_family: null
+    data_policy:
+      basis: local_inference
+      training_use: "no"
+      retention: "Stays on the machine that runs the server."
+      source_url: null
+      checked_at: null
+      note: "Local inference. Does not apply if base_url points to another host or to a cloud-hosted model."
+
+  - id: vllm
+    label: {en: vLLM (local), zh: vLLM（本地）}
+    kind: local
+    protocol: openai-chat
+    native: vllm
+    keyless: true
+    default_region: local
+    base_urls: {local: "http://localhost:8000/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://docs.vllm.ai/en/latest/getting_started/quickstart/"
+      checked_at: "2026-11-27"
+      note: "\"By default, it starts the server at http://localhost:8000\"; an API key is only needed if the server was started with --api-key / VLLM_API_KEY."
+    key_env: VLLM_API_KEY
+    docs_url: "https://docs.vllm.ai/en/latest/getting_started/quickstart/"
+    models_dev_provider: null
+    default_family: null
+    data_policy:
+      basis: local_inference
+      training_use: "no"
+      retention: "Stays on the machine that runs the server."
+      source_url: null
+      checked_at: null
+      note: "Local inference. Does not apply if base_url points to another host."
+
+  - id: lmstudio
+    label: {en: LM Studio (local), zh: LM Studio（本地）}
+    kind: local
+    protocol: openai-chat
+    native: null
+    keyless: true
+    default_region: local
+    base_urls: {local: "http://localhost:1234/v1"}
+    base_url_check:
+      status: verified
+      source_url: "https://lmstudio.ai/docs/developer/openai-compat"
+      checked_at: "2026-11-27"
+      note: null
+    key_env: null
+    docs_url: "https://lmstudio.ai/docs/developer/openai-compat"
+    models_dev_provider: lmstudio
+    default_family: null
+    data_policy:
+      basis: local_inference
+      training_use: "no"
+      retention: "Stays on the machine that runs the server."
+      source_url: null
+      checked_at: null
+      note: "Local inference. Does not apply if base_url points to another host."

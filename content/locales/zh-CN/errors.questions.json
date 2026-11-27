@@ -1,0 +1,9 @@
+{
+  "errors.question.not_found": "找不到这个问题。",
+  "errors.question.not_open": "这个问题已经回答或取消了。",
+  "errors.question.invalid": "问题内容不完整或无效。",
+  "errors.question.invalid_answer": "回答无效。请选择列出的选项之一，或者写下你的回答。",
+  "errors.question.answer_forbidden": "阻塞性问题只能由你回答，agent 不能自问自答。",
+  "errors.question.cancel_forbidden": "agent 不能取消阻塞性问题，只有你可以撤回它。",
+  "errors.question.assumption_not_allowed": "这一项不允许 Orange 自行假设，必须向你提问。"
+}

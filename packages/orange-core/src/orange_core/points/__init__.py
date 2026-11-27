@@ -1,0 +1,88 @@
+"""Research points (plan §5.2, §5.2.1, §5.3, §5.3.1).
+
+* :mod:`~orange_core.points.states` — status / stage / action enums and the pure transition function
+* :mod:`~orange_core.points.model` — the card (:class:`ResearchPoint`) and list rows (:class:`PointSummary`)
+* :mod:`~orange_core.points.scoring` — rubric anchors, judge aggregation, composite, gates, conclusions
+* :mod:`~orange_core.points.events` — the ``points`` projection slice (reducers, entity rows)
+* :mod:`~orange_core.points.service` — :class:`PointService`, the only writer of ``point.*`` events
+* :mod:`~orange_core.points.views` — generated Markdown views and ``orange point sync``
+"""
+
+from __future__ import annotations
+
+from orange_core.points import events as _events  # noqa: F401  (registers the "points" slice)
+from orange_core.points.events import PointsState
+from orange_core.points.model import (
+    EDITABLE_FIELDS,
+    CardConclusion,
+    DimensionScore,
+    JudgeScore,
+    PointFlag,
+    PointFlags,
+    PointSummary,
+    Provenance,
+    ReasoningReview,
+    ResearchPoint,
+    Resources,
+    Transition,
+    UserInputs,
+    ValidationKind,
+    ValidationPlan,
+)
+from orange_core.points.scoring import RUBRIC_VERSION
+from orange_core.points.service import (
+    FieldNotEditable,
+    InvalidFlag,
+    InvalidScore,
+    NegativeMemoryItem,
+    PointDraft,
+    PointNotFound,
+    PointService,
+    UnverifiedReference,
+    UpgradeExperimentMissing,
+)
+from orange_core.points.states import (
+    Action,
+    InvalidTransition,
+    PointStatus,
+    Stage,
+    allowed_actions,
+    next_status,
+    plan_transition,
+)
+
+__all__ = [
+    "EDITABLE_FIELDS",
+    "RUBRIC_VERSION",
+    "Action",
+    "CardConclusion",
+    "DimensionScore",
+    "FieldNotEditable",
+    "InvalidFlag",
+    "InvalidScore",
+    "InvalidTransition",
+    "JudgeScore",
+    "NegativeMemoryItem",
+    "PointDraft",
+    "PointFlag",
+    "PointFlags",
+    "PointNotFound",
+    "PointService",
+    "PointStatus",
+    "PointSummary",
+    "PointsState",
+    "Provenance",
+    "ReasoningReview",
+    "ResearchPoint",
+    "Resources",
+    "Stage",
+    "Transition",
+    "UnverifiedReference",
+    "UpgradeExperimentMissing",
+    "UserInputs",
+    "ValidationKind",
+    "ValidationPlan",
+    "allowed_actions",
+    "next_status",
+    "plan_transition",
+]

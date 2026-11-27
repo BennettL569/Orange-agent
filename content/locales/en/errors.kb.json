@@ -1,0 +1,11 @@
+{
+  "errors.kb.error": "The knowledge base reported an error.",
+  "errors.kb.pack_invalid": "The knowledge pack is not valid. Check its kbpack.toml file.",
+  "errors.kb.pack_exists": "A knowledge pack with this id is already installed there. Replace it to upgrade.",
+  "errors.kb.file_exists": "A different file with the same name already exists in the knowledge folder.",
+  "errors.kb.unsupported_file": "Only Markdown, plain text and PDF files can be added to the knowledge base.",
+  "errors.kb.no_workspace": "Open a workspace to use the project knowledge base.",
+  "errors.kb.index_failed": "The knowledge base index could not be updated.",
+  "errors.kb.ingest_failed": "The file could not be read.",
+  "errors.kb.embedder_missing": "The knowledge index was built with an embedding model that is not configured now. Configure it, or rebuild the index without vectors."
+}

@@ -1,0 +1,11 @@
+{
+  "errors.kb.error": "知识库出错了。",
+  "errors.kb.pack_invalid": "知识库包无效，请检查其中的 kbpack.toml。",
+  "errors.kb.pack_exists": "那里已经安装了同一 id 的知识库包。如需升级，请选择替换。",
+  "errors.kb.file_exists": "知识库文件夹中已有一个同名但内容不同的文件。",
+  "errors.kb.unsupported_file": "知识库只能添加 Markdown、纯文本和 PDF 文件。",
+  "errors.kb.no_workspace": "使用项目知识库需要先打开一个工作空间。",
+  "errors.kb.index_failed": "无法更新知识库索引。",
+  "errors.kb.ingest_failed": "无法读取该文件。",
+  "errors.kb.embedder_missing": "知识库索引是用某个嵌入模型建立的，但现在没有配置该模型。请配置它，或不带向量重建索引。"
+}

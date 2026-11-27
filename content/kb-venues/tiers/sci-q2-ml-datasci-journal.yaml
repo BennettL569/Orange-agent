@@ -1,0 +1,100 @@
+# Tier-class profile tier/sci-q2-ml-datasci-journal — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/sci-q2-ml-datasci-journal
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: SCI JCR Q2 machine-learning / data-science journal (tier class)
+  zh: SCI JCR Q2 机器学习/数据科学期刊（等级类）
+venue_type: journal
+discipline: cs
+systems:
+  jcr:
+    tier: Q2
+    edition: null
+    source: https://jcr.clarivate.com/
+    retrieved_at: '2026-11-27'
+  sci:
+    tier: indexed
+    edition: null
+    source: https://mjl.clarivate.com/
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: SCI-indexed JCR Q2 journals in machine learning, applied AI and data science. Sound methods with a measurable
+      improvement, or careful applications of ML to a domain problem, are typical; the bar on novelty is lower than
+      at Q1 but validation must still be convincing.
+    zh: SCI 收录、JCR Q2 的机器学习、应用人工智能和数据科学期刊。常见的是有可测改进的可靠方法，或把机器学习认真用到某个领域问题上；新颖性要求低于 Q1，但验证仍要有说服力。
+  url: null
+  topics:
+  - machine learning
+  - deep learning
+  - representation learning
+  - reinforcement learning
+  - generative models
+  - learning theory
+  - optimization for machine learning
+  - computer vision
+  - natural language processing
+  - probabilistic methods
+  - data science
+  - applied machine learning
+article_types:
+- research_article
+- short_communication
+- review_article
+length: null
+template: null
+languages:
+- en
+review_criteria:
+- id: novelty
+  name:
+    en: Originality
+    zh: 原创性
+  weight: 0.25
+  description: A contribution that is clearly new relative to the journal's recent literature.
+- id: significance
+  name:
+    en: Significance
+    zh: 重要性
+  weight: 0.25
+  description: Importance of the problem and size of the advance for the journal's readers.
+- id: rigor
+  name:
+    en: Technical depth and rigor
+    zh: 技术深度与严谨性
+  weight: 0.3
+  description: Complete derivations or proofs, thorough evaluation, comparisons with the state of the art.
+- id: completeness
+  name:
+    en: Completeness and clarity
+    zh: 完整性与清晰度
+  weight: 0.2
+  description: Self-contained presentation, discussion of limitations, reproducible details.
+evidence_bar:
+  N_min: 2.5
+  S_min: 3
+  E_min: 3
+  requires_experiment: true
+  min_seeds: 3
+  notes: Stable improvement over appropriate baselines on public or well-described data.
+weights:
+  N: 0.15
+  S: 0.2
+  F: 0.15
+  V: 0.15
+  C: 0.1
+  E: 0.25
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

@@ -13,7 +13,8 @@ dependencies = [
     "filelock>=3.16",
     "rapidfuzz>=3.10",
     "cryptography>=43",
-    "lancedb>=0.25",
+    "lancedb>=0.41,<0.42",
+    "pyarrow>=20",
     "pypdf>=5.0",
 ]
 

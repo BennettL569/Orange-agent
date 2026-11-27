@@ -1,0 +1,90 @@
+# Tier-class profile tier/pku-core-engineering — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/pku-core-engineering
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: PKU core journal, engineering (tier class)
+  zh: 北大核心 工程类期刊（等级类）
+venue_type: journal
+discipline: engineering
+systems:
+  pku_core:
+    tier: core
+    edition: null
+    source: null
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: Chinese-language engineering journals in the Peking University core-journal list (北大核心). Application-oriented
+      research, engineering case studies and method improvements with validated results are common; papers are usually
+      written in Chinese with an English title and abstract.
+    zh: 北大核心目录中的中文工程类期刊。常见的是面向应用的研究、工程案例和有验证结果的方法改进；论文通常用中文撰写，附英文标题和摘要。
+  url: null
+  topics:
+  - engineering applications
+  - numerical simulation
+  - control engineering
+  - computer applications
+  - mechanical engineering
+  - civil engineering
+  - electrical engineering
+article_types:
+- research_article
+- short_communication
+- review_article
+length: null
+template: null
+languages:
+- zh-CN
+review_criteria:
+- id: practical_value
+  name:
+    en: Engineering value
+    zh: 工程价值
+  weight: 0.3
+  description: Solves a real engineering problem or clearly improves on current practice.
+- id: soundness
+  name:
+    en: Soundness of method and results
+    zh: 方法与结果的可靠性
+  weight: 0.3
+  description: Method is correct; results are validated by experiments, simulations or field data.
+- id: novelty
+  name:
+    en: Novelty
+    zh: 创新性
+  weight: 0.2
+  description: A new method or a non-trivial adaptation of known methods to the problem.
+- id: clarity
+  name:
+    en: Clarity and completeness
+    zh: 表述清晰与完整
+  weight: 0.2
+  description: Well organised, with enough detail to reproduce the results.
+evidence_bar:
+  N_min: 2
+  S_min: 2
+  E_min: 3
+  requires_experiment: true
+  min_seeds: null
+  notes: Results should be validated on real or realistic engineering data.
+weights:
+  N: 0.15
+  S: 0.2
+  F: 0.2
+  V: 0.2
+  C: 0.1
+  E: 0.15
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

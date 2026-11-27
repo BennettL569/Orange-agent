@@ -1,0 +1,5 @@
+{
+  "errors.runtime.usage_limit": "AI 助手在完成任务前已用完允许的请求次数。",
+  "errors.runtime.invalid_answer": "这个回答与问题不匹配。请从给出的选项中选择，或者填写你自己的回答。",
+  "errors.agui.protocol_error": "无法处理这次对话请求。请重新加载对话后再试。"
+}

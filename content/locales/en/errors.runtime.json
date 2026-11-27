@@ -1,0 +1,5 @@
+{
+  "errors.runtime.usage_limit": "The AI agent reached its request limit before finishing the task.",
+  "errors.runtime.invalid_answer": "The answer does not fit the question. Pick one of the offered options or type your own answer.",
+  "errors.agui.protocol_error": "The chat request could not be processed. Reload the conversation and try again."
+}

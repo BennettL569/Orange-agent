@@ -1,0 +1,10 @@
+{
+  "errors.skills.error": "Something went wrong with the skill.",
+  "errors.skills.invalid": "The skill is not valid. Check the front matter of its SKILL.md.",
+  "errors.skills.exists": "A skill with this name already exists there.",
+  "errors.skills.not_found": "The skill was not found.",
+  "errors.skills.not_builtin_copy": "This skill was not copied from a built-in skill, so there is nothing to compare.",
+  "errors.skills.unsafe_source": "Skill folders must not contain symbolic links.",
+  "errors.skills.no_workspace": "Open a workspace to use project skills.",
+  "errors.skills.too_large": "The skill folder is too large."
+}

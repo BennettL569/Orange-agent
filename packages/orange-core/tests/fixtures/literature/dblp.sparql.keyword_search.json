@@ -1,0 +1,317 @@
+{
+ "head": {
+  "vars": [
+   "p",
+   "title",
+   "year"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaai/0011LH024"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Benchmarking Large Language Models in Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2024"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaai/TanJYLLFSSWWG26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "PRGB Benchmark: A Robust Placeholder-Assisted Algorithm for Benchmarking Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aaaisus/LiuYCLM26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "FloodSQL-Bench: A Retrieval-Augmented Benchmark for Geospatially-Grounded Text-to-SQL."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/acl/0001NLZWXFTZYSW25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "SafeRAG: Benchmarking Security in Retrieval-Augmented Generation of Large Language Model."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/acl/OuyangPCYLLL25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "HoH: A Dynamic Benchmark for Evaluating the Impact of Outdated Information on Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/acl/SeoK025"
+    },
+    "title": {
+     "type": "literal",
+     "value": "MT-RAIG: Novel Benchmark and Evaluation Framework for Retrieval-Augmented Insight Generation over Multiple Tables."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/acl/SunWHZJCZ26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "When Good OCR Is Not Enough: Benchmarking OCR Robustness for Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/aina/SalemAAM26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Enhancing Weak LLM Performance on Edge Devices Through Retrieval-Augmented Generation: A Benchmark Study."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/cbms/NguyenKM26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "SAFER-Bench: A Comprehensive Benchmarking Framework for Evaluating Medical Federated Retrieval-Augmented Generation (RAG) Systems."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/cikm/0007C0WYOLLC25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Multi-Source Knowledge Pruning for Retrieval-Augmented Generation: A Benchmark and Empirical Study."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/coling/LiLSXDTH24"
+    },
+    "title": {
+     "type": "literal",
+     "value": "AlphaFin: Benchmarking Financial Analysis with Retrieval-Augmented Stock-Chain Framework."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2024"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/csedu/MartinBP26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "From Configuration to Classroom: Benchmarking and Optimization of Specialized Retrieval-Augmented Generation Chatbots for Education."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/csr2/TihanyiFJBD24"
+    },
+    "title": {
+     "type": "literal",
+     "value": "CyberMetric: A Benchmark Dataset based on Retrieval-Augmented Generation for Evaluating LLMs in Cybersecurity Knowledge."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2024"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/data/ValdezM26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "Evaluating Retrieval-Augmented Generation on Social Bias Benchmarks across Small Language Models."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/eacl/JeonLLCZC26"
+    },
+    "title": {
+     "type": "literal",
+     "value": "RAGPPI: Retrieval-Augmented Generation Benchmark for Protein-Protein Interactions in Drug Discovery."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2026"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/emnlp/AlAzaniAAA25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "OntologyRAG-Q: Resource Development and Benchmarking for Retrieval-Augmented Question Answering in Qur'anic Tafsir."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/emnlp/LeeLK25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "MAGIC: A Multi-Hop and Graph-Based Benchmark for Inter-Context Conflicts in Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/emnlp/NiLMSWYXL25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "TP-RAG: Benchmarking Retrieval-Augmented Large Language Model Agents for Spatiotemporal-Aware Travel Planning."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/emnlp/RauDCF0CN24"
+    },
+    "title": {
+     "type": "literal",
+     "value": "BERGEN: A Benchmarking Library for Retrieval-Augmented Generation."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2024"
+    }
+   },
+   {
+    "p": {
+     "type": "uri",
+     "value": "https://dblp.org/rec/conf/emnlp/ZhangZFHYZLLSL25"
+    },
+    "title": {
+     "type": "literal",
+     "value": "AutoEvolve: Automatically Evolving Queries for Applicable and Scalable Retrieval-Augmented Generation Benchmarking."
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#gYear",
+     "type": "literal",
+     "value": "2025"
+    }
+   }
+  ]
+ },
+ "meta": {
+  "query-time-ms": 579,
+  "result-size-total": 20
+ }
+}

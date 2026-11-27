@@ -1,0 +1,821 @@
+"""Shared HTTP layer of the literature connectors (plan §2 "literature APIs are tightening", §5.8).
+
+:class:`LiteratureHttp` wraps **one** ``httpx.AsyncClient`` (injectable for tests) and adds:
+
+* **User-Agent** ``Orange-research-agent/<version> (+https://github.com/; mailto:<mailto>)``. The
+  ``mailto`` part appears only when the user configured a contact address (never invented). Crossref
+  puts such requests in its polite pool (a ``mailto`` in the UA is enough, api-notes §3), so the
+  address is never added to URLs — URLs end up in httpx's INFO log, caches and error details.
+* **Process-wide rate limiters** per bucket (:data:`RATE_INTERVALS`): arXiv 1 request / 3 s, Crossref
+  polite 3/s (public 1/s), OpenAlex 5/s for singletons and lists, 1/s for keyword and semantic search,
+  dblp SPARQL 1/s. Limiters space requests (no bursts) and are shared by every client in the process.
+* **Retries** on 429/5xx and request errors (network, broken encodings, redirect loops), honouring
+  ``Retry-After`` (header or OpenAlex's
+  ``retryAfter`` body field), at most ``max_retries`` times; a ``Retry-After`` longer than
+  ``max_retry_after`` is not waited for (:class:`~orange_core.literature.errors.SourceRateLimited`).
+* **On-disk cache** (SQLite ``literature.sqlite`` under ``<workspace>/.orange-cache/http/`` or
+  ``~/.orange/cache/http/``): key = method + URL + sorted query parameters (secrets such as ``api_key``
+  and contact addresses excluded), TTL per service, 404s cached for a day, HTML pages never cached.
+  Cache hits consume neither rate-limit slots nor OpenAlex credits.
+* **HTML is never an answer**: no service answers with HTML, so a 2xx/404 HTML page (proxy, captive
+  portal) raises :class:`~orange_core.literature.errors.SourceUnavailable` instead of being parsed;
+  :meth:`HttpResponse.json_body` turns undecodable JSON into the same error.
+* **Offline mode** (``offline=True`` or inside :func:`offline_scope`): cache only (stale entries are
+  served), misses raise :class:`~orange_core.literature.errors.OfflineCacheMiss`.
+* **OpenAlex credit accounting** from the ``x-ratelimit-*`` headers, persisted per UTC day and account
+  (``anonymous`` / ``key``) in ``~/.orange/cache/openalex_usage.json``; requests whose expected cost
+  exceeds the known remaining credits are refused locally (:class:`CreditsExhausted`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import email.utils
+import hashlib
+import json
+import logging
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+import filelock
+import httpx
+from pydantic import BaseModel
+
+from orange_core import __version__
+from orange_core.clock import utcnow
+from orange_core.literature.errors import (
+    CreditsExhausted,
+    OfflineCacheMiss,
+    SourceAuthFailed,
+    SourceBlocked,
+    SourceRateLimited,
+    SourceUnavailable,
+)
+from orange_core.paths import ensure_private_dir, home_paths
+
+__all__ = [
+    "DEFAULT_TTL",
+    "NEGATIVE_TTL",
+    "RATE_INTERVALS",
+    "SECRET_PARAMS",
+    "SERVICES",
+    "HttpCache",
+    "HttpResponse",
+    "LiteratureHttp",
+    "OpenAlexDayUsage",
+    "OpenAlexUsageStore",
+    "RateLimiter",
+    "RateLimiterRegistry",
+    "cache_key",
+    "default_cache_dir",
+    "global_rate_limiters",
+    "offline_scope",
+    "parse_retry_after",
+    "user_agent",
+]
+
+log = logging.getLogger(__name__)
+
+SERVICES: tuple[str, ...] = ("openalex", "crossref", "arxiv", "dblp")
+
+#: Minimum seconds between two requests of a bucket (process-wide).
+RATE_INTERVALS: dict[str, float] = {
+    "openalex": 0.2,  # singletons and list/filter calls: 5 req/s (limit 10/s keyless)
+    "openalex_search": 1.0,  # keyword search: 1 req/s
+    "openalex_semantic": 1.0,  # semantic search: 1 req/s, no bursts
+    "crossref_polite": 1.0 / 3.0,  # polite pool (mailto): 3 req/s
+    "crossref_public": 1.0,  # public pool: 1 req/s
+    "arxiv": 3.0,  # ToU: one request every three seconds
+    "dblp": 1.0,  # SPARQL endpoint: no published policy, be gentle
+}
+
+#: Freshness of cached successful responses per service.
+DEFAULT_TTL: dict[str, timedelta] = {
+    "openalex": timedelta(days=7),
+    "crossref": timedelta(days=30),
+    "arxiv": timedelta(days=7),
+    "dblp": timedelta(days=30),
+}
+#: Freshness of cached 404 ("no such work") responses.
+NEGATIVE_TTL = timedelta(days=1)
+#: Query parameters never used in cache keys, stored URLs, logs or errors.
+SECRET_PARAMS = frozenset({"api_key", "mailto", "email"})
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_CACHEABLE_STATUSES = frozenset({200, 203, 404})
+_USAGE_KEEP_DAYS = 31
+
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def user_agent(mailto: str | None = None) -> str:
+    """``Orange-research-agent/<version> (+https://github.com/[; mailto:<mailto>])``."""
+    contact = f"; mailto:{mailto}" if mailto else ""
+    return f"Orange-research-agent/{__version__} (+https://github.com/{contact})"
+
+
+# ============================================================================================
+# offline scope
+# ============================================================================================
+
+_FORCE_OFFLINE: ContextVar[bool] = ContextVar("orange_literature_offline", default=False)
+
+
+@contextmanager
+def offline_scope(enabled: bool = True) -> Iterator[None]:
+    """Within the block (and tasks started from it) every :class:`LiteratureHttp` is cache-only."""
+    token = _FORCE_OFFLINE.set(enabled or _FORCE_OFFLINE.get())
+    try:
+        yield
+    finally:
+        _FORCE_OFFLINE.reset(token)
+
+
+# ============================================================================================
+# rate limiting
+# ============================================================================================
+
+
+class RateLimiter:
+    """At most one request per ``interval`` seconds (spacing, no bursts).
+
+    Slot reservation happens under a ``threading.Lock`` and the wait outside it, so one limiter can be
+    shared by several event loops and threads.
+    """
+
+    def __init__(self, interval: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.interval = max(0.0, float(interval))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._next = float("-inf")
+
+    def reserve(self) -> float:
+        """Reserve the next slot; returns how long the caller must wait before sending."""
+        with self._lock:
+            now = self._clock()
+            start = max(now, self._next)
+            self._next = start + self.interval
+            return start - now
+
+    async def acquire(self, sleep: Sleep = asyncio.sleep) -> float:
+        delay = self.reserve()
+        if delay > 0:
+            await sleep(delay)
+        return delay
+
+
+class RateLimiterRegistry:
+    """Named limiters (one per bucket). The process-wide default is :func:`global_rate_limiters`."""
+
+    def __init__(
+        self, intervals: Mapping[str, float] | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._intervals = dict(RATE_INTERVALS if intervals is None else intervals)
+        self._clock = clock
+        self._limiters: dict[str, RateLimiter] = {}
+        self._lock = threading.Lock()
+
+    def get(self, bucket: str) -> RateLimiter:
+        with self._lock:
+            limiter = self._limiters.get(bucket)
+            if limiter is None:
+                interval = self._intervals.get(bucket, 1.0)
+                limiter = self._limiters[bucket] = RateLimiter(interval, clock=self._clock)
+            return limiter
+
+    def interval(self, bucket: str) -> float:
+        return self._intervals.get(bucket, 1.0)
+
+
+_GLOBAL_LIMITERS = RateLimiterRegistry()
+
+
+def global_rate_limiters() -> RateLimiterRegistry:
+    """The registry shared by every :class:`LiteratureHttp` that was not given its own."""
+    return _GLOBAL_LIMITERS
+
+
+# ============================================================================================
+# responses and cache
+# ============================================================================================
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    """A response (live or cached). ``url`` never contains secret parameters."""
+
+    status: int
+    content: bytes
+    url: str
+    headers: dict[str, str] = field(default_factory=dict)
+    from_cache: bool = False
+    fetched_at: datetime = field(default_factory=utcnow)
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.content)
+
+    def json_or_none(self) -> Any:
+        try:
+            return self.json()
+        except (ValueError, UnicodeDecodeError):
+            return None
+
+    @property
+    def content_type(self) -> str:
+        return self.headers.get("content-type", "")
+
+    def json_body(self, source: str) -> Any:
+        """Decoded JSON body; :class:`SourceUnavailable` (not a raw ``JSONDecodeError``) when the body
+        is not JSON (truncated reply, proxy page)."""
+        try:
+            return self.json()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise SourceUnavailable(
+                f"{source} returned a response that is not valid JSON",
+                details={
+                    "source": source,
+                    "url": self.url,
+                    "status": self.status,
+                    "content_type": self.content_type,
+                },
+            ) from exc
+
+
+def _public_params(params: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    return sorted(
+        (str(k), str(v)) for k, v in (params or {}).items() if k not in SECRET_PARAMS and v is not None
+    )
+
+
+def public_url(url: str, params: Mapping[str, Any] | None = None) -> str:
+    """``url`` plus its non-secret parameters (sorted) — what is cached, logged and shown."""
+    query = urlencode(_public_params(params))
+    return f"{url}?{query}" if query else url
+
+
+def cache_key(
+    method: str, url: str, params: Mapping[str, Any] | None = None, body: bytes | None = None
+) -> str:
+    """Stable cache key: SHA-256 of method, URL, sorted non-secret params and the body hash."""
+    h = hashlib.sha256()
+    h.update(method.upper().encode())
+    h.update(b"\n")
+    h.update(public_url(url, params).encode())
+    if body:
+        h.update(b"\n")
+        h.update(hashlib.sha256(body).digest())
+    return h.hexdigest()
+
+
+def default_cache_dir(workspace_http_cache: Path | None = None) -> Path:
+    """``<workspace>/.orange-cache/http`` when a workspace is given, else ``~/.orange/cache/http``."""
+    if workspace_http_cache is not None:
+        return workspace_http_cache
+    return home_paths().cache / "http"
+
+
+class HttpCache:
+    """SQLite response cache (WAL). Timestamps come from :func:`orange_core.clock.utcnow`."""
+
+    FILE_NAME = "literature.sqlite"
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.path = directory / self.FILE_NAME
+        self._lock = threading.Lock()
+        self._conn: sqlite3.Connection | None = None
+
+    def _db(self) -> sqlite3.Connection:
+        if self._conn is None:
+            if not self.directory.is_dir():
+                ensure_private_dir(self.directory)
+            conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30.0)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY, service TEXT NOT NULL,"
+                " method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL,"
+                " body BLOB NOT NULL, fetched_at REAL NOT NULL, expires_at REAL NOT NULL)"
+            )
+            conn.commit()
+            self._conn = conn
+        return self._conn
+
+    def get(
+        self, key: str, *, allow_stale: bool = False, max_age: timedelta | None = None
+    ) -> HttpResponse | None:
+        """Cached response for ``key``; expired entries only with ``allow_stale``; entries older than
+        ``max_age`` never (unless ``allow_stale``)."""
+        with self._lock:
+            row = (
+                self._db()
+                .execute(
+                    "SELECT url, status, headers, body, fetched_at, expires_at FROM responses WHERE key = ?",
+                    (key,),
+                )
+                .fetchone()
+            )
+        if row is None:
+            return None
+        url, status, headers, body, fetched_at, expires_at = row
+        now = utcnow().timestamp()
+        if not allow_stale:
+            if expires_at <= now:
+                return None
+            if max_age is not None and fetched_at < now - max_age.total_seconds():
+                return None
+        return HttpResponse(
+            status=status,
+            content=bytes(body),
+            url=url,
+            headers=json.loads(headers),
+            from_cache=True,
+            fetched_at=datetime.fromtimestamp(fetched_at, tz=UTC),
+        )
+
+    def put(self, key: str, *, service: str, method: str, response: HttpResponse, ttl: timedelta) -> None:
+        now = utcnow().timestamp()
+        headers = {k: v for k, v in response.headers.items() if k == "content-type"}
+        with self._lock:
+            db = self._db()
+            db.execute(
+                "INSERT OR REPLACE INTO responses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    key,
+                    service,
+                    method.upper(),
+                    response.url,
+                    response.status,
+                    json.dumps(headers),
+                    response.content,
+                    now,
+                    now + ttl.total_seconds(),
+                ),
+            )
+            db.commit()
+
+    def clear(self, service: str | None = None) -> int:
+        """Delete cached responses (of one service, or all); returns the number removed."""
+        with self._lock:
+            db = self._db()
+            cur = db.execute(
+                "DELETE FROM responses" + (" WHERE service = ?" if service else ""),
+                (service,) if service else (),
+            )
+            db.commit()
+            return cur.rowcount
+
+    def purge_expired(self) -> int:
+        with self._lock:
+            db = self._db()
+            cur = db.execute("DELETE FROM responses WHERE expires_at <= ?", (utcnow().timestamp(),))
+            db.commit()
+            return cur.rowcount
+
+    def count(self) -> int:
+        with self._lock:
+            return int(self._db().execute("SELECT COUNT(*) FROM responses").fetchone()[0])
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+
+# ============================================================================================
+# OpenAlex credits
+# ============================================================================================
+
+
+class OpenAlexDayUsage(BaseModel):
+    """OpenAlex usage of one UTC day for one account (``anonymous`` = shared per-IP budget, ``key``)."""
+
+    day: str
+    account: str
+    requests: int = 0
+    credits_used: int = 0
+    cost_usd: float = 0.0
+    remaining: int | None = None
+    """Credits left today according to the last response (``x-ratelimit-remaining``)."""
+    limit: int | None = None
+    """Daily credit budget (``x-ratelimit-limit``): 1000 keyless, 10000 with a free key."""
+    updated_at: datetime | None = None
+
+
+def _int_header(headers: Mapping[str, str], name: str) -> int | None:
+    value = headers.get(name)
+    if value is None:
+        return None
+    try:
+        return int(float(value))
+    except ValueError:
+        return None
+
+
+class OpenAlexUsageStore:
+    """Per-day OpenAlex credit usage persisted in ``~/.orange/cache/openalex_usage.json`` (file-locked)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path
+
+    @property
+    def path(self) -> Path:
+        if self._path is None:
+            hp = home_paths()
+            hp.ensure(hp.cache)
+            self._path = hp.cache / "openalex_usage.json"
+        return self._path
+
+    def _lock(self) -> filelock.FileLock:
+        return filelock.FileLock(str(self.path) + ".lock", timeout=10)
+
+    def _read(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, UnicodeDecodeError):
+            return {"version": 1, "days": {}}
+        if not isinstance(data, dict) or not isinstance(data.get("days"), dict):
+            return {"version": 1, "days": {}}
+        return data
+
+    def _write(self, data: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".openalex_usage.", suffix=".tmp", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=1, sort_keys=True)
+            os.replace(tmp, self.path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def _update(
+        self, account: str, now: datetime, fn: Callable[[OpenAlexDayUsage], None]
+    ) -> OpenAlexDayUsage:
+        day = now.astimezone(UTC).date().isoformat()
+        with self._lock():
+            data = self._read()
+            days: dict[str, Any] = data["days"]
+            raw = (days.get(day) or {}).get(account)
+            usage = (
+                OpenAlexDayUsage.model_validate(raw)
+                if isinstance(raw, dict)
+                else OpenAlexDayUsage(day=day, account=account)
+            )
+            fn(usage)
+            usage.updated_at = now
+            days.setdefault(day, {})[account] = usage.model_dump(mode="json")
+            for old in sorted(days)[:-_USAGE_KEEP_DAYS]:
+                days.pop(old, None)
+            self._write(data)
+        return usage
+
+    def record(
+        self, headers: Mapping[str, str], *, account: str, now: datetime | None = None
+    ) -> OpenAlexDayUsage:
+        """Add one request's ``x-ratelimit-*`` headers to today's usage."""
+
+        def apply(u: OpenAlexDayUsage) -> None:
+            u.requests += 1
+            u.credits_used += _int_header(headers, "x-ratelimit-credits-used") or 0
+            try:
+                u.cost_usd = round(u.cost_usd + float(headers.get("x-ratelimit-cost-usd") or 0.0), 6)
+            except ValueError:
+                pass
+            remaining = _int_header(headers, "x-ratelimit-remaining")
+            if remaining is not None:
+                u.remaining = remaining
+            limit = _int_header(headers, "x-ratelimit-limit")
+            if limit is not None:
+                u.limit = limit
+
+        return self._update(account, now or utcnow(), apply)
+
+    def mark_exhausted(self, *, account: str, now: datetime | None = None) -> OpenAlexDayUsage:
+        def apply(u: OpenAlexDayUsage) -> None:
+            u.remaining = 0
+
+        return self._update(account, now or utcnow(), apply)
+
+    def today(self, *, account: str, now: datetime | None = None) -> OpenAlexDayUsage | None:
+        day = (now or utcnow()).astimezone(UTC).date().isoformat()
+        raw = (self._read()["days"].get(day) or {}).get(account)
+        return OpenAlexDayUsage.model_validate(raw) if isinstance(raw, dict) else None
+
+    def remaining(self, *, account: str, now: datetime | None = None) -> int | None:
+        """Credits left today (``None`` until today's first OpenAlex response was seen)."""
+        usage = self.today(account=account, now=now)
+        return usage.remaining if usage else None
+
+    def history(self) -> list[OpenAlexDayUsage]:
+        out = []
+        for _day, accounts in sorted(self._read()["days"].items()):
+            for raw in (accounts or {}).values():
+                if isinstance(raw, dict):
+                    out.append(OpenAlexDayUsage.model_validate(raw))
+        return out
+
+
+# ============================================================================================
+# client
+# ============================================================================================
+
+
+def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
+    """Seconds to wait from a ``Retry-After`` value (delta-seconds or HTTP date); ``None`` if absent/invalid."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - (now or utcnow())).total_seconds())
+
+
+def _retry_after_of(resp: httpx.Response) -> float | None:
+    seconds = parse_retry_after(resp.headers.get("retry-after"))
+    if seconds is not None:
+        return seconds
+    if "json" in resp.headers.get("content-type", ""):
+        try:
+            body = resp.json()
+        except ValueError:
+            return None
+        if isinstance(body, dict) and isinstance(body.get("retryAfter"), int | float):
+            return max(0.0, float(body["retryAfter"]))
+    return None
+
+
+def _is_daily_budget(resp: httpx.Response) -> bool:
+    if resp.status_code != 429:
+        return False
+    if resp.headers.get("x-ratelimit-remaining") == "0":
+        return True
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("reason") == "daily_budget"
+
+
+def _error_message(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return resp.text[:300]
+    if isinstance(body, dict):
+        return str(body.get("message") or body.get("error") or body)[:300]
+    return str(body)[:300]
+
+
+def _is_anubis(resp: httpx.Response) -> bool:
+    if "html" not in resp.headers.get("content-type", ""):
+        return False
+    return "anubis" in resp.text[:20000].lower() or "not a bot" in resp.text[:20000].lower()
+
+
+class LiteratureHttp:
+    """Shared, polite HTTP client for all literature services (see the module docstring)."""
+
+    def __init__(
+        self,
+        *,
+        client: httpx.AsyncClient | None = None,
+        mailto: str | None = None,
+        cache_dir: Path | None = None,
+        use_cache: bool = True,
+        offline: bool = False,
+        ttl: Mapping[str, timedelta] | None = None,
+        limiters: RateLimiterRegistry | None = None,
+        sleep: Sleep | None = None,
+        max_retries: int = 3,
+        max_retry_after: float = 60.0,
+        backoff_base: float = 1.0,
+        usage_store: OpenAlexUsageStore | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        self._client = client
+        self._owns_client = client is None
+        self._timeout = timeout
+        self.mailto = mailto or None
+        self.offline = offline
+        self.cache: HttpCache | None = HttpCache(cache_dir or default_cache_dir()) if use_cache else None
+        self.ttl = {**DEFAULT_TTL, **(ttl or {})}
+        self.limiters = limiters or global_rate_limiters()
+        self._sleep: Sleep = sleep or asyncio.sleep
+        self.max_retries = max(0, max_retries)
+        self.max_retry_after = max_retry_after
+        self.backoff_base = backoff_base
+        self.usage = usage_store or OpenAlexUsageStore()
+
+    # --- lifecycle ----------------------------------------------------------------------------
+    @property
+    def client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=self._timeout, follow_redirects=True)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and self._owns_client:
+            await self._client.aclose()
+            self._client = None
+        if self.cache is not None:
+            self.cache.close()
+
+    async def __aenter__(self) -> LiteratureHttp:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    # --- properties ---------------------------------------------------------------------------
+    @property
+    def user_agent(self) -> str:
+        return user_agent(self.mailto)
+
+    @property
+    def is_offline(self) -> bool:
+        return self.offline or _FORCE_OFFLINE.get()
+
+    def bucket_for(self, service: str) -> str:
+        if service == "crossref":
+            return "crossref_polite" if self.mailto else "crossref_public"
+        return service
+
+    def openalex_remaining_credits(self, *, keyed: bool = False) -> int | None:
+        """Credits left today for the anonymous (per-IP) or keyed budget; ``None`` if unknown."""
+        return self.usage.remaining(account="key" if keyed else "anonymous")
+
+    def openalex_usage(self, *, keyed: bool = False) -> OpenAlexDayUsage | None:
+        return self.usage.today(account="key" if keyed else "anonymous")
+
+    # --- requests -----------------------------------------------------------------------------
+    async def request(
+        self,
+        service: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+        method: str = "GET",
+        bucket: str | None = None,
+        ttl: timedelta | None = None,
+        max_age: timedelta | None = None,
+        cache: bool = True,
+        expected_credits: int = 0,
+    ) -> HttpResponse:
+        """Send (or serve from cache) one request.
+
+        Returns 2xx and other 4xx responses (callers interpret 400/404). Raises
+        :class:`SourceAuthFailed` (401), :class:`SourceBlocked` (403, bot walls),
+        :class:`SourceRateLimited` / :class:`CreditsExhausted` (429 after retries, daily budget) and
+        :class:`SourceUnavailable` (5xx / network errors after retries), :class:`OfflineCacheMiss`.
+
+        ``ttl`` sets the freshness of the stored response (default per service); ``max_age`` refuses
+        cached entries older than that (e.g. retraction checks want answers from the last day).
+        """
+        if service not in SERVICES:
+            raise ValueError(f"unknown literature service {service!r}")
+        query: dict[str, Any] = {k: v for k, v in (params or {}).items() if v is not None}
+        shown = public_url(url, query)
+        key = cache_key(method, url, query)
+        offline = self.is_offline
+        if cache and self.cache is not None:
+            hit = self.cache.get(key, allow_stale=offline, max_age=max_age)
+            if hit is not None:
+                log.debug("literature cache hit: %s", shown)
+                return hit
+        if offline:
+            raise OfflineCacheMiss(
+                f"offline and not cached: {shown}", details={"source": service, "url": shown}
+            )
+        send_headers = {"User-Agent": self.user_agent, **(headers or {})}
+        account = "key" if any(h.lower() == "authorization" for h in send_headers) else "anonymous"
+        if service == "openalex" and expected_credits > 0:
+            remaining = self.usage.remaining(account=account)
+            if remaining is not None and remaining < expected_credits:
+                raise CreditsExhausted(
+                    "OpenAlex daily credits are used up",
+                    details={"source": service, "remaining": remaining, "needed": expected_credits},
+                )
+        limiter = self.limiters.get(bucket or self.bucket_for(service))
+        resp = await self._send(service, method, url, query, send_headers, limiter, account, shown)
+        result = HttpResponse(
+            status=resp.status_code,
+            content=resp.content,
+            url=shown,
+            headers={k.lower(): v for k, v in resp.headers.items()},
+        )
+        self._raise_for_status(service, resp, shown)
+        if cache and self.cache is not None and resp.status_code in _CACHEABLE_STATUSES:
+            life = (
+                NEGATIVE_TTL if resp.status_code == 404 else (ttl or self.ttl.get(service, timedelta(days=1)))
+            )
+            self.cache.put(key, service=service, method=method, response=result, ttl=life)
+        return result
+
+    async def _send(
+        self,
+        service: str,
+        method: str,
+        url: str,
+        params: dict[str, Any],
+        headers: dict[str, str],
+        limiter: RateLimiter,
+        account: str,
+        shown: str,
+    ) -> httpx.Response:
+        attempt = 0
+        while True:
+            await limiter.acquire(self._sleep)
+            try:
+                log.debug("literature request %s %s", method, shown)
+                resp = await self.client.request(method, url, params=params, headers=headers)
+            except httpx.RequestError as exc:  # transport, decoding (broken gzip), too many redirects
+                if attempt >= self.max_retries:
+                    raise SourceUnavailable(
+                        f"{service} unreachable: {type(exc).__name__}",
+                        details={"source": service, "url": shown, "error": type(exc).__name__},
+                    ) from exc
+                delay = self._backoff(attempt)
+                attempt += 1
+                await self._sleep(delay)
+                continue
+            if service == "openalex" and any(k.startswith("x-ratelimit-") for k in resp.headers):
+                self.usage.record(resp.headers, account=account)
+            if service == "openalex" and _is_daily_budget(resp):
+                self.usage.mark_exhausted(account=account)
+                raise CreditsExhausted(
+                    "OpenAlex daily credits are used up",
+                    details={"source": service, "url": shown, "account": account},
+                )
+            if resp.status_code not in _RETRY_STATUSES:
+                return resp
+            retry_after = _retry_after_of(resp)
+            if attempt >= self.max_retries:
+                return resp
+            if retry_after is not None and retry_after > self.max_retry_after:
+                return resp
+            delay = retry_after if retry_after is not None else self._backoff(attempt)
+            log.info("%s answered %s; retrying in %.1fs", service, resp.status_code, delay)
+            attempt += 1
+            await self._sleep(delay)
+
+    def _backoff(self, attempt: int) -> float:
+        return min(self.backoff_base * (2**attempt), 30.0)
+
+    @staticmethod
+    def _raise_for_status(service: str, resp: httpx.Response, shown: str) -> None:
+        status = resp.status_code
+        details: dict[str, Any] = {"source": service, "url": shown, "status": status}
+        if status == 202 and _is_anubis(resp):
+            raise SourceBlocked(f"{service} answered with a bot challenge", details=details)
+        if status == 401:
+            raise SourceAuthFailed(
+                f"{service} rejected the credentials: {_error_message(resp)}", details=details
+            )
+        if status == 403:
+            raise SourceBlocked(f"{service} refused the request: {_error_message(resp)}", details=details)
+        if status == 429:
+            retry_after = _retry_after_of(resp)
+            if retry_after is not None:
+                details["retry_after"] = retry_after
+            raise SourceRateLimited(f"{service} rate limit: {_error_message(resp)}", details=details)
+        if status >= 500:
+            retry_after = _retry_after_of(resp)
+            if retry_after is not None:
+                details["retry_after"] = retry_after
+            raise SourceUnavailable(f"{service} server error {status}", details=details)
+        content_type = resp.headers.get("content-type", "").lower()
+        if "html" in content_type and (200 <= status < 300 or status == 404):
+            # No service answers with HTML: this is a proxy / captive portal page, not data (and not
+            # a "no such work" answer either). Never parsed, never cached.
+            details["content_type"] = content_type
+            raise SourceUnavailable(f"{service} returned an HTML page instead of data", details=details)

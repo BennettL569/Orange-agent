@@ -1,0 +1,95 @@
+# Tier-class profile tier/ccf-c-ai-ml-conf — Orange-authored empirical profile, not an official standard.
+# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+id: tier/ccf-c-ai-ml-conf
+kind: tier
+profile_version: 2026.11.1
+name:
+  en: CCF-C AI / machine-learning conference (tier class)
+  zh: CCF-C 类人工智能/机器学习会议（等级类）
+venue_type: conference
+discipline: cs
+systems:
+  ccf:
+    tier: C
+    edition: 7th edition (2026)
+    source: https://www.ccf.org.cn/Academic_Evaluation/By_category/
+    retrieved_at: '2026-11-27'
+scope:
+  summary:
+    en: International AI and machine-learning conferences on the CCF C list, including many regional and specialised
+      venues. Incremental but correct methods, careful applications of ML to a new problem, and well-executed empirical
+      studies fit here.
+    zh: CCF C 类的国际人工智能与机器学习会议，包括不少区域性和专题性会议。增量但正确的方法、把机器学习认真用到新问题上的工作、执行扎实的实证研究都适合投这一档。
+  url: null
+  topics:
+  - machine learning
+  - deep learning
+  - representation learning
+  - reinforcement learning
+  - generative models
+  - learning theory
+  - optimization for machine learning
+  - computer vision
+  - natural language processing
+  - probabilistic methods
+  - applications of machine learning
+article_types:
+- full_paper
+- short_paper
+length:
+  notes: Usually about 7-9 content pages plus references (appendices often unlimited); always check the specific
+    call for papers.
+template: null
+languages:
+- en
+review_criteria:
+- id: soundness
+  name:
+    en: Soundness
+    zh: 技术可靠性
+  weight: 0.3
+  description: Claims are supported by correct proofs or well-controlled experiments against strong, recent baselines.
+- id: novelty
+  name:
+    en: Novelty
+    zh: 新颖性
+  weight: 0.3
+  description: Clear difference from the closest prior work in problem, method, data or findings.
+- id: significance
+  name:
+    en: Significance
+    zh: 重要性
+  weight: 0.25
+  description: Likely to influence how the community approaches the problem.
+- id: clarity
+  name:
+    en: Clarity
+    zh: 清晰度
+  weight: 0.15
+  description: Question, method, evaluation protocol and limitations are stated precisely enough to reproduce.
+evidence_bar:
+  N_min: 2
+  S_min: 2
+  E_min: 3
+  requires_experiment: true
+  min_seeds: null
+  notes: A consistent improvement over a reasonable baseline is expected; multiple seeds are good practice.
+weights:
+  N: 0.15
+  S: 0.15
+  F: 0.2
+  V: 0.2
+  C: 0.1
+  E: 0.2
+acceptance_rate: null
+review_cycle: null
+apc: null
+ai_policy: null
+warnings: []
+exemplars: []
+field_provenance: {}
+disclaimer:
+  en: Orange-authored empirical profile, not an official standard. Evidence bars, weights and criteria are estimates
+    for pre-submission self-checks.
+  zh: Orange 编写的经验画像，非官方标准。证据门槛、权重和审稿标准都是用于投稿前自查的估计。
+default_confidence: low

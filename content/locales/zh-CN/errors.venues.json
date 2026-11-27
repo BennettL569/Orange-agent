@@ -1,0 +1,9 @@
+{
+  "errors.venues.not_found": "该期刊/会议画像不存在。",
+  "errors.venues.profile_invalid": "期刊/会议画像文件格式不正确。",
+  "errors.venues.unknown_system": "未知的评价体系。",
+  "errors.venues.invalid_tier": "该评价体系中没有这个等级。",
+  "errors.venues.incomparable_tiers": "不同评价体系的等级之间不能比较高低。",
+  "errors.venues.import_failed": "无法导入该分级目录。",
+  "errors.venues.assessment_failed": "期刊适配判断失败：没有任何评审返回结果。"
+}

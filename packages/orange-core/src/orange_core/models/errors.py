@@ -1,0 +1,147 @@
+"""Error types of the Model Registry (catalog, presets, routing, providers).
+
+Every class has a stable ``code``; localized messages live under ``errors.<code>`` in
+``content/locales/<locale>/errors.models.json``. ``details`` always carries the values those
+messages use as placeholders (``role``, ``provider``, ``model`` …).
+
+Provider-resolution failures subclass :class:`orange_core.runtime_api.ModelUnavailable` so runtimes
+that catch ``ModelUnavailable`` (to try the next fallback model) keep working.
+"""
+
+from __future__ import annotations
+
+from orange_core.errors import ConflictError, NotFoundError, OrangeError, ValidationFailed
+from orange_core.runtime_api import ModelUnavailable
+
+__all__ = [
+    "CatalogInvalid",
+    "FamilyConflict",
+    "InvalidModelRef",
+    "InvalidProviderId",
+    "LocalOnlyViolation",
+    "PanelSingleFamily",
+    "PanelTooSmall",
+    "PanelUnset",
+    "PresetUnknown",
+    "ProviderBaseUrlInvalid",
+    "ProviderBaseUrlMissing",
+    "ProviderDisabled",
+    "ProviderExists",
+    "ProviderKeyMissing",
+    "ProviderNotConfigured",
+    "ProviderNotFound",
+    "RoleUnknown",
+    "RoleUnset",
+    "RoleWithoutModel",
+    "RoutingError",
+]
+
+
+class CatalogInvalid(OrangeError):
+    """``models.json``, ``providers.yaml`` or the user's ``models.toml`` is malformed."""
+
+    code = "models.catalog_invalid"
+    http_status = 500
+
+
+# --- routing ------------------------------------------------------------------------------------
+
+
+class RoutingError(OrangeError):
+    """A role or panel cannot be routed to a model. Subclasses carry the specific code."""
+
+    code = "models.routing_error"
+    http_status = 422
+
+
+class RoleUnset(RoutingError):
+    """No model is configured for the role at any level (task / project / app)."""
+
+    code = "models.role_unset"
+
+
+class RoleUnknown(RoutingError):
+    code = "models.role_unknown"
+
+
+class RoleWithoutModel(RoutingError):
+    """The role does not use an LLM (e.g. ``run_monitor``)."""
+
+    code = "models.role_no_llm"
+
+
+class InvalidModelRef(RoutingError):
+    """A configured value is not ``provider:model``."""
+
+    code = "models.invalid_ref"
+
+
+class PanelUnset(RoutingError):
+    code = "models.panel_unset"
+
+
+class PanelTooSmall(RoutingError):
+    code = "models.panel_too_small"
+
+
+class PanelSingleFamily(RoutingError):
+    """A panel whose members do not come from enough distinct model families."""
+
+    code = "models.panel_single_family"
+
+
+class FamilyConflict(RoutingError):
+    """Two roles that must use different model families (e.g. reviewer vs writer) share one."""
+
+    code = "models.same_family"
+
+
+class LocalOnlyViolation(RoutingError):
+    """The project allows only local models (``[privacy] local_models_only``)."""
+
+    code = "models.local_only"
+
+
+# --- provider resolution (runtime-facing) ---------------------------------------------------------
+
+
+class ProviderNotConfigured(ModelUnavailable):
+    code = "models.provider_not_configured"
+
+
+class ProviderDisabled(ModelUnavailable):
+    code = "models.provider_disabled"
+
+
+class ProviderKeyMissing(ModelUnavailable):
+    code = "models.key_missing"
+
+
+class ProviderBaseUrlMissing(ModelUnavailable):
+    code = "models.base_url_missing"
+
+
+class ProviderBaseUrlInvalid(ModelUnavailable):
+    """The configured base URL is unusable at call time (not http(s), or plain ``http`` to a public
+    host while an API key would be sent)."""
+
+    code = "models.provider_base_url_invalid"
+
+
+# --- provider management ------------------------------------------------------------------------------
+
+
+class PresetUnknown(ValidationFailed):
+    code = "models.preset_unknown"
+
+
+class InvalidProviderId(ValidationFailed):
+    code = "models.invalid_provider_id"
+
+
+class ProviderExists(ConflictError):
+    code = "models.provider_exists"
+
+
+class ProviderNotFound(NotFoundError):
+    code = "models.provider_not_found"

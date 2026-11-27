@@ -1,0 +1,9 @@
+{
+  "errors.venues.not_found": "The venue profile does not exist.",
+  "errors.venues.profile_invalid": "A venue profile file is not valid.",
+  "errors.venues.unknown_system": "The evaluation system is unknown.",
+  "errors.venues.invalid_tier": "The tier does not exist in this evaluation system.",
+  "errors.venues.incomparable_tiers": "Tiers of different evaluation systems cannot be compared.",
+  "errors.venues.import_failed": "The ranking list could not be imported.",
+  "errors.venues.assessment_failed": "The venue assessment failed: no judge returned a result."
+}

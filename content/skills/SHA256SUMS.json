@@ -1,0 +1,10 @@
+{
+  "algorithm": "orange-skill-tree-v1",
+  "schema_version": 1,
+  "skills": {
+    "academic-glossary-zh-en": "e8e66c9b1660bc2efc0e851cd441730b058fc2aed6a4eaa1c0d0e0787b1287b5",
+    "novelty-check": "efd829ac636daa1b4703c6d1f3d91599e2c7fba3d7686551b29bd77696445e51",
+    "research-point-card": "e31f78133d962647ba6db2ae2041587584acc031ddcf8b0af0f2a76d19f1934a",
+    "venue-fit-review": "8a9c3249d65d0c538d34050862da4e6a2253ecbd92ab188f69128ff4b06a5530"
+  }
+}
