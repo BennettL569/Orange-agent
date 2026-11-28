@@ -1,0 +1,178 @@
+# Weekly upstream canary (plan D2: "每周在 CI 里试跑上游的下一个版本，最多每月升级一次，永远不追 main").
+#
+# orange-runtime pins pydantic-ai-slim / pydantic-ai-harness with `==` (and orange-server pins dbos), and
+# `uv lock --upgrade-package` can't move past an exact pin. So, in this job's throwaway checkout only,
+# .github/scripts/canary_relax_pins.py turns those pins into `>=`, then uv re-locks ONLY
+# pydantic-ai-slim + pydantic-ai-harness (and whatever they strictly require) to the newest releases
+# that are at least 7 days old, installs that trial lock and runs the AgentRuntime contract tests (P0-3)
+# plus the rest of the orange-runtime suite. Nothing leaves the job: the token is read-only, credentials
+# are not persisted, nothing is committed or pushed. A failure here is an early warning for the next
+# monthly upgrade, not a broken build (continue-on-error); read the job summary. Policy: docs/dev/CI.md.
+name: upstream-canary
+
+on:
+  schedule:
+    - cron: "41 1 * * 1" # Mondays 01:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-canary
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  canary:
+    name: next pydantic-ai-slim + harness (7-day delay)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false # never cache an environment built from a trial lock
+
+      - name: Locked versions
+        id: before
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import tomllib
+          watched = ("pydantic-ai-slim", "pydantic-ai-harness", "pydantic-graph", "dbos")
+          lock = tomllib.load(open("uv.lock", "rb"))
+          pins = {p["name"]: p["version"] for p in lock["package"] if p["name"] in watched}
+          print("pins=" + " ".join(f"{n}=={pins.get(n, '-')}" for n in watched))
+          EOF
+
+      - name: Newest upstream releases on PyPI (for the report)
+        id: pypi
+        continue-on-error: true
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, urllib.request
+          out = []
+          for name in ("pydantic-ai-slim", "pydantic-ai-harness"):
+              req = urllib.request.Request(f"https://pypi.org/pypi/{name}/json", headers={"User-Agent": "orange-upstream-canary"})
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.load(resp)
+              version = data["info"]["version"]
+              uploaded = min(f["upload_time_iso_8601"] for f in data["releases"][version])[:10]
+              out.append(f"{name} {version} ({uploaded})")
+          print("latest=" + ", ".join(out))
+          EOF
+
+      # Exact `==` pins would make the trial lock a no-op every week; relax them in this checkout only.
+      - name: Relax the exact upstream pins (throwaway checkout)
+        id: relax
+        run: python3 .github/scripts/canary_relax_pins.py
+
+      - name: Trial lock (newest upstream releases older than 7 days; never committed)
+        id: lock
+        if: steps.relax.outcome == 'success'
+        run: |
+          cutoff="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          echo "cutoff=$cutoff" >> "$GITHUB_OUTPUT"
+          uv lock \
+            --upgrade-package pydantic-ai-slim \
+            --upgrade-package pydantic-ai-harness \
+            --exclude-newer "$cutoff"
+          git diff --stat -- uv.lock packages/orange-runtime/pyproject.toml packages/orange-server/pyproject.toml
+          git diff -- uv.lock packages/orange-runtime/pyproject.toml packages/orange-server/pyproject.toml > canary.diff || true
+
+      - name: Candidate versions
+        id: after
+        if: steps.lock.outcome == 'success'
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import tomllib
+          watched = ("pydantic-ai-slim", "pydantic-ai-harness", "pydantic-graph", "dbos")
+          lock = tomllib.load(open("uv.lock", "rb"))
+          pins = {p["name"]: p["version"] for p in lock["package"] if p["name"] in watched}
+          print("pins=" + " ".join(f"{n}=={pins.get(n, '-')}" for n in watched))
+          EOF
+
+      - name: Install the trial environment
+        id: sync
+        if: steps.after.outcome == 'success' && steps.after.outputs.pins != steps.before.outputs.pins
+        run: uv sync --all-packages --frozen
+
+      - name: AgentRuntime contract tests (P0-3)
+        id: contract
+        if: steps.sync.outcome == 'success'
+        run: uv run --frozen pytest packages/orange-runtime/tests/contract -v
+
+      - name: orange-runtime suite + import boundaries
+        id: runtime
+        if: always() && steps.sync.outcome == 'success'
+        run: |
+          uv run --frozen pytest packages/orange-runtime/tests -m "not slow and not live" -q
+          uv run --frozen lint-imports
+
+      - name: Report
+        if: always()
+        env:
+          CUTOFF: ${{ steps.lock.outputs.cutoff }}
+          BEFORE: ${{ steps.before.outputs.pins }}
+          AFTER: ${{ steps.after.outputs.pins }}
+          LATEST: ${{ steps.pypi.outputs.latest }}
+          RELAX: ${{ steps.relax.outcome }}
+          LOCK: ${{ steps.lock.outcome }}
+          CONTRACT: ${{ steps.contract.outcome }}
+          RUNTIME: ${{ steps.runtime.outcome }}
+        run: |
+          {
+            echo "## Upstream canary (plan D2)"
+            echo
+            echo "Release cutoff (now - 7 days): \`${CUTOFF:-?}\`; newest on PyPI: ${LATEST:-unknown}"
+            echo
+            echo "| | pins |"
+            echo "|---|---|"
+            echo "| locked (uv.lock) | \`${BEFORE:-?}\` |"
+            echo "| candidate | \`${AFTER:-(no trial lock)}\` |"
+            echo
+            if [[ "$RELAX" != "success" ]]; then
+              echo "**Blocked by the exact pin**: .github/scripts/canary_relax_pins.py could not relax the \`==\` pins"
+              echo "(see its log; the pyproject format probably changed), so no newer release could be tried."
+            elif [[ "$LOCK" != "success" ]]; then
+              echo "**Trial lock failed**: the newest releases do not resolve together with Orange's other constraints."
+            elif [[ "$AFTER" == "$BEFORE" ]]; then
+              echo "No release newer than the locked pair is at least 7 days old (pins relaxed, re-locked with the"
+              echo "cutoff above): nothing to try this week."
+            else
+              echo "| check | result |"
+              echo "|---|---|"
+              echo "| runtime contract tests | ${CONTRACT} |"
+              echo "| orange-runtime suite + lint-imports | ${RUNTIME} |"
+              echo
+              if [[ "$CONTRACT" == "success" && "$RUNTIME" == "success" ]]; then
+                echo "Candidate looks safe for the next monthly paired upgrade (bump the \`==\` pins to these versions)."
+              else
+                echo "**Candidate breaks Orange**: fix the adapter in orange-runtime before the monthly upgrade."
+              fi
+            fi
+            echo
+            echo "Nothing was committed or pushed; the trial diff (uv.lock + relaxed pyproject pins) is attached as an artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload trial diff
+        if: always() && steps.lock.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canary-diff
+          path: canary.diff
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,195 @@
+# Weekly full eval (plan §5.14 "另外每周跑一次全量评测"): every gold set under the REAL runtime with the
+# live literature APIs: `uv run python evals/run.py all --runtime real`. This is the run that measures
+# prompts and model defaults. The PR regression gate (ci.yml eval-gate) uses the demo runtime, which
+# never compares LLM-judged metrics.
+#
+#   * Models: the repository variable ORANGE_EVALS_CONFIG_TOML (the run's ~/.orange/config.toml: providers,
+#     routing, judge panel; no keys). Keys: repository secrets ORANGE_SECRET_<PROVIDER ID>, listed below.
+#     Missing configuration or a missing key for a routed provider skips the run (green, with a notice).
+#   * Monthly eval budget guard: what earlier runs this month spent (their ledger.json) plus an estimate for
+#     this run must fit ORANGE_EVALS_MONTHLY_BUDGET_CNY, otherwise the run is skipped. It fails closed.
+#   * Baseline: the summary.json of the newest full run on the default branch (--baseline, tolerance
+#     ORANGE_EVALS_TOLERANCE). A dispatch on another branch compares that branch with it.
+#   * Archive: summary.json + ledger.json (artifact evals-weekly-summary, 90 days). The run is red only when
+#     it broke (no summary, a set errored) or a gated metric regressed against the baseline.
+#   * Literature: anonymous polite use under orange_core.literature.http's rate limits; one run at a time.
+#
+# Secrets reach only the eval step (the preflight step sees "is it set", never a value); the token is
+# read-only (contents + actions: read) and checkouts do not persist credentials. Setup and policy:
+# docs/dev/CI.md §2.
+name: evals-weekly
+
+on:
+  schedule:
+    - cron: "17 2 * * 6" # Saturdays 02:17 UTC = 10:17 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check the configuration, keys and budget; do not run the evals"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-weekly
+  cancel-in-progress: false # never cancel a paid run; a newer one waits
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  evals:
+    name: full eval (real runtime, live literature)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read # budget guard + baseline: list this workflow's earlier runs, download their ledger artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Helper self-test
+        run: python3 .github/scripts/evals_weekly.py --self-test
+
+      # One HAS_/value pair per cloud provider preset of content/catalog/providers.yaml (Orange's default key
+      # id is the provider id). evals_weekly.py --self-test checks that both lists name the same secrets.
+      - name: Model configuration and provider keys
+        id: preflight
+        env:
+          CONFIG_TOML: ${{ vars.ORANGE_EVALS_CONFIG_TOML }}
+          HAS_ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI != '' }}
+          HAS_ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC != '' }}
+          HAS_ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE != '' }}
+          HAS_ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK != '' }}
+          HAS_ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT != '' }}
+          HAS_ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE != '' }}
+          HAS_ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI != '' }}
+          HAS_ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX != '' }}
+          HAS_ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE != '' }}
+          HAS_ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW != '' }}
+          HAS_ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER != '' }}
+          HAS_ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI != '' }}
+          HAS_ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL != '' }}
+        run: |
+          home="$RUNNER_TEMP/orange-home"
+          mkdir -p "$home"
+          if [[ -n "$CONFIG_TOML" ]]; then
+            printf '%s\n' "$CONFIG_TOML" > "$home/config.toml"
+          fi
+          python3 .github/scripts/evals_weekly.py preflight --config "$home/config.toml"
+
+      - name: Monthly eval budget guard and baseline
+        id: budget
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MONTHLY_BUDGET_CNY: ${{ vars.ORANGE_EVALS_MONTHLY_BUDGET_CNY }}
+          RUN_ESTIMATE_CNY: ${{ vars.ORANGE_EVALS_RUN_ESTIMATE_CNY }}
+          USD_TO_CNY: ${{ vars.ORANGE_EVALS_USD_TO_CNY }}
+          TOLERANCE: ${{ vars.ORANGE_EVALS_TOLERANCE }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(budget --out-dir "$RUNNER_TEMP/evals-baseline")
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          python3 .github/scripts/evals_weekly.py "${args[@]}"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: steps.budget.outputs.run == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        if: steps.budget.outputs.run == 'true'
+        run: uv sync --all-packages --frozen
+
+      # From here on the run may spend money: if it leaves no ledger (cancelled, timed out, runner lost),
+      # the next budget guard charges it the estimate.
+      - name: Mark the paid run as started (budget ledger)
+        if: steps.budget.outputs.run == 'true'
+        env:
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evals-started"
+          printf '{"run_id": "%s", "started": "%s", "estimate_usd": "%s"}\n' \
+            "$GITHUB_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ESTIMATE_USD" > "$RUNNER_TEMP/evals-started/started.json"
+
+      - name: Upload the started marker
+        if: steps.budget.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-weekly-started
+          path: ${{ runner.temp }}/evals-started/started.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Full eval run (real runtime, live literature)
+        id: evals
+        if: steps.budget.outputs.run == 'true'
+        timeout-minutes: 150
+        env:
+          ORANGE_HOME: ${{ runner.temp }}/orange-home
+          ORANGE_SECRETS_BACKEND: memory # keys come only from the ORANGE_SECRET_* overrides below
+          BASELINE: ${{ steps.budget.outputs.baseline }}
+          TOLERANCE: ${{ steps.budget.outputs.tolerance }}
+          ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI }}
+          ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC }}
+          ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE }}
+          ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK }}
+          ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT }}
+          ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE }}
+          ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI }}
+          ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX }}
+          ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE }}
+          ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW }}
+          ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER }}
+          ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI }}
+          ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL }}
+        run: |
+          args=(all --runtime real --out "$RUNNER_TEMP/evals-weekly")
+          if [[ -n "$BASELINE" ]]; then args+=(--baseline "$BASELINE" --tolerance "$TOLERANCE"); fi
+          # evals/run.py exits 1 for any failing absolute gate as well (the known state, annotated by the
+          # harness); the verdict is the report step's. Never abort before it runs.
+          rc=0
+          uv run --frozen python evals/run.py "${args[@]}" || rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Report, ledger and verdict
+        if: always() && steps.budget.outputs.run == 'true' && steps.evals.outcome != 'skipped'
+        env:
+          HARNESS_EXIT: ${{ steps.evals.outputs.exit }}
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+          SPENT_USD: ${{ steps.budget.outputs.spent_usd }}
+          BUDGET_USD: ${{ steps.budget.outputs.budget_usd }}
+          USD_TO_CNY: ${{ steps.budget.outputs.usd_to_cny }}
+          BASELINE_RUN: ${{ steps.budget.outputs.baseline_run }}
+          BASELINE_URL: ${{ steps.budget.outputs.baseline_url }}
+        run: |
+          python3 .github/scripts/evals_weekly.py report \
+            --results "$RUNNER_TEMP/evals-weekly" --archive "$RUNNER_TEMP/evals-archive" \
+            --harness-exit "$HARNESS_EXIT" --estimate-usd "$ESTIMATE_USD" --spent-usd "$SPENT_USD" \
+            --budget-usd "$BUDGET_USD" --usd-to-cny "$USD_TO_CNY" \
+            --baseline-run "$BASELINE_RUN" --baseline-url "$BASELINE_URL"
+
+      # summary.json (the next run's baseline) + ledger.json (the budget guard's record). The per-item
+      # reports are not uploaded: they quote gold items, incl. fabricated references (evals/README.md).
+      - name: Archive summary.json and the ledger
+        if: always() && steps.budget.outputs.run == 'true' && steps.evals.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-weekly-summary
+          path: ${{ runner.temp }}/evals-archive/
+          if-no-files-found: error
+          retention-days: 90

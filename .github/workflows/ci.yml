@@ -1,0 +1,253 @@
+# CI gate: the same checks as scripts/check_all.sh. Policy and details: docs/dev/CI.md.
+#   python      ubuntu + macOS: lock check, frozen hash-locked install, ruff, import boundaries (§5.15),
+#               i18n catalogs (§5.13), dependency + vendored-code licenses (D12, D1'), fast tests (§5.14)
+#   web         Node + pnpm from web/package.json: frozen install, typecheck, lint, test, build, licenses
+#   eval-gate   PRs that touch prompts / skills / scoring / model defaults: offline eval suite (demo runtime)
+#               on the PR and its base; fails only when the PR is worse than the base (§5.14). It checks the
+#               rule-based gates and the harness; LLM-judged metrics are not compared, so it does not
+#               evaluate prompts (that is evals-weekly.yml, real models)
+#
+# Supply chain (§5.16): every action is pinned by full commit SHA (tag in the trailing comment), and
+# all pinned releases are older than the uv.lock `exclude-newer` cutoff. Dependabot proposes action
+# bumps monthly with a 7-day cooldown (.github/dependabot.yml). The workflow token is read-only and
+# checkouts do not persist credentials.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Bump together with the monthly dependency upgrade (docs/dev/CI.md). scripts/check_all.sh reads these.
+  UV_VERSION: "0.13.9"
+  NODE_VERSION: "24.22.3"
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  python:
+    name: python (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: uv.lock is up to date with pyproject.toml
+        run: uv lock --check
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        run: uv sync --all-packages --frozen
+
+      - name: Ruff
+        run: uv run --frozen ruff check .
+
+      - name: Import boundaries (lint-imports)
+        run: uv run --frozen lint-imports
+
+      - name: i18n catalogs
+        run: uv run --frozen python -m orange_core.i18n.check --error-codes
+
+      - name: Gate self-tests (license policy table, eval-gate decision, weekly-eval helper)
+        run: |
+          uv run --frozen python scripts/check_licenses.py --self-test
+          uv run --frozen python .github/scripts/eval_gate.py --self-test
+          uv run --frozen python .github/scripts/evals_weekly.py --self-test
+
+      # Also judges the locked packages that are not installed on this OS (Windows-only, Python-3.11-only)
+      # from PyPI metadata for the exact locked version.
+      - name: Licenses (python dependencies + vendored / ported material)
+        env:
+          REPORT: license-report-python-${{ matrix.os }}.json
+        run: uv run --frozen python scripts/check_licenses.py --only python --json "$REPORT"
+
+      - name: Tests (not slow, not live)
+        run: uv run --frozen pytest -m "not slow and not live" -q
+
+      - name: Upload license report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-report-python-${{ matrix.os }}
+          path: license-report-python-${{ matrix.os }}.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm version comes from "packageManager" in web/package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install (frozen lockfile)
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm --dir web typecheck
+
+      - name: Lint
+        run: pnpm --dir web lint
+
+      - name: Test
+        run: pnpm --dir web test
+
+      - name: Build (the mock backend must never ship)
+        run: |
+          env -u VITE_ORANGE_MOCK pnpm --dir web build
+          if grep -rqsE "createMockBackend|orange\.mock" web/app/dist; then
+            echo "::error title=Web build::the production build contains the mock backend"
+            exit 1
+          fi
+
+      - name: Licenses (web dependencies)
+        run: python3 scripts/check_licenses.py --only web --require-web --json license-report-web.json
+
+      - name: Upload license report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-report-web
+          path: license-report-web.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Plan §5.14 regression gate: a PR that changes prompts (content/prompts or inline prompt text in
+  # Python), skills, scoring rules, model defaults or the code the gold sets measure runs the gold-set
+  # evals offline (recorded literature fixtures of all three literature sets, demo runtime: no LLM, no
+  # network, no cost) on the PR and on its base commit. It fails only when the PR is worse than the base:
+  # a regression, a gate that passed on the base, or a set that ran on the base
+  # (.github/scripts/eval_gate.py). Failures that the base has too and results the harness could not
+  # compare (baseline_not_compared) are warnings. The demo runtime's LLM outputs are scripted, so the
+  # LLM-judged metrics are never compared: a prompt change is NOT evaluated here, only the rule-based
+  # gates (citation gate, retrieval recall@10) and the harness plumbing are. Real-model evaluation:
+  # evals-weekly.yml (weekly, or dispatched on a branch). Details: docs/dev/CI.md.
+  eval-gate:
+    name: regression gate (§5.14)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Did this PR touch gated content?
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Prompt text lives in content/prompts and inline in Python (explore/services.py, venues/assess.py,
+          # orange_runtime chat/runtime, the server's orchestrator instructions); explore/, literature/
+          # and questions/ are what the gold sets measure.
+          core='packages/orange-core/src/orange_core'
+          gated="^(content/(prompts|skills|catalog|kb-venues)/"
+          gated+="|${core}/(prompts\.py|points/scoring\.py|models/(presets|roles|routing|catalog)\.py)"
+          gated+="|${core}/(explore|literature|questions)/|${core}/venues/assess\.py"
+          gated+="|packages/orange-runtime/src/orange_runtime/(chat|runtime)\.py"
+          gated+="|packages/orange-server/src/orange_server/routes/chat\.py"
+          gated+="|evals/|\.github/scripts/eval_gate\.py|\.github/workflows/ci\.yml)"
+          files="$(git diff --name-only "$BASE_SHA"...HEAD | grep -E "$gated" || true)"
+          if [[ -n "$files" ]]; then
+            echo "gated=true" >> "$GITHUB_OUTPUT"
+            { echo "### Regression gate: gated files changed"; echo; echo '```'; echo "$files"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "gated=false" >> "$GITHUB_OUTPUT"
+            echo "Regression gate: no prompt / skill / scoring / model-default change; nothing to evaluate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: steps.changes.outputs.gated == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Baseline evals on the base commit
+        id: baseline
+        if: steps.changes.outputs.gated == 'true'
+        # No baseline (base can't be installed, harness crashes) just means nothing is enforced.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          out="$RUNNER_TEMP/evals-base"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          if [[ ! -f "$RUNNER_TEMP/base/evals/run.py" ]]; then
+            echo "::notice title=Regression gate::base commit has no eval harness; nothing to compare with"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/base"
+          uv sync --all-packages --frozen
+          # Its exit code says whether main meets the absolute gates; only the summary matters here.
+          rc=0
+          uv run --frozen python evals/run.py all --runtime demo --offline --quiet --out "$out" || rc=$?
+          echo "base evals/run.py exit code: $rc"
+          summary="$(find "$out" -name summary.json -print -quit 2>/dev/null || true)"
+          if [[ -n "$summary" ]]; then
+            echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Regression gate::base run produced no summary.json; nothing to compare with"
+          fi
+
+      - name: Evals on this PR (fail only when worse than the base)
+        if: steps.changes.outputs.gated == 'true'
+        env:
+          BASELINE: ${{ steps.baseline.outputs.summary }}
+        run: |
+          if [[ ! -f evals/run.py ]]; then
+            echo "::warning title=Regression gate::no eval harness (evals/run.py); §5.14 gate not enforced"
+            exit 0
+          fi
+          uv sync --all-packages --frozen
+          out="$RUNNER_TEMP/evals-pr"
+          args=(all --runtime demo --offline --out "$out")
+          if [[ -n "$BASELINE" ]]; then args+=(--baseline "$BASELINE"); fi
+          # evals/run.py exits 1 for any failing gate, including ones the base fails too; the decision
+          # (regressions vs. the base only) is made by eval_gate.py below. Never abort before it runs.
+          rc=0
+          uv run --frozen python evals/run.py "${args[@]}" || rc=$?
+          report="$(find "$out" -name summary.md -print -quit 2>/dev/null || true)"
+          pr_summary="$(find "$out" -name summary.json -print -quit 2>/dev/null || true)"
+          if [[ -n "$report" ]]; then
+            { echo "<details><summary>Eval report (this PR)</summary>"; echo; cat "$report"; echo; echo "</details>"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 .github/scripts/eval_gate.py --pr "$pr_summary" --base "$BASELINE" --harness-exit "$rc"

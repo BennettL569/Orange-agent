@@ -1,0 +1,58 @@
+# Nightly: the slow tests that CI skips (plan §5.14): DBOS crash recovery (P0-2), multi-process event
+# store, server lifecycle with real subprocesses. Manual runs can also run the live tests, which hit the
+# real literature APIs (no LLM keys; never on a schedule). Policy: docs/dev/CI.md.
+name: nightly
+
+on:
+  schedule:
+    - cron: "23 18 * * *" # 18:23 UTC = 02:23 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      live:
+        description: "Also run the live tests (ORANGE_LIVE_TESTS=1: real OpenAlex / Crossref / arXiv calls)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  slow-tests:
+    name: slow tests (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        run: uv sync --all-packages --frozen
+
+      - name: Slow tests (DBOS crash recovery, subprocess servers)
+        run: uv run --frozen pytest -m "slow and not live" -v
+
+      - name: Live tests (manual runs only)
+        if: github.event_name == 'workflow_dispatch' && inputs.live
+        env:
+          ORANGE_LIVE_TESTS: "1"
+        run: uv run --frozen pytest -m live -v

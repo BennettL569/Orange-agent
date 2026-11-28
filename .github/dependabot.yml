@@ -1,0 +1,17 @@
+# Dependabot only bumps the SHA-pinned GitHub Actions (plan §5.16): monthly, grouped into one PR,
+# and only releases that are at least 7 days old (cooldown). Python and web dependencies are NOT
+# managed here: they follow the monthly paired upgrade in docs/dev/CI.md (uv.lock exclude-newer).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+    open-pull-requests-limit: 2
