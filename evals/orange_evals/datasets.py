@@ -1,0 +1,322 @@
+"""Gold-set format and loaders (plan §5.14 "评测金标集，放在 evals/，带版本号").
+
+A gold set is one JSONL file ``evals/datasets/<set>.<version>.jsonl``:
+
+* line 1 is the **header** ``{"record": "header", "set", "version", "created", "sources",
+  "license", "description", "notes"}``;
+* every other non-empty line is an **item** ``{"record": "item", "id", ...}`` whose fields depend on
+  the set (the Pydantic models below). Ids are unique within a file.
+
+Items never contain copied abstracts: only identifiers, bibliographic metadata needed to check a
+match, and text written for Orange (see ``evals/README.md``).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Sequence
+from datetime import date
+from pathlib import Path
+from typing import Any, Generic, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+__all__ = [
+    "CHECKLIST_ITEMS",
+    "DATASETS_DIR",
+    "EVALS_DIR",
+    "SET_NAMES",
+    "AskItem",
+    "CitationItem",
+    "ClaimedReference",
+    "Dataset",
+    "DatasetError",
+    "IdeaCard",
+    "NoveltyFreshItem",
+    "NoveltyPriorItem",
+    "SetHeader",
+    "StabilityItem",
+    "dataset_path",
+    "dump_dataset",
+    "item_model",
+    "load_dataset",
+    "load_set",
+]
+
+EVALS_DIR = Path(__file__).resolve().parent.parent
+DATASETS_DIR = EVALS_DIR / "datasets"
+
+#: The six clarification-checklist items of plan §5.5 (same order as orange_core.explore.direction).
+CHECKLIST_ITEMS: tuple[str, ...] = ("domain", "problem", "method", "data", "metric", "compute")
+ChecklistItem = Literal["domain", "problem", "method", "data", "metric", "compute"]
+Field_ = Literal["cs_ai", "comp_sci_eng"]
+
+
+class DatasetError(ValueError):
+    """A gold-set file is malformed (message names the file and line)."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+# --------------------------------------------------------------------------------------------
+# header
+# --------------------------------------------------------------------------------------------
+
+
+class SetHeader(_Model):
+    record: Literal["header"] = "header"
+    set: str
+    version: str = Field(pattern=r"^v\d+(\.\d+)?$")
+    created: date
+    sources: list[str] = Field(min_length=1)
+    """Where the items come from (APIs used to check them, people who wrote them)."""
+    license: str
+    """Licence of this file (the items written for Orange) and a note on third-party metadata."""
+    description: str = ""
+    notes: list[str] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------------------------
+# items
+# --------------------------------------------------------------------------------------------
+
+
+class _Item(_Model):
+    record: Literal["item"] = "item"
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]*$")
+    note: str = ""
+
+
+class ClaimedReference(_Model):
+    """A reference as a writer (human or LLM) would claim it."""
+
+    title: str | None = None
+    authors: list[str] = Field(default_factory=list)
+    year: int | None = Field(default=None, ge=1600, le=2100)
+    doi: str | None = None
+    arxiv: str | None = None
+    dblp: str | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> ClaimedReference:
+        if not (self.title or self.doi or self.arxiv or self.dblp):
+            raise ValueError("a claimed reference needs a title or an identifier")
+        return self
+
+
+class CitationItem(_Item):
+    """``citation-fake``: one claimed reference, labelled ``real`` (must be accepted by the citation
+    gate) or ``fake`` (must be rejected)."""
+
+    label: Literal["real", "fake"]
+    kind: str
+    """Real items: how the reference is given (``doi``, ``arxiv``, ``title_only``, ``doi+arxiv``).
+    Fake items: the fabrication pattern (``fabricated_title``, ``fabricated_doi``,
+    ``doi_wrong_title``, ``arxiv_wrong_title``, ``wrong_authors``, ``wrong_year``,
+    ``near_title``, ``fabricated_arxiv``)."""
+    field: Field_ = "cs_ai"
+    difficulty: Literal["normal", "hard"] = "normal"
+    reference: ClaimedReference
+    checked: str
+    """How the label was established when the item was written (API + identifier + date)."""
+
+
+class IdeaCard(_Model):
+    """A research-point card as Orange stores it (only the fields the prompts read)."""
+
+    title: str = Field(min_length=3, max_length=200)
+    problem: str = Field(min_length=3)
+    hypothesis: str = Field(min_length=3)
+    method: str = Field(min_length=3)
+    motivation: str = ""
+    datasets: list[str] = Field(default_factory=list)
+    claimed_delta: str = ""
+    validation_idea: str = ""
+    risks: list[str] = Field(default_factory=list)
+
+    def as_card(self) -> dict[str, Any]:
+        return self.model_dump()
+
+
+class NoveltyPriorItem(_Item):
+    """``novelty-prior``: a published contribution rewritten as a research idea (no title copied).
+    The system should retrieve the source paper (recall@10)."""
+
+    field: Field_
+    lang: Literal["en", "zh-CN"] = "en"
+    idea: IdeaCard
+    source: str
+    """Canonical key of the source paper (``doi:`` / ``arxiv:``)."""
+    source_ids: list[str] = Field(min_length=1)
+    """Every key the source is known under (DOI, arXiv id, OpenAlex id): a hit on any counts."""
+    source_title: str
+    """Bibliographic metadata for matching and human review; never shown to the system under test."""
+    source_year: int
+    source_venue: str | None = None
+
+    @model_validator(mode="after")
+    def _source_listed(self) -> NoveltyPriorItem:
+        if self.source not in self.source_ids:
+            raise ValueError("source must be one of source_ids")
+        return self
+
+
+class NoveltyFreshItem(NoveltyPriorItem):
+    """``novelty-fresh``: a contribution first published in the last six months; retrieval is cut off
+    before ``published`` and the idea must not be judged "already refuted"."""
+
+    published: date
+    """First public appearance (arXiv v1 / online-first); the retrieval cutoff."""
+
+
+class AskItem(_Item):
+    """``ask-or-not``: a research-direction description and the checklist items it does NOT state."""
+
+    lang: Literal["en", "zh-CN"]
+    text: str = Field(min_length=2)
+    missing: list[ChecklistItem] = Field(default_factory=list)
+    label: Literal["under_specified", "well_specified"]
+
+    @field_validator("missing")
+    @classmethod
+    def _order(cls, v: list[str]) -> list[str]:
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate checklist item")
+        return [i for i in CHECKLIST_ITEMS if i in v]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> AskItem:
+        expected = "under_specified" if self.missing else "well_specified"
+        if self.label != expected:
+            raise ValueError(f"label {self.label!r} contradicts missing={self.missing}")
+        return self
+
+    @property
+    def should_ask(self) -> bool:
+        return bool(self.missing)
+
+
+class StabilityItem(_Item):
+    """``score-stability``: one research point written three ways (same content, other wording)."""
+
+    field: Field_
+    paraphrases: list[IdeaCard] = Field(min_length=3, max_length=3)
+
+
+_ITEM_MODELS: dict[str, type[_Item]] = {
+    "citation-fake": CitationItem,
+    "novelty-prior": NoveltyPriorItem,
+    "novelty-fresh": NoveltyFreshItem,
+    "ask-or-not": AskItem,
+    "score-stability": StabilityItem,
+    "provenance": _Item,
+}
+SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
+
+ItemT = TypeVar("ItemT", bound=_Item)
+
+
+def item_model(set_name: str) -> type[_Item]:
+    try:
+        return _ITEM_MODELS[set_name]
+    except KeyError:
+        raise DatasetError(f"unknown eval set {set_name!r}; known: {', '.join(SET_NAMES)}") from None
+
+
+class Dataset(BaseModel, Generic[ItemT]):
+    header: SetHeader
+    items: list[ItemT]
+    path: Path | None = None
+
+    def __iter__(self) -> Iterator[ItemT]:  # type: ignore[override]
+        return iter(self.items)
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def limit(self, n: int | None) -> Dataset[ItemT]:
+        """The first ``n`` items (stratified by ``label`` when the items have one, so a small CI
+        sample still contains both classes)."""
+        if n is None or n >= len(self.items):
+            return self
+        groups: dict[str, list[ItemT]] = {}
+        for it in self.items:
+            groups.setdefault(str(getattr(it, "label", "")), []).append(it)
+        picked: list[ItemT] = []
+        while len(picked) < n:
+            for g in groups.values():
+                if g and len(picked) < n:
+                    picked.append(g.pop(0))
+        order = {it.id: k for k, it in enumerate(self.items)}
+        picked.sort(key=lambda it: order[it.id])
+        return Dataset[Any](header=self.header, items=picked, path=self.path)
+
+
+def dataset_path(set_name: str, version: str = "v0", directory: Path | None = None) -> Path:
+    return (directory or DATASETS_DIR) / f"{set_name}.{version}.jsonl"
+
+
+def load_dataset(path: Path, set_name: str | None = None) -> Dataset[Any]:
+    """Parse and validate one gold-set file (:class:`DatasetError` with file:line on problems)."""
+    header: SetHeader | None = None
+    raw_items: list[tuple[int, dict[str, Any]]] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        raise DatasetError(f"{path}: gold set not found") from None
+    for n, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError as exc:
+            raise DatasetError(f"{path}:{n}: invalid JSON ({exc})") from None
+        if not isinstance(data, dict):
+            raise DatasetError(f"{path}:{n}: expected a JSON object")
+        if data.get("record") == "header":
+            if header is not None:
+                raise DatasetError(f"{path}:{n}: second header record")
+            if raw_items:
+                raise DatasetError(f"{path}:{n}: the header must be the first record")
+            try:
+                header = SetHeader.model_validate(data)
+            except ValueError as exc:
+                raise DatasetError(f"{path}:{n}: bad header: {exc}") from None
+        else:
+            raw_items.append((n, data))
+    if header is None:
+        raise DatasetError(f"{path}: missing header record")
+    name = set_name or header.set
+    if set_name is not None and header.set != set_name:
+        raise DatasetError(f"{path}: header says set {header.set!r}, expected {set_name!r}")
+    model = item_model(name)
+    items = []
+    seen: set[str] = set()
+    for n, data in raw_items:
+        try:
+            item = model.model_validate(data)
+        except ValueError as exc:
+            raise DatasetError(f"{path}:{n}: bad {name} item: {exc}") from None
+        if item.id in seen:
+            raise DatasetError(f"{path}:{n}: duplicate id {item.id!r}")
+        seen.add(item.id)
+        items.append(item)
+    return Dataset[Any](header=header, items=items, path=path)
+
+
+def load_set(set_name: str, version: str = "v0", directory: Path | None = None) -> Dataset[Any]:
+    return load_dataset(dataset_path(set_name, version, directory), set_name)
+
+
+def dump_dataset(header: SetHeader, items: Sequence[_Item], path: Path) -> Path:
+    """Write a gold set (header first, items in the given order)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps(header.model_dump(mode="json"), ensure_ascii=False) + "\n")
+        for it in items:
+            fh.write(
+                json.dumps(it.model_dump(mode="json", exclude_defaults=False), ensure_ascii=False) + "\n"
+            )
+    return path
