@@ -69,6 +69,20 @@ def test_init_creates_workspace_locally(
     assert t("errors.workspace.already_exists", lang) in again.output
 
 
+def test_init_answers_in_the_new_workspace_language(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: `orange init ws --locale zh-CN` printed its messages in English, although every
+    later command in that workspace speaks Chinese; an explicit --lang still wins."""
+    monkeypatch.chdir(tmp_path)
+    result = run_cli(["init", "ws", "--name", "演示", "--no-git", "--locale", "zh-CN"])
+    assert result.exit_code == 0, result.output
+    assert t("cli.init.next_steps", "zh-CN") in result.output
+    assert t("cli.init.next_steps", "en") not in result.output
+    result = run_cli(["init", "ws2", "--no-git", "--locale", "zh-CN", "--lang", "en"])
+    assert t("cli.init.next_steps", "en") in result.output
+
+
 def test_init_json_and_default_locale_from_env(
     tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -264,7 +278,10 @@ def test_config_set_project(server: FakeServer, lang: str) -> None:
     assert body(patch) == {"budget": {"project_limit": None}}
     result = run_cli(["config", "set", "venues.systems", '["ccf", "cas"]', "--lang", lang])
     assert body(patch) == {"venues": {"systems": ["ccf", "cas"]}}
-    assert t("cli.config.new_key_warning", lang, key="venues.systems") in result.output
+    # a real setting that orange.toml does not spell out yet is not a typo
+    assert t("cli.config.new_key_warning", lang, key="venues.systems") not in result.output
+    result = run_cli(["config", "set", "venues.sytems", '["ccf"]', "--lang", lang])
+    assert t("cli.config.new_key_warning", lang, key="venues.sytems") in result.output
     run_cli(["config", "set", "project.name", "Plain text"])
     assert body(patch) == {"project": {"name": "Plain text"}}
 
@@ -296,18 +313,76 @@ def test_config_app_scope_is_local(
     assert t("errors.config.invalid", "zh-CN") in bad.output
 
 
+APP_CONFIG = {
+    "schema_version": 1,
+    "locale": {"ui_locale": "en", "agent_language": "en", "paper_language": "en"},
+    "models": {"roles": {}, "panels": {}, "fallbacks": {}},
+    "providers": {},
+    "apis": {},
+    "server": {"port": 0},
+    "telemetry": {"crash_reports": False},
+}
+
+
 @pytest.mark.parametrize("lang", LOCALES)
-def test_config_set_app_refused_while_a_server_runs(
+def test_config_app_goes_through_the_running_server(
     orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
 ) -> None:
-    """Regression: the running server keeps the app settings in memory and saved its stale copy
-    over config.toml on its next settings change, silently losing `config set --app`."""
+    """Contract: with a server running, `config set --app` is `PATCH /api/config` (the server saves
+    config.toml and refreshes its own copy); `config show --app` reads `GET /api/config`."""
     monkeypatch.chdir(tmp_path)
     config = orange_home / "config.toml"
-    with FakeServer(orange_home):
+    updated = {**APP_CONFIG, "locale": {**APP_CONFIG["locale"], "ui_locale": "zh-CN"}}
+    with FakeServer(orange_home) as server:
+        get = server.json("GET", "/config", APP_CONFIG)
+        patch = server.json("PATCH", "/config", updated)
         result = run_cli(["config", "set", "--app", "locale.ui_locale", "zh-CN", "--lang", lang])
-    assert result.exit_code == 1
-    assert t("errors.cli.config.server_running", lang) in result.output
+        assert result.exit_code == 0, result.output
+        assert body(patch) == {"locale": {"ui_locale": "zh-CN"}}
+        assert patch.calls.last.request.headers["X-Orange-Client"] == "cli"
+        assert (
+            t(
+                "cli.config.set_done",
+                lang,
+                key="locale.ui_locale",
+                value="zh-CN",
+                scope=t("cli.scope.app", lang),
+            )
+            in result.output
+        )
+        assert t("cli.config.new_key_warning", lang, key="locale.ui_locale") not in result.output
+        assert not config.exists()  # written by the server, not by the CLI
+        shown = run_cli(["config", "show", "--app", "server.port"])
+        assert shown.exit_code == 0 and shown.output.strip() == "0"
+        assert get.called
+        data = json.loads(run_cli(["--json", "config", "set", "--app", "models.roles.judge", "x:y"]).stdout)
+        assert data["locale"]["ui_locale"] == "zh-CN"
+        assert body(patch) == {"models": {"roles": {"judge": "x:y"}}}
+        server.error("PATCH", "/config", "config.invalid", 422, "server.port: must be <= 65535")
+        bad = run_cli(["config", "set", "--app", "server.port", "99999", "--lang", lang])
+    assert bad.exit_code == 1
+    assert t("errors.config.invalid", lang) in bad.output
+    assert "server.port: must be <= 65535" in bad.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_config_set_app_refused_by_a_server_without_the_endpoint(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    """A server keeps the app settings in memory and would save its stale copy over config.toml:
+    with an (older) server that has no `/api/config`, or one of another API version, the CLI
+    refuses instead of writing the file behind its back."""
+    monkeypatch.chdir(tmp_path)
+    config = orange_home / "config.toml"
+    with FakeServer(orange_home) as server:
+        server.error("GET", "/config", "not_found", 404, "Not Found")
+        server.error("PATCH", "/config", "not_found", 404, "Not Found")
+        result = run_cli(["config", "set", "--app", "locale.ui_locale", "zh-CN", "--lang", lang])
+        assert result.exit_code == 1
+        assert t("errors.cli.config.server_running", lang) in result.output
+        # reading still works (from config.toml)
+        shown = run_cli(["config", "show", "--app", "locale.ui_locale"])
+        assert shown.exit_code == 0 and shown.output.strip() == "en"
     assert not config.exists()
     # a server of another API version is just as live
     with FakeServer(orange_home, version={"api_version": 99, "version": "9.0.0"}):
@@ -337,6 +412,8 @@ def test_doctor_merges_local_and_server_checks(server: FakeServer, lang: str) ->
     result = run_cli(["doctor", "--lang", lang])
     assert result.exit_code == 0, result.output
     assert route.calls.last.request.url.params["workspace"] == server.ws
+    # the server words its messages in the interface language (they were in its default, English)
+    assert route.calls.last.request.url.params["locale"] == lang
     out = result.output
     for check in (
         "home",
@@ -351,6 +428,40 @@ def test_doctor_merges_local_and_server_checks(server: FakeServer, lang: str) ->
         assert t(f"cli.doctor.check.{check}", lang) in out
     assert "1 orphaned job" in out
     assert t("cli.doctor.summary", lang, failed=0, warned=1) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_names_the_scope_of_repeated_server_checks(server: FakeServer, lang: str) -> None:
+    """The server checks the search index and orphaned jobs both for Orange home and for the
+    workspace; the two rows had the same label."""
+    server.json(
+        "GET",
+        "/doctor",
+        {
+            "checks": [
+                {"id": "index", "status": "ok", "message": "home index ok", "details": {"scope": "home"}},
+                {"id": "orphaned_jobs", "status": "ok", "message": "none", "details": {"scope": "home"}},
+                {
+                    "id": "index",
+                    "status": "ok",
+                    "message": "project index ok",
+                    "details": {"workspace_id": server.ws, "path": "/x"},
+                },
+                {"id": "tex", "status": "info", "message": "TeX found", "details": {}},
+            ]
+        },
+    )
+    out = run_cli(["doctor", "--lang", lang]).output
+    name = t("cli.doctor.check.index", lang)
+    home = t("cli.doctor.scoped", lang, check=name, scope=t("cli.doctor.scope.home", lang))
+    project = t("cli.doctor.scoped", lang, check=name, scope=t("cli.doctor.scope.project", lang))
+    rows = [line for line in out.splitlines() if "index ok" in line]
+    assert home in rows[0] and project in rows[1]
+    # a check that appears once keeps its plain label
+    orphaned = t("cli.doctor.check.orphaned_jobs", lang)
+    assert (
+        orphaned in out and t("cli.doctor.scope.home", lang) not in out.split(orphaned, 1)[1].splitlines()[0]
+    )
 
 
 def test_doctor_reports_server_failure(orange_home: Path, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:

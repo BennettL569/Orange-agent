@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import typer
 from orange_core.errors import OrangeError
-from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale
+from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale
 from orange_core.paths import orange_home
 from rich.table import Table
 from rich.text import Text
@@ -87,6 +87,10 @@ def init_cmd(
     if ws_locale not in SUPPORTED_LOCALES:
         raise CliError("cli.invalid_locale", f"unsupported locale {locale!r}", details={"value": str(locale)})
     ws = init_workspace(target, name=name, locale=ws_locale, git=not no_git)
+    if locale and not state.locale_explicit:
+        # the new workspace's language is the interface language from now on: answer in it already
+        state.locale = ws_locale
+        set_locale(ws_locale)
     try:
         git_status = "skipped"
         for event in ws.events.iter_events():
@@ -331,6 +335,104 @@ def _app_config_json() -> dict[str, Any]:
     return load_app_config().model_dump(mode="json", exclude_none=True)
 
 
+def _schema_knows(key: str, *, app: bool) -> bool:
+    """Whether ``key`` (dotted) names a setting of ``AppConfig`` / ``ProjectConfig`` (entries of
+    mapping sections such as ``providers.<id>`` count as known)."""
+    import types
+    import typing
+
+    from orange_core.config import AppConfig, ProjectConfig
+    from pydantic import BaseModel
+
+    node: Any = AppConfig if app else ProjectConfig
+    parts = [p for p in key.split(".") if p]
+    i = 0
+    while i < len(parts):
+        if isinstance(node, type) and issubclass(node, BaseModel):
+            field = node.model_fields.get(parts[i])
+            if field is None:
+                return False
+            node = field.annotation
+            i += 1
+            continue
+        origin = typing.get_origin(node)
+        if origin in (typing.Union, types.UnionType):
+            options = [a for a in typing.get_args(node) if a is not type(None)]
+            if len(options) != 1:
+                return False
+            node = options[0]
+            continue
+        if origin is dict:
+            node = typing.get_args(node)[1]
+            i += 1
+            continue
+        return False
+    return True
+
+
+def _server_endpoint_missing(exc: OrangeApiError) -> bool:
+    """An older server without ``/api/config`` (app settings) answers 404 / 405."""
+    return exc.status in (404, 405) and exc.code in ("not_found", "http_405", "method_not_allowed")
+
+
+def _live_server() -> Any:
+    """Client of the running server (``None`` when none runs); a server of another API version
+    raises :class:`ServerIncompatible`. Never starts a server."""
+    return probe_server(orange_home(create=False))
+
+
+def _show_app_config() -> dict[str, Any]:
+    """App settings: from the running server (its current copy), else read from ``config.toml``."""
+    try:
+        client = _live_server()
+    except ServerIncompatible:
+        client = None
+    if client is None:
+        return _app_config_json()
+    try:
+        return client.get_app_config()
+    except OrangeApiError as exc:
+        if isinstance(exc, (ServerUnavailable, ServerIncompatible)) or _server_endpoint_missing(exc):
+            return _app_config_json()
+        raise
+    finally:
+        client.close()
+
+
+def _set_app_config(key: str, patch: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Change the app settings: ``PATCH /api/config`` when a server runs (it saves ``config.toml``
+    and refreshes its own copy), else write ``config.toml`` directly. Returns ``(settings, known)``."""
+    try:
+        client = _live_server()
+    except ServerIncompatible as exc:
+        raise CliError(
+            "cli.config.server_running", "stop the server before changing app settings (orange server stop)"
+        ) from exc
+    if client is None:
+        from orange_core.config import load_app_config, patch_config, save_app_config
+
+        current = load_app_config()
+        known, _ = _dig(current.model_dump(mode="json"), key)
+        updated = patch_config(current, patch)
+        save_app_config(updated)
+        return updated.model_dump(mode="json", exclude_none=True), known
+    try:
+        current_json = client.get_app_config()
+        known, _ = _dig(current_json, key)
+        return client.patch_app_config(patch), known
+    except OrangeApiError as exc:
+        if _server_endpoint_missing(exc):
+            # this server keeps the app settings in memory and has no endpoint to change them: a
+            # local write would be overwritten by its stale copy on its next settings change
+            raise CliError(
+                "cli.config.server_running",
+                "stop the server before changing app settings (orange server stop)",
+            ) from exc
+        raise
+    finally:
+        client.close()
+
+
 @config_app.command("show", cls=LocalizedCommand)
 @cli_command
 def config_show(
@@ -339,7 +441,7 @@ def config_show(
     app_scope: Annotated[bool, typer.Option("--app")] = False,
 ) -> None:
     state = get_state(ctx)
-    data = _app_config_json() if app_scope else state.ws_call(state.client().get_config)
+    data = _show_app_config() if app_scope else state.ws_call(state.client().get_config)
     if key:
         found, value = _dig(data, key)
         if not found:
@@ -366,24 +468,12 @@ def config_set(
     parsed = parse_value(value)
     patch = _nest(key, parsed)
     if app_scope:
-        from orange_core.config import load_app_config, patch_config, save_app_config
-
-        # A running server holds the app settings in memory and would overwrite this file with its
-        # stale copy on its next settings change (there is no endpoint for app settings yet).
-        if _server_live():
-            raise CliError(
-                "cli.config.server_running",
-                "stop the server before changing app settings (orange server stop)",
-            )
-        current = load_app_config()
-        known, _ = _dig(current.model_dump(mode="json"), key)
-        updated = patch_config(current, patch)
-        save_app_config(updated)
-        data = updated.model_dump(mode="json", exclude_none=True)
+        data, known = _set_app_config(key, patch)
     else:
         client = state.client()
         known, _ = _dig(state.ws_call(client.get_config), key)
         data = state.ws_call(client.patch_config, patch)
+    known = known or _schema_knows(key, app=app_scope)
     if not known:
         state.note(msg("cli.config.new_key_warning", key=key), style="yellow")
     shown = json.dumps(parsed, ensure_ascii=False) if not isinstance(parsed, str) else parsed
@@ -507,16 +597,30 @@ _STATUS_TEXT = {
 }
 
 
+def _check_name(check: dict[str, Any], repeated: bool) -> str:
+    """Label of a check; a check the server runs both for the app and for the workspace (search
+    index, orphaned jobs) says which one it is."""
+    name = label(f"cli.doctor.check.{check['id']}", check["id"])
+    if not repeated or check.get("source") != "server":
+        return name
+    details = check.get("details") if isinstance(check.get("details"), dict) else {}
+    scope = "project" if details.get("workspace_id") else "home"
+    return msg("cli.doctor.scoped", check=name, scope=msg(f"cli.doctor.scope.{scope}"))
+
+
 def _render_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
     table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column(no_wrap=True)
     table.add_column(no_wrap=True, style="bold")
     table.add_column(overflow="fold")
+    counts: dict[str, int] = {}
+    for c in checks:
+        counts[c["id"]] = counts.get(c["id"], 0) + 1
     for c in checks:
         mark, style = _STATUS_TEXT.get(c["status"], ("?", ""))
         table.add_row(
             Text(mark, style=style),
-            cell(label(f"cli.doctor.check.{c['id']}", c["id"])),
+            cell(_check_name(c, counts[c["id"]] > 1)),
             Text(str(c.get("message") or "")),
         )
     state.print(table)
@@ -575,7 +679,7 @@ def _server_checks(state: AppState, checks: list[dict[str, Any]]) -> None:
     # the workspace-specific report first; if the server refuses it, at least its general checks
     for target in [workspace, None] if workspace is not None else [None]:
         try:
-            remote = client.doctor(target)
+            remote = client.doctor(target, locale=state.locale)
             break
         except (ServerUnavailable, ServerIncompatible):
             raise

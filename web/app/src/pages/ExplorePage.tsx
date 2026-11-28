@@ -1,18 +1,20 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { usePageTitle } from '../lib/usePageTitle';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
-import { ACTIVE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
-import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob } from '../api/hooks';
+import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
+import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
 import { JobStateBadge } from '../components/domain';
 import { useToast } from '../components/Toasts';
-import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, useErrorText } from '../components/ui';
+import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
+import { useJobText } from '../lib/jobText';
 
 const Markdown = lazy(() => import('../components/Markdown'));
 
 export function ExplorePage() {
   const { ws = '', jid } = useParams();
-  const { t, label, formatDate } = useT();
+  const { t, formatDate } = useT();
+  const jobText = useJobText();
   const jobs = useJobs(ws);
   const navigate = useNavigate();
   const [dialog, setDialog] = useState(false);
@@ -58,7 +60,7 @@ export function ExplorePage() {
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="font-medium text-ink dark:text-stone-100">
-                        {label([`jobs.kind.${j.kind}`, `web.jobs.kind.${j.kind}`])} <span className="muted font-mono text-xs">{j.id}</span>
+                        {jobText.kind(j.kind)} <span className="muted font-mono text-xs">{j.id}</span>
                       </span>
                       <JobStateBadge state={j.state} />
                     </span>
@@ -84,9 +86,13 @@ export function ExplorePage() {
   );
 }
 
+/**
+ * Controls per state. Orphaned jobs (folder unreachable at the last restart) are not terminal:
+ * they can be resumed or cancelled, but not paused.
+ */
 const CONTROLS: Record<JobControl, (j: Job) => boolean> = {
   pause: (j) => j.state === 'running' || j.state === 'waiting_input' || j.state === 'pending',
-  resume: (j) => j.state === 'paused',
+  resume: (j) => RESUMABLE_JOB_STATES.includes(j.state),
   cancel: (j) => ACTIVE_JOB_STATES.includes(j.state),
 };
 
@@ -141,7 +147,8 @@ function TimeWindow({ job, finished }: { job: Job; finished: boolean }) {
 
 /** Live job view: updated in place by `job.progress` SSE events (see live/applyEvent.ts). */
 export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
-  const { t, label, roleLabel, formatMoney } = useT();
+  const { t, roleLabel, formatMoney } = useT();
+  const jobText = useJobText();
   const job = useJob(ws, jid);
   const control = useJobControl(ws);
   const toast = useToast();
@@ -149,7 +156,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const [showReport, setShowReport] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const config = useConfig(ws);
-  const currency = config.data?.budget.currency ?? 'CNY';
+  const summary = useSummary(ws);
 
   useEffect(() => {
     setShowReport(false);
@@ -162,6 +169,13 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const p = j.progress;
   const finished = !ACTIVE_JOB_STATES.includes(j.state);
   const base = `/w/${encodeURIComponent(ws)}`;
+  // Amounts of job.progress are in the job budget's currency (the project currency by default).
+  const currency = p?.currency ?? config.data?.budget.currency ?? 'CNY';
+  const problem = jobText.problem(j);
+  // Rounds only mean something for explorations (scans, analyses and verifications run once).
+  const rounds = j.kind === 'explore' && (p?.max_rounds ?? 0) > 0;
+  // `progress.open_questions` is a snapshot taken when the job last reported; the summary is live.
+  const openQuestions = summary.data?.open_questions ?? p?.open_questions ?? 0;
 
   const run = (c: JobControl) =>
     control.mutate(
@@ -171,14 +185,14 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
-  const phaseText = p?.phase ? label([`jobs.phase.${p.phase}`, `web.jobs.phase.${p.phase}`]) : '—';
+  const phaseText = jobText.phase(p?.phase);
 
   return (
     <div className="grid grid-cols-1 gap-5" data-testid={`job-${j.id}`}>
       <Section
         title={
           <span className="flex flex-wrap items-center gap-2">
-            {label([`jobs.kind.${j.kind}`, `web.jobs.kind.${j.kind}`])} <span className="muted font-mono text-sm">{j.id}</span> <JobStateBadge state={j.state} />
+            {jobText.kind(j.kind)} <span className="muted font-mono text-sm">{j.id}</span> <JobStateBadge state={j.state} />
           </span>
         }
         actions={
@@ -189,7 +203,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
                 <button
                   key={c}
                   type="button"
-                  className={`btn btn-sm ${c === 'cancel' ? 'btn-danger ml-2' : ''}`}
+                  className={`btn btn-sm ${c === 'cancel' ? 'btn-danger ml-2' : c === 'resume' && j.state === 'orphaned' ? 'btn-primary' : ''}`}
                   disabled={control.isPending}
                   onClick={() => (c === 'cancel' ? setConfirmCancel(true) : run(c))}
                 >
@@ -199,10 +213,16 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
           </div>
         }
       >
-        {j.error && (
-          <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-300">
-            {j.error}
+        {j.state === 'orphaned' ? (
+          <p role="status" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="job-orphaned">
+            {problem}
           </p>
+        ) : (
+          problem && (
+            <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-300" data-testid="job-problem">
+              {problem}
+            </p>
+          )
         )}
         {!p ? (
           <p className="muted text-sm">{t('web.explore.no_progress')}</p>
@@ -210,17 +230,23 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
           <div className="grid gap-5">
             <div>
               <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
-                <p className="font-serif text-xl" data-testid="job-round">
-                  {t('web.explore.round', { round: p.round, max: p.max_rounds })}
-                </p>
+                {rounds ? (
+                  <p className="font-serif text-xl" data-testid="job-round">
+                    {t('web.explore.round', { round: p.round, max: p.max_rounds })}
+                  </p>
+                ) : (
+                  <span />
+                )}
                 <p className="text-sm">
                   <span className="muted">{t('web.explore.phase')}</span> <strong data-testid="job-phase">{phaseText}</strong>
                 </p>
               </div>
-              <Meter value={p.round} max={Math.max(1, p.max_rounds)} label={t('web.explore.round', { round: p.round, max: p.max_rounds })} tone="info" />
+              {rounds && (
+                <Meter value={p.round} max={Math.max(1, p.max_rounds)} label={t('web.explore.round', { round: p.round, max: p.max_rounds })} tone="info" />
+              )}
               {/* Announce only round / phase changes (not every agent update). */}
               <p className="sr-only" role="status" data-testid="job-announce">
-                {t('web.explore.announce', { round: p.round, max: p.max_rounds, phase: phaseText })}
+                {rounds ? t('web.explore.announce', { round: p.round, max: p.max_rounds, phase: phaseText }) : phaseText}
               </p>
             </div>
 
@@ -231,9 +257,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
               <Stat label={t('web.explore.points_dropped')} value={p.points_dropped} testId="stat-dropped" />
               <Stat
                 label={t('web.explore.open_questions')}
-                value={
-                  p.open_questions > 0 ? <Link to={`${base}/inbox`}>{p.open_questions}</Link> : p.open_questions
-                }
+                value={openQuestions > 0 ? <Link to={`${base}/inbox`}>{openQuestions}</Link> : openQuestions}
                 testId="stat-questions"
               />
               <Stat label={t('web.explore.spent')} value={formatMoney(p.spent, currency)} testId="stat-spent" />
@@ -258,14 +282,15 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
 
             <div>
               <h3 className="label">{t('web.explore.agents')}</h3>
-              {p.agents.length === 0 ? (
+              {/* A paused / orphaned job's last snapshot names agents that are not working any more. */}
+              {p.agents.length === 0 || finished || j.state === 'paused' || j.state === 'orphaned' ? (
                 <p className="muted text-sm">{finished ? t('web.explore.agents_done') : t('web.explore.agents_idle')}</p>
               ) : (
                 <ul className="grid gap-2" data-testid="job-agents">
-                  {p.agents.map((a) => (
-                    <li key={a.role} className="flex flex-wrap items-baseline gap-x-3 rounded-md bg-stone-50 px-3 py-2 text-sm dark:bg-stone-800/50">
+                  {p.agents.map((a, i) => (
+                    <li key={`${a.role}-${i}`} className="flex flex-wrap items-baseline gap-x-3 rounded-md bg-stone-50 px-3 py-2 text-sm dark:bg-stone-800/50">
                       <span className="w-48 shrink-0 font-medium">{roleLabel(a.role)}</span>
-                      <span className="muted">{a.activity}</span>
+                      <span className="muted">{jobText.activity(a)}</span>
                     </li>
                   ))}
                 </ul>

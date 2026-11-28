@@ -81,6 +81,13 @@ def _subdirections(direction: dict[str, Any]) -> list[dict[str, Any]]:
     return [d for d in raw if isinstance(d, dict)] if isinstance(raw, list) else []
 
 
+def _level(value: Any) -> Any:
+    """``low | medium | high`` of a sub-direction → localized (other values as given)."""
+    if isinstance(value, str) and value:
+        return label(f"explore.level.{value}", value)
+    return value
+
+
 def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
     text = str(direction.get("text") or "").strip()
     if not text:
@@ -92,6 +99,8 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
         title += " · " + label(f"cli.direction.kind.{kind}", str(kind))
     state.print(Panel(Text(text), title=Text(title), title_align="left"))
     checklist = _checklist(direction)
+    if not checklist and direction.get("analysis_pending"):
+        state.text(msg("cli.direction.analysis_pending"), style="dim")
     if checklist:
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
         table.add_column(msg("cli.direction.col.item"))
@@ -107,6 +116,16 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
         state.print(Text(msg("cli.direction.checklist"), style="bold underline"))
         state.print(table)
     subs = _subdirections(direction)
+    missing = [str(e.get("item")) for e in checklist if not e.get("present")]
+    if kind in ("rough", "coarse") and not subs and missing:
+        names = "、" if state.locale.startswith("zh") else ", "
+        state.text(
+            msg(
+                "cli.direction.rough_hint",
+                missing=names.join(label(f"cli.direction.item.{m}", m) for m in missing),
+            ),
+            style="dim",
+        )
     if subs:
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
         table.add_column("#", justify="right")
@@ -121,15 +140,18 @@ def _render_direction(state: AppState, direction: dict[str, Any]) -> None:
                 str(i),
                 Text("■", style="green") if sub.get("selected") else Text("□", style="dim"),
                 render.cell(sub.get("title")),
-                render.cell(sub.get("heat")),
-                render.cell(sub.get("competition")),
-                render.cell(sub.get("compute") or sub.get("compute_need")),
-                render.cell(sub.get("venue_match")),
+                render.cell(_level(sub.get("heat"))),
+                render.cell(_level(sub.get("competition"))),
+                render.cell(_level(sub.get("compute") or sub.get("compute_need"))),
+                render.cell(_level(sub.get("venue_match"))),
             )
         state.print(Text(""))
         state.print(Text(msg("cli.direction.subdirections"), style="bold underline"))
         state.print(table)
-        if not any(sub.get("selected") for sub in subs):
+        if direction.get("scanned") is False:
+            # the sub-directions come from a scan of an earlier text of the direction
+            state.text(msg("cli.direction.subdirections_stale"), style="yellow")
+        elif not any(sub.get("selected") for sub in subs):
             state.text(msg("cli.direction.select_hint"), style="dim")
 
 
@@ -169,9 +191,15 @@ def direction_set(
         raise CliError("cli.direction.empty_text", "the research direction is empty")
     result = state.ws_call(client.put_direction, new_text, revision)
 
+    analyze_job = result.get("analyze_job_id") if isinstance(result, dict) else None
+
     def show() -> None:
         state.text(msg("cli.direction.saved", revision=result.get("revision", revision + 1)), style="green")
-        state.text(msg("cli.direction.next_hint"), style="dim")
+        if isinstance(analyze_job, str) and analyze_job:
+            # the server checks the new text right away (an ``analyze`` job)
+            state.text(msg("cli.direction.analyzing", id=analyze_job), style="dim")
+        else:
+            state.text(msg("cli.direction.next_hint"), style="dim")
 
     state.result(result, show)
 
@@ -268,7 +296,8 @@ def _snapshot(view: JobView) -> dict[str, Any]:
     }
 
 
-#: A followed job ending in one of these states makes the command exit with status 1.
+#: A followed job ending in one of these states makes the command exit with status 1 (``orphaned``
+#: is not final, but following stops there: the job waits for ``explore resume`` / ``cancel``).
 FAILED_JOB_STATES = frozenset({"failed", "cancelled", "orphaned"})
 
 
@@ -282,20 +311,24 @@ def _resume_point(state: AppState, client: OrangeClient) -> int | None:
 
 def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | None) -> None:
     """Stream ``job.*`` events of ``view.id`` after ``since`` until the job ends (Ctrl-C stops
-    following only). Exits with status 1 when the job ends failed, cancelled or orphaned.
+    following only). Following also stops when the job is orphaned (it waits for ``orange explore
+    resume`` / ``cancel``; a hint says so). Exits with status 1 when the job ends failed or
+    cancelled, or is orphaned.
 
-    Human output: a live panel on a terminal, one line per change otherwise. ``--json``: NDJSON —
-    a ``job.snapshot`` line, then every event concerning the job.
+    Human output: a live panel on a terminal, one line per change otherwise (identical lines are
+    not repeated). ``--json``: NDJSON — a ``job.snapshot`` line, then every event concerning the job.
     """
-    if view.terminal:
+    if view.settled:
         if state.json_output:
             state.emit_json_line(_snapshot(view))
         else:
             state.print(render_job_panel(view))
+            _after_hint(state, view)
         _exit_for(view)
         return
     events = client.stream_events(state.ws_id(), since=since)
     live: Live | None = None
+    last_line: str | None = None
     try:
         if state.json_output:
             state.emit_json_line(_snapshot(view))
@@ -303,7 +336,8 @@ def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | N
             live = Live(render_job_panel(view), console=state.console, auto_refresh=False, transient=False)
             live.start(refresh=True)
         else:
-            state.text(render_job_line(view))
+            last_line = render_job_line(view)
+            state.text(last_line)
         for event in events:
             if event_job_id(event) != view.id:
                 continue
@@ -314,8 +348,11 @@ def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | N
                 if live is not None:
                     live.update(render_job_panel(view), refresh=True)
                 else:
-                    state.text(render_job_line(view))
-            if view.terminal:
+                    line = render_job_line(view)
+                    if line != last_line:
+                        state.text(line)
+                        last_line = line
+            if view.settled:
                 break
     except KeyboardInterrupt:
         state.note(msg("cli.explore.follow_stopped", id=view.id))
@@ -327,9 +364,23 @@ def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | N
     if not state.json_output:
         if live is None:
             state.print(render_job_panel(view))
-        if view.state == "completed":
-            state.text(msg("cli.explore.report_hint", id=view.id), style="dim")
+        _after_hint(state, view)
     _exit_for(view)
+
+
+def _after_hint(state: AppState, view: JobView) -> None:
+    """What to do next with a job that is finished or waits for a decision (after its panel)."""
+    if view.needs_decision:
+        state.text(msg("cli.explore.orphaned_hint", id=view.id), style="yellow")
+        return
+    if view.state != "completed":
+        return
+    if view.kind == "explore":
+        state.text(msg("cli.explore.report_hint", id=view.id), style="dim")
+    elif view.kind == "scan":
+        state.text(msg("cli.explore.scan_done_hint"), style="dim")
+    elif view.kind == "verify":
+        state.text(msg("cli.explore.verify_done_hint"), style="dim")
 
 
 def _exit_for(view: JobView) -> None:
@@ -390,13 +441,23 @@ def _control(ctx: typer.Context, control: str, job: str | None, *, yes: bool = T
         confirm(state, msg("cli.explore.cancel_confirm", id=jid), yes=yes)
     result = state.ws_call(client.control_job, jid, control)
     new_state = result.get("state") if isinstance(result, dict) else None
+    # pause / cancel are requests: a running job stops at its next checkpoint (``control`` tells)
+    pending = control in _CONTROL_TARGET and new_state not in (_CONTROL_TARGET[control], None)
+    pending = pending and isinstance(result, dict) and result.get("control") in (control, None)
 
     def show() -> None:
+        if pending:
+            state.text(msg(f"cli.explore.{control}_requested", id=jid), style="green")
+            return
         state.text(
             msg(f"cli.explore.{control}_done", id=jid, state=render.job_state_label(new_state)), style="green"
         )
 
     state.result(result, show)
+
+
+#: The state a control request leads to once the job reaches a checkpoint.
+_CONTROL_TARGET = {"pause": "paused", "cancel": "cancelled"}
 
 
 @explore_app.command("pause", cls=LocalizedCommand)
@@ -438,7 +499,12 @@ def explore_status(
     if follow:
         _follow(state, client, view, since)
         return
-    state.result(target, lambda: state.print(render_job_panel(view)))
+
+    def show() -> None:
+        state.print(render_job_panel(view))
+        _after_hint(state, view)
+
+    state.result(target, show)
 
 
 @explore_app.command("report", cls=LocalizedCommand)
@@ -595,20 +661,59 @@ def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> Non
     state.result(point, lambda: state.print(render.point_detail(point, currency_info(state))))
 
 
+#: An exploration in one of these states verifies queued points by itself.
+_VERIFYING_JOB_STATES = frozenset({"pending", "running", "waiting_input"})
+
+
 @point_app.command("verify", cls=LocalizedCommand)
 @cli_command
 def point_verify(ctx: typer.Context, pids: Annotated[list[str], typer.Argument()]) -> None:
+    """Queue the points (``POST …/points/{pid}/verify``: the server refuses a point that cannot be
+    verified, with its reason). A running exploration verifies queued points itself; otherwise a
+    verification job is started for them (``POST …/points:verify``), so one point is verified too.
+    Points another job is verifying already are left alone."""
     state = get_state(ctx)
-    ids = [normalize_id(p, "P") for value in pids for p in parse_selection(value)]
-    if len(ids) == 1:
-        _action(ctx, ids[0], "verify")
-        return
-    job = state.ws_call(state.client().batch_verify, ids)
+    client = state.client()
+    ids = list(dict.fromkeys(normalize_id(p, "P") for value in pids for p in parse_selection(value)))
+    points: list[dict[str, Any]] = []
+    for pid in ids:
+        point = _get_point(state, client, pid)
+        real_id = str(point.get("id") or pid)
+        after = state.ws_call(client.point_action, real_id, "verify", int(point.get("revision") or 0))
+        points.append(after if isinstance(after, dict) else {**point, "id": real_id})
+    jobs = state.ws_call(client.list_jobs, "explore")
+    exploring = [j for j in jobs if isinstance(j, dict) and j.get("state") in _VERIFYING_JOB_STATES]
+    explore_job = latest_job(exploring)
+    job: dict[str, Any] | None = None
+    if explore_job is None:
+        waiting = [str(p.get("id")) for p in points if p.get("status") != "verifying"]
+        if waiting:
+            started = state.ws_call(client.batch_verify, waiting)
+            job = started if isinstance(started, dict) else None
+    else:
+        waiting = []
+    job_id = (job or explore_job or {}).get("id")
 
     def show() -> None:
-        state.text(msg("cli.point.verify_batch", count=len(ids), id=render.s(job.get("id"))), style="green")
+        jid = render.s(job_id)
+        if job is not None:
+            state.text(msg("cli.point.verify_batch", count=len(waiting), id=jid), style="green")
+        for point in points:
+            if job is None or str(point.get("id")) not in waiting:
+                state.text(
+                    msg(
+                        "cli.point.verify_done",
+                        id=render.s(point.get("id")),
+                        status=render.status_label(point.get("status")),
+                    ),
+                    style="green",
+                )
+        if explore_job is not None:
+            state.text(msg("cli.point.verify_by_exploration", id=jid), style="dim")
+        elif job is not None:
+            state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
 
-    state.result(job, show)
+    state.result({"items": points, "job_id": job_id, "job": job}, show)
 
 
 @point_app.command("select", cls=LocalizedCommand)

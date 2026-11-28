@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://orange.local/schemas/third_party/ai-scientist-v3/venue.schema.json",
+  "$comment": "Derived from SakanaAI/AI-Scientist-v3@f8ae47d324edcb6c0d430552f1c7729748c0d411 (Apache-2.0, Copyright 2026 Sakana AI): src/orchestrator/paper_venues.py (parse_venue_spec, _parse_page_budget, KNOWN_CHECKS) and configs/venue/*.yaml. Upstream venue files are YAML; this schema applies to the decoded mapping. Not expressible here and enforced only by upstream code: 'name' equals the file stem; 'brief' and 'author_block' exist as files in the upstream repository; latex_markers compile as regular expressions; page_budget.min_body_pages <= max_body_pages. Looser than upstream: integer-valued floats such as 9.0 are accepted for page counts here (JSON Schema 'integer') but rejected upstream (type(value) is int). page_budget.body_columns may be omitted (upstream default 1) but not null (upstream crashes on null). 'checks' lists the behavioural checks upstream implements (only 'alife_framing' at this commit). Every anchored pattern is paired with \"not\": {\"pattern\": \"\\\\n\"} because Python validators (re.search) let '$' match before a trailing newline (ECMA-262 validators do not, and the upstream normalized form never contains one). See third_party/AI-Scientist-v3/CHANGES.md.",
+  "title": "VenueSpec",
+  "description": "One paper format of AI-Scientist-v3 (configs/venue/<name>.yaml): writer brief, author block, LaTeX template directory, markers that identify a compiled manuscript, the enforced page budget and opt-in venue checks.",
+  "type": "object",
+  "required": ["name", "brief", "author_block", "template_dir", "latex_markers", "page_budget", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "not": {"pattern": "\\n"}},
+    "brief": {"$ref": "#/definitions/relativePath"},
+    "author_block": {
+      "description": "Canonical author block file, or null for anonymous submission.",
+      "oneOf": [{"type": "null"}, {"$ref": "#/definitions/relativePath"}]
+    },
+    "template_dir": {"$ref": "#/definitions/relativePath"},
+    "latex_markers": {
+      "type": "array",
+      "description": "Regular expressions; any match on paper.tex selects this venue (case-insensitive).",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "page_budget": {
+      "description": "Enforced page budget, or null for an advisory venue.",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["max_body_pages"],
+          "additionalProperties": false,
+          "properties": {
+            "max_body_pages": {"type": "integer", "minimum": 1},
+            "min_body_pages": {"type": ["integer", "null"], "minimum": 1},
+            "min_last_body_page_fill_ratio": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1},
+            "body_columns": {"type": "integer", "minimum": 1},
+            "exclude_references": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {"enum": ["alife_framing"]}
+    }
+  },
+  "definitions": {
+    "relativePath": {
+      "type": "string",
+      "description": "Repository-relative POSIX path: non-empty, not absolute, no '..' segment.",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))\\S.*$",
+      "not": {"pattern": "\\n"}
+    }
+  }
+}

@@ -38,7 +38,7 @@ from dbos import DBOS, SetWorkflowID
 from orange_core.clock import format_ts, utcnow
 from orange_core.errors import OrangeError
 from orange_core.events import Actor
-from orange_core.explore.jobs import InvalidJobTransition, JobAlreadyRunning
+from orange_core.explore.jobs import InvalidJobTransition
 from orange_core.jobs import Control, JobInfo, JobKind, JobState
 from orange_core.secrets import redact
 from starlette.concurrency import run_in_threadpool
@@ -74,6 +74,7 @@ from orange_server.jobs.workflows import (
 __all__ = [
     "REASON_LOST",
     "REASON_START_FAILED",
+    "REASON_SUPERSEDED",
     "REASON_UPGRADED",
     "control_job",
     "decide_orphan",
@@ -94,6 +95,7 @@ _LIVE = ["PENDING", "ENQUEUED"]
 REASON_LOST = "jobs.lost"
 REASON_START_FAILED = "jobs.start_failed"
 REASON_UPGRADED = "jobs.upgraded"
+REASON_SUPERSEDED = "jobs.analysis_superseded"
 _REASON_WORKFLOW = {
     "ERROR": "jobs.workflow_error",
     "MAX_RECOVERY_ATTEMPTS_EXCEEDED": "jobs.workflow_max_recovery_attempts_exceeded",
@@ -282,41 +284,30 @@ async def _launch_run(host: JobHost, ows: Any, job: JobInfo, run: int) -> str:
     return wf_id
 
 
-def _refuse_beside_orphaned_exploration(ows: Any) -> None:
-    """The core refuses a second *active* exploration; an orphaned one counts too (it continues
-    when the user resumes it)."""
-    orphaned = ows.jobs.list(JobKind.EXPLORE, JobState.ORPHANED)
-    if orphaned:
-        raise JobAlreadyRunning(
-            f"exploration {orphaned[0].id} is still {JobState.ORPHANED.value}",
-            details={"job_id": orphaned[0].id, "state": JobState.ORPHANED.value},
-        )
-
-
 async def start_job(
     state: Any, ows: Any, kind: str, params: dict[str, Any] | None = None, *, actor: Actor | None = None
 ) -> JobInfo:
     """Create job ``kind`` in ``ows`` and start its durable workflow.
 
+    An exploration analyses the direction itself (its direction gate), so starting one stops the
+    background ``analyze`` jobs that are still active (``cancelled``, reason ``jobs.analysis_superseded``):
+    two concurrent analyses of one text would ask the user the same clarification questions twice.
+
     Raises ``jobs.invalid_kind`` / ``jobs.invalid_params`` (422), ``job.already_running`` (409, from
-    ``JobService.create``) for a second active (or orphaned) exploration, ``jobs.unavailable`` (503)
-    when DBOS is not running."""
+    ``JobService.create``: a second exploration while one is active - orphaned ones included, they
+    continue when resumed), ``jobs.unavailable`` (503) when DBOS is not running."""
     host = require_host()
     job_kind = job_kind_enum(kind)
     clean = normalize_params(kind, params)
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
-
-        def create() -> JobInfo:
-            if job_kind is JobKind.EXPLORE:
-                _refuse_beside_orphaned_exploration(ows)
-            return ows.jobs.create(job_kind, clean, actor=actor)
-
-        job = await run_in_threadpool(create)
+        job = await run_in_threadpool(lambda: ows.jobs.create(job_kind, clean, actor=actor))
         key = (ows.id, job.id)
         host.starting.add(key)
         try:
+            if job_kind is JobKind.EXPLORE:
+                await _supersede_analyses(host, ows)
             await _launch_run(host, ows, job, 1)
         except Exception as exc:
             log.exception("cannot start the workflow of job %s", job.id)
@@ -333,6 +324,26 @@ async def start_job(
         finally:
             host.starting.discard(key)
     return await run_in_threadpool(ows.jobs.get, job.id)
+
+
+async def _supersede_analyses(host: JobHost, ows: Any) -> list[str]:
+    """Stop the active ``analyze`` jobs of ``ows`` (an exploration starts and analyses the direction
+    itself). An analysis already recorded stays; its clarification questions stay open (they belong
+    to the direction, and the exploration waits for their answers). Returns the stopped job ids."""
+    active = await run_in_threadpool(lambda: ows.jobs.running(JobKind.ANALYZE))
+    stopped: list[str] = []
+    for job in active:
+        await _stop_live_runs(host, ows, job.id)
+
+        def finish(job_id: str = job.id) -> bool:
+            with host.job_lock(ows.id, job_id):
+                if ows.jobs.get(job_id).state in TERMINAL_STATES:
+                    return False  # it finished meanwhile
+                return set_state_if_changed(host, ows, job_id, JobState.CANCELLED, reason=REASON_SUPERSEDED)
+
+        if await run_in_threadpool(finish):
+            stopped.append(job.id)
+    return stopped
 
 
 def _short(exc: BaseException) -> str:

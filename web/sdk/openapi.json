@@ -211,6 +211,74 @@
         }
       }
     },
+    "/api/config": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get App Config",
+        "description": "App-level settings (``config.toml``) as JSON; never contains secrets.",
+        "operationId": "get_app_config_api_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get App Config Api Config Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Patch App Config",
+        "description": "Deep-merge ``patch`` into ``config.toml``, save it and apply it to the running server.",
+        "operationId": "patch_app_config_api_config_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Patch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Patch App Config Api Config Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/config": {
       "get": {
         "tags": [
@@ -413,7 +481,7 @@
           "direction"
         ],
         "summary": "Put Direction",
-        "description": "Replace ``direction/direction.md`` (409 ``conflict`` when ``revision`` is stale).",
+        "description": "Replace ``direction/direction.md`` (409 ``conflict`` when ``revision`` is stale). A changed,\nnon-empty text starts the clarification analysis in the background (``analyze`` job).",
         "operationId": "put_direction_api_workspaces__ws__direction_put",
         "parameters": [
           {
@@ -2480,7 +2548,7 @@
           "jobs"
         ],
         "summary": "Control",
-        "description": "Pause (cooperative; immediate while waiting for an answer), resume (new run from the persisted\nstate) or cancel a job.",
+        "description": "Pause (cooperative; immediate while waiting for an answer), resume (new run from the persisted\nstate) or cancel a job. Orphaned jobs (folder unreachable at the last restart, reachable now):\nresume continues the interrupted run, cancel ends it; pause is refused once the job shows\n``orphaned``.",
         "operationId": "control_api_workspaces__ws__jobs__jid___action__post",
         "parameters": [
           {
@@ -3687,7 +3755,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan"
+            "description": "explore | verify | scan | analyze"
           },
           "params": {
             "additionalProperties": true,

@@ -6,7 +6,9 @@
  */
 import {
   ACTIVE_JOB_STATES,
+  RESUMABLE_JOB_STATES,
   type AnswerRequest,
+  type ChecklistEntry,
   type EventSourceFactory,
   type EventSourceLike,
   type FetchLike,
@@ -89,6 +91,7 @@ function createState() {
     models: clone(fx.models),
     routing: clone(fx.routing),
     apis: clone(fx.apis),
+    appConfig: clone(fx.appConfig),
     archivedFrom: new Map<string, PointStatus>(),
   };
 }
@@ -259,6 +262,31 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     return invalid('not_allowed');
   };
 
+  /** Analyze jobs started by PUT /direction that have not reported yet. */
+  const pendingAnalyses: string[] = [];
+  const CHECKS: [ChecklistEntry['item'], RegExp][] = [
+    ['domain', /\S{4,}/],
+    ['problem', /\b(problem|question|predict|estimat|detect|classif)/i],
+    ['method', /\b(operator|network|model|method|learning|transformer)/i],
+    ['data', /\b(data|dataset|benchmark|corpus)/i],
+    ['metric', /\b(error|accuracy|metric|f1|l2|auc|rmse)/i],
+    ['compute', /\b(gpu|cpu|compute|tpu)/i],
+  ];
+  /** Finish pending direction analyses: checklist from keywords, `direction.analyzed`, job completed. */
+  const finishAnalyses = () => {
+    for (const id of pendingAnalyses.splice(0)) {
+      const job = state.jobs.find((j) => j.id === id);
+      if (!job || job.state !== 'running') continue;
+      const checklist = CHECKS.map(([item, re]) => ({ item, present: re.test(state.direction.text), value: null }));
+      const missing = checklist.filter((c) => !c.present).length;
+      state.direction = { ...state.direction, checklist, kind: missing >= 3 ? 'rough' : 'detailed' };
+      job.state = 'completed';
+      job.progress = job.progress ? { ...job.progress, phase: 'done', agents: [] } : null;
+      emit('direction.analyzed', 'direction', { kind: missing >= 3 ? 'coarse' : 'detailed', missing: checklist.filter((c) => !c.present).map((c) => c.item), job_id: id });
+      emit('job.state_changed', id, { from: 'running', to: 'completed' });
+    }
+  };
+
   const newJob = (kind: Job['kind'], params: Record<string, unknown>): Job => {
     const maxRounds = kind === 'explore' ? Number(params.max_rounds ?? 10) : 1;
     const job: Job = {
@@ -269,8 +297,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       progress: {
         round: kind === 'explore' ? 1 : 0,
         max_rounds: maxRounds,
-        phase: kind === 'scan' ? 'scanning' : 'exploring',
-        agents: kind === 'explore' ? [{ role: 'explorer.gap', activity: 'Planning the first round' }] : [{ role: 'direction_clarifier', activity: 'Collecting highly cited papers' }],
+        phase: kind === 'scan' ? 'scanning' : kind === 'analyze' ? 'clarifying' : kind === 'verify' ? 'verifying' : 'exploring',
+        agents:
+          kind === 'explore'
+            ? [{ role: 'explorer.gap', activity_key: 'starting', activity: 'Preparing the exploration window' }]
+            : kind === 'analyze'
+              ? [{ role: 'direction_clarifier', activity_key: 'clarifying', activity: 'Checking the direction against the clarification checklist' }]
+              : [{ role: 'direction_clarifier', activity_key: 'scanning', activity: 'Scanning recent literature of the direction' }],
         points_added: 0,
         points_dropped: 0,
         spent: 0,
@@ -382,6 +415,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (path === '/workspaces' && method === 'GET') return json({ items: state.workspaces });
     if (path === '/workspaces' && method === 'POST') return json(state.workspaces[0]);
+    if (path === '/config' && method === 'GET') return json(state.appConfig);
+    if (path === '/config' && method === 'PATCH') {
+      state.appConfig = deepMerge(state.appConfig as never, body as Record<string, unknown>) as never;
+      return json(state.appConfig);
+    }
     if (path === '/models' && method === 'GET') return json({ items: state.models });
     if (path === '/models/routing' && method === 'GET') return json(state.routing);
     if (path === '/models/routing' && method === 'PUT') {
@@ -452,8 +490,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (b.revision !== state.direction.revision) {
         return error(409, 'conflict', 'The direction was changed elsewhere.', { expected: b.revision, actual: state.direction.revision });
       }
+      const changed = b.text !== state.direction.text;
       state.direction = { ...state.direction, text: b.text, revision: state.direction.revision + 1, updated_at: now() };
       emit('direction.set', null, {});
+      // Contract (g): a changed text starts an analyze job; the checklist arrives with direction.analyzed.
+      if (changed) {
+        pendingAnalyses.push(newJob('analyze', {}).id);
+        if (options.simulate) setTimeout(finishAnalyses, 2500);
+      }
       return json(state.direction);
     }
     if (sub === '/direction/scan' && method === 'POST') return json(newJob('scan', {}), 202);
@@ -577,9 +621,20 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if ((m = sub.match(/^\/jobs\/([^/]+)\/(pause|resume|cancel)$/)) && method === 'POST') {
       const j = state.jobs.find((x) => x.id === decodeURIComponent(m![1]!));
       if (!j) return error(404, 'job.not_found', 'Job not found.');
+      const control = m[2] as 'pause' | 'resume' | 'cancel';
+      // Same rules as core JobService: terminal jobs refuse, orphaned jobs resume or cancel.
+      const allowed =
+        control === 'pause'
+          ? ['pending', 'running', 'waiting_input'].includes(j.state)
+          : control === 'resume'
+            ? RESUMABLE_JOB_STATES.includes(j.state)
+            : ACTIVE_JOB_STATES.includes(j.state);
+      if (!allowed) return error(409, 'job.invalid_transition', `job ${j.id} is ${j.state}`, { job_id: j.id, state: j.state, control });
+      const from = j.state;
       const next = { pause: 'paused', resume: 'running', cancel: 'cancelled' } as const;
-      j.state = next[m[2] as keyof typeof next];
-      emit(`job.${j.state === 'running' ? 'resumed' : j.state}`, j.id, { state: j.state });
+      j.state = next[control];
+      if (j.state === 'running') j.reason = null;
+      emit('job.state_changed', j.id, { from, to: j.state });
       return json(j);
     }
     if (sub === '/chat' && method === 'POST') return chat(body as never);
@@ -613,13 +668,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const eventSource: EventSourceFactory = (url) => new MockEventSource(url, sources);
 
   // -- dev simulation ----------------------------------------------------------------------------
+  // [role, activity_key, free text in the agent language]
   const ACTIVITIES = [
-    ['explorer.gap', 'Searching OpenAlex for sparse-sensing SHM gaps'],
-    ['explorer.transfer', 'Transferring operator results from CFD to fracture'],
-    ['explorer.data', 'Screening open strain-gauge datasets'],
-    ['novelty_critic', 'Checking a card against 7 close papers'],
-    ['judge', 'Scoring 3 candidates with 3 judges'],
-    ['literature_scout', 'Resolving DOIs via Crossref'],
+    ['explorer.gap', 'exploring', 'Generating idea cards'],
+    ['explorer.transfer', 'exploring', 'Generating idea cards'],
+    ['explorer.data', 'exploring', 'Generating idea cards'],
+    ['novelty_critic', 'screening', 'Checking novelty against retrieved literature'],
+    ['judge', 'scoring', 'Scoring candidates on the rubric'],
+    ['venue_assessor', 'assessing', 'Assessing fit with target venues'],
   ] as const;
   const PHASES = ['exploring', 'deduplicating', 'screening', 'scoring', 'verifying', 'assessing'];
   let tick = 0;
@@ -632,8 +688,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           p.spent = Math.round((p.spent + 0.35 + Math.random() * 0.4) * 100) / 100;
           p.phase = PHASES[tick % PHASES.length]!;
           p.agents = [0, 1, 2].map((k) => {
-            const [role, activity] = ACTIVITIES[(tick + k) % ACTIVITIES.length]!;
-            return { role, activity };
+            const [role, activity_key, activity] = ACTIVITIES[(tick + k) % ACTIVITIES.length]!;
+            return { role, activity_key, activity };
           });
           if (tick % 6 === 0) {
             if (p.round < p.max_rounds) p.round += 1;
@@ -645,7 +701,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
             j.state = 'completed';
             j.has_report = true;
             state.reports[j.id] = `# ${j.kind} report\n\nFinished in the mock backend.`;
-            emit('job.completed', j.id, { state: 'completed' });
+            emit('job.state_changed', j.id, { from: 'running', to: 'completed' });
             continue;
           }
           emit('job.progress', j.id, { progress: p, state: j.state });
@@ -664,6 +720,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     eventSource,
     sources,
     emit,
+    /** Complete the direction analyses started by PUT /direction (tests; dev mode does it after 2.5 s). */
+    finishAnalyses,
     /** Make the next matching request fail with `status` and an error envelope (tests). */
     failNext(method: string, path: RegExp, status: number, code = 'conflict', message = 'Changed elsewhere', details: Record<string, unknown> = {}) {
       failures.push({ method, path, response: () => error(status, code, message, details) });

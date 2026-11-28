@@ -30,6 +30,8 @@
   "errors.cli.point.unreadable": "无法读取研究点 {point_id}。",
   "errors.cli.point.venue_required": "请用 --venue 指定主目标。",
   "errors.cli.provider.kind_required": "请用 --preset 指定预设，或用 --kind 指定协议。",
+  "errors.cli.venue.not_found": "没有期刊/会议画像“{id}”{has_candidates, select, yes {。你是不是要找：{candidates}？} other {。}}",
+  "errors.cli.venue.not_a_target": "“{id}”不是本项目的目标期刊/会议。",
   "errors.cli.web.no_port": "服务没有网页地址。",
   "errors.cli.web.no_code": "服务没有返回登录码。"
 }

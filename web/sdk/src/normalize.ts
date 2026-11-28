@@ -287,3 +287,13 @@ export function normalizePoint(input: unknown): ResearchPoint {
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
   };
 }
+
+/**
+ * A question option without a leading enumeration (`1. `, `2) `, `(3) `, `4、`). Options never
+ * carry numbering (clients number them); this is a defensive strip for older servers/agents.
+ * Requires a space after `.`, `)` and `:` so that `1.5x faster` or `3D meshes` stay intact.
+ */
+export function stripOptionNumber(option: string): string {
+  const stripped = option.replace(/^\s*(?:\(\d{1,3}\)\s*|\d{1,3}[.)．:：]\s+|\d{1,3}、\s*)/, '');
+  return stripped.trim() === '' ? option.trim() : stripped.trim();
+}

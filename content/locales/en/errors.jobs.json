@@ -12,5 +12,6 @@
   "errors.jobs.start_failed": "The job's background run could not be started. Try again.",
   "errors.jobs.orphaned": "The workspace folder could not be reached when Orange restarted. Resume the job to continue, or cancel it.",
   "errors.jobs.orphan_abandoned": "The job was abandoned because its workspace folder could not be reached.",
-  "errors.jobs.upgraded": "Orange was updated while this job was running. Resume it to continue."
+  "errors.jobs.upgraded": "Orange was updated while this job was running. Resume it to continue.",
+  "errors.jobs.analysis_superseded": "The direction analysis was stopped because an exploration started; the exploration analyses the direction itself."
 }

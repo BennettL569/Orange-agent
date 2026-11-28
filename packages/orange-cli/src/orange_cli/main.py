@@ -28,7 +28,7 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import project, research, settings
+from orange_cli.commands import project, research, settings, venues
 from orange_cli.state import (
     AppState,
     CliError,
@@ -201,6 +201,7 @@ app.add_typer(research.explore_app, name="explore")
 app.add_typer(research.point_app, name="point")
 app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
+app.add_typer(venues.venue_app, name="venue")
 # --- settings ----------------------------------------------------------------------------------
 app.add_typer(settings.model_app, name="model")
 app.add_typer(settings.provider_app, name="provider")

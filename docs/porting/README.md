@@ -1,0 +1,102 @@
+# Porting from other agents — index
+
+Plan reference: D1′ "移植与参考重构清单" in `docs/Orange-规划-v0.3.md`. This folder holds one porting
+note per project plus this index. Code or text copied from another project lives under
+`third_party/<project>/` (license, upstream record, change log) and, where it ships with Orange,
+next to the Orange file that uses it.
+
+## License rules (plan D1′)
+
+| Source license | Allowed | Requirements |
+|---|---|---|
+| MIT / BSD / Apache-2.0 | **direct port**: copy and modify freely | keep the original LICENSE; for Apache projects also keep NOTICE (if any) and state the changes; store under `third_party/<project>/`; record the upstream commit |
+| GPL / AGPL | **reference rebuild** only | no code copied (Orange's dependencies stay Apache-compatible, D12) |
+| no LICENSE, RAIL-style, CC BY-NC, proprietary | **ideas only** | write a spec from public documentation, then implement independently; no code or text pasted |
+
+TypeScript / Rust backend logic must be translated to Python, so even a permissive license gives a
+**reference rebuild** in practice; front-end React / TS components may be copied directly into
+Orange Web.
+
+## Porting procedure
+
+1. Write a one-page porting note in this folder: source, license (verified from the repository's own
+   LICENSE file, not from a README or an index), upstream commit, what is taken, what is not.
+2. Copy the upstream LICENSE (and NOTICE, if the project has one) to `third_party/<project>/`; record
+   URL, commit, date and ported files (with sha256) in `third_party/<project>/UPSTREAM.md`.
+3. Record every modification in `third_party/<project>/CHANGES.md` (Apache-2.0 §4(b)); modified files
+   also say so at their top. Material that ships inside the orange-core wheel (anything under
+   `content/`) carries its own copy of the license, because `third_party/` is not packaged.
+4. Port the upstream tests with the code (translate TS tests to Python); when only contracts or text
+   are ported, translate the applicable test cases.
+5. Before merging: license check and the regression evaluation of plan §5.14. After changing a builtin
+   skill, regenerate `content/skills/SHA256SUMS.json` (`uv run python -m orange_core.skills.manifest`).
+
+## Index
+
+Methods: **direct port** (code / text / schema copied and adapted, upstream license kept),
+**reference rebuild — no code copied** (design understood and re-implemented), **ideas only**.
+
+### Done
+
+| Orange item | Source | License (verified) | Method | Milestone | Where | Note |
+|---|---|---|---|---|---|---|
+| Research skills: `idea-tournament`, `experiment-stages`, `paper-drafting`, `adversarial-self-review`, `rebuttal-planning` | EvoSkills (EvoScientist/EvoSkills @ `85ad685`) | Apache-2.0 (LICENSE file checked; no NOTICE) | direct port of skill text, adapted | M1a (Elo ranking itself M2) | `content/skills/<name>/`, `third_party/EvoSkills/` | [evoskills.md](evoskills.md) |
+| Contract schemas: `idea_bundle`, `target_rubrics`, `evaluation_evidence`, `claims_grounding`, `paper_review`, venue YAML | Sakana AI-Scientist-v3 (SakanaAI/AI-Scientist-v3 @ `f8ae47d`) | Apache-2.0 (LICENSE file checked; no NOTICE) | direct port of schemas (one verbatim, five restated from Python as JSON Schema); no code | M1a | `schemas/third_party/ai-scientist-v3/`, `third_party/AI-Scientist-v3/` | [ai-scientist-v3.md](ai-scientist-v3.md) |
+| Long-running round verdicts `done / continue / blocked / paused / wait`, ≤ 50 rounds, stop after idle rounds | OpenCode `/goal` (anomalyco/opencode, formerly sst/opencode) | MIT (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** | M1a | `packages/orange-core/src/orange_core/explore/pipelines.py`, `docs/dev/EXPLORE-PIPELINE.md` §2 | — |
+| Three-layer funnel (explorers → screen / scoring → verification), findings memory, UCB top-k selection (`composite/100 + c·sqrt(ln(R+1)/(1+rounds_considered))`) | DeepScientist (ResearAI/DeepScientist) | Apache-2.0 (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** | M1a | `orange_core/explore/pipelines.py` (`ucb_score`), `orange_core/config.py` (`exploration_c`), `docs/dev/EXPLORE-PIPELINE.md` §2 | — |
+| Typed "needs user input" return instead of output; background runs never ask interactively, the affected point waits | DeerFlow 2.x `needs_user_input` / RunInteractionPolicy (bytedance/deer-flow) | MIT (GitHub license API and LICENSE file checked 2026-11-27; per plan, DeerFlow's harness depends on Elastic-2.0 components, which are not used) | **reference rebuild — no code copied** | M1a | `orange_core/runtime_api.py` (`NeedsInput`, `allow_needs_input`), ARCHITECTURE §5–§6 | — |
+| Web chat: SSE event rendering, ask-user / human-in-the-loop cards | AgentScope `examples/web_ui` (agentscope-ai/agentscope) | Apache-2.0 (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** (the plan allows copying components; none were copied) | M1a | `web/app/src/pages/ChatPage.tsx`, `web/app/src/pages/InboxPage.tsx`, `web/sdk/src/sse.ts` | — |
+| Auto / manual verification switch with triage | Hermes Kanban (NousResearch/hermes-agent) | MIT (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** (interaction only, not the storage design) | M1a | `orange_core/config.py` (`verify_mode: auto | manual`), plan §5.2 | — |
+
+The licenses of the five reference rebuilds were checked on 2026-11-27 against each repository's
+`LICENSE` file and the GitHub license API; all match the plan. Because no code or text was copied, the
+license does not constrain these items; check it again at the pinned commit before any future direct
+port. A grep of `web/app/src`, `web/sdk/src` and `packages/*/src` for upstream names and copied
+license headers found none. Also checked the same day: SakanaAI/AI-Scientist and AI-Scientist-v2 are
+"Other" on GitHub (The AI Scientist Source Code License, RAIL-based → ideas only), EvoScientist/EvoScientist
+is Apache-2.0.
+
+### Planned (from plan D1′, not started)
+
+| Orange item | Source | License per plan | Method per plan | Milestone |
+|---|---|---|---|---|
+| Sub-agents, permissions, skills, ask-user, spend limits, goal, trajectory judge, model router | Pydantic AI Harness | MIT | used as a library; copy into `third_party/pydantic-ai-harness/<module>/` only when a module must be modified | M0/M1a |
+| Sessions, web/terminal shared session, plugin interface | Pax (Pydantic) | MIT | reference rebuild | M1a |
+| Experiment ledger tables, provenance envelope, StudyDriver, SubagentBudget | OpenScience | Apache-2.0 (TS) | reference rebuild, keep NOTICE | M1a/M1b |
+| Literature connectors, pre-submission checks | OpenScience | Apache-2.0 (TS) | reference rebuild | M1a/M1b |
+| Compute control plane (local / SSH / Slurm / PBS / Modal) | OpenScience, Hermes | Apache-2.0 / MIT | reference rebuild (RunSpec) | M1b/M3 |
+| Skill auto-proposal and curation | EvoScientist AutoSkills, Hermes Curator | Apache-2.0 / MIT | reference rebuild | M2 |
+| Batch tasks: acceptance criteria, verification receipts (schemas may be copied) | DeerFlow 2.x | MIT | reference rebuild (leases / retries via DBOS) | M1a |
+| Task types appearing in model settings | Hermes `register_auxiliary_task` | MIT | reference rebuild | M1a |
+| Orange plugin API rules | Hermes plugin contract | MIT | reference rebuild | M2 |
+| i18n catalog layout and key-alignment check | Hermes, AgentScope, DeerFlow | MIT / Apache-2.0 | reference rebuild of the layout; Orange writes its own check | M1a |
+| Scheduled and event triggers | OpenCode automation | MIT (TS) | reference rebuild | M2 |
+| Schema → protocol → server layering, OpenAPI client generation, allow / ask / deny permissions | OpenCode | MIT | reference rebuild | M1a |
+| Knowledge-base service structure | AgentScope RAG | Apache-2.0 | reference rebuild (LanceDB underneath) | M1a |
+| Permission modes, approval flow, auto-review of approvals | AgentScope, Codex CLI | Apache-2.0 | reference rebuild | M1a |
+| Evaluation sealing, multi-level reference retrieval, `rubric_status`, reference provenance | Sakana AI-Scientist-v3 | Apache-2.0 | reference rebuild (behaviour) / schema port | M1a/M1b |
+| Bounded tree search for experiment debugging | AIDE | MIT | direct port | M2 |
+| Collaboration modes, SmartPause, PIVOT / REFINE, 4-layer citation verification | AutoResearchClaw | MIT (to be verified; evidence thin) | direct port after verification | M1a/M1b |
+| DOI 2-of-3 cross-check, claim–citation match | OpenDraft | MIT | reference rebuild | M1b |
+| Number provenance | data-to-paper | MIT | reference rebuild | M1b |
+| Citation support check | PaperQA2 | Apache-2.0 | used as a library (S2 off for commercial use) | M2 |
+| Fixed-budget keep-if-better loop | karpathy/autoresearch | no LICENSE file | ideas only | M1a |
+| Review form and review panel | Sakana AI-Scientist v1/v2 | RAIL-style | ideas only | M1b / M2 |
+| Journal-fit reviewer | academic-research-skills | CC BY-NC 4.0 | ideas only | M1a |
+| Hooks, sub-agent interaction, skill experience | Claude Code | proprietary | ideas only | — |
+
+## Tests
+
+`packages/orange-core/tests/porting/` checks every port mechanically: each ported skill parses with
+`orange_core.skills` (name equals folder, description length, bilingual, no shadowing, source commit,
+attribution, license file, no scripts); each ported JSON schema is a valid JSON Schema and accepts its
+upstream examples; each `third_party/<project>/` has `LICENSE`, `UPSTREAM.md` and `CHANGES.md`.
+Provenance is also checked generically for everything that ships: every builtin skill that declares
+`metadata.orange.source: "<Project>@<commit>"` has a `third_party/<Project>/` record pinned at that
+commit and ships the license; a builtin skill without `source` carries no license file and no
+"Ported from / Adapted from" text; every `schemas/third_party/<x>/` folder matches a recorded project,
+ships its license and names the recorded commit.
+
+```bash
+uv run pytest packages/orange-core/tests/porting -q
+```

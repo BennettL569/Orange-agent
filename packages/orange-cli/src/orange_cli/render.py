@@ -8,6 +8,7 @@ titles go through :func:`cell` (a plain :class:`~rich.text.Text`)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -25,6 +26,7 @@ __all__ = [
     "cell",
     "conclusion_line",
     "money",
+    "option_text",
     "point_detail",
     "point_table",
     "questions_view",
@@ -365,6 +367,19 @@ def _venue_table(point: Mapping[str, Any]) -> Table | None:
     return table
 
 
+def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
+    """The gaps of each target (already worded by the server), so "3 gaps" can be acted on."""
+    fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
+    lines: list[Text] = []
+    for fit in fits:
+        gaps = [g for g in _items(fit.get("gaps")) if isinstance(g, (str, int, float)) and str(g).strip()]
+        if not gaps:
+            continue
+        lines.append(Text(msg("cli.point.gaps_for", target=s(fit.get("target_id"))), style="bold"))
+        lines.extend(Text(f"  • {gap}") for gap in gaps)
+    return lines
+
+
 def _closest_table(point: Mapping[str, Any]) -> Table | None:
     works = [w for w in _items(point.get("closest_work")) if isinstance(w, dict)]
     if not works:
@@ -402,8 +417,14 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
         )
     composite = num(point.get("composite"))
     if composite is not None:
+        target = point.get("primary_target")
         meta.append(
-            " · " + msg("cli.point.composite", score=round(composite), target=s(point.get("primary_target")))
+            " · "
+            + (
+                msg("cli.point.composite", score=round(composite), target=str(target))
+                if target
+                else msg("cli.point.composite_no_target", score=round(composite))
+            )
         )
     if point.get("legacy_scores"):
         meta.append(" · " + msg("points.reason.legacy_scores"), style="dim")
@@ -438,6 +459,7 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
     parts.append(Text(""))
     parts.append(Text(msg("cli.point.venues"), style="bold underline"))
     parts.append(venue if venue is not None else Text(msg("points.view.no_verdicts"), style="dim"))
+    parts.extend(_gap_lines(point))
 
     closest = _closest_table(point)
     if closest is not None:
@@ -458,6 +480,17 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
 # ============================================================================================
 
 
+def option_text(option: Any, number: int) -> str:
+    """An option without a numbering prefix of its own (``"2. Synthetic data"`` as option 2 →
+    ``"Synthetic data"``): options carry no numbers (clients number them), older servers sent them
+    numbered. Only the option's own number is removed, so text such as ``"1.5x faster"`` stays."""
+    text = s(option)
+    m = re.match(rf"\s*\(?{number}\s*(?:[.):：](?=\s)|[、．）])\s*", text)
+    if m and m.end() < len(text):
+        return text[m.end() :]
+    return text
+
+
 def question_block(q: Mapping[str, Any]) -> RenderableType:
     head = Text(s(q.get("id")), style="bold")
     category = q.get("category")
@@ -476,7 +509,7 @@ def question_block(q: Mapping[str, Any]) -> RenderableType:
     if q.get("why"):
         lines.append(Text("  " + str(q["why"]), style="dim"))
     for i, option in enumerate(_items(q.get("options")), start=1):
-        lines.append(Text(f"    {i}. {option}"))
+        lines.append(Text(f"    {i}. {option_text(option, i)}"))
     if q.get("answer"):
         lines.append(Text("  " + msg("cli.inbox.answered_with", answer=str(q["answer"])), style="green"))
     return Group(*lines)
@@ -493,9 +526,14 @@ def questions_view(items: list[dict[str, Any]]) -> RenderableType:
         parts.append(question_block(q))
     if open_items:
         first = open_items[0]
-        command = f"orange answer {s(first.get('id'))} " + (
-            "--option 1" if _items(first.get("options")) else '"…"'
-        )
+        options = _items(first.get("options"))
+        if first.get("category") == "scope" and len(options) > 1:
+            choice = "1,2"  # sub-directions: several may be chosen
+        elif options:
+            choice = "--option 1"
+        else:
+            choice = '"…"'
+        command = f"orange answer {s(first.get('id'))} {choice}"
         parts.append(Text(""))
         parts.append(Text(msg("questions.hint.answer", command=command), style="dim"))
     return Group(*parts)

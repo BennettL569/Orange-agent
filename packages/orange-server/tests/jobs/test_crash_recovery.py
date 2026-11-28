@@ -3,7 +3,9 @@
 A real server subprocess (``python -m orange_server``, ``ORANGE_RUNTIME=demo``, temporary
 ``ORANGE_HOME``) runs an exploration; the test SIGKILLs it three times at different moments:
 
-1. while the direction is being analysed / scanned (model calls in flight),
+1. while the domain is being scanned (the exploration's first model calls in flight; the direction
+   itself was analysed by the background ``analyze`` job that ``PUT /direction`` started - the test
+   waits for it, so both runs start from the same analysed direction),
 2. while the job waits for the blocking scope question (the answer is given *after* the restart and
    must reach the recovered workflow),
 3. in the middle of the exploration rounds.
@@ -162,6 +164,9 @@ def start_exploration(server: ServerProcess, ws_root: Path, name: str) -> tuple[
         json={"text": DIRECTION, "revision": r.json().get("revision", 0)},
     )
     assert r.status_code == 200, r.text
+    analysis = r.json().get("analyze_job_id")
+    if analysis:  # the checklist fills in first (an exploration started meanwhile would stop it)
+        wait_for(lambda: server.job(ws, analysis)["state"] == "completed", 60, "the direction analysis", 0.05)
     r = server.http.post(f"/api/workspaces/{ws}/jobs", json={"kind": "explore", "params": EXPLORE_PARAMS})
     assert r.status_code == 202, r.text
     return ws, r.json()["id"]
@@ -218,10 +223,14 @@ def test_explore_job_survives_three_sigkills(orange_home: Path, tmp_path: Path) 
         ws, jid = start_exploration(server, ws_root, "crash")
 
         def count(kind: str) -> int:
-            return sum(1 for e in read_events(ws_root) if e["type"] == kind)
+            return sum(
+                1
+                for e in read_events(ws_root)
+                if e["type"] == kind and (e.get("data") or {}).get("job_id") == jid
+            )
 
-        # --- kill 1: during the direction analysis (model calls in flight) ------------------------
-        wait_for(lambda: count("budget.charged") >= 1, 60, "the first model call")
+        # --- kill 1: during the domain scan (the exploration's model calls in flight) --------------
+        wait_for(lambda: count("budget.charged") >= 1, 60, "the exploration's first model call")
         server.kill()
         before = len(read_events(ws_root))
         server.start()

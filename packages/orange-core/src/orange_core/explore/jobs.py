@@ -13,10 +13,17 @@ State machine (``JobState``)::
     orphaned → running | failed | cancelled
     completed / failed / cancelled: terminal
 
+``orphaned`` (the workspace folder was unreachable when the job's run was recovered) is **not**
+terminal: the job can be resumed (``run``) or cancelled, and it counts as active
+(:data:`ACTIVE_STATES`), so a second exploration is refused while one is orphaned.
+
 Control (``Control``): ``pause`` and ``cancel`` are requests the running pipeline honours at its next
-checkpoint (between rounds / points); ``run`` (resume) on a paused job increments ``resumes``, which
-the next attempt uses in all its idempotency keys. A second active exploration is refused with
-:class:`JobAlreadyRunning` (``job.already_running``).
+checkpoint (between rounds / points); ``run`` (resume) on a paused or orphaned job increments
+``resumes``, which the next attempt uses in all its idempotency keys. A requested control survives
+state changes (the ``job.state_changed`` reducer never resets it), so a pause requested while a job
+is pending or waiting for an answer is still honoured once it runs. Cancelling a job nothing executes
+right now (pending, paused, orphaned) cancels it at once. A second active exploration is refused
+with :class:`JobAlreadyRunning` (``job.already_running``).
 """
 
 from __future__ import annotations
@@ -49,8 +56,9 @@ __all__ = [
 
 JOB_PREFIX = "J"
 
+#: Jobs that are not finished: they hold "the" exploration of a workspace and the points they verify.
 ACTIVE_STATES: frozenset[JobState] = frozenset(
-    {JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT, JobState.PAUSED}
+    {JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT, JobState.PAUSED, JobState.ORPHANED}
 )
 TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
@@ -82,6 +90,10 @@ _ALLOWED: dict[JobState, frozenset[JobState]] = {
     JobState.FAILED: frozenset(),
     JobState.CANCELLED: frozenset(),
 }
+
+
+#: States in which nothing executes the job's pipeline: a cancel request takes effect at once.
+_CANCEL_AT_ONCE: frozenset[JobState] = frozenset({JobState.PENDING, JobState.PAUSED, JobState.ORPHANED})
 
 
 def allowed_transition(current: JobState | str, to: JobState | str) -> bool:
@@ -219,7 +231,7 @@ class JobService:
         return out
 
     def running(self, kind: JobKind | str | None = None) -> builtins.list[JobView]:
-        """Active jobs (pending, running, waiting for input, paused)."""
+        """Active jobs (:data:`ACTIVE_STATES`: pending, running, waiting for input, paused, orphaned)."""
         return [j for j in self.list(kind) if j.state in ACTIVE_STATES]
 
     def control_of(self, job_id: str) -> Control:
@@ -331,8 +343,9 @@ class JobService:
 
     def request_control(self, job_id: str, control: Control | str, *, actor: Actor) -> JobView:
         """Ask a job to pause, resume (``run``) or cancel. Pausing / cancelling a finished job, or
-        resuming a job that is not paused, raises :class:`InvalidJobTransition`. A pending job that is
-        cancelled is cancelled right away (no pipeline is running to honour the request)."""
+        resuming a job that is not paused or orphaned, raises :class:`InvalidJobTransition`. A pending,
+        paused or orphaned job that is cancelled is cancelled right away (no pipeline is running to
+        honour the request)."""
         try:
             wanted = Control(control)
         except ValueError:
@@ -367,7 +380,7 @@ class JobService:
                     data={"control": wanted.value, "previous": record.control},
                 )
             ]
-            if wanted is Control.CANCEL and state in (JobState.PENDING, JobState.PAUSED):
+            if wanted is Control.CANCEL and state in _CANCEL_AT_ONCE:
                 events.append(
                     NewEvent(
                         type=xev.JOB_STATE_CHANGED,

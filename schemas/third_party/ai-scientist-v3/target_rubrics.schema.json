@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://orange.local/schemas/third_party/ai-scientist-v3/target_rubrics.schema.json",
+  "$comment": "Derived from SakanaAI/AI-Scientist-v3@f8ae47d324edcb6c0d430552f1c7729748c0d411 (Apache-2.0, Copyright 2026 Sakana AI): src/orchestrator/idea_bundle.py normalize_target_rubrics() and the agent contract in src/prompts/idea.md / src/agents/skills/create-idea/SKILL.md. Upstream defines this contract in Python, not as a JSON Schema; this file restates it for the normalized (canonical) form that upstream persists and compares. Not expressible here and enforced only by upstream code: rubric ids are unique (the normalizer de-duplicates with _2, _3 suffixes); a missing id is derived from the description; a missing type defaults to 'implementation'; a {\"target_rubrics\": [...]} wrapper object is also accepted on input. Stricter than upstream: rubric 'type' must match ^[a-z0-9_]+$ (upstream keeps any non-empty lower-cased string). Every anchored pattern is paired with \"not\": {\"pattern\": \"\\\\n\"} because Python validators (re.search) let '$' match before a trailing newline (ECMA-262 validators do not, and the upstream normalized form never contains one). See third_party/AI-Scientist-v3/CHANGES.md.",
+  "title": "TargetRubrics",
+  "description": "Measurable acceptance rubrics for one idea (target_rubrics.json). Must equal idea_bundle.json.target_rubrics exactly. The agent contract requires at least one 'metric' and at least one 'implementation' rubric.",
+  "type": "array",
+  "minItems": 1,
+  "items": {"$ref": "#/definitions/rubric"},
+  "allOf": [
+    {"contains": {"type": "object", "properties": {"type": {"const": "metric"}}, "required": ["type"]}},
+    {"contains": {"type": "object", "properties": {"type": {"const": "implementation"}}, "required": ["type"]}}
+  ],
+  "definitions": {
+    "rubric": {
+      "type": "object",
+      "required": ["id", "description", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable snake_case id (normalized form: lower-case ASCII letters and digits joined by single underscores).",
+          "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$",
+          "not": {"pattern": "\\n"}
+        },
+        "description": {
+          "type": "string",
+          "description": "Concrete, measurable statement of what must hold.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "type": {
+          "type": "string",
+          "description": "Lower-case rubric kind. Upstream prompts use 'implementation' (checked against the program source) and 'metric' (checked against measured scores). Orange tightening: upstream's normalizer keeps any non-empty string (stripped and lower-cased, e.g. 'code-check'); this schema allows only lower-case ASCII letters, digits and '_'.",
+          "pattern": "^[a-z0-9_]+$",
+          "not": {"pattern": "\\n"},
+          "examples": ["implementation", "metric"]
+        },
+        "verification": {"$ref": "#/definitions/verification"}
+      },
+      "if": {"required": ["verification"]},
+      "then": {"properties": {"type": {"const": "implementation"}}}
+    },
+    "verification": {
+      "type": "object",
+      "description": "Optional static verification of an implementation rubric (harness mode only).",
+      "required": ["type", "patterns"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"const": "source_contains"},
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {"type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}

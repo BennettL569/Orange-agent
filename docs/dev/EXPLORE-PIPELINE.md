@@ -9,11 +9,18 @@ are LLM calls** (plan §3 principle 2).
 ## 1. Direction intake
 
 * `direction/direction.md` is user-authored and authoritative (file authority rule §5.1).
-  `DirectionService.set_text()` writes it and commits `direction.set {text_sha256}`.
+  `DirectionService.set_text()` writes it and commits `direction.set {text_sha256}`. A changed text
+  flags all non-archived points `stale` (reason `direction_changed`).
 * **Analyze** (LLM, role `direction_clarifier`, prompt `direction_clarifier/analyze`): returns the
   6-item checklist `domain, problem, method, data, metric, compute`, each
   `{present: bool, value: str|None, evidence: str|None}`. `missing >= 3` ⇒ **coarse**, else
   **detailed** (computed in code from the checklist, not by the model). Commit `direction.analyzed`.
+  It runs as its own durable **`analyze` job** (`analyze_direction_pipeline`). `PUT /direction`
+  starts it whenever the text changed and returns the view at once; the checklist arrives over SSE
+  (`direction.analyzed`). An analysis of an outdated text is recorded as `superseded`. The explore
+  job's direction gate repeats the analysis if the current text has none. The API and the web
+  call a coarse direction **`rough`** (`kind: rough | detailed | null`); the engine and the events
+  keep `coarse`.
 * **Detailed**: for every missing item ask one blocking question (category map: domain→scope,
   problem→hypothesis, method→other, data→dataset, metric→metric, compute→budget). Answers and
   sourced assumptions are rendered into `direction/clarifications.md`.
@@ -22,8 +29,13 @@ are LLM calls** (plan §3 principle 2).
   3–8 sub-directions `{title, summary, heat, competition, compute_need, venue_match, key_works[]}`
   where `key_works` must be keys of retrieved works (others are dropped and logged). Write
   `direction/scan.md`, commit `direction.scanned`, then ask a blocking `scope` question whose
-  options are the sub-directions (answer may list several: "1,3"). The explore job does not start
-  layer 1 until it is answered (`direction.subdirections_selected`).
+  options are the sub-direction titles (no numbering prefixes; clients number them; the answer may
+  list several: "1,3"). The explore job does not start layer 1 until sub-directions are selected
+  (`direction.subdirections_selected`), either by answering the question or directly through
+  `POST /direction/subdirections` (`orange direction select 1,3`). An answer that names no
+  sub-direction is kept as a note and the question is asked again. The scan runs as a **`scan` job**
+  (`POST /direction/scan`, `orange direction scan`); inside an exploration, the scope gate runs the
+  same scan when the current text was not scanned yet.
 
 ## 2. Explore job (rounds)
 
@@ -56,7 +68,7 @@ Each round `r`:
    prompts `judge/score_v1..v3` = paraphrased variants) → per judge `{N,S,F,V,C: {value, evidence}}`.
    N is capped at the critic's `n_score` (and 0 if refuted). Aggregate with
    `points.scoring.aggregate_judges` (disagreement > 1 ⇒ needs_human_review).
-7. **Create candidates** (`PointService.create_candidate`, idem `job:round:card#`) with
+7. **Create candidates** (`PointService.create_candidate`, idem `<job>:a<attempt>:r<round>:create:<card#>`) with
    scores, `closest_work` as verified `WorkRef`s, provenance (models, prompt refs, queries).
    Cards failing pre-gates are created then immediately archived as negative memory with reason
    (so they are never re-proposed).
@@ -70,8 +82,14 @@ Each round `r`:
 10. **Findings memory**: append deterministic lessons (drop reasons, refuting works) —
     `memory.finding_added`.
 11. **Progress**: `job.progress` events at every phase change:
-    `{round, max_rounds, phase, agents:[{role, activity}], points_added, points_dropped,
-    spent, budget, open_questions}`.
+    `{round, max_rounds, phase, agents:[{role, activity, activity_key, args}], points_added,
+    points_dropped, rounds_completed, idle_rounds, verdict, spent, budget, currency, open_questions}`.
+    `phase` is one of the stable keys `PROGRESS_PHASES` (`starting, clarifying, scanning, waiting,
+    context, exploring, deduplicating, screening, scoring, selecting, verifying, assessing,
+    round_completed, reporting, blocked, paused, done`), rendered by clients as
+    `explore.phase.<phase>`. `activity_key` is one of `ACTIVITY_KEYS`, rendered as
+    `explore.activity.<activity_key>` with `args`. `activity` is the same text pre-rendered in the
+    agent language, kept as a fallback.
 
 End of window ⇒ **report** `direction/reports/<job-id>.md` (new points ranked by composite with
 one-line conclusion, dropped points + reasons, cost breakdown by role/stage, open questions) and
@@ -86,11 +104,19 @@ one-line conclusion, dropped points + reasons, cost breakdown by role/stage, ope
   (`evidence_type=reasoning`, `validation.upgrade_experiment` recorded); split ⇒ `inconclusive`.
 * **standard**: quick + MVE experiment when the point is experiment-verifiable within the MVE caps
   (M1b; in v0.1 falls back to reasoning and records why).
-* **deep**: standard + one extra family / judge and venue fit for every target.
+* **deep**: standard + a third family for reasoning verification (the verifiers are the first
+  distinct families of the judge panel: 2 for quick/standard, 3 for deep) and venue fit for every
+  target with the panel's models as extra assessors.
 * Gates & outcome: `points.scoring.classify_verification` (refuted / N=0 / F<2 / ethics ⇒ rejected;
   split ⇒ inconclusive; else venue assessment ⇒ `venues.save_decision` ⇒ verified | below_bar).
-* Venue assessment: for each `[venues].targets` entry, `venues.assess_point` ⇒ verdicts recorded
-  with `PointService.record_venue_verdicts`; conclusion via `points.scoring.build_conclusion`.
+  Two more rules in code: verified but every venue assessment failed ⇒ `inconclusive`
+  (`venue_assessment_failed`); verified without an `upgrade_experiment` ⇒ `inconclusive`
+  (`upgrade_experiment_missing`). Non-quick depths add the reason `mve_fallback_reasoning`.
+* Venue assessment runs only for a provisionally verified point with configured targets, one
+  step per target (`venues.assess_point`), in priority order (primary → secondary → fallback).
+  **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target, plan
+  §5.4) is met. **deep** assesses every target. Verdicts are recorded with
+  `PointService.record_venue_verdicts`; the conclusion comes from `points.scoring.build_conclusion`.
 * **User-added points**: if hypothesis/method are empty, a `explorer/complete_card` step drafts
   them; missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after
@@ -110,10 +136,39 @@ one-line conclusion, dropped points + reasons, cost breakdown by role/stage, ope
   paused`, reason budget) and can be resumed after `budget.raised`.
 * LLM / HTTP failures inside a step are retried by the step wrapper (bounded); a point whose
   verification fails 3 times gets the `failed` flag.
-* Every step that writes events passes an `idem` derived from `(job_id, round, step, item)`.
+* Every step that writes events passes an idempotency key `<job_id>:a<attempt>:<step>[:<item>]`
+  (`_Run.idem`). `<step>` embeds the round (`r3`), the point id and the item index, and `attempt`
+  is the number of resumes of the job. A step that runs twice writes its events once, and a
+  resumed attempt never collides with keys of an earlier one.
 
 ## 6. Determinism checklist (DBOS)
 
 No clock/random/I-O outside `ctx.step`; step outputs are JSON (`model_dump(mode="json")`); the
 order of `ctx.step` calls depends only on previous step results; parallel steps are started in a
-fixed order (`asyncio.gather` over a list built deterministically).
+fixed order (`asyncio.gather` over a list of *single* steps built deterministically, never over
+multi-step coroutines); step names are unique within a run.
+
+Granularity: **each `AgentCall` is exactly one step** (`_Run.llm` → `ctx.step(name, _llm_step, …)`;
+the step builds the call, runs it through the metered runtime and retries a runtime failure once).
+A finished model call is never paid twice after a crash, and an interrupted one is re-run from
+scratch. pydantic-ai's `DBOSAgent` is
+deprecated, and `DBOSDurability` is not used for these pipelines (ARCHITECTURE §6). AskUser cannot
+be used inside a DBOS workflow, so every question goes through the inbox: it is created in a step,
+and the pipeline waits with `ctx.wait_for_answer` (`DBOS.recv`).
+
+## 7. Demo mode
+
+`ORANGE_RUNTIME=demo` (server start-up) swaps the services of every job for
+`orange_core.explore.demo`:
+
+* `build_demo_runtime()`: a `FakeRuntime` that dispatches on each call's `prompt_ref` and derives a
+  deterministic, hash-based output from the rendered prompt;
+* `demo_app_config()`: every explore role routed to demo model ids from distinct families, with a
+  valid 3-member judge panel, so routing and panel rules still run;
+* `demo_literature()`: an offline `LiteratureService` over the repository's literature fixtures,
+  or a small embedded list of well-known papers when the fixtures are absent (installed wheel).
+
+The whole flow (analyze → scan → scope question → rounds → verification → venue fit → report)
+then runs without keys or network. Everything model-written is tagged `[DEMO]`. Costs are still
+metered with demo prices, so budget pauses can be exercised. `ORANGE_DEMO_LATENCY_S` slows every
+call (crash-recovery tests).

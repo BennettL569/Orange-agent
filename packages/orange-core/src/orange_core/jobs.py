@@ -30,6 +30,7 @@ class JobKind(StrEnum):
     EXPLORE = "explore"
     VERIFY = "verify"
     SCAN = "scan"
+    ANALYZE = "analyze"  # clarification checklist of the direction (started by PUT /direction)
 
 
 class JobState(StrEnum):

@@ -42,6 +42,8 @@ export interface Translator {
   locale: string;
   formatNumber: (value: number, opts?: NumberOptions) => string;
   formatMoney: (value: number, currency: string) => string;
+  /** 0–100 composite score as shown everywhere (whole points, like the reports); `—` when unscored. */
+  formatScore: (value: number | null | undefined) => string;
   formatDate: (value: string | number | Date, opts?: DateOptions) => string;
 }
 
@@ -90,6 +92,8 @@ export function useT(): Translator {
       roleLabel,
       locale: intl.locale,
       formatNumber: (value, opts) => intl.formatNumber(value, opts),
+      formatScore: (value) =>
+        typeof value === 'number' && Number.isFinite(value) ? intl.formatNumber(value, { maximumFractionDigits: 0 }) : '—',
       formatMoney: (value, currency) =>
         intl.formatNumber(value, { style: 'currency', currency, maximumFractionDigits: 2, minimumFractionDigits: 2 }),
       formatDate: (value, opts) =>

@@ -7,9 +7,12 @@ It is used by the M0 crash-recovery test, demos and the web UI's development mod
 
 * :func:`make_runtime_factory` - ``AppState.runtime_factory`` in demo mode (``create_app`` calls it
   when ``ORANGE_RUNTIME=demo`` and no explicit factory is given);
-* :func:`runtime_factory_for` - the same choice for a bare settings / config pair;
+* :func:`runtime_factory_for` - the same choice for an ``AppState`` (real mode: one
+  ``PydanticAIRuntime`` over the state's live provider resolver, never a snapshot of the config);
 * :func:`job_services` - the ``ExploreServices`` a job workflow runs with: the workspace's own
-  ``OpenWorkspace.services`` in real mode, demo services (cached per workspace) in demo mode.
+  ``OpenWorkspace.services`` in real mode, demo services in demo mode. Both are cached on the
+  ``OpenWorkspace`` and dropped together by ``WorkspaceManager.invalidate_services`` (every
+  app-config change), so a job started after a settings change never runs on an old bundle.
 
 ``ORANGE_DEMO_LATENCY_S`` (demo mode only, default 0) delays every demo model call, so a demo run
 takes long enough to be interrupted - the M0 crash-recovery test kills the server mid-call with it.
@@ -23,7 +26,6 @@ import inspect
 import logging
 import os
 import threading
-import weakref
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +33,7 @@ from orange_core.runtime_api import AgentRuntime
 
 __all__ = [
     "DEMO_MODULE",
+    "DEMO_SERVICES_SLOT",
     "ENV_DEMO_LATENCY",
     "build_demo_services",
     "demo_runtime",
@@ -44,9 +47,8 @@ log = logging.getLogger(__name__)
 
 DEMO_MODULE = "orange_core.explore.demo"
 ENV_DEMO_LATENCY = "ORANGE_DEMO_LATENCY_S"
-
-_cache_lock = threading.Lock()
-_demo_cache: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+#: ``OpenWorkspace.cached_service`` slot of the demo-mode services.
+DEMO_SERVICES_SLOT = "demo_services"
 
 
 def is_demo(settings: Any) -> bool:
@@ -119,13 +121,10 @@ def job_services(state: Any, ows: Any) -> Any:
     """Services a job of ``ows`` (an ``OpenWorkspace``) runs with (see the module docstring)."""
     if not is_demo(state.settings):
         return ows.services
-    key = ows.workspace
-    with _cache_lock:
-        services = _demo_cache.get(key)
-        if services is None:
-            services = build_demo_services(ows.workspace, app_config=state.app_config, secrets=state.secrets)
-            _demo_cache[key] = services
-        return services
+    return ows.cached_service(
+        DEMO_SERVICES_SLOT,
+        lambda: build_demo_services(ows.workspace, app_config=state.app_config, secrets=state.secrets),
+    )
 
 
 def make_runtime_factory(app_state: Any) -> Callable[[], AgentRuntime]:
@@ -142,21 +141,12 @@ def make_runtime_factory(app_state: Any) -> Callable[[], AgentRuntime]:
     return factory
 
 
-def runtime_factory_for(settings: Any, app_config: Any, secrets: Any) -> Callable[[], AgentRuntime]:
-    """``AppState.runtime_factory``: the demo runtime in demo mode, else one shared
-    ``PydanticAIRuntime`` over the configured providers (built on first use)."""
-    if is_demo(settings):
-        return lambda: demo_runtime(app_config=app_config, secrets=secrets)
-    lock = threading.Lock()
-    holder: list[AgentRuntime] = []
+def runtime_factory_for(app_state: Any) -> Callable[[], AgentRuntime]:
+    """``AppState.runtime_factory`` for ``app_state``: the demo runtime in demo mode, else one shared
+    ``PydanticAIRuntime`` over ``app_state.provider_resolver`` (built on first use). The resolver is
+    the state's live one - it follows every change of ``config.toml`` - never a snapshot."""
+    if is_demo(app_state.settings):
+        return make_runtime_factory(app_state)
+    from orange_server.state import default_runtime_factory
 
-    def factory() -> AgentRuntime:
-        with lock:
-            if not holder:
-                from orange_core.models import ProviderResolverImpl
-                from orange_runtime.runtime import PydanticAIRuntime
-
-                holder.append(PydanticAIRuntime(ProviderResolverImpl(app_config, secrets)))
-            return holder[0]
-
-    return factory
+    return default_runtime_factory(app_state)

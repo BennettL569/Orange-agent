@@ -76,6 +76,7 @@ def api_routers() -> list[APIRouter]:
     """Every server-core router, in registration order (all are mounted under ``/api``)."""
     from orange_server.routes import (
         apis,
+        app_config,
         budget,
         config,
         direction,
@@ -95,6 +96,7 @@ def api_routers() -> list[APIRouter]:
     return [
         meta.router,
         workspaces.router,
+        app_config.router,
         config.router,
         direction.router,
         points.router,

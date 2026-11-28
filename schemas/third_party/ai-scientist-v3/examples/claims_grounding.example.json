@@ -1,0 +1,9 @@
+{
+  "claims": [
+    {
+      "claim": "short claim text",
+      "source_ids": ["result.best_correct_score"],
+      "citation_keys": ["BibKey2024"]
+    }
+  ]
+}

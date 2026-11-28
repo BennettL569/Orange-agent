@@ -4,11 +4,13 @@ import { useQuestions, useSummary } from '../api/hooks';
 import { JobStateBadge, STATUS_TONE } from '../components/domain';
 import { Badge, EmptyState, ErrorState, Loading, Meter, PageHeader, Section, TONE_CLASSES } from '../components/ui';
 import { useT } from '../i18n/useT';
+import { useJobText } from '../lib/jobText';
 import { usePageTitle } from '../lib/usePageTitle';
 
 export function OverviewPage() {
   const { ws = '' } = useParams();
   const { t, label, roleLabel, formatMoney } = useT();
+  const jobText = useJobText();
   const summary = useSummary(ws);
   const questions = useQuestions(ws, 'open');
   const base = `/w/${encodeURIComponent(ws)}`;
@@ -114,11 +116,12 @@ export function OverviewPage() {
                 <li key={job.id}>
                   <div className="flex items-center gap-2">
                     <Link to={`${base}/explore/${encodeURIComponent(job.id)}`} className="font-medium">
-                      {label([`jobs.kind.${job.kind}`, `web.jobs.kind.${job.kind}`])} · {job.id}
+                      {jobText.kind(job.kind)} · {job.id}
                     </Link>
                     <JobStateBadge state={job.state} />
                   </div>
-                  {job.progress && job.progress.max_rounds > 0 && (
+                  {job.state === 'orphaned' && <p className="muted mt-1 text-xs">{jobText.problem(job)}</p>}
+                  {job.progress && job.kind === 'explore' && job.progress.max_rounds > 0 && (
                     <div className="mt-1.5">
                       <Meter
                         value={job.progress.round}
@@ -126,8 +129,14 @@ export function OverviewPage() {
                         label={t('web.explore.round', { round: job.progress.round, max: job.progress.max_rounds })}
                         tone="info"
                       />
-                      <p className="muted mt-1 text-xs">{t('web.explore.round', { round: job.progress.round, max: job.progress.max_rounds })}</p>
+                      <p className="muted mt-1 text-xs" data-testid={`overview-job-${job.id}`}>
+                        {t('web.explore.round', { round: job.progress.round, max: job.progress.max_rounds })}
+                        {job.progress.phase && ` · ${jobText.phase(job.progress.phase)}`}
+                      </p>
                     </div>
+                  )}
+                  {job.progress && !(job.kind === 'explore' && job.progress.max_rounds > 0) && job.progress.phase && (
+                    <p className="muted mt-1 text-xs">{jobText.phase(job.progress.phase)}</p>
                   )}
                 </li>
               ))}

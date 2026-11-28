@@ -49,6 +49,7 @@ from orange_core.questions.service import (
     QuestionNotFound,
     QuestionNotOpen,
     QuestionService,
+    strip_numbering,
 )
 
 __all__ = [
@@ -83,4 +84,5 @@ __all__ = [
     "normalize_display_id",
     "normalize_option",
     "normalize_text",
+    "strip_numbering",
 ]

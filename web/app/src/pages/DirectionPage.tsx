@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { CHECKLIST_ITEMS, type ChecklistEntry, type Direction, type WorkspaceId } from '@orange/sdk';
-import { useDirection, usePutDirection, useScanDirection, useSelectSubdirections } from '../api/hooks';
+import { ACTIVE_JOB_STATES, CHECKLIST_ITEMS, type ChecklistEntry, type Direction, type WorkspaceId } from '@orange/sdk';
+import { useDirection, useJobs, usePutDirection, useScanDirection, useSelectSubdirections } from '../api/hooks';
 import { useToast } from '../components/Toasts';
 import { Badge, ErrorState, isStaleConflict, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -12,6 +12,7 @@ export function DirectionPage() {
   const { ws = '' } = useParams();
   const { t, label } = useT();
   const direction = useDirection(ws);
+  const jobs = useJobs(ws);
   const save = usePutDirection(ws);
   const scan = useScanDirection(ws);
   const toast = useToast();
@@ -37,7 +38,12 @@ export function DirectionPage() {
     (item) => d.checklist.find((c) => c.item === item) ?? { item, present: false },
   );
   const missing = entries.filter((e) => !e.present).length;
+  // Not analyzed yet (no checklist, no kind): the analysis job fills it in (direction.analyzed).
+  const analyzed = Boolean(d.kind) || d.checklist.length > 0;
   const rough = d.kind ? d.kind === 'rough' : missing >= 3;
+  const activeJobs = (jobs.data ?? []).filter((j) => ACTIVE_JOB_STATES.includes(j.state) && j.state !== 'orphaned');
+  const analyzing = activeJobs.find((j) => j.kind === 'analyze');
+  const scanning = activeJobs.find((j) => j.kind === 'scan');
   const conflict = save.isError && isStaleConflict(save.error);
   const changedElsewhere = dirty && d.revision !== baseRevision;
   const base = `/w/${encodeURIComponent(ws)}`;
@@ -129,9 +135,25 @@ export function DirectionPage() {
         <Section
           title={t('web.direction.checklist')}
           className="lg:col-span-2"
-          actions={<Badge tone={rough ? 'warning' : 'success'}>{t(rough ? 'web.direction.kind.rough' : 'web.direction.kind.detailed')}</Badge>}
+          actions={
+            analyzed ? (
+              <Badge tone={rough ? 'warning' : 'success'}>{t(rough ? 'web.direction.kind.rough' : 'web.direction.kind.detailed')}</Badge>
+            ) : (
+              <Badge tone="neutral">{t('web.direction.kind.unknown')}</Badge>
+            )
+          }
         >
-          <ul className="grid gap-2" aria-label={t('web.direction.checklist')}>
+          {analyzing && (
+            <p role="status" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.info}`} data-testid="direction-analyzing">
+              {t('web.direction.analyzing')}{' '}
+              <Link to={`${base}/explore/${encodeURIComponent(analyzing.id)}`}>{analyzing.id}</Link>
+            </p>
+          )}
+          <ul
+            className={`grid gap-2 ${analyzing ? 'opacity-60' : ''}`}
+            aria-label={t('web.direction.checklist')}
+            aria-busy={analyzing ? true : undefined}
+          >
             {entries.map((e) => (
               <li key={e.item} className="flex items-start gap-2 text-sm" data-testid={`check-${e.item}`}>
                 <span aria-hidden="true" className={`mt-0.5 ${e.present ? 'text-emerald-600' : 'text-amber-600'}`}>
@@ -139,22 +161,28 @@ export function DirectionPage() {
                 </span>
                 <div className="min-w-0">
                   <p>
-                    <span className="font-medium">{label([`direction.checklist.${e.item}`, `web.direction.item.${e.item}`])}</span>{' '}
-                    <span className="muted">— {t(e.present ? 'web.direction.present' : 'web.direction.missing')}</span>
+                    <span className="font-medium">
+                      {label([`explore.checklist.${e.item}`, `direction.checklist.${e.item}`, `web.direction.item.${e.item}`])}
+                    </span>{' '}
+                    <span className="muted">
+                      — {t(!analyzed ? 'web.direction.not_checked' : e.present ? 'web.direction.present' : 'web.direction.missing')}
+                    </span>
                   </p>
                   {e.value && <p className="muted text-xs">{e.value}</p>}
                 </div>
               </li>
             ))}
           </ul>
-          <p className="muted mt-3 text-xs">{t(rough ? 'web.direction.rough_hint' : 'web.direction.detailed_hint', { missing })}</p>
+          <p className="muted mt-3 text-xs">
+            {analyzed ? t(rough ? 'web.direction.rough_hint' : 'web.direction.detailed_hint', { missing }) : t('web.direction.unknown_hint')}
+          </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-primary" onClick={onScan} disabled={scan.isPending || dirty}>
+            <button type="button" className="btn btn-primary" onClick={onScan} disabled={scan.isPending || dirty || Boolean(scanning)}>
               {t('web.direction.scan')}
             </button>
-            {scan.data && (
-              <Link to={`${base}/explore/${encodeURIComponent(scan.data.id)}`} className="text-sm">
-                {t('web.direction.view_scan', { id: scan.data.id })}
+            {(scan.data ?? scanning) && (
+              <Link to={`${base}/explore/${encodeURIComponent((scan.data ?? scanning)!.id)}`} className="text-sm">
+                {t('web.direction.view_scan', { id: (scan.data ?? scanning)!.id })}
               </Link>
             )}
           </div>
@@ -168,7 +196,9 @@ export function DirectionPage() {
 
 /** Sub-directions proposed by the domain scan; exploration covers only the ticked ones (plan §5.5). */
 function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direction }) {
-  const { t } = useT();
+  const { t, has } = useT();
+  /** `low|medium|high` → `explore.level.*`; free text as it is. */
+  const level = (value: string) => (has(`explore.level.${value}`) ? t(`explore.level.${value}`) : value);
   const save = useSelectSubdirections(ws);
   const toast = useToast();
   const errorText = useErrorText();
@@ -211,10 +241,10 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
                   {sub.summary && <span className="muted block text-xs">{sub.summary}</span>}
                   <span className="muted block text-xs">
                     {[
-                      sub.heat && t('web.direction.sub.heat', { value: sub.heat }),
-                      sub.competition && t('web.direction.sub.competition', { value: sub.competition }),
-                      sub.compute && t('web.direction.sub.compute', { value: sub.compute }),
-                      sub.venue_match && t('web.direction.sub.venue_match', { value: sub.venue_match }),
+                      sub.heat && t('web.direction.sub.heat', { value: level(sub.heat) }),
+                      sub.competition && t('web.direction.sub.competition', { value: level(sub.competition) }),
+                      sub.compute && t('web.direction.sub.compute', { value: level(sub.compute) }),
+                      sub.venue_match && t('web.direction.sub.venue_match', { value: level(sub.venue_match) }),
                     ]
                       .filter(Boolean)
                       .join(' · ')}

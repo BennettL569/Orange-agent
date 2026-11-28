@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIntl } from 'react-intl';
 import type {
   AddPointRequest,
   AddProviderRequest,
   AnswerRequest,
+  AppConfigPatch,
   ConfigPatch,
   JobControl,
   JobKind,
@@ -81,9 +83,17 @@ export const useBudget = (ws: WorkspaceId) => {
   return useQuery({ queryKey: qk.budget(ws), queryFn: () => client.getBudget(ws) });
 };
 
+/** Venue / tier profiles + configured targets; profile names in the current UI language. */
 export const useVenues = (ws: WorkspaceId) => {
   const client = useClient();
-  return useQuery({ queryKey: qk.venues(ws), queryFn: () => client.getVenues(ws), staleTime: 5 * 60_000 });
+  const { locale } = useIntl();
+  return useQuery({ queryKey: qk.venues(ws, locale), queryFn: () => client.getVenues(ws, locale), staleTime: 5 * 60_000 });
+};
+
+/** App-level settings (`~/.orange/config.toml`, without secrets). */
+export const useAppConfig = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.appConfig(), queryFn: () => client.getAppConfig() });
 };
 
 export const useRouting = (ws?: WorkspaceId) => {
@@ -217,6 +227,19 @@ export const usePatchConfig = (ws: WorkspaceId) => {
       qc.setQueryData(qk.config(ws), cfg);
       void qc.invalidateQueries({ queryKey: qk.budget(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+export const usePatchAppConfig = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: AppConfigPatch) => client.patchAppConfig(patch),
+    onSuccess: (cfg) => qc.setQueryData(qk.appConfig(), cfg),
+    onSettled: () => {
+      // App defaults feed the effective routing and the provider list.
+      void qc.invalidateQueries({ queryKey: ['routing'] });
     },
   });
 };

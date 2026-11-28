@@ -12,8 +12,10 @@ Typical use::
             result = run_cli(["point", "list"])
         assert result.exit_code == 0
 
-``respx`` (a development dependency, not a dependency of the orange-cli wheel) is imported only when
-a :class:`FakeServer` is created, so importing this module works in an installed CLI.
+This module ships in the orange-cli wheel, but ``respx`` is only the optional extra ``testing``
+(``pip install "orange-cli[testing]"``): it is imported when a :class:`FakeServer` is created, so
+importing this module (and :func:`run_cli`, :func:`make_workspace`, :func:`sse_frames`) works in a
+plain installation.
 """
 
 from __future__ import annotations
@@ -106,7 +108,12 @@ class FakeServer:
     """
 
     def __init__(self, home: Path, *, ws: str = WORKSPACE_ID, version: dict[str, Any] | None = None) -> None:
-        import respx  # dev-only dependency: imported lazily (see the module docstring)
+        try:
+            import respx  # optional extra "testing": imported lazily (see the module docstring)
+        except ImportError as exc:
+            raise ImportError(
+                'FakeServer needs respx: install the testing extra (pip install "orange-cli[testing]")'
+            ) from exc
 
         self.home = home
         self.ws = ws

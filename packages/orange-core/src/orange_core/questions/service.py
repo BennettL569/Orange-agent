@@ -32,6 +32,7 @@ naive (= UTC, as in :mod:`orange_core.clock`); they are compared at event precis
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -74,6 +75,7 @@ __all__ = [
     "QuestionNotFound",
     "QuestionNotOpen",
     "QuestionService",
+    "strip_numbering",
 ]
 
 log = logging.getLogger(__name__)
@@ -147,21 +149,46 @@ def _clean_id(value: str | None) -> str | None:
     return _clean(value) or None
 
 
+#: A numbering prefix of an option: ``1. ``, ``2) ``, ``3: ``, ``(4)``, ``5、``, ``6：``.
+_NUMBER_PREFIX = re.compile(
+    r"^\s*(?:\((?P<a>\d{1,2})\)\s*|(?P<b>\d{1,2})[.):]\s+|(?P<c>\d{1,2})[、：]\s*)(?=\S)"
+)
+
+
+def _prefix_number(option: str) -> int | None:
+    m = _NUMBER_PREFIX.match(option)
+    return int(m.group("a") or m.group("b") or m.group("c")) if m else None
+
+
+def strip_numbering(options: Sequence[str]) -> list[str]:
+    """Options without numbering prefixes (contract: options never carry them; clients number them).
+
+    Only a consistent numbering is removed - every option starts with ``1.``, ``2.``, ... in order
+    (``1)``, ``(1)``, ``1、`` likewise) - so an option that merely begins with a number
+    ("3D shape priors", "2. Bundesliga" alone among unnumbered options) is left alone."""
+    numbers = [_prefix_number(o) for o in options]
+    if not options or any(n != i for i, n in enumerate(numbers, start=1)):
+        return list(options)
+    return [_NUMBER_PREFIX.sub("", o, count=1) for o in options]
+
+
 def _clean_options(options: Iterable[str] | None) -> list[str]:
-    """Stripped options without blanks and exact duplicates (NFKC / whitespace only: ``mAP`` and
-    ``MAP`` stay two options)."""
+    """Stripped options without numbering prefixes (:func:`strip_numbering`), blanks and exact
+    duplicates (NFKC / whitespace only: ``mAP`` and ``MAP`` stay two options)."""
     if options is None:
         return []
     if isinstance(options, str | bytes):
         raise InvalidQuestion(
             "options must be a list of strings, not a single string", details={"options": repr(options)}
         )
-    seen: set[str] = set()
-    out: list[str] = []
+    texts: list[str] = []
     for raw in options:
         if not isinstance(raw, str):
             raise InvalidQuestion("options must be strings", details={"option": repr(raw)})
-        text = raw.strip()
+        texts.append(raw.strip())
+    seen: set[str] = set()
+    out: list[str] = []
+    for text in strip_numbering([x for x in texts if normalize_option(x)]):
         key = normalize_option(text)
         if not key or key in seen:
             continue

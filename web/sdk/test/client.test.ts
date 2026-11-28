@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, CLIENT_HEADER, createClient, type FetchLike } from '../src/client';
+import { stripOptionNumber } from '../src/normalize';
 
 interface Call {
   url: string;
@@ -223,5 +224,22 @@ describe('client', () => {
     expect(calls[0]!.url).toBe('/api/providers/qwen/key');
     expect(calls[0]!.init.method).toBe('PUT');
     expect(header(calls[0]!.init, CLIENT_HEADER)).toBe('web');
+  });
+});
+
+describe('stripOptionNumber', () => {
+  it.each([
+    ['1. Public NIMS data only', 'Public NIMS data only'],
+    ['  2) Synthetic data', 'Synthetic data'],
+    ['(3) Both', 'Both'],
+    ['4、仅使用公开数据', '仅使用公开数据'],
+    ['10. Tenth option', 'Tenth option'],
+    ['1.5x faster solver', '1.5x faster solver'],
+    ['3D meshes', '3D meshes'],
+    ['2026 benchmarks', '2026 benchmarks'],
+    ['1. ', '1.'],
+    ['Plain option', 'Plain option'],
+  ])('%j → %j', (input, expected) => {
+    expect(stripOptionNumber(input)).toBe(expected);
   });
 });

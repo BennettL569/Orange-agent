@@ -540,12 +540,23 @@ def _breakdown(budget: dict[str, Any], by: str) -> list[tuple[str, float, int | 
                 out.append((str(row.get("key")) if row.get("key") is not None else "", amount, calls))
         return out
     mapping = budget.get(f"by_{by}")
-    if isinstance(mapping, dict):
+    rows: list[tuple[str, float, int | None]]
+    if isinstance(mapping, dict):  # {key: amount}
         rows = [(str(k), render.num(v) or 0.0, None) for k, v in mapping.items()]
-        if by == "day":
-            return sorted(rows, key=lambda r: r[0])
-        return sorted(rows, key=lambda r: -r[1])
-    return None
+    elif isinstance(mapping, list):  # [{key | day, cost | amount, calls?}]
+        rows = []
+        for row in mapping:
+            if not isinstance(row, dict):
+                continue
+            key = row.get("key", row.get(by))
+            amount = render.num(row.get("cost", row.get("amount"))) or 0.0
+            calls = row.get("calls") if isinstance(row.get("calls"), int) else None
+            rows.append(("" if key is None else str(key), amount, calls))
+    else:
+        return None
+    if by == "day":
+        return sorted(rows, key=lambda r: r[0])
+    return sorted(rows, key=lambda r: -r[1])
 
 
 #: Keys the server uses for spending that has no role / point / model / stage.
@@ -558,8 +569,28 @@ def _key_label(by: str, key: str) -> str:
     if by == "role":
         return render.role_label(key)
     if by == "stage":
-        return label(f"points.stage.{key}", label(f"cli.phase.{key}", key))
+        return _stage_label(key)
     return key
+
+
+def _stage_label(key: str) -> str:
+    """Ledger stage (``score``, ``verify.complete_card`` …) → label; a dotted stage without its own
+    label is shown as ``<label of the first part> · <rest>``."""
+    whole = label(f"cli.budget.stage.{key}", "")
+    if whole:
+        return whole
+    head, _, rest = key.partition(".")
+    base = (
+        label(f"cli.budget.stage.{head}", "")
+        or label(f"points.stage.{head}", "")
+        or label(f"explore.phase.{head}", "")
+    )
+    if not base:
+        return key
+    if not rest:
+        return base
+    tail = label(f"cli.budget.stage.{rest}", rest)
+    return f"{base} · {tail}"
 
 
 def _render_budget(state: AppState, budget: dict[str, Any], by: str) -> None:

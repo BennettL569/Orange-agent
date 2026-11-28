@@ -1,0 +1,433 @@
+# Orange 使用教程（v0.1）
+
+[English](en.md) · [返回 README](../../README.md)
+
+这份教程从安装开始，先用演示模式走通整个流程，再接入真实模型，用一个真实方向跑一次探索。文中每条命令都可以
+直接复制；任何命令都可以加 `--help` 查看完整参数。
+
+- [1. 安装与检查](#1-安装与检查)
+- [2. 演示模式：十分钟走完全流程](#2-演示模式十分钟走完全流程)
+- [3. 新建真实项目](#3-新建真实项目)
+- [4. 配置模型](#4-配置模型)
+- [5. 文献 API 与目标期刊](#5-文献-api-与目标期刊)
+- [6. 研究方向](#6-研究方向)
+- [7. 自动探索](#7-自动探索)
+- [8. 管理研究点](#8-管理研究点)
+- [9. 收件箱](#9-收件箱)
+- [10. 预算与费用](#10-预算与费用)
+- [11. Web 看板](#11-web-看板)
+- [12. 设置](#12-设置)
+- [13. 知识库与 Skill](#13-知识库与-skill)
+- [14. 维护](#14-维护)
+- [15. 常见问题](#15-常见问题)
+
+## 1. 安装与检查
+
+安装方式见 [README](../../README.md#安装)。最常用的是：
+
+```sh
+sh packaging/install.sh                       # 安装发布版（含 Web 界面）
+sh packaging/install.sh --source dist         # 或者：安装自己用 scripts/build_release.sh 构建的 wheel
+```
+
+装好后检查：
+
+```sh
+orange --version          # orange 0.1.0
+orange doctor             # 检查安装、工作空间和本地服务
+```
+
+`orange doctor` 会逐项显示 ✓ / ! / ✗：Orange 主目录、全局设置、服务连接、钥匙串、Web 界面文件、遥测是否关闭、
+搜索索引、中断的作业等。第一次运行时它会顺带启动本地服务（“正在启动 Orange 服务…”）。
+
+界面语言默认跟随项目设置，也可以临时指定：`orange --lang zh-CN doctor`，或设置环境变量 `ORANGE_LOCALE=zh-CN`。
+
+## 2. 演示模式：十分钟走完全流程
+
+演示模式不需要 API key，也不会调用任何模型：所有“判断”都由离线脚本给出（内容带 `[DEMO]` 标记），文献检索使用
+内置样例。用它来熟悉流程和界面最合适。
+
+> 演示模式在**本地服务启动时**生效。如果已经有服务在运行，先 `orange server stop`。
+
+```sh
+mkdir demo-research && cd demo-research
+export ORANGE_RUNTIME=demo
+orange init --name "演示项目" --locale zh-CN
+```
+
+`--locale zh-CN` 会把这个项目的界面语言、agent 语言和论文语言都设为中文。
+
+**设置方向。** Orange 会在后台用澄清清单检查它：
+
+```sh
+orange direction set "面向低资源语言的检索增强生成"
+orange direction show
+```
+
+```
+╭─ 研究方向（第 1 版） · 粗略 ─────────────────╮
+│ 面向低资源语言的检索增强生成                  │
+╰──────────────────────────────────────────────╯
+清单
+项目     理解为
+领域  ✓  面向低资源语言的检索增强生成
+问题  ✗  —
+方法  ✗  —
+...
+这个方向还比较粗略（缺少问题、方法、数据、指标、算力）：用“orange direction scan”扫描领域，得到可以挑选的子方向。
+```
+
+**领域扫描并选子方向：**
+
+```sh
+orange direction scan                       # 启动扫描作业，例如 J0002
+orange explore status --job J0002 --follow  # 等它完成
+orange direction show                       # 列出 3–8 个子方向：热度、竞争程度、算力需求、期刊匹配度
+orange direction select 2                   # 可以多选："1,3"
+```
+
+扫描还会在收件箱里放一个“研究范围”问题（`orange inbox`）。`orange direction select` 会直接选定子方向，
+效果和回答这个问题相同。
+
+**设置目标期刊**（期刊评估会对照它们）：
+
+```sh
+orange venue target add tier/ccf-b-ai-ml-conf
+orange venue target add neurips --priority secondary
+orange venue target list
+```
+
+**开始探索：**
+
+```sh
+orange explore start --hours 0.2 --max-rounds 3 --budget 5 --follow
+```
+
+`--follow` 会实时显示每一轮的阶段（探索、去重、筛查、打分、选择、验证、期刊评估……）、新增和淘汰的研究点数、
+已花费用。按 Ctrl-C 只会停止观看，探索在后台继续。
+
+**查看结果：**
+
+```sh
+orange point list                 # 研究点列表：状态、结论、综合分、达到的最高目标、费用、标记
+orange point show P0005           # 详情：问题、假设、方法、七个维度的评分、期刊适配和差距清单
+orange explore report             # 本次探索的报告（也保存在 direction/reports/<作业>.md）
+orange web                        # 在浏览器里看同样的数据
+```
+
+**自己添加一个想法：**
+
+```sh
+orange point add "用跨语言检索蒸馏提升低资源语言 RAG 的召回率"
+orange point verify P0001
+orange inbox                      # 信息不够时，Orange 会就这个点提问
+orange answer Q0002 --option 1    # 选第 1 个选项；也可以直接写文字回答
+orange point verify P0001         # 回答后再验证一次
+orange point show P0001
+```
+
+演示到此结束。`unset ORANGE_RUNTIME` 并 `orange server stop` 即可离开演示模式。
+
+## 3. 新建真实项目
+
+```sh
+mkdir ~/research/rag-lowres && cd ~/research/rag-lowres
+orange init --name "低资源 RAG" --locale zh-CN
+```
+
+`orange init` 会创建工作空间的目录结构（见 [README](../../README.md#工作空间结构)），并初始化 git 仓库用于自动快照
+（不想要可以加 `--no-git`）。
+
+打开 `ORANGE.md`，写下 agent 推断不出来的背景：可用算力、能用和不能用的数据、截止日期、偏好的方法和术语。
+Orange 的每个任务开始时都会读取这个文件。
+
+之后在这个文件夹（或任意子文件夹）里运行的命令都作用于这个项目；在别处运行时可以用 `-w 路径` 指定项目。
+
+## 4. 配置模型
+
+### 4.1 添加服务商
+
+```sh
+orange provider list                                             # 所有预设及其 key 状态
+orange provider add deepseek --preset deepseek --key-stdin       # 粘贴 key，回车，Ctrl-D
+orange provider add moonshot --preset moonshot --key-stdin
+orange provider add dashscope --preset dashscope --key-stdin
+orange provider test deepseek
+```
+
+- key 只保存在系统钥匙串里（macOS 钥匙串、Linux Secret Service），`~/.orange/config.toml` 里只有 key 的 id。
+- 更换 key：`orange provider key deepseek --key-stdin`。
+- 预设自带 API 地址；国内 / 国际区域用 `--region cn|intl` 切换，自建网关用 `--base-url`，没有预设的服务用
+  `--kind openai-compatible --base-url …`。
+- 本地模型：`orange provider add ollama --preset ollama`（不需要 key）。
+
+### 4.2 为角色指定模型
+
+```sh
+orange model list --provider deepseek     # 可用的模型 id（来自 models.dev 目录快照）
+orange model set --app orchestrator        deepseek:deepseek-v4-pro
+orange model set --app direction_clarifier deepseek:deepseek-v4-pro
+orange model set --app explorer            deepseek:deepseek-flash
+orange model set --app literature_scout    dashscope:qwen-plus
+orange model set --app novelty_critic      moonshot:kimi-k3
+orange model set --app venue_assessor      dashscope:qwen-max
+```
+
+| 角色 | 做什么 | 建议 |
+|---|---|---|
+| `orchestrator` | Web 对话页的主 agent | 强推理模型 |
+| `direction_clarifier` | 澄清清单、领域扫描综述 | 强推理模型 |
+| `explorer` | 生成想法卡（三个视角并行） | 中档、便宜的模型 |
+| `literature_scout` | 文献相关的辅助判断 | 长上下文、便宜的模型 |
+| `novelty_critic` | 对照检索结果判断新颖性 | 最好和 explorer 不是同一家族 |
+| `judge` | 评审团打分、推理验证 | **至少 3 个模型、至少 2 个家族**（见下） |
+| `venue_assessor` | 对照目标期刊画像评估 | 强推理模型 |
+
+路由分三级：任务级 > 项目级（`orange model set` 不加 `--app`，写进 `orange.toml`）> 全局（`--app`，写进
+`~/.orange/config.toml`）。
+
+### 4.3 评审团
+
+评审团用来给想法卡打分和做推理验证，规则是至少 3 个成员、至少 2 个模型家族，避免同一家厂商的模型给自己的
+输出打分：
+
+```sh
+orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange model routing
+```
+
+`orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
+“备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错。
+
+## 5. 文献 API 与目标期刊
+
+```sh
+orange api list
+orange api add openalex --kind openalex --mailto you@example.com
+orange api add crossref --kind crossref --mailto you@example.com
+orange api add semantic_scholar --kind semantic_scholar --key-stdin    # 有 key 时
+orange api test openalex
+```
+
+填写 `--mailto` 后，OpenAlex 和 Crossref 会把你的请求放进礼貌访问池，速度更稳定。
+
+目标期刊决定了期刊评估对照哪些标准：
+
+```sh
+orange venue list --kind tier                     # 15 个等级类画像（CCF A/B/C、SCI Q1/Q2、EI、北大核心……）
+orange venue list --search 机器学习
+orange venue show tier/ccf-b-ai-ml-conf           # 等级、范围、评审标准、证据门槛
+orange venue target add tier/ccf-b-ai-ml-conf --priority primary
+orange venue target add tier/sci-q2-ml-datasci-journal --priority fallback
+orange venue target remove tier/sci-q2-ml-datasci-journal
+```
+
+保存规则：一个研究点只要在**任一**目标上达到 `venues.save_threshold`（默认 `borderline`，即“接近”）就会保留。
+否则状态为“未达任何目标”（below_bar），并附上每个目标的差距清单。
+
+## 6. 研究方向
+
+```sh
+orange direction set "……一段话描述你的方向……"
+orange direction set -f my-direction.md       # 从文件读取（"-" 表示标准输入）
+orange direction set -e                       # 用 $EDITOR 编辑
+orange direction show
+```
+
+`direction/direction.md` 是你写的文件，以它为准；也可以直接编辑这个文件。
+
+Orange 用 6 项清单检查方向：领域、问题、方法、数据、指标、算力。是否缺项由代码统计，不由模型决定：
+
+- **缺 3 项及以上 → 粗略方向。** 用 `orange direction scan` 扫描领域。它会检索近三年的高被引和最新文献，综合出
+  3–8 个子方向，每个子方向列出热度、竞争程度、算力需求、期刊匹配度和关键文献（关键文献必须出自真实检索结果）。
+  结果写在 `direction/scan.md`。然后用 `orange direction select 1,3` 选择子方向。选好之前，探索不会开始。
+- **缺 2 项及以下 → 具体方向。** 每个缺项都会在收件箱里生成一个阻塞问题。回答记录在
+  `direction/clarifications.md`，后续所有 agent 都会读到。
+
+修改方向后，Orange 会重新检查清单，并把已有研究点标记为“需要重新检查”（列表里的 `~`）。
+
+## 7. 自动探索
+
+```sh
+orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follow
+```
+
+| 参数 | 含义 | 默认值（`orange.toml`） |
+|---|---|---|
+| `--hours` | 时间窗（小时） | `explore.max_hours` = 8 |
+| `--budget` | 本次窗口的费用上限（项目货币） | `budget.explore_window` = 50 |
+| `--max-rounds` | 最多轮数（≤ 50） | `explore.max_rounds` = 10 |
+| `--depth` | 验证深度 `quick` / `standard` / `deep` | `points.verify_depth` = standard |
+| `--gpu-hours` | 验证实验的 GPU 时长上限 | — |
+| `--prevent-sleep` | 探索期间不让电脑休眠 | 关 |
+| `--follow` | 启动后实时观看 | 关 |
+
+每一轮包括：读取上下文（方向、已有研究点、负面记忆、经验教训）→ 三个探索者并行生成想法卡（文献空白、方法迁移、
+新数据 / 基准）→ 去重 → 每张卡做文献检索和新颖性粗筛 → 评审团按 N/S/F/V/C 打分 → 用 UCB 选出 top-k →
+验证 → 期刊评估 → 记录经验。时间、预算、轮数用完，或者连续 3 轮没有新点时停止，并生成报告。
+
+验证深度：
+
+- `quick`：扩展文献检索、新颖性复核，再由 2 个家族的模型做推理验证。所有家族都通过才算“已验证（推理）”，
+  意见分歧则为“不确定”。期刊评估按目标优先级逐个进行，任一目标满足保存规则就停止。
+- `standard`：在 quick 基础上本该加一个最小验证实验（MVE）。v0.1 还没有实验执行器，所以会退回推理验证，
+  并记录原因 `mve_fallback_reasoning`。
+- `deep`：推理验证用 3 个家族；**每个**目标都做期刊评估，并加入额外的评审模型。
+
+控制探索：
+
+```sh
+orange explore status            # 最近一次探索的进度
+orange explore status --follow
+orange explore pause             # 在下一个检查点（轮次或研究点之间）暂停
+orange explore resume
+orange explore cancel
+orange explore report            # 默认看最近一次；也可以指定作业：orange explore report J0005
+```
+
+同一个项目同一时间只能有一个进行中的探索（包括暂停中的）。探索是持久化作业：关机或服务重启后，
+下次服务启动会从最后完成的步骤继续，已经付费的模型调用不会重做。如果作业恢复时找不到工作空间文件夹（例如外接
+硬盘没插），它会显示为“孤立”（orphaned）；文件夹回来后可以 `orange explore resume` 继续，或者 `cancel`。
+
+## 8. 管理研究点
+
+```sh
+orange point list                          # 默认隐藏已归档
+orange point list --status verified,selected --sort score
+orange point list --origin user --all      # 只看你添加的，包含已归档
+orange point show P0007
+```
+
+状态：候选（candidate，agent 生成、已粗筛）、未验证（unverified，你添加的）、排队中（queued）、验证中、已验证、
+不确定（inconclusive）、未达任何目标（below_bar）、已否决（rejected）、已选中（selected）、已归档。
+列表最后一列的标记：★ 已置顶 · ? 需要你的输入 · ‖ 已暂停 · ! 失败 · ~ 需要重新检查 · ± 评审意见分歧。
+
+```sh
+orange point add "一句话想法" --hypothesis "可证伪的假设" --dataset MIRACL --paper 2401.01234
+orange point verify P0007 P0008            # 可以一次验证多个
+orange point pin P0007                     # 置顶：验证时优先
+orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # 选定要做的点，同时确认方向和主目标
+orange point archive P0009 --reason "和组里的另一个项目重复"
+orange point restore P0009
+```
+
+- 你添加的点：`points.verify_mode = "auto"`（默认）时立即进入验证队列，`manual` 时等你执行 `point verify`。
+  假设或方法为空时，Orange 会先补全卡片；缺少关键信息时，只会就这个点提问，不会阻塞其他点。
+- agent 生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
+
+**直接编辑 `point.md`。** `points/P0007-<slug>/` 下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
+是由事件日志生成的视图。在 `point.md` 里只修改 `orange:begin` 和 `orange:end` 标记之间的内容（标题、问题、
+假设、动机、方法），然后运行：
+
+```sh
+orange point sync P0007
+```
+
+Orange 会导入改动的字段；如果这期间该点在别处被改过，会提示冲突。
+
+## 9. 收件箱
+
+```sh
+orange inbox               # 待回答的问题；“阻塞”表示有东西在等它
+orange inbox --all         # 包括已回答和已取消的
+orange answer Q0003 --option 2
+orange answer Q0003 "用 MIRACL 的 5 种低资源语言子集，指标用 Recall@20"
+orange answer Q0003 --option 1 "补充说明……"     # 选项加备注
+```
+
+是否阻塞由代码规则决定（设置项 `points.ask_policy`：`balanced` 或 `strict`）。方向级问题（例如研究范围）会阻塞
+整个探索；研究点级问题只阻塞那个点。
+
+## 10. 预算与费用
+
+```sh
+orange budget                       # 总花费，默认按角色分类
+orange budget --by stage            # 也可以按 point / model / day
+orange budget raise 20              # 给项目追加预算
+orange budget raise 5 --job J0005   # 给某个暂停的作业追加
+orange explore resume
+```
+
+所有模型调用都会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。价格未知的模型
+记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。
+
+## 11. Web 看板
+
+```sh
+orange web            # 打开浏览器（一次性登录链接）
+orange web --no-open  # 只打印链接
+```
+
+Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情、收件箱、方向页、探索面板
+（启动、暂停、继续、取消、报告）、设置（模型路由、服务商与 key、文献 API、预算、目标期刊）、对话页（由
+`orchestrator` 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认）。
+
+登录链接只能用一次，而且很快就会过期；之后浏览器靠 HttpOnly cookie 保持登录。需要新链接时再运行一次 `orange web`。
+
+## 12. 设置
+
+```sh
+orange config show                          # 项目设置（orange.toml）
+orange config show explore.max_rounds
+orange config set explore.max_rounds 20
+orange config set points.verify_mode manual
+orange config show --app                    # 全局设置（~/.orange/config.toml，不含 key）
+orange config set --app locale.ui_locale zh-CN
+```
+
+值可以是数字、`true`/`false`、`null`（恢复默认）、JSON 列表或文本。常用项：
+
+| 键 | 含义 |
+|---|---|
+| `locale.ui_locale` / `agent_language` / `paper_language` | 界面语言 / agent 写作语言 / 论文语言 |
+| `points.verify_mode` | `auto` 或 `manual` |
+| `points.verify_depth` | `quick` / `standard` / `deep` |
+| `points.ask_policy` | `balanced` 或 `strict` |
+| `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | 探索限制 |
+| `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
+| `venues.save_threshold` | `borderline` 或 `meets` |
+| `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容 |
+| `privacy.local_models_only` | `true` 时这个项目只允许本地模型 |
+| `models.panels.judge` | 评审团（JSON 列表） |
+
+也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。
+
+## 13. 知识库与 Skill
+
+```sh
+orange kb add ./my-kbpack               # 一个含 kbpack.toml 的文件夹；--scope user 表示对所有项目生效
+orange kb list
+orange skill add ./my-skill             # 一个含 SKILL.md 的文件夹
+orange skill list                       # 按层级列出：内置、用户、项目
+```
+
+## 14. 维护
+
+```sh
+orange doctor                # 体检
+orange server stop
+orange doctor --rebuild      # 从事件日志重建状态缓存（需要先停止服务）
+orange migrate --dry-run     # 检查工作空间格式版本
+orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码）
+orange self update           # 显示升级方法；Orange 不会自动更新
+```
+
+## 15. 常见问题
+
+**设置了 `ORANGE_RUNTIME=demo` 却没有进入演示模式。** 演示模式在服务启动时决定。先 `orange server stop`，再在同一个
+终端里运行命令。`orange doctor` 的 “服务器” 一行会显示 `runtime: demo`。
+
+**Linux 服务器上没有钥匙串。** Orange 会改用口令加密的 `~/.orange/secrets.enc`。也可以设置
+`ORANGE_SECRETS_BACKEND=file`，或者用 `ORANGE_SECRET_<ID>` 环境变量提供 key（例如 `ORANGE_SECRET_DEEPSEEK`）。
+
+**提示“已经有一个探索在进行”。** 同一项目同时只能有一个探索，暂停中和孤立的也算。先 `orange explore status`
+看看，再 `resume` 或 `cancel`。
+
+**探索暂停了。** 看状态面板里的原因：预算用完时用 `orange budget raise`，然后 `orange explore resume`；
+你手动暂停的直接 `resume`。
+
+**想把 Orange 的数据放在别处。** 设置 `ORANGE_HOME`。工作空间本身可以放在任何文件夹；但不建议放在 iCloud、
+Dropbox 等同步盘里，`orange doctor` 会提示这一点。
+
+**Web 页面显示“尚未构建”。** 说明安装来源里没有 Web 构建产物（例如从 git 安装）。请改用发布版 wheel 安装，
+或者在源码目录运行 `scripts/build_web.sh` 后用 `sh packaging/install.sh --source . --force` 重新安装。

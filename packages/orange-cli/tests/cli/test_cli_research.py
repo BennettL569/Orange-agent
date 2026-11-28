@@ -112,6 +112,41 @@ def test_direction_show(server: FakeServer, lang: str) -> None:
     assert t("cli.direction.item.domain", lang) in out
     assert "Retrieval-augmented folding" in out
     assert t("cli.direction.select_hint", lang) in out
+    # heat / competition levels are localized (they were shown as raw "high" / "medium")
+    assert t("explore.level.high", lang) in out and t("explore.level.medium", lang) in out
+    if lang == "zh-CN":
+        assert "high" not in out and "medium" not in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_direction_show_analysis_and_stale_subdirections(server: FakeServer, lang: str) -> None:
+    """After the text changed, the sub-directions of the old text are marked as such (``scanned:
+    false``) instead of asking to choose among them; a rough direction without sub-directions
+    suggests a scan; a pending analysis is announced."""
+    server.json("GET", server.wpath("/direction"), {**DIRECTION, "scanned": False})
+    out = " ".join(run_cli(["direction", "show", "--lang", lang]).output.split())
+    assert " ".join(t("cli.direction.subdirections_stale", lang).split()) in out
+    assert t("cli.direction.select_hint", lang) not in out
+    server.json("GET", server.wpath("/direction"), {**DIRECTION, "subdirections": []})
+    out = " ".join(run_cli(["direction", "show", "--lang", lang]).output.split())
+    missing = t("cli.direction.item.metric", lang)
+    assert " ".join(t("cli.direction.rough_hint", lang, missing=missing).split()) in out
+    pending = {"text": "x", "revision": 1, "checklist": [], "analysis_pending": True}
+    server.json("GET", server.wpath("/direction"), pending)
+    assert t("cli.direction.analysis_pending", lang) in run_cli(["direction", "show", "--lang", lang]).output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_direction_set_announces_the_analysis(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/direction"), DIRECTION)
+    server.json(
+        "PUT",
+        server.wpath("/direction"),
+        {**DIRECTION, "revision": 3, "analysis_pending": True, "analyze_job_id": "J0012"},
+    )
+    out = " ".join(run_cli(["direction", "set", "new text", "--lang", lang]).output.split())
+    assert " ".join(t("cli.direction.analyzing", lang, id="J0012").split()) in out
+    assert t("cli.direction.next_hint", lang) not in out
 
 
 def test_direction_show_empty(server: FakeServer) -> None:
@@ -264,6 +299,8 @@ def test_explore_start_already_running(server: FakeServer) -> None:
     result = run_cli(["explore", "start"])
     assert result.exit_code == 1
     assert "An exploration is already running." in result.output
+    # the running one may be orphaned (contract: it still blocks a second one): say how to go on
+    assert "orange explore resume" in result.output and "orange explore cancel" in result.output
 
 
 @pytest.mark.parametrize("lang", LOCALES)
@@ -276,7 +313,7 @@ def test_explore_status_panel(server: FakeServer, lang: str) -> None:
     assert "J0001" in out and "J0000" not in out
     assert t("cli.job.state.running", lang) in out
     assert "2/10" in out
-    assert t("cli.phase.screening", lang) in out
+    assert t("explore.phase.screening", lang) in out
     assert t("cli.explore.points_value", lang, added=3, dropped=1) in out
     assert t("cli.explore.spent_of", lang, spent="¥12.5", budget="¥50") in out
     assert t("cli.perspective.gap", lang) in out
@@ -310,6 +347,26 @@ def test_explore_controls(server: FakeServer, control: str, lang: str) -> None:
         t(f"cli.explore.{control}_done", lang, id="J0001", state=t(f"cli.job.state.{new_state}", lang))
         in result.output
     )
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel"])
+@pytest.mark.parametrize("lang", LOCALES)
+def test_explore_pause_and_cancel_are_requests(server: FakeServer, control: str, lang: str) -> None:
+    """Regression: `explore pause` answered "J0001: Running" — the server records the request
+    (`control`) and the job stops at its next checkpoint."""
+    server.json("GET", server.wpath("/jobs"), {"items": [JOB]})
+    server.json(
+        "POST", server.wpath(f"/jobs/J0001/{control}"), {**JOB, "state": "running", "control": control}
+    )
+    result = run_cli(
+        ["explore", control, "--yes", "--lang", lang]
+        if control == "cancel"
+        else ["explore", control, "--lang", lang]
+    )
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert " ".join(t(f"cli.explore.{control}_requested", lang, id="J0001").split()) in out
+    assert t("cli.job.state.running", lang) not in out
 
 
 def test_explore_cancel_asks_for_confirmation(server: FakeServer) -> None:
@@ -380,6 +437,89 @@ def test_explore_start_follow(server: FakeServer) -> None:
     assert result.exit_code == 0, result.output
     assert t("cli.explore.started", "en", id="J0001") in result.output
     assert t("cli.job.state.completed", "en") in result.output
+
+
+def _sse(*events: dict[str, Any]) -> httpx.Response:
+    from orange_cli.testing import sse_frames
+
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=sse_frames(list(events))
+    )
+
+
+def _progress_event(seq: int, phase: str, activity: str, jid: str = "J0001") -> dict[str, Any]:
+    progress = {
+        "round": 1,
+        "max_rounds": 2,
+        "phase": phase,
+        "agents": [{"role": "judge", "activity_key": activity}],
+        "points_added": 1,
+        "points_dropped": 0,
+    }
+    return {"seq": seq, "type": "job.progress", "subject": jid, "data": {"progress": progress}}
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_follow_stops_with_a_hint_when_the_job_is_orphaned(server: FakeServer, lang: str) -> None:
+    """Contract: orphaned is not terminal (resume or cancel it) — following stops there with a hint
+    instead of waiting forever, and the command exits 1 (the job did not complete)."""
+    server.json("GET", server.wpath(""), {"last_seq": 40})
+    server.json("GET", server.wpath("/jobs/J0001"), JOB)
+    orphaned = {
+        "seq": 42,
+        "type": "job.state_changed",
+        "subject": "J0001",
+        "data": {"job_id": "J0001", "from": "running", "to": "orphaned"},
+    }
+    late = _progress_event(43, "scoring", "scoring")
+    server.route("GET", server.wpath("/events")).mock(
+        return_value=_sse(_progress_event(41, "exploring", "exploring"), orphaned, late)
+    )
+    result = run_cli(["explore", "status", "--job", "J0001", "--follow", "--lang", lang])
+    assert result.exit_code == 1, result.output
+    out = " ".join(result.output.split())
+    assert t("cli.job.state.orphaned", lang) in out
+    assert " ".join(t("cli.explore.orphaned_hint", lang, id="J0001").split()) in out
+    assert t("explore.phase.scoring", lang) not in out  # stopped following at the orphaned event
+
+
+def test_follow_an_already_orphaned_job_shows_the_hint(server: FakeServer) -> None:
+    server.json("GET", server.wpath(""), {"last_seq": 40})
+    server.json("GET", server.wpath("/jobs/J0001"), {**JOB, "state": "orphaned"})
+    events = server.route("GET", server.wpath("/events"))
+    result = run_cli(["explore", "status", "--job", "J0001", "--follow"])
+    assert result.exit_code == 1
+    assert "orange explore resume --job J0001" in " ".join(result.output.split())
+    assert not events.called
+
+
+def test_explore_resume_defaults_to_the_orphaned_job(server: FakeServer) -> None:
+    older = {**JOB, "id": "J0000", "state": "completed", "created_at": "2026-11-20T10:00:00Z"}
+    server.json("GET", server.wpath("/jobs"), {"items": [older, {**JOB, "state": "orphaned"}]})
+    route = server.json("POST", server.wpath("/jobs/J0001/resume"), {**JOB, "state": "running"})
+    result = run_cli(["explore", "resume"])
+    assert result.exit_code == 0, result.output
+    assert route.called
+
+
+def test_follow_lines_are_not_repeated(server: FakeServer) -> None:
+    """Regression: without a terminal, an agent-only change printed the same progress line again."""
+    server.json("GET", server.wpath(""), {"last_seq": 40})
+    server.json("GET", server.wpath("/jobs/J0001"), {**JOB, "progress": None})
+    done = {"seq": 45, "type": "job.state_changed", "subject": "J0001", "data": {"state": "completed"}}
+    server.route("GET", server.wpath("/events")).mock(
+        return_value=_sse(
+            _progress_event(41, "verifying", "reasoning"),
+            _progress_event(42, "verifying", "assessing"),  # only the agent's activity changed
+            _progress_event(43, "verifying", "reasoning"),
+            _progress_event(44, "reporting", "reporting"),
+            done,
+        )
+    )
+    result = run_cli(["explore", "status", "--job", "J0001", "--follow"])
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.startswith("J0001 ·")]
+    assert len(lines) == len(set(lines)) == 4, result.output  # snapshot, verifying, reporting, done
 
 
 def _ordered(order: list[str], name: str, response: httpx.Response) -> Any:
@@ -594,6 +734,16 @@ def test_point_show(server: FakeServer, lang: str) -> None:
     assert t("cli.point.composite", lang, score=72, target="ccf-a") in out
 
 
+def test_point_show_without_target_has_no_dangling_dash(server: FakeServer) -> None:
+    """Regression: without a primary target the card said "— Score 71" ("— 综合分 71")."""
+    point = {**POINT, "primary_target": None, "venue_fit": []}
+    server.json("GET", server.wpath("/points/P0007"), point)
+    for lang in LOCALES:
+        out = run_cli(["point", "show", "7", "--lang", lang]).output
+        assert t("cli.point.composite_no_target", lang, score=72) in out
+        assert f"— {t('cli.point.composite_no_target', lang, score=72)}" not in out
+
+
 def test_point_show_not_found(server: FakeServer) -> None:
     server.error(
         "GET", server.wpath("/points/P0099"), "point.not_found", 404, "research point P0099 does not exist"
@@ -606,7 +756,6 @@ def test_point_show_not_found(server: FakeServer) -> None:
 @pytest.mark.parametrize(
     ("action", "extra", "expected_body"),
     [
-        ("verify", [], {"revision": 4}),
         ("archive", ["--reason", "duplicate"], {"revision": 4, "reason": "duplicate"}),
         ("restore", [], {"revision": 4}),
         ("pin", [], {"revision": 4}),
@@ -618,7 +767,7 @@ def test_point_actions(
     server: FakeServer, action: str, extra: list[str], expected_body: dict[str, Any], lang: str
 ) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
-    after = {**POINT, "status": "queued" if action == "verify" else "verified", "revision": 5}
+    after = {**POINT, "status": "verified", "revision": 5}
     route = server.json("POST", server.wpath(f"/points/P0007/{action}"), after)
     result = run_cli(["point", action, "P0007", *extra, "--lang", lang])
     assert result.exit_code == 0, result.output
@@ -644,14 +793,131 @@ def test_point_action_refused(server: FakeServer) -> None:
     assert "not archived" in result.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_refusal_is_localized(server: FakeServer, lang: str) -> None:
+    """The server's refusal details (status + reason code) are shown in the interface language
+    instead of "action 'request_verify' is not allowed … (not_allowed)" and "Reason: not_allowed"."""
+    server.json("GET", server.wpath("/jobs"), {"items": []})
+    server.json("GET", server.wpath("/points/P0007"), POINT)
+    message = "action 'request_verify' is not allowed for a point in status 'verified' (not_allowed)"
+    for reason in ("not_allowed", "needs_input"):
+        details = {"status": "verified", "action": "request_verify", "reason": reason}
+        server.json(
+            "POST",
+            server.wpath("/points/P0007/verify"),
+            {"error": {"code": "point.invalid_transition", "message": message, "details": details}},
+            status=409,
+        )
+        out = run_cli(["point", "verify", "7", "--lang", lang]).output
+        assert t("errors.point.invalid_transition", lang) in out
+        assert t("cli.error.point_status", lang, status=t("points.status.verified", lang)) in out
+        assert "request_verify" not in out and "not_allowed" not in out
+        if reason == "needs_input":
+            assert t("points.transition_error.needs_input", lang) in out
+        else:  # the generic reason would only repeat the message
+            assert t("points.transition_error.not_allowed", lang) not in out or lang == "zh-CN"
+            assert t("cli.error.reason", lang, reason="").strip() not in out
+
+
+def _queueable(server: FakeServer, *pids: str, status: str = "candidate", after: str = "queued") -> list[Any]:
+    routes = []
+    for n, pid in enumerate(pids):
+        point = {**POINT, "id": pid, "status": status, "revision": n + 1}
+        server.json("GET", server.wpath(f"/points/{pid}"), point)
+        routes.append(server.json("POST", server.wpath(f"/points/{pid}/verify"), {**point, "status": after}))
+    return routes
+
+
 def test_point_verify_many_uses_batch(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/jobs"), {"items": []})
+    queued = _queueable(server, "P0001", "P0002", "P0003")
     route = server.json(
         "POST", server.wpath("/points:verify"), {"id": "J0004", "kind": "verify", "state": "pending"}
     )
-    result = run_cli(["point", "verify", "P0001", "2,3"])
+    result = run_cli(["point", "verify", "P0001", "2,3", "1"])
     assert result.exit_code == 0, result.output
+    assert [body(r) for r in queued] == [{"revision": 1}, {"revision": 2}, {"revision": 3}]
     assert body(route) == {"ids": ["P0001", "P0002", "P0003"]}
     assert t("cli.point.verify_batch", "en", count=3, id="J0004") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_verify_one_point_starts_a_verification_job(server: FakeServer, lang: str) -> None:
+    """Regression: `point verify P` only queued the point; with no exploration running nothing ever
+    verified it. Without an active exploration a verification job is started, also for one point."""
+    finished = {**JOB, "id": "J0002", "state": "completed"}
+    paused = {**JOB, "id": "J0003", "state": "paused"}
+    jobs = server.json("GET", server.wpath("/jobs"), {"items": [finished, paused]})
+    (queue,) = _queueable(server, "P0013", status="unverified")
+    route = server.json(
+        "POST", server.wpath("/points:verify"), {"id": "J0004", "kind": "verify", "state": "pending"}
+    )
+    result = run_cli(["point", "verify", "13", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert jobs.calls.last.request.url.params["kind"] == "explore"
+    assert queue.called and body(route) == {"ids": ["P0013"]}
+    assert t("cli.point.verify_batch", lang, count=1, id="J0004") in result.output
+    assert t("cli.point.verify_follow_hint", lang, id="J0004") in result.output
+    data = json.loads(run_cli(["--json", "point", "verify", "13"]).stdout)
+    assert data["job_id"] == "J0004" and data["job"]["kind"] == "verify"
+
+
+def test_point_verify_refusal_comes_from_the_server_and_starts_nothing(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/jobs"), {"items": []})
+    server.json("GET", server.wpath("/points/P0007"), POINT)  # verified
+    server.error(
+        "POST",
+        server.wpath("/points/P0007/verify"),
+        "point.invalid_transition",
+        409,
+        "cannot verify",
+        reason="already verified",
+    )
+    batch = server.route("POST", server.wpath("/points:verify"))
+    result = run_cli(["point", "verify", "7"])
+    assert result.exit_code == 1
+    assert "already verified" in result.output and not batch.called
+
+
+def test_point_verify_leaves_points_being_verified_alone(server: FakeServer) -> None:
+    server.json("GET", server.wpath("/jobs"), {"items": []})
+    _queueable(server, "P0001", status="verifying", after="verifying")
+    _queueable(server, "P0002")
+    route = server.json("POST", server.wpath("/points:verify"), {"id": "J0005", "kind": "verify"})
+    result = run_cli(["point", "verify", "1,2"])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"ids": ["P0002"]}
+    assert (
+        t("cli.point.verify_done", "en", id="P0001", status=t("points.status.verifying", "en"))
+        in result.output
+    )
+    # nothing left to start
+    server.json("GET", server.wpath("/points/P0002"), {**POINT, "id": "P0002", "status": "verifying"})
+    server.json("POST", server.wpath("/points/P0002/verify"), {**POINT, "id": "P0002", "status": "verifying"})
+    assert run_cli(["point", "verify", "1,2"]).exit_code == 0
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_verify_queues_while_an_exploration_runs(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/jobs"), {"items": [JOB]})  # J0001 running
+    server.json("GET", server.wpath("/points/P0007"), POINT)
+    server.json("GET", server.wpath("/points/P0008"), {**POINT, "id": "P0008", "revision": 2})
+    first = server.json("POST", server.wpath("/points/P0007/verify"), {**POINT, "status": "queued"})
+    second = server.json(
+        "POST", server.wpath("/points/P0008/verify"), {**POINT, "id": "P0008", "status": "queued"}
+    )
+    batch = server.route("POST", server.wpath("/points:verify"))
+    result = run_cli(["point", "verify", "7,8", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(first) == {"revision": 4} and body(second) == {"revision": 2}
+    assert not batch.called
+    queued = t("points.status.queued", lang)
+    assert t("cli.point.verify_done", lang, id="P0007", status=queued) in result.output
+    assert t("cli.point.verify_done", lang, id="P0008", status=queued) in result.output
+    assert t("cli.point.verify_by_exploration", lang, id="J0001") in result.output
+    data = json.loads(run_cli(["--json", "point", "verify", "7"]).stdout)
+    assert data["job_id"] == "J0001" and data["items"][0]["status"] == "queued"
 
 
 @pytest.mark.parametrize("lang", LOCALES)
@@ -796,9 +1062,30 @@ def test_inbox(server: FakeServer, lang: str) -> None:
     out = result.output
     assert t("questions.inbox.summary", lang, open=2, blocking=1) in out
     assert "Which dataset should be used?" in out and "1. CASP15" in out and "2. CAMEO" in out
+    assert "1. 1." not in out
     assert t("questions.category.dataset", lang) in out
     assert t("questions.blocking.yes", lang) in out
     assert "orange answer Q0003 --option 1" in out
+
+
+def test_inbox_numbers_options_once(server: FakeServer) -> None:
+    """Regression: options that arrived numbered ("1. …") were shown as "1. 1. …". Clients number
+    options; a leading copy of the option's own number is dropped."""
+    question = {
+        **QUESTIONS[0],
+        "options": ["1. [DEMO] Robust evaluation", "2) Efficient methods", "1.5x faster decoding"],
+    }
+    server.json("GET", server.wpath("/questions"), {"items": [question]})
+    out = run_cli(["inbox"]).output
+    assert "1. [DEMO] Robust evaluation" in out and "1. 1." not in out
+    assert "2. Efficient methods" in out and "2) " not in out
+    assert "3. 1.5x faster decoding" in out
+
+
+def test_inbox_hint_for_a_scope_question_allows_several(server: FakeServer) -> None:
+    scope = {**QUESTIONS[0], "category": "scope", "options": ["A", "B", "C"]}
+    server.json("GET", server.wpath("/questions"), {"items": [scope]})
+    assert "orange answer Q0003 1,2" in run_cli(["inbox"]).output
 
 
 def test_inbox_all_and_empty(server: FakeServer) -> None:

@@ -31,8 +31,15 @@ content/             prompts, skills, kb-venues (venue profiles), catalog (model
 ```
 
 Enforced by import-linter (`uv run lint-imports`, contracts in root `pyproject.toml`).
-`content/` is located at runtime by `orange_core.resources.content_root()` (repo checkout → `content/`,
-installed wheel → `orange_core/_content`).
+`content/` is located at runtime by `orange_core.resources.content_root()` (`ORANGE_CONTENT_ROOT`
+override → installed wheel `orange_core/_content` → repo checkout `content/`).
+
+Packaging (plan §5.16, details in `packaging/README.md`): `scripts/build_release.sh` builds the five
+wheels. The orange-core wheel force-includes `content/` as `orange_core/_content`. The orange-server
+wheel carries the web build that `scripts/build_web.sh` copies to `orange_server/static/`; the
+built files are not committed, so git installs have no web UI. Only wheels ship, because an sdist
+of orange-core cannot rebuild the force-included content. `constraints.txt`, exported from
+`uv.lock`, pins third-party versions for `uv tool install`.
 
 ## 2. Conventions
 
@@ -65,8 +72,15 @@ installed wheel → `orange_core/_content`).
 
 Orange home (`ORANGE_HOME`, default `~/.orange`): `config.toml` (app defaults: providers, model
 routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token, version),
-`server.sock`, `workspaces.json` (registry id → path), `skills/`, `knowledge/`, `memory/`,
-`venues/imports/`, `cache/`.
+`server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path),
+`jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
+`memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server),
+`runtime/` (uv and release wheels downloaded by `packaging/install.sh`).
+
+Generated point views (§5.1): while a workspace is open, the server subscribes
+`orange_core.points.views.subscribe_views`, so every point change rewrites
+`points/<id>-<slug>/{point,evidence,critique,venue-fit}.md`. `orange point sync <id>`
+(`POST …/points/{pid}/sync`) imports user edits between the `orange:begin/end` markers.
 
 ## 4. Event log and projection (plan §5.1, §5.19)
 
@@ -98,7 +112,10 @@ module; it is the source of truth). Key rules:
 * `AgentCall.output_type` is a Pydantic model; the runtime must return a validated instance or
   raise `OutputValidationFailed` after retries.
 * If `allow_needs_input=True` the model may instead return `NeedsInput` (a typed question);
-  background jobs turn it into an inbox question (never AskUser in background jobs).
+  background jobs turn it into an inbox question. Never use AskUser in background jobs: it cannot
+  work inside a DBOS workflow, because a tool call cannot wait for an external event there. The
+  pipeline creates the question in a step and waits with `ctx.wait_for_answer` (`DBOS.recv`), §6.
+  Question options are plain text and never carry numbering prefixes ("1. …"); clients number them.
 * `usage` is always filled (zeros allowed for fakes); `cost_usd=None` when the price is unknown.
 * Budget enforcement and ledger writes are done by `orange_core.budget.MeteredRuntime`, a
   decorator around any runtime — runtimes themselves don't know about budgets.
@@ -107,18 +124,59 @@ module; it is the source of truth). Key rules:
 
 ## 6. Durable jobs contract (`orange_core/jobs.py`)
 
-Long-running domain pipelines (explore, verify, scan) are written in orange-core as
-`async def pipeline(ctx: JobContext, params) -> result`. Rules (DBOS determinism, plan §D5):
+Long-running domain pipelines are written in orange-core (`orange_core.explore.pipelines`) as
+`async def pipeline(ctx: JobContext, services, params) -> result`. There are four job kinds
+(`JobKind`):
+
+| Kind | Pipeline | Started by |
+|---|---|---|
+| `explore` | `explore_pipeline` | `POST …/jobs {kind: explore}` |
+| `verify` | `verify_pipeline` | `POST …/points:verify`, point `verify` action |
+| `scan` | `scan_pipeline` | `POST …/direction/scan` |
+| `analyze` | `analyze_direction_pipeline` | `PUT …/direction` when the text changed |
+
+Rules (DBOS determinism, plan §D5):
 * Everything non-deterministic or side-effecting goes through `await ctx.step(name, fn, ...)`:
   LLM calls, HTTP, reading the clock, random, writing events/files. Step results must be
-  JSON-serializable (`model_dump(mode="json")`); re-validate after the step returns.
-* Event writes inside steps pass an `idem` key derived from `(job_id, step name, round)`.
+  JSON-serializable (`model_dump(mode="json")`); re-validate after the step returns. Step names are
+  unique within a run (they embed round, point id and item index).
+* **Granularity: one `AgentCall` = one DBOS step.** The explore pipelines run each structured call
+  as `ctx.step(name, _llm_step, services, spec)` (metered runtime, one bounded retry inside the
+  step); `orange_runtime.durable.run_call_step` / `run_call_durably` are the same pattern for
+  other callers. DBOS checkpoints the call's JSON result. A finished call is never repeated on recovery (no double charge); an
+  interrupted one re-runs from scratch (steps are at-least-once). pydantic-ai's `DBOSAgent` is
+  deprecated, and its replacement `DBOSDurability` is deliberately **not** used for background
+  pipelines, for three reasons. It would make every model request a step. Replays would need
+  every agent registered before `DBOS.launch()`, which does not fit per-call agents built from the
+  routing table. And function tools are not steps under it anyway
+  (`docs/dev/api-notes/dbos-durable.md`, `orange_runtime/durable.py`).
+* Idempotency keys of event writes: `<job_id>:a<attempt>:<step>[:<item>]`, where `attempt` is the
+  number of resumes of the job (`JobService` increments it on `run`). A step that runs twice writes
+  once, and a resumed attempt never collides with an earlier one.
 * Blocking questions: create the question in a step, then `await ctx.wait_for_answer(qid)`
-  (DBOS.recv in production). Only the affected point/branch waits; others continue.
-* Control: call `await ctx.checkpoint()` between rounds; it raises `JobPaused` / `JobCancelled`
-  when requested.
-* `InMemoryJobContext` (tests, CLI dry runs) executes steps directly; `DbosJobContext` lives in
-  orange-server.
+  (`DBOS.recv_async(topic="answer:<qid>")` in chunks, re-checking the inbox after each chunk).
+  Only the affected point/branch waits; others continue.
+* Control: call `await ctx.checkpoint()` between rounds / points; it raises `JobPaused` /
+  `JobCancelled` when requested.
+* Job states: `pending → running → waiting_input | paused | completed | failed | cancelled | orphaned`.
+  `orphaned` means the workspace folder was unreachable when the run was recovered. It is **not**
+  terminal: the job can be resumed (`POST …/jobs/{jid}/resume`, or `POST /jobs/orphaned/{ws}/{jid}/resume`)
+  or cancelled, and it is in `JobService.ACTIVE_STATES`, so a second exploration is refused
+  (`job.already_running`) while one is pending, running, waiting, paused or orphaned. The
+  orphan gate runs before any DBOS operation and is not a step, so the recorded step sequence is
+  the same whether or not a run had to wait.
+* Workflow names `orange.job.<kind>` and `ORANGE_WF_VERSION` are persisted compatibility data;
+  workflows have no recovery-attempt limit (a job may wait for an answer for weeks).
+* `InMemoryJobContext` (tests, CLI dry runs) executes steps directly; `DbosJobContext`
+  (`orange_server/jobs/context.py`) lives in orange-server.
+
+**Demo mode.** With `ORANGE_RUNTIME=demo` (read by the server at start-up), `orange_server.jobs.runtime_select`
+runs every pipeline on `orange_core.explore.demo`: a deterministic `FakeRuntime` that dispatches on
+the prompt id, demo model ids from distinct families (a valid judge panel), and offline literature
+(repository fixtures, or a small embedded list in an installed wheel). Everything generated is
+tagged `[DEMO]`, nothing touches the network, and the chat route answers with a scripted stream.
+`ORANGE_DEMO_LATENCY_S` delays each demo call; the crash-recovery test uses it to kill the server
+mid-call.
 
 ## 7. REST + SSE API (server ↔ CLI/web)
 
@@ -131,30 +189,49 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | Method & path | Purpose |
 |---|---|
 | GET `/version` | `{name, version, api_version: 1, min_client_version}` (no auth) |
-| POST `/auth/session` | exchange one-time code for cookie |
+| POST `/auth/code` | bearer only: mint a one-time code (120 s, single use) for `orange web` |
+| POST / DELETE `/auth/session` | exchange one-time code for cookie / sign out |
+| GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref` and secret-looking keys. Used by `orange config set --app` and web Settings |
 | GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}` |
-| GET `/workspaces/{ws}` | summary: counts by status, open questions, budget, running jobs |
-| GET/PATCH `/workspaces/{ws}/config` | project config (orange.toml) |
-| GET/PUT `/workspaces/{ws}/direction` | direction text + clarification checklist |
-| POST `/workspaces/{ws}/direction/scan` | start domain-scan job |
+| GET `/workspaces/{ws}` | summary: counts by status, open questions, budget, running jobs, `last_seq` |
+| GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings) |
+| GET/PUT `/workspaces/{ws}/direction` | direction view; PUT `{text, revision}` (stale → 409) starts an `analyze` job when the text changed and returns the updated view (the checklist arrives with SSE `direction.analyzed`) |
+| POST `/workspaces/{ws}/direction/subdirections` | `{selected: [ids], revision}` |
+| POST `/workspaces/{ws}/direction/scan` | start a `scan` job (route lives with the job routes) |
 | GET/POST `/workspaces/{ws}/points` | list (filters `status`, `origin`, `archived`) / add |
 | GET/PATCH `/workspaces/{ws}/points/{pid}` | detail / edit (`revision` required) |
 | POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, archive, restore, pin, unpin, pause, resume` |
-| POST `/workspaces/{ws}/points:verify` | batch verify `{ids}` |
-| GET `/workspaces/{ws}/questions` | inbox (`status=open` default) |
+| POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
+| POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |
+| GET `/workspaces/{ws}/questions`, GET `…/questions/{qid}` | inbox (`status=open` default) |
 | POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}` |
-| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan, params}` |
-| GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control |
+| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze, params}` |
+| GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
+| GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
 | GET `/workspaces/{ws}/venues` | available profiles + configured targets |
-| GET `/workspaces/{ws}/budget` | budget + ledger summary |
+| GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
-| POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent) |
-| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` |
-| GET/POST `/providers`, POST `/providers/{id}/test` | providers (keys go to keyring only) |
+| POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
+| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`) |
+| GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
-| GET `/kb`, POST `/kb`, GET `/skills` | knowledge packs and skills by layer |
+| GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
 | GET `/doctor` | health checks |
+
+Route ownership: `routes/jobs.py` serves every endpoint that starts or controls a job, including
+`POST …/direction/scan`, `POST …/points:verify` and the orphan routes. `routes/direction.py` serves
+GET/PUT direction and the sub-direction selection, and asks the job host for the `analyze` job.
+
+Wire shapes that differ from the engine:
+* Direction: the engine's `kind` is `coarse | detailed`; the API reports `rough | detailed | null`
+  (`coarse` → `rough`) and `compute_need` → `compute` for sub-directions.
+* `job.progress` data: `{progress: {round, max_rounds, phase, agents: [{role, activity,
+  activity_key, args}], points_added, points_dropped, rounds_completed, idle_rounds, verdict,
+  spent, budget, currency, open_questions}, state?}`.
+  `phase` is a stable key rendered as `explore.phase.<phase>`, and `activity_key` + `args` render
+  `explore.activity.<activity_key>`. The free-text `activity` is only a fallback.
+* Question `options` are plain strings without numbering; clients number them.
 
 SSE frame: `id: <seq>\nevent: <type>\ndata: <event JSON>\n\n`; a `: ping` comment every 15 s.
 

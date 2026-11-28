@@ -27,7 +27,8 @@ def _rows(ow: OpenWorkspace, by: str) -> dict[str, float]:
 
 def budget_summary(ow: OpenWorkspace) -> dict[str, Any]:
     """Project budget in the display currency: ``{currency, limit, spent, remaining, exhausted, by_role,
-    by_stage, by_point, by_job, by_model, spent_usd, unknown_cost_calls}`` (``limit=None`` = no limit)."""
+    by_stage, by_point, by_job, by_model, by_day, spent_usd, unknown_cost_calls}`` (``limit=None`` = no
+    limit; ``by_day`` keys are UTC dates ``YYYY-MM-DD``)."""
     status = ow.budget.status("project")
     total = ow.budget.summary("role").total
     return {
@@ -45,6 +46,7 @@ def budget_summary(ow: OpenWorkspace) -> dict[str, Any]:
         "by_point": _rows(ow, "point"),
         "by_job": _rows(ow, "job"),
         "by_model": _rows(ow, "model"),
+        "by_day": _rows(ow, "day"),
     }
 
 

@@ -77,6 +77,7 @@ def test_every_command_and_option_has_help(locale: str) -> None:
 
 def test_dynamic_label_families_are_complete() -> None:
     catalog = _catalog("zh-CN")
+    catalog.update(json.loads((LOCALES_ROOT / "zh-CN" / "explore.json").read_text(encoding="utf-8")))
     families = {
         "cli.job.state": [
             "pending",
@@ -88,8 +89,12 @@ def test_dynamic_label_families_are_complete() -> None:
             "cancelled",
             "orphaned",
         ],
-        "cli.job.kind": ["explore", "verify", "scan"],
-        "cli.phase": [
+        "cli.job.kind": ["explore", "verify", "scan", "analyze"],
+        "cli.venue.discipline": ["cs", "engineering", "science", "general"],
+        "cli.venue.target": ["added", "updated", "unchanged", "removed"],
+        "cli.doctor.scope": ["home", "project"],
+        "cli.budget.stage": ["direction", "scan", "explore", "screen", "score", "verify", "venue_assess"],
+        "explore.phase": [
             "exploring",
             "deduplicating",
             "screening",
@@ -146,7 +151,12 @@ def test_job_panel_rendering(lang: str) -> None:
             "budget": 50,
             "open_questions": 2,
             "agents": [
-                {"role": "explorer.transfer", "activity": "screening"},
+                {
+                    "role": "explorer.transfer",
+                    "activity": "Checking 4 cards",
+                    "activity_key": "screening",
+                    "args": {"cards": 4},
+                },
                 {"role": "judge", "activity": "x"},
             ],
         },
@@ -155,8 +165,9 @@ def test_job_panel_rendering(lang: str) -> None:
         text = _render(render_job_panel(view))
         line = render_job_line(view)
     assert t("cli.job.state.waiting_input", lang) in text
-    assert "2/5" in text and t("cli.phase.verifying", lang) in text
-    assert t("cli.perspective.transfer", lang) in text and t("explore.activity.screening", lang) in text
+    assert "2/5" in text and t("explore.phase.verifying", lang) in text
+    assert t("cli.perspective.transfer", lang) in text
+    assert t("explore.activity.screening", lang, cards=4) in text and "Checking 4 cards" not in text
     assert t("models.role.judge.name", lang) in text and " — x" in text
     assert "50%" in text and "¥25" in text
     assert t("cli.explore.answer_hint", lang) in text
@@ -164,17 +175,93 @@ def test_job_panel_rendering(lang: str) -> None:
 
 
 def test_activity_is_localized_in_the_interface_language() -> None:
-    """Regression: the panel looked up `cli.activity.<text>` although the engine emits
-    `explore.activity.*` keys (or, in older engines, a sentence already in the agent language)."""
+    """Contract: `progress.agents[]` = `{role, activity, activity_key, args}`; the activity is
+    `explore.activity.<activity_key>` with `args` in the interface language, the free-text
+    `activity` (agent language) is the fallback."""
     with use_locale("zh-CN"):
-        assert activity_label({"activity": "scoring"}) == t("explore.activity.scoring", "zh-CN")
-        assert activity_label({"activity_key": "assessing", "activity": "Assessing fit"}) == t(
-            "explore.activity.assessing", "zh-CN"
+        assert activity_label({"activity_key": "reporting", "activity": "Writing"}) == t(
+            "explore.activity.reporting", "zh-CN"
         )
-        # already-translated text (not a key) is shown as given; nothing → empty
-        sentence = t("explore.activity.scoring", "en")
+        args = {"point_id": "P0004", "targets": 2}
+        assert activity_label({"activity_key": "assessing", "args": args, "activity": "Assessing fit"}) == t(
+            "explore.activity.assessing", "zh-CN", **args
+        )
+        assert "P0004" in activity_label({"activity_key": "assessing", "args": args})
+        # a key whose message needs arguments the event did not carry → the free text
+        assert activity_label({"activity_key": "assessing", "activity": "Assessing fit"}) == "Assessing fit"
+        # unknown key → the free text, else the key itself
+        assert activity_label({"activity_key": "brand_new", "activity": "Doing X"}) == "Doing X"
+        assert activity_label({"activity_key": "brand_new"}) == "brand_new"
+        # older engines: `activity` may be a key (localized when it needs no arguments)
+        assert activity_label({"activity": "reporting"}) == t("explore.activity.reporting", "zh-CN")
+        # already-translated text (not a key) is shown as given; malformed args are ignored
+        sentence = t("explore.activity.reporting", "en")
         assert activity_label({"activity": sentence}) == sentence
+        assert activity_label({"activity_key": "reporting", "args": ["x"]}) == t(
+            "explore.activity.reporting", "zh-CN"
+        )
         assert activity_label({"role": "judge"}) == ""
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_phase_is_localized_from_the_explore_catalog(lang: str) -> None:
+    from orange_cli.progress import phase_label
+
+    with use_locale(lang):
+        assert phase_label("screening") == t("explore.phase.screening", lang)
+        assert phase_label("round_completed") == t("explore.phase.round_completed", lang)
+        assert phase_label("idle") == t("cli.phase.idle", lang)  # not in the explore catalog
+        assert phase_label("brand_new_phase") == "brand_new_phase"
+        assert phase_label(None) == "—"
+
+
+def test_finished_job_panel_hides_stale_phase_and_agents() -> None:
+    """The last progress event of an exploration may still say "writing the report" with a busy
+    agent; once the job is completed neither is current."""
+    progress = {
+        "round": 2,
+        "max_rounds": 2,
+        "phase": "reporting",
+        "agents": [{"role": "reporter", "activity_key": "reporting"}],
+        "points_added": 11,
+    }
+    with use_locale("en"):
+        running = _render(render_job_panel(JobView(id="J0002", state="running", progress=dict(progress))))
+        done = _render(render_job_panel(JobView(id="J0002", state="completed", progress=dict(progress))))
+        done_line = render_job_line(JobView(id="J0002", state="completed", progress=dict(progress)))
+    assert t("explore.phase.reporting", "en") in running and t("explore.activity.reporting", "en") in running
+    assert t("explore.phase.reporting", "en") not in done
+    assert t("explore.activity.reporting", "en") not in done
+    assert "2/2" in done and t("cli.job.state.completed", "en") in done
+    assert t("explore.phase.reporting", "en") not in done_line
+
+
+@pytest.mark.parametrize("kind", ["scan", "verify"])
+def test_scan_and_verify_panels_have_no_rounds(kind: str) -> None:
+    progress = {"round": 0, "max_rounds": 1, "phase": "verifying", "points_added": 0, "points_dropped": 0}
+    view = JobView(id="J0003", kind=kind, state="running", progress=progress)
+    with use_locale("en"):
+        text = _render(render_job_panel(view))
+        line = render_job_line(view)
+    assert "0/1" not in text and t("cli.explore.round", "en") not in text
+    assert t("cli.explore.points", "en") not in text
+    assert "0/1" not in line and t("explore.phase.verifying", "en") in text
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_orphaned_job_is_not_terminal(lang: str) -> None:
+    from orange_cli.sdk import ACTIVE_JOB_STATES, TERMINAL_JOB_STATES
+
+    assert "orphaned" in ACTIVE_JOB_STATES and "orphaned" not in TERMINAL_JOB_STATES
+    view = JobView(id="J0007", state="running", progress={"agents": [{"role": "judge", "activity": "x"}]})
+    assert view.apply(
+        {"type": "job.state_changed", "subject": "J0007", "data": {"from": "running", "to": "orphaned"}}
+    )
+    assert not view.terminal and view.needs_decision and view.settled
+    with use_locale(lang):
+        text = _render(render_job_panel(view), width=400)
+    assert t("cli.job.state.orphaned", lang) in text
+    assert " — x" not in text  # nothing runs while it waits for the decision
 
 
 @pytest.mark.parametrize("lang", ["en", "zh-CN"])
@@ -273,7 +360,7 @@ def test_failed_job_panel_shows_reason_and_server_text() -> None:
         text = _render(render_job_panel(view))
     assert t("errors.job.cancelled", "zh-CN") in text
     assert "set one with: orange model set" in text
-    assert t("cli.phase.clarifying", "zh-CN") in text
+    assert t("explore.phase.clarifying", "zh-CN") in text
     assert t("common.money.usd", "zh-CN", amount=1.5) in text
     # a reason whose message needs details is not shown half-filled
     view.reason = "models.role_unset"

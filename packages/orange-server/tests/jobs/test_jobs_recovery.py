@@ -437,6 +437,7 @@ def test_reason_codes_have_messages() -> None:
         runner.REASON_LOST,
         runner.REASON_START_FAILED,
         runner.REASON_UPGRADED,
+        runner.REASON_SUPERSEDED,
         *runner._REASON_WORKFLOW.values(),
         workflows.REASON_NONDETERMINISTIC,
         workflows.REASON_ORPHANED,

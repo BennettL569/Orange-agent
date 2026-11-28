@@ -225,6 +225,8 @@ class AppState:
     workspace_option: str | None = None
     json_output: bool = False
     locale: str = "en"
+    #: The interface language was chosen for this invocation (``--lang`` / ``$ORANGE_LOCALE``).
+    locale_explicit: bool = False
     home: Path | None = None
     _console: Console | None = field(default=None, repr=False)
     _err_console: Console | None = field(default=None, repr=False)
@@ -408,17 +410,36 @@ def fail(
             highlight=False,
             soft_wrap=True,
         )
-        if show_message and text != message and message and message != code:
-            state.err.print(f"  {message}", style="dim", markup=False, highlight=False, soft_wrap=True)
-        reason = details.get("reason")
-        if isinstance(reason, str) and reason:
+        transition = code == "point.invalid_transition"
+        point_status = details.get("status") if transition else None
+        if isinstance(point_status, str) and point_status:
+            # the localized status says what the server's English message ("action 'request_verify' is
+            # not allowed for a point in status 'verified'") says, without internal action names
+            show_message = False
             state.err.print(
-                f"  {msg('cli.error.reason', reason=reason)}",
+                "  "
+                + msg("cli.error.point_status", status=label(f"points.status.{point_status}", point_status)),
                 style="dim",
                 markup=False,
                 highlight=False,
                 soft_wrap=True,
             )
+        if show_message and text != message and message and message != code:
+            state.err.print(f"  {message}", style="dim", markup=False, highlight=False, soft_wrap=True)
+        reason = details.get("reason")
+        if transition and reason == "not_allowed":
+            reason = None  # the generic reason only repeats the message
+        if isinstance(reason, str) and reason:
+            if transition:  # a stable code (points.transition_error.<reason>)
+                reason = label(f"points.transition_error.{reason}", reason)
+            if reason != text:
+                state.err.print(
+                    f"  {msg('cli.error.reason', reason=reason)}",
+                    style="dim",
+                    markup=False,
+                    highlight=False,
+                    soft_wrap=True,
+                )
         hint_key = f"cli.hint.{code}"
         hint = t(hint_key, **_scalar_args(details))
         if hint != hint_key:
@@ -473,4 +494,5 @@ def apply_locale(state: AppState, lang: str | None) -> None:
     except (CliError, OrangeError):
         root = None
     state.locale = resolve_locale(lang, root)
+    state.locale_explicit = bool(_clamp_locale(lang) or _clamp_locale(os.environ.get(ENV_LOCALE)))
     set_locale(state.locale)

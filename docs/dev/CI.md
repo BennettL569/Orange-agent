@@ -69,9 +69,12 @@ after one repo-wide `ruff format` commit.
     listed as warnings, not enforced. Without a baseline (base has no harness, can't be installed, or
     produced no summary) nothing is enforced. The job summary always shows the PR's eval report and
     the decision, also when the job fails. The demo runtime and recorded HTTP fixtures mean no LLM
-    calls, no network and no cost. State on 2026-11-27: only `citation-fake` has a gold set and
-    fixtures (its `detection_rate` gate, 0.972 < 1.0, fails on main too); the other five sets have no
-    gold set yet, so they are warnings on every gated PR until someone adds them.
+    calls, no network and no cost. State on 2026-11-27 (evals/ is still being built, so this changes):
+    `evals/run.py all` exits 1 on the working tree because `citation-fake` `detection_rate` is 0.972
+    (gate 1.0) and `novelty-prior` / `novelty-fresh` have no recorded HTTP fixtures; `ask-or-not` and
+    `score-stability` run (LLM metrics are informational under the demo runtime) and `provenance` is
+    skipped until M1b. Once that state is on `main`, these are warnings on every gated PR, and the
+    gate blocks only PRs that make them worse.
 * **`workflows/nightly.yml`**: daily 18:23 UTC (02:23 Beijing): slow tests on ubuntu. A manual
   dispatch with `live: true` also runs the `live` tests (`ORANGE_LIVE_TESTS=1`, real literature APIs,
   no LLM keys). Never scheduled against live services.
@@ -213,8 +216,10 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 * **Security exception.** A fix for an exploited vulnerability may skip the delay for that one
   package: `[tool.uv] exclude-newer-package = { "<pkg>" = "<instant>" }`, with the advisory linked in
   the PR. Remove it at the next monthly upgrade.
-* Never depend on a git branch or `main` of anything. Code copied from upstream lives in `third_party/`
-  with its LICENSE and `UPSTREAM.md` (D2, D1′).
+* Never depend on a git branch or `main` of anything. Material copied from upstream is recorded in
+  `third_party/<project>/` (LICENSE, `UPSTREAM.md` with the pinned commit, `CHANGES.md`); ported files
+  that live elsewhere (`schemas/third_party/<project>/`, `content/skills/<skill>/`) keep the LICENSE next
+  to them. The license check enforces both (§3; D2, D1′).
 
 ## 5. CI hardening (§5.16)
 

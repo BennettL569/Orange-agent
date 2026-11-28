@@ -102,8 +102,11 @@ SERVER_LOCK_NAME = "server.lock"
 #: CLI-side lock (under ``<home>/cache``) so that only one CLI spawns a server at a time.
 SPAWN_LOCK_NAME = "spawn.lock"
 
-ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused"})
-TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled", "orphaned"})
+#: Jobs that still need the user or the server: an ``orphaned`` job (its workspace was unreachable when
+#: the server recovered it) is not finished — it waits to be resumed or cancelled (and the server
+#: refuses a second exploration meanwhile).
+ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
+TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
 
 JSON = Any
 
@@ -593,9 +596,19 @@ class OrangeClient:
         """``POST /auth/code`` → ``{code, expires_in?, url?}``: one-time code for ``orange web``."""
         return self._post("/auth/code")
 
-    def doctor(self, workspace: str | None = None) -> dict[str, Any]:
-        """``GET /doctor`` → ``{checks: [{id, status, message, ...}]}``."""
-        return self._get("/doctor", workspace=workspace)
+    def doctor(self, workspace: str | None = None, *, locale: str | None = None) -> dict[str, Any]:
+        """``GET /doctor`` → ``{checks: [{id, status, message, code, details}]}`` (messages in ``locale``)."""
+        return self._get("/doctor", workspace=workspace, locale=locale)
+
+    # --- app settings ----------------------------------------------------------------------------
+    def get_app_config(self) -> dict[str, Any]:
+        """``GET /config`` → the app settings (``~/.orange/config.toml``) as JSON, never secrets."""
+        return self._get("/config")
+
+    def patch_app_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """``PATCH /config`` (deep merge, ``None`` resets a key) → the updated app settings. The server
+        saves ``config.toml`` and refreshes its own copy, so this works while it runs."""
+        return self.request("PATCH", "/config", json_body=patch)
 
     # --- workspaces ----------------------------------------------------------------------------
     def list_workspaces(self) -> list[dict[str, Any]]:
@@ -753,8 +766,10 @@ class OrangeClient:
         return body or ""
 
     # --- venues & budget -----------------------------------------------------------------------
-    def venues(self, ws: str) -> dict[str, Any]:
-        return self._get(f"/workspaces/{_seg(ws)}/venues")
+    def venues(self, ws: str, *, locale: str | None = None) -> dict[str, Any]:
+        """``{profiles: [{id, slug, name, kind, system, tier, systems, ...}], targets: [{id, priority,
+        profile_id, weight_profile}], ...}``; profile names in ``locale``."""
+        return self._get(f"/workspaces/{_seg(ws)}/venues", locale=locale)
 
     def budget(self, ws: str, by: str | None = None) -> dict[str, Any]:
         """``{currency, limit, spent, by_role, by_stage, by_point, ...}``; ``by`` asks for one breakdown."""

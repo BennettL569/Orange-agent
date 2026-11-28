@@ -285,7 +285,12 @@ def test_scan_selection_answers_scope_question(workspace: Workspace) -> None:
     ids = [s["id"] for s in rec["subdirections"]]
     assert ids == ["sd1-fatigue-fracture", "sd2-sparse-sensing", "sd3"]
     q = QuestionService(workspace).get(rec["question_id"])
-    assert q.category.value == "scope" and q.options[0] == "1. Fatigue & fracture surrogates"
+    # options never carry numbering prefixes (contract d): clients number them
+    assert q.category.value == "scope" and q.options == [
+        "Fatigue & fracture surrogates",
+        "Sparse sensing",
+        "超声图像分割",
+    ]
     scan_md = d.scan_path.read_text(encoding="utf-8")
     assert "`doi:10.1/x` X" in scan_md and "Sparse sensing" in scan_md
 
@@ -320,3 +325,24 @@ def test_scan_selection_answers_scope_question(workspace: Workspace) -> None:
 )
 def test_parse_scope_answer(answer: str, option: int | None, expected: list[str]) -> None:
     assert parse_scope_answer(answer, option, ["a", "b", "c"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("answer", "option", "expected"),
+    [
+        # the option text itself (what clients send for a picked option), with or without the index
+        ("3D shape priors", None, ["b"]),
+        ("3D shape priors", 1, ["b"]),
+        ("3d shape priors.", None, ["b"]),
+        # "option — note" with the option index: the title wins over its leading number
+        ("3D shape priors — only the cheap part", 1, ["b"]),
+        # numbers still name options by their 1-based position
+        ("3", None, ["c"]),
+        ("1, 3", None, ["a", "c"]),
+        ("Mesh refinement", None, ["c"]),
+        ("something else", None, []),
+    ],
+)
+def test_parse_scope_answer_understands_titles(answer: str, option: int | None, expected: list[str]) -> None:
+    titles = ["Topology optimisation", "3D shape priors", "Mesh refinement"]
+    assert parse_scope_answer(answer, option, ["a", "b", "c"], titles=titles) == expected

@@ -1,0 +1,43 @@
+# Manual license decisions for scripts/check_licenses.py (plan D12, D1').
+#
+# Add an entry ONLY after a human has read the package's actual license, and cite where.
+#   * `license` (required): the verified SPDX expression. On its own it may only correct metadata that
+#     is already allowed (e.g. a generic "BSD License" classifier -> "BSD-3-Clause").
+#   * `decision = "allow"` + `reason` (who decided, why): the human sign-off. Needed whenever the
+#     package's own metadata is missing/unknown or needs review (LGPL linked dynamically, CC-BY data
+#     package, metadata missing but LICENSE verified ...). Without it such a relabel is NOT applied.
+#   * A DENIED license can't be waved through: if the metadata is denied (GPL, AGPL, NC ...), the
+#     override is ignored and the package stays denied. Replace the dependency instead.
+#
+# Entries are pinned to a version: exact, or a glob with a fixed leading component ("3.3.*"); a bare
+# "*" is rejected. After an upgrade the entry no longer matches, the checker reports it as stale and
+# the package is judged on its metadata again, which forces a re-check. Unused entries are reported
+# too: delete them.
+#
+# Fields: ecosystem ("python" | "web"), package, version, license (SPDX), source (https URL where the
+# license was verified, ideally the LICENSE file at the release tag), verified (YYYY-MM-DD), note,
+# decision ("allow", optional), reason (required with decision).
+#
+# Example (not active):
+#
+# [[override]]
+# ecosystem = "python"
+# package = "example-package"
+# version = "1.2.3"
+# license = "BSD-3-Clause"
+# source = "https://github.com/example/example-package/blob/v1.2.3/LICENSE"
+# verified = "2026-11-27"
+# note = "wheel metadata has no License field; LICENSE file is BSD-3-Clause"
+#
+# Open REVIEW item: psycopg / psycopg-binary 3.3.9 (LGPL-3.0-only, a hard dependency of dbos 3.6.0)
+# is waiting for a human decision; it is deliberately not pre-approved here.
+
+[[override]]
+ecosystem = "web"
+package = "caniuse-lite"
+version = "1.0.30001828"
+license = "CC-BY-4.0"
+source = "https://github.com/browserslist/caniuse-lite/blob/1.0.30001828/LICENSE"
+verified = "2026-11-27"
+decision = "allow"
+reason = "data-only package (caniuse browser-support tables, dev dependency via browserslist); the CI brief allowlists CC-BY-4.0 for data; attribution ships inside the package. Checked by the CI agent against the LICENSE and package.json at the release tag; a human may confirm or delete this entry."

@@ -103,7 +103,8 @@ def test_shipped_integrity_manifest_matches_the_seeds() -> None:
     Regenerate with: uv run python -m orange_core.skills.manifest"""
     root = skills_root()
     assert read_builtin_manifest(root) == builtin_skill_hashes(root)
-    assert set(read_builtin_manifest(root) or {}) == set(SEEDS)
+    # ported skills (docs/porting) ship alongside the four original seeds
+    assert set(SEEDS) <= set(read_builtin_manifest(root) or {})
     assert main(["--check"]) == 0
 
 

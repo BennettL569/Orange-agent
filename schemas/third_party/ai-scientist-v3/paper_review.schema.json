@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://orange.local/schemas/third_party/ai-scientist-v3/paper_review.schema.json",
+  "$comment": "Derived from SakanaAI/AI-Scientist-v3@f8ae47d324edcb6c0d430552f1c7729748c0d411 (Apache-2.0, Copyright 2026 Sakana AI): src/orchestrator/paper_review.py (ReviewIssue, ReviewScore, ReviewPayload, validate_review_payload) and the output contract in src/agents/skills/review-paper/SKILL.md. Upstream defines this contract as Pydantic models plus checks; this file restates it. The status/major_comments consistency rules and 'major comments need evidence' are expressed with if/then/allOf. Not expressible here: issue ids unique across major_comments and minor_comments; Pydantic strips surrounding whitespace before the non-empty check (approximated with pattern \\S); 'strengths', 'major_comments', 'minor_comments', 'questions' default to [] when omitted. See third_party/AI-Scientist-v3/CHANGES.md.",
+  "title": "PaperReview",
+  "description": "Machine-readable review of a manuscript (paper_review.json). The reviewer does not edit the manuscript; every major comment cites concrete evidence from the current artifacts and asks for a specific revision.",
+  "type": "object",
+  "required": ["status", "summary", "score"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {"enum": ["pass", "revise"]},
+    "summary": {"$ref": "#/definitions/nonEmptyText"},
+    "strengths": {"type": "array", "items": {"$ref": "#/definitions/nonEmptyText"}},
+    "major_comments": {"type": "array", "items": {"$ref": "#/definitions/majorIssue"}},
+    "minor_comments": {"type": "array", "items": {"$ref": "#/definitions/issue"}},
+    "questions": {"type": "array", "items": {"$ref": "#/definitions/nonEmptyText"}},
+    "score": {
+      "type": "object",
+      "required": ["value", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "value": {"type": "integer", "minimum": 1, "maximum": 10},
+        "label": {
+          "$ref": "#/definitions/nonEmptyText",
+          "examples": ["strong_reject", "weak_reject", "borderline_accept", "weak_accept", "accept"]
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "pass"}}, "required": ["status"]},
+      "then": {"properties": {"major_comments": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "revise"}}, "required": ["status"]},
+      "then": {"required": ["major_comments"], "properties": {"major_comments": {"minItems": 1}}}
+    }
+  ],
+  "definitions": {
+    "nonEmptyText": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "issue": {
+      "type": "object",
+      "required": ["id", "section", "issue", "requested_change"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/definitions/nonEmptyText"},
+        "section": {"$ref": "#/definitions/nonEmptyText"},
+        "issue": {"$ref": "#/definitions/nonEmptyText"},
+        "evidence": {"type": "array", "items": {"$ref": "#/definitions/nonEmptyText"}},
+        "requested_change": {"$ref": "#/definitions/nonEmptyText"}
+      }
+    },
+    "majorIssue": {
+      "allOf": [
+        {"$ref": "#/definitions/issue"},
+        {"required": ["evidence"], "properties": {"evidence": {"minItems": 1}}}
+      ]
+    }
+  }
+}

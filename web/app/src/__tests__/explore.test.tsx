@@ -1,5 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { createIntl } from 'react-intl';
+import { messagesFor } from '../i18n/catalogs';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 describe('explore panel', () => {
@@ -52,7 +56,7 @@ describe('explore panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const [req] = requestsTo(backend, 'POST', /\/jobs$/);
     expect(req?.body).toEqual({ kind: 'explore', params: { hours: 4, budget: 50, max_rounds: 10, depth: 'quick', prevent_sleep: false } });
-    expect(await screen.findByTestId('job-J0004')).toBeTruthy();
+    expect(await screen.findByTestId('job-J0005')).toBeTruthy();
   });
 
   it('renders the markdown report safely (no raw HTML)', async () => {
@@ -75,7 +79,8 @@ describe('explore panel: window, consent and errors', () => {
     await user.click(within(dialog).getByLabelText(/Keep this computer awake during the window/));
     await user.click(within(dialog).getByRole('button', { name: 'Start' }));
     const alert = await within(dialog).findByRole('alert');
-    expect(alert.textContent).toBe('An exploration is already running in this workspace. Pause or cancel it first.');
+    // errors.job.already_running (domain catalog) wins over the web fallback copy
+    expect(alert.textContent).toMatch(/^An exploration is already running in this workspace\./);
     expect(requestsTo(backend, 'POST', /\/jobs$/)[0]?.body).toMatchObject({ params: { gpu_hours: 10, prevent_sleep: true } });
   });
 
@@ -99,5 +104,84 @@ describe('explore panel: window, consent and errors', () => {
     await waitFor(() => expect(backend.sources.size).toBe(1));
     const [source] = [...backend.sources];
     expect(source!.url).toMatch(/\/events\?since=\d+$/); // GET /workspaces/{ws} → last_seq
+  });
+});
+
+/** A catalog message formatted like the UI does (robust to copy changes in other areas' catalogs). */
+function message(locale: 'en' | 'zh-CN', id: string, values?: Record<string, string | number>): string {
+  return createIntl({ locale, messages: messagesFor(locale) }).formatMessage({ id }, values);
+}
+
+describe('explore panel: stable keys and orphaned jobs', () => {
+  it('renders phase and agent activities from their keys (args), falling back to the free text', async () => {
+    const { backend } = renderApp(wsPath('/explore/J0003'));
+    const agents = await screen.findByTestId('job-agents');
+    // activity_key + args win over the free text in the agent language …
+    expect(within(agents).getByText(message('en', 'explore.activity.screening', { cards: 4 }))).toBeTruthy();
+    expect(within(agents).queryByText('Neuheit von 4 Karten wird geprüft')).toBeNull();
+    // … an unknown key or no key falls back to the text the server sent
+    expect(within(agents).getByText('Scoring 3 candidates')).toBeTruthy();
+    expect(within(agents).getByText('Reading 12 papers on Paris-law surrogates')).toBeTruthy();
+    expect(screen.getByTestId('job-phase').textContent).toBe(message('en', 'explore.phase.scoring'));
+
+    await waitFor(() => expect(backend.sources.size).toBe(1));
+    backend.emit('job.progress', 'J0003', {
+      state: 'running',
+      progress: {
+        phase: 'round_completed',
+        agents: [
+          { role: 'venue_assessor', activity_key: 'reporting', activity: 'Bericht wird geschrieben' },
+          // args missing for a message that needs them: the free text is shown instead of a broken message
+          { role: 'judge', activity_key: 'scoring', activity: 'Scoring P0012' },
+        ],
+      },
+    });
+    await waitFor(() => expect(screen.getByTestId('job-phase').textContent).toBe(message('en', 'explore.phase.round_completed')));
+    expect(screen.getByText(message('en', 'explore.activity.reporting'))).toBeTruthy();
+    expect(screen.getByText('Scoring P0012')).toBeTruthy();
+  });
+
+  it('localizes phase and activities in zh-CN', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(wsPath('/explore/J0003'), { locale: 'zh-CN' });
+    expect((await screen.findByTestId('job-phase')).textContent).toBe(message('zh-CN', 'explore.phase.scoring'));
+    expect(screen.getByText(message('zh-CN', 'explore.activity.screening', { cards: 4 }))).toBeTruthy();
+  });
+
+  it('explains an orphaned job and offers Resume and Cancel (not Pause)', async () => {
+    const { user, backend } = renderApp(wsPath('/explore/J0004'));
+    const view = await screen.findByTestId('job-J0004');
+    expect(within(view).getByTestId('job-orphaned').textContent).toBe(message('en', 'errors.jobs.orphaned'));
+    expect(within(view).getAllByText('Interrupted').length).toBeGreaterThan(0);
+    expect(within(view).queryByRole('button', { name: 'Pause' })).toBeNull();
+    expect(within(view).getByRole('button', { name: 'Cancel job' })).toBeTruthy();
+    await user.click(within(view).getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/jobs\/J0004\/resume$/)).toHaveLength(1));
+    await waitFor(() => expect(within(screen.getByTestId('job-J0004')).getAllByText('Running').length).toBeGreaterThan(0));
+    expect(screen.queryByTestId('job-orphaned')).toBeNull();
+  });
+
+  it('an orphaned exploration counts as active: it is listed on the overview and can be cancelled', async () => {
+    const backend = createMockBackend();
+    const j = backend.state.jobs.find((x) => x.id === 'J0003')!;
+    j.state = 'orphaned';
+    j.reason = 'jobs.orphaned';
+    const { user } = renderApp(wsPath('/explore/J0003'), { backend });
+    const view = await screen.findByTestId('job-J0003');
+    await user.click(within(view).getByRole('button', { name: 'Cancel job' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Cancel job J0003?' });
+    expect(within(confirm).queryByRole('button', { name: 'Pause instead' })).toBeNull();
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel for good' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/jobs\/J0003\/cancel$/)).toHaveLength(1));
+  });
+});
+
+describe('explore panel: one-shot jobs', () => {
+  it('shows no rounds for a domain scan and the live open-question count', async () => {
+    renderApp(wsPath('/explore/J0001'));
+    expect((await screen.findByTestId('job-phase')).textContent).toBe(message('en', 'explore.phase.done'));
+    expect(screen.queryByTestId('job-round')).toBeNull();
+    // the scan reported 0 open questions when it finished; the workspace has 3 now
+    await waitFor(() => expect(screen.getByTestId('stat-questions').textContent).toBe('3'));
   });
 });

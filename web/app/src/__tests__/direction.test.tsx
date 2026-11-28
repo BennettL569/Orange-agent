@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 describe('direction editor', () => {
@@ -48,5 +49,32 @@ describe('direction editor', () => {
       selected: ['fatigue-fracture', 'bridge-twins'],
       revision: 3,
     });
+  });
+});
+
+describe('direction analysis (PUT starts an analyze job; the checklist arrives with direction.analyzed)', () => {
+  it('shows the running analysis, then the checklist from the analysis', async () => {
+    const backend = createMockBackend();
+    backend.state.direction = { ...backend.state.direction, checklist: [], kind: null, subdirections: [] };
+    const { user } = renderApp(wsPath('/direction'), { backend });
+    const checklist = await screen.findByRole('region', { name: 'Clarification checklist' });
+    expect(within(checklist).getByText('Not analyzed yet')).toBeTruthy();
+    expect(within(checklist).getAllByText(/not checked yet/)).toHaveLength(6);
+    await waitFor(() => expect(backend.sources.size).toBe(1));
+
+    const editor = screen.getByRole('textbox', { name: 'Direction' });
+    await user.clear(editor);
+    await user.type(editor, 'Predict crack growth with neural operators on public datasets; one GPU.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Direction saved.')).toBeTruthy();
+    const status = await within(checklist).findByTestId('direction-analyzing');
+    const analyze = backend.state.jobs.find((j) => j.kind === 'analyze')!;
+    expect(within(status).getByRole('link', { name: analyze.id })).toBeTruthy();
+
+    backend.finishAnalyses();
+    await waitFor(() => expect(within(checklist).queryByTestId('direction-analyzing')).toBeNull());
+    expect(within(checklist).getByText('Detailed direction')).toBeTruthy();
+    expect(within(screen.getByTestId('check-metric')).getByText(/missing/)).toBeTruthy();
+    expect(within(screen.getByTestId('check-data')).getByText(/clear/)).toBeTruthy();
   });
 });

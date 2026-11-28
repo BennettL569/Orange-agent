@@ -17,7 +17,9 @@ from orange_server.workspaces import OpenWorkspace
 router = APIRouter(tags=["workspaces"])
 log = logging.getLogger(__name__)
 
-ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused"})
+#: Jobs listed as ``running_jobs`` of the summary: every job that is not finished - an orphaned job
+#: included (it is resumed or cancelled; ``orange_core.explore.jobs.ACTIVE_STATES``).
+ACTIVE_JOB_STATES = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
 
 
 class OpenWorkspaceRequest(BaseModel):

@@ -3,7 +3,7 @@
 | Method & path | Purpose |
 |---|---|
 | GET ``/workspaces/{ws}/jobs?kind=&state=`` | ``{items: [Job]}`` (newest first) |
-| POST ``/workspaces/{ws}/jobs`` | ``{kind: explore|verify|scan, params}`` -> 202 Job |
+| POST ``/workspaces/{ws}/jobs`` | ``{kind: explore|verify|scan|analyze, params}`` -> 202 Job |
 | GET ``/workspaces/{ws}/jobs/{jid}`` | Job |
 | POST ``/workspaces/{ws}/jobs/{jid}/{pause|resume|cancel}`` | Job |
 | GET ``/workspaces/{ws}/jobs/{jid}/report`` | ``text/markdown`` (404 ``report.not_found``) |
@@ -14,9 +14,14 @@
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
 
 Explore params: ``{hours, budget, max_rounds (1..50), depth: quick|standard|deep, top_k?,
-gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``. Job JSON is
-``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty, ``has_report``). A second
-active exploration is refused with 409 ``job.already_running`` (``details.job_id``).
+gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``; scan / analyze: ``{}``
+(``analyze`` - the clarification checklist of the direction - is also started by ``PUT …/direction``).
+Job JSON is ``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty, ``has_report``;
+``progress.phase`` is a stable key - ``explore.phase.<phase>`` - and ``progress.agents[]`` are
+``{role, activity, activity_key, args}`` - ``explore.activity.<activity_key>`` rendered with ``args``).
+A second exploration while one is active - orphaned included - is refused with 409
+``job.already_running`` (``details.job_id``). Orphaned jobs are not finished: ``resume`` or ``cancel``
+them.
 """
 
 from __future__ import annotations
@@ -40,7 +45,7 @@ log = logging.getLogger(__name__)
 
 
 class StartJobRequest(BaseModel):
-    kind: str = Field(description="explore | verify | scan")
+    kind: str = Field(description="explore | verify | scan | analyze")
     params: dict[str, Any] = Field(default_factory=dict)
 
 

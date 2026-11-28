@@ -15,6 +15,8 @@ import type {
   AddProviderRequest,
   AnswerRequest,
   ApiInfo,
+  AppConfig,
+  AppConfigPatch,
   BudgetSummary,
   ConfigPatch,
   ConnectionTestResult,
@@ -48,7 +50,12 @@ import type {
   WorkspaceRef,
   WorkspaceSummary,
 } from './types';
+import type { JsonResponse } from './contract';
 import { normalizePoint, toPointRow, type PointRow } from './normalize';
+
+/** Raw point bodies as the schema declares them (loose objects; normalize.ts makes them safe). */
+type RawPoint = JsonResponse<'/api/workspaces/{ws}/points/{pid}', 'get'>;
+type RawPointAction = JsonResponse<'/api/workspaces/{ws}/points/{pid}/{action}', 'post'>;
 
 export const CLIENT_HEADER = 'X-Orange-Client';
 export const CLIENT_ID = 'web';
@@ -245,6 +252,11 @@ export function createClient(options: ClientOptions = {}) {
     /** Exchange the one-time code printed by `orange web` for an HttpOnly session cookie. */
     createSession: (code: string) => request<void>('POST', '/auth/session', { body: { code } }),
 
+    // -- app config (~/.orange/config.toml; never contains secrets) ------------------------------
+    getAppConfig: () => request<AppConfig>('GET', '/config'),
+    /** Deep-merge patch (objects merge, lists replace); returns the updated app config. */
+    patchAppConfig: (patch: AppConfigPatch) => request<AppConfig>('PATCH', '/config', { body: patch }),
+
     // -- workspaces ----------------------------------------------------------------------------
     listWorkspaces: async () => unwrapList(await request<ListResponse<WorkspaceRef>>('GET', '/workspaces')),
     openWorkspace: (body: OpenWorkspaceRequest) => request<WorkspaceRef>('POST', '/workspaces', { body }),
@@ -271,12 +283,12 @@ export function createClient(options: ClientOptions = {}) {
         }),
       ).map(toPointRow),
     getPoint: async (id: WorkspaceId, pid: string): Promise<ResearchPoint> =>
-      normalizePoint(await request<unknown>('GET', `${ws(id)}/points/${seg(pid)}`)),
+      normalizePoint(await request<RawPoint>('GET', `${ws(id)}/points/${seg(pid)}`)),
     addPoint: async (id: WorkspaceId, body: AddPointRequest): Promise<ResearchPoint> =>
-      normalizePoint(await request<unknown>('POST', `${ws(id)}/points`, { body })),
+      normalizePoint(await request<JsonResponse<'/api/workspaces/{ws}/points', 'post'>>('POST', `${ws(id)}/points`, { body })),
     /** Returns the updated point (or `null` when the server answers 204, e.g. after a purge). */
     pointAction: async (id: WorkspaceId, pid: string, action: PointAction, body: PointActionRequest) => {
-      const res = await request<unknown>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });
+      const res = await request<RawPointAction | undefined>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });
       return res && typeof res === 'object' ? normalizePoint(res) : null;
     },
     batchVerify: (id: WorkspaceId, ids: string[]) => request<Job>('POST', `${ws(id)}/points:verify`, { body: { ids } }),
@@ -292,6 +304,7 @@ export function createClient(options: ClientOptions = {}) {
       unwrapList(await request<ListResponse<Job>>('GET', `${ws(id)}/jobs`, { query: { kind } })),
     startJob: (id: WorkspaceId, body: StartJobRequest) => request<Job>('POST', `${ws(id)}/jobs`, { body }),
     getJob: (id: WorkspaceId, jid: string) => request<Job>('GET', `${ws(id)}/jobs/${seg(jid)}`),
+    /** pause / resume (paused or orphaned jobs) / cancel. */
     controlJob: (id: WorkspaceId, jid: string, control: JobControl) =>
       request<Job>('POST', `${ws(id)}/jobs/${seg(jid)}/${control}`, { body: {} }),
     /** Markdown text (`text/markdown`, or JSON `{markdown}`). */
@@ -299,7 +312,9 @@ export function createClient(options: ClientOptions = {}) {
       request<string>('GET', `${ws(id)}/jobs/${seg(jid)}/report`, { text: true }),
 
     // -- venues & budget -----------------------------------------------------------------------
-    getVenues: (id: WorkspaceId) => request<VenuesResponse>('GET', `${ws(id)}/venues`),
+    /** Profiles (names in `locale`, default: the workspace UI locale) + configured targets. */
+    getVenues: (id: WorkspaceId, locale?: string) =>
+      request<VenuesResponse>('GET', `${ws(id)}/venues`, { query: { locale } }),
     getBudget: (id: WorkspaceId) => request<BudgetSummary>('GET', `${ws(id)}/budget`),
 
     // -- models, providers, APIs ---------------------------------------------------------------

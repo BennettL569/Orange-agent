@@ -1,0 +1,90 @@
+# Changelog
+
+All notable changes to Orange are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning
+(0.x: anything may still change). Plan references (§, M1a …) point to `docs/Orange-规划-v0.3.md`.
+
+## [0.1.0] — 2026-11-27
+
+First build: the M0 technical validations, M1a node 1 (the research-point engine, driven from the
+CLI) and parts of node 2 (the web board). For personal use.
+
+### Added
+
+- **Workspace and state** (§5.1, §5.19): `orange init` creates the project layout. An append-only
+  event log (`.orange/events/YYYY-MM.jsonl`) with idempotency keys is the source of truth, and a
+  rebuildable SQLite projection (`.orange-cache/state.db`) sits on top of it. Also: `orange.toml`
+  with a schema version, `orange migrate`, `orange doctor --rebuild`, `orange export`.
+- **Research direction** (§5.5): a 6-item clarification checklist computed by an analyze job. A
+  rough direction gets a domain scan (OpenAlex retrieval plus an LLM synthesis of 3–8
+  sub-directions whose key works must come from the retrieved set) and a scope question. A detailed
+  direction gets one blocking question per missing item, and the answers go to
+  `direction/clarifications.md`.
+- **Autonomous exploration** (§5.5), as durable DBOS jobs, in rounds:
+  - three explorer perspectives;
+  - fuzzy deduplication against points and negative memory;
+  - a literature novelty screen that discards hallucinated keys;
+  - judge-panel scoring (≥ 3 judges, ≥ 2 families);
+  - UCB top-k selection;
+  - verification and venue assessment.
+
+  Stops at the time window, budget, round limit or idle rounds. Pause / resume / cancel; reports in
+  `direction/reports/<job>.md`; live `job.progress` with stable phase and activity keys.
+- **Verification**: quick depth (wider literature search, novelty re-check, reasoning verification
+  by ≥ 2 model families). Standard and deep fall back to reasoning verification and record why; deep
+  adds a third family and assesses every target.
+- **Research points** (§5.2–§5.4): the full state machine with flags (needs_input, paused, failed,
+  stale), seven scoring dimensions with evidence, graded conclusions, user-added points (card
+  completion, point-level questions), pin / select / archive / restore, generated
+  `points/<id>-<slug>/point.md` views and `orange point sync`.
+- **Venues** (§5.4): 15 tier profiles (CCF A/B/C, SCI JCR Q1/Q2, EI, PKU core, workshop) and 3
+  venue profiles (NeurIPS, ICLR, JCP), target venues with priorities (`orange venue …`), the save
+  rule, gap lists.
+- **Questions** (§5.6): a typed inbox. Code rules decide what blocks; a point-level question
+  blocks only its point. `orange inbox` / `orange answer`.
+- **Models** (§5.7, §5.9): Model Registry with 16 provider presets, a models.dev catalog snapshot,
+  three-level role routing, fallbacks, judge-panel diversity rules, keys in the system keyring
+  (encrypted-file fallback, `ORANGE_SECRET_<ID>` for CI). Only `orange-runtime` imports pydantic-ai.
+- **Literature** (§5.8): OpenAlex, Crossref, arXiv and DBLP sources with rate limits, an HTTP
+  cache, polite-pool e-mail and a keywords-only privacy mode; `orange api` also stores Unpaywall and
+  Semantic Scholar credentials.
+- **Budget** (§5.9): metered runtime, cost ledger by role / stage / point / model / day, a job pauses
+  when its budget is exhausted, `orange budget raise`.
+- **Knowledge packs and skills**: built-in, user and project layers, `orange kb`, `orange skill`,
+  built-in skills under `content/skills/`.
+- **Local server** (§5.17): FastAPI on 127.0.0.1 only, Host / Origin checks, `X-Orange-Client` on
+  mutations, a 0600 token file, a single-use web login code → HttpOnly cookie, REST + SSE
+  (contiguous `seq`), app settings API (`GET/PATCH /api/config`), AG-UI chat with approvals, orphaned-job
+  handling, zero telemetry.
+- **CLI** (Typer + Rich): every command above, `--json` output, English and Chinese.
+- **Web board** (React + Vite): workspaces, overview, point board and detail, inbox, direction,
+  exploration panel, settings (including target venues), chat; English and Chinese.
+- **Demo mode** (`ORANGE_RUNTIME=demo`): the whole flow offline with scripted models and canned
+  literature, no API keys.
+- **M0 validations as tests**: DBOS crash recovery (P0-2), runtime contract tests (P0-3), web
+  skeleton (P1-6), security self-test (P1-8). About 3,900 tests, none of which call an LLM or the network.
+- **Packaging** (§5.16): `scripts/build_release.sh` builds five wheels; the web UI is in the
+  orange-server wheel and the content (prompts, locales, venue profiles, catalog, skills) in the
+  orange-core wheel. `constraints.txt` is exported from `uv.lock`, and `SHA256SUMS` lists the
+  checksums. `packaging/install.sh` is a one-line installer: pinned uv, Python 3.12, mirror
+  support, no automatic updates. `packaging/smoke_test.sh` runs a sandboxed install test.
+- **Docs**: README (Chinese and English), user guides (`docs/user-guide/`), engineering contract
+  (`docs/dev/ARCHITECTURE.md`), pipeline design (`docs/dev/EXPLORE-PIPELINE.md`), CI and licence
+  policy (`docs/dev/CI.md`).
+
+### Not yet built
+
+MVE experiment runner (only a local-subprocess `RunSpec` skeleton), writing and LaTeX, the Word
+channel, review, Docker / SSH executors, Elo tournament, Zotero, optional components (local
+embeddings, MinerU, GROBID, TeX), desktop shell, TUI chat, native Windows, downloads by `orange self
+update` (it only prints instructions).
+
+### Known limitations
+
+- Releases ship wheels only: an sdist of orange-core cannot rebuild its bundled content (see
+  `packaging/README.md`).
+- Installs from git include no web UI, because the built assets are not committed.
+- `orange self update` suggests `uv tool upgrade orange-cli`. That command is a no-op for
+  installer-based installs; re-run the installer with `--force` instead.
+
+[0.1.0]: https://github.com/BennettL569/Orange-agent/releases/tag/v0.1.0

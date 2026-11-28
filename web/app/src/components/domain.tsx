@@ -193,7 +193,7 @@ export const JOB_STATE_TONE: Record<JobState, Tone> = {
   completed: 'success',
   failed: 'danger',
   cancelled: 'neutral',
-  orphaned: 'danger',
+  orphaned: 'warning',
 };
 
 export function JobStateBadge({ state }: { state: JobState }) {

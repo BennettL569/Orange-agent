@@ -11,7 +11,13 @@ jobs. Domain services are built once per workspace:
 * ``services`` — :func:`orange_core.explore.services.build_services` with the server's runtime,
   built lazily on first use (raises ``server.feature_unavailable`` without the engine) and rebuilt
   after every app-config change (:meth:`OpenWorkspace.invalidate_services`): the bundle captures the
-  app config (routing, catalog, literature API settings).
+  app config (routing, catalog, literature API settings). Other bundles derived from the app config
+  (e.g. the demo-mode services of server-jobs) are cached with :meth:`OpenWorkspace.cached_service`
+  and dropped by the same invalidation.
+
+Generated point views (``points/<id>-<slug>/point.md`` …, :mod:`orange_core.points.views`) are kept
+current while a workspace is open: they are written for every point when it is opened and rewritten
+after every commit that changes a point, so ``orange point sync`` always finds them.
 
 Target score weights use the engine's mapping (:func:`orange_core.explore.services.tier_weight_profile`)
 so REST, jobs and conclusions always rank points the same way.
@@ -35,6 +41,7 @@ from orange_core.budget import BudgetService
 from orange_core.config import load_app_config
 from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.points import PointService
+from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
@@ -160,8 +167,10 @@ class OpenWorkspace:
         self._jobs: Any = _UNSET
         self._direction: Any = _UNSET
         self._services: Any = _UNSET
+        self._derived: dict[str, Any] = {}
         self._services_gen = 0
         self._services_gen_lock = threading.Lock()
+        self._unsubscribe_views: Callable[[], None] | None = None
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -231,12 +240,49 @@ class OpenWorkspace:
                     self._services = value
             return value
 
+    def cached_service(self, name: str, build: Callable[[], Any]) -> Any:
+        """A bundle derived from the app config, built once by ``build()`` and cached under ``name``
+        until :meth:`invalidate_services` (like :attr:`services`)."""
+        self._manager.app_state.refresh_app_config()  # an edit on disk invalidates first
+        value = self._derived.get(name, _UNSET)
+        if value is not _UNSET:
+            return value
+        with self.lock:
+            value = self._derived.get(name, _UNSET)
+            if value is not _UNSET:
+                return value
+            generation = self._services_gen
+            value = build()
+            with self._services_gen_lock:
+                if self._services_gen == generation:  # not invalidated while building
+                    self._derived[name] = value
+            return value
+
     def invalidate_services(self) -> None:
-        """Forget the cached ``ExploreServices`` (the app config changed). Never blocks on a build in
-        progress; a build that started before this call is not cached."""
+        """Forget the cached ``ExploreServices`` and every :meth:`cached_service` bundle (the app
+        config changed). Never blocks on a build in progress; a build that started before this call
+        is not cached."""
         with self._services_gen_lock:
             self._services_gen += 1
             self._services = _UNSET
+            self._derived = {}
+
+    # --- generated point views ----------------------------------------------------------------
+    def start_views(self) -> None:
+        """Write the views of every point and keep them current (writable workspaces only; a failure
+        is logged and never prevents opening the workspace)."""
+        ws = self.workspace
+        if ws.read_only or self._unsubscribe_views is not None:
+            return
+        try:
+            self._unsubscribe_views = subscribe_views(ws)
+        except Exception:
+            log.exception("cannot keep the point views of %s current", self.id)
+            return
+        try:
+            write_all_views(ws)
+        except Exception:
+            log.exception("cannot write the point views of %s", self.id)
 
     def require_direction(self) -> Any:
         service = self.direction
@@ -247,6 +293,9 @@ class OpenWorkspace:
         return service
 
     def close(self) -> None:
+        unsubscribe, self._unsubscribe_views = self._unsubscribe_views, None
+        if unsubscribe is not None:
+            unsubscribe()
         self.workspace.close()
 
 
@@ -313,6 +362,7 @@ class WorkspaceManager:
                 return existing
             ow = OpenWorkspace(workspace, self)
             self._open[workspace.id] = ow
+        ow.start_views()
         for callback in list(self.on_open):
             try:
                 callback(ow)

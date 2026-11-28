@@ -29,7 +29,9 @@ from typing import TYPE_CHECKING, Any
 
 from dbos import DBOS
 from orange_core.events import Actor
-from orange_core.jobs import Answer, JobState
+from orange_core.explore.jobs import ACTIVE_STATES as _CORE_ACTIVE_STATES
+from orange_core.explore.jobs import TERMINAL_STATES as _CORE_TERMINAL_STATES
+from orange_core.jobs import Answer
 from orange_core.secrets import redact
 
 from orange_server.jobs.context import answer_message, answer_topic
@@ -56,12 +58,11 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 SYSTEM_ACTOR = Actor.system("jobs")
-TERMINAL_STATES = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
-#: States in which a job counts as "the" exploration of a workspace (the web UI's ACTIVE_JOB_STATES
-#: plus orphaned).
-ACTIVE_STATES = frozenset(
-    {JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT, JobState.PAUSED, JobState.ORPHANED}
-)
+#: Completed / failed / cancelled (``orange_core.explore.jobs.TERMINAL_STATES``); ``orphaned`` is not
+#: terminal: such a job is resumed or cancelled.
+TERMINAL_STATES = _CORE_TERMINAL_STATES
+#: Jobs that are not finished, orphaned ones included (``orange_core.explore.jobs.ACTIVE_STATES``).
+ACTIVE_STATES = _CORE_ACTIVE_STATES
 
 
 def workflow_prefix(workspace_id: str, job_id: str) -> str:

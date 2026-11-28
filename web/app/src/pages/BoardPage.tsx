@@ -205,7 +205,7 @@ function Pinned() {
 }
 
 function PointCard({ ws, point }: { ws: string; point: PointRow }) {
-  const { t } = useT();
+  const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
   const top = point.best;
@@ -216,7 +216,7 @@ function PointCard({ ws, point }: { ws: string; point: PointRow }) {
         {point.pinned && <Pinned />}
         <span className="ml-auto inline-flex items-baseline gap-1" data-testid={`composite-${point.id}`}>
           <span className="muted">{t('web.points.composite_short')}</span>
-          <span className="font-serif text-sm font-semibold tabular-nums">{point.composite ?? '—'}</span>
+          <span className="font-serif text-sm font-semibold tabular-nums">{formatScore(point.composite)}</span>
         </span>
       </div>
       <h3 id={`card-${point.id}`} className="mb-2 font-sans text-sm leading-snug font-semibold">
@@ -245,7 +245,7 @@ function PointCard({ ws, point }: { ws: string; point: PointRow }) {
 
 
 function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
-  const { t } = useT();
+  const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
   if (points.length === 0) return <EmptyState>{t('web.points.no_match')}</EmptyState>;
@@ -301,7 +301,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                 </td>
                 <td>{p.conclusion ? <ConclusionBadge value={p.conclusion} /> : <span className="muted">—</span>}</td>
                 <td className="text-right font-serif text-base tabular-nums">
-                  {p.composite ?? '—'}
+                  {formatScore(p.composite)}
                   {p.legacy_scores && (
                     <div className="font-sans">
                       <LegacyBadge />

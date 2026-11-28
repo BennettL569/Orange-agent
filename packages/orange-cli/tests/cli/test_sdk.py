@@ -613,6 +613,14 @@ def test_testing_helpers_import_without_respx() -> None:
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == TOKEN
+    # only the respx-backed FakeServer needs the extra, and says how to get it
+    code = (
+        "import sys, pathlib; sys.modules['respx'] = None; from orange_cli.testing import FakeServer\n"
+        "try:\n    FakeServer(pathlib.Path('.'))\nexcept ImportError as exc:\n    print(exc)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "orange-cli[testing]" in out.stdout
 
 
 def test_ensure_server_lost_start_race_uses_winner(

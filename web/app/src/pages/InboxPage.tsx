@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
-import type { AnswerRequest, Question, WorkspaceId } from '@orange/sdk';
+import { stripOptionNumber, type AnswerRequest, type Question, type WorkspaceId } from '@orange/sdk';
 import { useAnswerQuestion, useQuestions } from '../api/hooks';
 import { useToast } from '../components/Toasts';
 import { Badge, EmptyState, ErrorState, Loading, PageHeader, Section, useErrorText } from '../components/ui';
@@ -10,6 +10,7 @@ import { usePageTitle } from '../lib/usePageTitle';
 /**
  * The answer body: a chosen option, free text, or both — the option plus a note
  * (`"<option> — <note>"` with `option_index`, which core accepts because it names no other option).
+ * The option is sent exactly as the server listed it (numbers are only added for display).
  */
 export function answerBody(options: readonly string[], choice: number | null, text: string): AnswerRequest | null {
   const note = text.trim();
@@ -176,7 +177,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
             </span>
             {q.options.map((opt, i) => (
               <label
-                key={opt}
+                key={`${i}-${opt}`}
                 className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm ${
                   choice === i
                     ? 'border-accent-500 bg-accent-50 dark:bg-stone-800'
@@ -184,7 +185,10 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
                 }`}
               >
                 <input type="radio" name={`opt-${q.id}`} className="mt-0.5" checked={choice === i} onChange={() => setChoice(i)} />
-                {opt}
+                {/* Clients number the options (answers may refer to them, e.g. "1,3"); servers never do. */}
+                <span>
+                  <span className="font-medium tabular-nums">{i + 1}.</span> {stripOptionNumber(opt)}
+                </span>
               </label>
             ))}
           </div>

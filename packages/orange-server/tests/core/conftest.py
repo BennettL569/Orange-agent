@@ -85,7 +85,14 @@ class FakeJobService:
         return info
 
     def running(self, kind: Any = None) -> list[JobInfo]:
-        active = {JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT, JobState.PAUSED}
+        # like the core's ACTIVE_STATES: every job that is not finished, orphaned ones included
+        active = {
+            JobState.PENDING,
+            JobState.RUNNING,
+            JobState.WAITING_INPUT,
+            JobState.PAUSED,
+            JobState.ORPHANED,
+        }
         return [j for j in self.jobs if j.state in active]
 
     def list(self, kind: Any = None, state: Any = None) -> list[JobInfo]:

@@ -27,6 +27,7 @@ dev = [
     "ruff>=0.8",
     "import-linter>=2.1",
     "pip-licenses>=5.0",
+    "jsonschema>=4.20",
 ]
 
 [tool.pytest.ini_options]

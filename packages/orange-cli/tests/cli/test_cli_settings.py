@@ -442,6 +442,36 @@ def test_budget_breakdown_missing_from_server(server: FakeServer, lang: str) -> 
     assert t("cli.budget.no_spend", lang) in run_cli(["budget", "--by", "day", "--lang", lang]).output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_budget_by_day_uses_the_by_day_breakdown(server: FakeServer, lang: str) -> None:
+    by_day = {"2026-11-27": 1.25, "2026-11-25": 0.5}
+    route = server.json("GET", server.wpath("/budget"), {**BUDGET, "by_day": by_day})
+    result = run_cli(["budget", "--by", "day", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["by"] == "day"
+    out = result.output
+    assert t("cli.budget.breakdown_unavailable", lang) not in out
+    assert out.index("2026-11-25") < out.index("2026-11-27")  # chronological
+    assert "¥1.25" in out and "¥0.5" in out
+    # rows as a list ({key|day, cost, calls}) are understood too
+    rows = [{"day": "2026-11-26", "cost": 2.0, "calls": 3}, {"key": "2026-11-24", "cost": 1.0, "calls": 1}]
+    server.json("GET", server.wpath("/budget"), {**BUDGET, "by_day": rows})
+    out = run_cli(["budget", "--by", "day", "--lang", lang]).output
+    assert out.index("2026-11-24") < out.index("2026-11-26") and t("cli.budget.col.calls", lang) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_budget_stages_are_labelled(server: FakeServer, lang: str) -> None:
+    """Regression: ledger stages (score, screen, complete_card …) were printed as raw keys."""
+    stages = {"score": 0.74, "screen": 0.19, "complete_card": 0.01, "verify.complete_card": 0.02, "odd": 0.1}
+    server.json("GET", server.wpath("/budget"), {**BUDGET, "by_stage": stages})
+    out = run_cli(["budget", "--by", "stage", "--lang", lang]).output
+    for key in ("score", "screen", "complete_card"):
+        assert t(f"cli.budget.stage.{key}", lang) in out
+    assert f"{t('cli.budget.stage.verify', lang)} · {t('cli.budget.stage.complete_card', lang)}" in out
+    assert "odd" in out
+
+
 @pytest.mark.parametrize("by", ["point", "model", "stage", "role"])
 def test_budget_unattributed_key_is_localized(server: FakeServer, by: str) -> None:
     """Regression: the server's "unattributed" key was shown as the raw English word."""

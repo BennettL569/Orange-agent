@@ -30,6 +30,8 @@
   "errors.cli.point.unreadable": "The research point {point_id} could not be read.",
   "errors.cli.point.venue_required": "Choose the primary target with --venue.",
   "errors.cli.provider.kind_required": "Give a preset with --preset, or a protocol with --kind.",
+  "errors.cli.venue.not_found": "There is no venue profile “{id}”{has_candidates, select, yes {. Did you mean: {candidates}?} other {.}}",
+  "errors.cli.venue.not_a_target": "“{id}” is not a target venue of this project.",
   "errors.cli.web.no_port": "The server has no web address.",
   "errors.cli.web.no_code": "The server did not issue a login code."
 }

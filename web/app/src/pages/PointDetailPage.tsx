@@ -175,7 +175,7 @@ function Overview({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
 
 /** Seven dimensions as 0–5 bars with ± disagreement and expandable evidence (plan §5.3.1). */
 function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
-  const { t } = useT();
+  const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const rigor = rigorSummary(p.rigor);
   return (
@@ -184,8 +184,13 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
       actions={
         <span className="muted text-sm" data-testid="composite">
           {primaryTarget ? t('web.point.composite_for', { target: venueName(primaryTarget) }) : t('web.point.composite')}:{' '}
-          <strong className="font-serif text-lg text-ink tabular-nums dark:text-stone-100">{p.composite ?? '—'}</strong>
-          {p.rubric_version && <span className="ml-2 text-xs">{t('web.point.rubric', { version: p.rubric_version })}</span>}
+          <strong className="font-serif text-lg text-ink tabular-nums dark:text-stone-100" title={p.composite != null ? String(p.composite) : undefined}>
+            {formatScore(p.composite)}
+          </strong>
+          {p.rubric_version && (
+            // `rubric-1` → "rubric 1" (the message already says "rubric")
+            <span className="ml-2 text-xs">{t('web.point.rubric', { version: p.rubric_version.replace(/^rubric[-_ ]?/i, '') })}</span>
+          )}
           {p.legacy_scores && (
             <span className="ml-2">
               <LegacyBadge />

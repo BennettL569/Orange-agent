@@ -3,8 +3,10 @@
 React 19 + Vite 8 + TypeScript 5.9 (pinned) + react-router 8 + react-intl + TanStack Query + Tailwind 4.
 pnpm workspace with two packages:
 
-- `sdk/` — `@orange/sdk`: API types (`src/types.ts`, hand-written against the core Pydantic models until
-  generated with openapi-typescript), fetch client (`src/client.ts`), defensive payload normalisation
+- `sdk/` — `@orange/sdk`: API types (`src/types.ts`, hand-written against the core Pydantic models; request
+  bodies are checked against `src/generated.ts`, generated from the server's `openapi.json` with openapi-typescript
+  by `pnpm --dir web/sdk gen:types` — `pnpm typecheck` regenerates it — see `src/contract.ts`; `test/contract.test.ts`
+  checks that every endpoint the client calls exists in `openapi.json`), fetch client (`src/client.ts`), defensive payload normalisation
   (`src/normalize.ts`: core `PointSummary` rows → `PointRow`, legacy shapes never crash a page) and SSE
   subscription with seq-gap detection (`src/sse.ts`).
 - `app/` — `@orange/app`: the single-page app served by orange-server at `/`.

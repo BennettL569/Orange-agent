@@ -5,6 +5,7 @@
  */
 import type {
   ApiInfo,
+  AppConfig,
   BudgetSummary,
   Direction,
   Job,
@@ -454,11 +455,13 @@ export const jobs: Job[] = [
       round: 3,
       max_rounds: 10,
       phase: 'scoring',
+      // Older servers send only free text; current ones a stable `activity_key` (+ args).
       agents: [
         { role: 'explorer.gap', activity: 'Reading 12 papers on Paris-law surrogates' },
         { role: 'explorer.transfer', activity: 'Mapping DeepONet results from fluids to solid mechanics' },
         { role: 'explorer.data', activity: 'Checking licences of public prognostics datasets' },
-        { role: 'novelty_critic', activity: 'Comparing 4 new cards with prior work' },
+        { role: 'novelty_critic', activity_key: 'screening', args: { cards: 4 }, activity: 'Neuheit von 4 Karten wird geprüft' },
+        { role: 'judge', activity_key: 'not_in_catalog', activity: 'Scoring 3 candidates' },
       ],
       points_added: 4,
       points_dropped: 2,
@@ -478,6 +481,18 @@ export const jobs: Job[] = [
     progress: { round: 1, max_rounds: 1, phase: 'done', agents: [], points_added: 0, points_dropped: 1, spent: 3.4, budget: 20, open_questions: 0 },
     has_report: true,
     created_at: '2026-11-25T21:40:00Z',
+  },
+  {
+    // The workspace folder was unreachable when the server restarted (plan D5): resume or cancel.
+    id: 'J0004',
+    kind: 'verify',
+    state: 'orphaned',
+    reason: 'jobs.orphaned',
+    params: { ids: 'P0004', depth: 'quick' },
+    progress: { round: 1, max_rounds: 1, phase: 'verifying', agents: [], points_added: 0, points_dropped: 0, spent: 1.2, budget: 10, open_questions: 0 },
+    has_report: false,
+    created_at: '2026-11-25T20:30:00Z',
+    updated_at: '2026-11-25T20:45:00Z',
   },
   {
     id: 'J0001',
@@ -597,8 +612,21 @@ export const venues: VenuesResponse = {
     { id: 'ccf-b', name: 'CCF-B', kind: 'tier', system: 'ccf', tier: 'B' },
     { id: 'ccf-c', name: 'CCF-C', kind: 'tier', system: 'ccf', tier: 'C' },
     { id: 'cas-q2', name: 'CAS Q2', kind: 'tier', system: 'cas', tier: 'Q2' },
+    { id: 'neurips', name: 'NeurIPS', kind: 'venue', system: 'ccf', tier: 'A' },
+    { id: 'cmame', name: 'Computer Methods in Applied Mechanics and Engineering', kind: 'venue', system: 'cas', tier: 'Q1' },
   ],
-  targets: config.venues!.targets as VenuesResponse['targets'],
+  targets: config.venues!.targets.map((x) => ({ ...x, profile_id: x.id })),
+};
+
+/** `~/.orange/config.toml` as `GET /config` returns it (no secrets). */
+export const appConfig: AppConfig = {
+  schema_version: 1,
+  locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
+  models: { roles: { explorer: 'deepseek:deepseek-v3.2' }, panels: {}, fallbacks: {} },
+  providers: { deepseek: { kind: 'openai-compatible', base_url: 'https://api.deepseek.com', region: 'cn', enabled: true } },
+  apis: {},
+  server: { port: 0 },
+  telemetry: { crash_reports: false },
 };
 
 export const providers: ProviderInfo[] = [

@@ -1,11 +1,14 @@
 """Explore progress: the live job panel fed by ``job.progress`` / ``job.*`` SSE events
-(EXPLORE-PIPELINE.md §2 item 11: ``{round, max_rounds, phase, agents:[{role, activity}],
-points_added, points_dropped, spent, budget, open_questions}``).
+(EXPLORE-PIPELINE.md §2 item 11: ``{round, max_rounds, phase, agents:[{role, activity,
+activity_key, args}], points_added, points_dropped, spent, budget, open_questions}``).
 
-Agent activities are localized in the interface language from the stable key
-(``explore.activity.<key>``): ``activity_key`` when the event carries one, else ``activity`` when it
-is a known key. Text that is not a key (older engines put the sentence, already translated in the
-agent language, into ``activity``) is shown as given."""
+``phase`` is a stable key shown as ``explore.phase.<phase>``. Agent activities are localized in the
+interface language from the stable ``activity_key`` (``explore.activity.<key>`` with ``args``); the
+free-text ``activity`` (already translated in the agent language) is the fallback, also when the
+catalog has no message for the key.
+
+An ``orphaned`` job (its workspace was unreachable when the server recovered it) is not finished: it
+waits for ``orange explore resume`` / ``orange explore cancel`` (:attr:`JobView.needs_decision`)."""
 
 from __future__ import annotations
 
@@ -22,7 +25,14 @@ from orange_cli.render import bar, cell, fmt_num, job_state_label, money, num, r
 from orange_cli.sdk import TERMINAL_JOB_STATES
 from orange_cli.state import label, msg
 
-__all__ = ["JobView", "activity_label", "event_job_id", "render_job_line", "render_job_panel"]
+__all__ = [
+    "JobView",
+    "activity_label",
+    "event_job_id",
+    "phase_label",
+    "render_job_line",
+    "render_job_panel",
+]
 
 #: Job lifecycle events → state (``job.state_changed`` carries ``data.state`` instead).
 STATE_BY_EVENT = {
@@ -79,6 +89,16 @@ class JobView:
     def terminal(self) -> bool:
         return self.state in TERMINAL_JOB_STATES
 
+    @property
+    def needs_decision(self) -> bool:
+        """Orphaned: nothing happens until the user resumes or cancels the job."""
+        return self.state == "orphaned"
+
+    @property
+    def settled(self) -> bool:
+        """Following the job's events makes no sense any more (finished, or waiting for a decision)."""
+        return self.terminal or self.needs_decision
+
     def apply(self, event: Mapping[str, Any]) -> bool:
         """Fold one domain event; returns True when the view changed."""
         etype = str(event.get("type") or "")
@@ -121,20 +141,48 @@ class JobView:
         return changed
 
 
-def _phase_label(phase: Any) -> str:
-    return label(f"cli.phase.{phase}", str(phase)) if phase else "—"
+def _scalar_args(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        str(k): v
+        for k, v in value.items()
+        if isinstance(v, (str, int, float)) and not isinstance(v, bool) and k != "locale"
+    }
+
+
+def _message(key: str, args: Mapping[str, Any]) -> str | None:
+    """``key`` translated with ``args``; ``None`` when the catalog has no such message or the
+    message needs an argument that was not sent."""
+    try:
+        text = label(key, "", **args)
+    except Exception:  # malformed args for the message (e.g. a plural with a text value)
+        return None
+    if not text or "{" in text:
+        return None
+    return text
+
+
+def phase_label(phase: Any) -> str:
+    """``progress.phase`` (stable key) → ``explore.phase.<phase>`` (older catalogs: ``cli.phase.*``)."""
+    if not phase:
+        return "—"
+    text = str(phase)
+    return label(f"explore.phase.{text}", label(f"cli.phase.{text}", text))
 
 
 def activity_label(agent: Mapping[str, Any]) -> str:
     """Localized activity of one ``progress.agents`` entry (see the module docstring)."""
+    args = _scalar_args(agent.get("args"))
     key = agent.get("activity_key")
-    if isinstance(key, str) and key:
-        return label(f"explore.activity.{key}", key)
     activity = agent.get("activity")
-    if not activity:
+    fallback = str(activity) if isinstance(activity, (str, int, float)) and str(activity) else ""
+    if isinstance(key, str) and key:
+        return _message(f"explore.activity.{key}", args) or fallback or key
+    if not fallback:
         return ""
-    text = str(activity)
-    return label(f"explore.activity.{text}", text)
+    # older engines: ``activity`` may itself be a stable key
+    return _message(f"explore.activity.{fallback}", args) or fallback
 
 
 def _spent_text(progress: Mapping[str, Any], currency: str | None) -> Text:
@@ -152,6 +200,12 @@ def _spent_text(progress: Mapping[str, Any], currency: str | None) -> Text:
     return Text(money(spent, currency))
 
 
+def _rounds_shown(view: JobView) -> bool:
+    """Rounds and point counts only mean something for explorations (scan / verify jobs report
+    ``round 0/1``)."""
+    return view.kind == "explore"
+
+
 def render_job_panel(view: JobView) -> RenderableType:
     p = view.progress
     grid = Table.grid(padding=(0, 2))
@@ -159,10 +213,13 @@ def render_job_panel(view: JobView) -> RenderableType:
     grid.add_column()
     grid.add_row(msg("cli.explore.state"), styled_job_state(view.state))
     rnd = p.get("round")
-    if rnd is not None:
+    if rnd is not None and _rounds_shown(view):
         grid.add_row(msg("cli.explore.round"), f"{s_int(rnd)}/{s_int(p.get('max_rounds'))}")
-    grid.add_row(msg("cli.explore.phase"), cell(_phase_label(p.get("phase"))))
-    agents = [a for a in p.get("agents") or [] if isinstance(a, dict)]
+    # a completed job has no current phase, a stopped one no busy agents (the last progress event
+    # may be older); the phase a job failed in is worth showing
+    if view.state != "completed":
+        grid.add_row(msg("cli.explore.phase"), cell(phase_label(p.get("phase"))))
+    agents = [a for a in p.get("agents") or [] if isinstance(a, dict)] if not view.settled else []
     if agents:
         lines = Text()
         for i, agent in enumerate(agents):
@@ -175,7 +232,7 @@ def render_job_panel(view: JobView) -> RenderableType:
         grid.add_row(msg("cli.explore.agents"), lines)
     added = p.get("points_added")
     dropped = p.get("points_dropped")
-    if added is not None or dropped is not None:
+    if (added is not None or dropped is not None) and _rounds_shown(view):
         grid.add_row(
             msg("cli.explore.points"),
             msg("cli.explore.points_value", added=int(num(added) or 0), dropped=int(num(dropped) or 0)),
@@ -203,13 +260,13 @@ def render_job_line(view: JobView) -> str:
     """One-line progress for non-terminal output (logs, pipes)."""
     p = view.progress
     pieces = [view.id, job_state_label(view.state)]
-    if p.get("round") is not None:
+    if p.get("round") is not None and _rounds_shown(view):
         pieces.append(
             msg("cli.explore.round_short", round=s_int(p.get("round")), max=s_int(p.get("max_rounds")))
         )
-    if p.get("phase"):
-        pieces.append(_phase_label(p.get("phase")))
-    if p.get("points_added") is not None or p.get("points_dropped") is not None:
+    if p.get("phase") and view.state != "completed":
+        pieces.append(phase_label(p.get("phase")))
+    if (p.get("points_added") is not None or p.get("points_dropped") is not None) and _rounds_shown(view):
         pieces.append(
             msg(
                 "cli.explore.points_value",

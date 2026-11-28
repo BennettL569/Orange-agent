@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "episodes": [
+    {
+      "seed": 7,
+      "score": 2.5,
+      "correct": true,
+      "duration_seconds": 0.1,
+      "solution": [[0.5, 0.5, 0.25]],
+      "candidate_diagnostics": {"objective_calls": 12},
+      "candidate_timeseries": [{"series_name": "loss", "step": 0, "value": 0.5}]
+    }
+  ]
+}

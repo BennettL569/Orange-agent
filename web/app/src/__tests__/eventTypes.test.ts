@@ -1,6 +1,7 @@
 /**
- * The SSE allow-list must cover every event type core emits: frames are named (`event: <type>`)
- * and EventSource silently drops names without a listener.
+ * The SSE allow-list must equal the event types core registers: frames are named
+ * (`event: <type>`) and EventSource silently drops names without a listener, while listening for
+ * types that never occur hides a stale contract.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,11 +12,20 @@ import { KNOWN_EVENT_TYPES } from '@orange/sdk';
 const core = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../packages/orange-core/src/orange_core');
 const TYPE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
-/** Event types declared by core: module constants in the `events.py` files plus literal `type="…"` / reducer keys. */
+/** Domain registries (`register_slice` modules, events/registry_modules.py) that declare types as constants. */
+const REGISTRIES = [
+  'points/events.py',
+  'questions/events.py',
+  'budget/events.py',
+  'explore/events.py',
+  'venues/events.py',
+  'kb/events.py',
+];
+
+/** Event types declared by core: module constants in the registries plus the foundation reducers. */
 function coreEventTypes(): Set<string> {
   const found = new Set<string>();
-  const files = ['points/events.py', 'questions/events.py', 'budget/events.py', 'venues/events.py', 'kb/events.py'];
-  for (const rel of files) {
+  for (const rel of REGISTRIES) {
     const text = fs.readFileSync(path.join(core, rel), 'utf8');
     for (const m of text.matchAll(/^[A-Z][A-Z0-9_]* = "([^"]+)"$/gm)) if (TYPE.test(m[1]!)) found.add(m[1]!);
   }
@@ -28,17 +38,24 @@ function coreEventTypes(): Set<string> {
 }
 
 describe.skipIf(!fs.existsSync(core))('KNOWN_EVENT_TYPES vs core', () => {
+  it('reads every slice module core loads', () => {
+    const modules = fs.readFileSync(path.join(core, 'events/registry_modules.py'), 'utf8');
+    const listed = [...modules.matchAll(/"orange_core\.([a-z_]+)\.events"/g)].map((m) => `${m[1]}/events.py`);
+    expect(listed.length).toBeGreaterThan(0);
+    expect([...listed].sort()).toEqual([...REGISTRIES].sort());
+  });
+
   it('lists every event type core emits', () => {
     const types = coreEventTypes();
-    expect(types.size).toBeGreaterThan(25);
+    expect(types.size).toBeGreaterThan(35);
     const missing = [...types].filter((t) => !(KNOWN_EVENT_TYPES as readonly string[]).includes(t));
     expect(missing).toEqual([]);
   });
 
-  it('lists no stale types for aggregates core owns', () => {
+  it('lists no type core does not declare', () => {
     const types = coreEventTypes();
-    const owned = new Set(['point', 'question', 'assumption', 'budget', 'venue', 'kb', 'workspace', 'config']);
-    const stale = KNOWN_EVENT_TYPES.filter((t) => owned.has(t.split('.')[0]!) && !types.has(t));
+    const stale = KNOWN_EVENT_TYPES.filter((t) => !types.has(t));
     expect(stale).toEqual([]);
+    expect(new Set(KNOWN_EVENT_TYPES).size).toBe(KNOWN_EVENT_TYPES.length);
   });
 });

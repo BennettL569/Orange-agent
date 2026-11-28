@@ -35,7 +35,9 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `venues.level.<level>` | meets, borderline, below, out_of_scope | ✓ | Venue-fit matrix verdicts, highest target in the list view |
 | `venues.confidence.<confidence>` | low, medium, high | ✓ | Venue-fit matrix confidence |
 | `venues.disclaimer.tier, venues.no_probability` | tier, no_probability | ✓ | Footnote under the venue-fit matrix |
-| `venues.priority.<priority>` | primary, secondary, fallback | ✓ | Priority column of the venue-fit matrix; Select dialog target list |
+| `venues.priority.<priority>` | primary, secondary, fallback | ✓ | Priority column of the venue-fit matrix; Select dialog target list; Settings → Target venues |
+| `venues.kind.<kind>` | tier, venue | ✓ | Settings → Target venues (profile kind badge) |
+| `venues.save.threshold.<threshold>` | borderline, meets | ✓ | Settings → Target venues (when to keep a point) |
 
 ## Questions (`questions.*`, owner: questions)
 
@@ -53,14 +55,21 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `models.region.<region>` | cn, intl, local | ✓ | Provider region |
 | `models.status.<status>` | key_present, key_missing, disabled | ✓ | Provider / API key badges |
 
-## Jobs and direction (owner: explore) — not written yet; the UI falls back to `web.*` copies
+## Jobs and direction (owner: explore)
+
+`job.progress` carries stable keys (contract b): `progress.phase` and `progress.agents[].activity_key` (+ `args`).
+The free-text `activity` is only a fallback (no key, no message for the key, or args missing).
 
 | Key pattern | Values | Present | Used for |
 |---|---|---|---|
-| `jobs.kind.<kind> → web.jobs.kind.<kind>` | explore, verify, scan | ✗ | Job list, overview running jobs |
-| `jobs.state.<state> → web.jobs.state.<state>` | pending, running, waiting_input, paused, completed, failed, cancelled, orphaned | ✗ | Job state badge |
-| `jobs.phase.<phase> → web.jobs.phase.<phase>` | exploring, deduplicating, screening, scoring, verifying, assessing, reporting, scanning, done | ✗ | Explore panel phase (open set; humanized when missing) |
-| `direction.checklist.<item> → web.direction.item.<item>` | domain, problem, method, data, metric, compute | ✗ | Direction clarification checklist |
+| `explore.phase.<phase>` → `jobs.phase.*` → `web.jobs.phase.<phase>` | starting, clarifying, scanning, waiting, context, exploring, deduplicating, screening, scoring, selecting, verifying, assessing, round_completed, reporting, blocked, paused, done | ✓ | Explore panel phase, overview running jobs (open set; humanized when missing) |
+| `explore.activity.<activity_key>` (ICU, formatted with `args`) | starting, clarifying, scanning, waiting, exploring, screening, scoring, verifying_queue, reasoning, assessing, reporting | ✓ | "What each agent is doing"; falls back to the server's `activity` text |
+| `explore.checklist.<item>` → `web.direction.item.<item>` | domain, problem, method, data, metric, compute | ✓ | Direction clarification checklist |
+| `explore.level.<value>` | low, medium, high | ✓ | Sub-direction heat / competition / compute (free text shown as is) |
+| `jobs.kind.<kind>` → `web.jobs.kind.<kind>` | explore, verify, scan, analyze | ✗ (web fallback) | Job list, overview running jobs |
+| `jobs.state.<state>` → `web.jobs.state.<state>` | pending, running, waiting_input, paused, completed, failed, cancelled, orphaned | ✗ (web fallback) | Job state badge |
+| `errors.jobs.orphaned` → `web.explore.orphaned_hint` | — | ✓ | Explanation on orphaned jobs (which offer Resume and Cancel) |
+| `errors.<job.reason>` | e.g. jobs.step_failed | ✓ | Why a job failed (else the job's `error` text) |
 
 ## Shared (`common.*`, `workspace.*`, `errors.*`, owner: foundation)
 
@@ -69,7 +78,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `common.app_name / cancel / save` | app_name, cancel, save | ✓ | Header, dialogs, forms |
 | `common.locale.<locale>` | en, zh-CN | ✓ | Locale switcher options |
 | `common.actor.<kind>` | user, agent, system | ✓ | History timeline actor (`{name}` = role label of `actor.id`) |
-| `workspace.locale.ui / agent` | ui, agent | ✓ | Settings → Language field labels |
+| `workspace.locale.ui / agent / paper` | ui, agent, paper | ✓ | Settings → Language field labels |
 | `errors.<code>` | any code, e.g. models.role_unknown, models.provider_exists, question.not_open, point.invalid_transition | ✓ | Any `ApiError.code`, formatted with the envelope's `details` as ICU values; then `web.error.code.<code>` (codes not in a domain catalog, e.g. `job.already_running`); then the server `message`. A 409 is shown as "changed elsewhere — refresh" only for code `conflict` |
 
 Enum values are the stable English keys from `web/sdk/src/types.ts`; when a new value appears (e.g. a new question

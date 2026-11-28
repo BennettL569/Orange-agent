@@ -1,0 +1,106 @@
+/**
+ * Every endpoint the client calls exists in the server's OpenAPI schema (openapi.json, re-exported
+ * by the server). The compile-time half (request bodies vs generated models) is src/contract.ts.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { createClient, type FetchLike, type OrangeClient } from '../src/client';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const spec = JSON.parse(fs.readFileSync(path.join(here, '../openapi.json'), 'utf8')) as {
+  paths: Record<string, Record<string, unknown>>;
+};
+
+/**
+ * Agreed endpoints the exported schema may not list yet (when the server side is implemented in
+ * parallel), as `METHOD /api/path`. Keep this empty once openapi.json is re-exported.
+ */
+const PENDING = new Set<string>([]);
+
+function templateMatches(template: string, url: string): boolean {
+  const re = new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[^}]+\}/g, '[^/]+')}$`);
+  return re.test(url);
+}
+
+function findOperation(method: string, url: string): string | null {
+  const pathname = url.split('?')[0]!;
+  // Literal paths first (`/points:verify` must not be read as `/points/{pid}`).
+  const templates = Object.keys(spec.paths).sort((a, b) => (a.match(/\{/g)?.length ?? 0) - (b.match(/\{/g)?.length ?? 0));
+  for (const template of templates) {
+    if (templateMatches(template, pathname) && spec.paths[template]![method.toLowerCase()]) return `${method} ${template}`;
+  }
+  return null;
+}
+
+/** One call per client method (arguments are placeholders). */
+const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
+  version: (c) => c.version(),
+  createSession: (c) => c.createSession('code'),
+  getAppConfig: (c) => c.getAppConfig(),
+  patchAppConfig: (c) => c.patchAppConfig({ locale: { ui_locale: 'zh-CN' } }),
+  listWorkspaces: (c) => c.listWorkspaces(),
+  openWorkspace: (c) => c.openWorkspace({ path: '/x', init: false }),
+  getWorkspace: (c) => c.getWorkspace('w1'),
+  getConfig: (c) => c.getConfig('w1'),
+  patchConfig: (c) => c.patchConfig('w1', { venues: { targets: [{ id: 'ccf-a', priority: 'primary' }] } }),
+  getDirection: (c) => c.getDirection('w1'),
+  putDirection: (c) => c.putDirection('w1', { text: 't', revision: 0 }),
+  scanDirection: (c) => c.scanDirection('w1'),
+  selectSubdirections: (c) => c.selectSubdirections('w1', { selected: ['1'], revision: 1 }),
+  listPoints: (c) => c.listPoints('w1'),
+  getPoint: (c) => c.getPoint('w1', 'P0001'),
+  addPoint: (c) => c.addPoint('w1', { idea: 'x' }),
+  pointAction: (c) => c.pointAction('w1', 'P0001', 'verify', { revision: 1 }),
+  batchVerify: (c) => c.batchVerify('w1', ['P0001']),
+  listQuestions: (c) => c.listQuestions('w1'),
+  answerQuestion: (c) => c.answerQuestion('w1', 'Q0001', { answer: 'a' }),
+  listJobs: (c) => c.listJobs('w1'),
+  startJob: (c) => c.startJob('w1', { kind: 'scan', params: {} }),
+  getJob: (c) => c.getJob('w1', 'J0001'),
+  controlJob: (c) => c.controlJob('w1', 'J0001', 'resume'),
+  getJobReport: (c) => c.getJobReport('w1', 'J0001'),
+  getVenues: (c) => c.getVenues('w1', 'en'),
+  getBudget: (c) => c.getBudget('w1'),
+  listModels: (c) => c.listModels(),
+  getRouting: (c) => c.getRouting('w1'),
+  putRouting: (c) => c.putRouting({ scope: 'app', roles: {} }),
+  listProviders: (c) => c.listProviders(),
+  addProvider: (c) => c.addProvider({ id: 'p', kind: 'local' }),
+  setProviderKey: (c) => c.setProviderKey('p', { api_key: 'k' }),
+  testProvider: (c) => c.testProvider('p'),
+  listApis: (c) => c.listApis(),
+  saveApi: (c) => c.saveApi({ id: 'openalex', kind: 'openalex' }),
+  testApi: (c) => c.testApi('openalex'),
+};
+
+describe('client endpoints vs openapi.json', () => {
+  const seen: { method: string; url: string }[] = [];
+  const fetch: FetchLike = async (url, init) => {
+    seen.push({ method: init.method ?? 'GET', url });
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const client = createClient({ fetch });
+
+  it('covers every client method', () => {
+    const methods = Object.entries(client)
+      .filter(([name, v]) => typeof v === 'function' && name !== 'request' && name !== 'chatUrl')
+      .map(([name]) => name)
+      .sort();
+    expect(Object.keys(CALLS).sort()).toEqual(methods);
+  });
+
+  it('calls only endpoints the server declares', async () => {
+    for (const call of Object.values(CALLS)) await call(client);
+    const missing = seen
+      .filter(({ method, url }) => !findOperation(method, url))
+      .map(({ method, url }) => `${method} ${url.split('?')[0]}`)
+      .filter((op) => !PENDING.has(op));
+    expect(missing).toEqual([]);
+    // chat (AG-UI) is called by @ag-ui/client with this URL
+    expect(findOperation('POST', client.chatUrl('w1'))).not.toBeNull();
+    // SSE stream (sse.ts)
+    expect(findOperation('GET', '/api/workspaces/w1/events')).not.toBeNull();
+  });
+});

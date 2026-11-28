@@ -1,18 +1,22 @@
 """``GET /doctor`` — health checks (plan §5.19 ``orange doctor``).
 
-Each check is ``{id, status: ok|warn|error|info, message, code, details}``:
+Each check is ``{id, status: ok|warn|error|info, message, message_key, args, code, details}``:
 
 * ``id`` — stable check id (label key ``server.doctor.<id>``; the CLI uses ``cli.doctor.check.<id>``);
 * ``message`` — localized for ``?locale=`` (default: the app's ``ui_locale``);
+* ``message_key`` / ``args`` — every message is a catalog message: ``message_key`` rendered with
+  ``args`` (the scalar details) gives ``message`` in any locale, ``ok`` checks included;
 * ``code`` — set on every check that is not ``ok``: the message key is ``errors.<code>`` and every
   placeholder of that message is a scalar in ``details``, so a client can localize it itself;
 * ``details`` — machine-readable facts (lists included).
 
 Machine checks: secret store (keyring), web assets, telemetry switches, knowledge index of the user /
-built-in layers, jobs waiting in the home-level orphan registry (``~/.orange/jobs_orphaned.json``,
-server-jobs), informational TeX / MATLAB detection. Workspace checks run for ``?workspace=<id>`` or
-for every workspace the server has open: schema version, state mirror vs. event log, project
-knowledge index, orphaned jobs, storage location.
+built-in layers, orphaned jobs (every job waiting for a resume / cancel decision: the undecided
+entries of the home-level registry ``~/.orange/jobs_orphaned.json`` - workspace unreachable - plus
+the ``orphaned`` jobs of the open workspaces; ``details.orphans`` lists them, ``details.ids`` names
+them in the message), informational TeX / MATLAB detection. Workspace checks run for
+``?workspace=<id>`` or for every workspace the server has open: schema version, state mirror vs.
+event log, project knowledge index, orphaned jobs (of that workspace), storage location.
 """
 
 from __future__ import annotations
@@ -61,10 +65,13 @@ def _check(
 ) -> dict[str, Any]:
     """One check; the message is ``errors.<code>`` (not-ok checks) or ``server.doctor.msg.<key>``."""
     message_key = f"errors.{code}" if code is not None else f"server.doctor.msg.{key or check_id}"
+    args = _scalars(details)
     return {
         "id": check_id,
         "status": status,
-        "message": t(message_key, locale, **_scalars(details)),
+        "message": t(message_key, locale, **args),
+        "message_key": message_key,
+        "args": args,
         "code": code,
         "details": details,
     }
@@ -133,10 +140,60 @@ def _pending_orphans(state: AppState) -> list[dict[str, Any]] | None:
             "workspace_path": e.workspace_path,
             "kind": e.kind,
             "since": e.since,
+            "source": "registry",
         }
         for e in entries
         if e.decision is None
     ]
+
+
+def _orphaned_in(ow: OpenWorkspace) -> list[dict[str, Any]]:
+    """The ``orphaned`` jobs of an open workspace (``[]`` without job tracking)."""
+    jobs = ow.jobs
+    if jobs is None:
+        return []
+    out = []
+    for job in jobs.list(state="orphaned"):
+        kind = getattr(job, "kind", None)
+        since = getattr(job, "updated_at", None)
+        out.append(
+            {
+                "workspace_id": ow.id,
+                "job_id": job.id,
+                "workspace_path": str(ow.root),
+                "kind": str(getattr(kind, "value", kind) or ""),
+                "since": since.isoformat() if since is not None else None,
+                "source": "workspace",
+            }
+        )
+    return out
+
+
+def all_orphans(state: AppState, registry: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Every job waiting for a resume / cancel decision: undecided registry entries plus the
+    ``orphaned`` jobs of the open workspaces (each job once; the registry entry wins)."""
+    rows = list(registry or [])
+    seen = {(o["workspace_id"], o["job_id"]) for o in rows}
+    for ow in state.workspaces.opened():
+        try:
+            listed = _orphaned_in(ow)
+        except Exception:
+            log.warning("the jobs of %s cannot be listed", ow.id, exc_info=True)
+            continue
+        for row in listed:
+            if (row["workspace_id"], row["job_id"]) not in seen:
+                seen.add((row["workspace_id"], row["job_id"]))
+                rows.append(row)
+    return rows
+
+
+def _orphan_ids(rows: list[dict[str, Any]]) -> str:
+    """``J0003 (folder), J0007 (folder)`` for the message of the home-level check."""
+    names = []
+    for row in rows:
+        folder = os.path.basename(str(row.get("workspace_path") or "").rstrip("/\\")) or row["workspace_id"]
+        names.append(f"{row['job_id']} ({folder})")
+    return ", ".join(names)
 
 
 def machine_checks(
@@ -181,16 +238,18 @@ def machine_checks(
         out.append(_check("telemetry", "ok", locale, key="telemetry_ok"))
     out.append(_index_check(KnowledgeBase(None), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
     if orphans is not None:
-        if orphans:
+        waiting = all_orphans(state, orphans)
+        if waiting:
             out.append(
                 _check(
                     "orphaned_jobs",
                     "warn",
                     locale,
                     code="doctor.orphans_waiting",
-                    count=len(orphans),
+                    count=len(waiting),
+                    ids=_orphan_ids(waiting),
                     scope="home",
-                    orphans=orphans,
+                    orphans=waiting,
                 )
             )
         else:
@@ -265,7 +324,14 @@ def _orphaned_jobs_check(
     ids = sorted(set(orphaned) | set(waiting))
     if ids:
         return _check(
-            "orphaned_jobs", "warn", locale, code="doctor.orphaned_jobs", count=len(ids), jobs=ids, **base
+            "orphaned_jobs",
+            "warn",
+            locale,
+            code="doctor.orphaned_jobs",
+            count=len(ids),
+            ids=", ".join(ids),
+            jobs=ids,
+            **base,
         )
     return _check("orphaned_jobs", "ok", locale, key="orphaned_jobs_ok", **base)
 

@@ -1,22 +1,29 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router';
-import type {
-  ApiInfo,
-  ConnectionTestResult,
-  ModelInfo,
-  ProjectConfig,
-  ProviderInfo,
-  ProviderKind,
-  RoleRouting,
-  RoutingScope,
-  WorkspaceId,
+import {
+  TARGET_PRIORITIES,
+  type ApiInfo,
+  type AppConfig,
+  type ConnectionTestResult,
+  type ModelInfo,
+  type ProjectConfig,
+  type ProviderInfo,
+  type ProviderKind,
+  type RoleRouting,
+  type RoutingScope,
+  type TargetPriority,
+  type VenueProfile,
+  type VenueTarget,
+  type WorkspaceId,
 } from '@orange/sdk';
 import {
   useAddProvider,
   useApis,
+  useAppConfig,
   useBudget,
   useConfig,
   useModels,
+  usePatchAppConfig,
   usePatchConfig,
   useProviders,
   usePutRouting,
@@ -25,6 +32,7 @@ import {
   useSetProviderKey,
   useTestApi,
   useTestProvider,
+  useVenues,
 } from '../api/hooks';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
@@ -38,7 +46,7 @@ export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'budget', 'routing', 'providers', 'apis'] as const;
+  const sections = ['language', 'venues', 'budget', 'routing', 'providers', 'apis', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -51,10 +59,12 @@ export function SettingsPage() {
       </nav>
       <div className="grid grid-cols-1 gap-5">
         <LanguageSettings ws={ws} />
+        <VenueTargetSettings ws={ws} />
         <BudgetSettings ws={ws} />
         <RoutingSettings ws={ws} />
         <ProviderSettings />
         <ApiSettings />
+        <AppSettings />
       </div>
     </>
   );
@@ -70,20 +80,26 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
   const toast = useToast();
   const errorText = useErrorText();
   const agentId = useId();
+  const paperId = useId();
   const uiId = useId();
+  // The success toast of a UI-language change must use the new language: read `t` at callback time.
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
-  const saveLocale = (field: 'ui_locale' | 'agent_language', value: string) =>
+  const saveLocale = (field: 'ui_locale' | 'agent_language' | 'paper_language', value: string) =>
     patch.mutate(
       { locale: { [field]: value } as Partial<ProjectConfig['locale']> },
       {
-        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
+        onSuccess: () => toast.push({ kind: 'success', message: tRef.current('web.settings.saved') }),
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
 
   return (
     <Section id="settings-language" title={t('web.settings.language.title')}>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-3">
         <Field label={t('workspace.locale.ui')} htmlFor={uiId} hint={t('web.settings.language.ui_hint')}>
           <select
             id={uiId}
@@ -121,7 +137,261 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
             </select>
           )}
         </Field>
+        <Field label={t('workspace.locale.paper')} htmlFor={paperId} hint={t('web.settings.language.paper_hint')}>
+          {config.isPending ? (
+            <Loading />
+          ) : (
+            <select
+              id={paperId}
+              className="input"
+              value={config.data?.locale.paper_language ?? 'en'}
+              onChange={(e) => saveLocale('paper_language', e.target.value)}
+              disabled={config.isError}
+            >
+              {SUPPORTED_LOCALES.map((l) => (
+                <option key={l} value={l}>
+                  {t(`common.locale.${l}`)}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
       </div>
+    </Section>
+  );
+}
+
+// -- target venues -----------------------------------------------------------------------------------
+
+/**
+ * Short rank of a profile in its first rating system, e.g. `CCF A`, `JCR Q1`, `CAS2025 Q2`; `null`
+ * for non-ranking listings (`openalex listed`, `ei indexed`), which say nothing about the bar.
+ */
+function rankText(profile: VenueProfile): string | null {
+  const { system, tier } = profile;
+  if (!system || !tier || !/^(A\*?|[B-C]|Q[1-4]|[1-4])$/i.test(tier)) return null;
+  return `${system.toUpperCase()} ${tier}`;
+}
+
+/**
+ * `[venues]` of orange.toml: target venues / tiers with priorities (plan §5.4). Every change is one
+ * `PATCH …/config {venues: {targets}}` (lists replace); the server recomputes card conclusions.
+ * Profiles (names, kind, rating system) come from `GET …/venues`.
+ */
+function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
+  const { t, label } = useT();
+  const config = useConfig(ws);
+  const venues = useVenues(ws);
+  const patch = usePatchConfig(ws);
+  const toast = useToast();
+  const errorText = useErrorText();
+  const pickId = useId();
+  const priorityId = useId();
+  const thresholdId = useId();
+  const [pick, setPick] = useState('');
+  const [priority, setPriority] = useState<TargetPriority>('primary');
+
+  const title = t('web.settings.venues.title');
+  if (config.isPending || venues.isPending) return <Section id="settings-venues" title={title}><Loading /></Section>;
+  if (config.isError || venues.isError)
+    return (
+      <Section id="settings-venues" title={title}>
+        <ErrorState
+          error={config.error ?? venues.error}
+          onRetry={() => {
+            void config.refetch();
+            void venues.refetch();
+          }}
+        />
+      </Section>
+    );
+
+  const targets: VenueTarget[] = config.data.venues?.targets ?? [];
+  const profiles = venues.data.profiles ?? [];
+  const byId = new Map(profiles.map((p) => [p.id, p]));
+  const resolved = new Map((venues.data.targets ?? []).map((x) => [x.id, x.profile_id]));
+  const profileOf = (id: string): VenueProfile | undefined => byId.get(resolved.get(id) ?? id) ?? byId.get(id);
+  const nameOf = (id: string) => profileOf(id)?.name ?? id;
+  const available = profiles.filter((p) => !targets.some((x) => x.id === p.id || resolved.get(x.id) === p.id));
+  const groups = (['tier', 'venue'] as const)
+    .map((kind) => [kind, available.filter((p) => p.kind === kind).sort((a, b) => a.name.localeCompare(b.name))] as const)
+    .filter(([, list]) => list.length > 0);
+
+  const save = (next: VenueTarget[], message: string) =>
+    patch.mutate(
+      { venues: { targets: next } },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message }),
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
+  const move = (index: number, delta: -1 | 1) => {
+    const next = [...targets];
+    const [item] = next.splice(index, 1);
+    next.splice(index + delta, 0, item!);
+    save(next, t('web.settings.saved'));
+  };
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    if (!pick) return;
+    save([...targets, { id: pick, priority }], t('web.settings.venues.added', { name: nameOf(pick) }));
+    setPick('');
+  };
+
+  return (
+    <Section id="settings-venues" title={title}>
+      <p className="muted mb-3 text-sm">{t('web.settings.venues.intro')}</p>
+      {targets.length === 0 ? (
+        <EmptyState>{t('web.settings.venues.empty')}</EmptyState>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table min-w-[560px]" data-testid="venue-targets">
+            <thead>
+              <tr>
+                <th scope="col">{t('web.settings.venues.col.target')}</th>
+                <th scope="col">{t('web.settings.venues.col.priority')}</th>
+                <th scope="col">
+                  <span className="sr-only">{t('web.settings.venues.col.actions')}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {targets.map((target, i) => {
+                const profile = profileOf(target.id);
+                const name = nameOf(target.id);
+                return (
+                  <tr key={target.id} data-testid={`target-${target.id}`}>
+                    <th scope="row" className="font-medium">
+                      {name}
+                      <div className="muted flex flex-wrap items-center gap-2 font-mono text-xs font-normal">
+                        <span>{target.id}</span>
+                        {profile ? (
+                          <>
+                            <Badge>{label(`venues.kind.${profile.kind}`)}</Badge>
+                            {rankText(profile) && <span>{rankText(profile)}</span>}
+                          </>
+                        ) : (
+                          <Badge tone="warning">{t('web.settings.venues.unknown')}</Badge>
+                        )}
+                      </div>
+                    </th>
+                    <td>
+                      <select
+                        className="input"
+                        aria-label={t('web.settings.venues.priority_aria', { name })}
+                        value={target.priority}
+                        disabled={patch.isPending}
+                        onChange={(e) =>
+                          save(
+                            targets.map((x) => (x.id === target.id ? { ...x, priority: e.target.value as TargetPriority } : x)),
+                            t('web.settings.saved'),
+                          )
+                        }
+                      >
+                        {TARGET_PRIORITIES.map((p) => (
+                          <option key={p} value={p}>
+                            {label(`venues.priority.${p}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="whitespace-nowrap text-right">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={t('web.settings.venues.up_aria', { name })}
+                        disabled={patch.isPending || i === 0}
+                        onClick={() => move(i, -1)}
+                      >
+                        <span aria-hidden="true">↑</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={t('web.settings.venues.down_aria', { name })}
+                        disabled={patch.isPending || i === targets.length - 1}
+                        onClick={() => move(i, 1)}
+                      >
+                        <span aria-hidden="true">↓</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm ml-1"
+                        aria-label={t('web.settings.venues.remove_aria', { name })}
+                        disabled={patch.isPending}
+                        onClick={() =>
+                          save(
+                            targets.filter((x) => x.id !== target.id),
+                            t('web.settings.venues.removed', { name }),
+                          )
+                        }
+                      >
+                        {t('web.settings.venues.remove')}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <form onSubmit={add} className="mt-4 flex flex-wrap items-end gap-3" aria-label={t('web.settings.venues.add')}>
+        <Field label={t('web.settings.venues.add_label')} htmlFor={pickId}>
+          <select id={pickId} className="input min-w-64" value={pick} onChange={(e) => setPick(e.target.value)}>
+            <option value="">{t('web.settings.venues.add_placeholder')}</option>
+            {groups.map(([kind, list]) => (
+              <optgroup key={kind} label={t(`web.settings.venues.group.${kind}`)}>
+                {list.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.kind === 'venue' && rankText(p) ? ` · ${rankText(p)}` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </Field>
+        <Field label={t('web.settings.venues.priority_label')} htmlFor={priorityId}>
+          <select id={priorityId} className="input" value={priority} onChange={(e) => setPriority(e.target.value as TargetPriority)}>
+            {TARGET_PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {label(`venues.priority.${p}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <div className="mb-4">
+          <button type="submit" className="btn btn-primary" disabled={!pick || patch.isPending}>
+            {t('web.settings.venues.add')}
+          </button>
+        </div>
+      </form>
+
+      <Field label={t('web.settings.venues.threshold')} htmlFor={thresholdId}>
+        <select
+          id={thresholdId}
+          className="input max-w-md"
+          value={config.data.venues?.save_threshold ?? 'borderline'}
+          disabled={patch.isPending}
+          onChange={(e) =>
+            patch.mutate(
+              { venues: { save_threshold: e.target.value as 'borderline' | 'meets' } },
+              {
+                onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
+                onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+              },
+            )
+          }
+        >
+          {(['borderline', 'meets'] as const).map((v) => (
+            <option key={v} value={v}>
+              {label(`venues.save.threshold.${v}`)}
+            </option>
+          ))}
+        </select>
+      </Field>
     </Section>
   );
 }
@@ -779,5 +1049,126 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
         </form>
       )}
     </div>
+  );
+}
+
+// -- app defaults ------------------------------------------------------------------------------------
+
+type AppForm = {
+  ui_locale: Locale;
+  agent_language: string;
+  paper_language: string;
+  crash_reports: boolean;
+  port: string;
+};
+
+function appForm(cfg: AppConfig): AppForm {
+  return {
+    ui_locale: SUPPORTED_LOCALES.includes(cfg.locale?.ui_locale as Locale) ? (cfg.locale.ui_locale as Locale) : 'en',
+    agent_language: cfg.locale?.agent_language ?? 'en',
+    paper_language: cfg.locale?.paper_language ?? 'en',
+    crash_reports: cfg.telemetry?.crash_reports === true,
+    port: String(cfg.server?.port ?? 0),
+  };
+}
+
+/**
+ * Machine-wide defaults (`~/.orange/config.toml`) through `GET/PATCH /config`: languages for new
+ * workspaces and the UI outside a workspace, the server port, telemetry opt-ins. Model routing at
+ * app scope, providers and API keys have their own sections; the endpoint never returns secrets.
+ */
+function AppSettings() {
+  const { t } = useT();
+  const config = useAppConfig();
+  const patch = usePatchAppConfig();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const [form, setForm] = useState<AppForm | null>(null);
+  const title = t('web.settings.app.title');
+
+  useEffect(() => {
+    if (config.data && form === null) setForm(appForm(config.data));
+  }, [config.data, form]);
+
+  if (config.isPending) return <Section id="settings-app" title={title}><Loading /></Section>;
+  if (config.isError || !form)
+    return (
+      <Section id="settings-app" title={title}>
+        <ErrorState error={config.error} onRetry={() => void config.refetch()} />
+      </Section>
+    );
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    patch.mutate(
+      {
+        locale: { ui_locale: form.ui_locale, agent_language: form.agent_language, paper_language: form.paper_language },
+        telemetry: { crash_reports: form.crash_reports },
+        server: { port: Number(form.port) || 0 },
+      },
+      {
+        onSuccess: (cfg) => {
+          setForm(appForm(cfg));
+          toast.push({ kind: 'success', message: t('web.settings.app.saved') });
+        },
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
+  };
+  const localeSelect = (key: 'ui_locale' | 'agent_language' | 'paper_language') => (
+    <Field label={t(`web.settings.app.${key}`)} htmlFor={`app-${key}`}>
+      <select id={`app-${key}`} className="input" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })}>
+        {SUPPORTED_LOCALES.map((l) => (
+          <option key={l} value={l}>
+            {t(`common.locale.${l}`)}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+
+  return (
+    <Section id="settings-app" title={title}>
+      <p className="muted mb-3 text-sm">{t('web.settings.app.intro')}</p>
+      <form onSubmit={submit} data-testid="app-settings">
+        <div className="grid gap-x-4 sm:grid-cols-3">
+          {localeSelect('ui_locale')}
+          {localeSelect('agent_language')}
+          {localeSelect('paper_language')}
+        </div>
+        <div className="grid gap-x-4 sm:grid-cols-3">
+          <Field label={t('web.settings.app.port')} htmlFor="app-port" hint={t('web.settings.app.port_hint')}>
+            <input
+              id="app-port"
+              type="number"
+              min={0}
+              max={65535}
+              step={1}
+              className="input"
+              value={form.port}
+              onChange={(e) => setForm({ ...form, port: e.target.value })}
+            />
+          </Field>
+          <div className="sm:col-span-2">
+            <label className="mt-6 flex items-start gap-2 text-sm" htmlFor="app-crash">
+              <input
+                id="app-crash"
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.crash_reports}
+                onChange={(e) => setForm({ ...form, crash_reports: e.target.checked })}
+              />
+              <span>
+                {t('web.settings.app.crash_reports')}
+                <span className="muted block text-xs">{t('web.settings.app.crash_reports_hint')}</span>
+              </span>
+            </label>
+          </div>
+        </div>
+        <button type="submit" className="btn btn-primary mt-2" disabled={patch.isPending}>
+          {t('common.save')}
+        </button>
+      </form>
+    </Section>
   );
 }

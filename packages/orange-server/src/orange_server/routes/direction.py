@@ -6,19 +6,33 @@ web shape: ``{text, checklist: [{item, present, value, evidence}], kind: rough|d
 revision, updated_at, last_scan_job_id, subdirections: [{id, title, summary, heat, competition,
 compute, venue_match, selected, key_works}]}`` (the engine's ``coarse`` is reported as ``rough``,
 ``compute_need`` as ``compute``). ``POST …/direction/scan`` starts a job and lives with the job routes.
+
+``PUT …/direction`` that changes the text starts an ``analyze`` job (server-jobs) so the clarification
+checklist fills in: the response is the updated direction right away (``analysis_pending: true``,
+``analyze_job_id``); the analysis arrives as the SSE event ``direction.analyzed``. Without durable
+jobs (or an empty text) no analysis is started. A failure to start it never fails the edit.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body
+from fastapi.concurrency import run_in_threadpool
+from orange_core.events import Actor
+from orange_core.secrets import redact
 from pydantic import BaseModel, Field
 
-from orange_server.routes import ActorDep, WorkspaceDep
+from orange_server.routes import ActorDep, StateDep, WorkspaceDep
+from orange_server.state import AppState
+from orange_server.workspaces import OpenWorkspace, optional_import
 
 router = APIRouter(tags=["direction"])
+log = logging.getLogger(__name__)
+
+_RUNNER = "orange_server.jobs.runner"
 
 CHECKLIST_ITEMS = ("domain", "problem", "method", "data", "metric", "compute")
 _KIND = {"coarse": "rough", "rough": "rough", "detailed": "detailed"}
@@ -112,13 +126,56 @@ def get_direction(ow: WorkspaceDep) -> dict[str, Any]:
     return direction_json(ow.require_direction().get())
 
 
+def _text_key(view: Any) -> str | None:
+    """What identifies the direction text of a view: its sha256 (engine) or the text itself."""
+    data = view.api_dict() if hasattr(view, "api_dict") else _plain(view)
+    if not isinstance(data, dict):
+        return None
+    sha = data.get("text_sha256")
+    if sha:
+        return str(sha)
+    text = str(data.get("text") or "")
+    return text if text.strip() else None
+
+
+async def start_analysis(state: AppState, ow: OpenWorkspace, actor: Actor) -> str | None:
+    """Start an ``analyze`` job for the current direction text; its id, or ``None`` when durable jobs
+    are not running here. Failures are logged, never raised (the edit itself succeeded)."""
+    runner = optional_import(_RUNNER)
+    if runner is None or not state.jobs_enabled or ow.jobs is None:
+        return None
+    host_module = optional_import("orange_server.jobs.host")
+    if host_module is None or host_module.get_host() is None:
+        return None
+    try:
+        job = await runner.start_job(state, ow, "analyze", {}, actor=actor)
+    except Exception as exc:
+        log.warning("cannot start the direction analysis of %s: %s", ow.id, redact(str(exc))[:200])
+        return None
+    return str(job.id)
+
+
 @router.put("/workspaces/{ws}/direction")
-def put_direction(
-    ow: WorkspaceDep, actor: ActorDep, body: Annotated[PutDirectionRequest, Body()]
+async def put_direction(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[PutDirectionRequest, Body()]
 ) -> dict[str, Any]:
-    """Replace ``direction/direction.md`` (409 ``conflict`` when ``revision`` is stale)."""
-    view = ow.require_direction().set_text(body.text, expected_revision=body.revision, actor=actor)
-    return direction_json(view)
+    """Replace ``direction/direction.md`` (409 ``conflict`` when ``revision`` is stale). A changed,
+    non-empty text starts the clarification analysis in the background (``analyze`` job)."""
+    service = ow.require_direction()
+
+    def edit() -> tuple[Any, Any]:
+        before = service.get()
+        return before, service.set_text(body.text, expected_revision=body.revision, actor=actor)
+
+    before, view = await run_in_threadpool(edit)
+    out = direction_json(view)
+    after_key = _text_key(view)
+    job_id: str | None = None
+    if after_key is not None and after_key != _text_key(before):
+        job_id = await start_analysis(state, ow, actor)
+    out["analysis_pending"] = job_id is not None
+    out["analyze_job_id"] = job_id
+    return out
 
 
 @router.post("/workspaces/{ws}/direction/subdirections")

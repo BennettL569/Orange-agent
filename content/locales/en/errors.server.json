@@ -23,6 +23,8 @@
   "errors.apis.not_found": "This API is not configured.",
   "errors.apis.mailto_required": "This API needs a contact e-mail address.",
   "errors.apis.test_unsupported": "This API cannot be tested from Orange.",
+  "errors.config.secret_not_allowed": "Secrets cannot be stored in the settings file. Add API keys on the model provider or API settings page instead.",
+  "errors.config.read_only_key": "This setting is managed elsewhere: store API keys on the model provider or API settings page.",
   "errors.workspace.duplicate_id": "This folder has the same workspace ID as the open workspace at {open_path}; it is probably a copy. A workspace and its copy cannot be open at the same time.",
   "errors.doctor.server": "Orange server {version} (API {api_version}), runtime: {runtime_mode}.",
   "errors.doctor.keyring_error": "The secure key storage cannot be used ({error}).",
@@ -31,7 +33,7 @@
   "errors.doctor.telemetry_changed": "Some telemetry or banner switches were changed in the environment: {names}.",
   "errors.doctor.index_unreadable": "The state of the search index cannot be read ({error}).",
   "errors.doctor.index_rebuild": "The search index ({layers}) was built with other settings. It is rebuilt automatically before the next search, which can take a while.",
-  "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable. Resume or abandon them in the jobs list.",
+  "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable: {ids}. Resume or cancel them in the jobs list.",
   "errors.doctor.tex_found": "TeX tools found: {names}.",
   "errors.doctor.tex_missing": "No TeX tools were found. They are only needed to compile papers.",
   "errors.doctor.matlab_found": "MATLAB was found.",
@@ -43,6 +45,6 @@
   "errors.doctor.state_mirror_behind": "New events from another process are not processed yet.",
   "errors.doctor.jobs_unavailable": "Job tracking is not available in this installation.",
   "errors.doctor.jobs_unlisted": "The jobs could not be listed ({error}).",
-  "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision: resume or abandon.",
+  "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision ({ids}): resume or cancel.",
   "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk."
 }

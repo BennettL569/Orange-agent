@@ -2,17 +2,19 @@
   "name": "@orange/sdk",
   "private": true,
   "version": "0.1.0",
-  "description": "Typed client for the Orange REST + SSE API (hand-written types; to be replaced by openapi-typescript output)",
+  "description": "Typed client for the Orange REST + SSE API (request bodies checked against openapi-typescript output of openapi.json; hand-written domain types where the schema is loose)",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
+    "gen:types": "openapi-typescript openapi.json -o src/generated.ts --default-non-nullable false",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "pnpm run gen:types && tsc --noEmit -p ."
   },
   "devDependencies": {
     "@types/node": "24.19.4",
+    "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
   }

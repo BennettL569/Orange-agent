@@ -80,8 +80,10 @@ from orange_core.runtime_api import (
 from orange_core.shared_types import Dimension, EvidenceType, WorkRef
 
 __all__ = [
+    "ACTIVITY_KEYS",
     "DEDUPE_THRESHOLD",
     "KNOWN_PERSPECTIVES",
+    "PROGRESS_PHASES",
     "LlmSpec",
     "analyze_direction_pipeline",
     "dedupe_cards",
@@ -98,6 +100,40 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 KNOWN_PERSPECTIVES: tuple[str, ...] = ("gap", "transfer", "data")
+#: Stable ``job.progress`` phases (``progress.phase``; message ``explore.phase.<phase>``).
+PROGRESS_PHASES: tuple[str, ...] = (
+    "starting",
+    "clarifying",
+    "scanning",
+    "waiting",
+    "context",
+    "exploring",
+    "deduplicating",
+    "screening",
+    "scoring",
+    "selecting",
+    "verifying",
+    "assessing",
+    "round_completed",
+    "reporting",
+    "blocked",
+    "paused",
+    "done",
+)
+#: Stable ``agents[].activity_key`` values (message ``explore.activity.<key>`` with ``agents[].args``).
+ACTIVITY_KEYS: tuple[str, ...] = (
+    "starting",
+    "clarifying",
+    "scanning",
+    "waiting",
+    "exploring",
+    "screening",
+    "scoring",
+    "verifying_queue",
+    "reasoning",
+    "assessing",
+    "reporting",
+)
 #: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
 DEDUPE_THRESHOLD = 85.0
 MAX_ROUNDS_CAP = 50
@@ -1136,8 +1172,10 @@ class _Run:
             )
 
     async def progress(
-        self, name: str, phase: str, *, agents: Sequence[dict[str, str]] = (), verdict: str = "continue"
+        self, name: str, phase: str, *, agents: Sequence[dict[str, Any]] = (), verdict: str = "continue"
     ) -> None:
+        """Record a ``job.progress`` event. ``phase`` is a stable key (:data:`PROGRESS_PHASES`,
+        clients render ``explore.phase.<phase>``)."""
         if not self.has_job:
             return
         acc = self.acc
@@ -1169,14 +1207,19 @@ class _Run:
         if control == "cancel":
             raise JobCancelled("cancel requested")
 
-    def agent(self, role: str, activity: str) -> dict[str, str]:
-        """One ``agents[]`` entry of ``job.progress``: ``activity`` is localized in the agent language
-        (for logs and reports); clients localize ``activity_key`` (``explore.activity.<key>``) in the
-        UI language."""
+    def agent(self, role: str, activity: str, **args: str | int) -> dict[str, Any]:
+        """One ``agents[]`` entry of ``job.progress``: ``{role, activity, activity_key, args}``.
+
+        ``activity_key`` is a stable key (:data:`ACTIVITY_KEYS`); clients render the message
+        ``explore.activity.<activity_key>`` with ``args`` (JSON scalars) in the UI language.
+        ``activity`` is the same text in the agent language, kept as a fallback for older clients and
+        for logs."""
+        clean = {k: v for k, v in args.items() if isinstance(v, str | int) and not isinstance(v, bool)}
         return {
             "role": role,
-            "activity": t(f"explore.activity.{activity}", self.locale),
+            "activity": t(f"explore.activity.{activity}", self.locale, **clean),
             "activity_key": activity,
+            "args": clean,
         }
 
     async def findings(self, name: str, rnd: int | None, items: list[dict[str, Any]]) -> None:
@@ -1277,7 +1320,10 @@ async def _wait_question(run: _Run, qid: str, name: str) -> dict[str, Any] | Non
         await run.step(f"{name}:join", _join_question, run.s, qid, run.job_id, run.idem(name, "join"))
     await run.set_state(f"{name}:waiting", JobState.WAITING_INPUT, f"question:{qid}")
     await run.progress(
-        name, "waiting", agents=[run.agent("direction_clarifier", "waiting")], verdict="blocked"
+        name,
+        "waiting",
+        agents=[run.agent("direction_clarifier", "waiting", question_id=qid)],
+        verdict="blocked",
     )
     answer = await run.ctx.wait_for_answer(qid)
     if answer is None:
@@ -1302,9 +1348,13 @@ async def _ensure_question(run: _Run, item: str, name: str, unclear_answer: str 
     )
 
 
-async def _analyze(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
+async def _analyze(
+    run: _Run, text: str, sha: str, name: str, *, only_current: bool = False
+) -> dict[str, Any]:
     """Clarifier checklist → ``direction.analyzed`` (+ questions). Returns ``{kind, missing,
-    questions}`` or ``{needs_input: qid}``."""
+    questions}`` or ``{needs_input: qid}``; with ``only_current`` (the analyze job) nothing is
+    recorded when the direction text changed meanwhile (``{superseded: True}``) or was analysed
+    already (the earlier analysis is returned)."""
     s = run.s
     clar = await run.step(f"{name}:context", lambda: s.direction.clarifications_text())
     res = await run.llm(
@@ -1347,6 +1397,7 @@ async def _analyze(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
             job_id=run.job_id if run.has_job else None,
             locale=run.locale,
             idem=run.idem(name, "analyzed", sha[:12]),
+            only_current=only_current,
         ),
     )
 
@@ -1682,7 +1733,9 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         if member["family"] and member["family"] not in {v["family"] for v in verifiers}:
             verifiers.append(member)
     verifiers = verifiers[: 3 if depth == "deep" else 2]
-    await run.progress(tag, "verifying", agents=[run.agent("judge", "reasoning")])
+    await run.progress(
+        tag, "verifying", agents=[run.agent("judge", "reasoning", point_id=pid, models=len(verifiers))]
+    )
     reason_calls = []
     for k, member in enumerate(verifiers):
         name = f"{tag}:reason:{k}"
@@ -1761,7 +1814,11 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     venue_failed = False
     targets = st["targets"]
     if provisional.outcome is PointStatus.VERIFIED and targets:
-        await run.progress(tag, "assessing", agents=[run.agent("venue_assessor", "assessing")])
+        await run.progress(
+            tag,
+            "assessing",
+            agents=[run.agent("venue_assessor", "assessing", point_id=pid, targets=len(targets))],
+        )
         ordered = _targets_by_priority(targets)
         point_like = {
             "id": pid,
@@ -1915,7 +1972,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     # --- layer 1: explorers in parallel
     perspectives = list(st["explorers"])
     await run.progress(
-        tag, "exploring", agents=[run.agent(f"explorer.{p}", "exploring") for p in perspectives]
+        tag,
+        "exploring",
+        agents=[run.agent(f"explorer.{p}", "exploring", perspective=p) for p in perspectives],
     )
     explored = await _gather(
         [
@@ -1960,7 +2019,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     acc.dropped_count += len(dups)
 
     # --- cheap novelty screen
-    await run.progress(tag, "screening", agents=[run.agent("novelty_critic", "screening")])
+    await run.progress(tag, "screening", agents=[run.agent("novelty_critic", "screening", cards=len(kept))])
     lits = await _gather(
         [
             run.step(f"{tag}:lit:{i}", _card_literature, s, list(entry["card"]["search_queries"]), CARD_WORKS)
@@ -2016,7 +2075,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
         screened.append((i, entry, lit, clean, res))
 
     # --- pre-verification scoring by the judge panel (paraphrased prompts)
-    await run.progress(tag, "scoring", agents=[run.agent("judge", "scoring")])
+    await run.progress(
+        tag, "scoring", agents=[run.agent("judge", "scoring", cards=len(screened), judges=len(panel))]
+    )
     judge_steps = []
     for i, entry, lit, clean, _res in screened:
         novelty_text = (
@@ -2159,7 +2220,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
             f"{tag}:queue", _verification_queue, s, st["top_k"] + VERIFY_EXTRA_PER_ROUND, run.job_id
         )
         if queue:
-            await run.progress(tag, "verifying", agents=[run.agent("judge", "reasoning")])
+            await run.progress(
+                tag, "verifying", agents=[run.agent("judge", "verifying_queue", points=len(queue))]
+            )
         for pid in queue:
             await run.control(f"{tag}:v:{pid}:control")
             outcome = await _verify_point(run, pid, f"{tag}:v:{pid}")
@@ -2312,7 +2375,11 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         run.acc.settings = st
         st["panel"] = await run.step("verify:panel", _panel, s)
         run.max_rounds = 1
-        await run.progress("verify", "verifying", agents=[run.agent("judge", "reasoning")])
+        await run.progress(
+            "verify",
+            "verifying",
+            agents=[run.agent("judge", "verifying_queue", points=len(dict.fromkeys(params.point_ids)))],
+        )
         for k, pid in enumerate(dict.fromkeys(params.point_ids)):
             await run.control(f"v{k}:control")
             prep = await run.step(f"v{k}:request", _request_verification, s, pid, run.idem("v", k, "request"))
@@ -2375,7 +2442,12 @@ async def analyze_direction_pipeline(
     ctx: JobContext, services: ExploreServices, params: AnalyzeParams
 ) -> AnalyzeResult:
     """Clarification checklist of the current direction (EXPLORE-PIPELINE §1): ``coarse`` /
-    ``detailed``; for a detailed direction one blocking question per missing item."""
+    ``detailed``; for a detailed direction one blocking question per missing item.
+
+    The ``analyze`` job (``JobKind.ANALYZE``) that ``PUT /direction`` starts when the text changed.
+    Only the *current* text is recorded: when the text changed again meanwhile the result is dropped
+    (outcome ``done``, reason ``superseded``; the newer edit has its own analysis), and an analysis
+    already recorded for the text (e.g. by an exploration's direction gate) is reused."""
     run = _Run(ctx, services, params.job_id, "analyze")
     result: dict[str, Any] = {}
 
@@ -2395,14 +2467,19 @@ async def analyze_direction_pipeline(
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
         run.acc.settings = dict(await run.step("analyze:settings", _common_settings, services, None))
+        run.max_rounds = 1
         d = await run.step("analyze:read", _read_direction, services)
         if not (d["text"] or "").strip() or not d["sha"]:
             raise _Blocked("direction_missing")
-        res = await _analyze(run, d["text"], d["sha"], "analyze")
+        await run.progress("analyze", "clarifying", agents=[run.agent("direction_clarifier", "clarifying")])
+        res = await _analyze(run, d["text"], d["sha"], "analyze", only_current=True)
         if "needs_input" in res:
             raise _Blocked("question_open", [res["needs_input"]])
-        result.update(res)
-        await run.set_state("analyze:completed", JobState.COMPLETED)
-        return make("done", None)
+        reason = "superseded" if res.get("superseded") else None
+        if not res.get("superseded"):
+            result.update(res)
+        await run.set_state("analyze:completed", JobState.COMPLETED, reason)
+        await run.progress("analyze", "done", verdict="done")
+        return make("done", reason)
 
     return await _guard(run, body, make)

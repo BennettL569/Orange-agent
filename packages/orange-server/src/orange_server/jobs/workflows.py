@@ -246,25 +246,12 @@ def set_state_if_changed(
 
 
 def mark_running(host: JobHost, ows: Any, job_id: str, *, only_from: frozenset[JobState]) -> bool:
-    """Move the job to ``running`` (from one of ``only_from``) keeping a pending pause / cancel
-    request: the job slice resets ``control`` to ``run`` when a job becomes running, so the request
-    is re-issued and the next ``ctx.checkpoint()`` still honours it."""
-    with host.job_lock(ows.id, job_id):
-        try:
-            view = ows.jobs.get(job_id)
-        except Exception as exc:
-            log.warning("job %s: cannot read its state: %s", job_id, redact(str(exc))[:200])
-            return False
-        if view.state not in only_from:
-            return False
-        control = getattr(view, "control", Control.RUN)
-        changed = set_state_if_changed(host, ows, job_id, JobState.RUNNING)
-        if changed and control in (Control.PAUSE, Control.CANCEL):
-            try:
-                ows.jobs.request_control(job_id, control, actor=SYSTEM_ACTOR)
-            except Exception as exc:
-                log.warning("job %s: cannot keep the %s request: %s", job_id, control, redact(str(exc))[:200])
-        return changed
+    """Move the job to ``running`` (only from one of ``only_from``); returns whether it changed.
+
+    A pending pause / cancel request survives: the ``job.state_changed`` reducer never touches the
+    job's ``control`` (only ``job.control_requested`` does), so the next ``ctx.checkpoint()`` still
+    honours it - nothing has to be re-requested here."""
+    return set_state_if_changed(host, ows, job_id, JobState.RUNNING, only_from=only_from)
 
 
 def _answer_status(ows: Any, question_id: str) -> AnswerStatus:

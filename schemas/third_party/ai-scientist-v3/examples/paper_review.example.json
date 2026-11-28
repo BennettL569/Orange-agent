@@ -1,0 +1,25 @@
+{
+  "status": "revise",
+  "summary": "Needs one grounded revision.",
+  "strengths": ["Clear motivation."],
+  "major_comments": [
+    {
+      "id": "claim-gap",
+      "section": "Results",
+      "issue": "A score claim is not grounded.",
+      "evidence": ["paper.tex states score 5.1 but claims_grounding omits it"],
+      "requested_change": "Ground or remove the claim."
+    }
+  ],
+  "minor_comments": [
+    {
+      "id": "tighten-opening",
+      "section": "Introduction",
+      "issue": "The opening paragraph is denser than it needs to be.",
+      "evidence": [],
+      "requested_change": "Split the first paragraph for readability."
+    }
+  ],
+  "questions": ["Was this metric averaged across seeds?"],
+  "score": {"value": 5, "label": "borderline_accept"}
+}

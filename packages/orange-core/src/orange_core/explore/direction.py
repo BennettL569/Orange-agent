@@ -52,6 +52,7 @@ __all__ = [
     "atomic_write_text",
     "means_all",
     "parse_scope_answer",
+    "scope_options",
     "sha256_text",
 ]
 
@@ -153,13 +154,41 @@ def means_all(answer: str) -> bool:
     return text in _ALL_ANSWERS
 
 
-def parse_scope_answer(answer: str, option_index: int | None, subdirection_ids: list[str]) -> list[str]:
-    """Sub-direction ids named by a scope answer: leading 1-based numbers (``"1,3"``, ``"2 — note"``,
-    ``"1. Title"``), ids, the chosen option, or exact titles are understood. Returns ``[]`` when the
-    answer names none of them."""
+def scope_options(subdirections: list[dict[str, Any]]) -> list[str]:
+    """Options of the scope question: the sub-direction titles, without numbering (clients number
+    options themselves; answers may still name them by their 1-based number)."""
+    return [str(s.get("title") or s.get("id") or "").strip() for s in subdirections]
+
+
+def _title_key(text: str) -> str:
+    return " ".join(text.casefold().split()).rstrip(".。!！")
+
+
+def parse_scope_answer(
+    answer: str,
+    option_index: int | None,
+    subdirection_ids: list[str],
+    *,
+    titles: list[str] | None = None,
+) -> list[str]:
+    """Sub-direction ids named by a scope answer: the chosen option (an answer that is - or starts
+    with - the title of option ``option_index``, e.g. ``"Title — note"``), an exact title, leading
+    1-based numbers (``"1,3"``, ``"2 — note"``, ``"1. Title"``), ids, or the chosen option alone.
+    Returns ``[]`` when the answer names none of them.
+
+    Titles are checked before numbers: a title may itself start with a number ("3D shape priors")."""
     n = len(subdirection_ids)
     text = (answer or "").strip()
     found: list[str] = []
+    names = [_title_key(x) for x in (titles or [])][:n]
+    key = _title_key(text)
+    if names and key:
+        if option_index is not None and 0 <= option_index < len(names) and names[option_index]:
+            if key == names[option_index] or key.startswith(names[option_index]):
+                return [subdirection_ids[option_index]]
+        exact = [subdirection_ids[i] for i, name in enumerate(names) if name and name == key]
+        if exact:
+            return exact[:1]
     m = _LEADING_NUMBERS.match(text)
     if m:
         for raw in re.findall(r"\d+", m.group(1)):
@@ -450,12 +479,18 @@ class DirectionService:
         locale: str,
         idem: str,
         ask: bool = True,
+        only_current: bool = False,
     ) -> dict[str, Any]:
         """Record ``direction.analyzed`` for the text with ``text_sha256``; for a *detailed* direction
         ask one blocking question per missing item (``ask``). ``kind`` is computed here, never by the
         model: ``coarse`` when at least :data:`COARSE_MIN_MISSING` items are missing (answered
         clarifications count as present). Idempotent per ``idem``. Returns ``{kind, missing,
-        questions}``."""
+        questions}``.
+
+        ``only_current`` (the background analysis started by a direction edit): nothing is recorded
+        when ``direction.md`` no longer has ``text_sha256`` (returns ``{kind: None, missing: [],
+        questions: {}, superseded: True}``), and an analysis already recorded for this text is
+        returned instead of a second one (no duplicate clarification questions)."""
         from orange_core.questions import QuestionService
 
         by_item: dict[str, dict[str, Any]] = {}
@@ -482,6 +517,16 @@ class DirectionService:
                     "missing": list(prior.data.get("missing") or []),
                     "questions": dict(prior.data.get("questions") or {}),
                 }
+            if only_current:
+                if self.get().text_sha256 != text_sha256:
+                    return {"kind": None, "missing": [], "questions": {}, "superseded": True}
+                existing = self._state.analysis or {}
+                if existing.get("text_sha256") == text_sha256:
+                    return {
+                        "kind": existing.get("kind"),
+                        "missing": list(existing.get("missing") or []),
+                        "questions": dict(existing.get("questions") or {}),
+                    }
             clarified = self._state.clarifications
             missing = [
                 c["item"]
@@ -584,7 +629,7 @@ class DirectionService:
             atomic_write_text(self.scan_path, render_scan_md(subs, works, queries, overview, locale))
             qid: str | None = None
             if subs:
-                options = [f"{i}. {s['title']}" for i, s in enumerate(subs, start=1)]
+                options = scope_options(subs)
                 q = QuestionService(self.ws).ask(
                     t("explore.scope.question", locale, n=len(subs)),
                     t("explore.scope.why", locale),
@@ -636,13 +681,16 @@ class DirectionService:
             state = self._state
             scan = state.scan or {}
             ids = [s["id"] for s in scan.get("subdirections", [])]
+            titles = [str(s.get("title") or "") for s in scan.get("subdirections", [])]
             selection = state.selection or {}
             if selection and selection.get("scan_seq") == scan.get("seq") and state.selected:
                 return list(state.selected)
             prior = self.ws.events.get_by_idem(idem)
             if prior is not None:
                 return list(prior.data.get("selected") or [])
-            chosen = parse_scope_answer(answer, option_index, ids) or (list(ids) if means_all(answer) else [])
+            chosen = parse_scope_answer(answer, option_index, ids, titles=titles) or (
+                list(ids) if means_all(answer) else []
+            )
             if not chosen:
                 note_key = f"note:{question_id}" if question_id else None
                 if note_key and (answer or "").strip() and note_key not in state.clarifications:
@@ -738,7 +786,7 @@ class DirectionService:
                     else t("explore.scope.question", locale, n=n)
                 )
                 why = t("explore.scope.why", locale)
-                options = [f"{i}. {s.get('title', '')}" for i, s in enumerate(subs, start=1)]
+                options = scope_options(subs)
                 category: QuestionCategory | str = QuestionCategory.SCOPE
                 stage = SCOPE_STAGE
             elif old is not None:
