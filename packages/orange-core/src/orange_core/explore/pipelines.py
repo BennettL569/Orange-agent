@@ -61,7 +61,7 @@ from orange_core.explore.schemas import (
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
-from orange_core.literature import LiteratureError, build_queries, cheap_novelty_candidates
+from orange_core.literature import LiteratureError, build_queries, cheap_novelty_candidates, query_signature
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
     ANCHORS,
@@ -81,19 +81,30 @@ from orange_core.shared_types import Dimension, EvidenceType, WorkRef
 
 __all__ = [
     "ACTIVITY_KEYS",
+    "CARD_PER_QUERY",
+    "CARD_WORKS",
     "DEDUPE_THRESHOLD",
     "KNOWN_PERSPECTIVES",
+    "METERED_SEARCHES",
     "PROGRESS_PHASES",
+    "VERIFY_QUERIES",
+    "VERIFY_WORKS",
     "LlmSpec",
     "analyze_direction_pipeline",
+    "card_text",
+    "common_settings",
     "dedupe_cards",
     "explore_pipeline",
+    "n_anchors",
     "report_stopped_job",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
     "ucb_score",
     "verify_pipeline",
+    "verify_queries",
+    "work_summary",
+    "works_text",
 ]
 
 log = logging.getLogger(__name__)
@@ -142,6 +153,14 @@ LLM_ATTEMPTS = 2
 SCAN_WORKS = 20
 CARD_WORKS = 10
 VERIFY_WORKS = 15
+#: Works each source returns per query of a card / verification literature lookup (a request costs the
+#: same for 5 or 10 results; OpenAlex returns ``METERED_DEPTH`` times as many for its few searches).
+CARD_PER_QUERY = 10
+#: Keyword queries :func:`verify_queries` adds from the card itself (``build_queries``).
+VERIFY_QUERIES = 6
+#: Searches per literature lookup (verification, explore card, domain scan) sent to credit-metered
+#: services (OpenAlex keyless: 1000 credits = 100 searches a day); the other services receive every query.
+METERED_SEARCHES = 2
 #: Queued points verified per round on top of ``top_k`` (user-added / selected points).
 VERIFY_EXTRA_PER_ROUND = 3
 MAX_VERIFY_FAILURES = 3
@@ -347,7 +366,9 @@ def _capped_n(existing: dict[str, Any], cap: int) -> dict[str, Any] | None:
     return {"value": _mean([j["value"] for j in capped]), "evidence": evidence, "judges": capped}
 
 
-def _work_summary(work: Any) -> dict[str, Any]:
+def work_summary(work: Any) -> dict[str, Any]:
+    """The JSON-safe summary of a literature :class:`~orange_core.literature.Work` that pipeline steps
+    return and prompts show (at most 400 characters of abstract)."""
     return {
         "key": work.key,
         "title": work.title,
@@ -359,7 +380,9 @@ def _work_summary(work: Any) -> dict[str, Any]:
     }
 
 
-def _works_text(works: Sequence[dict[str, Any]]) -> str:
+def works_text(works: Sequence[dict[str, Any]]) -> str:
+    """The ``works`` prompt input: one line per :func:`work_summary` (key, title, year, venue,
+    citations; indented abstract)."""
     if not works:
         return "No works were retrieved."
     lines = []
@@ -374,7 +397,8 @@ def _works_text(works: Sequence[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _card_text(card: dict[str, Any]) -> str:
+def card_text(card: dict[str, Any]) -> str:
+    """The ``card`` prompt input: the labelled fields of a point card that are set."""
     parts = [
         ("Title", card.get("title")),
         ("Problem", card.get("problem")),
@@ -389,8 +413,44 @@ def _card_text(card: dict[str, Any]) -> str:
     return "\n".join(f"{label}: {value}" for label, value in parts if value)
 
 
-def _n_anchors() -> str:
+def n_anchors() -> str:
+    """The ``n_anchors`` prompt input: the novelty (N) scoring anchors, one per line."""
     return "\n".join(f"- {i}: {text}" for i, text in enumerate(ANCHORS[Dimension.N]))
+
+
+def verify_queries(card: dict[str, Any]) -> list[str]:
+    """Literature queries of a point's quick verification (step ``<tag>:lit``): the explorer's own
+    search queries (``card["queries"]``, at most 4), the short diverse keyword queries of
+    :func:`~orange_core.literature.build_queries` over title, problem, method and claimed delta (at
+    most :data:`VERIFY_QUERIES`), and the titles of up to 3 known closest works (``card["closest"]``).
+    The evals (novelty-prior / novelty-fresh) call this too, so they measure exactly this retrieval."""
+    queries = [str(q) for q in list(card.get("queries") or [])[:4]]
+    queries += build_queries(
+        title=card.get("title"),
+        problem=card.get("problem"),
+        method=card.get("method"),
+        claimed_delta=card.get("claimed_delta"),
+        max_queries=VERIFY_QUERIES,
+    ).queries
+    queries += [str(w["title"]) for w in list(card.get("closest") or [])[:3] if w.get("title")]
+    # a query whose words are all in an earlier one (an explorer query and its broadened retry) only
+    # repeats it: the earlier query's own broadening covers it
+    out: list[str] = []
+    seen: list[frozenset[str]] = []
+    for q in queries:
+        words = query_signature(q)
+        if not words or any(words <= earlier for earlier in seen):
+            continue
+        out.append(q)
+        seen.append(words)
+    return out
+
+
+# Former module-private names (kept for older callers; the public names are the contract).
+_work_summary = work_summary
+_works_text = works_text
+_card_text = card_text
+_n_anchors = n_anchors
 
 
 def _work_ref(work: dict[str, Any], differences: dict[str, str] | None = None) -> dict[str, Any]:
@@ -619,7 +679,7 @@ def _explore_settings(
                 idem=f"{job_id}:budget",
             )
     return {
-        **_common_settings(s, params.depth),
+        **common_settings(s, params.depth),
         "hours": float(params.hours or cfg.explore.max_hours),
         "max_rounds": max(1, min(int(params.max_rounds or cfg.explore.max_rounds), MAX_ROUNDS_CAP)),
         "top_k": max(1, int(params.top_k or cfg.explore.top_k)),
@@ -638,7 +698,9 @@ def _explore_settings(
     }
 
 
-def _common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
+def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
+    """Settings every pipeline reads at its start (step ``*:settings``): depth, locale, currency,
+    venue targets, save threshold and the MVE ``constraints`` text."""
     cfg = s.workspace.config
     return {
         "depth": str(getattr(depth, "value", depth) or cfg.points.verify_depth),
@@ -653,6 +715,9 @@ def _common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
             f"Verification budget per point: {cfg.budget.per_point_verify:g} {cfg.budget.currency}."
         ),
     }
+
+
+_common_settings = common_settings
 
 
 def _panel(s: ExploreServices) -> list[dict[str, Any]]:
@@ -710,12 +775,15 @@ async def _kb_snippets(s: ExploreServices, text: str) -> str:
 
 async def _card_literature(s: ExploreServices, queries: list[str], limit: int) -> dict[str, Any]:
     try:
-        found = await cheap_novelty_candidates(s.literature, queries, per_query=5, limit=limit)
+        found = await cheap_novelty_candidates(
+            s.literature, queries, per_query=CARD_PER_QUERY, limit=limit, metered_searches=METERED_SEARCHES
+        )
     except LiteratureError as exc:
         return {"works": [], "outgoing": [], "errors": {"*": exc.code}}
     return {
-        "works": [_work_summary(w) for w in found.works],
+        "works": [work_summary(w) for w in found.works],
         "outgoing": list(found.outgoing_queries),
+        "queries": list(found.sent.values()),
         "errors": dict(found.errors),
     }
 
@@ -724,6 +792,8 @@ async def _scan_literature(s: ExploreServices, text: str, year_from: int) -> dic
     first = next((line.strip() for line in text.splitlines() if line.strip()), text)
     queries = build_queries(title=first[:300], problem=text[:2000], max_queries=3).queries
     sources = ["openalex"] if "openalex" in s.literature.enabled_sources else None
+    if sources is not None:
+        queries = queries[:METERED_SEARCHES]  # OpenAlex alone: a search costs 10 of 1000 daily credits
     collected: dict[str, Any] = {}
     outgoing: list[str] = []
     errors: dict[str, str] = {}
@@ -744,7 +814,7 @@ async def _scan_literature(s: ExploreServices, text: str, year_from: int) -> dic
         if len(chosen) >= SCAN_WORKS:
             break
         chosen.setdefault(w.key, w)
-    return {"works": [_work_summary(w) for w in chosen.values()], "queries": outgoing, "errors": errors}
+    return {"works": [work_summary(w) for w in chosen.values()], "queries": outgoing, "errors": errors}
 
 
 def _record_findings(
@@ -1463,7 +1533,7 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
             f"{name}:synthesis",
             "direction_clarifier",
             "direction_clarifier.scan_synthesis",
-            {"direction": text, "works": _works_text(works), "targets": targets},
+            {"direction": text, "works": works_text(works), "targets": targets},
             ScanSynthesis,
             "scan",
         ),
@@ -1610,7 +1680,7 @@ async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str) ->
             {
                 "direction": direction,
                 "idea": user.get("idea") or snap["problem"] or snap["title"],
-                "card": _card_text(snap),
+                "card": card_text(snap),
                 "papers": ", ".join(user.get("papers") or []) or "none",
                 "answers": answers,
             },
@@ -1679,25 +1749,20 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     s = run.s
     job = run.job_id if run.has_job else None
     depth = st["depth"]
-    queries = list(snap["queries"][:4])
-    queries += build_queries(
-        title=snap["title"], problem=snap["problem"], method=snap["method"], max_queries=3
-    ).queries
-    queries += [w["title"] for w in snap["closest"][:3]]
-    queries = list(dict.fromkeys(q for q in queries if q))
+    queries = verify_queries(snap)
     lit = await run.step(f"{tag}:lit", _card_literature, s, queries, VERIFY_WORKS)
     works = lit["works"]
     allowed = {w["key"] for w in works}
     by_key = {w["key"]: w for w in works}
     critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, snap["models"]))
-    card = _card_text(snap)
+    card = card_text(snap)
     screen_res = await run.llm(
         f"{tag}:screen",
         run.spec(
             f"{tag}:screen",
             "novelty_critic",
             "novelty_critic.screen",
-            {"card": card, "works": _works_text(works), "n_anchors": _n_anchors()},
+            {"card": card, "works": works_text(works), "n_anchors": n_anchors()},
             NoveltyScreen,
             "verify",
             point_id=pid,
@@ -1744,7 +1809,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                         {
                             "card": card,
                             "novelty": novelty_text,
-                            "works": _works_text(works),
+                            "works": works_text(works),
                             "constraints": st["constraints"],
                         },
                         JudgeScores,
@@ -1794,7 +1859,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                     "judge.reasoning_verify",
                     {
                         "card": card,
-                        "works": _works_text(works),
+                        "works": works_text(works),
                         "scores": ", ".join(f"{d}={scores_now[d]:.1f}" for d in _DIMS if d in scores_now)
                         or "none",
                         "novelty": novelty_text,
@@ -2088,9 +2153,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                     "novelty_critic",
                     "novelty_critic.screen",
                     {
-                        "card": _card_text(entry["card"]),
-                        "works": _works_text(lit["works"]),
-                        "n_anchors": _n_anchors(),
+                        "card": card_text(entry["card"]),
+                        "works": works_text(lit["works"]),
+                        "n_anchors": n_anchors(),
                     },
                     NoveltyScreen,
                     "screen",
@@ -2143,9 +2208,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                         "judge",
                         f"judge.score_v{j % 3 + 1}",
                         {
-                            "card": _card_text(entry["card"]),
+                            "card": card_text(entry["card"]),
                             "novelty": novelty_text,
-                            "works": _works_text(lit["works"]),
+                            "works": works_text(lit["works"]),
                             "constraints": st["constraints"],
                         },
                         JudgeScores,
@@ -2219,7 +2284,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                     ]
                 )
             ),
-            "search_queries": list(lit["outgoing"]),
+            # the queries as sent, without broadened retries (later lookups reuse them as the point's
+            # queries; the retries are in the job's findings / lookups)
+            "search_queries": list(lit.get("queries", lit["outgoing"])),
             "traces": [x for x in [entry["trace_id"], res["trace_id"]] if x],
         }
         created = await run.step(
@@ -2421,7 +2488,7 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
         start = await run.start()
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
-        st = dict(await run.step("verify:settings", _common_settings, s, params.depth))
+        st = dict(await run.step("verify:settings", common_settings, s, params.depth))
         run.acc.settings = st
         st["panel"] = await run.step("verify:panel", _panel, s)
         run.max_rounds = 1
@@ -2475,7 +2542,7 @@ async def scan_pipeline(ctx: JobContext, services: ExploreServices, params: Scan
         start = await run.start()
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
-        run.acc.settings = dict(await run.step("scan:settings", _common_settings, services, None))
+        run.acc.settings = dict(await run.step("scan:settings", common_settings, services, None))
         run.max_rounds = 1
         d = await run.step("scan:read", _read_direction, services)
         if not (d["text"] or "").strip() or not d["sha"]:
@@ -2516,7 +2583,7 @@ async def analyze_direction_pipeline(
         start = await run.start()
         if start.get("terminal"):
             return make(start["terminal"], "already_finished")
-        run.acc.settings = dict(await run.step("analyze:settings", _common_settings, services, None))
+        run.acc.settings = dict(await run.step("analyze:settings", common_settings, services, None))
         run.max_rounds = 1
         d = await run.step("analyze:read", _read_direction, services)
         if not (d["text"] or "").strip() or not d["sha"]:

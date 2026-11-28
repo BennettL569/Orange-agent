@@ -763,7 +763,9 @@ def _check_record(record: VerificationRecord | None, aliases: set[str]) -> None:
 
 
 def _same_metadata(item: dict[str, Any], work: Work) -> bool:
-    """``work`` still matches the stored item — title similarity ≥ 0.9, year ±1, compatible authors
+    """``work`` still matches the stored item — the citation gate's title and year rules
+    (:func:`~orange_core.literature.matching.check_candidate`: length-dependent title similarity, the
+    same content words up to spelling, year ±1 of a publication year) and compatible authors
     (:func:`~orange_core.literature.matching.authors_compatible`): a metadata refresh, not a
     different work."""
     old = csl_to_work(item)

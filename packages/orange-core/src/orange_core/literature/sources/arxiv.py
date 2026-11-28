@@ -86,6 +86,7 @@ def parse_atom(text: str, *, retrieved_at: datetime | None = None) -> tuple[list
                 title=entry.findtext("a:title", "", NS) or "",
                 authors=authors,
                 year=year,
+                years=[year] if year is not None else [],
                 venue=journal_ref or "arXiv",
                 type=WorkType.PREPRINT,
                 abstract=entry.findtext("a:summary", None, NS),

@@ -148,12 +148,14 @@ def work_from_openalex(record: Mapping[str, Any], *, retrieved_at: datetime | No
     )
     landing = primary.get("landing_page_url") if isinstance(primary, dict) else None
     flags = [rec[k] for k in ("is_retracted", "is_pulled") if isinstance(rec.get(k), bool)]
+    year = rec.get("publication_year") if isinstance(rec.get("publication_year"), int) else None
     retracted = None if not flags else any(flags)
     return Work(
         ids=ids,
         title=rec.get("title") or rec.get("display_name") or "",
         authors=authors,
-        year=rec.get("publication_year") if isinstance(rec.get("publication_year"), int) else None,
+        year=year,
+        years=[year] if year is not None else [],
         venue=venue,
         type=_work_type(rec.get("type"), primary),
         abstract=reconstruct_abstract(rec.get("abstract_inverted_index")),

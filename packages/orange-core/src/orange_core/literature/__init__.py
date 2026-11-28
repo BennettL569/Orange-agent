@@ -61,6 +61,7 @@ from orange_core.literature.queries import (
     QuerySet,
     build_queries,
     cheap_novelty_candidates,
+    query_signature,
 )
 from orange_core.literature.service import (
     IssueCode,
@@ -132,6 +133,7 @@ __all__ = [
     "offline_scope",
     "parse_identifier",
     "parse_key",
+    "query_signature",
     "reconstruct_abstract",
     "render_bibtex",
     "title_similarity",

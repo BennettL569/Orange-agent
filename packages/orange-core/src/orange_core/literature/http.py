@@ -13,6 +13,13 @@
   ``Retry-After`` (header or OpenAlex's
   ``retryAfter`` body field), at most ``max_retries`` times; a ``Retry-After`` longer than
   ``max_retry_after`` is not waited for (:class:`~orange_core.literature.errors.SourceRateLimited`).
+  A request may set its own ``request_timeout`` and ``retry_timeouts=False``: then a timeout — the client's
+  read / write / pool timeout (``httpx.TimeoutException`` other than ``ConnectTimeout``, which is a
+  network failure and retried) or the server's (504, or a 429/5xx whose body says it timed out, as
+  dblp's SPARQL endpoint answers "Operation timed out") — fails at once as
+  :class:`~orange_core.literature.errors.SourceUnavailable`: retrying a query the server could not
+  finish only multiplies the wait. Every timeout error carries ``details.timeout`` (also a retried
+  504 / 5xx timeout that finally fails).
 * **On-disk cache** (SQLite ``literature.sqlite`` under ``<workspace>/.orange-cache/http/`` or
   ``~/.orange/cache/http/``): key = method + URL + sorted query parameters (secrets such as ``api_key``
   and contact addresses excluded), TTL per service, 404s cached for a day, HTML pages never cached.
@@ -66,6 +73,7 @@ from orange_core.paths import ensure_private_dir, home_paths
 
 __all__ = [
     "DEFAULT_TTL",
+    "HELPER_SERVICES",
     "NEGATIVE_TTL",
     "RATE_INTERVALS",
     "SECRET_PARAMS",
@@ -88,6 +96,10 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 SERVICES: tuple[str, ...] = ("openalex", "crossref", "arxiv", "dblp")
+#: Services that are not literature sources but answer questions about identifiers: ``doi`` is the DOI
+#: Foundation's registration-agency lookup (``https://doi.org/ra/<doi>``), asked only for a DOI that
+#: neither Crossref nor OpenAlex knows.
+HELPER_SERVICES: tuple[str, ...] = ("doi",)
 
 #: Minimum seconds between two requests of a bucket (process-wide).
 RATE_INTERVALS: dict[str, float] = {
@@ -98,6 +110,7 @@ RATE_INTERVALS: dict[str, float] = {
     "crossref_public": 1.0,  # public pool: 1 req/s
     "arxiv": 3.0,  # ToU: one request every three seconds
     "dblp": 1.0,  # SPARQL endpoint: no published policy, be gentle
+    "doi": 1.0,  # doi.org registration-agency lookups: rare, be gentle
 }
 
 #: Freshness of cached successful responses per service.
@@ -106,6 +119,7 @@ DEFAULT_TTL: dict[str, timedelta] = {
     "crossref": timedelta(days=30),
     "arxiv": timedelta(days=7),
     "dblp": timedelta(days=30),
+    "doi": timedelta(days=30),
 }
 #: Freshness of cached 404 ("no such work") responses.
 NEGATIVE_TTL = timedelta(days=1)
@@ -595,6 +609,23 @@ def _error_message(resp: httpx.Response) -> str:
     return str(body)[:300]
 
 
+_TIMEOUT_WORDS = ("timed out", "timeout", "time out", "time-out")
+
+
+def _is_server_timeout(resp: httpx.Response) -> bool:
+    """The server gave up on the request: 504, or a 429/5xx whose body says so (dblp/QLever answers an
+    over-long SPARQL query with 429 "Operation timed out"). A 429 with ``Retry-After`` is a rate limit."""
+    if resp.status_code == 504:
+        return True
+    if resp.status_code not in _RETRY_STATUSES or resp.headers.get("retry-after"):
+        return False
+    try:
+        text = resp.text[:2000].lower()
+    except (UnicodeDecodeError, LookupError):
+        return False
+    return any(w in text for w in _TIMEOUT_WORDS)
+
+
 def _is_anubis(resp: httpx.Response) -> bool:
     if "html" not in resp.headers.get("content-type", ""):
         return False
@@ -690,6 +721,8 @@ class LiteratureHttp:
         max_age: timedelta | None = None,
         cache: bool = True,
         expected_credits: int = 0,
+        request_timeout: float | None = None,
+        retry_timeouts: bool = True,
     ) -> HttpResponse:
         """Send (or serve from cache) one request.
 
@@ -700,8 +733,10 @@ class LiteratureHttp:
 
         ``ttl`` sets the freshness of the stored response (default per service); ``max_age`` refuses
         cached entries older than that (e.g. retraction checks want answers from the last day).
+        ``request_timeout`` (seconds) overrides the client's timeout for this request; ``retry_timeouts=False``
+        fails client and server timeouts at once instead of retrying them (module docstring).
         """
-        if service not in SERVICES:
+        if service not in SERVICES and service not in HELPER_SERVICES:
             raise ValueError(f"unknown literature service {service!r}")
         query: dict[str, Any] = {k: v for k, v in (params or {}).items() if v is not None}
         shown = public_url(url, query)
@@ -726,7 +761,18 @@ class LiteratureHttp:
                     details={"source": service, "remaining": remaining, "needed": expected_credits},
                 )
         limiter = self.limiters.get(bucket or self.bucket_for(service))
-        resp = await self._send(service, method, url, query, send_headers, limiter, account, shown)
+        resp = await self._send(
+            service,
+            method,
+            url,
+            query,
+            send_headers,
+            limiter,
+            account,
+            shown,
+            request_timeout=request_timeout,
+            retry_timeouts=retry_timeouts,
+        )
         result = HttpResponse(
             status=resp.status_code,
             content=resp.content,
@@ -751,14 +797,27 @@ class LiteratureHttp:
         limiter: RateLimiter,
         account: str,
         shown: str,
+        *,
+        request_timeout: float | None = None,
+        retry_timeouts: bool = True,
     ) -> httpx.Response:
         attempt = 0
+        extra: dict[str, Any] = {"timeout": request_timeout} if request_timeout is not None else {}
         while True:
             await limiter.acquire(self._sleep)
             try:
                 log.debug("literature request %s %s", method, shown)
-                resp = await self.client.request(method, url, params=params, headers=headers)
+                resp = await self.client.request(method, url, params=params, headers=headers, **extra)
             except httpx.RequestError as exc:  # transport, decoding (broken gzip), too many redirects
+                # a connect timeout is a transient network failure, not a query the server could not
+                # finish: it is retried like any transport error
+                if not retry_timeouts and isinstance(exc, httpx.TimeoutException) and not isinstance(
+                    exc, httpx.ConnectTimeout
+                ):
+                    raise SourceUnavailable(
+                        f"{service} timed out: {type(exc).__name__}",
+                        details={"source": service, "url": shown, "error": type(exc).__name__, "timeout": True},
+                    ) from exc
                 if attempt >= self.max_retries:
                     raise SourceUnavailable(
                         f"{service} unreachable: {type(exc).__name__}",
@@ -777,6 +836,9 @@ class LiteratureHttp:
                     details={"source": service, "url": shown, "account": account},
                 )
             if resp.status_code not in _RETRY_STATUSES:
+                return resp
+            if not retry_timeouts and _is_server_timeout(resp):
+                log.info("%s answered %s (server timeout); not retrying", service, resp.status_code)
                 return resp
             retry_after = _retry_after_of(resp)
             if attempt >= self.max_retries:
@@ -807,11 +869,18 @@ class LiteratureHttp:
             retry_after = _retry_after_of(resp)
             if retry_after is not None:
                 details["retry_after"] = retry_after
+            if retry_after is None and _is_server_timeout(resp):
+                # dblp's SPARQL endpoint reports a query it could not finish as 429 "Operation timed out"
+                details["timeout"] = True
+                raise SourceUnavailable(f"{service} timed out: {_error_message(resp)}", details=details)
             raise SourceRateLimited(f"{service} rate limit: {_error_message(resp)}", details=details)
         if status >= 500:
             retry_after = _retry_after_of(resp)
             if retry_after is not None:
                 details["retry_after"] = retry_after
+            if _is_server_timeout(resp):
+                details["timeout"] = True
+                raise SourceUnavailable(f"{service} timed out: {_error_message(resp)}", details=details)
             raise SourceUnavailable(f"{service} server error {status}", details=details)
         content_type = resp.headers.get("content-type", "").lower()
         if "html" in content_type and (200 <= status < 300 or status == 404):

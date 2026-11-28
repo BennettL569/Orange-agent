@@ -1,9 +1,11 @@
 """The few explore-pipeline helpers the evals reuse, in one place.
 
 The evals feed the LLM steps exactly what the verify pipeline feeds them (same card / works text,
-same novelty anchors, same constraints, same sanitising of the critic's output). Those helpers are
-module-private in :mod:`orange_core.explore.pipelines`; if one is renamed there, the local copy below
-keeps the evals running and ``uses_fallback`` tells the report.
+same novelty anchors, same constraints, same sanitising of the critic's output) and retrieve literature
+with the verify pipeline's own queries (:func:`verify_queries`). Those helpers are public in
+:mod:`orange_core.explore.pipelines` (``card_text``, ``works_text``, ``work_summary``, ``n_anchors``,
+``common_settings``, ``verify_queries``; the former private names are kept there as aliases). If one
+disappears, the local copy below keeps the evals running and ``uses_fallback`` tells the report.
 """
 
 from __future__ import annotations
@@ -12,17 +14,21 @@ from collections.abc import Sequence
 from typing import Any
 
 from orange_core.explore import pipelines as _p
+from orange_core.literature import build_queries
 from orange_core.points.scoring import ANCHORS
 from orange_core.shared_types import Dimension
 
 __all__ = [
+    "CARD_PER_QUERY",
     "CARD_WORKS",
+    "METERED_SEARCHES",
     "VERIFY_WORKS",
     "card_text",
     "constraints_text",
     "n_anchors",
     "sanitize_screen",
     "uses_fallback",
+    "verify_queries",
     "work_summary",
     "works_text",
 ]
@@ -31,17 +37,22 @@ uses_fallback: list[str] = []
 
 VERIFY_WORKS: int = int(getattr(_p, "VERIFY_WORKS", 15))
 CARD_WORKS: int = int(getattr(_p, "CARD_WORKS", 10))
+#: Searches per literature lookup sent to credit-metered services (OpenAlex), as in the pipeline.
+METERED_SEARCHES: int = int(getattr(_p, "METERED_SEARCHES", 2))
+#: Works each source returns per query of a verification lookup, as in the pipeline.
+CARD_PER_QUERY: int = int(getattr(_p, "CARD_PER_QUERY", 5))
 
 
 def _get(name: str) -> Any:
-    fn = getattr(_p, name, None)
+    """The public helper ``name`` of the pipeline module (or its former private ``_name``)."""
+    fn = getattr(_p, name, None) or getattr(_p, f"_{name}", None)
     if fn is None and name not in uses_fallback:
         uses_fallback.append(name)
     return fn
 
 
 def card_text(card: dict[str, Any]) -> str:
-    fn = _get("_card_text")
+    fn = _get("card_text")
     if fn is not None:
         return str(fn(card))
     parts = [
@@ -59,7 +70,7 @@ def card_text(card: dict[str, Any]) -> str:
 
 
 def work_summary(work: Any) -> dict[str, Any]:
-    fn = _get("_work_summary")
+    fn = _get("work_summary")
     if fn is not None:
         return dict(fn(work))
     return {
@@ -74,7 +85,7 @@ def work_summary(work: Any) -> dict[str, Any]:
 
 
 def works_text(works: Sequence[dict[str, Any]]) -> str:
-    fn = _get("_works_text")
+    fn = _get("works_text")
     if fn is not None:
         return str(fn(works))
     if not works:
@@ -90,20 +101,36 @@ def works_text(works: Sequence[dict[str, Any]]) -> str:
 
 
 def n_anchors() -> str:
-    fn = _get("_n_anchors")
+    fn = _get("n_anchors")
     if fn is not None:
         return str(fn())
     return "\n".join(f"- {i}: {text}" for i, text in enumerate(ANCHORS[Dimension.N]))
 
 
 def constraints_text(services: Any) -> str:
-    fn = _get("_common_settings")
+    fn = _get("common_settings")
     if fn is not None:
         return str(fn(services, None)["constraints"])
     cfg = services.workspace.config
     return (
         f"Minimal verification experiment limits: at most {cfg.mve.wall_clock_hours:g} h wall-clock, "
         f"{cfg.mve.gpu_hours:g} GPU-hours; public data subsets or synthetic data only."
+    )
+
+
+def verify_queries(card: dict[str, Any]) -> list[str]:
+    """The literature queries the verify pipeline sends for a point card (no explorer queries, no
+    known closest works for an eval item)."""
+    fn = _get("verify_queries")
+    if fn is not None:
+        return list(fn(card))
+    return list(
+        build_queries(
+            title=card.get("title"),
+            problem=card.get("problem"),
+            method=card.get("method"),
+            claimed_delta=card.get("claimed_delta"),
+        ).queries
     )
 
 

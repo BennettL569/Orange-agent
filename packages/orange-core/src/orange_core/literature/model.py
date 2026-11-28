@@ -286,6 +286,20 @@ class Work(BaseModel):
     title: str
     authors: list[Author] = Field(default_factory=list)
     year: int | None = None
+    """Preferred publication year (the record's own; after a merge, the preferred service's)."""
+    years: list[int] = Field(default_factory=list)
+    """Every publication year the services report for this work, ascending: Crossref issued / print /
+    online-first / posted / event dates (and the year in an event name such as IJCNN'91), OpenAlex
+    ``publication_year``, dblp year, arXiv first version. Not DOI registration dates, and not a
+    Crossref ``published-online`` date years after the print one (back-file digitisation). Empty when no
+    service gave a dated publication (``year`` may then come from a weaker source)."""
+    dated_years: list[int] = Field(default_factory=list)
+    """The subset of :attr:`years` that a registry dates the *published version* with: Crossref issued /
+    print / online-first / event years of a non-preprint record and dblp's year of a non-preprint
+    record — not arXiv versions, Crossref ``posted`` dates or OpenAlex's ``publication_year`` (which
+    may be a preprint's or a digitisation year). The earliest of them bounds the other years: a year
+    reported more than :data:`~orange_core.literature.matching.MAX_YEAR_SPREAD` years later is not
+    accepted as the work's year (:func:`~orange_core.literature.matching.publication_years`)."""
     venue: str | None = None
     """Venue name (journal / proceedings / ``arXiv``); for OpenAlex the primary location's source."""
     type: WorkType | None = None
@@ -319,11 +333,22 @@ class Work(BaseModel):
             return WorkType.OTHER
         return v
 
+    @field_validator("years", "dated_years", mode="before")
+    @classmethod
+    def _years(cls, v: Any) -> Any:
+        if isinstance(v, list | tuple | set):
+            return sorted({int(y) for y in v if isinstance(y, int) and not isinstance(y, bool)})
+        return v
+
     @model_validator(mode="after")
     def _needs_identifier(self) -> Work:
         if self.ids.key() is None:
             raise ValueError("a Work needs at least one identifier (doi, arxiv, openalex or dblp)")
         return self
+
+    def known_years(self) -> list[int]:
+        """``years`` plus ``year``, ascending (what the citation gate compares a claimed year with)."""
+        return sorted({*self.years, *([self.year] if self.year is not None else [])})
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -426,6 +451,10 @@ def merge_works(works: Sequence[Work]) -> Work:
         title=_first(w.title for w in ordered) or ordered[0].title,
         authors=authors,
         year=_first(w.year for w in ordered),
+        # a service record with a year but no ``years`` has only a weak year (Crossref: the DOI
+        # registration date): it stays the record's display year but is not a publication year
+        years=sorted({y for w in ordered for y in (w.years if w.years or w.sources_seen else w.known_years())}),
+        dated_years=sorted({y for w in ordered for y in w.dated_years}),
         venue=venue,
         type=_merged_type(ordered),
         abstract=abstract,

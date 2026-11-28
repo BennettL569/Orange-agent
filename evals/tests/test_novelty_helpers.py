@@ -54,10 +54,13 @@ def test_is_source_by_alias_or_title() -> None:
 
 
 def test_idea_queries_follow_the_verify_pipeline() -> None:
+    from orange_core.explore import pipelines
+
     item = load_set("novelty-prior").items[0]
     queries = idea_queries(item)
-    assert 1 <= len(queries) <= 3
-    assert all(len(q.split()) <= 8 for q in queries)
+    assert queries == pipelines.verify_queries(item.idea.as_card())
+    assert 2 <= len(queries) <= pipelines.VERIFY_QUERIES
+    assert all(len(q.split()) <= 4 for q in queries)  # short queries, not one all-terms list
 
 
 async def test_published_before_uses_year_arxiv_month_then_openalex() -> None:

@@ -101,6 +101,10 @@ async def test_verify_reference_by_doi(
         router.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
             return_value=httpx.Response(404, text="Resource not found.")
         )
+        # a DOI neither service knows: doi.org says which registration agency holds it (none here)
+        router.get(url__regex=r"https://doi\.org/ra/.+").mock(
+            return_value=httpx.Response(200, json=[{"DOI": "10.9999/hallucinated", "status": "DOI does not exist"}])
+        )
         ok = await tools.verify_reference(
             ctx,
             title="Deep residual learning for image recognition",

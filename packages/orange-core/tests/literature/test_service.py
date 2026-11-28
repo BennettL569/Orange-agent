@@ -33,6 +33,13 @@ OA = "https://api.openalex.org/works"
 OA_ONE = r"https://api\.openalex\.org/works/.+"
 CR = "https://api.crossref.org/works"
 CR_ONE = r"https://api\.crossref\.org/works/.+"
+RA = r"https://doi\.org/ra/.+"
+
+
+def _ra(agency: str | None = None) -> httpx.Response:
+    """doi.org's registration-agency answer: the agency, or "DOI does not exist"."""
+    entry = {"DOI": "10.x/y", "RA": agency} if agency else {"DOI": "10.x/y", "status": "DOI does not exist"}
+    return httpx.Response(200, json=[entry])
 AX = "https://export.arxiv.org/api/query"
 DB = "https://sparql.dblp.org/sparql"
 
@@ -55,8 +62,13 @@ def cvpr_message(**updates: Any) -> dict[str, Any]:
     return {"status": "ok", "message-type": "work", "message": {**item, **updates}}
 
 
-def service(tmp_path: Path, mode: str = "keywords_only", sources: list[str] | None = None, **kw: Any) -> LiteratureService:
-    section = LiteratureSection(external_search=mode, **({"sources": sources} if sources else {}))  # type: ignore[arg-type]
+def service(
+    tmp_path: Path, mode: str = "keywords_only", sources: list[str] | None = None, *, dblp_search: bool = False, **kw: Any
+) -> LiteratureService:
+    extra: dict[str, Any] = {"sources": sources} if sources else {}
+    if dblp_search:
+        extra["dblp_keyword_search"] = True  # an orange.toml key of [literature] (extra keys are kept)
+    section = LiteratureSection(external_search=mode, **extra)  # type: ignore[arg-type]
     return LiteratureService(make_test_http(tmp_path, max_retries=kw.pop("max_retries", 0), **kw), section)
 
 
@@ -151,7 +163,7 @@ def test_create_for_workspace(workspace, secret_store) -> None:  # type: ignore[
 @respx.mock
 async def test_search_merges_and_deduplicates_across_sources(tmp_path: Path) -> None:
     mock_search_endpoints(respx.mock)
-    res = await service(tmp_path).search(IDEA, limit=20)
+    res = await service(tmp_path, dblp_search=True).search(IDEA, limit=20)
     keys = [w.key for w in res]
     assert len(res) == 6 and len(set(keys)) == 6
     assert set(keys) == {
@@ -180,7 +192,7 @@ async def test_search_merges_and_deduplicates_across_sources(tmp_path: Path) -> 
 @respx.mock
 async def test_keywords_only_reduces_query_before_sending(tmp_path: Path) -> None:
     routes = mock_search_endpoints(respx.mock)
-    res = await service(tmp_path).search(IDEA)
+    res = await service(tmp_path, dblp_search=True).search(IDEA)
     expected = keywords_only(IDEA)
     assert expected == "method retrieval augmented generation large language models"
     assert res.outgoing_query == expected and res.privacy_mode == "keywords_only"
@@ -231,9 +243,9 @@ async def test_off_mode_never_touches_the_network(tmp_path: Path) -> None:
     assert set(res.source_errors.values()) == {"literature.offline_miss"}
     assert all(r.call_count == 0 for r in routes.values())
     # a keywords_only search fills the cache; "off" then answers from it without new requests
-    await service(tmp_path).search(IDEA)
+    await service(tmp_path, dblp_search=True).search(IDEA)
     calls = sum(r.call_count for r in routes.values())
-    res2 = await service(tmp_path, "off").search(IDEA)
+    res2 = await service(tmp_path, "off", dblp_search=True).search(IDEA)
     assert len(res2) == 6 and sum(r.call_count for r in routes.values()) == calls
     assert all(r.from_cache for r in res2.requests)
 
@@ -263,7 +275,25 @@ async def test_all_sources_failing_raises(tmp_path: Path) -> None:
         route.mock(return_value=httpx.Response(503))
     with pytest.raises(SourceUnavailable) as info:
         await service(tmp_path).search(IDEA)
-    assert set(info.value.details["errors"]) == {"openalex", "crossref", "arxiv", "dblp"}
+    assert set(info.value.details["errors"]) == {"openalex", "crossref", "arxiv"}  # dblp: not searched
+
+
+@respx.mock
+async def test_dblp_keyword_search_is_off_by_default_but_configurable(tmp_path: Path) -> None:
+    """dblp's SPARQL endpoint times out on multi-term title scans (finding 4): keyword searches leave
+    it out unless ``[literature] dblp_keyword_search = true``; title lookups still use it."""
+    routes = mock_search_endpoints(respx.mock)
+    svc = service(tmp_path)
+    assert svc.enabled_sources == ["openalex", "crossref", "arxiv", "dblp"]
+    assert svc.keyword_sources == ["openalex", "crossref", "arxiv"]
+    res = await svc.search(IDEA)
+    assert {r.source for r in res.requests} == {"openalex", "crossref", "arxiv"}
+    assert routes["dblp"].call_count == 0
+    on = service(tmp_path / "on", dblp_search=True)
+    assert on.settings.dblp_keyword_search and "dblp" in on.keyword_sources
+    explicit = await svc.search(IDEA, sources=["dblp"])  # a caller may still ask for dblp
+    assert [r.source for r in explicit.requests] == ["dblp"] and routes["dblp"].call_count > 0
+    assert LiteratureSettings.resolve(LiteratureSection()).dblp_keyword_search is False
 
 
 class _BrokenSource:
@@ -417,6 +447,7 @@ async def test_verify_by_doi_metadata_mismatch(tmp_path: Path, claim: dict, code
 async def test_verify_doi_not_found_or_invalid(tmp_path: Path) -> None:
     respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(404))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
+    respx.get(url__regex=RA).mock(return_value=_ra())
     svc = service(tmp_path)
     r = await svc.verify_reference(doi="10.9999/hallucinated")
     assert not r.exists and not r.verified
@@ -431,6 +462,7 @@ async def test_verify_doi_not_found_or_invalid(tmp_path: Path) -> None:
 async def test_verify_wrong_doi_but_real_title_is_still_blocked(tmp_path: Path) -> None:
     respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(404))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
+    respx.get(url__regex=RA).mock(return_value=_ra())
     respx.get(DB).mock(side_effect=dblp_handler())
     r = await service(tmp_path).verify_reference(
         title="Attention is all you need", doi="10.9999/wrong", authors=["Vaswani"], year=2017
@@ -650,11 +682,38 @@ async def test_verify_records_every_lookup_for_provenance(tmp_path: Path) -> Non
 async def test_verify_identifier_lookups_are_recorded(tmp_path: Path) -> None:
     respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(404))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
+    ra = respx.get(url__regex=RA).mock(return_value=_ra())
     r = await service(tmp_path).verify_reference(doi="10.9999/hallucinated")
     assert [(q.source, q.query, q.count) for q in r.lookups] == [
         ("openalex", "doi:10.9999/hallucinated", 0),
         ("crossref", "doi:10.9999/hallucinated", 0),
+        ("doi", "ra:10.9999/hallucinated", 0),  # only because neither service knows the DOI
     ]
+    assert ra.calls[0].request.headers["user-agent"].startswith("Orange-research-agent/")
+    assert "mailto" not in ra.calls[0].request.headers["user-agent"]
+
+
+@respx.mock
+async def test_a_doi_of_another_registration_agency_is_unverifiable_not_fabricated(tmp_path: Path) -> None:
+    """A DOI that neither Crossref nor OpenAlex knows but doi.org resolves (CNKI, JaLC, mEDRA …) is not
+    evidence of a fabrication: a distinct blocking issue, which the evals count as inconclusive."""
+    respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(404))
+    respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
+    respx.get(url__regex=RA).mock(return_value=_ra("CNKI"))
+    r = await service(tmp_path).verify_reference(doi="10.12345/j.issn.1000-0000.2020.01.001", year=2020)
+    assert not r.exists and not r.verified
+    assert [(i.code, i.blocking, i.details.get("agency")) for i in r.issues] == [
+        (IssueCode.UNVERIFIABLE_REGISTRY, True, "CNKI")
+    ]
+    assert "CNKI" in r.issues[0].message("en") and "CNKI" in r.issues[0].message("zh-CN")
+    # Crossref itself as the agency (or a failing lookup) leaves the answer at "not found"
+    respx.get(url__regex=RA).mock(return_value=_ra("Crossref"))
+    r2 = await service(tmp_path / "2").verify_reference(doi="10.12345/other")
+    assert [i.code for i in r2.issues] == [IssueCode.NOT_FOUND]
+    respx.get(url__regex=RA).mock(return_value=httpx.Response(503))
+    r3 = await service(tmp_path / "3").verify_reference(doi="10.12345/third")
+    assert [i.code for i in r3.issues] == [IssueCode.NOT_FOUND]
+    assert r3.lookups[-1].source == "doi" and r3.lookups[-1].error
 
 
 @respx.mock

@@ -424,6 +424,9 @@ def test_update_with_same_key_but_different_metadata_resets_verification(lib: Li
     assert not lib.update("vaswani2017attention", work=W(year=2001)).verified
     lib.update("vaswani2017attention", work=W(), verification=verified(W()))
     assert not lib.update("vaswani2017attention", work=W(title="Attention Is Not All You Need At All")).verified
+    # a refresh that only changes spelling (British / American, plural) is still the same work
+    lib.update("vaswani2017attention", work=W(), verification=verified(W()))
+    assert lib.update("vaswani2017attention", work=W(title="Attentions Is All You Need")).verified
 
 
 def test_verification_of_another_work_is_refused(lib: Library) -> None:

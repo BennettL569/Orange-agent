@@ -11,6 +11,7 @@ from orange_core.literature.identifiers import KeyScheme
 from orange_core.literature.model import WorkType
 from orange_core.literature.sources.dblp import (
     DBLP_SPARQL,
+    DBLP_TIMEOUT,
     MAX_DESCRIBE,
     DblpSource,
     describe_query,
@@ -269,13 +270,58 @@ async def test_anubis_wall_is_reported_not_solved(tmp_path: Path) -> None:
 
 
 @respx.mock
-async def test_query_timeout_429_is_rate_limited(tmp_path: Path) -> None:
+async def test_server_timeout_429_fails_at_once_without_retries(tmp_path: Path) -> None:
+    """QLever answers a query it could not finish with 429 "Operation timed out" after ~30 s: that is a
+    timeout, not a rate limit, and retrying it only multiplies the wait (finding 4 of the v0 evals)."""
+    body = {"exception": "Operation timed out. Last operation: Sort (internal order) on ?p ?title ?year"}
+    route = respx.get(DBLP_SPARQL).mock(return_value=httpx.Response(429, json=body))
+    with pytest.raises(SourceUnavailable) as err:
+        await DblpSource(make_test_http(tmp_path, max_retries=3)).lookup_title("Attention")
+    assert route.call_count == 1
+    assert err.value.details["timeout"] is True and err.value.code == "literature.source_unavailable"
+
+
+@respx.mock
+async def test_client_timeout_is_not_retried_and_requests_carry_a_short_timeout(tmp_path: Path) -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions.get("timeout") or {})
+        raise httpx.ReadTimeout("slow", request=request)
+
+    route = respx.get(DBLP_SPARQL).mock(side_effect=handler)
+    with pytest.raises(SourceUnavailable) as err:
+        await DblpSource(make_test_http(tmp_path, max_retries=3)).lookup_title("Attention")
+    assert route.call_count == 1
+    assert err.value.details == {**err.value.details, "timeout": True, "error": "ReadTimeout"}
+    assert seen[0].get("read") == DBLP_TIMEOUT == 10.0
+
+
+@respx.mock
+async def test_connection_errors_are_still_retried(tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectError("reset", request=request)
+        return two_step("dblp.sparql.title_lookup.json")(request)
+
+    respx.get(DBLP_SPARQL).mock(side_effect=handler)
+    works = await DblpSource(make_test_http(tmp_path, max_retries=3)).lookup_title("Attention is all you need")
+    assert works and calls["n"] == 3  # failed find, retried find, describe
+
+
+@respx.mock
+async def test_rate_limit_with_retry_after_is_still_a_rate_limit(tmp_path: Path) -> None:
     from orange_core.literature.errors import SourceRateLimited
 
-    body = {"exception": "Operation timed out. Last operation: Sort (internal order) on ?p ?title ?year"}
-    respx.get(DBLP_SPARQL).mock(return_value=httpx.Response(429, json=body))
+    route = respx.get(DBLP_SPARQL).mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "120"}, text="slow down, timeout")
+    )
     with pytest.raises(SourceRateLimited):
-        await DblpSource(make_test_http(tmp_path, max_retries=0)).lookup_title("Attention")
+        await DblpSource(make_test_http(tmp_path, max_retries=3)).lookup_title("Attention")
+    assert route.call_count == 1  # Retry-After beyond max_retry_after: not waited for
 
 
 @respx.mock

@@ -47,7 +47,7 @@ def fake(**kw) -> FakeLiteratureService:  # type: ignore[no-untyped-def]
 
 
 async def test_search_uses_privacy_reduction_and_merges() -> None:
-    svc = fake()
+    svc = fake(config=LiteratureSection(dblp_keyword_search=True))
     res = await svc.search("We propose a novel retrieval-augmented generation method for NLP tasks")
     assert res.outgoing_query == "retrieval-augmented generation method nlp tasks"
     assert res.privacy_mode == "keywords_only"

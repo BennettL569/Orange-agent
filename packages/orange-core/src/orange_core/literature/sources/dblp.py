@@ -15,6 +15,13 @@ Every lookup is two small queries (verified live 2026-11-27):
 
 Exact-title equality is brittle (case, punctuation), so title lookups filter on the longest plain
 segment of the title and the caller fuzzy-matches in Python.
+
+**Only where it is fast.** Every request has a short timeout (:data:`DBLP_TIMEOUT`, 10 s) and a
+timeout — ours, or the endpoint's 429 "Operation timed out" — is never retried. Title lookups (one
+long needle, or a few long words, with a year range) answer in seconds. Keyword search over titles
+(several short ``CONTAINS`` terms, no year) makes QLever scan everything and time out after ~30 s
+(re-checked 2026-11-28), so :class:`~orange_core.literature.service.LiteratureService` leaves dblp
+out of keyword searches unless ``[literature] dblp_keyword_search = true``.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ from orange_core.literature.sources.base import SourceSearch
 
 __all__ = [
     "DBLP_SPARQL",
+    "DBLP_TIMEOUT",
     "DblpSource",
     "describe_query",
     "keyword_query",
@@ -50,6 +58,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 DBLP_SPARQL = "https://sparql.dblp.org/sparql"
+#: Seconds a dblp SPARQL request may take; timeouts are not retried (module docstring).
+DBLP_TIMEOUT = 10.0
 _ACCEPT = {"Accept": "application/sparql-results+json"}
 _REC_PREFIX = "https://dblp.org/rec/"
 _SCHEMA = "https://dblp.org/rdf/schema#"
@@ -234,11 +244,15 @@ def _work(
     authors: Sequence[str] = (),
     retrieved_at: datetime | None = None,
 ) -> Work:
+    preprint = type_name == "Informal" or key.startswith("journals/corr/")
     return Work(
         ids=WorkIds(dblp=key, doi=doi, arxiv=_arxiv_of(key, ee)),
         title=_strip_period(title),
         authors=[Author.parse(name) for name in authors if name.strip()],
         year=year,
+        years=[year] if year is not None else [],
+        # dblp dates a venue's records by the venue's year; its CoRR records are preprints
+        dated_years=[year] if year is not None and not preprint else [],
         venue=venue,
         type=_TYPES.get(type_name, WorkType.OTHER) if type_name else None,
         url=ee or f"{_REC_PREFIX}{key}",
@@ -328,12 +342,22 @@ class DblpSource:
     name = "dblp"
     schemes = frozenset({KeyScheme.DBLP})
 
-    def __init__(self, http: LiteratureHttp, *, endpoint: str = DBLP_SPARQL) -> None:
+    def __init__(
+        self, http: LiteratureHttp, *, endpoint: str = DBLP_SPARQL, timeout: float = DBLP_TIMEOUT
+    ) -> None:
         self.http = http
         self.endpoint = endpoint
+        self.timeout = timeout
 
     async def _run(self, query: str) -> tuple[dict[str, Any], bool, datetime]:
-        resp = await self.http.request(self.name, self.endpoint, params={"query": query}, headers=_ACCEPT)
+        resp = await self.http.request(
+            self.name,
+            self.endpoint,
+            params={"query": query},
+            headers=_ACCEPT,
+            request_timeout=self.timeout,
+            retry_timeouts=False,
+        )
         if resp.status == 400:
             raise InvalidQuery("dblp rejected the SPARQL query", details={"source": self.name})
         if not resp.ok:

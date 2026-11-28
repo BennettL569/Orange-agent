@@ -208,6 +208,9 @@ async def test_update_point_verifies_closest_work(
     respx.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
         return_value=httpx.Response(404, text="Resource not found.")
     )
+    respx.get(url__regex=r"https://doi\.org/ra/.+").mock(  # registration agency of an unknown DOI
+        return_value=httpx.Response(200, json=[{"DOI": "10.9999/made-up", "status": "DOI does not exist"}])
+    )
     point = services.points.add_user_point("Residual idea")
     patch = PointPatch(
         closest_work=[

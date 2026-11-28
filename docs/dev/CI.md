@@ -26,14 +26,15 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | lint | `uv run --frozen ruff check .` | python | |
 | package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
 | i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
-| gate self-tests (license policy table, eval-gate decision) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test` | python | D12, §5.14 |
+| gate self-tests (license policy table, eval-gate decision, weekly-eval helper) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test` (`check_all.sh` does not run the last one yet) | python | D12, §5.14 |
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
 | web install | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
 | web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
 | web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
 | licenses (web deps) | `python3 scripts/check_licenses.py --only web` | web | D12 |
-| eval regression gate (fails only when worse than the base) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
+| eval regression gate (fails only when worse than the base; rule-based gates only, prompts not evaluated) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
+| weekly full eval (real models, live literature, monthly budget guard) | `python evals/run.py all --runtime real [--baseline …]` + `.github/scripts/evals_weekly.py` | evals-weekly (weekly, manual) | §5.14 |
 | slow tests (DBOS crash recovery P0-2, subprocess servers) | `uv run --frozen pytest -m "slow and not live"` | nightly | §5.14 |
 | next upstream pydantic-ai-slim + harness | trial lock + runtime contract tests (P0-3) | upstream-canary (weekly) | D2 |
 
@@ -65,16 +66,123 @@ after one repo-wide `ruff format` commit.
     3. a set that ran on the base and errors or disappears on the PR;
     4. no PR summary although the base produced one (the PR broke the harness).
 
-    Gates that fail on the base too, sets without gold data or fixtures, and new sets or gates are
-    listed as warnings, not enforced. Without a baseline (base has no harness, can't be installed, or
-    produced no summary) nothing is enforced. The job summary always shows the PR's eval report and
-    the decision, also when the job fails. The demo runtime and recorded HTTP fixtures mean no LLM
-    calls, no network and no cost. State on 2026-11-27 (evals/ is still being built, so this changes):
-    `evals/run.py all` exits 1 on the working tree because `citation-fake` `detection_rate` is 0.972
-    (gate 1.0) and `novelty-prior` / `novelty-fresh` have no recorded HTTP fixtures; `ask-or-not` and
-    `score-stability` run (LLM metrics are informational under the demo runtime) and `provenance` is
-    skipped until M1b. Once that state is on `main`, these are warnings on every gated PR, and the
-    gate blocks only PRs that make them worse.
+    Warnings, not enforced: gates that fail on the base too, sets that error on the base too, new sets
+    or gates, skipped sets, and every `baseline_not_compared` entry of the PR's `summary.json` (the
+    harness could not compare a set, because the gold-set version, the item sample or the literature
+    mode differs, or an LLM-judged metric got worse under the demo runtime). Without a baseline (base
+    has no harness, can't be installed, or produced no summary) nothing is enforced. The job summary
+    always shows the PR's eval report and the decision, also when the job fails.
+
+    **What the gate measures, and what not.** All three literature sets (`citation-fake`,
+    `novelty-prior`, `novelty-fresh`) replay recorded HTTP fixtures (`evals/fixtures/http/`), and the
+    LLM calls go to the scripted demo runtime: no network, no keys, no cost. The demo outputs don't
+    depend on prompt text, so the LLM-judged metrics (`novelty-fresh` `false_refutation_rate`,
+    `ask-or-not` `ask_recall`, the four `score-stability` spreads) are reported as `info` and are
+    **never compared with the base**. **A prompt change is therefore not evaluated by the PR gate.** It
+    still runs on prompt changes, because it checks that the pipelines and the harness still work.
+    What it enforces is the rule-based gates: the citation gate (`citation-fake` `detection_rate`,
+    `false_reject_rate`) and retrieval (`novelty-prior` `recall_at_10`). The PR's `summary.md` says so
+    at the top, and the decision repeats it in its notes. Prompts and model defaults are measured with real models:
+    `evals-weekly.yml` (below), dispatched on the PR branch if needed, or the manual small-sample run
+    in `evals/README.md`.
+
+    State on 2026-11-28 (`uv run python evals/run.py all --runtime demo --offline` on the working tree):
+    `citation-fake` passes both gates (detection 1.0, false reject 0.0); `novelty-prior` `recall_at_10`
+    is 0.2 (gate 0.8), so the harness exits 1; `novelty-fresh`, `ask-or-not` and `score-stability` run
+    with their gates as `info`; `provenance` is skipped until M1b. Once that state is on `main`, the
+    recall failure is a warning on every gated PR, and the gate blocks only PRs that make a rule-based
+    result worse.
+* **`workflows/evals-weekly.yml`**: the weekly full eval of §5.14 ("另外每周跑一次全量评测"),
+  Saturdays 02:17 UTC (10:17 Beijing), plus manual dispatch (input `dry_run`: check configuration,
+  keys and budget only). It runs `uv run --frozen python evals/run.py all --runtime real` against
+  the live literature APIs with the models configured below. This is the run that measures prompts
+  and model defaults. The decisions are made by `.github/scripts/evals_weekly.py`:
+  1. **Preflight.** The run's `~/.orange/config.toml` (a temporary `ORANGE_HOME`) comes from the
+     repository **variable** `ORANGE_EVALS_CONFIG_TOML`. The keys come from repository **secrets**
+     `ORANGE_SECRET_<ID>`. The run is **skipped, green, with a notice or warning** when the variable
+     is not set, when no key is set, or when a provider routed in `[models.roles]` / `[models.panels]`
+     has no key; nothing is installed and nothing is called. The job **fails** on a misconfiguration:
+     invalid TOML, a route to a provider that is undefined, disabled or `kind = "local"`, or a key id
+     the workflow doesn't pass. Roles the sets need but the config doesn't route
+     (`direction_clarifier`, `novelty_critic`, the `judge` panel) are warnings: the harness skips
+     those sets.
+  2. **Monthly eval budget guard** (§5.14 eval budget). It reads this workflow's earlier runs in the
+     current UTC month through the API (`actions: read`). Each run's `ledger.json` (artifact
+     `evals-weekly-summary`) holds what it spent. A run that started the paid step (artifact
+     `evals-weekly-started`) but left no ledger (cancelled, timed out) is charged the estimate. The
+     estimate is the larger of `ORANGE_EVALS_RUN_ESTIMATE_CNY` and the most expensive measured run
+     (this month or the baseline). The run starts only if spent + estimate ≤
+     `ORANGE_EVALS_MONTHLY_BUDGET_CNY`; otherwise it is skipped with a warning until next month. If
+     the earlier runs can't be read, the step fails and nothing runs (fail closed). LLM calls without
+     a catalog price are charged at least the estimate. Limits: the guard sees only this workflow's
+     runs, not real-model evals run by hand (pay those from the same budget). It also can't stop a
+     run mid-way: `evals/run.py` has no cost limit, so the eval step's 150-minute timeout is the only
+     bound on one run.
+  3. **Baseline and verdict.** `--baseline` is the newest archived `summary.json` of a full real run
+     on the default branch, with `--tolerance ORANGE_EVALS_TOLERANCE`. Runs dispatched on other
+     branches are compared with it but never become the baseline. The job is **red** when the run
+     produced no `summary.json`, a set errored (for example more than 10 % failed calls: a bad key or
+     an outage), or the harness reports a regression against the baseline. Failing absolute gates
+     (today `novelty-prior` recall) get `::error` annotations from the harness and appear in the job
+     summary, but they don't turn the run red. `baseline_not_compared` entries and skipped sets are
+     warnings.
+  4. **Archive.** Artifact `evals-weekly-summary` (90 days) holds `summary.json` (the next run's
+     baseline; `runtime_info` records the models) and `ledger.json` (calls, cost, charge). The job
+     summary is rendered from `summary.json`. `summary.md` and the per-set reports are not uploaded:
+     they quote gold items, including the fabricated references that must not leave `evals/`. Rerun
+     an item locally to see it.
+
+  Setup (repository settings → Secrets and variables → Actions):
+
+  * Variable `ORANGE_EVALS_CONFIG_TOML`: the whole `config.toml`. Use exact snapshot model ids from
+    `content/catalog/models.json`. There are no keys in it (Orange stores only key ids), and the job
+    summary prints its routing. Example, checked against `orange_core.models.routing` on 2026-11-28
+    (choose your own models):
+
+    ```toml
+    [providers.deepseek]
+    kind = "openai-compatible"
+    preset = "deepseek"
+
+    [providers.moonshot]
+    kind = "openai-compatible"
+    preset = "moonshot"
+
+    [providers.zai]
+    kind = "openai-compatible"
+    preset = "zai"
+
+    [models.roles]
+    direction_clarifier = "deepseek:deepseek-v4-flash"
+    novelty_critic = "zai:glm-5.1"
+    judge = "deepseek:deepseek-v4-pro"
+
+    [models.panels]
+    judge = ["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "zai:glm-5.1"]   # >= 3 models, >= 2 families
+    ```
+  * Secrets, one per provider used. The name is `ORANGE_SECRET_` plus the key id upper-cased
+    (Orange's default key id is the provider id; use the preset id as provider id). The workflow
+    passes exactly these names (the cloud presets of `content/catalog/providers.yaml`):
+    `ORANGE_SECRET_OPENAI`, `_ANTHROPIC`, `_GOOGLE`, `_DEEPSEEK`, `_MOONSHOT`, `_DASHSCOPE`, `_ZAI`,
+    `_MINIMAX`, `_VOLCENGINE`, `_SILICONFLOW`, `_OPENROUTER`, `_XAI`, `_MISTRAL`. Another provider id
+    or a custom `key_ref` needs a line in both secret lists of the workflow; the self-test checks that
+    the two lists match.
+  * Optional variables: `ORANGE_EVALS_MONTHLY_BUDGET_CNY` (default 300, the low end of §5.14's
+    300–800 RMB; 0 pauses the run), `ORANGE_EVALS_RUN_ESTIMATE_CNY` (default 30),
+    `ORANGE_EVALS_USD_TO_CNY` (default 7.2, as `[budget] usd_to_cny`), `ORANGE_EVALS_TOLERANCE`
+    (default 0.05, the sampling-noise allowance of `evals/README.md`).
+  * Check the setup with a manual run with `dry_run: true`.
+
+  Live literature: anonymous use (no contact address, no API key), under the rate limits of
+  `orange_core.literature.http` (arXiv 1 request per 3 s and so on). The concurrency group means one
+  run at a time, and a run is never retried automatically. A full run sends about the requests of a
+  fixture recording, roughly 430 OpenAlex credits (`evals/README.md`). Keyless OpenAlex allows 1000
+  credits per day per IP, and GitHub-hosted runners share IPs, so a run can still hit HTTP 429. Those
+  source errors show up in the set's notes and failed units, and a set with too many becomes `error`
+  (red). A full run makes about 100 LLM calls (the demo run's count). The first ledgers show what
+  that costs with the configured models, and from then on the estimate follows the most expensive
+  measured run. In a public repository GitHub disables the schedule after 60 days without
+  repository activity.
 * **`workflows/nightly.yml`**: daily 18:23 UTC (02:23 Beijing): slow tests on ubuntu. A manual
   dispatch with `live: true` also runs the `live` tests (`ORANGE_LIVE_TESTS=1`, real literature APIs,
   no LLM keys). Never scheduled against live services.
@@ -82,8 +190,8 @@ after one repo-wide `ruff format` commit.
 * **`dependabot.yml`**: monthly, grouped PR for the SHA-pinned GitHub Actions only, 7-day cooldown.
 
 Toolchain pins live in the workflow `env:` blocks: `UV_VERSION` (0.13.9) and `NODE_VERSION`
-(24.22.3), with `UV_VERSION` repeated in `nightly.yml` and `upstream-canary.yml`. `check_all.sh` reads
-them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
+(24.22.3), with `UV_VERSION` repeated in `nightly.yml`, `upstream-canary.yml` and
+`evals-weekly.yml`. `check_all.sh` reads them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
 `^22.22.2 || >=24.15.0`; older local Node 24 releases are outside that range.
 
 Required status checks (`python (ubuntu-latest)`, `python (macos-latest)`, `web`,
@@ -209,7 +317,7 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
      exact pins. For the general monthly refresh of everything else use `uv lock --upgrade`.
   4. Web: bump the exact versions in `web/*/package.json` to releases at least 7 days old, then
      `pnpm --dir web install`.
-  5. Toolchain: bump `UV_VERSION` / `NODE_VERSION` in the three workflows and `packageManager` in
+  5. Toolchain: bump `UV_VERSION` / `NODE_VERSION` in the workflows and `packageManager` in
      `web/package.json` under the same 7-day rule; merge the Dependabot actions PR.
   6. `uv sync --all-packages --frozen && scripts/check_all.sh --slow`, read the `uv.lock` diff and the
      license report, then merge.
@@ -228,8 +336,11 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
   their commit. Pinned on 2026-11-27: actions/checkout v7.0.1, astral-sh/setup-uv v10.3.3,
   actions/setup-node v7.1.0, pnpm/action-setup v6.1.1, actions/upload-artifact v7.0.2.
 * `permissions: contents: read` at workflow level; `persist-credentials: false` on every checkout; no
-  `pull_request_target`, no secrets, no untrusted `${{ }}` expansion inside `run:` (values go through
-  `env:`).
+  `pull_request_target`, no untrusted `${{ }}` expansion inside `run:` (values go through `env:`).
+  Secrets appear only in `evals-weekly.yml` (schedule / manual dispatch, never on pull requests):
+  their values go only into the env of the eval step. The preflight step gets only
+  `secrets.X != ''` booleans. `ORANGE_SECRETS_BACKEND=memory` and a temporary `ORANGE_HOME` keep the
+  keys out of files, and the job token is read-only (`contents: read`, `actions: read`).
 * The workflows pass `actionlint` (with shellcheck) and `zizmor --persona=pedantic` with no findings,
   and `scripts/check_all.sh` passes shellcheck:
 
@@ -240,14 +351,26 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
   ```
 
   actionlint runs shellcheck on the `run:` scripts only if `shellcheck` is on `PATH`, hence
-  `--with shellcheck-py`; without it the shell checks are skipped silently.
+  `--with shellcheck-py`; without it the shell checks are skipped silently. Checked again on
+  2026-11-28 with zizmor 1.33.1. The `auditor` persona adds 26 `secrets-outside-env` findings for
+  `evals-weekly.yml`, which are expected: the keys are repository secrets, as specified. To harden
+  this, move them into a GitHub environment (e.g. `evals`) restricted to the default branch, and add
+  `environment: evals` to the job.
 * Helper scripts under `.github/scripts/` are stdlib-only Python: `eval_gate.py` (regression-gate
-  decision) and `canary_relax_pins.py` (throwaway pin relaxation for the canary).
+  decision), `evals_weekly.py` (weekly eval: preflight, budget guard + baseline, report + ledger) and
+  `canary_relax_pins.py` (throwaway pin relaxation for the canary). `evals_weekly.py` talks to the
+  GitHub REST API (`GITHUB_API_URL`) with the job token, which never follows an artifact download's
+  redirect to blob storage.
 
 ## 6. Not covered yet
 
-* §5.14 nightly smoke test with a cheap real model and the weekly full eval: they need an LLM key as a
-  repository secret plus a monthly eval budget. Add them as a separate scheduled job that reads the key
-  from `ORANGE_SECRET_<ID>`.
+* §5.14 nightly smoke test with a cheap real model. The weekly full eval exists (`evals-weekly.yml`).
+  A smoke job could reuse its preflight and budget guard, with its own ledger artifact name.
+* A hard per-run cost cap: `evals/run.py` has no cost limit, so the budget guard decides only whether
+  a run starts. An option that stops a run at a given spend belongs to the eval harness (evals
+  owner).
+* Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
+  (it is compared with the last default-branch run), or run the small sample by hand
+  (`evals/README.md`).
 * Native Windows is M2 (§5.16), so there is no Windows CI leg. Python 3.11 compatibility (`requires-python >=3.11`)
   isn't exercised; add a 3.11 leg if 3.11 support matters.

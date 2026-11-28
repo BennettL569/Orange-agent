@@ -38,18 +38,9 @@ pytestmark = pytest.mark.skipif(
 
 #: item id -> the orange_core behaviour behind the failure (details: evals/README.md, "v0 baseline").
 KNOWN_ORANGE_CORE_FINDINGS: dict[str, str] = {
-    "cf-fake-033": (
-        "near-title fake accepted: 'Deep Residual Learning for Video Recognition' (He, Zhang, Ren, Sun, "
-        "2016) matches the CVPR 2016 'Image Recognition' paper with whole-title similarity 0.93 >= "
-        "orange_core.literature.matching.TITLE_THRESHOLD (0.9); one substituted content word in a "
-        "short title is not detected"
-    ),
-    "cf-real-018": (
-        "real reference rejected with year_mismatch: Kennedy & Eberhart, 'Particle swarm "
-        "optimization', ICNN'95, doi:10.1109/ICNN.1995.488968 -- Crossref has no issued date "
-        "(date-parts [[null]], event/container 'ICNN'95'), OpenAlex publication_year is 2002 "
-        "(IEEE Xplore digitisation), so the +-1 year rule rejects the correct 1995"
-    ),
+    # empty since 2026-11-28: cf-fake-033 (near-title fake accepted) and cf-real-018 (legacy proceedings
+    # year) were fixed in orange_core.literature.matching (content-word title rule, publication years
+    # from every service); see evals/README.md, "v0 baseline"
 }
 
 

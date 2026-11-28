@@ -145,7 +145,8 @@ class FakeLiteratureService(LiteratureService):
     lookups during :meth:`verify_reference` fuzzy-match the whole corpus (``check_candidate`` rules)
     and retraction status comes from ``Work.retracted`` (``None`` counts as checked and not
     retracted; failing both Crossref and OpenAlex makes it unknown, which blocks verification).
-    ``failures`` maps a source name to the error that source raises (to test degraded behaviour).
+    ``failures`` maps a source name to the error that source raises (to test degraded behaviour);
+    ``registries`` maps a DOI that no source knows to its registration agency (``CNKI`` …).
     """
 
     def __init__(
@@ -154,8 +155,10 @@ class FakeLiteratureService(LiteratureService):
         config: LiteratureSection | LiteratureSettings | None = None,
         *,
         failures: Mapping[str, LiteratureError] | None = None,
+        registries: Mapping[str, str] | None = None,
     ) -> None:
         self.works: list[Work] = list(works)
+        self.registries = {k.lower(): v for k, v in (registries or {}).items()}
         failures = dict(failures or {})
         self.corpus_sources = {
             name: CorpusSource(name, self.works, error=failures.get(name)) for name in SERVICES
@@ -193,6 +196,13 @@ class FakeLiteratureService(LiteratureService):
             [w for w in near[:3] if title_similarity(title, w.title) > 0.5],
             [],
         )
+
+    async def _registration_agency(self, doi: str, trace: list[SourceQuery] | None = None) -> str | None:
+        """``registries`` maps a DOI unknown to the corpus to its (non-Crossref) registration agency."""
+        agency = self.registries.get(doi.lower())
+        if agency is not None and trace is not None:
+            trace.append(SourceQuery(source="fake", query=f"ra:{doi}", count=1))
+        return agency
 
     async def _retraction_status(self, norm: str, trace: list[SourceQuery] | None = None) -> RetractionStatus:
         """The corpus is the truth: a corpus work is retracted iff ``Work.retracted is True``. Unknown

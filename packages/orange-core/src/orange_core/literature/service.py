@@ -14,7 +14,15 @@ idea — so it is sent verbatim only in ``full`` mode. In ``keywords_only`` mode
 :func:`~orange_core.literature.keywords.extract_keywords` of the title instead (Crossref
 ``query.bibliographic`` = keywords + claimed surnames + year, OpenAlex ``search.title`` = keywords,
 arXiv ``ti:"k1" AND ti:"k2" …``, dblp: titles containing the longest keywords); the candidates that
-come back are still checked locally against the full claimed title (similarity ≥ 0.9).
+come back are still checked locally against the full claimed title (the title rule of
+:mod:`~orange_core.literature.matching`: length-dependent similarity and the same content words).
+
+Keyword exposure of a novelty lookup (the explore pipeline's quick verification,
+:func:`~orange_core.literature.queries.build_queries`): up to six short queries of the idea's most
+specific terms — title, problem, method **and claimed delta** — plus the explorer's own queries and
+broadened retries (subsets of queries already sent), i.e. some 20 distinct keywords per idea, each
+service receiving the same keywords. A DOI that neither Crossref nor OpenAlex knows is also sent to
+``doi.org`` (registration agency lookup, generic user agent, no contact address).
 
 The exact outgoing query is part of every :class:`SearchResults` (``outgoing_query`` and the per-source
 ``requests``) and every :class:`VerificationResult` (``lookups``) for the provenance log — including
@@ -30,6 +38,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, Field
@@ -46,7 +55,14 @@ from orange_core.literature.errors import (
     PrivacyRestricted,
     SourceUnavailable,
 )
-from orange_core.literature.http import SERVICES, LiteratureHttp, RateLimiterRegistry, Sleep, offline_scope
+from orange_core.literature.http import (
+    SERVICES,
+    LiteratureHttp,
+    RateLimiterRegistry,
+    Sleep,
+    offline_scope,
+    user_agent,
+)
 from orange_core.literature.identifiers import (
     KeyScheme,
     is_arxiv_doi,
@@ -57,7 +73,13 @@ from orange_core.literature.identifiers import (
     parse_identifier,
 )
 from orange_core.literature.keywords import extract_keywords, keywords_only, normalize_query
-from orange_core.literature.matching import CandidateCheck, check_candidate, group_duplicates, same_work
+from orange_core.literature.matching import (
+    CandidateCheck,
+    check_candidate,
+    group_duplicates,
+    is_spelling_variant,
+    same_work,
+)
 from orange_core.literature.model import Author, RetractionNotice, RetractionStatus, Work, merge_works
 from orange_core.literature.sources.arxiv import ArxivSource, title_search_query, title_terms_query
 from orange_core.literature.sources.base import LiteratureSource, SourceSearch
@@ -103,6 +125,9 @@ _AUTHORITATIVE: dict[KeyScheme, str] = {
 }
 
 
+#: The DOI Foundation's registration-agency lookup (``GET <url>/<doi>`` → ``[{"DOI", "RA"}]``).
+DOI_RA_URL = "https://doi.org/ra"
+
 # ============================================================================================
 # settings
 # ============================================================================================
@@ -118,6 +143,10 @@ class LiteratureSettings(BaseModel):
     """User's contact e-mail for polite pools (never invented)."""
     openalex_key_ref: str | None = None
     """Secret-store id of the OpenAlex API key (from an ``[apis.<id>]`` entry with ``kind = "openalex"``)."""
+    dblp_keyword_search: bool = False
+    """Include dblp in keyword searches that name no sources (``[literature] dblp_keyword_search``).
+    Off by default: dblp's SPARQL endpoint times out on multi-term title scans (see
+    :mod:`~orange_core.literature.sources.dblp`); title and key lookups use dblp regardless."""
 
     @classmethod
     def resolve(
@@ -138,12 +167,36 @@ class LiteratureSettings(BaseModel):
                 key_ref = api.key_ref
             if mailto is None and api.mailto and kind in ("crossref", "openalex", "unpaywall"):
                 mailto = api.mailto
+        extra = section.model_extra or {}
         return cls(
             sources=[s for s in sources if s not in disabled],
             external_search=section.external_search,
             mailto=mailto,
             openalex_key_ref=key_ref,
+            dblp_keyword_search=_setting_flag(
+                getattr(section, "dblp_keyword_search", None)
+                if "dblp_keyword_search" not in extra
+                else extra.get("dblp_keyword_search"),
+                "dblp_keyword_search",
+            ),
         )
+
+
+_TRUE = frozenset({"true", "yes", "on", "1"})
+_FALSE = frozenset({"false", "no", "off", "0", ""})
+
+
+def _setting_flag(value: Any, name: str) -> bool:
+    """A boolean ``[literature]`` setting that may arrive as a string (``orange config set``, PATCH JSON);
+    an unreadable value counts as ``False`` and is logged."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in _TRUE | _FALSE:
+        return value.strip().lower() in _TRUE
+    if isinstance(value, int):
+        return value != 0
+    log.warning("[literature] %s = %r is not a boolean; using false", name, value)
+    return False
 
 
 # ============================================================================================
@@ -178,6 +231,8 @@ class SearchResults(BaseModel):
     semantic: bool = False
     works: list[Work] = Field(default_factory=list)
     requests: list[SourceQuery] = Field(default_factory=list)
+    ranks: dict[str, dict[str, int]] = Field(default_factory=dict)
+    """Work key → source → 0-based rank of the work in that source's answer (for rank fusion)."""
     searched_at: datetime = Field(default_factory=utcnow)
 
     def __len__(self) -> int:
@@ -222,8 +277,20 @@ class IssueCode(StrEnum):
     NOT_FOUND = "not_found"
     IDENTIFIER_CONFLICT = "identifier_conflict"
     TITLE_MISMATCH = "title_mismatch"
+    """The claimed title is not the found work's (similarity below the threshold, or a content word
+    differs). Always blocking. ``details``: ``score``, ``found``, ``missing``, ``extra``."""
+    TITLE_VARIANT = "title_variant"
+    """The claimed title differs from the found work's only in spelling — a typo of a long word, or, for
+    a resolved identifier whose authors and year match, a differently inflected or misspelled word
+    (:func:`~orange_core.literature.matching.is_spelling_variant`): a warning; cite the record's title.
+    ``details``: ``found``, ``missing``, ``extra``."""
     AUTHOR_MISMATCH = "author_mismatch"
+    """``details``: ``overlap`` (percent of the claimed surnames found), ``first`` (``no`` when the
+    claimed first author is not among the record's first authors)."""
     YEAR_MISMATCH = "year_mismatch"
+    YEAR_DISCREPANCY = "year_discrepancy"
+    """The services disagree on the year and the claimed year matches one of them (not the preferred
+    record's): a warning. ``details``: ``claimed``, ``found`` (preferred year), ``years``."""
     AUTHORS_UNCHECKED = "authors_unchecked"
     YEAR_UNCHECKED = "year_unchecked"
     RETRACTED = "retracted"
@@ -233,6 +300,11 @@ class IssueCode(StrEnum):
     EXPRESSION_OF_CONCERN = "expression_of_concern"
     SOURCE_ERROR = "source_error"
     OFFLINE = "offline"
+    UNVERIFIABLE_REGISTRY = "unverifiable_registry"
+    """The DOI exists but is registered with an agency whose metadata Orange cannot read (CNKI, ISTIC,
+    JaLC, KISTI, mEDRA, DataCite …: neither Crossref nor OpenAlex holds it). Blocking — the reference is
+    not verified — but not evidence of a fabrication: confirm it by hand (``manual``).
+    ``details``: ``identifier``, ``agency``."""
 
 
 class VerificationIssue(BaseModel):
@@ -315,21 +387,125 @@ def _error_issue(exc: LiteratureError, source: str | None = None) -> Verificatio
     return _issue(IssueCode.SOURCE_ERROR, source=src, code=exc.code)
 
 
-def _check_issues(check: CandidateCheck, work: Work, *, year: int | None) -> list[VerificationIssue]:
+def _words(words: Sequence[str]) -> str:
+    return ", ".join(words)
+
+
+def _title_issue(check: CandidateCheck, work: Work) -> VerificationIssue:
+    return _issue(
+        IssueCode.TITLE_MISMATCH,
+        score=round((check.title_score or 0) * 100),
+        found=work.title,
+        missing=_words(check.title_missing),
+        extra=_words(check.title_extra),
+    )
+
+
+def _check_issues(
+    check: CandidateCheck, work: Work, *, year: int | None, title_accepted: bool = False
+) -> list[VerificationIssue]:
+    """Issues of a candidate check. ``title_accepted``: the title differs only in spelling and the
+    identifier evidence is overwhelming (:func:`_identifier_vouches_for_title`) — a ``title_variant``
+    warning instead of a blocking ``title_mismatch``."""
     out: list[VerificationIssue] = []
     if "title" in check.failures:
+        if title_accepted:
+            out.append(
+                _issue(
+                    IssueCode.TITLE_VARIANT,
+                    blocking=False,
+                    found=work.title,
+                    missing=_words(check.title_missing),
+                    extra=_words(check.title_extra),
+                )
+            )
+        else:
+            out.append(_title_issue(check, work))
+    elif check.title_typos:
         out.append(
-            _issue(IssueCode.TITLE_MISMATCH, score=round((check.title_score or 0) * 100), found=work.title)
+            _issue(
+                IssueCode.TITLE_VARIANT,
+                blocking=False,
+                found=work.title,
+                missing=_words([a for a, _ in check.title_typos]),
+                extra=_words([b for _, b in check.title_typos]),
+            )
         )
     if "authors" in check.failures:
-        out.append(_issue(IssueCode.AUTHOR_MISMATCH, overlap=round((check.author_overlap or 0) * 100)))
+        out.append(
+            _issue(
+                IssueCode.AUTHOR_MISMATCH,
+                overlap=round((check.author_overlap or 0) * 100),
+                first="no" if check.first_author is False else "yes",
+            )
+        )
+    # the year the rule compared with: the record's own, or — when that is a digitisation year — the
+    # earliest dated one (matching.publication_years)
+    found_year = year + check.year_delta if year is not None and check.year_delta is not None else work.year
     if "year" in check.failures:
-        out.append(_issue(IssueCode.YEAR_MISMATCH, claimed=year, found=work.year))
+        out.append(_issue(IssueCode.YEAR_MISMATCH, claimed=year, found=found_year))
+    elif check.year_discrepancy:
+        out.append(
+            _issue(
+                IssueCode.YEAR_DISCREPANCY,
+                blocking=False,
+                claimed=year,
+                found=work.year,
+                years=", ".join(str(y) for y in check.years),
+            )
+        )
     if "authors" in check.unchecked:
         out.append(_issue(IssueCode.AUTHORS_UNCHECKED, blocking=False))
     if "year" in check.unchecked:
         out.append(_issue(IssueCode.YEAR_UNCHECKED, blocking=False))
     return out
+
+
+def _identifier_vouches_for_title(
+    check: CandidateCheck, *, authors: Sequence[str | Author] | None, year: int | None
+) -> bool:
+    """Overwhelming evidence for a resolved identifier whose record's title differs from the claimed
+    one *only in spelling*: the identifier was given by the user and resolved, the authors were claimed
+    and checked (overlap and first author), the year was claimed and is the record's year (±1, no
+    discrepancy), the titles are similar enough for their length, and every differing word pairs up
+    with a spelling variant (:func:`~orange_core.literature.matching.is_spelling_variant`: another
+    inflection, one dropped / added / swapped letter). A substituted word — ``Image`` / ``Video``,
+    ``Selective`` / ``Structured`` — or a negation (``entscheidbare`` / ``unentscheidbare``) is never
+    vouched for: a real identifier with a slightly changed title is a common shape of a fabricated
+    citation. Never used for title lookups."""
+    if check.failures != ["title"] or not authors or year is None:
+        return False
+    if check.author_overlap is None or check.year_delta is None or check.year_discrepancy:
+        return False
+    if check.title_score is None or check.title_threshold is None or check.title_score < check.title_threshold:
+        return False
+    missing, extra = list(check.title_missing), list(check.title_extra)
+    if not missing or len(missing) != len(extra):
+        return False
+    for word in missing:
+        match = next((other for other in extra if is_spelling_variant(word, other)), None)
+        if match is None:
+            return False
+        extra.remove(match)
+    return True
+
+
+def _year_needs_sources(check: CandidateCheck, work: Work, year: int | None) -> bool:
+    """Other services' records of the same work should be consulted for the year: the claimed year
+    failed (or could not be checked) on one record while the authors did not fail (legacy proceedings,
+    print vs. online, preprint vs. published) — or it passed on a record that no registry dated
+    (OpenAlex's ``publication_year`` may be a digitisation year; Crossref or dblp would say)."""
+    if year is None or "authors" in check.failures:
+        return False
+    if "year" in check.failures or "year" in check.unchecked:
+        return True
+    return not work.dated_years and _has_registry_id(work)
+
+
+def _has_registry_id(work: Work) -> bool:
+    """The work has an identifier of a registry that dates publications (a DOI other than arXiv's, a
+    dblp key)."""
+    return bool((work.ids.doi and not is_arxiv_doi(work.ids.doi)) or work.ids.dblp)
 
 
 # ============================================================================================
@@ -420,6 +596,12 @@ class LiteratureService:
         """Enabled connectors in preference order."""
         return [s for s in self.settings.sources if s in self._sources]
 
+    @property
+    def keyword_sources(self) -> list[str]:
+        """Sources a keyword :meth:`search` uses when the caller names none: the enabled sources, minus
+        dblp unless :attr:`LiteratureSettings.dblp_keyword_search` is on."""
+        return [s for s in self.enabled_sources if s != "dblp" or self.settings.dblp_keyword_search]
+
     def source(self, name: str) -> LiteratureSource | None:
         return self._sources.get(name) if name in self.enabled_sources else None
 
@@ -441,13 +623,16 @@ class LiteratureService:
         sources: Sequence[str] | None = None,
         year_from: int | None = None,
         semantic: bool = False,
+        per_source_limit: int | Mapping[str, int] | None = None,
     ) -> SearchResults:
-        """Search the enabled sources concurrently and merge duplicates (DOI, arXiv id, then
-        normalised title + year).
+        """Search the :attr:`keyword_sources` (or the named ``sources``) concurrently and merge
+        duplicates (DOI, arXiv id, then normalised title + year).
 
         A failing source is recorded in ``requests[].error``; if every source fails (other than
         offline cache misses) :class:`SourceUnavailable` is raised. ``semantic=True`` uses OpenAlex
-        semantic search and requires ``external_search = "full"``.
+        semantic search and requires ``external_search = "full"``. Each source is asked for
+        ``per_source_limit`` works (a number, or per source name; default ``limit``); the merged list
+        keeps at most ``limit``.
         """
         if not query or not query.strip():
             raise InvalidQuery("empty literature query")
@@ -462,7 +647,7 @@ class LiteratureService:
             raise InvalidQuery(
                 "no searchable keywords left after privacy reduction", details={"external_search": mode}
             )
-        wanted = list(sources) if sources is not None else self.enabled_sources
+        wanted = list(sources) if sources is not None else self.keyword_sources
         names = [n for n in dict.fromkeys(wanted) if n in self.enabled_sources]
         if semantic:
             names = [n for n in names if n == "openalex"]
@@ -472,7 +657,13 @@ class LiteratureService:
         with self._scope():
             outcomes = await asyncio.gather(
                 *(
-                    self._search_one(n, outgoing, limit=limit, year_from=year_from, semantic=semantic)
+                    self._search_one(
+                        n,
+                        outgoing,
+                        limit=_source_limit(per_source_limit, n, limit),
+                        year_from=year_from,
+                        semantic=semantic,
+                    )
                     for n in names
                 ),
                 return_exceptions=True,
@@ -507,16 +698,18 @@ class LiteratureService:
                     "outgoing_query": outgoing,
                 },
             )
-        works = self._merge_ranked(results)
+        works, ranks = self._merge_ranked(results)
         if year_from is not None:
             works = [w for w in works if w.year is None or w.year >= year_from]
+        works = works[: max(0, limit)]
         return SearchResults(
             query=query,
             outgoing_query=outgoing,
             privacy_mode=mode,
             semantic=semantic,
-            works=works[: max(0, limit)],
+            works=works,
             requests=requests,
+            ranks={w.key: ranks[w.key] for w in works if w.key in ranks},
         )
 
     async def _search_one(
@@ -529,20 +722,28 @@ class LiteratureService:
         return await src.search(text, limit=limit, year_from=year_from)
 
     @staticmethod
-    def _merge_ranked(results: Sequence[SourceSearch]) -> list[Work]:
+    def _merge_ranked(results: Sequence[SourceSearch]) -> tuple[list[Work], dict[str, dict[str, int]]]:
+        """Merged works (best relative rank first, then found by more sources) and, per merged work
+        key, each source's 0-based rank."""
         works: list[Work] = []
         ranks: list[float] = []
+        origin: list[tuple[str, int]] = []
         for res in results:
             n = max(len(res.works), 1)
             for i, w in enumerate(res.works):
                 works.append(w)
                 ranks.append(i / n)
-        merged: list[tuple[float, int, int, Work]] = []
+                origin.append((res.source, i))
+        merged: list[tuple[float, int, int, Work, dict[str, int]]] = []
         for order, group in enumerate(group_duplicates(works)):
             work = merge_works([works[i] for i in group])
-            merged.append((min(ranks[i] for i in group), -len(work.sources_seen), order, work))
+            per_source: dict[str, int] = {}
+            for i in group:
+                source, rank = origin[i]
+                per_source[source] = min(rank, per_source.get(source, rank))
+            merged.append((min(ranks[i] for i in group), -len(work.sources_seen), order, work, per_source))
         merged.sort(key=lambda x: (x[0], x[1], x[2]))
-        return [m[3] for m in merged]
+        return [m[3] for m in merged], {m[3].key: m[4] for m in merged}
 
     # --- lookups ------------------------------------------------------------------------------
     async def get(self, key: str, *, enrich: bool = False) -> Work | None:
@@ -593,12 +794,38 @@ class LiteratureService:
             raise last_error
         return None
 
-    async def _enrich(self, work: Work) -> Work:
+    async def _registration_agency(self, doi: str, trace: list[SourceQuery] | None = None) -> str | None:
+        """The registration agency holding ``doi`` when it is **not** Crossref (``https://doi.org/ra/``;
+        sent only for a DOI that neither Crossref nor OpenAlex knows, with a generic user agent). ``None``
+        when the DOI does not exist, Crossref holds it, or the lookup failed."""
+        sent = f"ra:{doi}"
+        try:
+            resp = await self.http.request(
+                "doi", f"{DOI_RA_URL}/{quote(doi, safe='/')}", headers={"User-Agent": user_agent()}
+            )
+        except LiteratureError as exc:
+            _trace(trace, "doi", sent, error=exc.code)
+            return None
+        data = resp.json_or_none() if resp.ok else None
+        entry = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+        agency = entry.get("RA") if isinstance(entry.get("RA"), str) else None
+        _trace(trace, "doi", sent, count=1 if agency else 0)
+        if not agency or agency.strip().lower() == "crossref":
+            return None
+        return agency.strip()
+
+    async def _enrich(
+        self, work: Work, trace: list[SourceQuery] | None = None, *, registries_only: bool = False
+    ) -> Work:
+        """``work`` merged with the other services' records of its identifiers. ``registries_only``: only
+        the services that date a published version (Crossref for a DOI, dblp for a dblp key)."""
         records = [work]
         lookups: list[tuple[str, KeyScheme, str]] = []
         if work.ids.doi and not is_arxiv_doi(work.ids.doi):
-            lookups += [("openalex", KeyScheme.DOI, work.ids.doi), ("crossref", KeyScheme.DOI, work.ids.doi)]
-        if work.ids.arxiv:
+            if not registries_only:
+                lookups.append(("openalex", KeyScheme.DOI, work.ids.doi))
+            lookups.append(("crossref", KeyScheme.DOI, work.ids.doi))
+        if work.ids.arxiv and not registries_only:
             lookups += [
                 ("arxiv", KeyScheme.ARXIV, work.ids.arxiv),
                 ("openalex", KeyScheme.ARXIV, work.ids.arxiv),
@@ -610,10 +837,13 @@ class LiteratureService:
             src = self.source(name)
             if src is None or name in done:
                 continue
+            sent = f"{scheme.value}:{value}"
             try:
                 other = await src.get(scheme, value)
-            except LiteratureError:
+            except LiteratureError as exc:
+                _trace(trace, name, sent, error=exc.code)
                 continue
+            _trace(trace, name, sent, count=0 if other is None else 1)
             if other is not None and same_work(work, other):
                 records.append(other)
                 done.add(name)
@@ -701,10 +931,19 @@ class LiteratureService:
     ) -> VerificationResult:
         """Check that a claimed reference exists and matches (citation gate, plan §5.11).
 
-        Rules: the DOI / arXiv id / dblp key must resolve; a claimed title must match with similarity
-        ≥ 0.9; claimed author surnames must overlap ≥ 50 %; a claimed year must be within ±1. Without
-        a resolvable identifier the title is looked up (dblp → Crossref strict match → OpenAlex →
-        arXiv). Retracted works fail (blocking issue ``retracted``).
+        Rules (:func:`~orange_core.literature.matching.check_candidate`): the DOI / arXiv id / dblp key
+        must resolve; a claimed title must reach the length-dependent similarity threshold **and** have
+        the same content words; claimed author surnames must overlap ≥ 50 %; a claimed year must be
+        within ±1 of a publication year of the work. Without a resolvable identifier the title is
+        looked up (dblp → Crossref strict match → OpenAlex → arXiv). Retracted works fail (blocking
+        issue ``retracted``).
+
+        Years: when the claimed year does not match the record found first, the other services'
+        records of the same work are consulted (best available year); a claimed year that matches one
+        of them passes with a ``year_discrepancy`` warning. Titles: a resolved identifier whose record's
+        title differs by one content word is accepted only when authors and year were claimed and both
+        match — and even then with a non-blocking ``title_mismatch`` (``accepted_on``) — never on a
+        title lookup.
         """
         reference = {
             k: v
@@ -751,7 +990,15 @@ class LiteratureService:
                     issues.append(_error_issue(exc))
                     continue
                 if found is None:
-                    issues.append(_issue(IssueCode.NOT_FOUND, identifier=key))
+                    agency = (
+                        await self._registration_agency(norm, lookups) if scheme is KeyScheme.DOI else None
+                    )
+                    if agency is not None:
+                        # a real DOI of another registration agency (CNKI, JaLC, mEDRA …): not a
+                        # fabrication, but nothing Orange can check it against
+                        issues.append(_issue(IssueCode.UNVERIFIABLE_REGISTRY, identifier=key, agency=agency))
+                    else:
+                        issues.append(_issue(IssueCode.NOT_FOUND, identifier=key))
                     continue
                 resolved.append((how, found))
 
@@ -765,8 +1012,20 @@ class LiteratureService:
                 else:
                     work = merge_works([work, *others])
                 check = check_candidate(work, title=title, authors=authors, year=year)
+                if _year_needs_sources(check, work, year):
+                    # best available year: the other services' records of the same identifier (only
+                    # the dating registries when the year passed on an undated record)
+                    work = await self._enrich(work, lookups, registries_only=check.passed)
+                    check = check_candidate(work, title=title, authors=authors, year=year)
                 score = check.title_score
-                issues.extend(_check_issues(check, work, year=year))
+                issues.extend(
+                    _check_issues(
+                        check,
+                        work,
+                        year=year,
+                        title_accepted=_identifier_vouches_for_title(check, authors=authors, year=year),
+                    )
+                )
             elif title:
                 found_by_title, how, check, near, lookup_issues = await self._find_by_title(
                     title, authors, year, lookups
@@ -777,7 +1036,10 @@ class LiteratureService:
                 else:
                     candidates = near
                     issues.extend(lookup_issues)
-                    issues.append(_issue(IssueCode.NOT_FOUND, identifier=title))
+                    if not any(i.code is IssueCode.UNVERIFIABLE_REGISTRY for i in issues):
+                        # (a work whose DOI another agency holds is rarely indexed by the title
+                        # services either: unverifiable, not missing)
+                        issues.append(_issue(IssueCode.NOT_FOUND, identifier=title))
             elif not (doi or arxiv or dblp):
                 issues.append(_issue(IssueCode.INSUFFICIENT_INPUT))
 
@@ -835,6 +1097,12 @@ class LiteratureService:
                     _trace(trace, name, match.query, count=len(match.accepted) + len(match.rejected))
                     if match.best is not None:
                         return match.best, VerificationMethod.CROSSREF, match.checks[0], [], []
+                    dated_elsewhere = [r.work for r in match.rejected if r.reasons == ["year"]]
+                    if dated_elsewhere:
+                        enriched = await self._enrich(dated_elsewhere[0], trace)
+                        check = check_candidate(enriched, title=title, authors=authors, year=year)
+                        if check.passed and "authors" not in check.unchecked:
+                            return enriched, VerificationMethod.CROSSREF, check, [], []
                     near.extend(r.work for r in match.rejected[:3])
                     continue
                 if isinstance(src, DblpSource):
@@ -873,8 +1141,11 @@ class LiteratureService:
                 continue
             _trace(trace, name, sent, count=len(works))
             best: tuple[Work, CandidateCheck] | None = None
+            year_only: list[Work] = []
             for w in works:
                 check = check_candidate(w, title=title, authors=authors, year=year)
+                if check.failures == ["year"]:
+                    year_only.append(w)
                 if not check.passed:
                     continue
                 if "authors" in check.unchecked:
@@ -882,6 +1153,20 @@ class LiteratureService:
                     continue
                 if best is None or (check.title_score or 0) > (best[1].title_score or 0):
                     best = (w, check)
+            if best is None and year_only:
+                # title and authors match; the year may be another service's (the best candidate only)
+                enriched = await self._enrich(year_only[0], trace)
+                check = check_candidate(enriched, title=title, authors=authors, year=year)
+                if check.passed and "authors" not in check.unchecked:
+                    best = (enriched, check)
+            elif best is not None and _year_needs_sources(best[1], best[0], year):
+                # the year passed on a record no registry dated: ask the registries before accepting
+                enriched = await self._enrich(best[0], trace, registries_only=True)
+                check = check_candidate(enriched, title=title, authors=authors, year=year)
+                best = (enriched, check) if check.passed else None
+                if best is None:
+                    near.append(enriched)
+                    continue
             if best is not None:
                 return best[0], how, best[1], [], []
             near.extend(works[:3])
@@ -940,6 +1225,12 @@ def _trace(
 ) -> None:
     if trace is not None:
         trace.append(SourceQuery(source=source, query=query, count=count, error=error))
+
+
+def _source_limit(per_source: int | Mapping[str, int] | None, name: str, default: int) -> int:
+    if isinstance(per_source, Mapping):
+        return int(per_source.get(name, default))
+    return int(per_source or default)
 
 
 def _split(key: str) -> tuple[KeyScheme, str]:

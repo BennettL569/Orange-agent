@@ -53,6 +53,19 @@ async def drive_to_end(
     raise AssertionError(f"job did not finish: {job}")
 
 
+async def resume_when_stopped(server: Any, ws: str, jid: str, limit_s: float = 10.0) -> Any:
+    """Resume a paused job. The job reports ``paused`` as soon as the pipeline stops, while its workflow
+    may still be finishing; the server then refuses with 409 "the job is still stopping; try again in a
+    moment" — so try again, as a client would."""
+    deadline = time.monotonic() + limit_s
+    while True:
+        r = await server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/resume")
+        stopping = r.status_code == 409 and "still stopping" in r.text
+        if not stopping or time.monotonic() > deadline:
+            return r
+        await asyncio.sleep(0.05)
+
+
 def event_log(root: Path) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for path in sorted((root / ".orange" / "events").glob("*.jsonl")):
@@ -126,7 +139,7 @@ async def test_budget_pause_then_raise_and_resume_in_demo_mode(demo_server: Any)
         f"/api/workspaces/{ws}/budget/raise", json={"amount": 100, "scope": "job", "scope_id": jid}
     )
     assert r.status_code == 200, r.text
-    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/resume")
+    r = await resume_when_stopped(demo_server, ws, jid)
     assert r.status_code == 200, r.text
     job, _ = await drive_to_end(demo_server, ws, jid)
     assert job["state"] == "completed", job

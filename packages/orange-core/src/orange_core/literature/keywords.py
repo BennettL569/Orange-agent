@@ -11,7 +11,9 @@ short, de-duplicated list of content words first.
   function words (的, 和, 基于, 我们 …); pieces of 2–8 characters are kept as terms, longer pieces are
   cut into 4-character chunks, single characters are dropped.
 * At most ``max_terms`` terms (default 12), in order of first appearance. Every output term is a
-  substring of the (NFKC-normalised, lower-cased) input — nothing new is ever added.
+  substring of the (NFKC-normalised, lower-cased) input — nothing new is ever added. (The explore
+  query builder, :mod:`~orange_core.literature.queries`, then sends British spellings in American form
+  — ``normalisation`` → ``normalization`` —, the one change made to a term before it leaves.)
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ ENGLISH_STOP_WORDS: frozenset[str] = frozenset(
     please quite rather really same several shall she should shouldn't since so some somebody someone
     something sometimes somewhat such than that that's the their theirs them themselves then there
     therefore these they thing things this those though through throughout thus to together too toward
-    towards under until up upon us use used uses using very via was wasn't we well were weren't what
+    towards under until up upon us use used uses using very via was wasn't we well were weren't what plus
     whatever when whenever where whereas wherever whether which while who whom whose why will with within
     without won't would wouldn't yet you your yours yourself yourselves e.g i.e vs versus can't
     """.split()

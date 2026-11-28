@@ -259,6 +259,9 @@ class LiteratureSection(_Section):
     """Contact e-mail for polite pools (OpenAlex / Crossref / Unpaywall); falls back to the app-level API config."""
     external_search: Literal["off", "keywords_only", "full"] = "keywords_only"
     """What may leave the machine: ``off`` (local mirror only), ``keywords_only`` (default), ``full`` (abstract-level text for semantic search)."""
+    dblp_keyword_search: bool = False
+    """Also send keyword searches to dblp's SPARQL endpoint. Off by default: multi-term SPARQL filters
+    time out server-side; exact-title lookups for citation checks always use dblp."""
 
 
 class PrivacySection(_Section):

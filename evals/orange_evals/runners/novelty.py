@@ -1,9 +1,10 @@
 """novelty-prior and novelty-fresh (plan §5.14; M0 P0-1 ①).
 
-Both sets treat each item like a research point the user added: the literature queries are built
-from the idea card exactly as the verify pipeline does (:func:`build_queries` of title, problem and
-method, at most 3 queries) and retrieved with :func:`cheap_novelty_candidates` (5 results per query,
-merged and ranked). Then the novelty critic (``novelty_critic.screen``) judges the idea against the
+Both sets treat each item like a research point the user added: the literature queries are the verify
+pipeline's own (:func:`orange_core.explore.pipelines.verify_queries`: short, diverse keyword queries
+of title, problem, method and claimed delta) and retrieved with :func:`cheap_novelty_candidates` with
+the pipeline's parameters (``CARD_PER_QUERY`` results per query and source, OpenAlex for the first 2
+searches, a broadened retry for a source that found nothing, rank fusion). Then the novelty critic (``novelty_critic.screen``) judges the idea against the
 retrieved works, and its output is sanitised like in the pipeline.
 
 * **novelty-prior** — gated: ``recall_at_10`` (the source paper is among the first 10 merged works;
@@ -38,7 +39,7 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import quote
 
-from orange_core.literature import Work, build_queries, cheap_novelty_candidates, title_similarity
+from orange_core.literature import Work, cheap_novelty_candidates, title_similarity
 
 from orange_evals import adapters
 from orange_evals.datasets import Dataset, NoveltyFreshItem, NoveltyPriorItem
@@ -48,7 +49,8 @@ from orange_evals.runners.base import LedgerUsage, RunContext, SetResult, Stopwa
 from orange_evals.runtime import RuntimeUnavailable, new_workspace, services_for
 
 K = 10
-PER_QUERY = 5
+#: The verify pipeline's depth per query and source (``pipelines.CARD_PER_QUERY``).
+PER_QUERY = adapters.CARD_PER_QUERY
 FRESH_PER_QUERY = 10
 FRESH_POOL = 30
 #: Share of the retrieved (non-source) works the cutoff could not date above which novelty-fresh is
@@ -63,10 +65,7 @@ _ARXIV_NEW = re.compile(r"^(\d{2})(\d{2})\.\d{4,5}$")
 
 
 def idea_queries(item: NoveltyPriorItem) -> list[str]:
-    idea = item.idea
-    return list(
-        build_queries(title=idea.title, problem=idea.problem, method=idea.method, max_queries=3).queries
-    )
+    return adapters.verify_queries(item.idea.as_card())
 
 
 def is_source(work: Work, item: NoveltyPriorItem) -> bool:
@@ -95,6 +94,9 @@ class _SearchSpy:
     def outgoing_query(self, *args: Any, **kwargs: Any) -> str:
         return str(self._service.outgoing_query(*args, **kwargs))
 
+    def __getattr__(self, name: str) -> Any:  # keyword_sources, settings … of the real service
+        return getattr(self._service, name)
+
 
 async def retrieve(
     lit: EvalLiterature, item: NoveltyPriorItem, *, per_query: int, limit: int
@@ -102,7 +104,13 @@ async def retrieve(
     queries = idea_queries(item)
     spy = _SearchSpy(lit.service)
     started = time.monotonic()
-    found = await cheap_novelty_candidates(spy, queries, per_query=per_query, limit=limit)  # type: ignore[arg-type]
+    found = await cheap_novelty_candidates(
+        spy,  # type: ignore[arg-type]
+        queries,
+        per_query=per_query,
+        limit=limit,
+        metered_searches=adapters.METERED_SEARCHES,
+    )
     return {
         "queries": queries,
         "outgoing": list(found.outgoing_queries),
@@ -273,7 +281,8 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
         {
             "literature": lit.describe(),
             "retrieval": {
-                "queries": "build_queries(title, problem, method, max_queries=3)",
+                "queries": "orange_core.explore.pipelines.verify_queries(card)",
+                "metered_searches": adapters.METERED_SEARCHES,
                 "per_query": PER_QUERY,
                 "merged_limit": adapters.VERIFY_WORKS,
                 "k": K,
@@ -505,6 +514,8 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
         {
             "literature": lit.describe(),
             "retrieval": {
+                "queries": "orange_core.explore.pipelines.verify_queries(card)",
+                "metered_searches": adapters.METERED_SEARCHES,
                 "per_query": FRESH_PER_QUERY,
                 "pool": FRESH_POOL,
                 "shown": adapters.VERIFY_WORKS,

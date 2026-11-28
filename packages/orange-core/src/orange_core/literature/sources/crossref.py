@@ -21,7 +21,7 @@ from orange_core.clock import utcnow
 from orange_core.literature.errors import InvalidQuery
 from orange_core.literature.http import LiteratureHttp
 from orange_core.literature.identifiers import KeyScheme, normalize_doi
-from orange_core.literature.matching import CandidateCheck, check_candidate, claimed_surname
+from orange_core.literature.matching import MAX_YEAR_SPREAD, CandidateCheck, check_candidate, claimed_surname
 from orange_core.literature.model import (
     Author,
     RetractionNotice,
@@ -39,6 +39,8 @@ __all__ = [
     "BibliographicMatch",
     "CrossrefSource",
     "RejectedCandidate",
+    "crossref_dated_years",
+    "crossref_years",
     "is_retraction_notice",
     "retraction_from_crossref",
     "work_from_crossref",
@@ -100,12 +102,90 @@ def _first_text(value: Any) -> str | None:
     return str(value) if value else None
 
 
-def _year(msg: Mapping[str, Any]) -> int | None:
-    for key in ("issued", "published", "published-print", "published-online", "created"):
-        parts = (msg.get(key) or {}).get("date-parts") if isinstance(msg.get(key), dict) else None
-        if parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int):
-            return parts[0][0]
+#: Crossref date fields that date the publication itself (not the DOI registration or a re-deposit),
+#: in order of preference.
+_PUBLICATION_DATES = ("issued", "published", "published-print", "published-online", "posted")
+#: Dates of the printed / issued version; a ``published-online`` date more than
+#: :data:`~orange_core.literature.matching.MAX_YEAR_SPREAD` years after the earliest of them is the
+#: digitisation of a back file (Wiley, OUP, Springer put decades-old articles online with that date).
+_PRINT_DATES = ("issued", "published", "published-print")
+_FOUR_DIGIT_YEAR_RE = re.compile(r"(?<![\d.])(1[89]\d{2}|20\d{2})(?![\d.])")
+#: ``IJCNN'91``, ``ICML ’17`` — only the apostrophe form (``-95`` is too often just a number).
+_TWO_DIGIT_YEAR_RE = re.compile(r"['\u2019\u2018]\s?(\d{2})(?!\d)")
+
+
+def _date_year(value: Any) -> int | None:
+    parts = value.get("date-parts") if isinstance(value, dict) else None
+    if parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int):
+        return parts[0][0]
     return None
+
+
+def _named_year(text: str | None, *, latest: int) -> int | None:
+    """Year written in an event or proceedings name: ``2016 IEEE Conference …`` or ``IJCNN'91``."""
+    if not text:
+        return None
+    if m := _FOUR_DIGIT_YEAR_RE.search(text):
+        year = int(m.group(1))
+        return year if year <= latest else None
+    if m := _TWO_DIGIT_YEAR_RE.search(text):
+        two = int(m.group(1))
+        year = 2000 + two if 2000 + two <= latest else 1900 + two
+        return year
+    return None
+
+
+def crossref_dated_years(
+    msg: Mapping[str, Any], *, now: datetime | None = None
+) -> tuple[int | None, list[int], list[int]]:
+    """``(preferred year, every publication year, dated years)`` of a Crossref work message.
+
+    Publication years: ``issued`` / ``published`` / ``published-print`` / ``published-online`` /
+    ``posted``, the event's start date, and — for proceedings — the year in the event name, acronym or
+    proceedings title (``Proceedings of IJCNN'91``: legacy proceedings digitised years later often have
+    no issued date at all). A ``published-online`` year more than
+    :data:`~orange_core.literature.matching.MAX_YEAR_SPREAD` years after the print / issued year is a
+    back-file digitisation date and left out. The preferred year is the first of those in that order;
+    only when none exists does the DOI registration date (``created``) stand in, and it is never listed
+    among the publication years (it is the digitisation year for old proceedings). Dated years
+    (:attr:`Work.dated_years <orange_core.literature.model.Work.dated_years>`): the publication years of
+    a published version — none for ``posted-content`` (a preprint's posting date)."""
+    latest = (now or utcnow()).year + 1
+    printed = [y for y in (_date_year(msg.get(k)) for k in _PRINT_DATES) if y is not None]
+    first_print = min(printed) if printed else None
+    dated: list[int] = []
+    for key in _PUBLICATION_DATES:
+        y = _date_year(msg.get(key))
+        if y is None:
+            continue
+        if key == "published-online" and first_print is not None and y > first_print + MAX_YEAR_SPREAD:
+            continue  # back-file digitisation, not a publication year
+        dated.append(y)
+    event = msg.get("event") if isinstance(msg.get("event"), dict) else {}
+    named: list[int] = []
+    if y := _date_year(event.get("start")):
+        named.append(y)
+    texts: list[str | None] = [event.get("name"), event.get("acronym")] if event else []
+    if event or msg.get("type") == "proceedings-article":
+        texts += [str(t) for t in msg.get("container-title") or [] if t]
+    for text in texts:
+        if (y := _named_year(text if isinstance(text, str) else None, latest=latest)) is not None:
+            named.append(y)
+    years = sorted({*dated, *named})
+    preferred = dated[0] if dated else (named[0] if named else _date_year(msg.get("created")))
+    published_version = msg.get("type") != "posted-content"
+    return preferred, years, years if published_version else []
+
+
+def crossref_years(msg: Mapping[str, Any], *, now: datetime | None = None) -> tuple[int | None, list[int]]:
+    """``(preferred year, every publication year)`` of a Crossref work message
+    (:func:`crossref_dated_years`)."""
+    preferred, years, _ = crossref_dated_years(msg, now=now)
+    return preferred, years
+
+
+def _year(msg: Mapping[str, Any]) -> int | None:
+    return crossref_years(msg)[0]
 
 
 def _strip_jats(text: str | None) -> str | None:
@@ -174,11 +254,14 @@ def work_from_crossref(msg: Mapping[str, Any], *, retrieved_at: datetime | None 
     pulled, _ = retraction_from_crossref(msg)
     retracted = _is_retracted(msg, pulled, title)
     raw_type = msg.get("type")
+    year, years, dated_years = crossref_dated_years(msg, now=retrieved_at)
     return Work(
         ids=WorkIds(doi=doi),
         title=title,
         authors=_authors(msg),
-        year=_year(msg),
+        year=year,
+        years=years,
+        dated_years=dated_years,
         venue=_first_text(msg.get("container-title")),
         type=_TYPES.get(raw_type, WorkType.OTHER) if raw_type else None,
         abstract=_strip_jats(msg.get("abstract")),
@@ -313,7 +396,8 @@ class CrossrefSource:
         * type must be a citable work type (no peer reviews, components, journals …);
         * ``posted-content`` is accepted only when the claimed year is known and within ±1 (re-deposited
           copies of famous papers carry the re-deposit year);
-        * title similarity ≥ 0.9, author surname overlap ≥ 0.5 (when authors are claimed, the hit must
+        * the title rule of :func:`~orange_core.literature.matching.check_candidate` (length-dependent
+          similarity, same content words), author surname overlap ≥ 0.5 (when authors are claimed, the hit must
           have authors), year within ±1 (when a year is claimed, the hit must have one).
 
         ``query_title`` replaces the title in the *sent* query (the privacy-reduced keywords); hits are

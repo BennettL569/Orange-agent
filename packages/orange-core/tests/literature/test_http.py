@@ -226,6 +226,82 @@ async def test_transport_errors_are_retried(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("response", "retried"),
+    [
+        (httpx.Response(504), False),  # gateway timeout
+        (httpx.Response(503, text="<html>Query timed out</html>"), False),
+        (httpx.Response(429, json={"exception": "Operation timed out."}), False),
+        (httpx.Response(503, text="maintenance"), True),  # not a timeout: retried as before
+        (httpx.Response(429, headers={"retry-after": "1"}, text="time out"), True),  # a real rate limit
+    ],
+)
+@respx.mock
+async def test_retry_timeouts_false_never_retries_server_timeouts(
+    tmp_path: Path, response: httpx.Response, retried: bool
+) -> None:
+    route = respx.get(OA).mock(return_value=response)
+    with pytest.raises((SourceUnavailable, SourceRateLimited)):
+        await make_test_http(tmp_path, max_retries=2).request("openalex", OA, retry_timeouts=False)
+    assert route.call_count == (3 if retried else 1)
+
+
+@respx.mock
+async def test_retry_timeouts_false_fails_client_timeouts_at_once(tmp_path: Path) -> None:
+    route = respx.get(AX).mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(SourceUnavailable) as info:
+        await make_test_http(tmp_path, max_retries=3).request("arxiv", AX, retry_timeouts=False, request_timeout=2.5)
+    assert route.call_count == 1
+    assert info.value.details["timeout"] is True and info.value.details["error"] == "ReadTimeout"
+    assert route.calls.last.request.extensions["timeout"]["read"] == 2.5
+    # default: timeouts are retried like any transport error
+    again = respx.get(CR).mock(side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json={})])
+    assert (await make_test_http(tmp_path / "b").request("crossref", CR)).status == 200
+    assert again.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(504), httpx.Response(503, text="upstream request timed out"), httpx.Response(500, text="Timeout")],
+)
+@respx.mock
+async def test_every_server_timeout_error_says_timeout(tmp_path: Path, response: httpx.Response) -> None:
+    respx.get(OA).mock(return_value=response)
+    for retry in (False, True):
+        with pytest.raises(SourceUnavailable) as info:
+            await make_test_http(tmp_path / str(retry), max_retries=0).request("openalex", OA, retry_timeouts=retry)
+        assert info.value.details["timeout"] is True and info.value.details["status"] == response.status_code
+    respx.get(CR).mock(return_value=httpx.Response(502, text="Bad gateway"))
+    with pytest.raises(SourceUnavailable) as plain:
+        await make_test_http(tmp_path / "c", max_retries=0).request("crossref", CR, retry_timeouts=False)
+    assert "timeout" not in plain.value.details
+
+
+@respx.mock
+async def test_connect_timeouts_are_retried_even_without_timeout_retries(tmp_path: Path) -> None:
+    """A connect timeout is a network failure, not a query the server could not finish."""
+    route = respx.get(AX).mock(side_effect=[httpx.ConnectTimeout("no route"), httpx.Response(200, text="<feed/>")])
+    resp = await make_test_http(tmp_path, max_retries=2).request("arxiv", AX, retry_timeouts=False)
+    assert resp.status == 200 and route.call_count == 2
+
+
+@respx.mock
+async def test_doi_registration_agency_lookups_are_a_helper_service(tmp_path: Path) -> None:
+    route = respx.get("https://doi.org/ra/10.5555/x").mock(return_value=httpx.Response(200, json=[{"RA": "JaLC"}]))
+    resp = await make_test_http(tmp_path).request("doi", "https://doi.org/ra/10.5555/x")
+    assert resp.json() == [{"RA": "JaLC"}] and route.call_count == 1
+    with pytest.raises(ValueError):
+        await make_test_http(tmp_path).request("unknown-service", "https://example.org/")
+
+
+@respx.mock
+async def test_server_timeout_429_is_unavailable_not_rate_limited(tmp_path: Path) -> None:
+    respx.get(OA).mock(return_value=httpx.Response(429, json={"exception": "Operation timed out"}))
+    with pytest.raises(SourceUnavailable) as info:
+        await make_test_http(tmp_path, max_retries=0).request("openalex", OA)
+    assert info.value.details["timeout"] is True
+
+
+@pytest.mark.parametrize(
     ("status", "headers", "body", "exc"),
     [
         (401, {"content-type": "application/json"}, b'{"error": "Invalid or missing API key"}', SourceAuthFailed),

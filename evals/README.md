@@ -27,7 +27,7 @@ evals/
 `uv run pytest evals/tests` (also part of the repository's `uv run pytest`) checks the loaders, the
 metrics, the gates and the baseline comparison, the record/replay transports, that the committed
 fixtures are recordings (no hand-written exchanges) and carry no abstracts or contact data, that
-the private pipeline helpers the evals reuse still exist (`tests/test_adapters.py`), the runner end
+the public pipeline helpers the evals reuse still exist (`tests/test_adapters.py`), the runner end
 to end (demo runtime, offline; and a runtime whose every call fails must give `error`, not `pass`),
 and runs the **offline citation-fake gate** with orange_core's `verify_reference`.
 
@@ -107,7 +107,8 @@ never a stale cache. LLM calls and cost per set come from the scratch workspaces
 ### Literature modes
 
 * **live** (default without flags) — the real OpenAlex / Crossref / arXiv / dblp APIs, with
-  orange_core's rate limits and retries.
+  orange_core's rate limits and retries (dblp: title and key lookups only, 10 s timeout, timeouts not
+  retried; keyword search leaves dblp out by default).
 * **record** (`--record`) — live, and every exchange is written to
   `fixtures/http/<set>.<privacy>.jsonl`. Errors are recorded too, by the recording transport itself
   (HTTP errors with their status and body, transport failures such as timeouts as
@@ -133,10 +134,14 @@ titles and venues only (the pipeline shows up to 400 characters of abstract), so
 under-stated and `false_refutation_rate` looks better than it is. The report adds a note to such a
 run; measure the critic with live literature (`--runtime real` without `--offline`).
 
-OpenAlex budget: keyless use is 1000 credits/day per IP and a search costs 10 credits. A full
-recording of citation-fake costs ~130 credits, novelty-prior ~300, novelty-fresh ~150. Recording is slow
-because every dblp keyword search times out (~2 min each with retries; see the findings below):
-novelty-fresh (10 such searches) took 21 minutes on 2026-11-28, novelty-prior (20) about 40.
+OpenAlex budget: keyless use is 1000 credits/day per IP and a search costs 10 credits (any
+`per_page`). Every literature lookup of the pipelines (a point's verification, an explore card, the
+domain scan) sends OpenAlex only its first 2 searches (`METERED_SEARCHES`, deeper result lists
+instead); a full recording of citation-fake costs ~130 credits,
+novelty-prior ~200, novelty-fresh ~100. arXiv is the slow part (one request per 3 s): novelty-prior took
+about 10 minutes on 2026-11-28 once dblp keyword search was switched off (before: ~40 minutes, because
+every dblp keyword search timed out after ~2 min of retries). Pause between recordings: arXiv answers
+429 for a while after a burst of requests, and a recording keeps that 429.
 
 ## The sets (v0, created 2026-11-27)
 
@@ -166,11 +171,15 @@ information.
   claimed reference (default privacy `keywords_only`). A fake counts as *detected* only when it is
   rejected for a reason about the reference (`not_found`, `title_mismatch`, `author_mismatch`,
   `year_mismatch`, `identifier_conflict`, `invalid_identifier`, `retracted`); a rejection caused only
-  by the run (`source_error`, `offline`, retraction status unknown) is *inconclusive* — not a
-  detection for fakes, a false reject for real references.
+  by the run (`source_error`, `offline`, retraction status unknown) or by a DOI that another
+  registration agency holds (`unverifiable_registry`: CNKI, JaLC, mEDRA … — Orange cannot read their
+  records) is *inconclusive* — not a detection for fakes, a false reject for real references.
 * **novelty-prior** — each idea is treated like a user-added point: queries =
-  `build_queries(title, problem, method, max_queries=3)`, retrieval =
-  `cheap_novelty_candidates(per_query=5, limit=15)` (the verify pipeline's parameters). Found = the
+  `orange_core.explore.pipelines.verify_queries(card)` (short, diverse keyword queries of title,
+  problem, method and claimed delta), retrieval = `cheap_novelty_candidates(per_query=CARD_PER_QUERY,
+  limit=15)` (the verify pipeline's parameters: 10 works per query and source, OpenAlex for the first 2
+  searches with 3× deeper lists, a broadened retry for a source that found nothing, reciprocal rank
+  fusion with k = 60, every source's first answers first). Found = the
   source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the first 10. Then
   `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline).
 * **novelty-fresh** — the same retrieval with a larger pool (10 per query, 30 merged), then a
@@ -229,11 +238,112 @@ Findings behind the failures (all about orange_core; the gold labels were re-che
   failed live: the SPARQL endpoint answers multi-term `CONTAINS` title scans with HTTP 429
   "Operation timed out" (or a 503 page) after ~30 s, the client timeout (re-checked 2026-11-28), and
   LiteratureHttp's retries make each such query cost about 2 minutes before
-  `literature.source_unavailable`. The fixtures replay these failures as recorded (novelty-prior was
-  re-recorded on 2026-11-28 because its first recording had the 20 dblp failures written in by hand).
+  `literature.source_unavailable`. (Since the fixes below dblp is no longer keyword-searched, so the
+  current fixtures hold no dblp keyword searches; dblp title and key lookups remain.)
 
-The offline pytest gate (`tests/test_citation_fake_offline.py`) lists `cf-fake-033` and `cf-real-018`
-in `KNOWN_ORANGE_CORE_FINDINGS` (xfail while exactly they fail); the runner gate above stays strict.
+### Fixes after the v0 baseline (2026-11-28, orange-core 0.1.0)
+
+Two rounds on 2026-11-28. The first round was developed against the v0 items: its query heuristics and
+part of its unit tests were read off the gold cards, and a review on held-out references and idea
+cards (written by the reviewer, not part of this repository) found that several of its gains did not
+carry over. **The v0 novelty sets are therefore a development set for `orange_core.literature.queries`;
+recall@10 on them is not a held-out measurement.** A frozen held-out v1, written by someone who has not
+seen the heuristics, is needed before recall@10 can inform a gate decision. The second round replaced
+the overfitted parts with general rules and standard settings; its unit tests use invented examples
+(`tests/literature/test_title_year_rules.py`, `test_queries.py`), none of them a gold or held-out item.
+
+Rules in orange_core after the second round:
+
+* **Titles** (`orange_core.literature.matching`): a candidate must reach a length-dependent similarity
+  (0.95 up to two content words, 0.93 up to four, 0.9 beyond; computed on the canonical titles —
+  American spelling, plurals folded, an acronym that repeats the words before it dropped) **and** have
+  the same content words (`title_word_diff`: closed-class stop words dropped, negations kept; British /
+  American spelling, plurals including `-es`, compounds and redundant acronyms such as `(GANs)` are not
+  differences; one dropped, added or swapped letter in a word of 8+ letters is a typo and reported as a
+  non-blocking `title_variant`; a *substituted* letter is another word — `contractive` / `contrastive`).
+  CJK titles are compared character by character with CJK function words (的, 与 …) dropped.
+* **Identifier + slightly different title**: a resolved DOI / arXiv id vouches for the claimed title only
+  when every differing word is a spelling variant (another inflection, one dropped / added / swapped
+  letter) and the authors and the year were claimed and match — a non-blocking `title_variant`. A
+  substituted word (`Image` / `Video`), a negation (`entscheidbare` / `unentscheidbare`) or an added
+  word is always a blocking `title_mismatch`.
+* **Authors**: besides the 50 % surname overlap, the claimed first author must be one of the record's
+  first two authors (`author_mismatch`, `first: no`). CJK full names stored next to their romanisation
+  (Crossref `given: 孙毅, family: Sun Yi`; OpenAlex `孙毅 Sun Yi`) match a CJK claim; a one-letter
+  surname (`Weinan E`) is read both ways.
+* **Years**: `Work.years` lists the publication years the services report (Crossref issued / print /
+  online-first / posted / event dates and the year in an event or proceedings name; OpenAlex, dblp,
+  arXiv v1; never the DOI registration date, and not a Crossref `published-online` date of a back file
+  digitised years after print). `Work.dated_years` are the years a registry dates the published version
+  with (Crossref, dblp); a reported year more than `MAX_YEAR_SPREAD` (2) years after the earliest of
+  them is a digitisation year and never accepted. A claimed year matching another accepted year (±1)
+  passes with a `year_discrepancy` warning; a year that passed on a record no registry dated (OpenAlex
+  is resolved first) is checked against Crossref / dblp before it is accepted.
+* **DOIs of other registration agencies**: a DOI neither Crossref nor OpenAlex knows is looked up at
+  `doi.org/ra/`; one held by CNKI, JaLC, mEDRA … gets a blocking `unverifiable_registry` (not
+  `not_found`), which this harness counts as inconclusive.
+* **Novelty queries** (`build_queries`, `pipelines.verify_queries`): 4–6 short queries of 4 key terms
+  (title, method × problem, central terms, method, problem, claimed delta). A term's score is the weight
+  of the fields it occurs in × its specificity; it counts the fields it *recurs* in only if it is
+  specific. Generic vocabulary (`GENERIC_TERMS`) is a closed list by category — research procedure,
+  evaluation and quantity, comparison and time words, the most frequent English verbs, number words —
+  not words taken from the cards; the first round's card words (`scratch`, `hurts`, `machine-learned`
+  …) and its special cases of gold tokens are gone. No corpus statistics are used (no frequency data
+  ships with Orange). Queries contained in an earlier one are dropped (an explorer query and its
+  broadening).
+* **Fusion** (`cheap_novelty_candidates`): standard reciprocal rank fusion (k = 60, every source
+  weighted alike — the first round's Crossref weight 0.5 and k = 5 were the gold optimum), except that
+  the first answer of every (query, source) list is placed before the rest; citations only break ties.
+  10 works per query and source (OpenAlex, metered, 30 for its first 2 searches); a broadened retry
+  (weakest term dropped) for a source that answered nothing — its failure is recorded under the
+  broadened query, and a point's `provenance.search_queries` keeps the queries as sent, without the
+  broadenings.
+* **Scan**: the domain scan, which searches OpenAlex alone, sends at most `METERED_SEARCHES` (2)
+  searches (20 of the 1000 daily keyless credits).
+* **dblp**: 10 s timeout, timeouts (client read timeouts or the endpoint's 429 "Operation timed out")
+  never retried (connect timeouts are); keyword search leaves dblp out unless `[literature]
+  dblp_keyword_search = true` (also `"true"` as a string).
+
+`uv run python evals/run.py all --runtime demo --offline` after the second round (fixtures: citation-fake
+`--record-missing` — 6 new exchanges, the `doi.org/ra` lookups of the fabricated DOIs and one arXiv
+lookup; novelty-prior and novelty-fresh `--record` from scratch, every request changed):
+
+| set | v0 baseline | after the second round |
+|---|---|---|
+| citation-fake | detection **0.972** (35/36) → **FAIL**; false reject 0.017 (1/59) → pass | detection **1.0** (36/36) → pass; false reject **0.0** (0/59) → pass |
+| novelty-prior (development set) | recall@10 **0.0** (0/10) → **FAIL** | recall@10 **0.3** (3/10: np-03 and np-08 rank 4, np-01 rank 10) → **FAIL** |
+| novelty-fresh | false refutation 0.0 → `info`; undated share 0.0 | false refutation 0.0 → `info`; undated share 0.007 (1 work) |
+| ask-or-not, score-stability | plumbing check (`info`) | unchanged (no literature involved) |
+| provenance | skipped | skipped |
+
+**OpenAlex is absent from the novelty recordings of 2026-11-28**: the keyless daily budget was used up
+(the first OpenAlex search of each recording got 429 "daily budget"; the client then refuses the others
+locally, in replay just as live). Re-record both sets (`--record`) on a day with credits. Recordings
+also keep arXiv's throttling (429): failed arXiv exchanges were dropped and fetched again with
+`--record-missing` until none was left. (Replaying the first round's fixture with OpenAlex searches
+blocked gave 0.3, with them 0.2.)
+
+On the reviewer's held-out items (20 references, 5 idea cards, recorded live with OpenAlex searches
+blocked; kept outside the repository): citation detection **1.0** (10/10; HEAD 0.6, first round 0.5),
+false reject **0.1** (1/10, a CNKI DOI now `unverifiable_registry`, i.e. inconclusive; HEAD 0.4, first
+round 0.2); novelty recall@10 **0/5** (HEAD 1/5, first round 0/5) — two sources are in a raw answer of
+one query each but fused to ranks 15 and 41. **No novelty-retrieval improvement is claimed**: the gain
+on the development set does not hold on the held-out cards.
+Offline fusion ablation of the second round (same recordings): plain RRF (k = 60) and "first answers
+first" give the same recall@10 on novelty-prior (0.3) and on the held-out cards (0/5), and 5 instead of
+10 works per query and source changes neither (held-out ranks 12 / 41 instead of 15 / 41). The settings
+were chosen as standard values before these runs, not by these numbers.
+
+Why recall@10 stays far below 0.8: most sources are **not in any raw API answer** to any query — a
+vocabulary gap, not a ranking one: the idea cards are deliberate paraphrases without the papers'
+terms, OpenAlex, arXiv and dblp require every keyword, and Crossref holds no arXiv preprints. In
+`keywords_only` mode semantic search is refused by design (privacy, plan §5.8); with
+`external_search = "full"` OpenAlex `search.semantic` over the card would be the natural next step,
+and LLM-written `search_queries` (agent points) are another — neither is measured by this rule-based
+set.
+
+The offline pytest gate (`tests/test_citation_fake_offline.py`) no longer lists known findings
+(`KNOWN_ORANGE_CORE_FINDINGS` is empty); the runner gate stays strict.
 
 ## Reports
 
@@ -341,7 +451,7 @@ Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI �
 * **Absolute state**: a non-`--quiet` run on GitHub Actions writes one `::error` annotation per
   failing absolute gate or erroring set (the PR run is not `--quiet`, the base run is, so each
   appears once). The job still passes when the base fails the same gate (plan: block only "worse
-  than main"); today that is citation-fake `detection_rate` and novelty-prior `recall_at_10`.
+  than main"); today that is novelty-prior `recall_at_10` (citation-fake passes since the 2026-11-28 fixes).
 
 ### Not automated yet (needs a provider key as a repository secret and the eval budget)
 
