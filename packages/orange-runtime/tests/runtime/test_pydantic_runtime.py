@@ -82,8 +82,10 @@ def capturing_runtime(seen: dict[str, Any], reply: Any = None, **kwargs: Any) ->
 def test_describe_reports_installed_versions() -> None:
     info = function_model_runtime(lambda t: final({"label": "x", "score": 0})).describe()
     assert info["runtime"] == "pydantic-ai"
-    assert info["version"] == pydantic_ai.__version__ == "2.71.0"
-    assert info["pydantic_ai_harness"] == "0.71.0"
+    assert info["version"] == pydantic_ai.__version__
+    # the harness pins pydantic-ai-slim exactly: the pair always shares major.minor
+    harness = info["pydantic_ai_harness"]
+    assert harness and harness.split(".")[1] == pydantic_ai.__version__.split(".")[1]
     assert info["orange_runtime"]
 
 

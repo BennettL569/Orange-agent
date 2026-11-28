@@ -1,0 +1,271 @@
+diff --git a/packages/orange-core/src/orange_core/skills/loader.py b/packages/orange-core/src/orange_core/skills/loader.py
+index 939d352..5b22513 100644
+--- a/packages/orange-core/src/orange_core/skills/loader.py
++++ b/packages/orange-core/src/orange_core/skills/loader.py
+@@ -1,7 +1,7 @@
+ """SKILL.md parsing and layered discovery (plan §5.8, R1).
+ 
+ Parsing follows the rules of the Harness ``Skills`` capability (``pydantic_ai_harness.skills``,
+-checked against the installed 0.71.0) so that what Orange lists is exactly what the agent loads:
++checked against the installed 0.71.0 and 0.77.0) so that what Orange lists is exactly what the agent loads:
+ 
+ * the file must be UTF-8 and start with a line ``---``; the front matter ends at the next ``---`` line;
+ * the front matter is YAML read with *string scalars only* (``BaseLoader``) and unique keys, and must
+diff --git a/packages/orange-core/tests/models/test_models_presets.py b/packages/orange-core/tests/models/test_models_presets.py
+index 11e515e..8690bbd 100644
+--- a/packages/orange-core/tests/models/test_models_presets.py
++++ b/packages/orange-core/tests/models/test_models_presets.py
+@@ -26,7 +26,7 @@ REQUIRED = (
+     "openai", "anthropic", "google", "deepseek", "moonshot", "dashscope", "zai", "minimax",
+     "volcengine", "siliconflow", "openrouter", "ollama", "vllm", "lmstudio",
+ )  # fmt: skip
+-#: pydantic-ai provider modules the runtime may be told to prefer (installed pydantic-ai-slim 2.71).
++#: pydantic-ai provider modules the runtime may be told to prefer (present in pydantic-ai-slim 2.71 and 2.77).
+ NATIVE_KEYS = {
+     "openai",
+     "anthropic",
+diff --git a/packages/orange-runtime/pyproject.toml b/packages/orange-runtime/pyproject.toml
+index 7cbcffc..04b25ff 100644
+--- a/packages/orange-runtime/pyproject.toml
++++ b/packages/orange-runtime/pyproject.toml
+@@ -7,8 +7,8 @@ readme = "README.md"
+ dependencies = [
+     "orange-core",
+     "orange-capabilities",
+-    "pydantic-ai-slim[openai,anthropic,google,ag-ui,dbos]==2.71.0",
+-    "pydantic-ai-harness==0.71.0",
++    "pydantic-ai-slim[openai,anthropic,google,ag-ui,dbos]==2.77.0",
++    "pydantic-ai-harness==0.77.0",
+ ]
+ 
+ [build-system]
+diff --git a/packages/orange-runtime/src/orange_runtime/agui.py b/packages/orange-runtime/src/orange_runtime/agui.py
+index 4a4760b..2356b79 100644
+--- a/packages/orange-runtime/src/orange_runtime/agui.py
++++ b/packages/orange-runtime/src/orange_runtime/agui.py
+@@ -104,10 +104,10 @@ def _framework_code(error: BaseException) -> str | None:
+         return AgentCancelled.code
+     if isinstance(error, UsageLimitExceeded):
+         return UsageLimitReached.code
++    if isinstance(error, ModelAPIError | FallbackExceptionGroup):  # first: empty responses are both (2.75+)
++        return ModelUnavailable.code
+     if isinstance(error, UnexpectedModelBehavior):
+         return OutputValidationFailed.code
+-    if isinstance(error, ModelAPIError | FallbackExceptionGroup):
+-        return ModelUnavailable.code
+     return None
+ 
+ 
+diff --git a/packages/orange-runtime/src/orange_runtime/conversations.py b/packages/orange-runtime/src/orange_runtime/conversations.py
+index d7ccb66..26020c2 100644
+--- a/packages/orange-runtime/src/orange_runtime/conversations.py
++++ b/packages/orange-runtime/src/orange_runtime/conversations.py
+@@ -1,10 +1,12 @@
+ """SQLite :class:`pydantic_ai.conversation_store.ConversationStore` for foreground chat sessions.
+ 
+-pydantic-ai 2.71 ships the ``ConversationStore`` interface but only an in-memory backend, so Orange
++pydantic-ai-slim ships the ``ConversationStore`` interface but only an in-memory backend, so Orange
+ implements the five storage primitives (``read_record``, ``read_records``, ``write_record``,
+ ``delete_record``, ``read_entry``) plus ``write_details`` (titles / metadata) and a one-query
+ ``read_history``. The store holds the server-side history of the AG-UI chat (plan §5.1:
+ ``<workspace>/.orange-cache/sessions/``, rebuildable cache, not part of the event log).
++pydantic-ai-harness 0.77 added its own ``pydantic_ai_harness.conversation_store.SqliteConversationStore``;
++it is not used (yet): see docs/dev/M0-UPGRADE-DRILL.md.
+ 
+ Layout (one SQLite file, WAL mode)::
+ 
+diff --git a/packages/orange-runtime/src/orange_runtime/errors.py b/packages/orange-runtime/src/orange_runtime/errors.py
+index b8a53e4..edbd30d 100644
+--- a/packages/orange-runtime/src/orange_runtime/errors.py
++++ b/packages/orange-runtime/src/orange_runtime/errors.py
+@@ -15,7 +15,13 @@ from __future__ import annotations
+ from typing import Any
+ 
+ from orange_core.runtime_api import RuntimeFailure
+-from pydantic_ai import ModelAPIError, ModelHTTPError
++from pydantic_ai import (
++    ModelAPIError,
++    ModelHTTPError,
++    ModelInvalidResponseError,
++    ModelQuotaExceededError,
++    ModelRequestRejectedError,
++)
+ 
+ __all__ = [
+     "TRANSIENT_HTTP_STATUS",
+@@ -42,11 +48,20 @@ class InvalidAnswer(RuntimeFailure):
+     http_status = 422
+ 
+ 
++#: Provider errors that are not HTTP errors but fail the same way when the request is sent again: a request
++#: the provider (or pydantic-ai, before sending, since 2.77) rejects - bad schema, context window, unsupported
++#: tools + reasoning combination -, exhausted credits, and a response that does not match the API's schema
++#: (pydantic-ai >= 2.75; an *empty* response, ``ModelEmptyResponseError``, stays transient).
++_PERMANENT_API_ERRORS = (ModelRequestRejectedError, ModelQuotaExceededError, ModelInvalidResponseError)
++
++
+ def is_transient_api_error(exc: BaseException) -> bool:
+     """True for provider errors worth retrying later (429/5xx/timeouts/connection errors), else False."""
+     if isinstance(exc, ModelHTTPError):
+         return exc.status_code in TRANSIENT_HTTP_STATUS
+-    return isinstance(exc, ModelAPIError)  # connection errors, timeouts
++    if isinstance(exc, _PERMANENT_API_ERRORS):
++        return False
++    return isinstance(exc, ModelAPIError)  # connection errors, timeouts, empty responses
+ 
+ 
+ def api_error_summary(exc: BaseException) -> dict[str, Any]:
+diff --git a/packages/orange-runtime/src/orange_runtime/runtime.py b/packages/orange-runtime/src/orange_runtime/runtime.py
+index 892c448..dcb72f3 100644
+--- a/packages/orange-runtime/src/orange_runtime/runtime.py
++++ b/packages/orange-runtime/src/orange_runtime/runtime.py
+@@ -25,6 +25,8 @@ Error mapping (pydantic-ai -> Orange):
+ ``UnexpectedModelBehavior`` (output retries,     :class:`OutputValidationFailed`
+ tool retries exhausted, content filter...)
+ ``FallbackExceptionGroup`` / ``ModelAPIError``    :class:`ModelUnavailable` (``details.transient``)
++(incl. empty / unreadable responses, which are
++also ``UnexpectedModelBehavior`` since 2.75)
+ ``UserError`` from a model (setup / request)     :class:`ModelUnavailable`
+ any other ``UserError`` (the call itself is      :class:`RuntimeFailure` (``details.reason``)
+ wrong: resume misuse, conflicting names...)
+@@ -472,20 +474,23 @@ class PydanticAIRuntime:
+         if isinstance(exc, UsageLimitExceeded):
+             details["max_requests"] = call.max_requests
+             return UsageLimitReached(redact(str(exc))[:300], details=details)
+-        if isinstance(exc, UnexpectedModelBehavior):
+-            details["reason"] = type(exc).__name__
+-            return OutputValidationFailed(
+-                f"model output for role {call.role!r} was not usable: {redact(exc.message)[:300]}",
+-                details=details,
+-            )
+         if isinstance(exc, FallbackExceptionGroup):
+             details["errors"] = [api_error_summary(e) for e in exc.exceptions]
+             details["transient"] = all(is_transient_api_error(e) for e in exc.exceptions)
+             return ModelUnavailable(f"all models failed for role {call.role!r}", details=details)
++        # Before UnexpectedModelBehavior: since pydantic-ai 2.75 an empty / unreadable provider response is a
++        # ModelEmptyResponseError / ModelInvalidResponseError, which subclasses *both*. It is a provider
++        # failure (FallbackModel falls back on it), so it maps the same with or without fallback models.
+         if isinstance(exc, ModelAPIError):
+             details["errors"] = [api_error_summary(exc)]
+             details["transient"] = is_transient_api_error(exc)
+             return ModelUnavailable(f"model request failed for role {call.role!r}", details=details)
++        if isinstance(exc, UnexpectedModelBehavior):
++            details["reason"] = type(exc).__name__
++            return OutputValidationFailed(
++                f"model output for role {call.role!r} was not usable: {redact(exc.message)[:300]}",
++                details=details,
++            )
+         if isinstance(exc, UserError):
+             if _is_model_error(exc):
+                 return ModelUnavailable(f"model setup failed: {redact(str(exc))[:300]}", details=details)
+diff --git a/packages/orange-runtime/tests/runtime/test_chat_agui.py b/packages/orange-runtime/tests/runtime/test_chat_agui.py
+index 826488a..b78d8d0 100644
+--- a/packages/orange-runtime/tests/runtime/test_chat_agui.py
++++ b/packages/orange-runtime/tests/runtime/test_chat_agui.py
+@@ -14,7 +14,13 @@ from orange_runtime.chat import build_chat_agent, load_skill_catalog
+ from orange_runtime.conversations import SqliteConversationStore
+ from orange_runtime.errors import InvalidAnswer
+ from orange_runtime.testing import CallTools, FakeResolver, Turn, call_tool, function_model, text
+-from pydantic_ai import ModelHTTPError, UsageLimitExceeded, UserError
++from pydantic_ai import (
++    ModelEmptyResponseError,
++    ModelHTTPError,
++    UnexpectedModelBehavior,
++    UsageLimitExceeded,
++    UserError,
++)
+ from pydantic_ai.messages import ToolCallPart
+ from pydantic_ai_harness.ask_user import DECLINED, AskUserRequest
+ from starlette.applications import Starlette
+@@ -253,6 +259,9 @@ PROTOCOL_ZH = "无法处理这次对话请求。请重新加载对话后再试
+ def test_public_error_mapping() -> None:
+     assert public_error(UsageLimitExceeded("too many"))[0] == "runtime.usage_limit"
+     assert public_error(ModelHTTPError(status_code=500, model_name="m"))[0] == "runtime.model_unavailable"
++    # pydantic-ai >= 2.75: an empty provider response is a ModelAPIError *and* an UnexpectedModelBehavior.
++    assert public_error(ModelEmptyResponseError("m", "no choices"))[0] == "runtime.model_unavailable"
++    assert public_error(UnexpectedModelBehavior("bad output"))[0] == "runtime.output_invalid"
+     # UserError text (paths, ids, English framework prose) never reaches the client: catalog message only.
+     leaky = UserError("Skill library '/Users/alice/secret-project/.orange/skills' token=abcdef1234567890")
+     assert public_error(leaky) == ("agui.protocol_error", PROTOCOL_EN)
+diff --git a/packages/orange-runtime/tests/runtime/test_pydantic_runtime.py b/packages/orange-runtime/tests/runtime/test_pydantic_runtime.py
+index b0ff943..79bed10 100644
+--- a/packages/orange-runtime/tests/runtime/test_pydantic_runtime.py
++++ b/packages/orange-runtime/tests/runtime/test_pydantic_runtime.py
+@@ -6,6 +6,7 @@ import asyncio
+ import os
+ import threading
+ from decimal import Decimal
++from importlib import metadata as importlib_metadata
+ from typing import Any
+ 
+ import pydantic_ai
+@@ -38,7 +39,16 @@ from orange_runtime.runtime import (
+ )
+ from orange_runtime.testing import FakeResolver, Turn, ask, call_tool, final, function_model_runtime
+ from pydantic import BaseModel, ConfigDict
+-from pydantic_ai import ModelHTTPError, UserError
++from pydantic_ai import (
++    ModelConnectionError,
++    ModelContextWindowExceededError,
++    ModelEmptyResponseError,
++    ModelHTTPError,
++    ModelInvalidResponseError,
++    ModelQuotaExceededError,
++    ModelRequestRejectedError,
++    UserError,
++)
+ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+ from pydantic_ai.models.function import AgentInfo, FunctionModel
+ from pydantic_ai.usage import RequestUsage, RunUsage
+@@ -82,8 +92,13 @@ def capturing_runtime(seen: dict[str, Any], reply: Any = None, **kwargs: Any) ->
+ def test_describe_reports_installed_versions() -> None:
+     info = function_model_runtime(lambda t: final({"label": "x", "score": 0})).describe()
+     assert info["runtime"] == "pydantic-ai"
+-    assert info["version"] == pydantic_ai.__version__ == "2.71.0"
+-    assert info["pydantic_ai_harness"] == "0.71.0"
++    assert info["version"] == pydantic_ai.__version__ == importlib_metadata.version("pydantic-ai-slim")
++    harness = importlib_metadata.version("pydantic-ai-harness")
++    assert info["pydantic_ai_harness"] == harness
++    # The pair moves together (plan D1 known limits #2): harness 0.N.x pins slim 2.N.x exactly. The exact
++    # pins live in packages/orange-runtime/pyproject.toml + uv.lock only, so the monthly bump (and the
++    # upstream canary's relaxed trial lock) does not have to edit this test.
++    assert harness.split(".")[1] == pydantic_ai.__version__.split(".")[1]
+     assert info["orange_runtime"]
+ 
+ 
+@@ -388,6 +403,35 @@ async def test_provider_errors_are_model_unavailable(status: int, transient: boo
+     assert info.value.details["errors"][0]["status_code"] == status
+ 
+ 
++#: Provider errors without an HTTP status (pydantic-ai 2.75-2.77 raise more of them: empty / unreadable
++#: responses, requests rejected before they are sent). Only the first and last are worth retrying.
++NON_HTTP_ERRORS = [
++    (ModelEmptyResponseError, True),
++    (ModelInvalidResponseError, False),
++    (ModelRequestRejectedError, False),
++    (ModelContextWindowExceededError, False),
++    (ModelQuotaExceededError, False),
++    (ModelConnectionError, True),
++]
++
++
++@pytest.mark.parametrize("fallback", [False, True], ids=["single", "with_fallback"])
++@pytest.mark.parametrize(
++    ("error", "transient"), NON_HTTP_ERRORS, ids=[e.__name__ for e, _ in NON_HTTP_ERRORS]
++)
++async def test_non_http_provider_errors_are_model_unavailable(
++    error: type[Exception], transient: bool, fallback: bool
++) -> None:
++    def script(turn: Turn):
++        raise error(turn.model, "provider said no")
++
++    backup = [ModelRef(provider="test", model="backup")] if fallback else []
++    with pytest.raises(ModelUnavailable) as info:
++        await function_model_runtime(script).run(make_call(fallback_models=backup))
++    assert info.value.details["transient"] is transient
++    assert {e["type"] for e in info.value.details["errors"]} == {error.__name__}
++
++
+ # --- model resolution and fallbacks ------------------------------------------------------------------
+ 
+ 

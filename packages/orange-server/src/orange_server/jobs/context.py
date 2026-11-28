@@ -132,7 +132,14 @@ def ensure_picklable(exc: BaseException) -> BaseException:
 
 
 def _is_transient(exc: BaseException) -> bool:
-    return isinstance(exc, AgentTimeout) or getattr(exc, "transient", False) is True
+    """Retry timeouts and errors the runtime flagged as transient (429/503, connection resets).
+
+    orange_runtime puts the flag in ``OrangeError.details["transient"]``; a plain ``transient``
+    attribute is honoured too for other callers."""
+    if isinstance(exc, AgentTimeout) or getattr(exc, "transient", False) is True:
+        return True
+    details = getattr(exc, "details", None)
+    return isinstance(details, dict) and details.get("transient") is True
 
 
 async def _invoke(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
