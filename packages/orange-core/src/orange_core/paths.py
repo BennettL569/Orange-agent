@@ -12,7 +12,8 @@ Workspace layout
     my-project/
     ├─ orange.toml  ORANGE.md  AGENTS.md  .gitignore
     ├─ .orange/            events/ (authoritative log), skills/, prompts/, kb.lock.json   (in git)
-    ├─ .orange-cache/      state.db, sessions/, traces/, index/, llm/, http/, downloads/, backups/
+    ├─ .orange-cache/      state.db, sessions/, traces/, index/, llm/, http/, downloads/, backups/,
+    │                      budget-inflight/ (markers of metered calls in flight)
     ├─ direction/          direction.md, clarifications.md, scan.md, reports/ (explore reports)
     ├─ points/  experiments/  papers/  knowledge/
     ├─ data/               raw/ (read-only inputs), processed/
@@ -217,6 +218,12 @@ class WorkspacePaths:
     @property
     def backups(self) -> Path:
         return self.cache_dir / "backups"
+
+    @property
+    def budget_inflight(self) -> Path:
+        """Markers of metered model calls in flight (``orange_core.budget.metered``, "Executions");
+        created on first use, not part of :meth:`layout_dirs`."""
+        return self.cache_dir / "budget-inflight"
 
     # --- user-visible tree --------------------------------------------------------------------
     @property

@@ -411,6 +411,12 @@ Every model call is recorded in the cost ledger. `budget.currency` is CNY by def
 converted with `budget.usd_to_cny`. A model without a known price is recorded as unknown, never as 0.
 When the money runs out the job pauses (reason: budget); add budget and resume it.
 
+If Orange is killed in the middle of a model call (`kill -9`, a crash of the process), the provider
+usually still bills that request. When the job recovers it makes the call again, and both are
+recorded: the one whose answer was lost is marked as estimated, with the cost of the repeated call.
+The ledger then matches the provider's bill. The extra cost comes from the crash, not from double
+counting.
+
 ## 11. The web board
 
 ```sh

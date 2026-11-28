@@ -25,7 +25,7 @@ workspaces), so they see a consistent, up-to-date projection; writes go through 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -371,14 +371,23 @@ class BudgetService:
         self, data: ChargeData, *, actor: Actor | None = None, idem: str | None = None
     ) -> Event:
         """Commit one ``budget.charged`` event (normally done by :class:`MeteredRuntime`)."""
-        event = NewEvent(
-            type=EVENT_CHARGED,
-            actor=actor or Actor.agent(data.role),
-            subject=data.job_id or data.point_id,
-            data=data.model_dump(mode="json"),
-            idem=idem,
-        )
-        return self.workspace.commit(event)[0]
+        return self.record_charges([(data, idem)], actor=actor)[0]
+
+    def record_charges(
+        self, entries: Iterable[tuple[ChargeData, str | None]], *, actor: Actor | None = None
+    ) -> list[Event]:
+        """Commit several ``budget.charged`` events ``(data, idem)`` atomically (one transaction)."""
+        batch = [
+            NewEvent(
+                type=EVENT_CHARGED,
+                actor=actor or Actor.agent(data.role),
+                subject=data.job_id or data.point_id,
+                data=data.event_data(),
+                idem=idem,
+            )
+            for data, idem in entries
+        ]
+        return self.workspace.commit(batch)
 
     # --- reports -----------------------------------------------------------------------------------
     def charges(self, *, job_id: str | None = None, point_id: str | None = None) -> list[Charge]:

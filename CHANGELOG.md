@@ -4,6 +4,25 @@ All notable changes to Orange are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning
 (0.x: anything may still change). Plan references (§, M1a …) point to `docs/Orange-规划-v0.3.md`.
 
+## [Unreleased]
+
+### Added
+
+- **M0 P0-2 crash drill** (§6): `scripts/m0_crash_drill.py` kills a real demo-mode server with
+  `kill -9` at 10 seeded-random moments (model calls, literature searches, a blocking question,
+  the verify job, report writing), restarts it each time and checks recovery time, duplicate events,
+  the blocking question and the budget ledger against the demo provider's bill. Results and how to
+  rerun: `docs/dev/M0-CRASH-DRILL.md`. Demo mode gained `ORANGE_DEMO_LITERATURE_LATENCY_S` and
+  `ORANGE_DEMO_TRACE` (a JSONL trace of the simulated provider, with its bill).
+
+### Fixed
+
+- **Budget ledger after a crash**: a model request in flight when the server died, and a call
+  re-executed because its step was not recorded, were billed by the provider but missing from the
+  ledger (the first drill run measured 7.3 % under the bill, with 8 kills). Every execution of a
+  durable call is now charged; one that never returned is charged as `interrupted` (estimated, with
+  the cost of the execution that followed). After the fix the drill measures 0.000 %.
+
 ## [0.1.0] — 2026-11-27
 
 First build: the M0 technical validations, M1a node 1 (the research-point engine, driven from the

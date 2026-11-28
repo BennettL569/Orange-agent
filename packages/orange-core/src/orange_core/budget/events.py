@@ -9,7 +9,13 @@ Event types (all owned by this module)
         {"cost_usd": float | None, "cost_estimated": bool, "role", "model", "requested_model",
          "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
          "point_id", "job_id", "stage", "trace_id", "requests", "input_tokens", "output_tokens",
-         "cache_read_tokens", "cache_write_tokens", "duration_s"}
+         "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?, "interrupted"?}
+
+    ``attempt`` / ``interrupted`` appear only on entries for extra provider requests caused by a
+    crash (:class:`~orange_core.budget.metered.MeteredRuntime`, "Executions"): ``attempt`` = the
+    number of earlier charged executions of the same durable call; ``interrupted`` = the execution never
+    returned (the process died during the call), so its cost is estimated from the execution that
+    followed (``cost_estimated=true``).
 
     ``cost_usd`` is the runtime-reported price, or — with ``cost_estimated=true`` — Orange's
     catalog price; ``None`` when no price is known (counted in ``unknown_cost_calls``, adds 0).
@@ -107,6 +113,21 @@ class ChargeData(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     duration_s: float | None = None
+    attempt: int = 0
+    """Earlier charged (or interrupted) executions of the same durable call (0 = the first; see the
+    module docstring). Executions that failed are not charged and not counted."""
+    interrupted: bool = False
+    """The execution never returned; its cost is an estimate (see the module docstring)."""
+
+    def event_data(self) -> dict[str, Any]:
+        """``data`` of the ``budget.charged`` event: ``attempt`` / ``interrupted`` only when set, so
+        ordinary ledger lines keep their shape."""
+        data = self.model_dump(mode="json")
+        if not self.attempt:
+            data.pop("attempt", None)
+        if not self.interrupted:
+            data.pop("interrupted", None)
+        return data
 
 
 class LimitSetData(BaseModel):

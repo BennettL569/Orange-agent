@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from orange_core.budget import BudgetService, InvalidBudgetAmount, MeteredRuntime, price_result
 from orange_core.budget.events import EVENT_CHARGED
-from orange_core.budget.metered import charge_idem, parse_estimate
+from orange_core.budget.metered import INFLIGHT_DIR, attempt_idem, charge_idem, parse_estimate
 from orange_core.errors import BudgetExceeded, ReadOnlyWorkspace
 from orange_core.events import Actor
 from orange_core.models.catalog import ModelCatalog
@@ -185,18 +185,140 @@ async def test_estimate_in_metadata_is_checked(workspace: Workspace) -> None:
     await metered.run(make_call(metadata={"budget_estimate_usd": 0.5}))
 
 
-async def test_idem_key_prevents_double_charging(workspace: Workspace) -> None:
+async def test_idem_key_names_the_charge(workspace: Workspace) -> None:
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    await metered.run(make_call(metadata={"idem": "J0001:explore:round-1:gap"}))
+    assert [e.idem for e in charges(workspace)] == [
+        "budget.charged:J0001:explore:round-1:gap:explorer:anthropic:claude-opus-5-5"
+    ]
+    assert "attempt" not in charges(workspace)[0].data and "interrupted" not in charges(workspace)[0].data
+    await metered.run(make_call(metadata={"idem": "J0001:explore:round-2:gap"}))
+    assert len(charges(workspace)) == 2
+
+
+async def test_a_reexecuted_call_is_charged_again_under_its_own_key(workspace: Workspace) -> None:
+    """A durable step that was not recorded runs again on recovery and calls the provider again
+    (M0 P0-2: the ledger must match the provider bill), so each execution is charged once."""
     rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
     metered = MeteredRuntime(rt, workspace)
     call = make_call(metadata={"idem": "J0001:explore:round-1:gap"})
+    for _ in range(3):
+        await metered.run(call)
+    key = charge_idem(call)
+    assert key is not None
+    assert [e.idem for e in charges(workspace)] == [attempt_idem(key, n) for n in range(3)]
+    assert [e.data.get("attempt", 0) for e in charges(workspace)] == [0, 1, 2]
+    assert not any(e.data.get("interrupted") for e in charges(workspace))
+    assert workspace.state.budget.project.calls == 3 == len(rt.calls)
+    assert not list((workspace.paths.cache_dir / INFLIGHT_DIR).glob("*.json"))  # markers removed
+
+
+async def test_an_interrupted_execution_is_charged_with_the_next_one(workspace: Workspace) -> None:
+    """The process died during the call (the marker of the execution is left, no charge): the next
+    execution of the same call charges it too, estimated from its own usage."""
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    call = make_call(metadata={"idem": "J0001:r1:gap"})
+    key = charge_idem(call)
+    assert key is not None
+    metered._begin(key)  # what a run killed inside ``inner.run`` leaves behind
+    metered._begin(key)  # ... twice
     await metered.run(call)
-    await metered.run(call)  # durable replay of the same step
-    assert len(charges(workspace)) == 1
-    assert charges(workspace)[0].idem == (
-        "budget.charged:J0001:explore:round-1:gap:explorer:anthropic:claude-opus-5-5"
-    )
-    await metered.run(make_call(metadata={"idem": "J0001:explore:round-2:gap"}))
+    entries = charges(workspace)
+    assert [e.idem for e in entries] == [attempt_idem(key, n) for n in range(3)]
+    first, second, done = (e.data for e in entries)
+    assert first["interrupted"] and second["interrupted"] and "interrupted" not in done
+    assert first["cost_estimated"] and second["cost_estimated"] and not done["cost_estimated"]
+    assert first["cost_usd"] == second["cost_usd"] == done["cost_usd"] > 0
+    assert first["trace_id"] is None and done["trace_id"]
+    assert [first.get("attempt", 0), second["attempt"], done["attempt"]] == [0, 1, 2]
+    assert {e.seq for e in entries} == set(range(entries[0].seq, entries[0].seq + 3))  # one commit
+    assert len(rt.calls) == 1
+    assert workspace.state.budget.project.cost_usd == pytest.approx(3 * done["cost_usd"])
+    assert workspace.state.budget.project.estimated_usd == pytest.approx(2 * done["cost_usd"])
+    # charged once: a later execution is attempt 3, nothing is interrupted any more
+    await metered.run(call)
+    assert charges(workspace)[-1].idem == attempt_idem(key, 3)
+    assert not charges(workspace)[-1].data.get("interrupted")
+
+
+async def test_a_call_killed_after_its_charge_is_charged_once_more(workspace: Workspace) -> None:
+    """Killed after the charge was committed but before the marker was removed (or before the step
+    was recorded): the stale marker is ignored, the re-execution is an ordinary new attempt."""
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    call = make_call(metadata={"idem": "J0001:r1:gap"})
+    key = charge_idem(call)
+    assert key is not None
+    await metered.run(call)
+    metered._inflight.mark(key, 0)  # the marker survived the kill
+    await metered.run(call)
+    assert [e.idem for e in charges(workspace)] == [key, attempt_idem(key, 1)]
+    assert not any(e.data.get("interrupted") for e in charges(workspace))
+
+
+async def test_failed_and_cancelled_executions(workspace: Workspace) -> None:
+    """A runtime error is not charged and leaves no marker; an earlier interrupted execution stays
+    pending. A cancelled execution (shutdown) keeps its marker: it is charged as interrupted."""
+    outcomes: list[Any] = [OutputValidationFailed("bad"), Answer(text="ok")]
+    rt = FakeRuntime({"explorer": outcomes}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    call = make_call(metadata={"idem": "J0001:r1:gap"})
+    key = charge_idem(call)
+    assert key is not None
+    metered._begin(key)  # interrupted execution 0
+    with pytest.raises(OutputValidationFailed):
+        await metered.run(call)  # execution 1 fails: not charged
+    assert charges(workspace) == []
+    assert metered._inflight.started(key) == 0
+    await metered.run(call)  # the failed execution is not counted: this one is attempt 1
+    assert [e.data.get("attempt", 0) for e in charges(workspace)] == [0, 1]
+    assert charges(workspace)[0].data["interrupted"]
+    assert metered._inflight.started(key) is None
+
+    gate = asyncio.Event()
+
+    async def slow(call: AgentCall[Any]) -> Answer:
+        await gate.wait()
+        return Answer(text="late")
+
+    rt.set_handler("explorer", slow)
+    other = make_call(metadata={"idem": "J0001:r2:gap"})
+    task = asyncio.create_task(metered.run(other))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    other_key = charge_idem(other)
+    assert other_key is not None and metered._inflight.started(other_key) == 0
+    gate.set()
+    await metered.run(other)
+    assert [e.data.get("interrupted", False) for e in charges(workspace)[-2:]] == [True, False]
+
+
+async def test_unreadable_marker_is_ignored(workspace: Workspace, caplog: pytest.LogCaptureFixture) -> None:
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    call = make_call(metadata={"idem": "J0001:r1:gap"})
+    key = charge_idem(call)
+    assert key is not None
+    metered._inflight.mark(key, 0)
+    marker = next((workspace.paths.cache_dir / INFLIGHT_DIR).glob("*.json"))
+    marker.write_text("{not json", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        await metered.run(call)
+    assert [e.idem for e in charges(workspace)] == [key]
+    assert "unreadable in-flight marker" in caplog.text
+
+
+async def test_calls_without_idem_leave_no_marker(workspace: Workspace) -> None:
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    metered = MeteredRuntime(rt, workspace)
+    await metered.run(make_call())
+    await metered.run(make_call())
     assert len(charges(workspace)) == 2
+    assert not (workspace.paths.cache_dir / INFLIGHT_DIR).exists()
 
 
 async def test_needs_input_results_are_charged(workspace: Workspace) -> None:
@@ -359,11 +481,15 @@ async def test_panel_calls_sharing_a_step_idem_are_charged_separately(workspace:
     rt = FakeRuntime({"judge": Answer(text="ok")}, usd_per_1k_tokens=1.0)
     metered = MeteredRuntime(rt, workspace)
     panel = ["anthropic:claude-opus-5-5", "deepseek:deepseek-v4-pro", "zai:glm-5.3"]
-    for _ in range(2):  # the second pass is a durable replay of the same step
-        for model in panel:
-            await metered.run(make_call(role="judge", model=model, metadata={"idem": "J1:judge:r1"}))
+    for model in panel:
+        await metered.run(make_call(role="judge", model=model, metadata={"idem": "J1:judge:r1"}))
     assert len(charges(workspace)) == 3
+    assert len({e.idem for e in charges(workspace)}) == 3
+    # the step runs again (it was not recorded): each panel call is a second execution
+    for model in panel:
+        await metered.run(make_call(role="judge", model=model, metadata={"idem": "J1:judge:r1"}))
     assert len(rt.calls) == 6
+    assert [e.data.get("attempt", 0) for e in charges(workspace)] == [0, 0, 0, 1, 1, 1]
 
 
 async def test_ledger_records_exact_snapshot_ids(

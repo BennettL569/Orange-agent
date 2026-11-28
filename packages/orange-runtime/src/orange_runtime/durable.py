@@ -6,7 +6,8 @@ Chosen granularity
 deterministic orange-core code around *tool-less (or read-only-tool) structured calls*. The server
 executes each call as ``await ctx.step(name, run_call_step, runtime, call)``; DBOS checkpoints the
 step's JSON result, so on recovery a finished call is not repeated (no double charge) and an
-interrupted one is re-run from scratch (steps are at-least-once).
+interrupted one is re-run from scratch (steps are at-least-once; the metered runtime charges both
+executions, as the provider bills both - ``orange_core.budget.metered``, "Executions").
 
 pydantic-ai's ``DBOSDurability`` capability is deliberately **not** used for background pipelines:
 

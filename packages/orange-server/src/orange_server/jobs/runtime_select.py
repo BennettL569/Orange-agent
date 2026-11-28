@@ -14,8 +14,16 @@ It is used by the M0 crash-recovery test, demos and the web UI's development mod
   ``OpenWorkspace`` and dropped together by ``WorkspaceManager.invalidate_services`` (every
   app-config change), so a job started after a settings change never runs on an old bundle.
 
-``ORANGE_DEMO_LATENCY_S`` (demo mode only, default 0) delays every demo model call, so a demo run
-takes long enough to be interrupted - the M0 crash-recovery test kills the server mid-call with it.
+Environment knobs (demo mode only; they simulate the remote side for the M0 crash tests and
+``scripts/m0_crash_drill.py``):
+
+* ``ORANGE_DEMO_LATENCY_S`` (default 0) delays every demo model call, so a demo run takes long
+  enough to be interrupted - the M0 crash-recovery test kills the server mid-call with it;
+* ``ORANGE_DEMO_LITERATURE_LATENCY_S`` (default 0) delays every demo literature search;
+* ``ORANGE_DEMO_TRACE`` (a file path, default unset) appends one JSON line per model request /
+  response and per literature request / response (``orange_core.explore.demo.DemoTrace``). The
+  model request lines carry usage and price: the demo provider's bill, which the crash drill
+  reconciles with the budget ledger.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from orange_core.runtime_api import AgentRuntime
@@ -35,6 +44,8 @@ __all__ = [
     "DEMO_MODULE",
     "DEMO_SERVICES_SLOT",
     "ENV_DEMO_LATENCY",
+    "ENV_DEMO_LITERATURE_LATENCY",
+    "ENV_DEMO_TRACE",
     "build_demo_services",
     "demo_runtime",
     "is_demo",
@@ -47,6 +58,8 @@ log = logging.getLogger(__name__)
 
 DEMO_MODULE = "orange_core.explore.demo"
 ENV_DEMO_LATENCY = "ORANGE_DEMO_LATENCY_S"
+ENV_DEMO_LITERATURE_LATENCY = "ORANGE_DEMO_LITERATURE_LATENCY_S"
+ENV_DEMO_TRACE = "ORANGE_DEMO_TRACE"
 #: ``OpenWorkspace.cached_service`` slot of the demo-mode services.
 DEMO_SERVICES_SLOT = "demo_services"
 
@@ -76,7 +89,8 @@ def demo_runtime(**context: Any) -> AgentRuntime:
 
 
 class _LatencyRuntime:
-    """Demo runtime wrapper that waits ``delay_s`` before each call (simulated model latency)."""
+    """Demo runtime wrapper that waits ``delay_s`` before each call (simulated model latency); used
+    when the demo module has no ``DemoProvider``."""
 
     def __init__(self, inner: AgentRuntime, delay_s: float) -> None:
         self.inner = inner
@@ -90,11 +104,28 @@ class _LatencyRuntime:
         return {**self.inner.describe(), "demo_latency_s": self.delay_s}
 
 
-def _demo_latency() -> float:
+def _env_seconds(name: str) -> float:
     try:
-        return max(0.0, float(os.environ.get(ENV_DEMO_LATENCY, "0") or 0))
+        return max(0.0, float(os.environ.get(name, "0") or 0))
     except ValueError:
         return 0.0
+
+
+def _demo_latency() -> float:
+    return _env_seconds(ENV_DEMO_LATENCY)
+
+
+def _demo_trace(module: Any) -> Any:
+    """The process-wide ``DemoTrace`` of ``ORANGE_DEMO_TRACE`` (``None`` when unset)."""
+    raw = (os.environ.get(ENV_DEMO_TRACE) or "").strip()
+    trace_cls = getattr(module, "DemoTrace", None)
+    if not raw or trace_cls is None:
+        return None
+    try:
+        return trace_cls.shared(Path(raw).expanduser())
+    except OSError as exc:
+        log.warning("cannot open the demo trace %s: %s", raw, exc)
+        return None
 
 
 def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any:
@@ -109,11 +140,17 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any
     demo_config = module.demo_app_config(app_config) if hasattr(module, "demo_app_config") else app_config
     runtime: AgentRuntime = module.build_demo_runtime()
     delay = _demo_latency()
-    if delay > 0:
+    trace = _demo_trace(module)
+    provider = getattr(module, "DemoProvider", None)
+    if provider is not None and (delay > 0 or trace is not None):
+        runtime = provider(runtime, latency_s=delay, trace=trace)
+    elif delay > 0:
         runtime = _LatencyRuntime(runtime, delay)
     kwargs: dict[str, Any] = {"runtime": runtime, "app_config": demo_config, "secrets": secrets}
     if hasattr(module, "demo_literature"):
-        kwargs["literature"] = module.demo_literature()
+        kwargs["literature"] = _call_flexible(
+            module.demo_literature, latency_s=_env_seconds(ENV_DEMO_LITERATURE_LATENCY), trace=trace
+        )
     return build_services(workspace, **kwargs)
 
 
