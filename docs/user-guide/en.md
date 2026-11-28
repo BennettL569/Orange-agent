@@ -46,8 +46,8 @@ The interface language follows the project. To change it for one command, use
 `orange --lang zh-CN doctor`; for a whole session, set `ORANGE_LOCALE=zh-CN`.
 
 **Time and disk space.** On a macOS arm64 machine on 2026-11-28, going from starting the installer to a
-finished `orange init` took under a minute (two runs each): 25–27 s with direct downloads, 53–57 s
-through the mainland-China mirrors. A slow network takes longer. The installation then uses about 530 MB: about 465 MB for Orange
+finished `orange init` took under a minute: 25–39 s with direct downloads (four runs), 53–58 s
+through the mainland-China mirrors (three runs). A slow network takes longer. The installation then uses about 530 MB: about 465 MB for Orange
 and its Python packages, and about 67 MB for the Python interpreter. While installing, uv also keeps a
 download cache of about 440 MB. You can remove it with `~/.orange/runtime/bin/uv cache clean`; the
 installed Orange keeps working. Chinese characters and spaces in your user name or folder names are fine.

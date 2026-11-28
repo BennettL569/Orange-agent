@@ -29,7 +29,8 @@ python_version="$(cat "$repo_root/.python-version" 2>/dev/null || echo 3.12)"
 
 sandbox="${ORANGE_SMOKE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/orange-smoke.XXXXXX")}"
 mkdir -p "$sandbox"
-sandbox="$(cd "$sandbox" && pwd)"
+# physical path: on macOS $TMPDIR is under /var, a link to /private/var, and Python reports the latter
+sandbox="$(cd "$sandbox" && pwd -P)"
 case "$sandbox/" in
   "$repo_root"/*) echo "smoke_test: the sandbox must be outside the repository" >&2; exit 2 ;;
 esac
@@ -115,8 +116,10 @@ orange direction set "$direction"
 orange --json direction show | grep -q "low-resource scientific" || fail "direction show does not return the text"
 
 say "orange direction scan (demo)"
-orange direction scan
-with_timeout 120 orange explore status --job J0001 --follow >/dev/null || fail "the scan job did not finish"
+# `direction set` started an `analyze` job of its own, so the scan is not always J0001
+scan_job="$(orange --json direction scan | "$UV_TOOL_DIR/orange-cli/bin/python" -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+echo "scan job: $scan_job"
+with_timeout 120 orange explore status --job "$scan_job" --follow >/dev/null || fail "the scan job $scan_job did not finish"
 orange direction show
 
 say "orange direction select 1"

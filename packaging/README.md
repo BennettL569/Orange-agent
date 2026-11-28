@@ -310,6 +310,12 @@ the demo session. Output in `ROOT/report` (or `--out`): `report.json`, `report.m
 returns; Orange's own release files come from the local `--dist`, so their download (about 1.4 MB) is
 not part of it.
 
+A step fails when its command exits non-zero or runs past its timeout. Step functions (`demo`, `web`,
+`self_update`) run with `set -e`, so the first failing command inside one fails the step; the timeout
+stops the whole process tree below the step (uv under `install.sh` included), so a hung download ends
+the step at its limit instead of holding the log pipe open. The demo session waits for the scan and
+the exploration by the job ids the server returns (`direction set` starts an `analyze` job first).
+
 **What "core" means** (`measure_install.py`): the uv tool environment of `orange-cli` (Orange and every
 third-party package it pulls in: server, CLI, web UI, model access, literature connectors, which is the
 content §5.16 gives the core) plus `~/.orange/runtime` (uv, release wheels). The Python interpreter is
@@ -325,8 +331,12 @@ by the installer, managed CPython 3.12.16, `--lang zh`, home under a Chinese pat
 |---|---|---|---|---|---|
 | direct (PyPI, GitHub, python-build-standalone) | 27 s and 25 s (two runs; install 26 / 24 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 440.3 MiB |
 | `--mirror cn` (TUNA, npmmirror, uv from TUNA) | 53 s and 57 s (two runs; install 52 / 56 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 439.7 MiB |
+| review re-run, old script, direct | 28 s (install 27 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 440.3 MiB |
+| review re-run, fixed script, direct | 39 s (install 38 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | |
+| review re-run, fixed script, `--mirror cn` | 58 s (install 57 s, init 1 s; every package page came from TUNA) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 439.7 MiB |
 
-Every step passed in all four runs, and in the final two `orange doctor` reported no problems and no
+Every step passed in all seven runs (the review re-runs: `--size-gate warn`, or the size gate failed as
+expected), and in the last five `orange doctor` reported no problems and no
 warnings (before the installer's 0700 fix it warned that `~/.orange` was readable by others). This machine reaches pypi.org at about 9 MB/s, so neither run measures
 a mainland-China network; the second only shows that the mirror path works end to end. **The core is
 465 MiB, above the 300 MB target** (P1-7 is not met for size). The largest distributions (after first

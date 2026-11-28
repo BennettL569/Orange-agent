@@ -230,11 +230,26 @@ after one repo-wide `ruff format` commit.
 
   **State on 2026-11-28** (`packaging/install_test.sh` on the development Mac, macOS 27.2.1 arm64; the
   workflow itself has not run yet, because nothing was pushed): download → init 27 s and 25 s direct,
-  53 s and 57 s with `--mirror cn` (two runs each); every step passed; **core 465.0 MiB after first use (445.6 MiB right after the
-  installation), above the 300 MB target**; footprint with the Python interpreter 532.3 MiB.
+  53 s and 57 s with `--mirror cn` (two runs each), and after the review fixes below 39 s direct and 58 s
+  with `--mirror cn` (one run each; the direct time varies with the network); every step passed; **core
+  465.0 MiB after first use (445.6 MiB right after the installation), above the 300 MB target**;
+  footprint with the Python interpreter 532.3 MiB.
   lancedb (152.1 MiB) and pyarrow (124.1 MiB) are 60 % of it. The proposed split (optional LanceDB
   component, about 165 MiB core left) is in packaging/README.md §6. Make `size_gate: fail` the default
   once it lands.
+
+  How `install_test.sh` decides that a step failed (fixed in review on 2026-11-28; regression tests in
+  `test_install_script.py`): a step function (`demo`, `web_ui`, `self_update`) runs with `set -e` and
+  stops at its first failing command (before, `step … || true` made bash ignore `set -e` there, so a
+  failure in the middle of a step went unnoticed); a step's timeout stops the whole process tree below
+  it (before, only the direct child was killed, and a grandchild such as `uv` under `install.sh` kept
+  the log pipe open, so a hung download waited for the job timeout and left no report); the demo
+  session waits for the scan and exploration jobs by the ids the server returns (`direction set`
+  starts an `analyze` job first, so the scan is J0002, not J0001: the old wait returned early and
+  `direction select` only worked because the demo scan is fast). The timeouts use `ps`, hence `procps`
+  in the WSL distribution. `packaging/smoke_test.sh` had the same J0001 wait (fixed the same way); on
+  macOS it also stopped at its content-root check with the default temporary folder (`/var` is a link
+  to `/private/var`), so it now uses the physical sandbox path.
 * **`dependabot.yml`**: monthly, grouped PR for the SHA-pinned GitHub Actions only, 7-day cooldown.
 
 Toolchain pins live in the workflow `env:` blocks: `UV_VERSION` (0.13.9) and `NODE_VERSION`

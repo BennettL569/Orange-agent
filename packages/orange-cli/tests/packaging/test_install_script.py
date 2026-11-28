@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -248,6 +249,24 @@ def test_chinese_messages_in_a_utf8_locale(sandbox: dict[str, Path], shell: str)
     assert "Orange 已安装" in result.stdout
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write anywhere")
+def test_a_record_that_cannot_be_written_is_reported(sandbox: dict[str, Path]) -> None:
+    """`write_record || note …` runs without `set -e`: a failed write must still reach the note."""
+    runtime = sandbox["orange_home"] / "runtime"
+    # the fake uv makes runtime/ read-only while "installing", i.e. just before the record is written
+    lock = f'\ncase "$1 $2" in "tool install") chmod 555 "{runtime}" ;; esac\nexit 0\n'
+    sandbox["uv"].write_text(FAKE_UV.replace("\nexit 0\n", lock), encoding="utf-8")
+    try:
+        result = run_installer(sandbox, "--mirror", "cn")
+    finally:
+        if runtime.exists():
+            runtime.chmod(0o755)
+    assert result.returncode == 0, result.stderr
+    assert "the mirror settings will not be remembered" in result.stdout
+    assert not (runtime / "install.toml").exists()
+    assert not list(runtime.glob(".install.toml.*"))
+
+
 def test_dry_run_downloads_uv_from_the_pypi_mirror_with_a_pinned_hash(sandbox: dict[str, Path]) -> None:
     env = {"ORANGE_UV": ""}  # no uv anywhere: the installer would download it
     result = run_installer(sandbox, "--mirror", "cn", "--dry-run", env=env)
@@ -282,8 +301,9 @@ def test_pinned_uv_checksums_cover_every_target() -> None:
     pinned = re.search(r'^ORANGE_UV_PINNED="([^"]+)"$', SCRIPT, re.MULTILINE)
     default = re.search(r'^ORANGE_UV_VERSION="\$\{ORANGE_UV_VERSION:-([^}]+)\}"$', SCRIPT, re.MULTILINE)
     assert pinned and default and pinned.group(1) == default.group(1)
-    ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert f'UV_VERSION: "{pinned.group(1)}"' in ci, "the installer's uv is the CI pin"
+    for workflow in ("ci.yml", "install-test.yml"):
+        text = (REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+        assert f'UV_VERSION: "{pinned.group(1)}"' in text, f"the installer's uv is the pin of {workflow}"
     targets = [
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
@@ -305,3 +325,115 @@ def test_install_test_script_parses() -> None:
     if shutil.which("bash") is None:
         pytest.skip("no bash")
     subprocess.run(["bash", "-n", str(REPO / "packaging" / "install_test.sh")], check=True)
+
+
+# ------------------------------------------------------------ packaging/install_test.sh helpers
+
+INSTALL_TEST = REPO / "packaging" / "install_test.sh"
+TEST_SCRIPT = INSTALL_TEST.read_text(encoding="utf-8")
+
+
+def _shell_function(name: str, start: str | None = None) -> str:
+    """The text of a top-level shell function of install_test.sh (from ``start`` if given)."""
+    begin = re.escape(start or f"{name}() {{")
+    match = re.search(rf"^{begin}.*?^\}}$", TEST_SCRIPT, re.MULTILINE | re.DOTALL)
+    assert match, f"{name} not found in packaging/install_test.sh"
+    return match.group(0)
+
+
+def _run_helpers(tmp_path: Path, body: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    """Run ``body`` in bash with the step / timeout helpers of install_test.sh, as the script does."""
+    if shutil.which("bash") is None or shutil.which("ps") is None:
+        pytest.skip("needs bash and ps")
+    out = tmp_path / "out"
+    (out / "logs").mkdir(parents=True)
+    harness = "\n".join(
+        [
+            "set -euo pipefail",
+            f"out={shlex.quote(str(out))}",
+            'steps_file="$out/steps.tsv"; : >"$steps_file"; failed_steps=""',
+            "say() { printf '\\n--> %s\\n' \"$*\"; }",
+            'annotate() { echo "annotate: $*" >&2; }',
+            "now() { date +%s; }",
+            _shell_function("descendants"),
+            _shell_function("with_timeout"),
+            _shell_function("step", start="step_rc=0"),
+            body,
+        ]
+    )
+    script = tmp_path / "harness.sh"
+    script.write_text(harness + "\n", encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def test_a_failing_command_inside_a_step_function_fails_the_step(tmp_path: Path) -> None:
+    """Regression: `step demo 600 demo || true` made bash ignore `set -e` inside demo(), so a failing
+    command in the middle of it (a failed `orange web`, `orange self update`, …) still counted as passed."""
+    result = _run_helpers(
+        tmp_path,
+        """
+broken() { false; echo "went on after a failure"; }
+fine() { echo fine; }
+step broken 30 broken
+echo "rc=$step_rc"
+step fine 30 fine
+step program 30 sh -c 'exit 3'
+echo "rc=$step_rc failed=$failed_steps"
+cat "$steps_file"
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "went on after a failure" not in result.stdout
+    assert "rc=1\n" in result.stdout
+    assert "rc=3 failed=broken program\n" in result.stdout
+    statuses = [line.split("\t")[:2] for line in result.stdout.splitlines() if "\t" in line]
+    assert statuses == [["broken", "fail"], ["fine", "ok"], ["program", "fail"]]
+
+
+def test_the_step_timeout_stops_the_whole_process_tree(tmp_path: Path) -> None:
+    """Regression: only the direct child was killed, so a grandchild (uv under install.sh) kept the
+    `| tee` pipe open and the step waited for it far past its limit."""
+    marker = tmp_path / "late"
+    result = _run_helpers(
+        tmp_path,
+        f"""
+export MARKER={shlex.quote(str(marker))}
+nested() {{ with_timeout 120 sh -c 'sleep 40; touch "$MARKER"'; }}
+t0=$(date +%s)
+step grandchild 2 sh -c 'sleep 40; touch "$MARKER"'
+step nested 2 nested
+echo "took=$(( $(date +%s) - t0 )) failed=$failed_steps"
+""",
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    took = int(re.search(r"took=(\d+)", result.stdout).group(1))  # type: ignore[union-attr]
+    assert took < 20, result.stdout
+    assert "failed=grandchild nested" in result.stdout
+    assert not marker.exists()  # the sleeping grandchildren were stopped, not left running
+
+
+def test_install_test_never_calls_step_in_a_condition() -> None:
+    bad = [
+        f"{n}: {line.strip()}"
+        for n, line in enumerate(TEST_SCRIPT.splitlines(), 1)
+        if re.match(r"\s*(if\s+|!\s*)?step\s", line)
+        and (re.match(r"\s*(if|!)\s", line) or "||" in line or "&&" in line)
+    ]
+    assert not bad, "step must not run where bash ignores set -e (use $step_rc):\n" + "\n".join(bad)
+
+
+def test_install_test_waits_for_the_jobs_it_started() -> None:
+    """`direction set` starts an `analyze` job, so the scan is J0002, not J0001: use the returned ids."""
+    assert "--job J0001" not in TEST_SCRIPT
+    assert 'scan_job="$(orange --json direction scan | json_id)"' in TEST_SCRIPT
+    assert '--job "$scan_job" --follow' in TEST_SCRIPT and '--job "$explore_job" --follow' in TEST_SCRIPT
+    smoke = (REPO / "packaging" / "smoke_test.sh").read_text(encoding="utf-8")
+    assert "--job J0001" not in smoke and '--job "$scan_job"' in smoke

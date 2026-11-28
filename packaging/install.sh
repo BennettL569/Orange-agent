@@ -181,7 +181,7 @@ check_url() { # check_url OPTION VALUE : die unless VALUE is empty or a usable m
   fi
   case "$2" in
     http://*) note "Warning: $1 uses plain http; downloads are not encrypted (checksums are still checked where pinned)." \
-      "警告：$1 使用未加密的 http；下载内容不加密（已固定校验和的文件仍会校验）。" ;;
+      "警告：$1 用的是不加密的 http（固定了校验和的文件仍会校验）。" ;;
   esac
 }
 
@@ -597,7 +597,8 @@ write_record() {
   for value in "$pypi_mirror" "$python_mirror" "$uv_mirror"; do
     if [ -n "$value" ] && has_credentials "$value"; then skipped=1; fi
   done
-  mkdir -p "$RUNTIME_DIR"
+  # Called as `write_record || note …`, so `set -e` does not apply in here: every step checks its status.
+  mkdir -p "$RUNTIME_DIR" || return 1
   rec_tmp="$RUNTIME_DIR/.install.toml.$$"
   {
     echo "# Written by Orange's install.sh after a successful installation. Its next run uses the mirror"
@@ -614,8 +615,8 @@ write_record() {
     echo "pypi_mirror = \"$(rememberable "$pypi_mirror")\""
     echo "python_mirror = \"$(rememberable "$python_mirror")\""
     echo "uv_mirror = \"$(rememberable "$uv_mirror")\""
-  } >"$rec_tmp"
-  mv "$rec_tmp" "$RECORD"
+  } >"$rec_tmp" || { rm -f "$rec_tmp"; return 1; }
+  mv "$rec_tmp" "$RECORD" || { rm -f "$rec_tmp"; return 1; }
   if [ -n "$skipped" ]; then
     note "A mirror URL with a user name or password was used but not written to ${RECORD}." \
       "带用户名或密码的镜像地址只用于本次安装，没有写入 ${RECORD}。"

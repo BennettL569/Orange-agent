@@ -43,7 +43,7 @@ orange doctor             # 检查安装、工作空间和本地服务
 界面语言默认跟随项目设置，也可以临时指定：`orange --lang zh-CN doctor`，或设置环境变量 `ORANGE_LOCALE=zh-CN`。
 
 **需要多少时间和空间。** 2026-11-28 在一台 macOS arm64 电脑上，从运行安装脚本到 `orange init` 完成用了不到一分钟
-（各测两次：直连 25–27 秒，走国内镜像 53–57 秒；网络慢时会更久）。装好后约占 530 MB：Orange 和它依赖的 Python 包约 465 MB，
+（直连测了四次，25–39 秒；走国内镜像测了三次，53–58 秒；网络慢时会更久）。装好后约占 530 MB：Orange 和它依赖的 Python 包约 465 MB，
 Python 解释器约 67 MB。安装过程中 uv 还会留下约 440 MB 的下载缓存，可以用
 `~/.orange/runtime/bin/uv cache clean` 清掉，不影响已经装好的 Orange。用户名或文件夹名里有中文和空格都没关系。
 

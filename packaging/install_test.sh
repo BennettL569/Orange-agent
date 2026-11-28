@@ -118,6 +118,13 @@ for p in "${path_parts[@]}"; do
   fi
   clean_path="${clean_path:+$clean_path:}$p"
 done
+case ":$removed_path:" in
+  *:/bin:* | *:/usr/bin:*)
+    echo "install_test: uv is installed in a system folder ($removed_path), which cannot be left off PATH;" \
+      "run the test on a machine or in a container without a system uv" >&2
+    exit 2
+    ;;
+esac
 bin_dir="$fake_home/.local/bin"
 export PATH="$bin_dir:$clean_path"
 
@@ -130,20 +137,42 @@ annotate() { # annotate error|warning TITLE MESSAGE
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then echo "::$1 title=$2::$3"; else echo "install_test: $1: $2: $3" >&2; fi
 }
 
-# with_timeout SECONDS COMMAND... : run COMMAND, kill it after SECONDS (portable; no coreutils timeout).
-# The watcher writes nowhere and takes its sleep down with it: a sleep left holding the output pipe
-# would keep `| tee` (and so the whole step) waiting for the full timeout.
+# descendants PID : the PIDs of every process below PID (children, grandchildren, …), from one `ps` snapshot.
+descendants() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { parent[$1] = $2 }
+    END {
+      found[root] = 1
+      do {
+        added = 0
+        for (p in parent) if (!(p in found) && (parent[p] in found)) { found[p] = 1; added = 1; print p }
+      } while (added)
+    }' || true
+}
+
+# with_timeout SECONDS COMMAND... : run COMMAND (a program or a shell function), stop it after SECONDS
+# (portable; no coreutils timeout). On timeout the whole process tree below COMMAND is stopped too: a
+# child left running (uv under install.sh, orange under a step function) would keep the output pipe open,
+# and `| tee` (so the step) would wait for it however long it takes. The watcher writes nowhere and takes
+# its sleep down with it, for the same reason. COMMAND runs with `set -e` (a shell function stops at its
+# first failing command) and with stdin from /dev/null (a test never waits for input).
 with_timeout() {
   local secs="$1"
   shift
-  "$@" &
+  (
+    set -e
+    "$@"
+  ) </dev/null &
   local pid=$!
   (
+    sleeper=""
     trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
     sleep "$secs" &
     sleeper=$!
     wait "$sleeper"
-    kill -TERM "$pid" 2>/dev/null
+    victims="$(descendants "$pid")"
+    # shellcheck disable=SC2086 # a list of PIDs
+    kill -TERM "$pid" $victims 2>/dev/null
   ) </dev/null >/dev/null 2>&1 &
   local watcher=$!
   local rc=0
@@ -156,27 +185,33 @@ with_timeout() {
 now() { date +%s; }
 
 # step ID TIMEOUT COMMAND... : run a step, log it to logs/ID.log, record "ID<TAB>status<TAB>seconds".
-# Returns the command's exit status (the caller decides whether to go on).
+# Always returns 0; the command's exit status is in $step_rc. Never call it as `step … || …` or `if step …`:
+# bash ignores `set -e` in everything a command run in such a context calls, so a failing command in the
+# middle of a step function (demo, web_ui, …) would go unnoticed and the step would count as passed.
+step_rc=0
 step() {
   local id="$1" secs="$2"
   shift 2
   say "$id"
-  local t0 rc=0
+  local t0
   t0="$(now)"
   set +e
   with_timeout "$secs" "$@" 2>&1 | tee "$out/logs/$id.log"
-  rc="${PIPESTATUS[0]}"
+  step_rc="${PIPESTATUS[0]}"
   set -e
   local took=$(($(now) - t0))
-  if [[ "$rc" == 0 ]]; then
+  if [[ "$step_rc" == 0 ]]; then
     printf '%s\tok\t%s\n' "$id" "$took" >>"$steps_file"
   else
     printf '%s\tfail\t%s\n' "$id" "$took" >>"$steps_file"
     failed_steps="${failed_steps:+$failed_steps }$id"
-    annotate error "install test: $id" "step failed (exit $rc) after ${took}s; see logs/$id.log"
+    annotate error "install test: $id" "step failed (exit $step_rc) after ${took}s; see logs/$id.log"
   fi
-  return "$rc"
+  return 0
 }
+
+# json_id : the "id" of the JSON object on stdin (`orange --json … start` prints the new job)
+json_id() { "$tool_python" -I -c 'import json, sys; print(json.load(sys.stdin)["id"])'; }
 
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n\r\t')"; }
 
@@ -225,7 +260,8 @@ install_args=(--source "$dist" --lang "$lang")
 [[ -z "$mirror" ]] || install_args+=(--mirror "$mirror")
 t_start="$(now)"
 install_ok=1
-step install "$max_seconds" sh "$installer" "${install_args[@]}" || install_ok=0
+step install "$max_seconds" sh "$installer" "${install_args[@]}"
+[[ "$step_rc" == 0 ]] || install_ok=0
 t_installed="$(now)"
 install_s=$((t_installed - t_start))
 
@@ -253,7 +289,7 @@ measure_now() { # measure_now LABEL
   local args=(--tool-env "$tool_env" --runtime "$fake_home/.orange/runtime" --json "$out/size-$1.json"
     --markdown "$out/size-$1.md")
   [[ -z "$cache_dir" ]] || args+=(--cache "$cache_dir")
-  step "size_$1" 300 "$tool_python" -I "$measure" "${args[@]}" || true
+  step "size_$1" 300 "$tool_python" -I "$measure" "${args[@]}"
 }
 
 if [[ "$install_ok" == 1 ]]; then
@@ -266,13 +302,14 @@ if [[ "$install_ok" == 1 ]]; then
       return 1
     fi
   }
-  step home_private 30 home_private || true
+  step home_private 30 home_private
   # ------------------------------------------------------------------------- 2. version and init
-  step version 60 orange --version || true
+  step version 60 orange --version
   mkdir -p "$workspace"
   cd "$workspace"
   t_init0="$(now)"
-  if step init 300 orange init --name "演示课题"; then
+  step init 300 orange init --name "演示课题"
+  if [[ "$step_rc" == 0 ]]; then
     init_s=$(($(now) - t_init0))
     total_s=$((install_s + init_s))
     [[ -f "$workspace/orange.toml" ]] || { annotate error "install test: init" "orange.toml missing"; failed_steps="${failed_steps:+$failed_steps }init_toml"; }
@@ -280,21 +317,25 @@ if [[ "$install_ok" == 1 ]]; then
 
   # ------------------------------------------------------------------- 3. doctor and demo session
   orange_server_started=1
-  step doctor 180 orange doctor || true
+  step doctor 180 orange doctor
   demo() {
+    # `direction set` starts an `analyze` job of its own, so the scan is not always J0001: wait for the
+    # jobs by the ids the server returns
+    local scan_job explore_job report
     orange direction set "面向小语种科学文献的检索增强生成"
-    orange direction scan
-    with_timeout 120 orange explore status --job J0001 --follow >/dev/null
+    scan_job="$(orange --json direction scan | json_id)"
+    echo "scan job: $scan_job"
+    with_timeout 120 orange explore status --job "$scan_job" --follow >/dev/null
     orange direction select 1
-    orange explore start --hours 0.1 --max-rounds 1 --budget 5 --depth quick
-    with_timeout 300 orange explore status --follow >/dev/null
+    explore_job="$(orange --json explore start --hours 0.1 --max-rounds 1 --budget 5 --depth quick | json_id)"
+    echo "exploration job: $explore_job"
+    with_timeout 300 orange explore status --job "$explore_job" --follow >/dev/null
     orange point list
-    local report
-    report="$(orange explore report)"
-    printf '%s\n' "$report" | head -n 12
+    report="$(orange explore report "$explore_job")"
+    sed -n '1,12p' <<<"$report"
     [[ "$report" == *"[DEMO]"* ]] || { echo "the exploration report has no demo points" >&2; return 1; }
   }
-  step demo 600 demo || true
+  step demo 600 demo
   web_ui() {
     orange web --no-open
     local port page
@@ -303,7 +344,7 @@ if [[ "$install_ok" == 1 ]]; then
     [[ "$page" == *'<div id="root">'* ]] || { echo "GET / did not return the built web UI" >&2; return 1; }
     echo "web UI served at http://127.0.0.1:$port/"
   }
-  step web 120 web_ui || true
+  step web 120 web_ui
   self_update() {
     local text
     text="$(orange self update)"
@@ -314,7 +355,7 @@ if [[ "$install_ok" == 1 ]]; then
         { echo "install.toml does not remember mirror = \"cn\"" >&2; return 1; }
     fi
   }
-  step self_update 60 self_update || true
+  step self_update 60 self_update
   (cd "$fake_home" && orange server stop >/dev/null 2>&1) || true
   orange_server_started=0
   cd "$fake_home"

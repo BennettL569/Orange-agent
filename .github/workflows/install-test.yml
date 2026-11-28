@@ -156,7 +156,7 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-          additional-packages: ca-certificates curl python3 sudo
+          additional-packages: ca-certificates curl procps python3 sudo # procps: ps, for the step timeouts
 
       # Runs as root (the action's default user) only to create an unprivileged user and to copy the report
       # out; the test itself runs as that user. WSLENV hands the Windows paths over, translated (/p).
