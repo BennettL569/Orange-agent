@@ -159,6 +159,10 @@ Rules (DBOS determinism, plan §D5):
 * Idempotency keys of event writes: `<job_id>:a<attempt>:<step>[:<item>]`, where `attempt` is the
   number of resumes of the job (`JobService` increments it on `run`). A step that runs twice writes
   once, and a resumed attempt never collides with an earlier one.
+* State changes come last: a pipeline writes the job's report and its `job.progress` for the new
+  phase *before* the `job.state_changed` (completed, paused, cancelled, blocked, waiting_input), so
+  a client that sees the new state also sees the matching progress
+  (`packages/orange-core/tests/explore/test_progress_before_state.py`).
 * Blocking questions: create the question in a step, then `await ctx.wait_for_answer(qid)`
   (`DBOS.recv_async(topic="answer:<qid>")` in chunks, re-checking the inbox after each chunk).
   Only the affected point/branch waits; others continue.

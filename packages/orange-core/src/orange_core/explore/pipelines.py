@@ -1352,10 +1352,14 @@ class _Run:
 
 
 async def _guard(run: _Run, body: Any, make_result: Any) -> Any:
-    """Run ``body`` and turn pause / cancel / budget / domain errors into results and job states."""
+    """Run ``body`` and turn pause / cancel / budget / domain errors into results and job states.
+
+    Here and at every other state change, the job's report and final ``job.progress`` are written
+    *before* its state changes: a client that sees the new state sees its progress too."""
     try:
         return await body()
     except _Blocked as blocked:
+        await run.progress(f"{run.kind}:blocked", "blocked", verdict="blocked")
         if blocked.reason in _FATAL_BLOCKS:
             code = _FATAL_BLOCKS[blocked.reason]
             await run.set_state(f"{run.kind}:blocked", JobState.FAILED, blocked.reason, code)
@@ -1364,22 +1368,21 @@ async def _guard(run: _Run, body: Any, make_result: Any) -> Any:
             await run.set_state(f"{run.kind}:blocked", JobState.PAUSED, f"blocked:{blocked.reason}")
         else:
             await run.set_state(f"{run.kind}:blocked", JobState.COMPLETED, blocked.reason)
-        await run.progress(f"{run.kind}:blocked", "blocked", verdict="blocked")
         return make_result("blocked", blocked.reason, question_ids=blocked.question_ids)
     except JobCancelled:
         if run.has_job:
-            await run.step(f"{run.kind}:cancelled", _cancel_job, run.s, run.job_id, run.idem("cancelled"))
             if run.kind == "explore":
                 # the points found before the cancel keep their summary
                 await _report(run, "cancelled", "user")
             await run.progress(f"{run.kind}:cancelled", "done", verdict="done")
+            await run.step(f"{run.kind}:cancelled", _cancel_job, run.s, run.job_id, run.idem("cancelled"))
         return make_result("cancelled", "user")
     except (JobPaused, BudgetExceeded) as exc:
         reason = "budget" if isinstance(exc, BudgetExceeded) else "user"
-        await run.set_state(f"{run.kind}:paused", JobState.PAUSED, reason)
         if run.kind == "explore" and run.has_job:
             await _report(run, "paused", reason)
         await run.progress(f"{run.kind}:paused", "paused", verdict="paused")
+        await run.set_state(f"{run.kind}:paused", JobState.PAUSED, reason)
         return make_result("paused", reason)
     except OrangeError as exc:
         log.warning("%s job %s failed: %s (%s)", run.kind, run.job_id, exc.code, exc.message)
@@ -1434,13 +1437,13 @@ async def _wait_question(run: _Run, qid: str, name: str) -> dict[str, Any] | Non
         return state
     if run.has_job and run.job_id not in (state.get("job_ids") or []):
         await run.step(f"{name}:join", _join_question, run.s, qid, run.job_id, run.idem(name, "join"))
-    await run.set_state(f"{name}:waiting", JobState.WAITING_INPUT, f"question:{qid}")
     await run.progress(
         name,
         "waiting",
         agents=[run.agent("direction_clarifier", "waiting", question_id=qid)],
         verdict="blocked",
     )
+    await run.set_state(f"{name}:waiting", JobState.WAITING_INPUT, f"question:{qid}")
     answer = await run.ctx.wait_for_answer(qid)
     if answer is None:
         return None
@@ -2401,8 +2404,8 @@ async def _explore_body(run: _Run, params: ExploreParams) -> ExploreResult:
     run.round = acc.rounds
     await run.progress("explore", "reporting", agents=[run.agent("reporter", "reporting")])
     path = await _report(run, "done", acc.stop_reason)
-    await run.set_state("explore:completed", JobState.COMPLETED, acc.stop_reason)
     await run.progress("explore", "done", verdict="done")
+    await run.set_state("explore:completed", JobState.COMPLETED, acc.stop_reason)
     result = _explore_result(run, "done", acc.stop_reason)
     result.report_path = path
     return result
@@ -2506,8 +2509,8 @@ async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: Ve
             outcomes[pid] = await _verify_point(run, pid, f"v{k}:{pid}")
             if outcomes[pid] == "verified":
                 run.acc.points_verified.append(pid)
-        await run.set_state("verify:completed", JobState.COMPLETED)
         await run.progress("verify", "done", verdict="done")
+        await run.set_state("verify:completed", JobState.COMPLETED)
         return make("done", None)
 
     return await _guard(run, body, make)
@@ -2548,8 +2551,8 @@ async def scan_pipeline(ctx: JobContext, services: ExploreServices, params: Scan
         if not (d["text"] or "").strip() or not d["sha"]:
             raise _Blocked("direction_missing")
         result.update(await _scan(run, d["text"], d["sha"], "scan"))
-        await run.set_state("scan:completed", JobState.COMPLETED)
         await run.progress("scan", "done", verdict="done")
+        await run.set_state("scan:completed", JobState.COMPLETED)
         return make("done", None)
 
     return await _guard(run, body, make)
@@ -2595,8 +2598,8 @@ async def analyze_direction_pipeline(
         reason = "superseded" if res.get("superseded") else None
         if not res.get("superseded"):
             result.update(res)
-        await run.set_state("analyze:completed", JobState.COMPLETED, reason)
         await run.progress("analyze", "done", verdict="done")
+        await run.set_state("analyze:completed", JobState.COMPLETED, reason)
         return make("done", reason)
 
     return await _guard(run, body, make)
