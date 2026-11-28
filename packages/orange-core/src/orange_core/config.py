@@ -16,6 +16,7 @@ exact snapshot id.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import tomllib
 import uuid
@@ -44,6 +45,7 @@ __all__ = [
     "GitSection",
     "LiteratureSection",
     "LocaleSection",
+    "MirrorsSection",
     "ModelsSection",
     "MveSection",
     "PointsSection",
@@ -56,6 +58,7 @@ __all__ = [
     "VenueTarget",
     "VenuesSection",
     "changed_keys",
+    "check_mirror_url",
     "config_schema_version",
     "dump_toml",
     "load_app_config",
@@ -371,6 +374,55 @@ class TelemetrySection(_Section):
     """Opt-in crash reports (never include prompts, points, papers, literature or paths)."""
 
 
+#: Characters a mirror URL may contain (no spaces, quotes or backslashes: the URL ends up in TOML files,
+#: environment variables and messages).
+_URL_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!&()*+,;=%-]*)?$")
+
+
+def check_mirror_url(value: str) -> str:
+    """Validate a mirror URL: ``http(s)://host[:port][/path]``, without a user name or password.
+
+    Credentials are refused because ``config.toml`` and ``runtime/install.toml`` are plain text; a mirror
+    that needs a login belongs in uv's own configuration (``uv.toml`` / ``UV_INDEX_*`` variables).
+    Raises ``ValueError`` (a readable message) otherwise; returns the URL without a trailing space.
+    """
+    text = value.strip()
+    authority = text.split("://", 1)[-1].split("/", 1)[0]
+    if "@" in authority:
+        raise ValueError("a mirror URL must not contain a user name or password")
+    if not _URL_RE.match(text):
+        raise ValueError(f"not a mirror URL (http:// or https://, a host, no spaces or quotes): {text!r}")
+    return text
+
+
+class MirrorsSection(_Section):
+    """``[mirrors]`` — download mirrors (plan §5.16 "国内网络") for the optional components (local
+    embedding models, MinerU, GROBID, TeX), which build their own uv environments and download models.
+
+    Unset keys fall back to what ``packaging/install.sh`` remembered (``--mirror cn`` …) and to the preset;
+    :func:`orange_core.mirrors.effective_mirrors` merges them. Nothing here changes Orange's own model or
+    literature requests."""
+
+    preset: Literal["cn", "none"] | None = None
+    """``cn``: start from the mainland-China mirrors (``orange_core.mirrors.PRESETS``); ``none``: no preset,
+    even if the installer used one; unset: the installer's choice."""
+    pypi_index: str | None = None
+    """PyPI "simple" index for the uv environments of optional components (``UV_DEFAULT_INDEX``)."""
+    python_downloads: str | None = None
+    """Mirror of the python-build-standalone releases (``UV_PYTHON_INSTALL_MIRROR``)."""
+    hf_endpoint: str | None = None
+    """Hugging Face Hub endpoint for model downloads (``HF_ENDPOINT``), e.g. ``https://hf-mirror.com``."""
+    modelscope_endpoint: str | None = None
+    """ModelScope endpoint (``MODELSCOPE_ENDPOINT``), e.g. ``https://modelscope.cn``."""
+    model_source: Literal["auto", "huggingface", "modelscope"] | None = None
+    """Where optional components download models from (MinerU: ``MINERU_MODEL_SOURCE``)."""
+
+    @field_validator("pypi_index", "python_downloads", "hf_endpoint", "modelscope_endpoint")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        return None if value is None else check_mirror_url(value)
+
+
 class AppConfig(_Section):
     """``~/.orange/config.toml`` — machine-wide defaults."""
 
@@ -388,6 +440,8 @@ class AppConfig(_Section):
     """Local API server (``orange serve``)."""
     telemetry: TelemetrySection = Field(default_factory=TelemetrySection)
     """Opt-in diagnostics; everything is off by default."""
+    mirrors: MirrorsSection = Field(default_factory=MirrorsSection)
+    """Download mirrors for optional components (PyPI, Python builds, Hugging Face, ModelScope)."""
 
 
 # ============================================================================================

@@ -1,0 +1,264 @@
+# Installation test (plan §5.16, M0 P1-7): install Orange like a new user on fresh hosted runners and check
+# the two exit criteria of P1-7: from the download to a finished `orange init` within 10 minutes, and an
+# installed core of at most 300 MB.
+#
+#   build           release files (web UI, five wheels, constraints.txt, SHA256SUMS) via scripts/build_release.sh,
+#                   packed with packaging/{install.sh,install_test.sh,measure_install.py} into a test kit
+#   install         ubuntu-24.04 and macos-latest (arm64): packaging/install_test.sh from the kit only (no
+#                   checkout, no setup-uv): HOME under a folder with Chinese characters and a space, no uv on
+#                   PATH, uv must download its own Python; install.sh --source <kit>/dist (timed), `orange init`
+#                   in a Chinese-named folder (timed), orange doctor, a demo session (ORANGE_RUNTIME=demo: no
+#                   keys, no LLM calls), the web UI, the installed size; report.json + report.md
+#   install-wsl     windows-latest (Windows Server 2025) with WSL2 + Ubuntu 24.04 (Vampire/setup-wsl), the same
+#                   test as an unprivileged Linux user inside WSL. Not a Windows 11 desktop (see docs/dev/CI.md)
+#   install-mirror-cn  ubuntu-24.04 through `install.sh --mirror cn` (TUNA PyPI, npmmirror Python builds, uv from
+#                   the PyPI mirror). Informational: it never fails the workflow, and its time is not gated,
+#                   because GitHub's runners are outside mainland China
+#   report          one table of all platforms (.github/scripts/install_report.py) and artifact install-test-report
+#
+# Gates per job: any failed step; download to init above MAX_SECONDS (fail); core above MAX_CORE_MIB (input
+# size_gate: warn by default, because the core is known to be larger today: docs/dev/CI.md §2).
+# Supply chain (§5.16): actions pinned by full commit SHA (tag in the trailing comment), every release older
+# than the uv.lock exclude-newer cutoff; read-only token; checkouts do not persist credentials. No secrets.
+# Nothing is published or pushed. Policy and details: docs/dev/CI.md.
+name: install-test
+
+on:
+  schedule:
+    - cron: "41 3 1 * *" # 03:41 UTC on the 1st of each month = 11:41 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      size_gate:
+        description: "A core above 300 MiB: warn (default while the core is known to be larger) or fail"
+        type: choice
+        options: [warn, fail]
+        default: warn
+      python:
+        description: "managed: uv downloads its own Python, as on a fresh machine; any: a Python 3.12 on the runner may be used"
+        type: choice
+        options: [managed, any]
+        default: managed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-test
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml and ORANGE_UV_VERSION in packaging/install.sh
+  NODE_VERSION: "24.22.3" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+  MAX_SECONDS: "600" # P1-7: download to `orange init` within 10 minutes
+  MAX_CORE_MIB: "300" # §5.16: core package at most 300 MB
+  SIZE_GATE: ${{ inputs.size_gate || 'warn' }}
+  PYTHON_MODE: ${{ inputs.python || 'managed' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build release files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false # a release build starts clean
+
+      # pnpm version comes from "packageManager" in web/package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build the release files (web UI, wheels, constraints.txt, SHA256SUMS)
+        run: scripts/build_release.sh --out "$RUNNER_TEMP/dist"
+
+      - name: Pack the test kit (release files + installer + test scripts)
+        run: |
+          kit="$RUNNER_TEMP/kit"
+          mkdir -p "$kit/packaging"
+          cp -R "$RUNNER_TEMP/dist" "$kit/dist"
+          cp packaging/install.sh packaging/install_test.sh packaging/measure_install.py "$kit/packaging/"
+          # tar keeps LF line endings and modes on the way to the Windows runner (no git autocrlf involved)
+          tar -C "$kit" -czf "$RUNNER_TEMP/orange-install-kit.tar.gz" .
+          tar -tzf "$RUNNER_TEMP/orange-install-kit.tar.gz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orange-install-kit
+          path: ${{ runner.temp }}/orange-install-kit.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  install:
+    name: install (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: orange-install-kit
+          path: ${{ runner.temp }}/kit-download
+
+      - name: Unpack the test kit
+        run: |
+          mkdir -p "$RUNNER_TEMP/kit"
+          tar -C "$RUNNER_TEMP/kit" -xzf "$RUNNER_TEMP/kit-download/orange-install-kit.tar.gz"
+
+      - name: Install as a new user (Chinese user name with a space), time it, measure it
+        run: |
+          bash "$RUNNER_TEMP/kit/packaging/install_test.sh" --dist "$RUNNER_TEMP/kit/dist" \
+            --root "$RUNNER_TEMP/安装测试" --out "$RUNNER_TEMP/report" --python "$PYTHON_MODE" \
+            --max-seconds "$MAX_SECONDS" --max-core-mib "$MAX_CORE_MIB" --size-gate "$SIZE_GATE"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-report-${{ matrix.os }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: warn
+          retention-days: 90
+
+  install-wsl:
+    name: install (windows-latest, WSL2 Ubuntu 24.04)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: orange-install-kit
+          path: ${{ runner.temp }}/kit-download
+
+      # WSL2 needs nested virtualization; GitHub's Windows images ship WSL 2 as the default version, and the
+      # action's own CI installs Ubuntu-24.04 on WSLv2 on windows-latest (checked 2026-11-28).
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: ca-certificates curl python3 sudo
+
+      # Runs as root (the action's default user) only to create an unprivileged user and to copy the report
+      # out; the test itself runs as that user. WSLENV hands the Windows paths over, translated (/p).
+      - name: Install inside WSL2 as a new user, time it, measure it
+        shell: wsl-bash {0}
+        env:
+          WSLENV: KIT_TGZ/p:REPORT_OUT/p:GITHUB_ACTIONS:PYTHON_MODE:MAX_SECONDS:MAX_CORE_MIB:SIZE_GATE
+          KIT_TGZ: ${{ runner.temp }}\kit-download\orange-install-kit.tar.gz
+          REPORT_OUT: ${{ runner.temp }}\install-report-wsl
+        run: |
+          cat /proc/version
+          if ! grep -qi wsl2 /proc/version; then
+            echo "::error title=install-wsl::this is not a WSL2 kernel; the test needs WSL2"
+            exit 1
+          fi
+          id -u tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+          kit=/home/tester/kit
+          rm -rf "$kit" /home/tester/report
+          install -d -o tester -g tester "$kit"
+          tar -C "$kit" -xzf "$KIT_TGZ"
+          chown -R tester:tester "$kit"
+          rc=0
+          sudo -u tester -H env GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
+            bash "$kit/packaging/install_test.sh" --dist "$kit/dist" --root "/home/tester/安装测试" \
+            --out /home/tester/report --python "$PYTHON_MODE" --max-seconds "$MAX_SECONDS" \
+            --max-core-mib "$MAX_CORE_MIB" --size-gate "$SIZE_GATE" || rc=$?
+          mkdir -p "$REPORT_OUT"
+          cp -R /home/tester/report/. "$REPORT_OUT/" || true
+          exit "$rc"
+
+      - name: Job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $md = Join-Path $env:RUNNER_TEMP 'install-report-wsl\report.md'
+          if (Test-Path $md) { Get-Content -Path $md -Encoding utf8 | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8 }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-report-windows-wsl2
+          path: ${{ runner.temp }}\install-report-wsl
+          if-no-files-found: warn
+          retention-days: 90
+
+  install-mirror-cn:
+    name: install via --mirror cn (ubuntu-24.04, informational)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true # the mainland mirrors are slow or rate-limited from GitHub's US runners
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: orange-install-kit
+          path: ${{ runner.temp }}/kit-download
+
+      - name: Unpack the test kit
+        run: |
+          mkdir -p "$RUNNER_TEMP/kit"
+          tar -C "$RUNNER_TEMP/kit" -xzf "$RUNNER_TEMP/kit-download/orange-install-kit.tar.gz"
+
+      - name: Install through the mainland-China mirrors (install.sh --mirror cn)
+        run: |
+          bash "$RUNNER_TEMP/kit/packaging/install_test.sh" --dist "$RUNNER_TEMP/kit/dist" --mirror cn \
+            --root "$RUNNER_TEMP/安装测试" --out "$RUNNER_TEMP/report" --python "$PYTHON_MODE" \
+            --max-seconds 1800 --time-gate warn --max-core-mib "$MAX_CORE_MIB" --size-gate warn
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-report-mirror-cn
+          path: ${{ runner.temp }}/report
+          if-no-files-found: warn
+          retention-days: 90
+
+  report:
+    name: report (all platforms)
+    needs: [build, install, install-wsl, install-mirror-cn]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: install-report-*
+          path: ${{ runner.temp }}/reports
+
+      - name: One table for all platforms
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          python3 .github/scripts/install_report.py "$RUNNER_TEMP/reports" --out "$RUNNER_TEMP/reports/summary.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-test-report
+          path: ${{ runner.temp }}/reports
+          retention-days: 90

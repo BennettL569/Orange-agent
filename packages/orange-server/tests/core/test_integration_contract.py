@@ -100,6 +100,10 @@ def test_patch_app_config_persists_and_refreshes_the_server(
         ({"apis": {"zotero": {"kind": "zotero", "token": "abc"}}}, 422, "config.secret_not_allowed"),
         ({"locale": {"ui_locale": "fr"}}, 422, "config.invalid"),
         ({"models": {"roles": {"explorer": "not a model ref"}}}, 422, "config.invalid"),
+        # mirror URLs (plan §5.16): no credentials in a plain-text file, only http(s)
+        ({"mirrors": {"pypi_index": "https://u:pw@mirror.example/simple"}}, 422, "config.invalid"),
+        ({"mirrors": {"hf_endpoint": "file:///models"}}, 422, "config.invalid"),
+        ({"mirrors": {"cdn": "https://x.example"}}, 422, "config.unknown_key"),
     ],
 )
 def test_refused_app_config_patches(
@@ -109,6 +113,14 @@ def test_refused_app_config_patches(
     err(api.patch("/api/config", patch), status, code)
     after = (orange_home / "config.toml").read_bytes() if (orange_home / "config.toml").exists() else None
     assert after == before  # nothing was written
+
+
+def test_mirror_settings_are_app_settings(api: Any, orange_home: Path) -> None:
+    """``orange config set --app mirrors.hf_endpoint …`` goes through this endpoint (plan §5.16)."""
+    r = api.patch("/api/config", {"mirrors": {"hf_endpoint": "https://hf-mirror.com", "model_source": "modelscope"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["mirrors"]["hf_endpoint"] == "https://hf-mirror.com"
+    assert load_app_config(orange_home / "config.toml").mirrors.model_source == "modelscope"
 
 
 def test_patch_app_config_needs_the_client_header(api: Any, err: Any) -> None:

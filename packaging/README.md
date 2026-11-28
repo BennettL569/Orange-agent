@@ -7,6 +7,8 @@ This folder holds the installer and the release checks. The release build itself
 |---|---|
 | `install.sh` | One-line installer for users (POSIX `sh`, shellcheck-clean) |
 | `smoke_test.sh` | Installs built wheels as a uv tool in a throw-away sandbox and runs a demo-mode session |
+| `install_test.sh` | The M0 P1-7 installation test: runs `install.sh` as a new user (fresh home under a Chinese path with a space), times it, measures the installed size (§6) |
+| `measure_install.py` | Installed-size report used by `install_test.sh` (stdlib only) |
 | `verify_wheels.py` | Checks the contents of the five wheels (called by `build_release.sh`) |
 
 ## 1. What a release is
@@ -174,32 +176,89 @@ curl -LsSf <host>/install.sh | sh -s -- --source <SOURCE>
 | `--force` | reinstall or upgrade an existing installation (otherwise left alone) |
 | `--lang en\|zh` / `ORANGE_INSTALL_LANG` | language of the messages (default: from `LANG`) |
 | `--dry-run` | print the commands without downloading or installing |
+| `--mirror cn` / `ORANGE_MIRROR=cn` | the mainland-China preset below (PyPI, Python builds, uv) |
+| `--mirror none` / `ORANGE_MIRROR=none` | no preset, and do not reuse the remembered mirror settings |
+| `--pypi-mirror URL` / `ORANGE_PYPI_MIRROR` | PyPI "simple" index; uv's own `UV_DEFAULT_INDEX` / `UV_INDEX_URL` count too. The installer passes it to uv as `UV_DEFAULT_INDEX` (and unsets `UV_INDEX_URL`: uv refuses both) |
+| `--python-mirror URL` / `ORANGE_PYTHON_MIRROR` | python-build-standalone mirror; `UV_PYTHON_INSTALL_MIRROR` counts too |
+| `--uv-mirror URL\|pypi` / `ORANGE_UV_DOWNLOAD_URL` | mirror of `https://github.com/astral-sh/uv/releases/download`, or `pypi`: the uv wheel from the PyPI index |
 | `ORANGE_UV` | use this uv binary |
 | `ORANGE_UV_VERSION` (0.13.9), `ORANGE_UV_MIN` (0.8.0) | pinned uv to download / oldest uv on `PATH` that is used |
-| `ORANGE_UV_DOWNLOAD_URL` | mirror of `https://github.com/astral-sh/uv/releases/download` |
-| `UV_DEFAULT_INDEX` / `UV_INDEX_URL` | PyPI mirror (read by uv), e.g. `https://pypi.tuna.tsinghua.edu.cn/simple` |
-| `UV_PYTHON_INSTALL_MIRROR` | Python build mirror (read by uv), e.g. `https://registry.npmmirror.com/-/binary/python-build-standalone` |
 | `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR` | where uv puts tool environments and the `orange` executable |
 
 What it does:
 
-1. Uses `uv` from `PATH` if it is at least 0.8.0. Otherwise it downloads uv 0.13.9 (the CI pin),
-   checks it against the published `.sha256` and puts it in `~/.orange/runtime/bin/`. Nothing else
-   on the system is touched, and shell profiles are not edited.
-2. Installs `orange-cli` as a uv tool with Python 3.12 and the pins of §2.3. For release sources it
+1. Creates `~/.orange` with mode 0700 if it is missing, and makes an existing one private (plan §5.17;
+   the previous installer created it with the umask's 0755 through `mkdir -p runtime/bin`, and
+   `orange doctor` warned about it).
+2. Uses `uv` from `PATH` if it is at least 0.8.0. Otherwise it downloads uv 0.13.9 (the CI pin) and
+   puts it in `~/.orange/runtime/bin/`. Nothing else on the system is touched, and shell profiles are
+   not edited.
+3. Installs `orange-cli` as a uv tool with Python 3.12 and the pins of §2.3. For release sources it
    checks every file against `SHA256SUMS` first.
-3. Prints the next steps in English or Chinese, including the `PATH` line if `uv tool dir --bin`
+4. Writes `~/.orange/runtime/install.toml` (§3.1) after a successful installation.
+5. Prints the next steps in English or Chinese, including the `PATH` line if `uv tool dir --bin`
    is not on `PATH`.
+
+Every variable in a message is written `${name}`: in a UTF-8 locale bash (macOS `/bin/sh`) read the
+full-width "（" after `$ORANGE_UV_VERSION` as part of the name, and `set -u` stopped the old installer
+for every user with Chinese messages (`ORANGE_UV_VERSION�: unbound variable`, found by
+`install_test.sh` on 2026-11-28). `test_install_script.py` keeps this fixed.
+
+### 3.1 Mirrors
+
+`--mirror cn` fills in whatever the run does not set itself (each URL fetched on 2026-11-28; the same
+values are `orange_core.mirrors.PRESETS["cn"]`, and a test keeps the two in step):
+
+| Download | Mirror | Why this one |
+|---|---|---|
+| PyPI | `https://pypi.tuna.tsinghua.edu.cn/simple` (Tsinghua TUNA) | the usual choice; on 2026-11-28 a macOS arm64 install got all 84 packages from it, and every pin that applies to Linux x86_64 / Python 3.12 (81) resolved to a wheel there (`uv pip compile --no-build --python-platform x86_64-manylinux_2_28`). `https://mirrors.aliyun.com/pypi/simple/` is a good alternative (`--pypi-mirror`) |
+| Python builds | `https://registry.npmmirror.com/-/binary/python-build-standalone` | holds the `20261110` builds uv 0.13.9 installs (all macOS and Linux targets) in GitHub's layout, which is what `UV_PYTHON_INSTALL_MIRROR` needs |
+| uv | `pypi`: the uv wheel from the PyPI mirror | no mainland mirror keeps the pinned uv release in GitHub's layout (USTC's `github-release/astral-sh/uv/` only has the newest release) |
+
+Integrity is the same with and without mirrors:
+
+* **uv**: the sha256 of the pinned uv 0.13.9 is in the script for the six targets, both for the GitHub
+  tarballs and for the PyPI wheels (from the GitHub release asset digests and PyPI, 2026-11-28). A
+  download from any mirror must match. Another `ORANGE_UV_VERSION` falls back to the release's
+  published `.sha256`; `--uv-mirror pypi` refuses it. The wheel is unpacked with `unzip` or `python3`
+  (fresh Ubuntu has no `unzip`).
+* **Python**: uv checks the interpreter download against the hashes compiled into uv, whatever
+  `UV_PYTHON_INSTALL_MIRROR` says (verified: a bogus mirror makes uv request
+  `<mirror>/20261110/cpython-3.12.16+20261110-…`).
+* **Orange wheels**: `SHA256SUMS`, as before; they never come from a package index (§2.4).
+* **Third-party packages**: versions are pinned by `constraints.txt`, hashes are **not** checked.
+  `uv tool install` ignores `--hash` entries in both `-c` and `--with-requirements` files (tested with
+  uv 0.13.9 and a wrong hash on 2026-11-28: it installed anyway, also with a cold cache). A mirror is
+  therefore trusted like PyPI. Closing this would need a different install path (a venv filled with
+  `uv pip install --require-hashes`), not just a flag.
+
+**Remembered settings.** After a successful installation the installer writes
+`~/.orange/runtime/install.toml` (flat TOML; read by `orange_core.mirrors.read_install_record`):
+`orange_version`, `installed_at`, `source_kind`, `python`, `uv_version`, `uv_origin`, `mirror`,
+`pypi_mirror`, `python_mirror`, `uv_mirror`. A later run that gets no mirror option and no mirror
+variable uses those mirrors again (it says so); `--mirror none` drops them. `orange self update` prints
+the upgrade command with the same options (`orange_core.mirrors.installer_args`), so a fresh copy of
+the installer behaves the same. URLs are validated (http(s), host, no spaces, quotes or `$`). A URL with
+a user name or password is used for the run, printed as `https://***@…` and never written down.
+`orange doctor` lists the mirrors in effect ("Download mirrors").
+
+**Optional components.** `[mirrors]` in `~/.orange/config.toml` (`orange_core.config.MirrorsSection`):
+`preset`, `pypi_index`, `python_downloads`, `hf_endpoint`, `modelscope_endpoint`, `model_source`.
+`orange_core.mirrors.effective_mirrors` merges a config key > the installer's record > the preset, and
+`component_env` turns the result into `UV_DEFAULT_INDEX`, `UV_PYTHON_INSTALL_MIRROR`, `HF_ENDPOINT`,
+`MODELSCOPE_ENDPOINT` (plus `MODELSCOPE_DOMAIN` for older ModelScope SDKs) and `MINERU_MODEL_SOURCE`
+for the subprocess of an optional component. No component uses it yet (they are not built). The cn
+preset adds `https://hf-mirror.com` (a community mirror) and `https://modelscope.cn` with
+`model_source = "modelscope"`.
 
 **No automatic updates.** The installer creates no background job and never upgrades on its own.
 An existing installation is left alone unless you pass `--force`. `orange self update` only prints
 instructions. To upgrade, run the installer again with `--force --version X.Y.Z`, or with
 `--force --source …`.
 
-Users in mainland China: set `UV_DEFAULT_INDEX` and `UV_PYTHON_INSTALL_MIRROR` as above. GitHub
-downloads (uv itself, release wheels) can be slow there. Install uv from the PyPI mirror instead
-(`pip install -i https://pypi.tuna.tsinghua.edu.cn/simple uv==0.13.9`), and host the release files
-on a reachable server, then pass its URL as `--source`.
+Users in mainland China: `--mirror cn` (§3.1). Orange's own release files still come from `--source`
+(GitHub by default, about 1.4 MB); if GitHub is hard to reach, download them into a folder or host
+them on a reachable server and pass that as `--source`.
 
 Uninstall: `uv tool uninstall orange-cli`, then remove `~/.orange/runtime/` (keep the rest of
 `~/.orange`: it holds your settings and the workspace registry).
@@ -222,9 +281,73 @@ sandbox: temporary `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, `ORANGE_HOME` and workspace
 web UI being served at `/`. It stops the server on exit. `KEEP_SMOKE=1` keeps the sandbox, and
 `ORANGE_SMOKE_DIR` chooses its location.
 
-## 6. Open items
+## 6. Installation test (M0 P1-7)
 
-* `orange self update` prints `uv tool upgrade orange-cli`. For installer-based installs (pinned
-  wheel paths or a tag) that command is a no-op. The message should say "re-run the installer with
-  `--force --version X.Y.Z`". The CLI owns that message.
+`packaging/install_test.sh --dist DIR [--mirror cn] [--python managed|any] [--keep]` installs like a new
+user and checks the exit criteria of P1-7 (plan §6): **download to a finished `orange init` within 10
+minutes** and **a core of at most 300 MB** (§5.16). `.github/workflows/install-test.yml` runs it monthly
+on ubuntu-24.04, macos-latest and Windows + WSL2 (docs/dev/CI.md §2); it also runs on any Mac or Linux
+machine:
+
+```sh
+scripts/build_release.sh --out /tmp/orange-dist
+bash packaging/install_test.sh --dist /tmp/orange-dist --keep            # direct downloads
+bash packaging/install_test.sh --dist /tmp/orange-dist --mirror cn       # through the mainland mirrors
+```
+
+The environment is clean: `HOME` is `ROOT/测试用户 张三` (Chinese characters and a space), every
+`UV_*`, `XDG_*` and `ORANGE_*` variable is removed, so is every `PATH` entry that holds a uv (the
+installer must download its pinned uv), `UV_PYTHON_PREFERENCE=only-managed` makes uv download Python
+(a fresh Mac has no Python 3.12; `--python any` allows an installed one), `ORANGE_RUNTIME=demo` and
+`ORANGE_SECRETS_BACKEND=memory`. Messages are in Chinese by default (`--lang en`). Steps: `install`
+(timed), `home_private` (`~/.orange` is 0700), `version`, `init` in `我的 研究/检索增强生成` (timed),
+`doctor`, `demo` (direction set / scan / select, a one-round exploration, the report must contain
+`[DEMO]` points), `web` (the UI is served), `self_update` (with `--mirror cn`: it must repeat
+`--mirror cn`, and `install.toml` must remember it), and the size right after the installation and after
+the demo session. Output in `ROOT/report` (or `--out`): `report.json`, `report.md` (also appended to
+`$GITHUB_STEP_SUMMARY`), `size-*.json|md`, `logs/<step>.log`. The time measured starts with
+`install.sh` (uv, Python and every third-party package are downloaded) and ends when `orange init`
+returns; Orange's own release files come from the local `--dist`, so their download (about 1.4 MB) is
+not part of it.
+
+**What "core" means** (`measure_install.py`): the uv tool environment of `orange-cli` (Orange and every
+third-party package it pulls in: server, CLI, web UI, model access, literature connectors, which is the
+content §5.16 gives the core) plus `~/.orange/runtime` (uv, release wheels). The Python interpreter is
+reported separately (uv shares it between tools; it is absent when a system Python is used), and
+"footprint" adds it. uv's download cache is not part of the installation. Apparent sizes in MiB,
+symlinks not followed, every inode once; the gate uses the size after first use (Python has written its
+bytecode caches by then), which is what a user sees on disk.
+
+**Measured on 2026-11-28** on this repository's development Mac (macOS 27.2.1 arm64, uv 0.13.9 downloaded
+by the installer, managed CPython 3.12.16, `--lang zh`, home under a Chinese path with a space):
+
+| run | download → `orange init` | core after install | core after first use | footprint (+ Python) | uv cache |
+|---|---|---|---|---|---|
+| direct (PyPI, GitHub, python-build-standalone) | 27 s and 25 s (two runs; install 26 / 24 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 440.3 MiB |
+| `--mirror cn` (TUNA, npmmirror, uv from TUNA) | 53 s and 57 s (two runs; install 52 / 56 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 439.7 MiB |
+
+Every step passed in all four runs, and in the final two `orange doctor` reported no problems and no
+warnings (before the installer's 0700 fix it warned that `~/.orange` was readable by others). This machine reaches pypi.org at about 9 MB/s, so neither run measures
+a mainland-China network; the second only shows that the mirror path works end to end. **The core is
+465 MiB, above the 300 MB target** (P1-7 is not met for size). The largest distributions (after first
+use): lancedb 0.41.0 152.1 MiB, pyarrow 26.0.1 124.1 MiB, numpy 2.5.5 19.8 MiB, cryptography 10.5,
+pydantic-ai-slim 10.5, psycopg-binary 9.7, SQLAlchemy 9.7, openai 9.3, anthropic 7.9,
+pydantic-ai-harness 6.2, google-genai 5.8 MiB; uv itself is 28.7 MiB of `runtime/`.
+
+**Proposed split (not implemented).** lancedb and pyarrow are used only by
+`orange_core.kb.retriever.LanceRetriever`, and numpy only comes in through lancedb. Moving them into an
+optional component (§5.16 already lists "本地嵌入模型" as optional; a `kb-index` component with its own
+uv environment, or an `orange-core[lance]` extra) and using the existing pure-Python BM25 fallback
+(`orange_core.kb.bm25`, `fts_backend="python"`, CJK bigrams) behind the `Retriever` protocol in the core
+removes, from the uv.lock closure with these measured sizes: lancedb 152.1, pyarrow 124.1, numpy 19.8,
+lance-namespace-urllib3-client 2.8, packaging 0.5, tqdm 0.2, lance-namespace 0.1 MiB, i.e. **299.5 MiB,
+leaving about 165 MiB**. A persistent full-text index in the core could use SQLite FTS5 from the
+standard library instead of LanceDB. The next candidates are much smaller: DBOS's psycopg-binary and
+SQLAlchemy (19.4 MiB, unused with SQLite but hard dependencies of `dbos`), and the three provider SDKs.
+
+## 7. Open items
+
+* The size gate of `install-test.yml` is `warn` by default until the split above lands; then make
+  `fail` the default.
 * `ORANGE_EXCLUDE_NEWER` in `install.sh` repeats the date in the root `pyproject.toml`. Keep the two in step.
+* Third-party packages are not hash-checked by `uv tool install` (§3.1).
