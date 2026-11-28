@@ -12,8 +12,11 @@ All notable changes to Orange are listed here. The format follows
   `kill -9` at 10 seeded-random moments (model calls, literature searches, a blocking question,
   the verify job, report writing), restarts it each time and checks recovery time, duplicate events,
   the blocking question and the budget ledger against the demo provider's bill. Results and how to
-  rerun: `docs/dev/M0-CRASH-DRILL.md`. Demo mode gained `ORANGE_DEMO_LITERATURE_LATENCY_S` and
-  `ORANGE_DEMO_TRACE` (a JSONL trace of the simulated provider, with its bill).
+  rerun: `docs/dev/M0-CRASH-DRILL.md`. Recovery counts only once DBOS has dispatched every live
+  workflow again (`recovery_attempts`), also for a job that waits for an answer; every kill must hit
+  its phase, and the ledger is reconciled with the bill per model call. Demo mode gained
+  `ORANGE_DEMO_LITERATURE_LATENCY_S` and `ORANGE_DEMO_TRACE` (a JSONL trace of the simulated
+  provider, with its bill).
 
 ### Fixed
 

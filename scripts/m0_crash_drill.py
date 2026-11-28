@@ -37,11 +37,17 @@ reach Orange ("delivered usage").
 
 Checks
 ------
-All jobs end ``completed``; recovery (respawn -> the job makes progress again) < 30 s each time;
-event ``seq`` contiguous, idempotency keys unique, no duplicated point; the same domain effects and
-the same recorded DBOS steps as a crash-free baseline run of the same scenario (``--no-baseline``
-skips it); ledger vs bill error < 2 %; the budget API agrees with the ledger; the scope question asked
-before a kill is still open (same id) after the restarts and answering it lets the exploration finish.
+Every planned kill fired and hit its phase (the aimed request still in flight, the exploration
+waiting / running, the report not yet written) with at least one live workflow to recover; all jobs
+end ``completed``; recovery < 30 s each time, measured from the SIGKILL until DBOS has dispatched every
+workflow that was live at the kill again (``recovery_attempts`` in the DBOS database went up) and the
+job made progress (running) or is back waiting with its question (waiting); each workflow was
+dispatched exactly 1 + (kills while it was live) times; event ``seq`` contiguous, idempotency keys
+unique, no duplicated point; the same domain effects and the same recorded DBOS steps as a crash-free
+baseline run of the same scenario (``--no-baseline`` skips it); ledger vs bill error < 2 %, and per
+model call as many ledger entries as billed requests; the budget API agrees with the ledger; the scope
+question asked before a kill is the only open blocking question (same id, its workflow live in DBOS)
+after the restarts, and answering it lets the exploration finish.
 
 Output: ``m0-crash-drill.json`` and ``m0-crash-drill.md`` in ``--out``. Exit code 0 when every check
 passed, 1 otherwise, 2 on a usage error.
@@ -57,6 +63,7 @@ import random
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -68,6 +75,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from orange_core.budget.metered import IDEM_PREFIX
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,6 +94,8 @@ USER_POINT = {
 #: Step names a run records more than once by design (one per call).
 REPEATED_STEPS = frozenset({"clock:now", "control:check"})
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
+#: DBOS workflow statuses of a run that is not finished (``workflow_status.status``).
+DBOS_LIVE = frozenset({"PENDING", "ENQUEUED"})
 
 
 @dataclass(frozen=True)
@@ -327,6 +337,7 @@ class RunResult:
     events: list[dict[str, Any]] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
     steps: dict[str, list[str]] = field(default_factory=dict)
+    dbos: dict[str, dict[str, Any]] = field(default_factory=dict)  # short workflow id -> final status
     report_chars: int = 0
     duration_s: float = 0.0
     git: dict[str, Any] = field(default_factory=dict)
@@ -416,7 +427,7 @@ class Drill:
         armed = handler(spec)
         if armed is None:
             self.result.missed.append({"slot": key, "phase": spec.phase, "description": spec.description})
-            self.log(f"  slot {key}: trigger not seen, no kill")
+            self.log(f"  slot {key}: phase not caught (trigger not seen, or its phase was over), no kill")
             return
         self._kill_and_recover(spec, armed)
 
@@ -513,16 +524,25 @@ class Drill:
         time.sleep(delay)
         return {"offset_s": delay}
 
-    def _wait_for_trigger(self, trigger: Callable[[], bool], timeout: float = 180.0) -> bool:
-        """Poll until ``trigger`` (True) or until the exploration ended without it (False)."""
+    def _explore_ended(self) -> bool:
+        return self.events.job_states().get(self.result.jobs["explore"]) in TERMINAL
+
+    def _report_written(self) -> bool:
         explore = self.result.jobs["explore"]
+        return any(
+            e["type"] == "report.generated" and e.get("subject") == explore for e in self.events.records
+        )
+
+    def _wait_for_trigger(self, trigger: Callable[[], bool], timeout: float = 180.0) -> bool:
+        """Poll until ``trigger`` (True) or until the exploration ended without it (False). A trigger
+        seen only after the exploration ended is too late: nothing would be left to recover."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.poll()
+            if self._explore_ended():
+                return False
             if trigger():
                 return True
-            if self.events.job_states().get(explore) in TERMINAL:
-                return False
             time.sleep(0.001)
         return False
 
@@ -537,25 +557,63 @@ class Drill:
             return None
         delay = round(self.rng.uniform(0.0, 1.5), 3)
         time.sleep(delay)
+        self.poll()
+        if self._explore_ended():
+            return None  # the exploration finished during the delay
         return {"offset_s": delay}
 
     def _arm_report(self, spec: KillSlot) -> dict[str, Any] | None:
+        """The report step (no model call) takes about 20 ms in demo mode: kill a few ms after the
+        ``reporting`` progress event, and only while ``report.generated`` is not written yet."""
         explore = self.result.jobs["explore"]
         if not self._wait_for_trigger(
             lambda: any(p.get("phase") == "reporting" for p in self.events.phases(explore))
         ):
             return None
-        delay = round(self.rng.uniform(0.0, 0.01), 4)
+        delay = round(self.rng.uniform(0.0, 0.006), 4)
         time.sleep(delay)
+        self.events.poll()
+        if self._report_written():
+            return None  # too late: the report was written before the kill
         return {"offset_s": delay}
 
+    def _landed(
+        self, spec: KillSlot, armed: dict[str, Any], in_flight: list[dict[str, Any]], states: dict[str, str]
+    ) -> tuple[bool, str]:
+        """Did the kill hit the phase its slot aims at? Judged from what the dead process left behind."""
+        explore = self.result.jobs.get("explore", "")
+        if spec.phase in ("llm", "literature"):
+            rid = (armed.get("request") or {}).get("id")
+            hit = rid is not None and any(r["id"] == rid for r in in_flight)
+            return hit, f"the aimed request was {'in flight' if hit else 'already answered'}"
+        if spec.phase == "report":
+            reporting = any(p.get("phase") == "reporting" for p in self.events.phases(explore))
+            written = self._report_written()
+            return reporting and not written, f"reporting started: {reporting}, report written: {written}"
+        state = states.get(explore)
+        wanted = "waiting_input" if spec.phase == "waiting" else "running"
+        return state == wanted, f"exploration {state}"
+
     def _kill_and_recover(self, spec: KillSlot, armed: dict[str, Any]) -> None:
+        """SIGKILL, restart at once, and wait until the server has recovered: DBOS dispatched every
+        workflow that was live at the kill again (its ``recovery_attempts`` went up), a job that was
+        running made progress (a model / literature request of the new process or a new event), and
+        a job that waited for an answer is ``waiting_input`` again with its question open. All times
+        are measured from the SIGKILL."""
         pid = self.server.pid
+        t_kill = time.monotonic()
         killed_at = self.server.kill()
-        self.poll()
+        self.poll()  # the process is dead: the trace and the event log are final for it
         in_flight = self.trace.unfinished(pid)
         states = self.events.job_states()
         n_events = len(self.events.records)
+        workflows = dbos_workflows(self.result.home)
+        if workflows is None:
+            raise DrillError(
+                f"[{self.name}] cannot read the DBOS database after kill {len(self.result.kills) + 1}"
+            )
+        live = {wid: w["dispatches"] for wid, w in workflows.items() if w["status"] in DBOS_LIVE}
+        landed, landed_detail = self._landed(spec, armed, in_flight, states)
         record: dict[str, Any] = {
             "n": len(self.result.kills) + 1,
             "slot": spec.key,
@@ -564,6 +622,7 @@ class Drill:
             "description": spec.description,
             "seeded": {k: v for k, v in armed.items() if k != "request"},
             "killed_at": round(killed_at, 4),
+            "landed": {"in_phase": landed, "detail": landed_detail, "live_workflows": len(live)},
             "in_flight": {
                 "llm": [
                     {"prompt": r.get("prompt"), "job_id": r.get("job_id"), "id": r["id"]}
@@ -578,6 +637,7 @@ class Drill:
                 for jid, st in states.items()
                 if st not in TERMINAL
             },
+            "workflows_at_kill": {short_wf(w): v for w, v in workflows.items()},
             "events_at_kill": n_events,
         }
         if armed.get("request"):
@@ -587,45 +647,58 @@ class Drill:
                 "job_id": armed["request"].get("job_id"),
             }
         # --- restart and measure ---------------------------------------------------------------------
-        spawn = time.monotonic()
-        ready_s = self.server.start()
+        self.server.start()
+        up = time.monotonic()
         new_pid = self.server.pid
         running = [jid for jid, st in states.items() if st in ("pending", "running")]
-        signal_seen = "nothing_to_resume"
-        if running:
+        waiting = [jid for jid, st in states.items() if st == "waiting_input"]
+        marks: dict[str, float] = {}
+        after: dict[str, int] = {}
+        progress_signal = None
 
-            def progressed() -> bool:
-                nonlocal signal_seen
+        def recovered() -> bool:
+            nonlocal progress_signal
+            if "dispatched" not in marks:
+                now = dbos_workflows(self.result.home)
+                if now is not None and all(
+                    wid in now and now[wid]["dispatches"] > n for wid, n in live.items()
+                ):
+                    marks["dispatched"] = time.monotonic()
+                    after.update({wid: now[wid]["dispatches"] for wid in live})
+            if running and "progress" not in marks:
                 if any(r.get("pid") == new_pid for r in self.trace.records[-50:]):
-                    signal_seen = "provider_or_literature_request"
-                    return True
-                if len(self.events.records) > n_events:
-                    signal_seen = "new_event"
-                    return True
-                return False
-
-            self.wait(progressed, 120, f"progress after kill {record['n']}")
-        elif any(st == "waiting_input" for st in states.values()):
-            # nothing can run before the answer: recovered = the job and its question are back
-            waiting = [jid for jid, st in states.items() if st == "waiting_input"]
-            self.wait(
-                lambda: (
-                    all(
-                        self.server.call("GET", f"/workspaces/{self.result.ws_id}/jobs/{j}")["state"]
-                        == "waiting_input"
-                        for j in waiting
-                    )
-                    and bool(self.open_scope_questions())
-                ),
-                60,
-                "the waiting job after the restart",
-                interval=0.02,
+                    progress_signal = "provider_or_literature_request"
+                elif len(self.events.records) > n_events:
+                    progress_signal = "new_event"
+                if progress_signal:
+                    marks["progress"] = time.monotonic()
+            if waiting and "question" not in marks and "dispatched" in marks:
+                if all(
+                    self.server.call("GET", f"/workspaces/{self.result.ws_id}/jobs/{j}")["state"]
+                    == "waiting_input"
+                    for j in waiting
+                ) and bool(self.open_scope_questions()):
+                    marks["question"] = time.monotonic()
+            return (
+                "dispatched" in marks
+                and (not running or "progress" in marks)
+                and (not waiting or "question" in marks)
             )
-            signal_seen = "waiting_job_and_open_question"
+
+        self.wait(recovered, 120, f"recovery after kill {record['n']}", interval=0.01)
+
+        def since_kill(t: float | None) -> float | None:
+            return None if t is None else round(t - t_kill, 3)
+
         record["recovery"] = {
-            "ready_s": round(ready_s, 3),
-            "progress_s": round(time.monotonic() - spawn, 3),
-            "signal": signal_seen,
+            "server_up_s": since_kill(up),
+            "dispatched_s": since_kill(marks.get("dispatched")),
+            "progress_s": since_kill(marks.get("progress")),
+            "question_s": since_kill(marks.get("question")),
+            "recovered_s": since_kill(max(marks.values())),
+            "signal": progress_signal
+            or ("waiting_job_and_open_question" if waiting else "nothing_to_resume"),
+            "dispatches": {short_wf(w): [live[w], after.get(w)] for w in live},
         }
         self.result.kills.append(record)
         flight = ", ".join(
@@ -638,7 +711,8 @@ class Drill:
         )
         self.log(
             f"  kill {record['n']:2d} [{spec.key} {spec.phase:10s}] in flight: {flight or 'nothing'}; "
-            f"recovered in {record['recovery']['progress_s']:.2f} s ({signal_seen})"
+            f"recovered in {record['recovery']['recovered_s']:.2f} s ({record['recovery']['signal']})"
+            + ("" if landed else f"; NOT in its phase: {landed_detail}")
         )
 
     # --- scenario -----------------------------------------------------------------------------------
@@ -753,21 +827,28 @@ class Drill:
             role: recorded_steps(res.home, view.get("workflow_id") or "")
             for role, view in res.job_views.items()
         }
+        res.dbos = {short_wf(w): v for w, v in (dbos_workflows(res.home) or {}).items()}
         res.git = git_health(res.workspace)
         res.duration_s = round(time.monotonic() - started, 2)
         return res
 
     def _check_question(self, when: str) -> None:
+        """The scope question is the only open blocking question (same id, none asked again) and the
+        exploration's DBOS workflow is live (waiting in it, not only ``waiting_input`` in the log)."""
         res = self.result
         q = self.server.call("GET", f"/workspaces/{res.ws_id}/questions/{res.question['id']}")
+        open_ids = [x["id"] for x in self.open_scope_questions()]
         explore = self.job("explore")
+        workflow = (dbos_workflows(res.home) or {}).get(str(explore.get("workflow_id") or ""), {})
         res.question_checks.append(
             {
                 "when": when,
                 "question": q["status"],
-                "same_id": q["id"] == res.question["id"],
+                "open_blocking": open_ids,
+                "same_id": open_ids == [res.question["id"]],
                 "blocking": bool(q.get("blocking")),
                 "explore_state": explore["state"],
+                "explore_workflow": workflow.get("status"),
             }
         )
 
@@ -775,6 +856,31 @@ class Drill:
 # ================================================================================================
 # evidence
 # ================================================================================================
+
+
+def short_wf(workflow_id: str) -> str:
+    """``<workspace id>:J0002:1`` -> ``J0002:1``."""
+    return workflow_id.split(":", 1)[-1]
+
+
+def dbos_workflows(home: Path) -> dict[str, dict[str, Any]] | None:
+    """Workflow id -> ``{"status", "dispatches"}`` from the DBOS system database (read-only, safe while
+    the server runs; ``None`` when it cannot be read right now). ``dispatches`` is DBOS's
+    ``recovery_attempts``: 1 at the start, +1 every time a recovered workflow is dispatched again."""
+    path = home / "durable.sqlite"
+    if not path.exists():
+        return {}
+    try:
+        con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = con.execute(
+                "SELECT workflow_uuid, status, recovery_attempts FROM workflow_status"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return {str(wid): {"status": str(st), "dispatches": int(n or 0)} for wid, st, n in rows}
 
 
 def recorded_steps(home: Path, workflow_id: str) -> list[str]:
@@ -862,6 +968,19 @@ def budget_numbers(res: RunResult) -> dict[str, Any]:
     unbilled = [r for r in requests if r["id"] not in traced]
     extra = crash_entries(res.events)
     interrupted = [e for e in ledger if (e.get("data") or {}).get("interrupted")]
+    # per model call (charge key): executions the provider billed vs ledger entries
+    billed_calls = Counter(f"{IDEM_PREFIX}{r.get('idem')}:{r.get('role')}:{r.get('model')}" for r in requests)
+    charged_calls = Counter(call_key(e) for e in ledger)
+    per_call = {
+        k: (billed_calls.get(k, 0), charged_calls.get(k, 0))
+        for k in sorted(set(billed_calls) | set(charged_calls))
+        if billed_calls.get(k, 0) != charged_calls.get(k, 0)
+    }
+    # per request: a returned execution's entry names its bill line (trace id), at most once
+    own = Counter(
+        str((e["data"] or {}).get("trace_id")) for e in ledger if not (e.get("data") or {}).get("interrupted")
+    )
+    bill_ids = {r["id"] for r in requests}
     return {
         "currency": "USD",
         "ledger_calls": len(ledger),
@@ -878,6 +997,10 @@ def budget_numbers(res: RunResult) -> dict[str, Any]:
             "response_lost": sum(1 for r in unbilled if r["id"] not in finished),
             "response_delivered": sum(1 for r in unbilled if r["id"] in finished),
         },
+        "calls": len(billed_calls),
+        "calls_with_different_counts": per_call,
+        "entries_not_in_bill": sum(c for t, c in own.items() if t not in bill_ids),
+        "bill_lines_charged_twice": sum(c - 1 for c in own.values() if c > 1),
         "error_vs_bill": round(abs(bill_usd - ledger_usd) / bill_usd, 6) if bill_usd else 0.0,
         "error_vs_delivered_usage": round(abs(delivered_usd - ledger_usd) / delivered_usd, 6)
         if delivered_usd
@@ -905,7 +1028,7 @@ def evaluate(
     add(
         "kills",
         len(kills) == kills_planned and not drill.missed,
-        f"{len(kills)} of {kills_planned} planned kills executed; slots without trigger: "
+        f"{len(kills)} of {kills_planned} planned kills executed; slots whose phase was not caught: "
         f"{[m['slot'] for m in drill.missed] or 'none'}",
     )
     states = {role: v.get("state") for role, v in drill.job_views.items()}
@@ -919,11 +1042,37 @@ def evaluate(
         f"resumes={explore.get('resumes')}, workflow={explore.get('workflow_id')}, "
         f"rounds={explore.get('rounds_completed')}",
     )
-    times = [k["recovery"]["progress_s"] for k in kills]
+    off = [
+        f"{k['n']} ({k['slot']}): {k['landed']['detail']}, {k['landed']['live_workflows']} live workflow(s)"
+        for k in kills
+        if not (k["landed"]["in_phase"] and k["landed"]["live_workflows"] > 0)
+    ]
+    add(
+        "kills_landed",
+        bool(kills) and not off,
+        "every kill hit its phase with a workflow to recover" if not off else f"off target: {off}",
+    )
+    times = [k["recovery"]["recovered_s"] for k in kills]
     add(
         "recovery_time",
         bool(times) and max(times) < RECOVERY_LIMIT_S,
-        f"max {max(times) if times else 0:.2f} s, limit {RECOVERY_LIMIT_S:.0f} s",
+        f"max {max(times) if times else 0:.2f} s from the SIGKILL (re-dispatch by DBOS + progress), "
+        f"limit {RECOVERY_LIMIT_S:.0f} s",
+    )
+    # every kill of a live workflow made DBOS dispatch it exactly once more: no recovery was skipped,
+    # none ran twice
+    live_kills: Counter[str] = Counter(w for k in kills for w in k["recovery"]["dispatches"])
+    wrong = {
+        w: (v["dispatches"], 1 + live_kills.get(w, 0))
+        for w, v in drill.dbos.items()
+        if v["dispatches"] != 1 + live_kills.get(w, 0)
+    }
+    add(
+        "dbos_dispatches",
+        bool(drill.dbos) and not wrong,
+        f"{ {w: v['dispatches'] for w, v in drill.dbos.items()} } = 1 + kills while live"
+        if not wrong
+        else f"(dispatches, expected): {wrong}",
     )
     events = drill.events
     seqs = [e["seq"] for e in events]
@@ -943,6 +1092,7 @@ def evaluate(
             and c["same_id"]
             and c["blocking"]
             and c["explore_state"] == "waiting_input"
+            and c["explore_workflow"] == "PENDING"
             for c in survived
         )
         and qc[-1]["question"] == "answered"
@@ -950,16 +1100,34 @@ def evaluate(
         and states.get("explore") == "completed",
         "; ".join(
             f"{c['when']}: {c['question']}"
-            + (f", exploration {c['explore_state']}" if "explore_state" in c else "")
+            + (
+                f" (open blocking: {c['open_blocking']}), exploration {c['explore_state']}, "
+                f"workflow {c['explore_workflow']}"
+                if "explore_state" in c
+                else ""
+            )
             for c in qc
         ),
     )
     money = budget_numbers(drill)
     add(
         "ledger_vs_provider_bill",
-        money["error_vs_bill"] < BILL_ERROR_LIMIT,
+        money["bill_usd"] > 0 and money["error_vs_bill"] < BILL_ERROR_LIMIT,
         f"ledger {money['ledger_usd']:.6f} USD vs bill {money['bill_usd']:.6f} USD: "
         f"error {money['error_vs_bill'] * 100:.3f} % (limit {BILL_ERROR_LIMIT * 100:.0f} %)",
+    )
+    add(
+        "ledger_matches_bill_per_call",
+        money["bill_requests"] > 0
+        and not money["calls_with_different_counts"]
+        and money["entries_not_in_bill"] == 0
+        and money["bill_lines_charged_twice"] == 0
+        and sum(money["requests_without_own_ledger_entry"].values()) == money["ledger_interrupted_entries"],
+        f"{money['calls']} calls; executions billed != charged: {money['calls_with_different_counts'] or 'none'}; "
+        f"entries without a bill line: {money['entries_not_in_bill']}; bill lines charged twice: "
+        f"{money['bill_lines_charged_twice']}; requests without an entry of their own "
+        f"{sum(money['requests_without_own_ledger_entry'].values())} = interrupted entries "
+        f"{money['ledger_interrupted_entries']}",
     )
     api = money["budget_api_spent_usd"]
     add(
@@ -1053,8 +1221,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Kills",
         "",
-        "| # | slot | phase | aimed at | in flight at the kill | jobs at the kill | server up (s) | progress again (s) | signal |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "Times in seconds from the SIGKILL: server up (`server.json` names the new process), DBOS dispatched",
+        "every workflow live at the kill again, first request / event of the new process (running jobs),",
+        "waiting job and its question back (waiting jobs); recovered = the latest of these.",
+        "",
+        "| # | slot | phase | aimed at | in its phase | in flight at the kill | jobs at the kill | up | dispatched | "
+        "progress | recovered | signal |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for k in report["drill"]["kills"]:
         flight = [f"llm `{x['prompt']}`" for x in k["in_flight"]["llm"]]
@@ -1069,16 +1242,22 @@ def render_markdown(report: dict[str, Any]) -> str:
             )
             or "none active"
         )
+        rec = k["recovery"]
+
+        def sec(v: float | None) -> str:
+            return "-" if v is None else f"{v:.2f}"
+
         lines.append(
             f"| {k['n']} | {k['slot']} | {k['phase']} | {aimed.get('prompt') or aimed.get('kind') or k['stage']} | "
-            f"{'; '.join(flight) or 'nothing'} | {jobs} | {k['recovery']['ready_s']:.2f} | "
-            f"{k['recovery']['progress_s']:.2f} | {k['recovery']['signal']} |"
+            f"{'yes' if k['landed']['in_phase'] else '**no**'} | {'; '.join(flight) or 'nothing'} | {jobs} | "
+            f"{sec(rec['server_up_s'])} | {sec(rec['dispatched_s'])} | {sec(rec['progress_s'])} | "
+            f"{sec(rec['recovered_s'])} | {rec['signal']} |"
         )
-    times = [k["recovery"]["progress_s"] for k in report["drill"]["kills"]]
+    times = [k["recovery"]["recovered_s"] for k in report["drill"]["kills"]]
     if times:
         lines += [
             "",
-            f"Recovery (respawn -> progress again): max {max(times):.2f} s, mean {sum(times) / len(times):.2f} s.",
+            f"Recovery (SIGKILL -> recovered): max {max(times):.2f} s, mean {sum(times) / len(times):.2f} s.",
         ]
     if report["drill"]["answer_resume_s"] is not None:
         lines.append(f"Answer -> exploration running again: {report['drill']['answer_resume_s']:.2f} s.")
@@ -1107,6 +1286,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"Error vs bill: {money['error_vs_bill'] * 100:.3f} %; vs delivered usage: "
         f"{money['error_vs_delivered_usage'] * 100:.3f} %. Requests without a ledger entry of their own: "
         f"{money['requests_without_own_ledger_entry']}.",
+        f"Per model call ({money['calls']} calls): calls whose billed executions differ from their ledger "
+        f"entries: {len(money['calls_with_different_counts'])}; ledger entries naming no bill line: "
+        f"{money['entries_not_in_bill']}; bill lines charged twice: {money['bill_lines_charged_twice']}.",
     ]
     base = report["evidence"].get("baseline_budget")
     if base:
@@ -1135,6 +1317,7 @@ def run_dict(res: RunResult) -> dict[str, Any]:
         "question_checks": res.question_checks,
         "answer_resume_s": res.answer_resume_s,
         "events": len(res.events),
+        "dbos_workflows": res.dbos,
         "report_chars": res.report_chars,
         "git": res.git,
     }
