@@ -253,6 +253,17 @@ def test_target_add_changes_priority_or_does_nothing(server: FakeServer) -> None
     }
 
 
+def test_target_add_without_priority_adds_a_secondary_next_to_a_primary(server: FakeServer) -> None:
+    """Regression: every ``target add`` without --priority added a primary target, so a project got
+    two of them."""
+    current = [target("tier/ccf-b-ai-ml-conf")]
+    server.json("GET", server.wpath("/venues"), venues_body(current))
+    patch = server.json("PATCH", server.wpath("/config"), {})
+    result = run_cli(["venue", "target", "add", "neurips"])
+    assert result.exit_code == 0, result.output
+    assert body(patch)["venues"]["targets"][-1] == {"id": "venue/neurips", "priority": "secondary"}
+
+
 def test_target_add_unknown_profile_is_refused(server: FakeServer) -> None:
     server.json("GET", server.wpath("/venues"), venues_body())
     patch = server.route("PATCH", server.wpath("/config"))

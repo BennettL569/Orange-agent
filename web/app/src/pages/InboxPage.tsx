@@ -21,6 +21,23 @@ export function answerBody(options: readonly string[], choice: number | null, te
   return note ? { answer: note } : null;
 }
 
+/**
+ * A scope question (the domain scan's "which sub-directions?") takes several options: one picked
+ * option is sent like a single choice, several as their numbers (`"1,3"`, plus `" — note"`), which
+ * the server applies to the direction at once.
+ */
+export function scopeAnswerBody(options: readonly string[], picked: readonly number[], text: string): AnswerRequest | null {
+  const chosen = [...new Set(picked)].filter((i) => options[i] !== undefined).sort((a, b) => a - b);
+  if (chosen.length === 1) return answerBody(options, chosen[0]!, text);
+  const note = text.trim();
+  if (chosen.length === 0) return note ? { answer: note } : null;
+  const numbers = chosen.map((i) => i + 1).join(',');
+  return { answer: note ? `${numbers} — ${note}` : numbers };
+}
+
+/** Whether the question lets the user pick several options (the scope question of a domain scan). */
+export const isMultiChoice = (q: Pick<Question, 'category' | 'options'>): boolean => q.category === 'scope' && q.options.length > 1;
+
 /** Blocking questions first, then oldest first (plan §5.6). */
 export function sortInbox(questions: readonly Question[]): Question[] {
   return [...questions].sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.created_at.localeCompare(b.created_at));
@@ -134,13 +151,16 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
   const errorText = useErrorText();
   const answer = useAnswerQuestion(ws);
   const [choice, setChoice] = useState<number | null>(null);
+  const [picked, setPicked] = useState<number[]>([]);
   const [text, setText] = useState('');
+  const multi = isMultiChoice(q);
+  const togglePick = (i: number) => setPicked((cur) => (cur.includes(i) ? cur.filter((x) => x !== i) : [...cur, i]));
   const groupId = useId();
   const textId = useId();
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const body = answerBody(q.options, choice, text);
+    const body = multi ? scopeAnswerBody(q.options, picked, text) : answerBody(q.options, choice, text);
     if (!body) return;
     answer.mutate(
       { qid: q.id, body },
@@ -170,7 +190,29 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
       <QuestionMeta ws={ws} question={q} />
 
       <form onSubmit={submit} className="mt-3 grid gap-3">
-        {q.options.length > 0 && (
+        {multi && (
+          <fieldset className="grid gap-1.5" data-testid={`scope-options-${q.id}`}>
+            <legend id={groupId} className="label">
+              {t('web.inbox.options_several')}
+            </legend>
+            {q.options.map((opt, i) => (
+              <label
+                key={`${i}-${opt}`}
+                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm ${
+                  picked.includes(i)
+                    ? 'border-accent-500 bg-accent-50 dark:bg-stone-800'
+                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800'
+                }`}
+              >
+                <input type="checkbox" className="mt-0.5" checked={picked.includes(i)} onChange={() => togglePick(i)} />
+                <span>
+                  <span className="font-medium tabular-nums">{i + 1}.</span> {stripOptionNumber(opt)}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {!multi && q.options.length > 0 && (
           <div role="radiogroup" aria-labelledby={groupId} className="grid gap-1.5">
             <span id={groupId} className="label">
               {t('web.inbox.options')}
@@ -200,7 +242,11 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
         )}
         <div>
           <label htmlFor={textId} className="label">
-            {q.options.length === 0 ? t('web.inbox.free_text') : choice !== null ? t('web.inbox.note') : t('web.inbox.free_text_or')}
+            {q.options.length === 0
+              ? t('web.inbox.free_text')
+              : choice !== null || picked.length > 0
+                ? t('web.inbox.note')
+                : t('web.inbox.free_text_or')}
           </label>
           <textarea id={textId} className="input min-h-16" value={text} onChange={(e) => setText(e.target.value)} rows={2} />
         </div>
@@ -210,7 +256,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
           </p>
         )}
         <div>
-          <button type="submit" className="btn btn-primary" disabled={answer.isPending || (choice === null && !text.trim())}>
+          <button type="submit" className="btn btn-primary" disabled={answer.isPending || (choice === null && picked.length === 0 && !text.trim())}>
             {t('web.inbox.submit')}
           </button>
         </div>

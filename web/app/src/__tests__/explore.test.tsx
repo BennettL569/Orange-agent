@@ -79,8 +79,10 @@ describe('explore panel: window, consent and errors', () => {
     await user.click(within(dialog).getByLabelText(/Keep this computer awake during the window/));
     await user.click(within(dialog).getByRole('button', { name: 'Start' }));
     const alert = await within(dialog).findByRole('alert');
-    // errors.job.already_running (domain catalog) wins over the web fallback copy
-    expect(alert.textContent).toMatch(/^An exploration is already running in this workspace\./);
+    // errors.job.already_running (domain catalog) wins over the web fallback copy; it no longer says
+    // "pause it" (a paused or interrupted exploration blocks a new one just the same)
+    expect(alert.textContent).toBe(message('en', 'errors.job.already_running'));
+    expect(alert.textContent).toMatch(/Resume it, or cancel it/);
     expect(requestsTo(backend, 'POST', /\/jobs$/)[0]?.body).toMatchObject({ params: { gpu_hours: 10, prevent_sleep: true } });
   });
 
@@ -179,7 +181,8 @@ describe('explore panel: stable keys and orphaned jobs', () => {
 describe('explore panel: one-shot jobs', () => {
   it('shows no rounds for a domain scan and the live open-question count', async () => {
     renderApp(wsPath('/explore/J0001'));
-    expect((await screen.findByTestId('job-phase')).textContent).toBe(message('en', 'explore.phase.done'));
+    // a finished job shows its state, not the phase of its last progress event
+    expect((await screen.findByTestId('job-phase')).textContent).toBe(message('en', 'web.jobs.state.completed'));
     expect(screen.queryByTestId('job-round')).toBeNull();
     // the scan reported 0 open questions when it finished; the workspace has 3 now
     await waitFor(() => expect(screen.getByTestId('stat-questions').textContent).toBe('3'));

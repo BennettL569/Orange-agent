@@ -123,6 +123,7 @@ export const CONCLUSION_TONE: Record<ConclusionValue, Tone> = {
   recommend: 'success',
   doable_with_gaps: 'warning',
   not_recommended: 'danger',
+  not_assessed: 'neutral',
 };
 
 export function ConclusionBadge({ value }: { value: ConclusionValue }) {

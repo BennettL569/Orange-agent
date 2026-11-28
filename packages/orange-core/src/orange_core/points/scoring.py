@@ -514,8 +514,10 @@ def build_conclusion(
     1. novelty refuted (refuted_by or N = 0), ethics block, status ``rejected``, N < 2 or F < 2
        → not recommended (next: archive / rethink);
     2. status ``below_bar`` → not recommended (next: retarget);
-    3. no current scores (unscored or legacy rubric) → doable with gaps (next: score / rescore);
-    4. status ``inconclusive`` → doable with gaps (next: retry, or switch to reasoning verification);
+    3. no current scores: legacy rubric → doable with gaps (next: rescore); never scored → not
+       assessed yet (next: verify / wait for the verification / score);
+    4. status ``inconclusive`` → doable with gaps (next: retry, or switch to reasoning verification;
+       after a reasoning verification: retry or archive);
     5. with venue verdicts: the best target ``meets`` → recommend if the composite ≥ 60 and no
        dimension needs human review (else doable with gaps); best ``borderline`` → doable with gaps
        (next: close the first gap for that target); otherwise not recommended (next: retarget);
@@ -580,11 +582,12 @@ def _judge(
             step = "verify"
         elif status in (PointStatus.QUEUED, PointStatus.VERIFYING):
             step = "wait_verification"
-        return _conclusion(gaps, "not_scored", step, {})
+        return _conclusion(Conclusion.NOT_ASSESSED, "not_scored", step, {})
 
-    # 4. inconclusive verification
+    # 4. inconclusive verification (a reasoning verification cannot "switch to reasoning")
     if status is PointStatus.INCONCLUSIVE:
-        return _conclusion(gaps, "inconclusive", "retry_or_reasoning", {})
+        step = "retry_or_archive" if point.evidence_type is EvidenceType.REASONING else "retry_or_reasoning"
+        return _conclusion(gaps, "inconclusive", step, {})
 
     score = round(primary_composite)
     weakest = _weakest(scores)

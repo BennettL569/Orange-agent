@@ -104,7 +104,7 @@ export type PointStage = (typeof POINT_STAGES)[number];
 
 export type PointOrigin = 'agent' | 'user';
 export type EvidenceType = 'experiment' | 'reasoning';
-export type ConclusionValue = 'recommend' | 'doable_with_gaps' | 'not_recommended';
+export type ConclusionValue = 'recommend' | 'doable_with_gaps' | 'not_recommended' | 'not_assessed';
 
 /** The six 0–5 dimensions; the 7th (R, rigor) is a checklist (see {@link Rigor}). */
 export const SCORE_DIMENSIONS = ['N', 'S', 'F', 'V', 'C', 'E'] as const;
@@ -685,6 +685,8 @@ export interface ProviderInfo {
 export interface ModelRouting {
   roles: RoleRouting[];
   providers: ProviderInfo[];
+  /** Demo mode (`ORANGE_RUNTIME=demo`): every explore role runs on scripted demo models (`source: "demo"`). */
+  demo?: boolean;
 }
 
 export interface PutRoutingRequest {
@@ -839,3 +841,15 @@ export const KNOWN_EVENT_TYPES = [
   'kb.files_added',
   'kb.indexed',
 ] as const;
+
+/** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */
+export interface OrphanedJob {
+  workspace_id: WorkspaceId;
+  job_id: string;
+  workspace_path: string;
+  workflow_id: string;
+  kind: JobKind;
+  since: string;
+  decision?: 'resume' | 'abandon' | null;
+  decided_at?: string | null;
+}

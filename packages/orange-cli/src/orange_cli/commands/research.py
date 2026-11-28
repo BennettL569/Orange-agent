@@ -311,9 +311,10 @@ def _resume_point(state: AppState, client: OrangeClient) -> int | None:
 
 def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | None) -> None:
     """Stream ``job.*`` events of ``view.id`` after ``since`` until the job ends (Ctrl-C stops
-    following only). Following also stops when the job is orphaned (it waits for ``orange explore
-    resume`` / ``cancel``; a hint says so). Exits with status 1 when the job ends failed or
-    cancelled, or is orphaned.
+    following only). Following also stops when the job is paused (by the user, or because its
+    budget ran out) or orphaned: it waits for ``orange explore resume`` / ``cancel`` (and a budget
+    raise); a hint says what to do. Exits with status 1 when the job ends failed or cancelled, or
+    is orphaned.
 
     Human output: a live panel on a terminal, one line per change otherwise (identical lines are
     not repeated). ``--json``: NDJSON — a ``job.snapshot`` line, then every event concerning the job.
@@ -369,9 +370,13 @@ def _follow(state: AppState, client: OrangeClient, view: JobView, since: int | N
 
 
 def _after_hint(state: AppState, view: JobView) -> None:
-    """What to do next with a job that is finished or waits for a decision (after its panel)."""
+    """What to do next with a job that is finished, paused or waits for a decision (after its panel)."""
     if view.needs_decision:
         state.text(msg("cli.explore.orphaned_hint", id=view.id), style="yellow")
+        return
+    if view.paused:
+        key = "cli.explore.budget_paused_hint" if view.reason == "budget" else "cli.explore.paused_hint"
+        state.text(msg(key, id=view.id), style="yellow")
         return
     if view.state != "completed":
         return
@@ -380,7 +385,35 @@ def _after_hint(state: AppState, view: JobView) -> None:
     elif view.kind == "scan":
         state.text(msg("cli.explore.scan_done_hint"), style="dim")
     elif view.kind == "verify":
+        _verify_outcomes(state, view)
         state.text(msg("cli.explore.verify_done_hint"), style="dim")
+
+
+def _verify_outcomes(state: AppState, view: JobView) -> None:
+    """One line per point of a finished verify job: its status now - an agent point that ended below
+    the bar is archived at once and no longer shows in ``point list``, so say so."""
+    pids = [str(p) for p in view.params.get("point_ids") or [] if isinstance(p, str)]
+    if not pids:
+        return
+    client = state.client()
+    for pid in pids[:20]:
+        try:
+            point = state.ws_call(client.get_point, pid)
+        except Exception:  # removed meanwhile; the list hint still applies
+            continue
+        title = render.s(point.get("title"))
+        status = str(point.get("status") or "")
+        if status == "archived":
+            reason = str(point.get("archive_reason") or "")
+            text = msg(
+                "cli.explore.verify_outcome_archived",
+                id=pid,
+                title=title,
+                reason=label(f"points.archive_reason.{reason}", reason or "-"),
+            )
+        else:
+            text = msg("cli.explore.verify_outcome", id=pid, title=title, status=render.status_label(status))
+        state.text(text)
 
 
 def _exit_for(view: JobView) -> None:
@@ -438,7 +471,7 @@ def _control(ctx: typer.Context, control: str, job: str | None, *, yes: bool = T
     target = _pick_job(state, client, job, active_only=job is None)
     jid = str(target.get("id"))
     if control == "cancel":
-        confirm(state, msg("cli.explore.cancel_confirm", id=jid), yes=yes)
+        confirm(state, msg("cli.explore.cancel_confirm", id=jid), yes=yes, aborted_key="cli.explore.cancel_aborted")
     result = state.ws_call(client.control_job, jid, control)
     new_state = result.get("state") if isinstance(result, dict) else None
     # pause / cancel are requests: a running job stops at its next checkpoint (``control`` tells)
@@ -505,6 +538,62 @@ def explore_status(
         _after_hint(state, view)
 
     state.result(target, show)
+
+
+@explore_app.command("orphaned", cls=LocalizedCommand)
+@cli_command
+def explore_orphaned(
+    ctx: typer.Context,
+    resume: Annotated[str | None, typer.Option("--resume")] = None,
+    abandon: Annotated[str | None, typer.Option("--abandon")] = None,
+) -> None:
+    """Jobs whose workspace folder could not be reached when the server restarted
+    (``GET /jobs/orphaned``; works while the folder is missing, so no workspace is needed):
+    list them, ``--resume ID`` once the folder is back, or ``--abandon ID``."""
+    state = get_state(ctx)
+    client = state.client()
+    if resume and abandon:
+        raise CliError("cli.explore.orphan_one_decision", "give either --resume or --abandon")
+    entries = [e for e in client.list_orphaned_jobs() if isinstance(e, dict)]
+    chosen = resume or abandon
+    if chosen:
+        decision = "resume" if resume else "abandon"
+        jid = normalize_id(chosen, "J")
+        matches = [e for e in entries if e.get("job_id") == jid and not e.get("decision")]
+        if len(matches) > 1:  # job ids are per workspace: prefer the current one
+            handle = state.workspace(required=False)
+            matches = [e for e in matches if handle is not None and e.get("workspace_id") == handle.id] or matches
+        if not matches:
+            raise CliError("cli.explore.no_orphan", f"no interrupted job {jid}", details={"id": jid})
+        entry = matches[0]
+        result = client.decide_orphaned_job(str(entry.get("workspace_id")), jid, decision)
+        state.result(
+            result, lambda: state.text(msg(f"cli.explore.orphan_{decision}_done", id=jid), style="green")
+        )
+        return
+    pending = [e for e in entries if not e.get("decision")]
+
+    def show() -> None:
+        if not pending:
+            state.text(msg("cli.explore.orphaned_none"), style="green")
+            return
+        table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        table.add_column(msg("cli.col.id"))
+        table.add_column(msg("cli.col.kind"))
+        table.add_column(msg("cli.col.workspace"), overflow="fold")
+        table.add_column(msg("cli.col.since"))
+        for e in pending:
+            kind = str(e.get("kind") or "")
+            table.add_row(
+                render.cell(e.get("job_id")),
+                render.cell(label(f"cli.job.kind.{kind}", kind)),
+                render.cell(e.get("workspace_path")),
+                render.cell(e.get("since")),
+            )
+        state.print(table)
+        state.text(msg("cli.explore.orphaned_list_hint"), style="dim")
+
+    state.result({"items": entries}, show)
 
 
 @explore_app.command("report", cls=LocalizedCommand)
@@ -667,11 +756,16 @@ _VERIFYING_JOB_STATES = frozenset({"pending", "running", "waiting_input"})
 
 @point_app.command("verify", cls=LocalizedCommand)
 @cli_command
-def point_verify(ctx: typer.Context, pids: Annotated[list[str], typer.Argument()]) -> None:
+def point_verify(
+    ctx: typer.Context,
+    pids: Annotated[list[str], typer.Argument()],
+    depth: Annotated[Depth | None, typer.Option("--depth")] = None,
+) -> None:
     """Queue the points (``POST …/points/{pid}/verify``: the server refuses a point that cannot be
-    verified, with its reason). A running exploration verifies queued points itself; otherwise a
-    verification job is started for them (``POST …/points:verify``), so one point is verified too.
-    Points another job is verifying already are left alone."""
+    verified, with its reason). A running exploration verifies queued points itself (at its own
+    depth); otherwise a verification job is started for them (``POST …/points:verify``, ``--depth``
+    quick | standard | deep), so one point is verified too. Points another job is verifying already
+    are left alone."""
     state = get_state(ctx)
     client = state.client()
     ids = list(dict.fromkeys(normalize_id(p, "P") for value in pids for p in parse_selection(value)))
@@ -688,7 +782,7 @@ def point_verify(ctx: typer.Context, pids: Annotated[list[str], typer.Argument()
     if explore_job is None:
         waiting = [str(p.get("id")) for p in points if p.get("status") != "verifying"]
         if waiting:
-            started = state.ws_call(client.batch_verify, waiting)
+            started = state.ws_call(client.batch_verify, waiting, depth.value if depth else None)
             job = started if isinstance(started, dict) else None
     else:
         waiting = []
@@ -784,6 +878,13 @@ def point_unpin(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> No
     _action(ctx, pid, "unpin")
 
 
+def _field_label(name: str) -> str:
+    """Localized name of a point field (the headings of the generated point.md)."""
+    if name == "title":
+        return msg("cli.col.title")
+    return label(f"points.view.heading.{name}", name)
+
+
 @point_app.command("sync", cls=LocalizedCommand)
 @cli_command
 def point_sync(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
@@ -835,7 +936,8 @@ def point_sync(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> Non
 
     def show() -> None:
         if patch:
-            state.text(msg("cli.point.sync_done", id=real_id, fields=", ".join(patch)), style="green")
+            names = ("、" if state.locale.startswith("zh") else ", ").join(_field_label(f) for f in patch)
+            state.text(msg("cli.point.sync_done", id=real_id, fields=names), style="green")
         else:
             state.text(msg("cli.point.sync_nothing", id=real_id))
         show_missing()

@@ -23,6 +23,23 @@ describe('auth bootstrap', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('keeps the session when an already-used link is opened again while signed in', async () => {
+    window.history.replaceState(null, '', '/?code=used');
+    renderApp('/');
+    expect(await screen.findByRole('heading', { name: 'Workspaces' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Not signed in' })).toBeNull();
+  });
+
+  it('signs out from the header', async () => {
+    const userEvent = (await import('@testing-library/user-event')).default;
+    const { backend } = renderApp('/');
+    await screen.findByRole('heading', { name: 'Workspaces' });
+    await userEvent.setup().click(screen.getByTestId('sign-out'));
+    expect(await screen.findByRole('heading', { name: 'Not signed in' })).toBeTruthy();
+    const [req] = requestsTo(backend, 'DELETE', /^\/auth\/session$/);
+    expect(req?.headers.get('X-Orange-Client')).toBe('web');
+  });
+
   it('shows the same page on any 401', async () => {
     const backend = createMockBackend();
     backend.failNext('GET', /^\/workspaces$/, 401, 'auth.required', 'No session');

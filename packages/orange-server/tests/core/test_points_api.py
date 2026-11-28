@@ -193,7 +193,13 @@ def test_verify_maps_to_core_actions(api: Any, manual: str, ow: Any, err: Any) -
     e = err(
         api.post(f"/api/workspaces/{manual}/points/{verified}/verify", {}), 409, "point.invalid_transition"
     )
-    assert e["details"]["reason"] == "not_allowed"
+    # a conclusion nothing invalidated is not re-verified; the reason says what would allow it
+    assert e["details"]["reason"] == "not_stale"
+    ow.points.mark_stale("direction_changed")
+    rechecked = api.post(f"/api/workspaces/{manual}/points/{verified}/verify", {})
+    assert rechecked.status_code == 200, rechecked.text
+    assert rechecked.json()["status"] == "queued"
+    assert rechecked.json()["history"][-1]["action"] == "recheck"
 
 
 def test_pause_resume_and_verify_while_paused(api: Any, manual: str, ow: Any, err: Any) -> None:

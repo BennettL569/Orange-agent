@@ -261,5 +261,13 @@
   "points.view.stale": "需要重新检查：{reasons}",
   "points.view.archive_reason": "归档原因：{reason}",
   "points.view.no_verdicts": "还没有做期刊适配判断。",
-  "points.view.no_probability": "结论是分级判断并附置信度，不是录用概率。"
+  "points.view.no_probability": "结论是分级判断并附置信度，不是录用概率。",
+  "points.action.recheck": "重新检查验证",
+  "points.transition_error.not_stale": "这个研究点已有验证结论，之后也没有任何变化。修改它（编辑 point.md 后运行“orange point sync”）或修改研究方向后，才能重新验证。",
+  "points.conclusion.not_assessed": "尚未评估",
+  "points.next_step.retry_or_archive": "追加预算重跑，或者归档。",
+  "points.transition_reason.selected": "被探索选中进入验证（本轮最佳候选之一）",
+  "points.transition_reason.verify_job": "已请求验证",
+  "points.transition_reason.budget": "预算用完；继续运行后再验证",
+  "points.transition_reason.verification_error": "验证出错，会重试"
 }

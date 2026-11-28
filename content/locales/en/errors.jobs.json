@@ -13,5 +13,6 @@
   "errors.jobs.orphaned": "The workspace folder could not be reached when Orange restarted. Resume the job to continue, or cancel it.",
   "errors.jobs.orphan_abandoned": "The job was abandoned because its workspace folder could not be reached.",
   "errors.jobs.upgraded": "Orange was updated while this job was running. Resume it to continue.",
-  "errors.jobs.analysis_superseded": "The direction analysis was stopped because an exploration started; the exploration analyses the direction itself."
+  "errors.jobs.analysis_superseded": "The direction analysis was stopped because an exploration started; the exploration analyses the direction itself.",
+  "errors.jobs.budget_exhausted": "The {scope, select, job {budget of this job} other {project budget}} is still used up ({spent} of {limit} {currency}), so the job would pause again at once. Raise the budget first."
 }

@@ -58,14 +58,16 @@ def is_interactive() -> bool:
         return False
 
 
-def confirm(state: AppState, question: str, *, yes: bool) -> None:
-    """Ask for confirmation unless ``--yes``; with ``--json`` a prompt is never shown (``--yes`` required)."""
+def confirm(state: AppState, question: str, *, yes: bool, aborted_key: str = "cli.aborted") -> None:
+    """Ask for confirmation unless ``--yes``; with ``--json`` a prompt is never shown (``--yes`` required).
+    A declined prompt prints ``aborted_key`` (say what did *not* happen: "Cancelled." would read as
+    "the job was cancelled" for ``explore cancel``) and exits with status 1."""
     if yes:
         return
     if state.json_output:
         raise CliError("cli.confirmation_required", "pass --yes to confirm")
     if not typer.confirm(question, default=False):
-        state.note(msg("cli.aborted"))
+        state.note(msg(aborted_key))
         raise typer.Exit(1)
 
 

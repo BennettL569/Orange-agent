@@ -33,7 +33,11 @@ are LLM calls** (plan §3 principle 2).
   list several: "1,3"). The explore job does not start layer 1 until sub-directions are selected
   (`direction.subdirections_selected`), either by answering the question or directly through
   `POST /direction/subdirections` (`orange direction select 1,3`). An answer that names no
-  sub-direction is kept as a note and the question is asked again. The scan runs as a **`scan` job**
+  sub-direction is kept as a note and the question is asked again. The answer route applies a
+  direction answer at once (`DirectionService.apply_answer`): the scope answer selects the
+  sub-directions (or the follow-up question is asked right away, so the inbox is never empty while
+  nothing can proceed), and a clarification answer is written to `clarifications.md`; the explore
+  gates apply the same answer again idempotently. The scan runs as a **`scan` job**
   (`POST /direction/scan`, `orange direction scan`); inside an exploration, the scope gate runs the
   same scan when the current text was not scanned yet.
 
@@ -93,7 +97,11 @@ Each round `r`:
 
 End of window ⇒ **report** `direction/reports/<job-id>.md` (new points ranked by composite with
 one-line conclusion, dropped points + reasons, cost breakdown by role/stage, open questions) and
-`report.generated`.
+`report.generated`. Paused and cancelled explorations get one too (outcome `paused` / `cancelled`;
+a job the server cancels while it waits is reported by `report_stopped_job`). The report counts come
+from the event log (`report.job_outcome_counts`: points the job created, live or archived since -
+below-the-bar archives count as dropped -, candidates it aged out, and the pre-point drops of its
+findings memory), so they cover every attempt; the final `job.progress` carries the same counters.
 
 ## 3. Verification (depths)
 
@@ -120,7 +128,13 @@ one-line conclusion, dropped points + reasons, cost breakdown by role/stage, ope
 * **User-added points**: if hypothesis/method are empty, a `explorer/complete_card` step drafts
   them; missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after
-  the answer, whose text is added to its context).
+  the answer, whose text is added to its context). A verify job does not wait for such a question:
+  when it is answered after the asking job ended and no exploration is active, the answer route
+  starts a new `verify` job for the point.
+* **Re-checks**: a concluded point (verified, below_bar, rejected) is verified again only while it
+  is flagged `stale` (direction changed, point.md edited and synced, targets changed): the `verify`
+  action maps to `recheck` (→ `queued`); without the flag it is refused with reason `not_stale`.
+  Queuing a point for a verification clears `stale`; an edit while it is verified sets it again.
 
 ## 4. Questions & waiting
 
@@ -133,7 +147,8 @@ one-line conclusion, dropped points + reasons, cost breakdown by role/stage, ope
 ## 5. Budget, cost, failure
 
 * All LLM calls go through `MeteredRuntime`; `BudgetExceeded` ⇒ job pauses (`job.state_changed
-  paused`, reason budget) and can be resumed after `budget.raised`.
+  paused`, reason budget) and can be resumed after `budget.raised` (a resume while the job or
+  project budget is still used up is refused: `jobs.budget_exhausted`).
 * LLM / HTTP failures inside a step are retried by the step wrapper (bounded); a point whose
   verification fails 3 times gets the `failed` flag.
 * Every step that writes events passes an idempotency key `<job_id>:a<attempt>:<step>[:<item>]`

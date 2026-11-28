@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { useWorkspaces } from '../api/hooks';
 import { qk } from '../api/keys';
@@ -46,10 +46,73 @@ export function WorkspacesPage() {
             </ul>
           )}
         </Section>
+        <OrphanedJobs />
         <OpenWorkspaceForm />
       </div>
     </main>
   );
+}
+
+/**
+ * Jobs interrupted while their workspace folder could not be reached (`GET /jobs/orphaned`): the
+ * workspace row is not a link while the folder is missing, so they are decided here. Resume needs
+ * the folder back; abandon gives the job up.
+ */
+function OrphanedJobs() {
+  const { t, label } = useT();
+  const client = useClient();
+  const qc = useQueryClient();
+  const errorText = useErrorText();
+  const orphans = useQuery({ queryKey: ['jobs-orphaned'], queryFn: () => client.listOrphanedJobs() });
+  const decide = useMutation({
+    mutationFn: (v: { ws: string; jid: string; decision: 'resume' | 'abandon' }) => client.decideOrphanedJob(v.ws, v.jid, v.decision),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['jobs-orphaned'] });
+      void qc.invalidateQueries({ queryKey: qk.workspaces() });
+    },
+  });
+  const pending = (orphans.data ?? []).filter((o) => !o.decision);
+  if (pending.length === 0) return null;
+  return (
+    <Section title={t('web.workspaces.orphaned.title')}>
+      <p className="muted mb-3 text-sm">{t('web.workspaces.orphaned.hint')}</p>
+      <ul className="divide-y divide-stone-100 dark:divide-stone-800" data-testid="orphaned-jobs">
+        {pending.map((o) => (
+          <li key={`${o.workspace_id}:${o.job_id}`} className="flex flex-wrap items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">
+                {label([`jobs.kind.${o.kind}`, `web.jobs.kind.${o.kind}`])} <span className="muted font-mono text-sm">{o.job_id}</span>
+              </p>
+              <p className="muted truncate font-mono text-xs">{o.workspace_path}</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={decide.isPending}
+              onClick={() => decide.mutate({ ws: o.workspace_id, jid: o.job_id, decision: 'resume' })}
+            >
+              {t('web.workspaces.orphaned.resume')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={decide.isPending}
+              onClick={() => decide.mutate({ ws: o.workspace_id, jid: o.job_id, decision: 'abandon' })}
+            >
+              {t('web.workspaces.orphaned.abandon')}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {decide.isError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{errorText(decide.error)}</p>}
+    </Section>
+  );
+}
+
+/** A path the server can use: absolute (`/…`, `C:\…`) or in the home folder (`~/…`). */
+export function isUsablePath(path: string): boolean {
+  const p = path.trim();
+  return p.startsWith('/') || p === '~' || p.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
 }
 
 function OpenWorkspaceForm() {
@@ -69,9 +132,17 @@ function OpenWorkspaceForm() {
       void navigate(`/w/${encodeURIComponent(w.id)}`);
     },
   });
+  const [relative, setRelative] = useState(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (path.trim()) open.mutate();
+    if (!path.trim()) return;
+    // the server would resolve a relative path against its own working directory
+    if (!isUsablePath(path)) {
+      setRelative(true);
+      return;
+    }
+    setRelative(false);
+    open.mutate();
   };
   return (
     <Section title={t('web.workspaces.open_title')}>
@@ -87,6 +158,11 @@ function OpenWorkspaceForm() {
           <Field label={t('web.workspaces.name')} htmlFor="ws-name">
             <input id="ws-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
+        )}
+        {relative && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-300" data-testid="path-not-absolute">
+            {t('errors.workspace.path_not_absolute')}
+          </p>
         )}
         {open.isError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{errorText(open.error)}</p>}
         <div>

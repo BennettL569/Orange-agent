@@ -35,7 +35,7 @@ import {
   useVenues,
 } from '../api/hooks';
 import { useToast } from '../components/Toasts';
-import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
@@ -88,6 +88,9 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
     tRef.current = t;
   }, [t]);
 
+  const persisted = config.data?.locale.ui_locale;
+  const savedUi = SUPPORTED_LOCALES.includes(persisted as Locale) ? (persisted as Locale) : undefined;
+
   const saveLocale = (field: 'ui_locale' | 'agent_language' | 'paper_language', value: string) =>
     patch.mutate(
       { locale: { [field]: value } as Partial<ProjectConfig['locale']> },
@@ -101,10 +104,11 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
     <Section id="settings-language" title={t('web.settings.language.title')}>
       <div className="grid gap-4 sm:grid-cols-3">
         <Field label={t('workspace.locale.ui')} htmlFor={uiId} hint={t('web.settings.language.ui_hint')}>
+          {/* the saved workspace value (the header switch changes only this browser's language) */}
           <select
             id={uiId}
             className="input"
-            value={locale}
+            value={savedUi ?? locale}
             onChange={(e) => {
               const next = e.target.value as Locale;
               setLocale(next);
@@ -543,6 +547,11 @@ function RoutingSettings({ ws }: { ws: WorkspaceId }) {
       }
     >
       <p className="muted mb-3 text-sm">{t(`web.settings.routing.scope_${scope}_hint`)}</p>
+      {routing.data?.demo && (
+        <p role="note" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.info}`} data-testid="routing-demo">
+          {t('web.settings.routing.demo_notice')}
+        </p>
+      )}
       {routing.isPending ? (
         <Loading />
       ) : routing.isError ? (
@@ -638,13 +647,13 @@ function ModelSelect({
 const PROVIDER_KINDS: ProviderKind[] = ['openai-compatible', 'anthropic-compatible', 'gemini', 'local'];
 
 function TestResult({ result }: { result: ConnectionTestResult | undefined }) {
-  const { t } = useT();
+  const { t, tryT } = useT();
   if (!result) return null;
   return (
     <span role="status" className={`text-xs ${result.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}`}>
       {result.ok
         ? t('web.settings.test.ok', { ms: result.latency_ms ?? 0 })
-        : t('web.settings.test.failed', { message: result.message ?? '' })}
+        : t('web.settings.test.failed', { message: (result.code ? tryT(`errors.${result.code}`) : null) ?? result.message ?? '' })}
     </span>
   );
 }

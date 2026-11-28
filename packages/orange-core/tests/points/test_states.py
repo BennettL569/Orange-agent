@@ -33,6 +33,7 @@ FULL_CTX = {
     "stage": Stage.EXPERIMENTING,
     "current_stage": Stage.PLANNING,
     "archived_from": S.VERIFIED,
+    "stale": True,
 }
 
 
@@ -49,6 +50,9 @@ def expected(status: PointStatus, action: Action, origin: Origin) -> PointStatus
         (S.VERIFYING, A.FINISH_VERIFY): S.VERIFIED,
         (S.VERIFYING, A.ABORT): S.QUEUED,
         (S.INCONCLUSIVE, A.RETRY): S.QUEUED,
+        (S.VERIFIED, A.RECHECK): S.QUEUED,  # FULL_CTX stale
+        (S.BELOW_BAR, A.RECHECK): S.QUEUED,
+        (S.REJECTED, A.RECHECK): S.QUEUED,
         (S.VERIFIED, A.SELECT): S.SELECTED,
         (S.SELECTED, A.START_WORK): S.IN_PROGRESS,
         (S.IN_PROGRESS, A.ADVANCE_STAGE): S.IN_PROGRESS,
@@ -93,7 +97,18 @@ def test_every_status_and_action_has_stable_values() -> None:
     ]
     assert [s.value for s in Stage] == ["planning", "experimenting", "analyzing", "writing", "reviewing"]
     assert STAGE_ORDER == tuple(Stage)
-    assert len(Action) == 15
+    assert len(Action) == 16
+    assert Action.RECHECK.value == "recheck"
+
+
+@pytest.mark.parametrize("status", [S.VERIFIED, S.BELOW_BAR, S.REJECTED])
+def test_recheck_needs_the_stale_flag(status: PointStatus) -> None:
+    """Regression: a concluded point flagged "needs re-checking" (direction changed, point.md edited
+    and synced) could never be verified again; one that nothing invalidated still cannot."""
+    assert plan_transition(status, A.RECHECK, stale=True).status is S.QUEUED
+    with pytest.raises(InvalidTransition) as info:
+        plan_transition(status, A.RECHECK)
+    assert info.value.details["reason"] == "not_stale"
 
 
 def test_invalid_transition_error_contract() -> None:
@@ -280,8 +295,11 @@ def test_allowed_actions_match_table(status: PointStatus, origin: Origin) -> Non
     if status is S.ARCHIVED:
         extra["archived_from"] = S.VERIFIED
     got = set(allowed_actions(_point(status, origin, **extra)))
-    want = {a for a in Action if expected(status, a, origin) is not None}
+    # recheck needs the stale flag, which these points do not carry
+    want = {a for a in Action if expected(status, a, origin) is not None and a is not A.RECHECK}
     assert got == want
+    stale = _point(status, origin, flags=PointFlags(stale=True), **extra)
+    assert (A.RECHECK in allowed_actions(stale)) is (expected(status, A.RECHECK, origin) is not None)
 
 
 def test_allowed_actions_apply_flags_and_context() -> None:

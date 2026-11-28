@@ -1,0 +1,174 @@
+"""Automatic git snapshots of a workspace (plan §5.19, ``[git] auto_commit``).
+
+``orange init`` creates a git repository in the workspace. While a workspace is open in the server,
+:func:`subscribe_snapshots` commits everything that is not git-ignored (``.orange-cache/``, PDFs,
+experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments worth a restore point:
+
+* a job ended (``job.state_changed`` to ``completed`` / ``failed`` / ``cancelled``);
+* the research direction was set (``direction.set``);
+* the user changed a research point (any ``point.*`` event with a user actor: ``point sync``,
+  edits, selection, archiving …).
+
+Snapshots never block or fail the operation that triggered them: they run on one background thread
+per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
+git problem is logged and swallowed. Commits are authored by ``Orange <orange@localhost>`` with hooks
+and signing disabled, so a user's git setup cannot make them hang. ``auto_commit = false`` (read at
+each trigger) turns them off.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import subprocess
+import threading
+from collections.abc import Callable, Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:  # pragma: no cover
+    from orange_core.events import Event
+    from orange_core.workspace import Workspace
+
+__all__ = ["SnapshotResult", "snapshot", "snapshot_reason", "subscribe_snapshots"]
+
+log = logging.getLogger(__name__)
+
+SnapshotResult = Literal["committed", "nothing", "no_repo", "unavailable", "failed"]
+
+AUTHOR_NAME = "Orange"
+AUTHOR_EMAIL = "orange@localhost"
+_TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
+_GIT_TIMEOUT_S = 120
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(root: Path) -> threading.Lock:
+    key = str(root)
+    with _locks_guard:
+        lock = _locks.get(key)
+        if lock is None:
+            lock = _locks[key] = threading.Lock()
+        return lock
+
+
+def _env() -> dict[str, str]:
+    """Clean environment (no Orange secrets) with a fixed author / committer."""
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TMPDIR", "SYSTEMROOT")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(
+        {
+            "GIT_AUTHOR_NAME": AUTHOR_NAME,
+            "GIT_AUTHOR_EMAIL": AUTHOR_EMAIL,
+            "GIT_COMMITTER_NAME": AUTHOR_NAME,
+            "GIT_COMMITTER_EMAIL": AUTHOR_EMAIL,
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+    )
+    return env
+
+
+def snapshot(root: Path | str, message: str) -> SnapshotResult:
+    """Commit the current state of the workspace at ``root`` (``git add -A`` + ``git commit``).
+
+    Returns ``committed``, ``nothing`` (no change since the last snapshot), ``no_repo`` (the
+    workspace has no repository of its own, e.g. ``orange init --no-git``), ``unavailable`` (git is
+    not installed) or ``failed`` (logged). Never raises."""
+    root = Path(root)
+    if not (root / ".git").exists():
+        return "no_repo"
+    exe = shutil.which("git")
+    if exe is None:
+        return "unavailable"
+    env = _env()
+
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [exe, "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", *args],
+            cwd=root,
+            env=env,
+            check=check,
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_S,
+        )
+
+    with _lock_for(root):
+        try:
+            git("add", "-A")
+            staged = git("diff", "--cached", "--quiet", check=False)
+            if staged.returncode == 0:
+                return "nothing"
+            git("commit", "-q", "--no-verify", "-m", message)
+        except (OSError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, "stderr", b"") or b""
+            log.warning(
+                "workspace snapshot in %s failed: %s %s",
+                root,
+                type(exc).__name__,
+                detail.decode("utf-8", "replace").strip()[:300],
+            )
+            return "failed"
+    return "committed"
+
+
+def snapshot_reason(events: Iterable[Event]) -> str | None:
+    """Commit message for a batch of events, or ``None`` when nothing in it calls for a snapshot."""
+    reasons: list[str] = []
+    for event in events:
+        data = event.data or {}
+        if event.type == "job.state_changed" and str(data.get("to")) in _TERMINAL_JOB_STATES:
+            reasons.append(f"job {event.subject} {data.get('to')}")
+        elif event.type == "direction.set":
+            reasons.append("research direction set")
+        elif event.type.startswith("point.") and event.actor.kind == "user" and event.subject:
+            reasons.append(f"{event.subject} changed")
+    if not reasons:
+        return None
+    unique = list(dict.fromkeys(reasons))
+    shown = ", ".join(unique[:5]) + (f" (+{len(unique) - 5} more)" if len(unique) > 5 else "")
+    return f"Orange snapshot: {shown}"
+
+
+def _auto_commit(ws: Workspace) -> bool:
+    try:
+        return bool(ws.config.git.auto_commit)
+    except Exception:  # pragma: no cover - an unreadable config keeps the default
+        return True
+
+
+def subscribe_snapshots(
+    ws: Workspace, *, run: Callable[[Path, str], SnapshotResult] = snapshot
+) -> Callable[[], None]:
+    """Take a snapshot (on a background thread) after every batch of events that calls for one (see
+    the module docstring). Returns the unsubscribe function."""
+    pending: list[str] = []
+    guard = threading.Lock()
+    worker: list[threading.Thread] = []
+    root = Path(ws.root)
+
+    def drain() -> None:
+        while True:
+            with guard:
+                if not pending:
+                    worker.clear()
+                    return
+                message = pending[0] if len(pending) == 1 else f"Orange snapshot: {len(pending)} changes"
+                pending.clear()
+            run(root, message)
+
+    def on_events(events: Iterable[Event]) -> None:
+        message = snapshot_reason(events)
+        if message is None or not _auto_commit(ws):
+            return
+        with guard:
+            pending.append(message)
+            if worker:
+                return
+            thread = threading.Thread(target=drain, name=f"orange-snapshot-{ws.id}", daemon=True)
+            worker.append(thread)
+        thread.start()
+
+    return ws.subscribe(on_events)

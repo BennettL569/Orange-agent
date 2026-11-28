@@ -569,13 +569,34 @@ function History({ point }: { point: ResearchPoint }) {
                 )}
                 <span className="muted"> · {actorText(h.actor, tr)}</span>
               </p>
-              {h.reason && <p className="muted text-xs">{h.reason}</p>}
+              {h.reason && <p className="muted text-xs">{historyReason(h.reason, tr)}</p>}
             </li>
           ))}
         </ol>
       )}
     </Section>
   );
+}
+
+const REASON_CODE = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * A history reason: internal codes (`verify_mode_auto`, `selected`, `passed,mve_fallback_reasoning`
+ * …) are localized like the generated point.md does (`points.transition_reason.*`,
+ * `points.archive_reason.*`, `explore.reason.*`); free text (a reason the user typed) is shown as is.
+ */
+export function historyReason(reason: string, { tryT, locale }: Pick<Translator, 'tryT' | 'locale'>): string {
+  const codes = reason.split(',').map((c) => c.trim()).filter(Boolean);
+  if (codes.length === 0 || !codes.every((c) => REASON_CODE.test(c))) return reason;
+  const texts = codes.map(
+    (code) =>
+      tryT(`points.transition_reason.${code}`) ??
+      tryT(`points.archive_reason.${code}`) ??
+      tryT(`explore.reason.${code}`) ??
+      tryT(`points.stale_reason.${code}`) ??
+      code,
+  );
+  return texts.join(locale.startsWith('zh') ? '；' : '; ');
 }
 
 function actorText(actor: EventActor, { t, roleLabel }: Translator): string {

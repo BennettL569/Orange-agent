@@ -56,7 +56,7 @@
   "venues.dimension.E": "Evidence strength",
   "venues.gap.below_min": "{dimension} is {actual, number}; this target expects at least {required, number}.",
   "venues.gap.zero_dimension": "{dimension} is 0, so the point fails every target until this is fixed.",
-  "venues.gap.evidence_missing": "Not verified yet: this target expects evidence strength of at least {required, number}.",
+  "venues.gap.evidence_missing": "Evidence still too weak: this target expects evidence strength of at least {required, number} (an experiment result).",
   "venues.gap.experiment_required": "This target expects experimental evidence; reasoning-only verification is not enough.",
   "venues.gap.min_seeds": "Run at least {required, number} seeds or independent runs (currently {actual, number}).",
   "venues.gap.min_seeds_unknown": "Report results over at least {required, number} seeds or independent runs.",

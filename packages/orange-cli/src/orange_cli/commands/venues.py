@@ -550,14 +550,24 @@ def target_list(ctx: typer.Context) -> None:
 def target_add(
     ctx: typer.Context,
     venue_id: Annotated[str, typer.Argument()],
-    priority: Annotated[Priority, typer.Option("--priority", "-p")] = Priority.primary,
+    priority: Annotated[Priority | None, typer.Option("--priority", "-p")] = None,
 ) -> None:
+    """Add (or re-prioritise) a target. Without ``--priority`` a new target is the primary one while
+    the project has none, else a secondary one (a project has one primary target); an existing
+    target keeps its priority."""
     state = get_state(ctx)
     catalog = _workspace_catalog(state)
     profile = find_profile(_profiles(catalog), venue_id)
     pid = str(profile["id"])
     targets = [{"id": t["id"], "priority": t.get("priority") or "primary"} for t in _targets(catalog)]
     existing = _target_of(profile, _targets(catalog))
+    if priority is None:
+        if existing is not None:
+            priority = Priority(str(existing.get("priority") or "primary"))
+        elif any(t["priority"] == "primary" for t in targets):
+            priority = Priority.secondary
+        else:
+            priority = Priority.primary
     if existing is not None and existing.get("priority") == priority.value:
         outcome = "unchanged"
     else:

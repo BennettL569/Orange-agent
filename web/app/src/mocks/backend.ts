@@ -15,6 +15,7 @@ import {
   type Job,
   type JobProgress,
   type OrangeEvent,
+  type OrphanedJob,
   type PointAction,
   type PointActionRequest,
   type PointStatus,
@@ -121,6 +122,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const requests: RecordedRequest[] = [];
   const failures: { method: string; path: RegExp; response: () => Response }[] = [];
   let seq = 100;
+  /** Whether this browser holds a session cookie (`expired` codes model a fresh browser, `used` an already-signed-in one). */
+  let session = true;
+  /** `GET /jobs/orphaned` entries (add some with {@link addOrphan}). */
+  const orphans: OrphanedJob[] = [];
 
   const emit = (type: string, subject: string | null, data: Record<string, unknown> = {}, actor: OrangeEvent['actor'] = { kind: 'system', id: 'mock' }): OrangeEvent => {
     seq += 1;
@@ -223,8 +228,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     };
     switch (action) {
       case 'verify': {
-        const core = VERIFY_ACTION[from];
-        if (!core) break;
+        if (from === 'queued' || from === 'verifying') return null; // returned unchanged
+        const recheck = (from === 'verified' || from === 'below_bar' || from === 'rejected') && p.flags.stale;
+        const core = recheck ? 'recheck' : VERIFY_ACTION[from];
+        if (!core) return ['verified', 'below_bar', 'rejected'].includes(from) ? invalid('not_stale') : invalid('not_allowed');
         if (p.flags.needs_input) return invalid('needs_input');
         if (p.flags.paused) return invalid('paused');
         to('queued', core);
@@ -411,7 +418,25 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 
     if (path === '/version') return json({ name: 'orange', version: '0.1.0-mock', api_version: 1, min_client_version: '0.1.0' });
     if (path === '/auth/session' && method === 'POST') {
-      return (body as { code?: string })?.code === 'expired' ? error(401, 'auth.invalid_code', 'The code was already used.') : new Response(null, { status: 204 });
+      const code = (body as { code?: string })?.code;
+      if (code === 'expired' || code === 'used') {
+        if (code === 'expired') session = false;
+        return error(401, 'auth.invalid_code', 'The code was already used.');
+      }
+      session = true;
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/auth/session' && method === 'DELETE') {
+      session = false;
+      return new Response(null, { status: 204 });
+    }
+    if (!session) return error(401, 'auth.required', 'No session');
+    if (path === '/jobs/orphaned' && method === 'GET') return json({ items: orphans });
+    if ((m = path.match(/^\/jobs\/orphaned\/([^/]+)\/([^/]+)\/(resume|abandon)$/)) && method === 'POST') {
+      const entry = orphans.find((o) => o.workspace_id === decodeURIComponent(m![1]!) && o.job_id === decodeURIComponent(m![2]!));
+      if (!entry) return error(404, 'jobs.orphan_not_found', 'No interrupted job with this id is waiting for a decision.');
+      entry.decision = m[3] as 'resume' | 'abandon';
+      return json(entry);
     }
     if (path === '/workspaces' && method === 'GET') return json({ items: state.workspaces });
     if (path === '/workspaces' && method === 'POST') return json(state.workspaces[0]);
@@ -575,6 +600,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return failed ?? json(detail(p));
     }
 
+    if (sub === '/points:verify' && method === 'POST') {
+      const b = body as { ids?: string[]; depth?: string };
+      return json(newJob('verify', { point_ids: b?.ids ?? [], ...(b?.depth ? { depth: b.depth } : {}) }), 202);
+    }
+
     if (sub === '/questions' && method === 'GET') {
       const status = query.get('status') ?? 'open';
       return json({ items: state.questions.filter((q) => status === 'all' || q.status === status) });
@@ -722,6 +752,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     emit,
     /** Complete the direction analyses started by PUT /direction (tests; dev mode does it after 2.5 s). */
     finishAnalyses,
+    /** Add an interrupted job whose workspace folder was unreachable (`GET /jobs/orphaned`). */
+    addOrphan(entry: OrphanedJob) {
+      orphans.push(entry);
+    },
     /** Make the next matching request fail with `status` and an error envelope (tests). */
     failNext(method: string, path: RegExp, status: number, code = 'conflict', message = 'Changed elsewhere', details: Record<string, unknown> = {}) {
       failures.push({ method, path, response: () => error(status, code, message, details) });

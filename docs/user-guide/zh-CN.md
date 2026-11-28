@@ -55,7 +55,7 @@ export ORANGE_RUNTIME=demo
 orange init --name "演示项目" --locale zh-CN
 ```
 
-`--locale zh-CN` 会把这个项目的界面语言、agent 语言和论文语言都设为中文。
+`--locale zh-CN` 会把这个项目的界面语言和 agent 语言设为中文；论文语言仍是英文（`paper_language = "en"`），要写中文论文可以用 `orange config set locale.paper_language zh-CN` 修改。
 
 **设置方向。** Orange 会在后台用澄清清单检查它：
 
@@ -136,7 +136,8 @@ orange init --name "低资源 RAG" --locale zh-CN
 ```
 
 `orange init` 会创建工作空间的目录结构（见 [README](../../README.md#工作空间结构)），并初始化 git 仓库用于自动快照
-（不想要可以加 `--no-git`）。
+（不想要可以加 `--no-git`）：服务打开这个工作空间期间，每个作业结束、研究方向变化或研究点被修改后，
+Orange 都会提交一次快照（`[git] auto_commit = false` 可关闭）。
 
 打开 `ORANGE.md`，写下 agent 推断不出来的背景：可用算力、能用和不能用的数据、截止日期、偏好的方法和术语。
 Orange 的每个任务开始时都会读取这个文件。
@@ -288,6 +289,8 @@ orange explore report            # 默认看最近一次；也可以指定作业
 同一个项目同一时间只能有一个进行中的探索（包括暂停中的）。探索是持久化作业：关机或服务重启后，
 下次服务启动会从最后完成的步骤继续，已经付费的模型调用不会重做。如果作业恢复时找不到工作空间文件夹（例如外接
 硬盘没插），它会显示为“孤立”（orphaned）；文件夹回来后可以 `orange explore resume` 继续，或者 `cancel`。
+文件夹还没回来时，`orange explore orphaned` 会列出这些作业（不需要在工作空间里运行），
+`orange explore orphaned --abandon 作业ID` 可以放弃其中一个；网页的工作空间页面也会显示它们。
 
 ## 8. 管理研究点
 
@@ -305,6 +308,7 @@ orange point show P0007
 ```sh
 orange point add "一句话想法" --hypothesis "可证伪的假设" --dataset MIRACL --paper 2401.01234
 orange point verify P0007 P0008            # 可以一次验证多个
+orange point verify P0007 --depth deep     # 深度验证（多一个模型家族复核，并评估所有目标）
 orange point pin P0007                     # 置顶：验证时优先
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # 选定要做的点，同时确认方向和主目标
 orange point archive P0009 --reason "和组里的另一个项目重复"
@@ -313,9 +317,12 @@ orange point restore P0009
 
 - 你添加的点：`points.verify_mode = "auto"`（默认）时立即进入验证队列，`manual` 时等你执行 `point verify`。
   假设或方法为空时，Orange 会先补全卡片；缺少关键信息时，只会就这个点提问，不会阻塞其他点。
+  回答后，如果没有探索在运行，Orange 会自动为这个点开始一次验证。
+- 已有结论（已验证、低于标准、已否决）的点被标记为“~ 需要重新检查”（方向变了，或者你改过 point.md 并 `point sync`）后，
+  可以再用 `orange point verify` 重新验证；没有变化的结论不会重复验证。
 - agent 生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
 
-**直接编辑 `point.md`。** `points/P0007-<slug>/` 下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
+**直接编辑 `point.md`。** `points/P0007-<slug>/`（标题含中文等非拉丁字符时目录名只有编号，如 `points/P0013/`）下的 `point.md`、`evidence.md`、`critique.md`、`venue-fit.md`
 是由事件日志生成的视图。在 `point.md` 里只修改 `orange:begin` 和 `orange:end` 标记之间的内容（标题、问题、
 假设、动机、方法），然后运行：
 
@@ -423,8 +430,9 @@ orange self update           # 显示升级方法；Orange 不会自动更新
 **提示“已经有一个探索在进行”。** 同一项目同时只能有一个探索，暂停中和孤立的也算。先 `orange explore status`
 看看，再 `resume` 或 `cancel`。
 
-**探索暂停了。** 看状态面板里的原因：预算用完时用 `orange budget raise`，然后 `orange explore resume`；
-你手动暂停的直接 `resume`。
+**探索暂停了。** 看状态面板里的原因（`orange explore status`）：预算用完时先用
+`orange budget raise 金额 --job 作业ID` 追加（项目预算用完则不加 `--job`），再 `orange explore resume`，
+预算追加之前的 `resume` 会被拒绝；你手动暂停的直接 `resume`。
 
 **想把 Orange 的数据放在别处。** 设置 `ORANGE_HOME`。工作空间本身可以放在任何文件夹；但不建议放在 iCloud、
 Dropbox 等同步盘里，`orange doctor` 会提示这一点。

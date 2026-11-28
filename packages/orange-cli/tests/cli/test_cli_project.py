@@ -687,12 +687,12 @@ def test_self_update_prints_command_only(lang: str, monkeypatch: pytest.MonkeyPa
     )
     result = run_cli(["self", "update", "--lang", lang])
     assert result.exit_code == 0
-    assert "uv tool upgrade orange-cli" in result.output
+    assert "sh packaging/install.sh --force" in result.output
     assert t("cli.self.never_auto", lang) in result.output
     data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
     assert data == {
         "channel": "beta",
-        "command": "uv tool upgrade orange-cli --prerelease allow",
+        "command": "sh packaging/install.sh --force --version VERSION",
         "current_version": __version__,
     }
 

@@ -33,7 +33,7 @@
   "errors.doctor.telemetry_changed": "Some telemetry or banner switches were changed in the environment: {names}.",
   "errors.doctor.index_unreadable": "The state of the search index cannot be read ({error}).",
   "errors.doctor.index_rebuild": "The search index ({layers}) was built with other settings. It is rebuilt automatically before the next search, which can take a while.",
-  "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable: {ids}. Resume or cancel them in the jobs list.",
+  "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable: {ids}. See them with “orange explore orphaned”, then resume or abandon them there (or on the Workspaces page of the web UI).",
   "errors.doctor.tex_found": "TeX tools found: {names}.",
   "errors.doctor.tex_missing": "No TeX tools were found. They are only needed to compile papers.",
   "errors.doctor.matlab_found": "MATLAB was found.",
@@ -46,5 +46,7 @@
   "errors.doctor.jobs_unavailable": "Job tracking is not available in this installation.",
   "errors.doctor.jobs_unlisted": "The jobs could not be listed ({error}).",
   "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision ({ids}): resume or cancel.",
-  "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk."
+  "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk.",
+  "errors.workspace.path_not_absolute": "The folder path must be absolute, for example /Users/me/research/x or ~/research/x.",
+  "errors.config.unknown_key": "“{key}” is not an Orange setting."
 }

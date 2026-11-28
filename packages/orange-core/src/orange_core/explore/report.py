@@ -9,6 +9,7 @@ that was paused and resumed gets one report covering all of its attempts.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from orange_core.i18n import t
@@ -17,7 +18,14 @@ from orange_core.points import PointStatus, ResearchPoint
 if TYPE_CHECKING:
     from orange_core.explore.services import ExploreServices
 
-__all__ = ["collect_job_points", "conclusion_text", "finding_text", "render_explore_report", "report_relpath"]
+__all__ = [
+    "collect_job_points",
+    "conclusion_text",
+    "finding_text",
+    "job_outcome_counts",
+    "render_explore_report",
+    "report_relpath",
+]
 
 
 def report_relpath(job_id: str) -> str:
@@ -25,12 +33,17 @@ def report_relpath(job_id: str) -> str:
     return f"direction/reports/{job_id}.md"
 
 
-def conclusion_text(point: ResearchPoint, locale: str) -> str:
-    """The one-line card conclusion (plan §5.3.1) in ``locale``."""
+def conclusion_text(
+    point: ResearchPoint, locale: str, venue_name: Callable[[str], str] | None = None
+) -> str:
+    """The one-line card conclusion (plan §5.3.1) in ``locale``; ``venue_name`` turns the target
+    profile id of the conclusion's arguments into the profile's name."""
     c = point.conclusion
     if c is None:
         return t("explore.report.no_conclusion", locale)
     args = dict(c.args)
+    if venue_name is not None and isinstance(args.get("target"), str) and args["target"]:
+        args["target"] = venue_name(args["target"])
     return t(
         "points.view.conclusion_line",
         locale,
@@ -77,6 +90,74 @@ def collect_job_points(services: ExploreServices, job_id: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+#: Findings of ideas dropped before they became points (the report lists them by title).
+PRE_POINT_DROPS = ("duplicate", "screen_failed", "scoring_failed", "create_failed")
+
+
+def job_outcome_counts(services: ExploreServices, job_id: str, locale: str = "en") -> dict[str, Any]:
+    """What a job produced, from the event log (so every attempt of a paused / resumed / recovered
+    job counts, and the report and the final ``job.progress`` agree):
+
+    * ``live`` / ``archived`` — points the job created, by whether they are archived now (agent
+      points archived after a below-the-bar verification count as dropped);
+    * ``aged_out`` — older candidates the job retired (not selected for several rounds);
+    * ``pre_point`` — ideas dropped before becoming points (duplicates, failed screens …) as
+      ``{title, reason, reason_text}``, from the job's findings memory;
+    * ``points_added`` / ``points_dropped`` — the two counters."""
+    points_svc = services.points
+    pids = [pid for pid in collect_job_points(services, job_id) if points_svc.exists(pid)]
+    points = [points_svc.get(pid) for pid in pids]
+    live = [p for p in points if p.status is not PointStatus.ARCHIVED]
+    archived = [p for p in points if p.status is PointStatus.ARCHIVED]
+    findings = [f for f in services.workspace.state.memory.findings if f.job_id == job_id]
+    own = set(pids)
+    aged: list[ResearchPoint] = []
+    pre: list[dict[str, Any]] = []
+    for f in findings:
+        if f.kind == "aged_out" and f.point_id and f.point_id not in own and points_svc.exists(f.point_id):
+            own.add(f.point_id)
+            point = points_svc.get(f.point_id)
+            if point.status is PointStatus.ARCHIVED:
+                aged.append(point)
+        elif f.kind in PRE_POINT_DROPS:
+            data = dict(f.data or {})
+            key = f"explore.drop.{f.kind}"
+            args = {k: v for k, v in data.items() if isinstance(v, str | int | float)}
+            if f.kind == "duplicate":
+                args["of"] = str(data.get("duplicate_of") or "")
+            text = t(key, locale, **args)
+            pre.append(
+                {
+                    "title": str(data.get("title") or ""),
+                    "reason": f.kind,
+                    "reason_text": finding_text(f.kind, data, f.text, locale) if text == key else text,
+                }
+            )
+    return {
+        "live": live,
+        "archived": archived,
+        "aged_out": aged,
+        "pre_point": pre,
+        "points_added": len(live),
+        "points_dropped": len(archived) + len(aged) + len(pre),
+    }
+
+
+def _venue_namer(services: ExploreServices, locale: str) -> Callable[[str], str]:
+    """Profile id → localized profile name (the id when unknown)."""
+    cache: dict[str, str] = {}
+
+    def name(target: str) -> str:
+        if target not in cache:
+            try:
+                cache[target] = services.venues.get(target).display_name(locale) or target
+            except Exception:  # unknown / removed profile
+                cache[target] = target
+        return cache[target]
+
+    return name
+
+
 def _cell(text: Any) -> str:
     return " ".join(str(text or "").split()).replace("|", "\\|")
 
@@ -97,14 +178,17 @@ def render_explore_report(
     started_at: str | None = None,
     finished_at: str | None = None,
 ) -> str:
-    """Markdown report of one exploration (or verification) job. ``dropped`` lists ideas that were
-    dropped before becoming points (duplicates, failed screens) as ``{title, reason}``."""
+    """Markdown report of one exploration (or verification) job. Points and drops come from the
+    event log (:func:`job_outcome_counts`), so they cover every attempt of the job; ``dropped``
+    (ideas dropped before becoming points in the current attempt, ``{title, reason}``) is only used
+    for items the findings memory does not have."""
     ws = services.workspace
     points_svc = services.points
-    pids = [pid for pid in collect_job_points(services, job_id) if points_svc.exists(pid)]
-    points = [points_svc.get(pid) for pid in pids]
-    live = [p for p in points if p.status is not PointStatus.ARCHIVED]
-    archived = [p for p in points if p.status is PointStatus.ARCHIVED]
+    counts = job_outcome_counts(services, job_id, locale)
+    live = counts["live"]
+    archived = [*counts["archived"], *counts["aged_out"]]
+    known = {(d["title"], d["reason"]) for d in counts["pre_point"]}
+    dropped = [*counts["pre_point"], *(d for d in dropped if (d.get("title"), d.get("reason")) not in known)]
 
     lines: list[str] = [f"# {t('explore.report.title', locale, job=job_id)}", ""]
     # --- summary
@@ -143,6 +227,7 @@ def render_explore_report(
             + " |"
         )
         lines.append("|---|---|---|---|---|")
+        names = _venue_namer(services, locale)
         for p in ranked:
             score = points_svc.primary_score(p)
             status_text = t(f"points.status.{p.status.value}", locale)
@@ -150,7 +235,7 @@ def render_explore_report(
                 status_text = t(f"points.status_label.verified_{p.evidence_type.value}", locale)
             lines.append(
                 f"| {p.id} | {_cell(p.title)} | {status_text} | "
-                f"{'' if score is None else f'{score:.0f}'} | {_cell(conclusion_text(p, locale))} |"
+                f"{'' if score is None else f'{score:.0f}'} | {_cell(conclusion_text(p, locale, names))} |"
             )
         lines.append("")
 

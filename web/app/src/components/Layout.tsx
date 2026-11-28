@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useParams } from 'react-router';
 import { useSummary } from '../api/hooks';
+import { SignOutButton } from '../auth/AuthGate';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
@@ -63,6 +64,7 @@ export function RootLayout() {
           <div className="ml-auto flex items-center gap-2">
             <LocaleSwitcher />
             <ThemeToggle />
+            <SignOutButton />
           </div>
         </div>
       </header>

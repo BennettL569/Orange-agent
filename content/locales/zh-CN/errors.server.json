@@ -33,7 +33,7 @@
   "errors.doctor.telemetry_changed": "环境变量中修改了部分遥测或横幅开关：{names}。",
   "errors.doctor.index_unreadable": "无法读取检索索引的状态（{error}）。",
   "errors.doctor.index_rebuild": "检索索引（{layers}）是用其他设置构建的，下次检索前会自动重建，可能需要一些时间。",
-  "errors.doctor.orphans_waiting": "有 {count} 个中断的作业因工作空间无法访问而等待处理：{ids}。请在作业列表中选择恢复或取消。",
+  "errors.doctor.orphans_waiting": "有 {count} 个中断的作业因工作空间无法访问而等待处理：{ids}。用“orange explore orphaned”查看，并在那里恢复或放弃（也可以在网页界面的工作空间页面处理）。",
   "errors.doctor.tex_found": "已找到 TeX 工具：{names}。",
   "errors.doctor.tex_missing": "没有找到 TeX 工具。只有编译论文时才需要。",
   "errors.doctor.matlab_found": "已找到 MATLAB。",
@@ -46,5 +46,7 @@
   "errors.doctor.jobs_unavailable": "当前安装不支持作业跟踪。",
   "errors.doctor.jobs_unlisted": "无法列出作业（{error}）。",
   "errors.doctor.orphaned_jobs": "有 {count} 个孤儿作业需要处理（{ids}）：恢复或取消。",
-  "errors.doctor.storage_unsafe": "此工作空间位于同步盘或网络文件系统上，文件可能被损坏。请把它移到本地磁盘。"
+  "errors.doctor.storage_unsafe": "此工作空间位于同步盘或网络文件系统上，文件可能被损坏。请把它移到本地磁盘。",
+  "errors.workspace.path_not_absolute": "文件夹路径必须是绝对路径，例如 /Users/me/research/x 或 ~/research/x。",
+  "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。"
 }

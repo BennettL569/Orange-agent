@@ -61,6 +61,12 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
     case 'job': {
       if (event.type === 'job.progress' && subject) {
         const update = readProgressEvent(event.data);
+        // A refetch still in flight (e.g. started by the job.state_changed just before) was served
+        // before this progress existed: when it lands it would overwrite the patch with older data,
+        // and nothing corrects it while the job waits. Re-request after patching - invalidating
+        // cancels the in-flight request first - so the fresh response includes this progress.
+        const jobsInFlight = qc.isFetching({ queryKey: qk.jobs(ws) }) > 0;
+        const summaryInFlight = qc.isFetching({ queryKey: qk.summary(ws) }) > 0;
         let known = false;
         qc.setQueryData<Job>(qk.job(ws, subject), (job) => {
           if (!job) return job;
@@ -80,7 +86,8 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
             ? { ...s, running_jobs: s.running_jobs.map((j) => (j.id === subject ? mergeJobProgress(j, update) : j)) }
             : s,
         );
-        if (!known) invalidate(qk.jobs(ws));
+        if (!known || jobsInFlight) invalidate(qk.jobs(ws));
+        if (summaryInFlight) invalidate(qk.summary(ws));
       } else {
         invalidate(qk.jobs(ws));
         invalidate(qk.summary(ws));

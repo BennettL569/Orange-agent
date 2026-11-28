@@ -13,8 +13,15 @@ import {
 /** Kanban columns in pipeline order; `archived` is only shown when requested. */
 export const BOARD_COLUMNS: readonly PointStatus[] = POINT_STATUSES;
 
-/** Statuses with a "verify" transition in core: enqueue / request_verify / retry (below_bar has none). */
-const VERIFIABLE: readonly PointStatus[] = ['candidate', 'unverified', 'inconclusive'];
+/**
+ * Statuses with a "verify" action: enqueue / request_verify / retry, plus `queued` (the point waits:
+ * verify starts a verification job when no exploration will pick it up).
+ */
+const VERIFIABLE: readonly PointStatus[] = ['candidate', 'unverified', 'inconclusive', 'queued'];
+/** Concluded statuses that can be verified again (core `recheck`) once flagged "needs re-checking". */
+const RECHECKABLE: readonly PointStatus[] = ['verified', 'below_bar', 'rejected'];
+
+const canVerify = (p: ActionInput): boolean => VERIFIABLE.includes(p.status) || (RECHECKABLE.includes(p.status) && Boolean(p.flags?.stale));
 const PAUSABLE: readonly PointStatus[] = ['queued', 'verifying', 'in_progress'];
 
 type ActionInput = { status: PointStatus; pinned: boolean; flags?: Partial<PointFlags> | null };
@@ -24,7 +31,7 @@ type ActionInput = { status: PointStatus; pinned: boolean; flags?: Partial<Point
  * `needs_input` and `paused`, plan §5.2), or `null`. The value is a `points.transition_error.*` reason.
  */
 export function blockedReason(p: ActionInput): 'needs_input' | 'paused' | null {
-  if (!VERIFIABLE.includes(p.status) && p.status !== 'verified') return null;
+  if (!canVerify(p) && p.status !== 'verified') return null;
   if (p.flags?.needs_input) return 'needs_input';
   if (p.flags?.paused) return 'paused';
   return null;
@@ -34,7 +41,7 @@ export function blockedReason(p: ActionInput): 'needs_input' | 'paused' | null {
 export function allowedActions(p: ActionInput): PointAction[] {
   const out: PointAction[] = [];
   const blocked = blockedReason(p) !== null;
-  if (VERIFIABLE.includes(p.status) && !blocked) out.push('verify');
+  if (canVerify(p) && !blocked) out.push('verify');
   if (p.status === 'verified' && !blocked) out.push('select');
   if (PAUSABLE.includes(p.status) && !p.flags?.paused) out.push('pause');
   if (p.flags?.paused && p.status !== 'archived') out.push('resume');

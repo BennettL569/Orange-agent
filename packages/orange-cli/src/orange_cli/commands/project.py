@@ -62,7 +62,9 @@ self_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 #: Indirection so tests can intercept the browser.
 open_browser = webbrowser.open
 
-UPDATE_COMMAND = "uv tool upgrade orange-cli"
+#: How to upgrade (README "Updates"): run the installer again. ``uv tool upgrade`` would re-resolve the
+#: original install source (a release wheel) and keep the same version.
+UPDATE_COMMAND = "sh packaging/install.sh --force"
 
 
 # ============================================================================================
@@ -209,9 +211,16 @@ def _render_status(state: AppState, payload: dict[str, Any]) -> None:
 def server_start(ctx: typer.Context) -> None:
     state = get_state(ctx)
     home = orange_home()
+    spawned: list[bool] = []
+
+    def on_spawn() -> None:
+        spawned.append(True)
+        state.note(msg("cli.server.starting"))
+
     existing = probe_server(home)
-    started = existing is None
-    client = existing or ensure_server(home, on_spawn=lambda: state.note(msg("cli.server.starting")))
+    client = existing or ensure_server(home, on_spawn=on_spawn)
+    # "started" only when this command spawned it (another CLI may have started it meanwhile)
+    started = bool(spawned)
     try:
         payload = {**_status_payload(client, client.info), "started": started}
     finally:
@@ -525,7 +534,10 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
         checks.append(_check("server_json", "fail", msg("cli.doctor.msg.server_json_permissions")))
     try:
         load_app_config()
-        checks.append(_check("app_config", "ok", str(paths.config_toml)))
+        if paths.config_toml.exists():
+            checks.append(_check("app_config", "ok", str(paths.config_toml)))
+        else:
+            checks.append(_check("app_config", "ok", msg("cli.doctor.msg.app_config_default")))
     except OrangeError as exc:
         checks.append(_check("app_config", "fail", localized_error(exc.code, exc.message, exc.details)))
     try:
@@ -706,11 +718,14 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
             result, lambda: state.text(msg("cli.doctor.rebuilt", seq=result["last_seq"]), style="green")
         )
         return
-    checks = _local_checks(state)
+    # the server checks first: they may start the server, which creates the Orange home - the local
+    # checks then describe the home as it is now (they are still listed first)
+    server: list[dict[str, Any]] = []
     try:
-        _server_checks(state, checks)
+        _server_checks(state, server)
     except (ServerUnavailable, ServerIncompatible) as exc:
-        checks.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
+        server.append(_check("connection", "fail", localized_error(exc.code, exc.message, exc.details)))
+    checks = [*_local_checks(state), *server]
     ok = not any(c["status"] == "fail" for c in checks)
     state.result({"ok": ok, "checks": checks}, lambda: _render_checks(state, checks))
     if not ok:
@@ -792,13 +807,15 @@ def migrate_cmd(ctx: typer.Context, dry_run: Annotated[bool, typer.Option("--dry
 @cli_command
 def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")] = False) -> None:
     state = get_state(ctx)
-    command = UPDATE_COMMAND + (" --prerelease allow" if beta else "")
+    command = UPDATE_COMMAND + (" --version VERSION" if beta else "")
     payload = {"current_version": __version__, "channel": "beta" if beta else "stable", "command": command}
 
     def show() -> None:
         state.text(msg("cli.self.current", version=__version__))
         state.text(msg("cli.self.never_auto"))
         state.text(f"  {command}", style="bold cyan")
+        if beta:
+            state.text(msg("cli.self.beta_hint"), style="dim")
         state.text(msg("cli.self.after_update"), style="dim")
 
     state.result(payload, show)

@@ -147,7 +147,7 @@ function TimeWindow({ job, finished }: { job: Job; finished: boolean }) {
 
 /** Live job view: updated in place by `job.progress` SSE events (see live/applyEvent.ts). */
 export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
-  const { t, roleLabel, formatMoney } = useT();
+  const { t, label, roleLabel, formatMoney } = useT();
   const jobText = useJobText();
   const job = useJob(ws, jid);
   const control = useJobControl(ws);
@@ -185,7 +185,9 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
-  const phaseText = jobText.phase(p?.phase);
+  // A finished job has no current phase: its last progress may still say "Verifying" (a cancel
+  // stops it mid-round). The phase it failed in is worth showing.
+  const phaseText = finished && j.state !== 'failed' ? label([`jobs.state.${j.state}`, `web.jobs.state.${j.state}`]) : jobText.phase(p?.phase);
 
   return (
     <div className="grid grid-cols-1 gap-5" data-testid={`job-${j.id}`}>
@@ -324,7 +326,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         <p className="text-sm">{t('web.explore.cancel_confirm.body')}</p>
       </Dialog>
 
-      {(j.has_report || finished) && (
+      {/* only jobs that wrote one (failed explorations, scans and analyses have none: a 404) */}
+      {j.has_report && (
         <Section
           title={t('web.explore.report')}
           actions={

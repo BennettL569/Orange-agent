@@ -15,6 +15,7 @@ Main statuses and transitions (``ctx`` = keyword arguments of :func:`plan_transi
     verifying   --finish_verify-->  verified | inconclusive | below_bar | rejected   (ctx outcome)
     verifying   --abort-->          queued
     inconclusive--retry-->          queued
+    verified | below_bar | rejected --recheck--> queued   (only while flags.stale is set)
     verified    --select-->         selected           (ctx direction_confirmed and primary_venue)
     selected    --start_work-->     in_progress        (ctx stage, default planning)
     in_progress --advance_stage-->  in_progress        (forward only; backward needs a reason)
@@ -105,6 +106,7 @@ class Action(StrEnum):
     FINISH_VERIFY = "finish_verify"
     ABORT = "abort"
     RETRY = "retry"
+    RECHECK = "recheck"
     SELECT = "select"
     START_WORK = "start_work"
     ADVANCE_STAGE = "advance_stage"
@@ -137,7 +139,8 @@ class InvalidTransition(OrangeError):
     ``points.transition_error.<reason>``): ``not_allowed``, ``needs_input``, ``paused``,
     ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``, ``primary_venue_missing``,
     ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
-    ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``.
+    ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``,
+    ``not_stale`` (re-checking a concluded point that nothing has invalidated).
     """
 
     code = "point.invalid_transition"
@@ -207,6 +210,7 @@ def plan_transition(
     archived_from: PointStatus | str | None = None,
     needs_input: bool = False,
     paused: bool = False,
+    stale: bool = False,
 ) -> TransitionResult:
     """Pure transition function (plan §5.2). Raises :class:`InvalidTransition`.
 
@@ -220,7 +224,9 @@ def plan_transition(
     * ``current_stage`` — the point's stage (``advance_stage``);
     * ``reason`` — makes a backward ``advance_stage`` legal;
     * ``archived_from`` — status before archiving (``restore``);
-    * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set.
+    * ``needs_input`` / ``paused`` — flags; ``start_verify`` is refused while either is set;
+    * ``stale`` — flag; ``recheck`` (a concluded point back to the queue) needs it: a verification
+      result is only re-checked after something invalidated it (direction change, edit, targets).
     """
     try:
         status = PointStatus(status)
@@ -277,7 +283,12 @@ def plan_transition(
         if action is A.RETRY:
             return TransitionResult(S.QUEUED)
 
-    elif status is S.VERIFIED:
+    if action is A.RECHECK and status in (S.VERIFIED, S.BELOW_BAR, S.REJECTED):
+        if not stale:
+            raise InvalidTransition(status, action, "not_stale")
+        return TransitionResult(S.QUEUED)
+
+    if status is S.VERIFIED:
         if action is A.SELECT:
             if not direction_confirmed:
                 raise InvalidTransition(status, action, "direction_not_confirmed")
@@ -360,6 +371,7 @@ def allowed_actions(
         "archived_from": point.archived_from,
         "needs_input": point.flags.needs_input,
         "paused": point.flags.paused,
+        "stale": point.flags.stale,
         "direction_confirmed": True if direction_confirmed is None else direction_confirmed,
         "primary_venue": "?" if primary_venue is None else primary_venue,
     }

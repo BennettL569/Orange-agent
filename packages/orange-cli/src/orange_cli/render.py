@@ -58,7 +58,12 @@ STATUS_STYLE = {
     "archived": "dim",
 }
 VERDICT_STYLE = {"meets": "bold green", "borderline": "yellow", "below": "red", "out_of_scope": "dim"}
-CONCLUSION_STYLE = {"recommend": "bold green", "doable_with_gaps": "yellow", "not_recommended": "red"}
+CONCLUSION_STYLE = {
+    "recommend": "bold green",
+    "doable_with_gaps": "yellow",
+    "not_recommended": "red",
+    "not_assessed": "dim",
+}
 JOB_STATE_STYLE = {
     "pending": "cyan",
     "running": "bold cyan",
@@ -203,9 +208,11 @@ def _dict(value: Any) -> dict[str, Any]:
 
 
 def kv_table(rows: Iterable[tuple[str, Any]]) -> Table:
+    """Label / value grid. Values fold instead of being cut with "…": Rich's word wrapping of mixed
+    CJK / Latin text can leave a word that does not fit, and ellipsis overflow then drops characters."""
     table = Table.grid(padding=(0, 2))
-    table.add_column(style="bold")
-    table.add_column()
+    table.add_column(style="bold", no_wrap=True)
+    table.add_column(overflow="fold")
     for key, value in rows:
         table.add_row(cell(key), value if isinstance(value, (Text, Table)) else Text(s(value)))
     return table

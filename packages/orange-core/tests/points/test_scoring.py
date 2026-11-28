@@ -518,13 +518,15 @@ def test_conclusion_below_bar_and_archived_negative_memory() -> None:
 
 
 def test_conclusion_without_current_scores() -> None:
-    assert _c(point(PointStatus.UNVERIFIED, rubric_version=None), None)[:3] == (GAPS, "not_scored", "verify")
+    # regression: a new, unscored user point read "doable, with clear gaps" before any assessment
+    none = Conclusion.NOT_ASSESSED
+    assert _c(point(PointStatus.UNVERIFIED, rubric_version=None), None)[:3] == (none, "not_scored", "verify")
     assert _c(point(PointStatus.QUEUED, rubric_version=None), None)[:3] == (
-        GAPS,
+        none,
         "not_scored",
         "wait_verification",
     )
-    assert _c(point(PointStatus.VERIFIED, rubric_version=None), None)[:3] == (GAPS, "not_scored", "score")
+    assert _c(point(PointStatus.VERIFIED, rubric_version=None), None)[:3] == (none, "not_scored", "score")
     legacy = point(scores=scores(**GOOD), rubric_version="rubric-0")
     assert _c(legacy, None)[:3] == (GAPS, "legacy_scores", "rescore")
     # gates are not judged on legacy scores
@@ -535,6 +537,9 @@ def test_conclusion_without_current_scores() -> None:
 def test_conclusion_inconclusive() -> None:
     p = point(PointStatus.INCONCLUSIVE, scores=scores(**GOOD, E=2))
     assert _c(p, 70)[:3] == (GAPS, "inconclusive", "retry_or_reasoning")
+    # after a reasoning verification, "switch to reasoning verification" makes no sense
+    reasoned = p.model_copy(update={"evidence_type": EvidenceType.REASONING})
+    assert _c(reasoned, 70)[:3] == (GAPS, "inconclusive", "retry_or_archive")
 
 
 def test_conclusion_with_verdicts() -> None:

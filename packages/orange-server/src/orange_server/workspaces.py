@@ -43,6 +43,7 @@ from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
+from orange_core.snapshots import subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
     Workspace,
@@ -63,9 +64,17 @@ __all__ = [
     "OpenWorkspace",
     "ServiceFactories",
     "WorkspaceManager",
+    "WorkspacePathNotAbsolute",
     "optional_import",
     "weight_profile_for",
 ]
+
+
+class WorkspacePathNotAbsolute(ValidationFailed):
+    """``POST /workspaces`` with a relative path (422)."""
+
+    code = "workspace.path_not_absolute"
+
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +180,7 @@ class OpenWorkspace:
         self._services_gen = 0
         self._services_gen_lock = threading.Lock()
         self._unsubscribe_views: Callable[[], None] | None = None
+        self._unsubscribe_snapshots: Callable[[], None] | None = None
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -283,6 +293,11 @@ class OpenWorkspace:
             write_all_views(ws)
         except Exception:
             log.exception("cannot write the point views of %s", self.id)
+        try:
+            # [git] auto_commit: a snapshot after each job, direction change and user point edit
+            self._unsubscribe_snapshots = subscribe_snapshots(ws)
+        except Exception:
+            log.exception("cannot take automatic snapshots of %s", self.id)
 
     def require_direction(self) -> Any:
         service = self.direction
@@ -293,9 +308,11 @@ class OpenWorkspace:
         return service
 
     def close(self) -> None:
-        unsubscribe, self._unsubscribe_views = self._unsubscribe_views, None
-        if unsubscribe is not None:
-            unsubscribe()
+        for name in ("_unsubscribe_views", "_unsubscribe_snapshots"):
+            unsubscribe = getattr(self, name)
+            setattr(self, name, None)
+            if unsubscribe is not None:
+                unsubscribe()
         self.workspace.close()
 
 
@@ -405,12 +422,26 @@ class WorkspaceManager:
         """Open the workspace at ``path`` or, with ``init``, create it there.
 
         ``init`` on a folder that already holds a workspace raises ``workspace.already_exists``
-        (409); opening a folder without one raises ``workspace.not_found`` (404).
+        (409); opening a folder without one raises ``workspace.not_found`` (404); a relative path
+        (after ``~`` expansion) raises ``workspace.path_not_absolute`` (422).
         """
         if "\x00" in str(path):
             raise ValidationFailed("the path contains a NUL character", details={"field": "path"})
         try:
-            root = Path(path).expanduser().resolve()
+            given = Path(path).expanduser()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValidationFailed(
+                f"the path cannot be used: {type(exc).__name__}", details={"field": "path"}
+            ) from None
+        if not given.is_absolute():
+            # a relative path would be resolved against the server's working directory - wherever
+            # ``orange`` first started it - not the folder the user is looking at
+            raise WorkspacePathNotAbsolute(
+                "the workspace path must be absolute (or start with ~/)",
+                details={"field": "path", "path": str(path)},
+            )
+        try:
+            root = given.resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             raise ValidationFailed(
                 f"the path cannot be used: {type(exc).__name__}", details={"field": "path"}

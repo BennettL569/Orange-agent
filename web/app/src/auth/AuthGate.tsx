@@ -53,10 +53,22 @@ export function AuthGate({ children, authCode = null }: { children: ReactNode; a
         if (alive) setPhase('ready');
       },
       (err: unknown) => {
-        if (isApiError(err) && (err.status === 401 || err.status === 403 || err.status === 400)) {
-          authStore.markUnauthorized();
+        if (!(isApiError(err) && (err.status === 401 || err.status === 403 || err.status === 400))) {
+          if (alive) setPhase('failed');
+          return;
         }
-        if (alive) setPhase('failed');
+        // An already-used link (e.g. opened again from the history) while this browser still holds
+        // a valid session: keep using the session instead of showing "Not signed in".
+        client.listWorkspaces().then(
+          () => {
+            authStore.reset();
+            if (alive) setPhase('ready');
+          },
+          () => {
+            authStore.markUnauthorized();
+            if (alive) setPhase('failed');
+          },
+        );
       },
     );
     return () => {
@@ -122,5 +134,24 @@ export function UnauthorizedPage() {
         </button>
       </div>
     </main>
+  );
+}
+
+/** Header control: end the browser session (`DELETE /api/auth/session`), then show the signed-out page. */
+export function SignOutButton() {
+  const client = useClient();
+  const { t } = useT();
+  const [busy, setBusy] = useState(false);
+  const signOut = () => {
+    setBusy(true);
+    client.deleteSession().then(
+      () => authStore.markUnauthorized(),
+      () => authStore.markUnauthorized(),
+    );
+  };
+  return (
+    <button type="button" className="btn btn-ghost btn-sm" onClick={signOut} disabled={busy} data-testid="sign-out">
+      {t('web.header.sign_out')}
+    </button>
   );
 }

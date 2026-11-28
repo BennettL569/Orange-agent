@@ -261,5 +261,13 @@
   "points.view.stale": "Needs re-checking: {reasons}",
   "points.view.archive_reason": "Archived: {reason}",
   "points.view.no_verdicts": "No venue assessment yet.",
-  "points.view.no_probability": "Verdicts are graded judgements with a confidence level, not acceptance probabilities."
+  "points.view.no_probability": "Verdicts are graded judgements with a confidence level, not acceptance probabilities.",
+  "points.action.recheck": "Re-check verification",
+  "points.transition_error.not_stale": "This point already has a verification result and nothing has changed since. Edit it (point.md, then “orange point sync”) or change the research direction to have it checked again.",
+  "points.conclusion.not_assessed": "Not assessed yet",
+  "points.next_step.retry_or_archive": "Retry with more budget, or archive it.",
+  "points.transition_reason.selected": "Selected for verification by the exploration (among the best candidates of the round)",
+  "points.transition_reason.verify_job": "Verification requested",
+  "points.transition_reason.budget": "The budget ran out; it is verified after the resume",
+  "points.transition_reason.verification_error": "The verification failed; it is retried"
 }

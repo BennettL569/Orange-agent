@@ -77,7 +77,7 @@
   "web.direction.title": "研究方向",
   "web.direction.unknown_hint": "保存研究方向后，Orange 会检查哪些条目已经明确，只就缺失的条目提问。",
   "web.direction.view_scan": "查看扫描 {id} →",
-  "web.error.code.job.already_running": "这个工作区已有一个探索在运行。请先暂停或取消它。",
+  "web.error.code.job.already_running": "这个工作空间已有一次未结束的探索（运行中、已暂停或已中断）。请在探索页打开它，继续或取消。",
   "web.error.conflict": "这一项已在别处被修改。请刷新后重试。",
   "web.error.generic": "出了点问题。",
   "web.error.network": "连接不上 Orange 服务端，请确认它还在运行。",
@@ -466,8 +466,17 @@
   "web.workspaces.open": "打开",
   "web.workspaces.open_title": "打开或新建工作空间",
   "web.workspaces.path": "文件夹路径",
-  "web.workspaces.path_hint": "这台电脑上的文件夹，例如 ~/research/my-project 或 /Users/me/research/my-project。",
+  "web.workspaces.path_hint": "这台电脑上的文件夹绝对路径，例如 ~/research/my-project 或 /Users/me/research/my-project。",
   "web.workspaces.registered": "你的工作空间",
   "web.workspaces.subtitle": "每个研究项目对应这台电脑上的一个文件夹。",
-  "web.workspaces.title": "工作空间"
+  "web.workspaces.title": "工作空间",
+  "web.role.verifier": "验证者",
+  "web.role.reporter": "报告撰写",
+  "web.settings.routing.demo_notice": "演示模式：无论这里如何设置，探索都使用脚本化的演示模型，不会请求任何模型服务商。",
+  "web.header.sign_out": "退出登录",
+  "web.workspaces.orphaned.title": "中断的作业",
+  "web.workspaces.orphaned.hint": "这些作业因为访问不到工作空间文件夹（例如外接硬盘没插）而停止。重新连接文件夹后可以恢复，也可以放弃。",
+  "web.workspaces.orphaned.resume": "恢复",
+  "web.workspaces.orphaned.abandon": "放弃",
+  "web.inbox.options_several": "选项（可选一个或多个）"
 }

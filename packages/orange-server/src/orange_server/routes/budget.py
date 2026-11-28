@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body
+from orange_core.errors import ConflictError
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, WorkspaceDep
@@ -13,6 +14,19 @@ from orange_server.workspaces import OpenWorkspace
 router = APIRouter(tags=["budget"])
 
 UNATTRIBUTED = "unattributed"
+_FINISHED_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
+
+
+class BudgetNoLimit(ConflictError):
+    """A raise of a scope without a limit (it would change nothing: there is nothing to run out)."""
+
+    code = "budget.no_limit"
+
+
+class BudgetJobFinished(ConflictError):
+    """A raise for a job that has ended (no run can use it)."""
+
+    code = "budget.job_finished"
 
 
 def _money(value: float | None) -> float | None:
@@ -66,9 +80,37 @@ def get_budget(ow: WorkspaceDep) -> dict[str, Any]:
     return budget_summary(ow)
 
 
+def _job_or_none(ow: OpenWorkspace, job_id: str) -> Any:
+    jobs = ow.jobs
+    if jobs is None:
+        return None
+    try:
+        return jobs.get(job_id)
+    except Exception:  # unknown job: its budget is a plain scope
+        return None
+
+
 @router.post("/workspaces/{ws}/budget/raise")
 def raise_budget(ow: WorkspaceDep, actor: ActorDep, body: Annotated[RaiseRequest, Body()]) -> dict[str, Any]:
-    """ "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards."""
+    """ "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards.
+
+    Refused (409) when it would change nothing: ``budget.job_finished`` for a job that has ended,
+    ``budget.no_limit`` for a scope without a limit (``details.scope``)."""
+    if body.scope == "job" and body.scope_id:
+        job = _job_or_none(ow, body.scope_id)
+        if job is not None:
+            state = getattr(job.state, "value", job.state)
+            if state in _FINISHED_JOB_STATES:
+                raise BudgetJobFinished(
+                    f"job {job.id} has ended ({state}): its budget cannot be used any more",
+                    details={"job_id": job.id, "state": state},
+                )
+    status = ow.budget.status(body.scope, body.scope_id)
+    if status.limit is None:
+        raise BudgetNoLimit(
+            f"the {body.scope} budget has no limit: there is nothing to raise",
+            details={"scope": body.scope, "scope_id": body.scope_id or ""},
+        )
     ow.budget.raise_limit(body.scope, body.scope_id, body.amount, body.currency, actor=actor)
     out = budget_summary(ow)
     if body.scope != "project":

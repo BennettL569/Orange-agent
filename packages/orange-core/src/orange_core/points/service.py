@@ -114,6 +114,17 @@ _NO_VERIFICATION_AT_STAKE = frozenset(
     {PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.ARCHIVED}
 )
 _TITLE_MAX = 120
+#: Actions that queue a point for a verification (a stale flag is cleared by them).
+_REVERIFY_ACTIONS = frozenset({Action.ENQUEUE, Action.REQUEST_VERIFY, Action.RETRY, Action.RECHECK})
+#: What the "verify" button does in each status (``request_verification``; the REST ``verify`` action).
+VERIFY_ACTIONS: dict[PointStatus, Action] = {
+    PointStatus.CANDIDATE: Action.ENQUEUE,
+    PointStatus.UNVERIFIED: Action.REQUEST_VERIFY,
+    PointStatus.INCONCLUSIVE: Action.RETRY,
+    PointStatus.VERIFIED: Action.RECHECK,
+    PointStatus.BELOW_BAR: Action.RECHECK,
+    PointStatus.REJECTED: Action.RECHECK,
+}
 #: Canonical work keys from a real literature lookup (shared_types.WorkRef).
 _WORK_KEY_RE = re.compile(r"(doi|arxiv|openalex|dblp):\S+")
 
@@ -789,6 +800,7 @@ class PointService:
                 archived_from=point.archived_from,
                 needs_input=point.flags.needs_input,
                 paused=point.flags.paused,
+                stale=point.flags.stale,
                 direction_confirmed=direction_confirmed,
                 primary_venue=primary_venue,
                 stage=stage,
@@ -803,20 +815,24 @@ class PointService:
             )
             if result.stage_changed:
                 data["stage"] = result.stage.value if result.stage else None
-            self._commit([self._event(ev.TRANSITIONED, pid, actor, data)], idem)
+            events = [self._event(ev.TRANSITIONED, pid, actor, data)]
+            if point.flags.stale and action in _REVERIFY_ACTIONS:
+                # queued for a (new) verification of the current text: nothing is left to re-check;
+                # an edit while it is verified flags it again
+                events.append(
+                    self._event(ev.FLAGGED, pid, actor, {"flag": PointFlag.STALE.value, "value": False})
+                )
+            self._commit(events, idem)
         return self.get(pid)
 
     def request_verification(
         self, pid: str, *, actor: Actor | None = None, reason: str | None = None, idem: str | None = None
     ) -> ResearchPoint:
-        """The "verify" button: ``enqueue`` (candidate), ``request_verify`` (unverified) or ``retry``
-        (inconclusive). A point already queued / verifying is returned unchanged."""
+        """The "verify" button: ``enqueue`` (candidate), ``request_verify`` (unverified), ``retry``
+        (inconclusive) or ``recheck`` (verified / below_bar / rejected, only while flagged ``stale``).
+        A point already queued / verifying is returned unchanged."""
         point = self._require(pid)
-        action = {
-            PointStatus.CANDIDATE: Action.ENQUEUE,
-            PointStatus.UNVERIFIED: Action.REQUEST_VERIFY,
-            PointStatus.INCONCLUSIVE: Action.RETRY,
-        }.get(point.status)
+        action = VERIFY_ACTIONS.get(point.status)
         if action is None:
             if point.status in (PointStatus.QUEUED, PointStatus.VERIFYING):
                 return self.get(pid)

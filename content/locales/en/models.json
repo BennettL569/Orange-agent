@@ -113,5 +113,6 @@
   "models.catalog.attribution": "Model data: models.dev snapshot of {date} (MIT License).",
   "models.catalog.price_note": "Prices are USD per million tokens. Prices of providers billed in CNY are converted estimates.",
   "models.catalog.deprecated": "Deprecated",
-  "models.panel.members": "{count, plural, one {# model} other {# models}} from {families, plural, one {# family} other {# families}}"
+  "models.panel.members": "{count, plural, one {# model} other {# models}} from {families, plural, one {# family} other {# families}}",
+  "models.source.demo": "Demo mode (scripted models)"
 }

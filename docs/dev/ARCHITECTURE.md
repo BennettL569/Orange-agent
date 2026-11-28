@@ -82,6 +82,12 @@ Generated point views (§5.1): while a workspace is open, the server subscribes
 `points/<id>-<slug>/{point,evidence,critique,venue-fit}.md`. `orange point sync <id>`
 (`POST …/points/{pid}/sync`) imports user edits between the `orange:begin/end` markers.
 
+Git snapshots (`[git] auto_commit`, default on): while a workspace is open, the server also subscribes
+`orange_core.snapshots.subscribe_snapshots`, which commits the workspace (`git add -A`, git-ignored
+state stays out; author `Orange <orange@localhost>`, hooks and signing off) on a background thread
+after a job ends, after `direction.set` and after any user change of a point. Workspaces without
+their own repository (`orange init --no-git`) are skipped; git problems are only logged.
+
 ## 4. Event log and projection (plan §5.1, §5.19)
 
 * Authoritative log: `.orange/events/YYYY-MM.jsonl`, append-only, one JSON object per line:
@@ -191,29 +197,29 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/version` | `{name, version, api_version: 1, min_client_version}` (no auth) |
 | POST `/auth/code` | bearer only: mint a one-time code (120 s, single use) for `orange web` |
 | POST / DELETE `/auth/session` | exchange one-time code for cookie / sign out |
-| GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref` and secret-looking keys. Used by `orange config set --app` and web Settings |
-| GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}` |
+| GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref`, secret-looking keys and keys that are not `AppConfig` settings (`config.unknown_key`). Used by `orange config set --app` and web Settings |
+| GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}`; `path` must be absolute or start with `~` (else 422 `workspace.path_not_absolute`) |
 | GET `/workspaces/{ws}` | summary: counts by status, open questions, budget, running jobs, `last_seq` |
-| GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings) |
+| GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings); a new target id that names no profile → 422 `venues.not_found` |
 | GET/PUT `/workspaces/{ws}/direction` | direction view; PUT `{text, revision}` (stale → 409) starts an `analyze` job when the text changed and returns the updated view (the checklist arrives with SSE `direction.analyzed`) |
 | POST `/workspaces/{ws}/direction/subdirections` | `{selected: [ids], revision}` |
 | POST `/workspaces/{ws}/direction/scan` | start a `scan` job (route lives with the job routes) |
 | GET/POST `/workspaces/{ws}/points` | list (filters `status`, `origin`, `archived`) / add |
 | GET/PATCH `/workspaces/{ws}/points/{pid}` | detail / edit (`revision` required) |
-| POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, archive, restore, pin, unpin, pause, resume` |
+| POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, archive, restore, pin, unpin, pause, resume`; `verify` only queues (`enqueue` / `request_verify` / `retry`, or `recheck` of a verified / below_bar / rejected point flagged `stale`; else `details.reason = not_stale`) |
 | POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
 | POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |
 | GET `/workspaces/{ws}/questions`, GET `…/questions/{qid}` | inbox (`status=open` default) |
-| POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}` |
-| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze, params}` |
-| GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job) |
+| POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}`; an option plus a note is stored as `"<option> — <note>"`. A direction answer is applied at once (scope → sub-directions selected, or the scope question asked again; clarification → `clarifications.md`); a point question whose job ended starts a `verify` job for the point when no exploration is active |
+| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze, params}`; explore / scan without a direction text → 422 `direction.empty` |
+| GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
 | GET `/workspaces/{ws}/venues` | available profiles + configured targets |
-| GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job) |
+| GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
-| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`) |
+| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |

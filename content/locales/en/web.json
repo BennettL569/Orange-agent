@@ -77,7 +77,7 @@
   "web.direction.title": "Research direction",
   "web.direction.unknown_hint": "Save your direction: Orange then checks which items are clear and asks only about the missing ones.",
   "web.direction.view_scan": "Follow scan {id} →",
-  "web.error.code.job.already_running": "An exploration is already running in this workspace. Pause or cancel it first.",
+  "web.error.code.job.already_running": "This workspace already has an exploration that is not finished (running, paused or interrupted). Open it from the Explore page to resume or cancel it.",
   "web.error.conflict": "This item was changed elsewhere. Refresh and try again.",
   "web.error.generic": "Something went wrong.",
   "web.error.network": "Cannot reach the Orange server. Is it still running?",
@@ -466,8 +466,17 @@
   "web.workspaces.open": "Open",
   "web.workspaces.open_title": "Open or create a workspace",
   "web.workspaces.path": "Folder path",
-  "web.workspaces.path_hint": "A folder on this computer, e.g. ~/research/my-project or /Users/me/research/my-project.",
+  "web.workspaces.path_hint": "An absolute folder path on this computer, e.g. ~/research/my-project or /Users/me/research/my-project.",
   "web.workspaces.registered": "Your workspaces",
   "web.workspaces.subtitle": "Each research project is one folder on this computer.",
-  "web.workspaces.title": "Workspaces"
+  "web.workspaces.title": "Workspaces",
+  "web.role.verifier": "Verifier",
+  "web.role.reporter": "Report writer",
+  "web.settings.routing.demo_notice": "Demo mode: explorations run on scripted demo models, whatever is set here. Nothing is sent to a model provider.",
+  "web.header.sign_out": "Sign out",
+  "web.workspaces.orphaned.title": "Interrupted jobs",
+  "web.workspaces.orphaned.hint": "These jobs stopped because their workspace folder could not be reached (for example, an external disk was not mounted). Reconnect the folder and resume a job, or abandon it.",
+  "web.workspaces.orphaned.resume": "Resume",
+  "web.workspaces.orphaned.abandon": "Abandon",
+  "web.inbox.options_several": "Options (choose one or several)"
 }

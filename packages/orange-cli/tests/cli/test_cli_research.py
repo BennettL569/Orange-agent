@@ -994,7 +994,9 @@ def test_point_sync_uses_server_sync(server: FakeServer, ws: Path, lang: str) ->
     result = run_cli(["point", "sync", "7", "--lang", lang])
     assert result.exit_code == 0, result.output
     assert route.call_count == 1 and not patch.called
-    assert t("cli.point.sync_done", lang, id="P0007", fields="hypothesis") in result.output
+    # the field names are localized (they were the raw English keys)
+    field = t("points.view.heading.hypothesis", lang)
+    assert t("cli.point.sync_done", lang, id="P0007", fields=field) in result.output
     data = json.loads(run_cli(["--json", "point", "sync", "P0007"]).stdout)
     assert data["applied"] is True and data["patch"] == {"hypothesis": "A sharper hypothesis."}
     assert data["point"]["revision"] == 5 and data["conflicts"] == [] and data["missing_fields"] == []

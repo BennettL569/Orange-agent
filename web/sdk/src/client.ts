@@ -29,6 +29,7 @@ import type {
   ModelInfo,
   ModelRouting,
   OpenWorkspaceRequest,
+  OrphanedJob,
   PointAction,
   PointActionRequest,
   PointListQuery,
@@ -251,6 +252,8 @@ export function createClient(options: ClientOptions = {}) {
     version: () => request<VersionInfo>('GET', '/version'),
     /** Exchange the one-time code printed by `orange web` for an HttpOnly session cookie. */
     createSession: (code: string) => request<void>('POST', '/auth/session', { body: { code } }),
+    /** Sign out: the server forgets the session and clears the cookie. */
+    deleteSession: () => request<void>('DELETE', '/auth/session'),
 
     // -- app config (~/.orange/config.toml; never contains secrets) ------------------------------
     getAppConfig: () => request<AppConfig>('GET', '/config'),
@@ -260,6 +263,11 @@ export function createClient(options: ClientOptions = {}) {
     // -- workspaces ----------------------------------------------------------------------------
     listWorkspaces: async () => unwrapList(await request<ListResponse<WorkspaceRef>>('GET', '/workspaces')),
     openWorkspace: (body: OpenWorkspaceRequest) => request<WorkspaceRef>('POST', '/workspaces', { body }),
+    /** Jobs whose workspace folder could not be reached when the server recovered them. */
+    listOrphanedJobs: async () => unwrapList(await request<ListResponse<OrphanedJob>>('GET', '/jobs/orphaned')),
+    /** `resume` (the folder must be reachable again) or `abandon` an orphaned job. */
+    decideOrphanedJob: (workspaceId: WorkspaceId, jid: string, decision: 'resume' | 'abandon') =>
+      request<OrphanedJob>('POST', `/jobs/orphaned/${seg(workspaceId)}/${seg(jid)}/${decision}`, { body: {} }),
     getWorkspace: (id: WorkspaceId) => request<WorkspaceSummary>('GET', ws(id)),
     getConfig: (id: WorkspaceId) => request<ProjectConfig>('GET', `${ws(id)}/config`),
     patchConfig: (id: WorkspaceId, patch: ConfigPatch) =>

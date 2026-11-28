@@ -9,6 +9,7 @@ from __future__ import annotations
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, ValidationFailed
 
 __all__ = [
+    "BudgetStillExhausted",
     "InvalidJobKind",
     "InvalidJobParams",
     "JobStepError",
@@ -16,6 +17,13 @@ __all__ = [
     "OrphanNotFound",
     "WorkspaceUnreachable",
 ]
+
+
+class BudgetStillExhausted(ConflictError):
+    """``resume`` of a job paused because its budget ran out, while that budget (the job's or the
+    project's, ``details.scope``) is still used up: the job would pause again at once."""
+
+    code = "jobs.budget_exhausted"
 
 
 class JobsUnavailable(OrangeError):

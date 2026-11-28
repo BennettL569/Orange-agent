@@ -56,7 +56,7 @@
   "venues.dimension.E": "证据强度",
   "venues.gap.below_min": "{dimension}为 {actual, number} 分，该目标要求至少 {required, number} 分。",
   "venues.gap.zero_dimension": "{dimension}为 0 分，修正之前在任何目标上都不会通过。",
-  "venues.gap.evidence_missing": "尚未验证：该目标要求证据强度至少 {required, number} 分。",
+  "venues.gap.evidence_missing": "证据强度还不够：该目标要求证据强度至少 {required, number} 分（需要实验结果）。",
   "venues.gap.experiment_required": "该目标要求实验证据，只有推理验证还不够。",
   "venues.gap.min_seeds": "至少要跑 {required, number} 个随机种子或独立重复（目前 {actual, number} 个）。",
   "venues.gap.min_seeds_unknown": "需要报告至少 {required, number} 个随机种子或独立重复的结果。",

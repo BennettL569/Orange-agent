@@ -9,23 +9,29 @@
   its in-memory state follows: provider resolver, routing, cached exploration services.
 
 Refused patches (422): ``schema_version`` (``validation_failed``), any ``key_ref`` (keys are set with
-``PUT /providers/{id}/key`` / ``POST /apis``; ``config.read_only_key``) and any key that looks like a
-secret (``config.secret_not_allowed``: it would be written to ``config.toml`` in clear text).
+``PUT /providers/{id}/key`` / ``POST /apis``; ``config.read_only_key``), any key that looks like a
+secret (``config.secret_not_allowed``: it would be written to ``config.toml`` in clear text) and any
+key that is not an ``AppConfig`` setting (``config.unknown_key``: ``config.toml`` keeps unknown keys
+it was written with, but the API never adds one - ``{"server": {"host": …}}`` would look like a
+setting that does something).
 The CLI's ``orange config set --app`` and the web Settings page use these endpoints.
 """
 
 from __future__ import annotations
 
 import re
+import types
+import typing
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body
 from orange_core.config import AppConfig, patch_config
 from orange_core.errors import ValidationFailed
+from pydantic import BaseModel
 
 from orange_server.routes import StateDep
 
-__all__ = ["ReadOnlyConfigKey", "SecretNotAllowed", "app_config_json", "router"]
+__all__ = ["ReadOnlyConfigKey", "SecretNotAllowed", "UnknownConfigKey", "app_config_json", "router"]
 
 router = APIRouter(tags=["config"])
 
@@ -88,6 +94,51 @@ def _check_patch(value: Any, path: str = "") -> None:
         _check_patch(item, dotted)
 
 
+class UnknownConfigKey(ValidationFailed):
+    """A config patch named a key that is not an app setting."""
+
+    code = "config.unknown_key"
+
+
+def _model_of(annotation: Any) -> tuple[type[BaseModel] | None, bool]:
+    """``(model, keyed)``: the settings model a value of ``annotation`` is checked against, and
+    whether the value is a ``dict[str, model]`` (free keys, model values)."""
+    origin = typing.get_origin(annotation)
+    if origin in (typing.Union, types.UnionType):
+        for arg in typing.get_args(annotation):
+            if arg is not type(None):
+                return _model_of(arg)
+        return None, False
+    if origin is dict:
+        args = typing.get_args(annotation)
+        inner = args[1] if len(args) == 2 else None
+        model, _ = _model_of(inner)
+        return model, True
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation, False
+    return None, False
+
+
+def _check_known(model: type[BaseModel], value: Any, path: str = "") -> None:
+    """Refuse patch keys that ``model`` does not define (recursing into nested settings)."""
+    if not isinstance(value, dict):
+        return
+    for key, item in value.items():
+        name = str(key)
+        dotted = f"{path}.{name}" if path else name
+        field = model.model_fields.get(name)
+        if field is None:
+            raise UnknownConfigKey(f"{dotted} is not an app setting", details={"key": dotted, "field": dotted})
+        sub, keyed = _model_of(field.annotation)
+        if sub is None or not isinstance(item, dict):
+            continue
+        if keyed:
+            for sub_key, sub_item in item.items():
+                _check_known(sub, sub_item, f"{dotted}.{sub_key}")
+        else:
+            _check_known(sub, item, dotted)
+
+
 @router.get("/config")
 def get_app_config(state: StateDep) -> dict[str, Any]:
     """App-level settings (``config.toml``) as JSON; never contains secrets."""
@@ -104,5 +155,6 @@ def patch_app_config(state: StateDep, patch: Annotated[dict[str, Any], Body()]) 
             "schema_version cannot be changed through the API", details={"key": "schema_version"}
         )
     _check_patch(patch)
+    _check_known(AppConfig, patch)
     updated = state.edit_app_config(lambda current: patch_config(current, patch))
     return app_config_json(updated)

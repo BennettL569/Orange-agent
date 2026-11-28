@@ -33,5 +33,7 @@
   "errors.cli.venue.not_found": "没有期刊/会议画像“{id}”{has_candidates, select, yes {。你是不是要找：{candidates}？} other {。}}",
   "errors.cli.venue.not_a_target": "“{id}”不是本项目的目标期刊/会议。",
   "errors.cli.web.no_port": "服务没有网页地址。",
-  "errors.cli.web.no_code": "服务没有返回登录码。"
+  "errors.cli.web.no_code": "服务没有返回登录码。",
+  "errors.cli.explore.no_orphan": "没有等待处理的中断作业 {id}。",
+  "errors.cli.explore.orphan_one_decision": "--resume 和 --abandon 只能选一个。"
 }

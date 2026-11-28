@@ -113,5 +113,6 @@
   "models.catalog.attribution": "模型数据：models.dev {date} 快照（MIT 许可）。",
   "models.catalog.price_note": "价格单位为每百万 token 美元；以人民币计费的厂商价格为换算后的估计值。",
   "models.catalog.deprecated": "已弃用",
-  "models.panel.members": "{count} 个模型，来自 {families} 个家族"
+  "models.panel.members": "{count} 个模型，来自 {families} 个家族",
+  "models.source.demo": "演示模式（脚本模型）"
 }

@@ -30,6 +30,7 @@ __all__ = [
     "activity_label",
     "event_job_id",
     "phase_label",
+    "reason_text",
     "render_job_line",
     "render_job_panel",
 ]
@@ -70,6 +71,8 @@ class JobView:
     last_seq: int | None = None
     reason: str | None = None
     """Stable code of a failure / pause (e.g. ``models.role_unset``), localized when known."""
+    params: dict[str, Any] = field(default_factory=dict)
+    """The job's parameters (``point_ids`` of a verify job)."""
 
     @classmethod
     def from_job(cls, job: Mapping[str, Any], currency: str | None = None) -> JobView:
@@ -83,6 +86,7 @@ class JobView:
             currency=currency
             or (progress.get("currency") if isinstance(progress.get("currency"), str) else None),
             reason=job.get("reason") if isinstance(job.get("reason"), str) else None,
+            params=dict(job["params"]) if isinstance(job.get("params"), dict) else {},
         )
 
     @property
@@ -95,9 +99,15 @@ class JobView:
         return self.state == "orphaned"
 
     @property
+    def paused(self) -> bool:
+        """Paused (by the user or because the budget ran out): nothing runs until ``explore resume``."""
+        return self.state == "paused"
+
+    @property
     def settled(self) -> bool:
-        """Following the job's events makes no sense any more (finished, or waiting for a decision)."""
-        return self.terminal or self.needs_decision
+        """Following the job's events makes no sense any more (finished, paused, or waiting for a
+        decision)."""
+        return self.terminal or self.needs_decision or self.paused
 
     def apply(self, event: Mapping[str, Any]) -> bool:
         """Fold one domain event; returns True when the view changed."""
@@ -215,9 +225,9 @@ def render_job_panel(view: JobView) -> RenderableType:
     rnd = p.get("round")
     if rnd is not None and _rounds_shown(view):
         grid.add_row(msg("cli.explore.round"), f"{s_int(rnd)}/{s_int(p.get('max_rounds'))}")
-    # a completed job has no current phase, a stopped one no busy agents (the last progress event
+    # a finished job has no current phase, a stopped one no busy agents (the last progress event
     # may be older); the phase a job failed in is worth showing
-    if view.state != "completed":
+    if not view.terminal or view.state == "failed":
         grid.add_row(msg("cli.explore.phase"), cell(phase_label(p.get("phase"))))
     agents = [a for a in p.get("agents") or [] if isinstance(a, dict)] if not view.settled else []
     if agents:
@@ -238,15 +248,16 @@ def render_job_panel(view: JobView) -> RenderableType:
             msg("cli.explore.points_value", added=int(num(added) or 0), dropped=int(num(dropped) or 0)),
         )
     grid.add_row(msg("cli.explore.spent"), _spent_text(p, view.currency))
-    questions = int(num(p.get("open_questions")) or 0)
-    q_text = Text(str(questions), style="bold yellow" if questions else "")
-    if questions:
-        q_text.append("  " + msg("cli.explore.answer_hint"), style="dim")
-    grid.add_row(msg("cli.explore.open_questions"), q_text)
+    if not view.terminal:
+        # a finished job's count is the one it ended with (answered since, maybe): "orange inbox"
+        # is the live view
+        questions = int(num(p.get("open_questions")) or 0)
+        q_text = Text(str(questions), style="bold yellow" if questions else "")
+        if questions:
+            q_text.append("  " + msg("cli.explore.answer_hint"), style="dim")
+        grid.add_row(msg("cli.explore.open_questions"), q_text)
     parts: list[RenderableType] = [grid]
-    problem = label(f"errors.{view.reason}", "") if view.reason else ""
-    if "{" in problem:  # the message needs details the job record does not carry
-        problem = ""
+    problem = reason_text(view)
     style = "red" if view.state == "failed" else "yellow"
     if problem:
         parts.append(Text(problem, style=style))
@@ -254,6 +265,22 @@ def render_job_panel(view: JobView) -> RenderableType:
         parts.append(Text(view.error, style="dim" if problem else style))
     title = msg("cli.explore.panel_title", kind=label(f"cli.job.kind.{view.kind}", view.kind), id=view.id)
     return Panel(Group(*parts), title=cell(title), title_align="left", expand=False)
+
+
+def reason_text(view: JobView) -> str:
+    """Localized reason of a failure / pause: ``errors.<reason>`` (codes such as
+    ``models.role_unset``), else a stop reason (``explore.stop_reason.<reason>``: ``budget``,
+    ``user`` …) for a paused job; ``""`` when unknown."""
+    if not view.reason:
+        return ""
+    problem = label(f"errors.{view.reason}", "")
+    if "{" in problem:  # the message needs details the job record does not carry
+        problem = ""
+    if not problem and view.state in ("paused", "completed", "cancelled"):
+        stop = label(f"explore.stop_reason.{view.reason}", "")
+        if stop and "{" not in stop:
+            problem = msg("cli.explore.paused_because", reason=stop) if view.state == "paused" else ""
+    return problem
 
 
 def render_job_line(view: JobView) -> str:
@@ -264,7 +291,7 @@ def render_job_line(view: JobView) -> str:
         pieces.append(
             msg("cli.explore.round_short", round=s_int(p.get("round")), max=s_int(p.get("max_rounds")))
         )
-    if p.get("phase") and view.state != "completed":
+    if p.get("phase") and (not view.terminal or view.state == "failed"):
         pieces.append(phase_label(p.get("phase")))
     if (p.get("points_added") is not None or p.get("points_dropped") is not None) and _rounds_shown(view):
         pieces.append(
@@ -280,7 +307,7 @@ def render_job_line(view: JobView) -> str:
         pieces.append(
             msg("cli.explore.spent_of", spent=spent, budget=money(budget, view.currency)) if budget else spent
         )
-    if p.get("open_questions"):
+    if p.get("open_questions") and not view.terminal:
         pieces.append(msg("cli.explore.questions_short", count=int(num(p.get("open_questions")) or 0)))
     return " · ".join(pieces)
 

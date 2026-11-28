@@ -725,9 +725,17 @@ class OrangeClient:
         conflicts) and rewrites the view afterwards."""
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/sync")
 
-    def batch_verify(self, ws: str, ids: list[str]) -> dict[str, Any]:
-        """``POST /points:verify {ids}`` → Job."""
-        return self._post(f"/workspaces/{_seg(ws)}/points:verify", {"ids": list(ids)})
+    def batch_verify(self, ws: str, ids: list[str], depth: str | None = None) -> dict[str, Any]:
+        """``POST /points:verify {ids, depth?}`` → Job."""
+        return self._post(f"/workspaces/{_seg(ws)}/points:verify", _drop_none({"ids": list(ids), "depth": depth}))
+
+    def list_orphaned_jobs(self) -> list[dict[str, Any]]:
+        """``GET /jobs/orphaned`` → jobs whose workspace was unreachable when the server recovered them."""
+        return unwrap_items(self._get("/jobs/orphaned"))
+
+    def decide_orphaned_job(self, ws: str, job_id: str, decision: str) -> dict[str, Any]:
+        """``POST /jobs/orphaned/{ws}/{jid}/{resume|abandon}`` → the orphan entry."""
+        return self._post(f"/jobs/orphaned/{_seg(ws)}/{_seg(job_id)}/{_seg(decision)}", {})
 
     # --- questions -----------------------------------------------------------------------------
     def list_questions(self, ws: str, status: str = "open") -> list[dict[str, Any]]:

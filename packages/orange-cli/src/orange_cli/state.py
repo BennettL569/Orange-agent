@@ -377,6 +377,36 @@ def _scalar_args(details: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in details.items() if isinstance(v, (str, int, float)) and k != "locale"}
 
 
+#: Errors whose English detail names the offending value and what is allowed (a Pydantic message
+#: such as "explore.max_rounds: Input should be >= 1"): it is shown in every language.
+_DETAIL_CODES = frozenset({"validation_failed", "config.invalid", "config.parse_error"})
+
+
+def _is_untranslated(code: str, message: str) -> bool:
+    """A server / domain message in English shown under another interface language, which the
+    localized ``errors.<code>`` text already says (details that matter are rendered separately)."""
+    from orange_core.i18n import get_locale
+
+    if get_locale().startswith("en") or code in _DETAIL_CODES:
+        return False
+    return all(ord(ch) < 0x2E80 for ch in message)  # no CJK: not localized
+
+
+def _error_fields(details: dict[str, Any]) -> list[str]:
+    """Field paths named by a validation error (``details.errors[].loc`` / ``fields`` / ``field``)."""
+    out: list[str] = []
+    for entry in details.get("errors") or []:
+        if isinstance(entry, dict) and entry.get("loc") not in (None, ""):
+            loc = entry["loc"]
+            out.append(".".join(str(p) for p in loc) if isinstance(loc, list | tuple) else str(loc))
+    fields = details.get("fields")
+    if isinstance(fields, list):
+        out += [str(f) for f in fields if isinstance(f, str | int)]
+    if isinstance(details.get("field"), str):
+        out.append(details["field"])
+    return list(dict.fromkeys(f for f in out if f and f != "body"))
+
+
 def localized_error(code: str, message: str, details: dict[str, Any]) -> str:
     key = f"errors.{code}"
     text = t(key, **_scalar_args(details))
@@ -425,7 +455,19 @@ def fail(
                 soft_wrap=True,
             )
         if show_message and text != message and message and message != code:
-            state.err.print(f"  {message}", style="dim", markup=False, highlight=False, soft_wrap=True)
+            if not _is_untranslated(code, message):
+                state.err.print(f"  {message}", style="dim", markup=False, highlight=False, soft_wrap=True)
+            else:
+                # the English detail is not shown; the fields it is about are
+                fields = _error_fields(details)
+                if fields:
+                    state.err.print(
+                        "  " + msg("cli.error.fields", fields=", ".join(fields)),
+                        style="dim",
+                        markup=False,
+                        highlight=False,
+                        soft_wrap=True,
+                    )
         reason = details.get("reason")
         if transition and reason == "not_allowed":
             reason = None  # the generic reason only repeats the message

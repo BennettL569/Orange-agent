@@ -1,4 +1,6 @@
 {
   "errors.budget.invalid_scope": "“{scope}”不是有效的预算范围（可用 project、job 或 point；job 和 point 需要提供 id）。",
-  "errors.budget.invalid_amount": "预算金额无效。"
+  "errors.budget.invalid_amount": "预算金额无效。",
+  "errors.budget.no_limit": "{scope, select, project {项目} job {这个作业的} other {这个研究点的}}预算不限额，无需追加。",
+  "errors.budget.job_finished": "作业 {job_id} 已经结束，追加的预算无法再使用。"
 }

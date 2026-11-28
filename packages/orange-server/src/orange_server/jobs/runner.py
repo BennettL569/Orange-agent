@@ -45,7 +45,7 @@ from starlette.concurrency import run_in_threadpool
 
 from orange_server.jobs import dbos_setup
 from orange_server.jobs.dbos_setup import ORANGE_WF_VERSION
-from orange_server.jobs.errors import OrphanNotFound, WorkspaceUnreachable
+from orange_server.jobs.errors import BudgetStillExhausted, OrphanNotFound, WorkspaceUnreachable
 from orange_server.jobs.host import (
     SYSTEM_ACTOR,
     TERMINAL_STATES,
@@ -299,6 +299,8 @@ async def start_job(
     host = require_host()
     job_kind = job_kind_enum(kind)
     clean = normalize_params(kind, params)
+    if job_kind in (JobKind.EXPLORE, JobKind.SCAN):
+        await run_in_threadpool(_require_direction, ows)
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
@@ -324,6 +326,18 @@ async def start_job(
         finally:
             host.starting.discard(key)
     return await run_in_threadpool(ows.jobs.get, job.id)
+
+
+def _require_direction(ows: Any) -> None:
+    """An exploration or a domain scan without a direction text would only fail at once: refuse it
+    (422 ``direction.empty``) instead of creating a failed job."""
+    from orange_core.explore.direction import DirectionEmpty
+
+    direction = getattr(ows, "direction", None)
+    if direction is None:
+        return
+    if not (direction.read_text() or "").strip():
+        raise DirectionEmpty("there is no research direction yet", details={"field": "direction"})
 
 
 async def _supersede_analyses(host: JobHost, ows: Any) -> list[str]:
@@ -403,6 +417,13 @@ def _finish_stopped(host: JobHost, ows: Any, job_id: str, state: JobState, reaso
             ows.questions.cancel_open("job cancelled", SYSTEM_ACTOR, job_id=job_id)
         except Exception as exc:
             log.warning("cannot release the questions of job %s: %s", job_id, redact(str(exc))[:200])
+        try:
+            # the pipeline's cancel handler did not run: keep the summary of what was found so far
+            from orange_core.explore.pipelines import report_stopped_job
+
+            report_stopped_job(ows.services, job_id)
+        except Exception as exc:
+            log.warning("cannot write the report of cancelled job %s: %s", job_id, redact(str(exc))[:200])
 
 
 _PAUSABLE = frozenset({JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT})
@@ -470,6 +491,8 @@ async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
     resumable = frozenset({JobState.PAUSED, JobState.ORPHANED})
     if job.state not in resumable:
         raise _refuse("only a paused job can be resumed", job, "run")
+    if job.state is JobState.PAUSED:
+        await run_in_threadpool(_check_budget_for_resume, ows, job)
     key = (ows.id, job.id)
     async with host.start_lock(ows.id):
         host.starting.add(key)  # the reconciliation leaves the job alone meanwhile
@@ -495,6 +518,28 @@ async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
                 raise
         finally:
             host.starting.discard(key)
+
+
+def _check_budget_for_resume(ows: Any, job: JobInfo) -> None:
+    """A job paused because its budget ran out would pause again at once while that budget is still
+    used up: refuse with ``jobs.budget_exhausted`` (``details.scope``: ``job`` | ``project``)."""
+    view = ows.jobs.get(job.id)
+    if getattr(view, "reason", None) != "budget":
+        return
+    budget = ows.budget
+    for scope, scope_id in (("job", job.id), ("project", None)):
+        status = budget.status(scope, scope_id)
+        if status.exhausted:
+            raise BudgetStillExhausted(
+                f"the {scope} budget is still used up: raise it before resuming",
+                details={
+                    "job_id": job.id,
+                    "scope": scope,
+                    "currency": status.currency,
+                    "spent": round(status.spent, 2),
+                    "limit": round(status.limit, 2) if status.limit is not None else None,
+                },
+            )
 
 
 async def _resume_orphan_waiter(host: JobHost, ows: Any, job_id: str) -> OrphanEntry | None:

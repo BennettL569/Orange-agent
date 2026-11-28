@@ -42,6 +42,21 @@ describe('applyEvent', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  // regression: a refetch started by job.state_changed landed after the progress patch and showed a
+  // stale phase / activity / spend for minutes; the in-flight request is now re-issued
+  it('job.progress invalidates only when a jobs request is in flight', () => {
+    const qc = new QueryClient();
+    const job: Job = { id: 'J9', kind: 'explore', state: 'running', params: {}, progress: null, created_at: '2026-11-27T00:00:00Z' };
+    qc.setQueryData(qk.job('w', 'J9'), job);
+    const spy = vi.spyOn(qc, 'invalidateQueries');
+    vi.spyOn(qc, 'isFetching').mockImplementation((filters) =>
+      JSON.stringify(filters?.queryKey) === JSON.stringify(qk.jobs('w')) ? 1 : 0,
+    );
+    applyEvent(qc, 'w', ev('job.progress', 'J9', { round: 1 }));
+    expect(spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey))).toEqual([JSON.stringify(qk.jobs('w'))]);
+    expect(qc.getQueryData<Job>(qk.job('w', 'J9'))?.progress?.round).toBe(1);
+  });
+
   it('reads both job.progress payload shapes', () => {
     expect(readProgressEvent({ progress: { round: 1 }, state: 'paused' })).toEqual({ progress: { round: 1 }, state: 'paused' });
     expect(readProgressEvent({ round: 3 })).toEqual({ progress: { round: 3 } });

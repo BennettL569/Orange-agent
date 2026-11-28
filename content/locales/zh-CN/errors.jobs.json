@@ -13,5 +13,6 @@
   "errors.jobs.orphaned": "Orange 重启时无法访问工作空间文件夹。你可以继续这个任务，也可以取消它。",
   "errors.jobs.orphan_abandoned": "由于无法访问工作空间文件夹，这个任务已被放弃。",
   "errors.jobs.upgraded": "任务运行期间 Orange 已更新。继续这个任务即可接着运行。",
-  "errors.jobs.analysis_superseded": "由于启动了探索，方向分析已停止；探索会自行分析研究方向。"
+  "errors.jobs.analysis_superseded": "由于启动了探索，方向分析已停止；探索会自行分析研究方向。",
+  "errors.jobs.budget_exhausted": "{scope, select, job {这个作业的预算} other {项目预算}}仍已用完（{spent} / {limit} {currency}），现在继续会立即再次暂停。请先追加预算。"
 }

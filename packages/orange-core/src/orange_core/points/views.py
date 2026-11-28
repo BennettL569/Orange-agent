@@ -194,8 +194,16 @@ def _num(value: float | None) -> str:
 class _R:
     """Tiny helper binding the locale for ``t``."""
 
-    def __init__(self, locale: str) -> None:
+    def __init__(self, locale: str, currency: str = "USD", usd_to_cny: float | None = None) -> None:
         self.locale = locale
+        self.currency = currency
+        self.usd_to_cny = usd_to_cny
+
+    def cost(self, usd: float) -> str:
+        """A cost in US dollars, shown in the workspace's display currency (``[budget] currency``)."""
+        if self.currency == "CNY" and self.usd_to_cny:
+            return self("points.view.cost_cny", amount=round(usd * self.usd_to_cny, 2))
+        return self("points.view.cost_usd", amount=round(usd, 4))
 
     def __call__(self, key: str, **args: Any) -> str:
         return t(key, self.locale, **args)
@@ -276,7 +284,7 @@ def _render_point_md(r: _R, point: ResearchPoint) -> str:
         meta.append(("points.view.label.flags", r("points.view.list_separator").join(flags)))
     if point.primary_venue:
         meta.append(("points.view.label.primary_venue", point.primary_venue))
-    meta.append(("points.view.label.cost", r("points.view.cost_usd", amount=round(point.cost_usd, 4))))
+    meta.append(("points.view.label.cost", r.cost(point.cost_usd)))
     out += [r.meta(label, value) for label, value in meta]
     out.append("")
     for name in ("problem", "hypothesis", "motivation", "method"):
@@ -500,13 +508,20 @@ def _reason_text(r: _R, reason: str) -> str:
     return r.optional(f"points.archive_reason.{reason}", reason)
 
 
+_REASON_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
 def _history_reason(r: _R, reason: str | None) -> str:
-    """A history reason: internal codes (``verify_mode_auto``, ``below_bar``, ``aged_out`` …) are
-    localized via ``points.transition_reason.<code>`` / ``points.archive_reason.<code>``; free text
-    is shown as written."""
+    """A history reason: internal codes (``verify_mode_auto``, ``below_bar``, ``aged_out``, a list
+    such as ``passed,mve_fallback_reasoning`` …) are localized via ``points.transition_reason.*`` /
+    ``points.archive_reason.*`` / ``explore.reason.*``; free text is shown as written."""
     if not reason:
         return ""
-    text = r.optional(f"points.transition_reason.{reason}", "")
+    codes = [c.strip() for c in reason.split(",") if c.strip()]
+    if len(codes) > 1 and all(_REASON_CODE_RE.match(c) for c in codes):
+        sep = "；" if r.locale.startswith("zh") else "; "
+        return sep.join(_history_reason(r, c) for c in codes)
+    text = r.optional(f"points.transition_reason.{reason}", "") or r.optional(f"explore.reason.{reason}", "")
     return text or _reason_text(r, reason)
 
 
@@ -547,9 +562,12 @@ def _render_venue_md(r: _R, point: ResearchPoint) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def render_views(point: ResearchPoint, locale: str = "en") -> dict[str, str]:
-    """Render the four view files (pure): ``{file name: content}``."""
-    r = _R(locale)
+def render_views(
+    point: ResearchPoint, locale: str = "en", *, currency: str = "USD", usd_to_cny: float | None = None
+) -> dict[str, str]:
+    """Render the four view files (pure): ``{file name: content}``. Costs are shown in ``currency``
+    (``CNY`` converts with ``usd_to_cny``)."""
+    r = _R(locale, currency, usd_to_cny)
     return {
         "point.md": _render_point_md(r, point),
         "evidence.md": _render_evidence_md(r, point),
@@ -728,6 +746,15 @@ def _locale(ws: Workspace) -> str:
     return ws.config.locale.ui_locale
 
 
+def _currency(ws: Workspace) -> tuple[str, float | None]:
+    """``([budget] currency, usd_to_cny)`` of the workspace (US dollars when unreadable)."""
+    try:
+        budget = ws.config.budget
+        return str(budget.currency), float(budget.usd_to_cny)
+    except Exception:  # pragma: no cover - the config validated when the workspace opened
+        return "USD", None
+
+
 def has_unsynced_edits(path: Path) -> bool:
     """True if the ``point.md`` at ``path`` has edited sections not yet imported."""
     try:
@@ -743,7 +770,8 @@ def has_unsynced_edits(path: Path) -> bool:
 def _write_point(ws: Workspace, point: ResearchPoint, *, force: bool) -> WrittenViews:
     directory = views_dir(ws, point)
     written = WrittenViews(directory=directory)
-    for name, content in render_views(point, _locale(ws)).items():
+    currency, rate = _currency(ws)
+    for name, content in render_views(point, _locale(ws), currency=currency, usd_to_cny=rate).items():
         path = directory / name
         if name == "point.md" and not force and has_unsynced_edits(path):
             log.warning("%s has edits that were not synced; leaving it unchanged", path)

@@ -10,6 +10,9 @@ import { humanizeKey, useT, type MessageValues } from '../i18n/useT';
  * - kind: `jobs.kind.<kind>` / `web.jobs.kind.<kind>`;
  * - problem: why a job stopped — `errors.<reason>` (e.g. `jobs.orphaned`) or the error message.
  */
+/** `direction.empty`, `models.role_unset`: a stable error code rather than a message. */
+const ERROR_CODE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+
 export function useJobText() {
   const { label, tryT, t } = useT();
   return {
@@ -28,13 +31,20 @@ export function useJobText() {
 
     kind: (kind: JobKind | string): string => label([`jobs.kind.${kind}`, `web.jobs.kind.${kind}`]),
 
-    /** Explanation shown on the job: orphaned → `errors.jobs.orphaned`; failed → `errors.<reason>` or `error`. */
+    /**
+     * Explanation shown on the job: orphaned → `errors.jobs.orphaned`; failed → `errors.<reason>`,
+     * else `errors.<error>` when the error is itself a stable code (the server sends
+     * `reason: "direction_missing"` with `error: "direction.empty"`), else the error message.
+     */
     problem: (job: Pick<Job, 'state' | 'reason' | 'error'>): string | null => {
       if (job.state === 'orphaned') return tryT('errors.jobs.orphaned') ?? t('web.explore.orphaned_hint');
       const reason = typeof job.reason === 'string' && job.reason ? job.reason : null;
-      const coded = reason && reason.includes('.') ? tryT(`errors.${reason}`) : null;
-      if (job.state === 'failed') return coded ?? job.error ?? null;
-      return job.error ? (coded ?? job.error) : null;
+      const error = typeof job.error === 'string' && job.error ? job.error : null;
+      const coded =
+        (reason && reason.includes('.') ? tryT(`errors.${reason}`) : null) ??
+        (error && ERROR_CODE.test(error) ? tryT(`errors.${error}`) : null);
+      if (job.state === 'failed') return coded ?? error ?? null;
+      return error ? (coded ?? error) : null;
     },
   };
 }

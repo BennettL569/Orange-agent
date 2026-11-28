@@ -1,6 +1,6 @@
 {
   "errors.job.not_found": "找不到这个作业。",
-  "errors.job.already_running": "这个工作空间里已经有一次探索在运行。请先暂停或取消它，再开始新的探索。",
+  "errors.job.already_running": "这个工作空间里已有一次未结束的探索（运行中、已暂停或已中断）。请继续它，或先取消它再开始新的探索。",
   "errors.job.invalid_transition": "作业当前的状态不允许这样做。",
   "errors.report.not_found": "这个作业还没有报告。",
   "errors.direction.no_scan": "还没有做过领域扫描，所以没有可选的子方向。请先运行领域扫描。",

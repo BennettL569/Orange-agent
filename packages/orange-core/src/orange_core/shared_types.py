@@ -116,6 +116,7 @@ class Conclusion(StrEnum):
     RECOMMEND = "recommend"  # 推荐做
     DOABLE_WITH_GAPS = "doable_with_gaps"  # 可做但有明显短板
     NOT_RECOMMENDED = "not_recommended"  # 不建议做
+    NOT_ASSESSED = "not_assessed"  # 尚未评估: no scores yet (a new user point)
 
 
 # --------------------------------------------------------------------------------------------

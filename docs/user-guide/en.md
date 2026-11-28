@@ -141,8 +141,11 @@ orange init --name "Low-resource RAG"
 ```
 
 `orange init` creates the workspace layout (see the [README](../../README.en.md#workspace-layout))
-and a git repository for automatic snapshots (`--no-git` skips it). `--locale zh-CN` makes the
-interface, agent and paper languages Chinese for this project.
+and a git repository for automatic snapshots (`--no-git` skips it): while the server has the
+workspace open, Orange commits a snapshot after every job, direction change and edit of a research
+point (`[git] auto_commit = false` turns this off). `--locale zh-CN` makes the interface and agent
+languages Chinese for this project; the paper language stays English (`paper_language = "en"`;
+change it with `orange config set locale.paper_language zh-CN`).
 
 Open `ORANGE.md` and write down what the agents cannot infer: available compute, data you may or
 may not use, deadlines, preferred methods and terms. Orange reads this file at the start of every task.
@@ -317,7 +320,9 @@ A project runs at most one exploration at a time, and a paused one counts. Explo
 jobs: after a shutdown or a server restart they continue from the last finished step, and paid model
 calls are not repeated. If the workspace folder cannot be found when a job is recovered (for example,
 an external disk is not mounted), the job becomes "orphaned". Once the folder is back, resume it with
-`orange explore resume` or cancel it.
+`orange explore resume` or cancel it. While the folder is still missing, `orange explore orphaned`
+lists such jobs (it needs no workspace) and `orange explore orphaned --abandon JOB` gives one up; the
+web Workspaces page shows them too.
 
 ## 8. Managing research points
 
@@ -348,6 +353,7 @@ Flags in the last column: ★ pinned · ? needs your input · ‖ paused · ! fa
 ```sh
 orange point add "one-sentence idea" --hypothesis "a falsifiable hypothesis" --dataset MIRACL --paper 2401.01234
 orange point verify P0007 P0008            # several at once
+orange point verify P0007 --depth deep     # deep: a third model family re-checks it, every target is assessed
 orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
 orange point archive P0009 --reason "duplicates another project of the group"
@@ -357,12 +363,17 @@ orange point restore P0009
 - Your points go straight to the verification queue when `points.verify_mode = "auto"` (the
   default). With `manual`, they wait for `point verify`. If the hypothesis or the method is empty,
   Orange first completes the card. If key information is missing, it asks about this point only;
-  other points carry on.
+  other points carry on. Once you answer, Orange starts a verification of the point by itself when
+  no exploration is running.
+- A point with a conclusion (verified, below the bar, rejected) that is flagged "~ needs re-checking"
+  (the direction changed, or you edited point.md and ran `point sync`) can be verified again with
+  `orange point verify`; a conclusion nothing has invalidated is not re-verified.
 - Agent points that fail a gate are archived as negative memory with the reason, so they are never
   proposed again.
 
 **Editing `point.md`.** The files `point.md`, `evidence.md`, `critique.md` and `venue-fit.md` in
-`points/P0007-<slug>/` are views generated from the event log. In `point.md`, edit only the text
+`points/P0007-<slug>/` (just `points/P0013/` for titles in Chinese or other non-Latin scripts) are
+views generated from the event log. In `point.md`, edit only the text
 between the `orange:begin` and `orange:end` markers (title, problem, hypothesis, motivation,
 method), then run:
 
@@ -481,8 +492,10 @@ You can also set `ORANGE_SECRETS_BACKEND=file`, or pass keys as `ORANGE_SECRET_<
 **"An exploration is already running".** A project runs one exploration at a time, and paused and
 orphaned ones count. Check `orange explore status`, then `resume` or `cancel` it.
 
-**The exploration paused.** The status panel shows the reason. If the budget ran out, run
-`orange budget raise`, then `orange explore resume`. If you paused it, just `resume`.
+**The exploration paused.** The status panel (`orange explore status`) shows the reason. If the
+budget ran out, run `orange budget raise AMOUNT --job JOB` (without `--job` when the project budget
+ran out), then `orange explore resume`; a `resume` before the raise is refused. If you paused it,
+just `resume`.
 
 **Keep Orange's data elsewhere.** Set `ORANGE_HOME`. Workspaces can live in any folder, but avoid
 synced folders (iCloud, Dropbox …); `orange doctor` warns about them.

@@ -1,8 +1,18 @@
 """Inbox: ``GET /workspaces/{ws}/questions`` and ``POST …/questions/{qid}/answer`` (plan §5.6).
 
-After an answer is committed, :attr:`AppState.on_answer` is called with ``(ws_id, question)`` (sync
-or async); server-jobs uses it to wake the durable workflows waiting for the question. A failing
-hook never undoes the answer (it is logged; jobs re-check open questions when they resume).
+After an answer is committed:
+
+* a direction-level answer is applied at once (``DirectionService.apply_answer``): the scope
+  question selects the sub-directions it names (or is asked again when it names none), and a
+  clarification is written to ``direction/clarifications.md``;
+* :attr:`AppState.on_answer` is called with ``(ws_id, question)`` (sync or async); server-jobs uses it
+  to wake the durable workflows waiting for the question;
+* a research point whose last blocking question was answered after the job that asked it ended
+  (a verify job does not wait for point questions) gets a new verify job, unless an exploration
+  will verify it.
+
+A failing follow-up never undoes the answer (it is logged; jobs re-check open questions when they
+resume).
 """
 
 from __future__ import annotations
@@ -70,9 +80,72 @@ async def answer_question(
         expected_revision=body.revision,
     )
     try:
+        await run_in_threadpool(_apply_direction_answer, ow, question)
+    except Exception:
+        log.exception("applying the answer to %s to the direction failed", question.id)
+    try:
         result = state.on_answer(ow.id, question)
         if inspect.isawaitable(result):
             await result
     except Exception:
         log.exception("delivering the answer to %s to waiting jobs failed", question.id)
-    return question_json(question)
+    try:
+        await _reverify_point(state, ow, question)
+    except Exception as exc:
+        log.warning("cannot start the verification after answer %s: %s", question.id, str(exc)[:200])
+    return question_json(ow.questions.get(question.id))
+
+
+def _locale(ow: Any) -> str:
+    try:
+        return str(ow.workspace.config.locale.agent_language or "en")
+    except Exception:  # pragma: no cover - config always loads for an open workspace
+        return "en"
+
+
+def _apply_direction_answer(ow: Any, question: Any) -> dict[str, Any]:
+    direction = getattr(ow, "direction", None)
+    if direction is None or question.point_id:
+        return {}
+    return direction.apply_answer(question, locale=_locale(ow))
+
+
+#: An exploration in one of these states verifies queued points itself (paused / orphaned ones do
+#: once resumed).
+_EXPLORE_ACTIVE = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
+
+
+def _needs_new_verification(ow: Any, question: Any) -> str | None:
+    """The point to verify again after ``question`` was answered, or ``None``: the point waits in the
+    queue with no open blocking question, and no live job will pick it up (the asking job ended and
+    no exploration is active)."""
+    from orange_core.points import PointStatus
+
+    pid = question.point_id
+    jobs = getattr(ow, "jobs", None)
+    if not pid or jobs is None or not ow.points.exists(pid):
+        return None
+    point = ow.points.get(pid)
+    if point.status is not PointStatus.QUEUED or point.flags.needs_input or point.flags.paused:
+        return None
+    for job in jobs.list():
+        state = getattr(job.state, "value", job.state)
+        kind = getattr(job.kind, "value", job.kind)
+        if kind == "explore" and state in _EXPLORE_ACTIVE:
+            return None
+        if kind == "verify" and state in _EXPLORE_ACTIVE and pid in (job.params or {}).get("point_ids", []):
+            return None
+    return pid
+
+
+async def _reverify_point(state: Any, ow: Any, question: Any) -> None:
+    from orange_server.jobs.host import get_host
+
+    if not question.point_id or get_host() is None:
+        return
+    pid = await run_in_threadpool(_needs_new_verification, ow, question)
+    if pid is None:
+        return
+    from orange_server.jobs.runner import start_job
+
+    await start_job(state, ow, "verify", {"point_ids": [pid]})

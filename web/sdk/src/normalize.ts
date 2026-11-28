@@ -80,7 +80,7 @@ export function normalizeFlags(raw: Raw): PointFlags {
 
 function conclusionValue(v: unknown): ConclusionValue | null {
   const value = isObj(v) ? v.value : v;
-  return value === 'recommend' || value === 'doable_with_gaps' || value === 'not_recommended' ? value : null;
+  return value === 'recommend' || value === 'doable_with_gaps' || value === 'not_recommended' || value === 'not_assessed' ? value : null;
 }
 
 /** First `meets`, else first `borderline` (target order). */

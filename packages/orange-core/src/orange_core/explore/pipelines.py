@@ -88,6 +88,7 @@ __all__ = [
     "analyze_direction_pipeline",
     "dedupe_cards",
     "explore_pipeline",
+    "report_stopped_job",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
@@ -1097,6 +1098,35 @@ def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem
     return rel
 
 
+def report_stopped_job(
+    s: ExploreServices, job_id: str, *, outcome: str = "cancelled", reason: str = "user"
+) -> str | None:
+    """Report and final ``job.progress`` (phase ``done``) of an exploration that was stopped outside
+    its pipeline: the server cancels a job that waits for an answer, or is paused, by stopping its
+    run, so the pipeline's own cancel handler never runs. Not for workflows (reads the clock).
+    Returns the report path (``None`` for other job kinds)."""
+    from orange_core.clock import utcnow
+
+    if not s.jobs.exists(job_id):
+        return None
+    job = s.jobs.get(job_id)
+    if job.kind.value != "explore":
+        return None
+    payload = {
+        "outcome": outcome,
+        "reason": reason,
+        "rounds": job.rounds_completed,
+        "dropped": [],
+        "locale": s.workspace.config.locale.agent_language,
+        "finished_at": utcnow().isoformat(),
+        "kind": "explore",
+    }
+    rel = _write_report(s, job_id, payload, f"{job_id}:stopped:report:{outcome}")
+    progress = {**(job.progress or {}), **_job_counts(s, job_id), "phase": "done", "agents": [], "verdict": "done"}
+    _write_progress(s, job_id, progress, f"{job_id}:stopped:progress:{outcome}")
+    return rel
+
+
 def _cancel_job(s: ExploreServices, job_id: str, idem: str) -> None:
     _set_job_state(s, job_id, JobState.CANCELLED.value, "user", None, idem)
     try:
@@ -1269,13 +1299,17 @@ async def _guard(run: _Run, body: Any, make_result: Any) -> Any:
     except JobCancelled:
         if run.has_job:
             await run.step(f"{run.kind}:cancelled", _cancel_job, run.s, run.job_id, run.idem("cancelled"))
+            if run.kind == "explore":
+                # the points found before the cancel keep their summary
+                await _report(run, "cancelled", "user")
+            await run.progress(f"{run.kind}:cancelled", "done", verdict="done")
         return make_result("cancelled", "user")
     except (JobPaused, BudgetExceeded) as exc:
         reason = "budget" if isinstance(exc, BudgetExceeded) else "user"
         await run.set_state(f"{run.kind}:paused", JobState.PAUSED, reason)
-        await run.progress(f"{run.kind}:paused", "paused", verdict="paused")
         if run.kind == "explore" and run.has_job:
             await _report(run, "paused", reason)
+        await run.progress(f"{run.kind}:paused", "paused", verdict="paused")
         return make_result("paused", reason)
     except OrangeError as exc:
         log.warning("%s job %s failed: %s (%s)", run.kind, run.job_id, exc.code, exc.message)
@@ -1297,9 +1331,21 @@ async def _report(run: _Run, outcome: str, reason: str | None) -> str:
         "points": len(acc.points_added),
         "kind": run.kind,
     }
-    return await run.step(
+    path = await run.step(
         f"{run.kind}:report:{outcome}", _write_report, run.s, run.job_id, payload, run.idem("report", outcome)
     )
+    # the counters of the last job.progress are the report's (all attempts, verification-time archives)
+    counts = await run.step(f"{run.kind}:report:{outcome}:counts", _job_counts, run.s, run.job_id)
+    acc.added_count = int(counts["points_added"])
+    acc.dropped_count = int(counts["points_dropped"])
+    return path
+
+
+def _job_counts(s: ExploreServices, job_id: str) -> dict[str, int]:
+    from orange_core.explore.report import job_outcome_counts
+
+    counts = job_outcome_counts(s, job_id)
+    return {"points_added": counts["points_added"], "points_dropped": counts["points_dropped"]}
 
 
 # ============================================================================================
@@ -2019,7 +2065,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     acc.dropped_count += len(dups)
 
     # --- cheap novelty screen
-    await run.progress(tag, "screening", agents=[run.agent("novelty_critic", "screening", cards=len(kept))])
+    await run.progress(
+        tag, "screening", agents=[run.agent("novelty_critic", "screening", cards=len(kept))] if kept else []
+    )
     lits = await _gather(
         [
             run.step(f"{tag}:lit:{i}", _card_literature, s, list(entry["card"]["search_queries"]), CARD_WORKS)
@@ -2076,7 +2124,9 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
 
     # --- pre-verification scoring by the judge panel (paraphrased prompts)
     await run.progress(
-        tag, "scoring", agents=[run.agent("judge", "scoring", cards=len(screened), judges=len(panel))]
+        tag,
+        "scoring",
+        agents=[run.agent("judge", "scoring", cards=len(screened), judges=len(panel))] if screened else [],
     )
     judge_steps = []
     for i, entry, lit, clean, _res in screened:

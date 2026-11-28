@@ -223,7 +223,8 @@ def test_threshold_gaps_are_localized_and_deterministic(reg):
     profile = _tier(reg, "ccf-a-ai-ml-conf")
     en = threshold_gaps({"N": 3, "S": 3}, profile, locale="en")
     assert en[0] == "Novelty is 3; this target expects at least 4."
-    assert en[1] == "Not verified yet: this target expects evidence strength of at least 4."
+    # "not verified yet" was wrong for a point verified by reasoning: what is missing is evidence
+    assert en[1] == "Evidence still too weak: this target expects evidence strength of at least 4 (an experiment result)."
     assert en == threshold_gaps({Dimension.N: 3.0, Dimension.S: 3.0}, profile, locale="en")
     zh = threshold_gaps({"N": 3.25, "S": 3}, profile, locale="zh-CN")
     assert zh[0] == "新颖性为 3.25 分，该目标要求至少 4 分。"

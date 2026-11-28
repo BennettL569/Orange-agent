@@ -24,6 +24,32 @@ log = logging.getLogger(__name__)
 _CONCLUSION_SECTIONS = ("venues.", "budget.")
 
 
+class UnknownVenueTarget(ValidationFailed):
+    """``venues.targets[*].id`` names no venue / tier profile (422; ``orange venue target add``
+    refuses the same ids)."""
+
+    code = "venues.not_found"
+
+
+def _check_new_targets(ow: Any, patch: dict[str, Any]) -> None:
+    """Refuse target ids that are new in ``patch`` and name no profile. Targets already configured are
+    let through (a profile may have been removed since; re-sending the list must keep working)."""
+    venues = patch.get("venues")
+    targets = venues.get("targets") if isinstance(venues, dict) else None
+    if not isinstance(targets, list):
+        return
+    current = {str(t.id) for t in ow.workspace.config.venues.targets}
+    for i, target in enumerate(targets):
+        tid = target.get("id") if isinstance(target, dict) else target
+        if not isinstance(tid, str) or tid in current:
+            continue
+        if not ow.venues.has(tid):
+            raise UnknownVenueTarget(
+                f"there is no venue profile {tid!r}",
+                details={"id": tid, "field": f"venues.targets.{i}.id"},
+            )
+
+
 def config_json(ow: Any) -> dict[str, Any]:
     return ow.workspace.config.model_dump(mode="json")
 
@@ -59,6 +85,7 @@ def patch_project_config(
         raise ValidationFailed(
             "project.workspace_id cannot be changed", details={"key": "project.workspace_id"}
         )
+    _check_new_targets(ow, patch)
     with ow.workspace.transaction():
         new_config = patch_config(ow.workspace.config, patch)
         events = ow.workspace.save_config(new_config, actor=actor)

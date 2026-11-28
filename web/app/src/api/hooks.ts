@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIntl } from 'react-intl';
+import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
   AddPointRequest,
   AddProviderRequest,
@@ -8,6 +9,8 @@ import type {
   ConfigPatch,
   JobControl,
   JobKind,
+  JobState,
+  OrangeClient,
   PointAction,
   PointActionRequest,
   PutRoutingRequest,
@@ -122,21 +125,44 @@ export const usePointAction = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (v: {
+    mutationFn: async (v: {
       point: Pick<ResearchPoint, 'id' | 'revision'>;
       action: PointAction;
       /** Extra body fields, e.g. `select`: `{direction_confirmed, primary_venue}`. */
       extra?: Omit<PointActionRequest, 'revision'>;
-    }) => client.pointAction(ws, v.point.id, v.action, { revision: v.point.revision, ...v.extra }),
+    }) => {
+      const updated = await client.pointAction(ws, v.point.id, v.action, { revision: v.point.revision, ...v.extra });
+      // `verify` only queues the point; like `orange point verify`, start a verification job unless
+      // an exploration (which verifies queued points itself) or a verification of this point runs.
+      if (v.action === 'verify' && updated && updated.status === 'queued') await startVerification(client, ws, updated.id);
+      return updated;
+    },
     onSuccess: (updated) => {
       if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
     },
-    onSettled: () => {
+    onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      if (v.action === 'verify') void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
     },
   });
 };
+
+/** Job states in which an exploration verifies queued points by itself. */
+const EXPLORING: readonly JobState[] = ['pending', 'running', 'waiting_input'];
+
+async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: string): Promise<void> {
+  const jobs = await client.listJobs(ws);
+  const busy = jobs.some(
+    (j) =>
+      (j.kind === 'explore' && EXPLORING.includes(j.state)) ||
+      (j.kind === 'verify' &&
+        ACTIVE_JOB_STATES.includes(j.state) &&
+        Array.isArray(j.params?.point_ids) &&
+        (j.params.point_ids as unknown[]).includes(pid)),
+  );
+  if (!busy) await client.batchVerify(ws, [pid]);
+}
 
 export const useAddPoint = (ws: WorkspaceId) => {
   const client = useClient();

@@ -191,10 +191,13 @@ def test_opening_a_workspace_writes_missing_views(api: Any, tmp_path: Path) -> N
 
 def test_closing_the_workspace_stops_writing_views(state: Any, ws_id: str, ow: Any) -> None:
     assert ow._unsubscribe_views is not None
+    assert ow._unsubscribe_snapshots is not None
     workspace = ow.workspace
     subscribers = len(workspace._subscribers)
     ow.close()
-    assert ow._unsubscribe_views is None and len(workspace._subscribers) == subscribers - 1
+    # the point views and the git snapshots both stop
+    assert ow._unsubscribe_views is None and ow._unsubscribe_snapshots is None
+    assert len(workspace._subscribers) == subscribers - 2
 
 
 # --- budget by_day -----------------------------------------------------------------------------------

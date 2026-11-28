@@ -209,6 +209,22 @@ def _match_option(text: str, options: Sequence[str]) -> int | None:
     return loose[0] if len(loose) == 1 else None
 
 
+_NUMBERS_ONLY_RE = re.compile(r"^\s*\d+(?:[\s,，、;；]+\d+)*\s*$")
+
+
+def compose_option_answer(option: str, note: str) -> str:
+    """The stored answer for a chosen option plus a note: ``"<option> — <note>"`` (the form the web
+    sends itself), so every reader of ``Question.answer`` - inbox, clarifications, agent contexts -
+    sees the option. A note that already starts with the option text is kept as it is."""
+    opt = (option or "").strip()
+    text = (note or "").strip()
+    if not opt or _NUMBERS_ONLY_RE.match(text):
+        return text  # "1,3": option numbers (a multi-choice scope answer), not a note
+    if normalize_text(text).startswith(normalize_text(opt)):
+        return text
+    return f"{opt} — {text}"
+
+
 def _actor_for(name: str) -> Actor:
     """``user`` → user actor; anything else → agent actor with that role."""
     return Actor.user() if name == "user" else Actor.agent(name)
@@ -476,7 +492,8 @@ class QuestionService:
         """Answer an open question.
 
         * ``option_index`` (0-based) must be valid for the question's options; with an empty
-          ``answer`` the option text becomes the answer. An answer that names an option (exactly,
+          ``answer`` the option text becomes the answer; with a note that names no option the answer
+          is stored as ``"<option> — <note>"`` (:func:`compose_option_answer`). An answer that names an option (exactly,
           else after case / punctuation folding when that is unambiguous) selects that option; an
           answer naming a *different* option than ``option_index`` is refused (:class:`InvalidAnswer`).
         * An empty answer without an option is refused (:class:`InvalidAnswer`): blocking questions
@@ -518,6 +535,8 @@ class QuestionService:
                             "the answer names another option than option_index",
                             details={"question_id": q.id, "option_index": index, "named_option": named},
                         )
+                    if named is None:
+                        text = compose_option_answer(q.options[index], text)
             elif text and q.options:
                 index = _match_option(text, q.options)
             if not text:

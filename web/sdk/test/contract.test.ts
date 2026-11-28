@@ -38,10 +38,13 @@ function findOperation(method: string, url: string): string | null {
 const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   version: (c) => c.version(),
   createSession: (c) => c.createSession('code'),
+  deleteSession: (c) => c.deleteSession(),
   getAppConfig: (c) => c.getAppConfig(),
   patchAppConfig: (c) => c.patchAppConfig({ locale: { ui_locale: 'zh-CN' } }),
   listWorkspaces: (c) => c.listWorkspaces(),
   openWorkspace: (c) => c.openWorkspace({ path: '/x', init: false }),
+  listOrphanedJobs: (c) => c.listOrphanedJobs(),
+  decideOrphanedJob: (c) => c.decideOrphanedJob('w1', 'J0001', 'abandon'),
   getWorkspace: (c) => c.getWorkspace('w1'),
   getConfig: (c) => c.getConfig('w1'),
   patchConfig: (c) => c.patchConfig('w1', { venues: { targets: [{ id: 'ccf-a', priority: 'primary' }] } }),

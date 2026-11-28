@@ -9,7 +9,9 @@
   ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?}``. A stale
   ``revision`` is 409 ``conflict``; refusals are 409 ``point.invalid_transition`` with
   ``details.reason``. ``verify`` is ``enqueue`` (candidate) / ``request_verify`` (unverified) /
-  ``retry`` (inconclusive); a point already queued or verifying is returned unchanged.
+  ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - only while flagged
+  ``stale``, else ``details.reason = not_stale``); a point already queued or verifying is returned
+  unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
 * ``POST …/points/{pid}/sync`` — import hand edits of ``points/<id>-<slug>/point.md``.
 """
 
@@ -22,6 +24,7 @@ from fastapi import APIRouter, Body, Query, Response
 from orange_core.errors import ConflictError, ValidationFailed
 from orange_core.points import Action, InvalidTransition, PointStatus, ResearchPoint
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
+from orange_core.points.service import VERIFY_ACTIONS
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_server.routes import ActorDep, WorkspaceDep, items
@@ -30,11 +33,6 @@ from orange_server.workspaces import OpenWorkspace
 router = APIRouter(tags=["points"])
 
 POINT_ACTIONS = ("verify", "select", "archive", "restore", "pin", "unpin", "pause", "resume")
-VERIFY_ACTIONS: dict[PointStatus, Action] = {
-    PointStatus.CANDIDATE: Action.ENQUEUE,
-    PointStatus.UNVERIFIED: Action.REQUEST_VERIFY,
-    PointStatus.INCONCLUSIVE: Action.RETRY,
-}
 
 
 class AddPointRequest(BaseModel):

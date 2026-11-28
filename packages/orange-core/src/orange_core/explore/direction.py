@@ -44,6 +44,7 @@ __all__ = [
     "ITEM_CATEGORY",
     "SCOPE_STAGE",
     "ChecklistEntry",
+    "DirectionEmpty",
     "DirectionService",
     "DirectionView",
     "NoScan",
@@ -87,6 +88,12 @@ class UnknownSubdirection(ValidationFailed):
 
 class EmptySelection(ValidationFailed):
     code = "direction.empty_selection"
+
+
+class DirectionEmpty(ValidationFailed):
+    """An exploration / domain scan was asked for while there is no research direction text."""
+
+    code = "direction.empty"
 
 
 # --------------------------------------------------------------------------------------------
@@ -828,6 +835,49 @@ class DirectionService:
                 )
             )
             return q.id
+
+    def apply_answer(self, question: Question, *, locale: str) -> dict[str, Any]:
+        """Apply an answered direction-level question right away, so the direction view, the inbox
+        and ``direction/clarifications.md`` are current without waiting for an exploration's gate
+        (which applies the same answer again idempotently):
+
+        * the scan's **scope** question: record the chosen sub-directions
+          (:meth:`apply_scope_answer`); an answer naming none is kept as a note and the scope
+          question is asked again at once (:meth:`reask_question`);
+        * a **clarification** question (``direction.clarify.*`` stage): record it and rewrite
+          ``clarifications.md`` (:meth:`sync_clarifications`).
+
+        Returns ``{"selected": [...]}``, ``{"reasked": qid}``, ``{"clarified": [...]}`` or ``{}`` for
+        any other question. Idempotent per question (idempotency keys ``answer:<qid>:…``)."""
+        if question.point_id or question.answer is None:
+            return {}
+        stage = question.stage or ""
+        if stage == SCOPE_STAGE:
+            scan = self._state.scan or {}
+            if not scan.get("subdirections"):
+                return {}
+            chosen = self.apply_scope_answer(
+                question.answer,
+                question.option_index,
+                question_id=question.id,
+                idem=f"answer:{question.id}:scope",
+                locale=locale,
+            )
+            if chosen:
+                return {"selected": list(chosen)}
+            if scan.get("question_id") not in (None, question.id):
+                return {}  # an older scope question: the current one is still open
+            qid = self.reask_question(
+                "scope",
+                job_id=None,
+                locale=locale,
+                idem=f"answer:{question.id}:reask",
+                unclear_answer=question.answer,
+            )
+            return {"reasked": qid} if qid and qid != question.id else {}
+        if stage.startswith(CLARIFY_STAGE_PREFIX):
+            return {"clarified": self.sync_clarifications(locale=locale, idem_prefix=f"answer:{question.id}")}
+        return {}
 
     def sync_clarifications(self, *, locale: str, idem_prefix: str) -> list[str]:
         """Record ``direction.clarified`` for every answered clarification question not recorded yet

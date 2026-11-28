@@ -115,14 +115,14 @@ def test_get_and_patch_config(api: Any, ws_id: str, ow: Any) -> None:
         f"/api/workspaces/{ws_id}/config",
         {
             "budget": {"currency": "USD", "project_limit": 25},
-            "venues": {"targets": [{"id": "ccf-a", "priority": "primary"}]},
+            "venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]},
         },
     )
     assert patched.status_code == 200, patched.text
     body = patched.json()
     assert body["budget"]["currency"] == "USD"
     assert body["budget"]["usd_to_cny"] == 7.2  # deep merge keeps siblings
-    assert body["venues"]["targets"] == [{"id": "ccf-a", "priority": "primary"}]
+    assert body["venues"]["targets"] == [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]
     assert ow.workspace.config.budget.project_limit == 25
     assert "project_limit = 25" in (ow.workspace.root / "orange.toml").read_text(encoding="utf-8")
     # null resets to the default
@@ -202,15 +202,17 @@ def test_direction_unavailable_without_engine(
 
 
 # --- venues & budget --------------------------------------------------------------------------
-def test_venues(api: Any, ws_id: str) -> None:
-    api.patch(
-        f"/api/workspaces/{ws_id}/config",
-        {
-            "venues": {
-                "targets": [{"id": "neurips", "priority": "primary"}, {"id": "nope", "priority": "fallback"}]
-            }
-        },
-    )
+def test_venues(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    targets = [{"id": "neurips", "priority": "primary"}, {"id": "nope", "priority": "fallback"}]
+    # the API refuses a new target that names no profile ...
+    e = err(api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"targets": targets}}), 422, "venues.not_found")
+    assert e["details"]["id"] == "nope"
+    # ... but one already configured (e.g. a profile removed since) is listed, and kept on re-sends
+    from orange_core.config import patch_config
+
+    ow.workspace.save_config(patch_config(ow.workspace.config, {"venues": {"targets": targets}}))
+    again = api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"targets": targets}})
+    assert again.status_code == 200, again.text
     body = api.get(f"/api/workspaces/{ws_id}/venues").json()
     ids = {p["id"] for p in body["profiles"]}
     assert "venue/neurips" in ids and "tier/workshop-preprint" in ids
@@ -278,3 +280,12 @@ def test_budget_and_raise(api: Any, ws_id: str, ow: Any, err: Any) -> None:
         f"/api/workspaces/{ws_id}/budget/raise", {"amount": 2, "scope": "job", "scope_id": "J0001"}
     ).json()
     assert job["scope_status"]["scope"] == "job"
+
+
+def test_budget_raise_refuses_raises_that_change_nothing(api: Any, ws_id: str, ow: Any, err: Any) -> None:
+    """Regression: a raise of an unlimited project was "accepted" with no effect, and a raise for a
+    finished job suggested resuming a job that can never run again."""
+    assert ow.workspace.config.budget.project_limit is None
+    e = err(api.post(f"/api/workspaces/{ws_id}/budget/raise", {"amount": 20}), 409, "budget.no_limit")
+    assert e["details"]["scope"] == "project"
+    assert api.get(f"/api/workspaces/{ws_id}/budget").json()["limit"] is None

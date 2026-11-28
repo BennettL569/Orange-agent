@@ -124,9 +124,28 @@ def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:
                 "warnings": [w.model_dump(mode="json") for w in plan.warnings],
             }
         )
+    demo = getattr(state.settings, "runtime_mode", "real") == "demo"
+    if demo:
+        _apply_demo_routing(roles)
     resolver = state.provider_resolver
     providers = [provider_json(s) for s in resolver.list_providers(include_presets=False)]
-    return {"roles": roles, "providers": providers, "workspace": ow.id if ow is not None else None}
+    return {
+        "roles": roles,
+        "providers": providers,
+        "workspace": ow.id if ow is not None else None,
+        "demo": demo,
+    }
+
+
+def _apply_demo_routing(roles: list[dict[str, Any]]) -> None:
+    """Demo mode (``ORANGE_RUNTIME=demo``): jobs run every role on the scripted demo models whatever
+    the configured routing says; show that (``source: demo``) instead of "not set"."""
+    from orange_core.explore.demo import DEMO_MODELS
+
+    for entry in roles:
+        model = DEMO_MODELS.get(entry["role"])
+        if model is not None:
+            entry.update({"model": model, "source": "demo", "fallbacks": [], "warnings": []})
 
 
 @router.get("/models/routing")

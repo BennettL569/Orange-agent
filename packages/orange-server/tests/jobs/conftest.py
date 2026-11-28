@@ -46,12 +46,19 @@ class JobsServer:
     def state(self) -> Any:
         return self.app.state.orange
 
-    async def new_workspace(self, name: str = "ws") -> str:
+    async def new_workspace(self, name: str = "ws", *, direction: str | None = "Test research direction.") -> str:
+        """A new workspace; with ``direction`` (default) its direction text is set, because an
+        exploration or a scan without one is refused (``direction.empty``)."""
         r = await self.client.post(
             "/api/workspaces", json={"path": str(self.workspace_path / name), "init": True, "name": name}
         )
         assert r.status_code in (200, 201), r.text
-        return r.json()["id"]
+        ws_id = r.json()["id"]
+        if direction:
+            from orange_core.events import Actor
+
+            self.ows(ws_id).direction.set_text(direction, expected_revision=0, actor=Actor.user())
+        return ws_id
 
     def ows(self, ws_id: str) -> Any:
         return self.state.workspaces.get(ws_id)

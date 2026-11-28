@@ -413,6 +413,9 @@ export interface paths {
         /**
          * Raise Budget
          * @description "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards.
+         *
+         *     Refused (409) when it would change nothing: ``budget.job_finished`` for a job that has ended,
+         *     ``budget.no_limit`` for a scope without a limit (``details.scope``).
          */
         post: operations["raise_budget_api_workspaces__ws__budget_raise_post"];
         delete?: never;
