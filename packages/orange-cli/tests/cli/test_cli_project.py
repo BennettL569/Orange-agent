@@ -694,7 +694,64 @@ def test_self_update_prints_command_only(lang: str, monkeypatch: pytest.MonkeyPa
         "channel": "beta",
         "command": "sh packaging/install.sh --force --version VERSION",
         "current_version": __version__,
+        "mirror_args": [],
     }
+
+
+def _install_record(home: Path, **values: str) -> None:
+    """``runtime/install.toml`` as packaging/install.sh writes it."""
+    record = home / "runtime" / "install.toml"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    keys = ("mirror", "pypi_mirror", "python_mirror", "uv_mirror")
+    body = "".join(f'{k} = "{values.get(k, "")}"\n' for k in keys)
+    record.write_text('schema_version = 1\norange_version = "0.1.0"\n' + body, encoding="utf-8")
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_self_update_repeats_the_remembered_mirrors(
+    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    from orange_core.mirrors import PRESETS
+
+    monkeypatch.chdir(tmp_path)
+    cn = PRESETS["cn"]
+    _install_record(
+        orange_home, mirror="cn", pypi_mirror=cn.pypi_index, python_mirror=cn.python_downloads, uv_mirror="pypi"
+    )
+    result = run_cli(["self", "update", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert "sh packaging/install.sh --force --mirror cn" in result.output
+    assert t("cli.self.mirrors", lang, args="--mirror cn") in result.output
+    # a custom mirror is spelled out (quoted for the shell)
+    aliyun = "https://mirrors.aliyun.com/pypi/simple/"
+    _install_record(orange_home, pypi_mirror=aliyun)
+    data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
+    assert data["mirror_args"] == ["--pypi-mirror", aliyun]
+    assert data["command"] == f"sh packaging/install.sh --force --pypi-mirror {aliyun} --version VERSION"
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_doctor_shows_the_mirrors_in_effect(server: FakeServer, orange_home: Path, lang: str) -> None:
+    server.json("GET", "/doctor", {"checks": []})
+    data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    check = next(c for c in data["checks"] if c["id"] == "mirrors")
+    assert check["status"] == "info"
+    assert check["message"] == t("cli.doctor.msg.mirrors_none", "en")
+
+    from orange_core.mirrors import PRESETS
+
+    cn = PRESETS["cn"]
+    _install_record(orange_home, mirror="cn", pypi_mirror=cn.pypi_index, python_mirror=cn.python_downloads)
+    (orange_home / "config.toml").write_text('[mirrors]\nhf_endpoint = "https://hf.example"\n', encoding="utf-8")
+    result = run_cli(["doctor", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert t("cli.doctor.check.mirrors", lang) in out
+    assert cn.pypi_index in out and "https://hf.example" in out and cn.modelscope_endpoint in out
+    for source in ("installer", "config"):
+        assert t(f"cli.doctor.mirror.source.{source}", lang) in out
+    assert t("cli.doctor.mirror.source.preset", lang, preset="cn") in out
+    assert t("cli.doctor.summary", lang, failed=0, warned=0) in out  # information only
 
 
 def test_version_flag() -> None:

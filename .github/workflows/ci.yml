@@ -72,11 +72,12 @@ jobs:
       - name: i18n catalogs
         run: uv run --frozen python -m orange_core.i18n.check --error-codes
 
-      - name: Gate self-tests (license policy table, eval-gate decision, weekly-eval helper)
+      - name: Gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers)
         run: |
           uv run --frozen python scripts/check_licenses.py --self-test
           uv run --frozen python .github/scripts/eval_gate.py --self-test
           uv run --frozen python .github/scripts/evals_weekly.py --self-test
+          uv run --frozen python .github/scripts/install_report.py --self-test
 
       # Also judges the locked packages that are not installed on this OS (Windows-only, Python-3.11-only)
       # from PyPI metadata for the exact locked version.

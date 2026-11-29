@@ -26,7 +26,7 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | lint | `uv run --frozen ruff check .` | python | |
 | package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
 | i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
-| gate self-tests (license policy table, eval-gate decision, weekly-eval helper) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test` (`check_all.sh` does not run the last one yet) | python | D12, §5.14 |
+| gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test`, `… .github/scripts/install_report.py --self-test` (`check_all.sh` does not run the last two yet) | python | D12, §5.14 |
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
 | web install | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
@@ -187,11 +187,76 @@ after one repo-wide `ruff format` commit.
   dispatch with `live: true` also runs the `live` tests (`ORANGE_LIVE_TESTS=1`, real literature APIs,
   no LLM keys). Never scheduled against live services.
 * **`workflows/upstream-canary.yml`**: Mondays 01:41 UTC. See §4.
+* **`workflows/install-test.yml`**: the installation test of M0 P1-7 (§5.16): monthly on the 1st,
+  03:41 UTC (11:41 Beijing), and manual dispatch (inputs `size_gate`: `warn` | `fail`, `python`:
+  `managed` | `any`). It checks the two exit criteria of P1-7, **download to a finished `orange init`
+  within 10 minutes** and **a core of at most 300 MB**, on fresh hosted runners:
+  1. `build` (ubuntu-24.04): `scripts/build_release.sh` (web UI, five wheels, constraints, SHA256SUMS),
+     packed with `packaging/{install.sh,install_test.sh,measure_install.py}` into the artifact
+     `orange-install-kit` (a tarball, so LF line endings and modes reach the Windows runner unchanged).
+  2. `install` (ubuntu-24.04, macos-latest = macOS 26 arm64): only the kit, no checkout and no
+     setup-uv, as a new user would have. `packaging/install_test.sh` (packaging/README.md §6) runs
+     `install.sh --source <kit>/dist` with `HOME` under `安装测试/测试用户 张三` (Chinese characters and a
+     space), no uv on `PATH` (the installer downloads its pinned uv) and `UV_PYTHON_PREFERENCE=only-managed`
+     (uv downloads Python, as on a fresh Mac; on Ubuntu 24.04 a fresh machine would use the system
+     Python 3.12.3, so the measured time is an upper bound there), then `orange init` in
+     `我的 研究/检索增强生成`, `orange doctor`, a demo session (`ORANGE_RUNTIME=demo`: no keys, no LLM
+     calls), the web UI and `orange self update`, and measures the installed size. Fails on any failed
+     step or when download → init exceeds `MAX_SECONDS` (600). The core above `MAX_CORE_MIB` (300) is a
+     warning by default (`size_gate`), because it is known to be larger today (below). Artifact
+     `install-report-<os>` (90 days): `report.json`, `report.md`, size reports, one log per step.
+  3. `install-wsl` (windows-latest = Windows Server 2025): `Vampire/setup-wsl` installs Ubuntu-24.04 on
+     **WSL2** and the same test runs there as an unprivileged user (`tester`; root only creates it and
+     copies the report out). The step fails if the kernel is not a WSL2 kernel. `WSLENV` passes the
+     Windows paths of the kit and the report folder, translated (`/p`).
+  4. `install-mirror-cn` (ubuntu-24.04, `continue-on-error`): the same test through
+     `install.sh --mirror cn` (TUNA PyPI, npmmirror Python builds, uv wheel from TUNA). Informational:
+     its time is a warning only (limit 1800 s), because GitHub's runners are outside mainland China. It
+     shows that the mirror path works and that the mirrors hold every pin; it does not measure a
+     mainland network.
+  5. `report`: `.github/scripts/install_report.py` turns all `report.json` files into one table (job
+     summary, artifact `install-test-report`).
+
+  **WSL on GitHub's runners (checked 2026-11-28).** The Windows Server 2025 images (`windows-latest`,
+  image 20261123/20261124) list "Windows Subsystem for Linux (Default, WSLv2) 3.0.5.0" next to WSLv1,
+  and the CI of `Vampire/setup-wsl` installed Ubuntu-24.04 on WSLv2 on windows-2022, windows-2025 and
+  windows-latest in its scheduled run of 2026-11-27 (all green; also every day before). So WSL2 works
+  there, not only WSL1. Limits of this leg, compared with P1-7's "Windows 11 (WSL2)": it is Windows
+  Server 2025, not a Windows 11 desktop; the Windows side has no Chinese user profile (only the Linux
+  home inside WSL has a Chinese path: Linux user names cannot contain Chinese characters, so a Chinese
+  Windows user name only matters for files under `/mnt/c/Users/<名字>/`); a workspace on the Windows
+  drive (`/mnt/c`, the 9p file system of WSL2) is not tested (`orange doctor` warns about it as a
+  network file system, `storage.network_fs`). Mainland-China networks are not tested by any leg.
+
+  **State on 2026-11-28** (`packaging/install_test.sh` on the development Mac, macOS 27.2.1 arm64; the
+  workflow itself has not run yet, because nothing was pushed): download → init 27 s and 25 s direct,
+  53 s and 57 s with `--mirror cn` (two runs each), and after the review fixes below 39 s direct and 58 s
+  with `--mirror cn` (one run each; the direct time varies with the network); every step passed; **core
+  465.0 MiB after first use (445.6 MiB right after the installation), above the 300 MB target**;
+  footprint with the Python interpreter 532.3 MiB.
+  lancedb (152.1 MiB) and pyarrow (124.1 MiB) are 60 % of it. The proposed split (optional LanceDB
+  component, about 165 MiB core left) is in packaging/README.md §6. Make `size_gate: fail` the default
+  once it lands.
+
+  How `install_test.sh` decides that a step failed (fixed in review on 2026-11-28; regression tests in
+  `test_install_script.py`): a step function (`demo`, `web_ui`, `self_update`) runs with `set -e` and
+  stops at its first failing command (before, `step … || true` made bash ignore `set -e` there, so a
+  failure in the middle of a step went unnoticed); a step's timeout stops the whole process tree below
+  it (before, only the direct child was killed, and a grandchild such as `uv` under `install.sh` kept
+  the log pipe open, so a hung download waited for the job timeout and left no report); the demo
+  session waits for the scan and exploration jobs by the ids the server returns (`direction set`
+  starts an `analyze` job first, so the scan is J0002, not J0001: the old wait returned early and
+  `direction select` only worked because the demo scan is fast). The timeouts use `ps`, hence `procps`
+  in the WSL distribution. `packaging/smoke_test.sh` had the same J0001 wait (fixed the same way); on
+  macOS it also stopped at its content-root check with the default temporary folder (`/var` is a link
+  to `/private/var`), so it now uses the physical sandbox path.
 * **`dependabot.yml`**: monthly, grouped PR for the SHA-pinned GitHub Actions only, 7-day cooldown.
 
 Toolchain pins live in the workflow `env:` blocks: `UV_VERSION` (0.13.9) and `NODE_VERSION`
-(24.22.3), with `UV_VERSION` repeated in `nightly.yml`, `upstream-canary.yml` and
-`evals-weekly.yml`. `check_all.sh` reads them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
+(24.22.3), with `UV_VERSION` repeated in `nightly.yml`, `upstream-canary.yml`, `evals-weekly.yml` and
+`install-test.yml` (which repeats `NODE_VERSION` too). `packaging/install.sh` downloads the same uv
+(`ORANGE_UV_VERSION`, with its sha256 pinned in the script); `test_install_script.py` fails when the two
+differ. `check_all.sh` reads them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
 `^22.22.2 || >=24.15.0`; older local Node 24 releases are outside that range.
 
 Required status checks (`python (ubuntu-latest)`, `python (macos-latest)`, `web`,
@@ -335,6 +400,22 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
   resolved with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>`; annotated tags were dereferenced to
   their commit. Pinned on 2026-11-27: actions/checkout v7.0.1, astral-sh/setup-uv v10.3.3,
   actions/setup-node v7.1.0, pnpm/action-setup v6.1.1, actions/upload-artifact v7.0.2.
+  Added for `install-test.yml` on 2026-11-28, and every pin of that workflow checked again with
+  `gh api repos/<owner>/<repo>/commits/<sha>` (the commit exists), the tag ref (it resolves to that
+  commit) and the release date (all before the 2026-11-20 cutoff):
+
+  | action | tag | commit | release |
+  |---|---|---|---|
+  | actions/checkout | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` | 2026-07-20 |
+  | astral-sh/setup-uv | v10.3.3 | `68559e99cc807c1eb7e9238fd43a15bba460eec2` | 2026-10-28 |
+  | pnpm/action-setup | v6.1.1 | `73e46992e05b19abd31f2f3c20e0e7370d762115` | 2026-11-03 |
+  | actions/setup-node | v7.1.0 | `949feb2413d6458794dcd2491c4babbbce0c15c1` | 2026-10-08 |
+  | actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 2026-10-07 |
+  | actions/download-artifact (new) | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 2026-10-07 |
+  | Vampire/setup-wsl (new, Apache-2.0; annotated tag dereferenced) | v7.2.0 | `4c48163d9f981914dd8caa0fc335fe19cca5bff4` | 2026-10-14 |
+
+  download-artifact v8 fails on a digest mismatch by default (`digest-mismatch: error`), which is what
+  we want; it is used with upload-artifact v7 (same artifact backend).
 * `permissions: contents: read` at workflow level; `persist-credentials: false` on every checkout; no
   `pull_request_target`, no untrusted `${{ }}` expansion inside `run:` (values go through `env:`).
   Secrets appear only in `evals-weekly.yml` (schedule / manual dispatch, never on pull requests):
@@ -352,13 +433,18 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 
   actionlint runs shellcheck on the `run:` scripts only if `shellcheck` is on `PATH`, hence
   `--with shellcheck-py`; without it the shell checks are skipped silently. Checked again on
-  2026-11-28 with zizmor 1.33.1. The `auditor` persona adds 26 `secrets-outside-env` findings for
-  `evals-weekly.yml`, which are expected: the keys are repository secrets, as specified. To harden
+  2026-11-28 with zizmor 1.33.1 and actionlint 1.7.12, including `install-test.yml`. actionlint does not
+  shellcheck the `wsl-bash {0}` step of `install-test.yml` (not a shell it knows); that script was
+  extracted and passed `shellcheck -s bash` separately, and `packaging/install.sh` /
+  `packaging/install_test.sh` pass shellcheck too. The `auditor` persona adds 26 `secrets-outside-env`
+  findings for `evals-weekly.yml`, which are expected: the keys are repository secrets, as specified. To harden
   this, move them into a GitHub environment (e.g. `evals`) restricted to the default branch, and add
-  `environment: evals` to the job.
+  `environment: evals` to the job. It also adds one `misfeature` finding (low) for the `wsl-bash {0}`
+  shell of `install-test.yml`, which is how a step runs inside WSL; there is no well-known equivalent.
 * Helper scripts under `.github/scripts/` are stdlib-only Python: `eval_gate.py` (regression-gate
-  decision), `evals_weekly.py` (weekly eval: preflight, budget guard + baseline, report + ledger) and
-  `canary_relax_pins.py` (throwaway pin relaxation for the canary). `evals_weekly.py` talks to the
+  decision), `evals_weekly.py` (weekly eval: preflight, budget guard + baseline, report + ledger),
+  `canary_relax_pins.py` (throwaway pin relaxation for the canary) and `install_report.py` (one table
+  of the install-test reports; `--self-test` runs in the gate self-tests of `ci.yml`). `evals_weekly.py` talks to the
   GitHub REST API (`GITHUB_API_URL`) with the job token, which never follows an artifact download's
   redirect to blob storage.
 
@@ -372,5 +458,10 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 * Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
   (it is compared with the last default-branch run), or run the small sample by hand
   (`evals/README.md`).
-* Native Windows is M2 (§5.16), so there is no Windows CI leg. Python 3.11 compatibility (`requires-python >=3.11`)
+* Native Windows is M2 (§5.16), so there is no native Windows CI leg; `install-test.yml` covers Windows
+  through WSL2 only, on Windows Server 2025 (§2). Python 3.11 compatibility (`requires-python >=3.11`)
   isn't exercised; add a 3.11 leg if 3.11 support matters.
+* P1-7 gaps: no Windows 11 desktop, no Chinese Windows user profile, no workspace on `/mnt/c`, and no
+  real mainland-China network (GitHub's runners are abroad; the `--mirror cn` leg only proves the
+  mirror path). A one-off manual run on a mainland machine (`packaging/install_test.sh --mirror cn`)
+  would close the last one. The core-size criterion is not met (465 MiB on 2026-11-28; packaging/README.md §6).

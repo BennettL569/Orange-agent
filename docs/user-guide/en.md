@@ -46,6 +46,86 @@ interrupted jobs. The first time, it also starts the local server ("Starting the
 The interface language follows the project. To change it for one command, use
 `orange --lang zh-CN doctor`; for a whole session, set `ORANGE_LOCALE=zh-CN`.
 
+**Time and disk space.** On a macOS arm64 machine on 2026-11-28, going from starting the installer to a
+finished `orange init` took under a minute: 25–39 s with direct downloads (four runs), 53–58 s
+through the mainland-China mirrors (three runs). A slow network takes longer. The installation then uses about 530 MB: about 465 MB for Orange
+and its Python packages, and about 67 MB for the Python interpreter. While installing, uv also keeps a
+download cache of about 440 MB. You can remove it with `~/.orange/runtime/bin/uv cache clean`; the
+installed Orange keeps working. Chinese characters and spaces in your user name or folder names are fine.
+
+### 1.1 Mirrors (mainland China)
+
+In mainland China, one option makes the installer use mainland mirrors:
+
+```sh
+sh packaging/install.sh --mirror cn --source <dist folder or release URL>
+```
+
+`--mirror cn` switches three kinds of downloads. Each mirror was checked on 2026-11-28:
+
+| Download | Mirror |
+|---|---|
+| Python packages (PyPI) | Tsinghua University TUNA: `https://pypi.tuna.tsinghua.edu.cn/simple` |
+| Python interpreter | npmmirror: `https://registry.npmmirror.com/-/binary/python-build-standalone` |
+| uv itself | the uv wheel from that PyPI mirror |
+
+You can change just one of them. For example, to use Alibaba Cloud's PyPI mirror:
+
+```sh
+sh packaging/install.sh --mirror cn --pypi-mirror https://mirrors.aliyun.com/pypi/simple/
+```
+
+| Option | Variable | Effect |
+|---|---|---|
+| `--mirror cn` | `ORANGE_MIRROR=cn` | the mainland mirrors above |
+| `--mirror none` | `ORANGE_MIRROR=none` | no mirrors, and stop using the remembered ones |
+| `--pypi-mirror URL` | `ORANGE_PYPI_MIRROR` (uv's own `UV_DEFAULT_INDEX` or `UV_INDEX_URL` work too) | a PyPI mirror (its "simple" URL) |
+| `--python-mirror URL` | `ORANGE_PYTHON_MIRROR` (or `UV_PYTHON_INSTALL_MIRROR`) | a mirror of the Python interpreter builds |
+| `--uv-mirror URL` or `--uv-mirror pypi` | `ORANGE_UV_DOWNLOAD_URL` | where uv comes from: a mirror of its GitHub release downloads, or `pypi` (the PyPI mirror) |
+
+Good to know:
+
+- **The settings are remembered.** After a successful installation the installer saves the mirror
+  settings in `~/.orange/runtime/install.toml`. When you run it again without any mirror option (for
+  example to upgrade), it uses them again, and the upgrade command that `orange self update` prints
+  includes them. `--mirror none` stops this.
+- **Nothing is checked less.** The installer contains the SHA-256 of uv, and a download from any mirror
+  must match it. uv checks the Python interpreter against the hashes built into it, and Orange's own files
+  are checked against `SHA256SUMS`. Third-party Python packages are checked by version only
+  (`constraints.txt`), not by hash: `uv tool install` ignores hashes in constraints files (tested with uv
+  0.13.9 on 2026-11-28). So you trust the mirror you choose just as you trust PyPI.
+- **Orange's own release files** (about 1.4 MB) still come from `--source`, which is GitHub by default. If
+  GitHub is hard to reach, download the release files into a folder and install with `--source <folder>`.
+- A mirror URL with a user name or password is used for this installation only. It is never written to
+  a file, and the installer prints it as `***`.
+- A mirror only sees which public packages you download. It gets no personal data and nothing about your
+  research. Orange has no telemetry.
+
+**Mirrors for optional components.** The optional components (local embedding models, MinerU, GROBID;
+not released yet) download models from Hugging Face or ModelScope. They read `[mirrors]` in the app
+settings:
+
+```sh
+orange config set --app mirrors.hf_endpoint https://hf-mirror.com
+orange config set --app mirrors.model_source modelscope       # auto / huggingface / modelscope
+orange config show --app mirrors
+orange doctor                                                 # the "Download mirrors" row shows what is in effect and where it comes from
+```
+
+| Key | Effect |
+|---|---|
+| `mirrors.preset` | `cn`: start from the mainland mirrors; `none`: no preset, even if you installed with `--mirror cn` |
+| `mirrors.pypi_index` | PyPI mirror for installing optional components |
+| `mirrors.python_downloads` | Python interpreter mirror for optional components |
+| `mirrors.hf_endpoint` | Hugging Face endpoint, e.g. the community mirror `https://hf-mirror.com` |
+| `mirrors.modelscope_endpoint` | ModelScope endpoint (default `https://modelscope.cn`) |
+| `mirrors.model_source` | where models come from: `auto`, `huggingface` or `modelscope` |
+
+Keys you leave unset follow the installer's remembered settings. After `--mirror cn`, Hugging Face goes
+through hf-mirror.com and models come from ModelScope first. Mirror URLs cannot contain a user name or
+password, because the settings file is plain text. These settings do not change Orange's model or
+literature requests.
+
 ## 2. Demo mode: the whole flow in ten minutes
 
 Demo mode needs no API key and calls no model. Offline scripts make every "judgment" (the text is
@@ -508,7 +588,8 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
 
-You can also edit `orange.toml` directly; it is the authoritative project configuration.
+You can also edit `orange.toml` directly; it is the authoritative project configuration. Download
+mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china).
 
 ## 13. Knowledge packs and skills
 
@@ -630,7 +711,7 @@ orange server stop
 orange doctor --rebuild      # rebuild the state cache from the event log (server stopped)
 orange migrate --dry-run     # check the workspace format version
 orange export -o ~/backup/   # zip without caches, PDFs and experiment code
-orange self update           # shows how to upgrade; Orange never updates itself
+orange self update           # prints the upgrade command, with the installer's remembered mirrors; Orange never updates itself
 ```
 
 ## 16. FAQ

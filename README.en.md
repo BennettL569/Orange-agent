@@ -101,17 +101,14 @@ The default release source works once the GitHub release v0.1.0 exists, with eve
 with a dist folder, a checkout or a git URL. The installer can also be hosted on its own and run
 as `curl -LsSf <url>/install.sh | sh -s -- --source <SOURCE>`.
 
-**Mirrors** (useful in mainland China). uv reads these variables itself:
+**Mirrors** (mainland China): with `--mirror cn`, uv, the Python interpreter and the Python packages
+come from mainland mirrors (Tsinghua TUNA PyPI, npmmirror). The checksums are still checked, and the
+settings are remembered for the next upgrade. `--pypi-mirror`, `--python-mirror` and `--uv-mirror` set
+one mirror at a time. Details: [user guide §1.1](docs/user-guide/en.md#11-mirrors-mainland-china).
 
 ```sh
-export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple                          # PyPI mirror
-export UV_PYTHON_INSTALL_MIRROR=https://registry.npmmirror.com/-/binary/python-build-standalone  # Python builds
-sh packaging/install.sh --source <dist folder or checkout>
+sh packaging/install.sh --mirror cn --source <dist folder or checkout>
 ```
-
-If GitHub is slow to reach, first install uv from a PyPI mirror
-(`pip install -i https://pypi.tuna.tsinghua.edu.cn/simple uv==0.13.9`). The installer uses any uv it
-finds on `PATH`.
 
 **Updates**: Orange never updates itself in the background. To upgrade, run the installer again with
 `--force` (e.g. `sh packaging/install.sh --force --version 0.2.0`). `orange self update` only prints how.

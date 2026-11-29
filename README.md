@@ -81,16 +81,13 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 [packaging/README.md](packaging/README.md)）之后才能用；在此之前请用 `--source` 指定 dist 文件夹、源码目录或 git 地址。
 安装脚本也可以单独托管，用 `curl -LsSf <地址>/install.sh | sh -s -- --source <来源>` 一行安装。
 
-**国内网络**：安装脚本会使用 uv 自己读取的镜像变量。
+**国内网络**：加 `--mirror cn`，uv、Python 解释器和 Python 包都改从国内镜像下载（清华 TUNA PyPI、npmmirror），
+校验和照常核对；镜像设置会被记住，下次升级时沿用。也可以用 `--pypi-mirror`、`--python-mirror`、`--uv-mirror`
+单独指定。详见[使用教程 1.1 节](docs/user-guide/zh-CN.md#11-国内网络使用镜像)。
 
 ```sh
-export UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple                          # PyPI 镜像
-export UV_PYTHON_INSTALL_MIRROR=https://registry.npmmirror.com/-/binary/python-build-standalone  # Python 镜像
-sh packaging/install.sh --source <dist 文件夹或源码目录>
+sh packaging/install.sh --mirror cn --source <dist 文件夹或源码目录>
 ```
-
-如果 GitHub 访问不畅，可以先用镜像安装 uv（`pip install -i https://pypi.tuna.tsinghua.edu.cn/simple uv==0.13.9`），
-安装脚本会直接使用 PATH 里的 uv。
 
 **更新**：Orange 不会在后台自动更新。升级时带 `--force` 重新运行安装脚本（例如
 `sh packaging/install.sh --force --version 0.2.0`）。`orange self update` 只会打印升级方法。

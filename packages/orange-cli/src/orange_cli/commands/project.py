@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import webbrowser
 from pathlib import Path
@@ -510,6 +511,27 @@ def _mode_ok(path: Path, mask: int) -> bool:
         return True
 
 
+def _mirrors_check(app_config: Any, home: Path) -> dict[str, Any]:
+    """Download mirrors in effect (plan §5.16): ``[mirrors]`` of config.toml, what the installer
+    remembered, the preset. Information only: no mirror is a fine setting."""
+    from orange_core.mirrors import effective_mirrors, read_install_record
+
+    mirrors = effective_mirrors(app_config, read_install_record(home))
+    items = mirrors.items()
+    if not items:
+        return _check("mirrors", "info", msg("cli.doctor.msg.mirrors_none"))
+    lines = [
+        msg(
+            "cli.doctor.msg.mirror_item",
+            name=label(f"cli.doctor.mirror.{key}", key),
+            value=value,
+            source=msg(f"cli.doctor.mirror.source.{source}", preset=mirrors.preset or ""),
+        )
+        for key, value, source in items
+    ]
+    return _check("mirrors", "info", "\n".join(lines))
+
+
 def _local_checks(state: AppState) -> list[dict[str, Any]]:
     from orange_core.config import (
         SUPPORTED_SCHEMA_VERSION,
@@ -532,14 +554,16 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
         checks.append(_check("home", "ok", str(home)))
     if paths.server_json.exists() and not _mode_ok(paths.server_json, 0o077):
         checks.append(_check("server_json", "fail", msg("cli.doctor.msg.server_json_permissions")))
+    app_config: Any = None
     try:
-        load_app_config()
+        app_config = load_app_config()
         if paths.config_toml.exists():
             checks.append(_check("app_config", "ok", str(paths.config_toml)))
         else:
             checks.append(_check("app_config", "ok", msg("cli.doctor.msg.app_config_default")))
     except OrangeError as exc:
         checks.append(_check("app_config", "fail", localized_error(exc.code, exc.message, exc.details)))
+    checks.append(_mirrors_check(app_config, home))
     try:
         handle = state.workspace(required=False)
     except (CliError, OrangeError) as exc:
@@ -806,14 +830,27 @@ def migrate_cmd(ctx: typer.Context, dry_run: Annotated[bool, typer.Option("--dry
 @self_app.command("update", cls=LocalizedCommand)
 @cli_command
 def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")] = False) -> None:
+    from orange_core.mirrors import installer_args, read_install_record
+
     state = get_state(ctx)
-    command = UPDATE_COMMAND + (" --version VERSION" if beta else "")
-    payload = {"current_version": __version__, "channel": "beta" if beta else "stable", "command": command}
+    # the mirror settings packaging/install.sh remembered (runtime/install.toml), repeated explicitly so the
+    # command also works with a fresh copy of the installer
+    mirror_args = installer_args(read_install_record())
+    command = " ".join([UPDATE_COMMAND, *(shlex.quote(a) for a in mirror_args)])
+    command += " --version VERSION" if beta else ""
+    payload = {
+        "current_version": __version__,
+        "channel": "beta" if beta else "stable",
+        "command": command,
+        "mirror_args": mirror_args,
+    }
 
     def show() -> None:
         state.text(msg("cli.self.current", version=__version__))
         state.text(msg("cli.self.never_auto"))
         state.text(f"  {command}", style="bold cyan")
+        if mirror_args:
+            state.text(msg("cli.self.mirrors", args=" ".join(mirror_args)), style="dim")
         if beta:
             state.text(msg("cli.self.beta_hint"), style="dim")
         state.text(msg("cli.self.after_update"), style="dim")

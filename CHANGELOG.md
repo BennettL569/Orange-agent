@@ -41,6 +41,18 @@ All notable changes to Orange are listed here. The format follows
   its phase, and the ledger is reconciled with the bill per model call. Demo mode gained
   `ORANGE_DEMO_LITERATURE_LATENCY_S` and `ORANGE_DEMO_TRACE` (a JSONL trace of the simulated
   provider, with its bill).
+- **Mirrors for mainland China** (§5.16): `install.sh --mirror cn` (Tsinghua TUNA PyPI, npmmirror
+  Python builds, uv from the PyPI mirror; checked on 2026-11-28), and `--pypi-mirror`,
+  `--python-mirror`, `--uv-mirror URL|pypi`, `--mirror none`, with matching variables. The settings are
+  remembered in `~/.orange/runtime/install.toml` and reused by the next run; `orange self update`
+  prints the upgrade command with them, and `orange doctor` shows the mirrors in effect. The sha256 of
+  the pinned uv is now in the installer (GitHub tarballs and PyPI wheels), so a mirror cannot change
+  it. `[mirrors]` app settings (`preset`, `pypi_index`, `python_downloads`, `hf_endpoint`,
+  `modelscope_endpoint`, `model_source`) for the optional components, with `orange_core.mirrors`.
+- **Installation test** (M0 P1-7): `packaging/install_test.sh` installs as a new user (home under a
+  Chinese path with a space), times download → `orange init`, runs a demo session and measures the
+  installed size (`packaging/measure_install.py`). `.github/workflows/install-test.yml` runs it monthly
+  on Ubuntu 24.04, macOS arm64 and Windows + WSL2, plus an informational `--mirror cn` job.
 
 ### Changed
 
@@ -57,6 +69,17 @@ All notable changes to Orange are listed here. The format follows
   ledger (the first drill run measured 7.3 % under the bill, with 8 kills). Every execution of a
   durable call is now charged; one that never returned is charged as `interrupted` (estimated, with
   the cost of the execution that followed). After the fix the drill measures 0.000 %.
+
+- `install.sh` stopped with `unbound variable` on macOS whenever its messages were in Chinese (the
+  default for a Chinese locale): `$VAR（` made bash read the full-width parenthesis as part of the name.
+- `install.sh` created `~/.orange` with mode 0755; it is now 0700, as Orange expects (§5.17).
+
+### Known limitations
+
+- The installed core is 465 MiB (2026-11-28, macOS arm64), above the 300 MB target of §5.16;
+  lancedb and pyarrow are 276 MiB of it. A split is proposed in `packaging/README.md` §6.
+- Third-party packages are pinned by version but not hash-checked at install time (`uv tool install`
+  ignores hashes in constraint files).
 
 ## [0.1.0] — 2026-11-27
 

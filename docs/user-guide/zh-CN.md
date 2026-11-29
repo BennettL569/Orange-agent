@@ -43,6 +43,76 @@ orange doctor             # 检查安装、工作空间和本地服务
 
 界面语言默认跟随项目设置，也可以临时指定：`orange --lang zh-CN doctor`，或设置环境变量 `ORANGE_LOCALE=zh-CN`。
 
+**需要多少时间和空间。** 2026-11-28 在一台 macOS arm64 电脑上，从运行安装脚本到 `orange init` 完成用了不到一分钟
+（直连测了四次，25–39 秒；走国内镜像测了三次，53–58 秒；网络慢时会更久）。装好后约占 530 MB：Orange 和它依赖的 Python 包约 465 MB，
+Python 解释器约 67 MB。安装过程中 uv 还会留下约 440 MB 的下载缓存，可以用
+`~/.orange/runtime/bin/uv cache clean` 清掉，不影响已经装好的 Orange。用户名或文件夹名里有中文和空格都没关系。
+
+### 1.1 国内网络：使用镜像
+
+在中国大陆，加一个参数就能让安装脚本改用国内镜像：
+
+```sh
+sh packaging/install.sh --mirror cn --source <dist 文件夹或发布地址>
+```
+
+`--mirror cn` 会把三类下载都换成国内镜像（2026-11-28 检查过，都能访问）：
+
+| 下载什么 | 镜像 |
+|---|---|
+| Python 包（PyPI） | 清华大学 TUNA：`https://pypi.tuna.tsinghua.edu.cn/simple` |
+| Python 解释器 | npmmirror：`https://registry.npmmirror.com/-/binary/python-build-standalone` |
+| uv 本身 | 从上面的 PyPI 镜像下载 uv 的 wheel |
+
+也可以只换其中一处，比如改用阿里云的 PyPI 镜像：
+
+```sh
+sh packaging/install.sh --mirror cn --pypi-mirror https://mirrors.aliyun.com/pypi/simple/
+```
+
+| 参数 | 环境变量 | 作用 |
+|---|---|---|
+| `--mirror cn` | `ORANGE_MIRROR=cn` | 使用上表的国内镜像 |
+| `--mirror none` | `ORANGE_MIRROR=none` | 不用镜像，并且不再沿用记下的镜像设置 |
+| `--pypi-mirror URL` | `ORANGE_PYPI_MIRROR`（uv 自己的 `UV_DEFAULT_INDEX`、`UV_INDEX_URL` 也可以） | PyPI 镜像（以 `/simple` 结尾的地址） |
+| `--python-mirror URL` | `ORANGE_PYTHON_MIRROR`（或 `UV_PYTHON_INSTALL_MIRROR`） | Python 解释器的镜像 |
+| `--uv-mirror URL` 或 `--uv-mirror pypi` | `ORANGE_UV_DOWNLOAD_URL` | uv 从哪里下载：GitHub 发布页的镜像，或者 `pypi`（从 PyPI 镜像下载） |
+
+需要知道的几点：
+
+- **设置会被记住。** 安装成功后，镜像设置保存在 `~/.orange/runtime/install.toml`。以后不带任何镜像参数重新运行
+  安装脚本（比如升级时），会继续用这些镜像；`orange self update` 打印的升级命令里也会带上它们。加 `--mirror none`
+  就不再使用。
+- **校验照旧。** uv 的 SHA-256 写死在安装脚本里，无论从哪个镜像下载都必须对得上；Python 解释器由 uv 按它内置的哈希
+  校验；Orange 自己的文件按 `SHA256SUMS` 校验。第三方 Python 包只核对版本号（`constraints.txt`），不核对哈希：
+  `uv tool install` 会忽略约束文件里的哈希（2026-11-28 用 uv 0.13.9 实测）。所以要像信任 PyPI 一样信任你选的镜像。
+- **Orange 自己的发布文件**（约 1.4 MB）仍然从 `--source` 下载，默认是 GitHub。GitHub 访问不畅时，可以先把发布文件
+  下载到一个文件夹，再用 `--source 文件夹` 安装。
+- 带用户名或密码的镜像地址只在这次安装中使用：不会写进文件，屏幕上也只显示成 `***`。
+- 镜像只能看到你下载了哪些公开的软件包，收不到你的个人信息或研究内容。Orange 没有任何遥测。
+
+**可选组件的镜像。** 本地嵌入模型、MinerU、GROBID 等可选组件（还没有发布）需要从 Hugging Face 或 ModelScope
+下载模型。它们读取全局设置里的 `[mirrors]`：
+
+```sh
+orange config set --app mirrors.hf_endpoint https://hf-mirror.com
+orange config set --app mirrors.model_source modelscope       # auto / huggingface / modelscope
+orange config show --app mirrors
+orange doctor                                                 # “下载镜像”一行列出当前生效的镜像和它们的来源
+```
+
+| 键 | 作用 |
+|---|---|
+| `mirrors.preset` | `cn`：以国内镜像为默认值；`none`：不用预设，即使安装时用了 `--mirror cn` |
+| `mirrors.pypi_index` | 可选组件安装时用的 PyPI 镜像 |
+| `mirrors.python_downloads` | 可选组件用的 Python 解释器镜像 |
+| `mirrors.hf_endpoint` | Hugging Face 地址，例如社区维护的 `https://hf-mirror.com` |
+| `mirrors.modelscope_endpoint` | ModelScope 地址，默认 `https://modelscope.cn` |
+| `mirrors.model_source` | 模型从哪里下载：`auto`、`huggingface` 或 `modelscope` |
+
+没设置的键沿用安装脚本记下的设置；用 `--mirror cn` 安装时，Hugging Face 默认走 hf-mirror.com，模型优先从
+ModelScope 下载。镜像地址不能带用户名或密码（设置文件是明文）。这些设置不影响 Orange 调用大模型和文献检索的请求。
+
 ## 2. 演示模式：十分钟走完全流程
 
 演示模式不需要 API key，也不会调用任何模型：所有“判断”都由离线脚本给出（内容带 `[DEMO]` 标记），文献检索使用
@@ -442,7 +512,8 @@ orange config set --app locale.ui_locale zh-CN
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
 
-也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。
+也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。下载镜像（`mirrors.*`）是全局设置，见
+[1.1 国内网络：使用镜像](#11-国内网络使用镜像)。
 
 ## 13. 知识库与 Skill
 
@@ -553,7 +624,7 @@ orange server stop
 orange doctor --rebuild      # 从事件日志重建状态缓存（需要先停止服务）
 orange migrate --dry-run     # 检查工作空间格式版本
 orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码）
-orange self update           # 显示升级方法；Orange 不会自动更新
+orange self update           # 显示升级命令（带上安装时记下的镜像设置）；Orange 不会自动更新
 ```
 
 ## 16. 常见问题
