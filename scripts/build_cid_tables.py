@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build Orange's CID → Unicode tables of the Adobe character collections
-(``packages/orange-core/src/orange_core/papers/data/mapping-resources-pdf/<collection>.cidmap``; the
-format is in :mod:`orange_core.papers.cidmaps`) from Adobe's ToUnicode mapping resources for PDF.
+(``packages/orange-core/src/orange_core/pdftext/data/mapping-resources-pdf/<collection>.cidmap``; the
+format is in :mod:`orange_core.pdftext.cidmaps`) from Adobe's ToUnicode mapping resources for PDF.
 
 Source: https://github.com/adobe-type-tools/mapping-resources-pdf, tag ``20190401`` (commit
 ``a709991e67196a87af053e2c16d7a65108613a41``), ``pdf2unicode/Adobe-<Ordering>-UCS2`` (BSD-3-Clause).
@@ -35,7 +35,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "packages" / "orange-core" / "src"))
 
-from orange_core.papers.cidmaps import DATA_DIR, decode_table, encode_table  # noqa: E402
+from orange_core.pdftext.cidmaps import DATA_DIR, decode_table, encode_table  # noqa: E402
 
 UPSTREAM = "https://github.com/adobe-type-tools/mapping-resources-pdf"
 TAG = "20190401"

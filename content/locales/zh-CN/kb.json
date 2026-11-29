@@ -32,6 +32,7 @@
   "kb.problem.too_large": "{path} 超过 {max_bytes} 字节，未建立索引。",
   "kb.problem.unreadable": "无法读取 {path}。",
   "kb.problem.ingest_failed": "无法读取 {path}：{reason}。",
+  "kb.problem.partly_unreadable": "Orange 读不出 {path} 中 {glyphs} 个字形的文字（第 {pages} 页；字体：{fonts}）：PDF 没有给出 Orange 能用的 Unicode 对应关系。这些位置在索引里是“�”，检索找不到那里的内容；请在 PDF 里阅读这些页。",
   "kb.problem.embedder_missing": "{layer}索引是用嵌入模型 {model_id} 建立的，但现在没有配置该模型，因此没有更新。请配置该模型，或不带向量重建索引。",
   "kb.problem.lock_failed": "无法更新 kb.lock.json。",
   "kb.problem.builtin_tampered": "内置知识文件 {path} 与 Orange 发布的版本不一致。",

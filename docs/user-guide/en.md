@@ -656,6 +656,12 @@ orange skill add ./my-skill             # a folder with SKILL.md
 orange skill list                       # by layer: built-in, user, project
 ```
 
+PDFs set in **Chinese, Japanese or Korean fonts without a Unicode map** — such as the Fandol fonts that
+ctex uses on Linux — are read through Adobe's character tables, as PDF readers do, so the knowledge base
+indexes their real text. Glyphs Orange still cannot read (a font that gives no Unicode at all) are
+indexed as “�”, never as made-up characters, and the refresh reports the file as **partly unreadable**
+with the fonts and pages: searches cannot find what those places say, so read them in the PDF.
+
 ### 13.1 Compare PDF parsers on your own papers
 
 The knowledge base reads PDFs with a fast built-in parser (tier 0). To see how well it does on the

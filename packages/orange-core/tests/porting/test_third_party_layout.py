@@ -3,6 +3,7 @@ upstream record and a change log, and every project is indexed in ``docs/porting
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -145,3 +146,42 @@ def test_schema_folder_provenance(folder: str) -> None:
         assert _upstream_commit(project) in text or schema_file.name in (
             THIRD_PARTY / project / "UPSTREAM.md"
         ).read_text(encoding="utf-8"), schema_file.name
+
+
+# --- third-party data inside a wheel: the CID tables (orange_core/pdftext/data/mapping-resources-pdf/) --
+
+
+def test_cid_table_records_say_which_files_kept_their_bytes() -> None:
+    """The folder of the CID tables holds upstream's ``LICENSE.txt`` verbatim and Orange's own
+    ``NOTICE.md``, which names the folder it is in and the loader. A move of the folder therefore edits
+    ``NOTICE.md``: the records of the move (``CHANGES.md``, the porting note's Files row) say which files
+    kept their bytes and that ``NOTICE.md`` did not, instead of calling the whole folder unchanged."""
+    import orange_core
+    from orange_core.pdftext import cidmaps
+
+    package_root = Path(orange_core.__file__).resolve().parent.parent
+    data_dir = Path(cidmaps.DATA_DIR).resolve()
+    record = THIRD_PARTY / "mapping-resources-pdf"
+
+    license_txt = (data_dir / "LICENSE.txt").read_bytes()
+    assert license_txt == (record / "LICENSE").read_bytes()
+    assert hashlib.sha256(license_txt).hexdigest() in (record / "UPSTREAM.md").read_text(encoding="utf-8")
+
+    notice = (data_dir / "NOTICE.md").read_text(encoding="utf-8")
+    folder = data_dir.relative_to(package_root).as_posix()
+    loader = Path(cidmaps.__file__).resolve().relative_to(package_root).as_posix()
+    assert notice.splitlines()[0] == f"# Third-party data in `{folder}/`"
+    assert f"`{loader}`" in notice
+
+    changes = (record / "CHANGES.md").read_text(encoding="utf-8")
+    moved = [item for item in re.split(r"\n(?=- )", changes) if item.startswith("- Moved")]
+    files_row = [
+        line
+        for line in (PORTING_DOCS / "mapping-resources-pdf.md").read_text(encoding="utf-8").splitlines()
+        if line.startswith("| Files |")
+    ]
+    assert len(moved) == 1 and len(files_row) == 1
+    for where, text in (("CHANGES.md", " ".join(moved[0].split())), ("porting note", files_row[0])):
+        assert re.search(r"tables and `LICENSE\.txt` byte for byte", text), where
+        assert "`NOTICE.md` with its paths updated" in text, where
+        assert "unchanged" not in text, where

@@ -11,7 +11,18 @@ Loading
   extracted page by page; hyphenated line breaks are joined and line breaks inside paragraphs are
   folded (no space between two CJK characters). Encrypted PDFs are tried with an empty password and
   otherwise rejected. **Any** exception pypdf raises on a malformed file becomes a
-  :class:`~orange_core.kb.errors.KbIngestError` (one bad file never aborts a layer).
+  :class:`~orange_core.kb.errors.KbIngestError` (one bad file never aborts a layer); a page pypdf cannot
+  extract is empty (logged), the others are kept.
+* **CID-keyed fonts without ``/ToUnicode``** (XeLaTeX + ctex with the Fandol fonts, ctex's default on
+  Linux / WSL, writes Adobe-GB1 fonts with ``Identity-H`` and no ``/ToUnicode``; pypdf alone returns
+  garbage code points, some of them digits) are decoded as the review stage's visible text decodes them
+  (:mod:`orange_core.pdftext.fonts`): before pypdf extracts a page, such a font of the Adobe-GB1, -CNS1,
+  -Japan1, -Korea1 or -KR collection gets an in-memory ``/ToUnicode`` for the codes the page shows (found
+  by walking the page's content stream and its forms as pypdf reads them). What still cannot be decoded
+  (``Adobe-Identity`` fonts, encodings pypdf does not read, CIDs without text) becomes U+FFFD and is
+  reported per font with its pages (:attr:`PdfText.undecodable`, ``Document.undecodable``; the index
+  reports the file as ``partly_unreadable``). A PDF without such a font is read by pypdf untouched: its
+  text is the same, byte for byte.
 
 Every ``KbIngestError`` carries ``details["reason"]``, one of
 :data:`~orange_core.kb.model.INGEST_REASONS` (``encrypted``, ``invalid_pdf``, ``not_utf8``,
@@ -60,12 +71,15 @@ from pydantic import BaseModel, Field, model_validator
 
 from orange_core.kb.errors import KbIngestError, KbUnsupportedFile
 from orange_core.kb.model import Chunk, Document, KbLayer, MediaType
+from orange_core.pdftext.fonts import CidFonts, UndecodableFont, UndecodableTally
 
 __all__ = [
     "CHUNKER_VERSION",
+    "PDF_TEXT_VERSION",
     "SUPPORTED_SUFFIXES",
     "ChunkingOptions",
     "LoadedSource",
+    "PdfText",
     "chunk_source",
     "count_tokens",
     "extract_pdf_pages",
@@ -74,6 +88,8 @@ __all__ = [
     "is_cjk",
     "load_source",
     "media_type_for",
+    "pdf_text_changed",
+    "read_pdf",
     "sanitize_text",
     "split_markdown_sections",
 ]
@@ -82,6 +98,10 @@ log = logging.getLogger(__name__)
 
 #: Bump when chunk boundaries change; a different value makes an index ``needs_rebuild``.
 CHUNKER_VERSION = "md-heading-v2"
+#: The version of the text :func:`read_pdf` extracts, recorded per indexed PDF. A PDF indexed by an
+#: older version is read again only if this version reads it differently (:func:`pdf_text_changed`).
+#: ``cid-1``: Type 0 fonts without ``/ToUnicode`` decoded through their character collection.
+PDF_TEXT_VERSION = "cid-1"
 
 SUPPORTED_SUFFIXES: dict[str, MediaType] = {
     ".md": MediaType.MARKDOWN,
@@ -213,6 +233,8 @@ class LoadedSource:
     text: str
     title: str = ""
     pages: list[str] | None = None
+    undecodable: list[UndecodableFont] = field(default_factory=list)
+    """PDF fonts whose glyphs could not be decoded (U+FFFD in the text; :attr:`PdfText.undecodable`)."""
 
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(?P<meta>.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
@@ -260,8 +282,22 @@ def _fold_pdf_lines(page: str) -> str:
     return "\n\n".join(folded)
 
 
-def extract_pdf_pages(path: Path) -> tuple[list[str], str]:
-    """Sanitised text of every page of a PDF and the document title from its metadata ('' if none)."""
+@dataclass
+class PdfText:
+    """What :func:`read_pdf` extracts from a PDF."""
+
+    pages: list[str]
+    """Sanitised text of every page (line breaks folded)."""
+    title: str = ""
+    """The document title from the PDF metadata ('' if none)."""
+    undecodable: list[UndecodableFont] = field(default_factory=list)
+    """Fonts whose glyphs could not be decoded, with their pages: U+FFFD stands there in ``pages`` (the
+    text is incomplete)."""
+
+
+def read_pdf(path: Path) -> PdfText:
+    """The text of every page of a PDF, its title and what could not be decoded (module docstring).
+    Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``, ``encrypted``, ``invalid_pdf``)."""
     try:
         from pypdf import PdfReader
         from pypdf.errors import PyPdfError
@@ -277,10 +313,17 @@ def extract_pdf_pages(path: Path) -> tuple[list[str], str]:
             raise KbIngestError(
                 f"{path.name} is encrypted", details={"path": str(path), "reason": "encrypted"}
             )
+        # Type 0 fonts pypdf cannot decode by itself (None for most PDFs: then nothing is touched)
+        fonts = CidFonts.of(reader, len(reader.pages))
+        tally = UndecodableTally()
         pages = []
-        for page in reader.pages:
+        for number, page in enumerate(reader.pages, start=1):
+            on_page = UndecodableTally()  # counted only if the page is extracted
             try:
+                if fonts is not None:
+                    fonts.apply(fonts.collect(page, reader, tally=on_page, page_number=number))
                 raw = page.extract_text() or ""
+                tally.update(on_page)
             except Exception as exc:  # one broken page must not lose the whole document
                 log.warning("pypdf could not extract a page of %s: %s", path, exc)
                 raw = ""
@@ -302,7 +345,41 @@ def extract_pdf_pages(path: Path) -> tuple[list[str], str]:
             f"{path.name}: cannot read PDF ({kind}: {str(exc)[:200]})",
             details={"path": str(path), "reason": "invalid_pdf"},
         ) from exc
-    return pages, title
+    undecodable = tally.fonts()
+    if undecodable:
+        log.warning(
+            "%s: the text of %d glyph(s) could not be decoded (fonts: %s)",
+            path,
+            sum(f.glyphs for f in undecodable),
+            ", ".join(sorted({f.font for f in undecodable})),
+        )
+    return PdfText(pages=pages, title=title, undecodable=undecodable)
+
+
+def pdf_text_changed(path: Path, version: str | None) -> bool:
+    """Whether :func:`read_pdf` reads the PDF ``path`` differently from the PDF text ``version`` it was
+    indexed with (``None``: before :data:`PDF_TEXT_VERSION` existed, pypdf alone): it has a Type 0 font
+    that needs decoding. A quick look (the fonts of the page resources, no content stream); ``False``
+    when the file cannot be read (its index entry stays as it is)."""
+    if version == PDF_TEXT_VERSION:
+        return False
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(path.read_bytes()))
+        if reader.is_encrypted and not reader.decrypt(""):
+            return False
+        return CidFonts.of(reader, len(reader.pages)) is not None
+    except Exception as exc:
+        log.debug("cannot check the fonts of %s: %s", path, exc)
+        return False
+
+
+def extract_pdf_pages(path: Path) -> tuple[list[str], str]:
+    """Sanitised text of every page of a PDF and the document title from its metadata ('' if none)
+    (:func:`read_pdf` without the report of what could not be decoded)."""
+    pdf = read_pdf(path)
+    return pdf.pages, pdf.title
 
 
 def _first_line_title(text: str) -> str:
@@ -321,10 +398,15 @@ def load_source(path: Path) -> LoadedSource:
             f"{path.name}: unsupported file type", details={"path": str(path), "reason": "unsupported"}
         )
     if media_type is MediaType.PDF:
-        pages, title = extract_pdf_pages(path)
-        if not title:
-            title = next((_first_line_title(p) for p in pages if p.strip()), "") or path.stem
-        return LoadedSource(media_type=media_type, text="\x0c".join(pages), title=title, pages=pages)
+        pdf = read_pdf(path)
+        title = pdf.title or next((_first_line_title(p) for p in pdf.pages if p.strip()), "") or path.stem
+        return LoadedSource(
+            media_type=media_type,
+            text="\x0c".join(pdf.pages),
+            title=title,
+            pages=pdf.pages,
+            undecodable=pdf.undecodable,
+        )
     try:
         raw = path.read_bytes()
     except OSError as exc:
@@ -689,6 +771,7 @@ def ingest_file(
         content_sha256=content_sha256,
         pages=len(source.pages) if source.pages is not None else None,
         text=source.text,
+        undecodable=list(source.undecodable),
     )
     chunks = [
         Chunk(

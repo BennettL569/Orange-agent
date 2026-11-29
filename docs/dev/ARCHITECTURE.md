@@ -53,7 +53,12 @@ web/                 React + Vite + TypeScript, pnpm; built assets are served by
 content/             prompts, skills, kb-venues (venue profiles), catalog (models), locales, templates
 ```
 
-Enforced by import-linter (`uv run lint-imports`, contracts in root `pyproject.toml`).
+Enforced by import-linter (`uv run lint-imports`, contracts in root `pyproject.toml`). Inside
+orange-core, `orange_core.pdftext` (reading PDF text with pypdf where pypdf alone gets it wrong: Type 0
+fonts without `/ToUnicode` decoded through Adobe's character collections, U+FFFD and a report for the
+rest, the tables as package data) is shared by knowledge-base ingestion (`orange_core.kb.ingest`) and the
+review stage's visible text (`orange_core.papers.visible`); it imports neither, and `orange_core.kb` never
+imports `orange_core.papers` (which imports kb), both as contracts.
 `content/` is located at runtime by `orange_core.resources.content_root()` (`ORANGE_CONTENT_ROOT`
 override → installed wheel `orange_core/_content` → repo checkout `content/`).
 

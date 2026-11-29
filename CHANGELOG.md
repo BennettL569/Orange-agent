@@ -291,7 +291,7 @@ All notable changes to Orange are listed here. The format follows
   counted 13 "numbers" (DOIs below a reference heading it could not see, garbage digits). The visible
   text now gives such fonts — Adobe-GB1, Adobe-CNS1, Adobe-Japan1, Adobe-Korea1 and Adobe-KR — an
   in-memory `/ToUnicode` from Adobe's mapping resources for PDF (release `20190401`, as in TeX Live;
-  BSD-3-Clause; compact tables in `orange_core/papers/data/mapping-resources-pdf/`, 118 794 bytes, built
+  BSD-3-Clause; compact tables in `orange_core/pdftext/data/mapping-resources-pdf/`, 118 794 bytes, built
   by `scripts/build_cid_tables.py`, `third_party/mapping-resources-pdf/`), page by page; a font's own
   `/ToUnicode` is never replaced. Glyphs that still cannot be decoded (a collection without a table such
   as `Adobe-Identity`, an encoding pypdf does not read, CIDs without text) are shown as U+FFFD and listed
@@ -305,6 +305,28 @@ All notable changes to Orange are listed here. The format follows
   and `ORANGE_EVALS_CTEX_FONTSET=fandol` builds its Chinese papers in Fandol on macOS too (0 unsourced
   numbers). The license check also covers third-party data inside a wheel (a `packages/*/src/` folder
   with a license file needs its `third_party/<name>/UPSTREAM.md`).
+- **Fandol PDFs imported into the knowledge base were indexed as garbage** (`orange_core.kb.ingest`
+  docstring). Knowledge-base ingestion still called pypdf's `extract_text` alone, so the Chinese text of
+  a PDF set in Fandol (or another Adobe-GB1 / -CNS1 / -Japan1 / -Korea1 / -KR font with `Identity-H` and
+  no `/ToUnicode`) was chunked, embedded and retrieved as garbage code points, some of them digits. It now
+  decodes such fonts the way the visible text does: the decoding moved from `papers/visible.py` into the
+  shared `orange_core.pdftext` package (`fonts.py`; the tables and their `LICENSE.txt` moved with it byte
+  for byte to `orange_core/pdftext/data/mapping-resources-pdf/`, their `NOTICE.md` with its paths updated,
+  and their loader, with only its docstring updated, to `orange_core/pdftext/cidmaps.py`;
+  `orange_core.papers.cidmaps` re-exports the loader), which imports neither `kb` nor `papers`
+  (import-linter contracts, and `kb` must not import `papers`). Ingestion finds the codes each page
+  shows by walking the page's content stream and its forms as pypdf reads them, so the visible text's
+  results are unchanged. Glyphs that still cannot be decoded are indexed as U+FFFD, never as pypdf's
+  guess, and the file is reported as **partly unreadable**: `Document.undecodable` (fonts, reasons,
+  glyphs, pages), `SyncReport.partly_unreadable` and `RefreshReport.all_problems()` (`kb.problem.partly_unreadable`,
+  en + zh-CN), kept in the index meta (`IndexStatus.partly_unreadable`). PDFs without such fonts are
+  read exactly as before (136 of the 139 PDFs of the parser-bench corpus give byte-identical text; one
+  ResNet figure, in two of the files, has an `Adobe-Identity` font without `/ToUnicode` whose two glyphs
+  pypdf turned into control characters that were stripped: they are now U+FFFD and reported). A PDF
+  indexed before is read again on the next refresh only if it has such a font (a look at its fonts;
+  `IndexedDoc.pdf_text` records `kb.ingest.PDF_TEXT_VERSION`); the others are not re-embedded. Cost: a
+  253-page Fandol PDF takes 8.0 instead of 5.4 ms per page (its content streams are parsed twice);
+  other PDFs take as long as before.
 - **The recorder check missed what XeLaTeX's converter, BibTeX and biber read, and could fail open**
   (`docs/dev/WRITING.md` §6; a conformance check of the recorder rules against the code). With the
   sanitizer bypassed, a `\special{pdf:fstream …}` made xdvipdfmx — which latexmk and XeTeX ran

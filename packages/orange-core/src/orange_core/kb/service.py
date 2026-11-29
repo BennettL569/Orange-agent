@@ -170,7 +170,8 @@ class RefreshReport(BaseModel):
     problems: list[KbProblem] = Field(default_factory=list)
     """Non-fatal problems (invalid ``kbpack.toml``, oversized / unreadable files, a layer skipped
     because its embedder is not configured, builtin integrity, the lock); per-file ingestion
-    failures are in each layer's :attr:`SyncReport.failed`."""
+    failures are in each layer's :attr:`SyncReport.failed`, PDFs indexed with text that could not be
+    decoded in :attr:`SyncReport.partly_unreadable`."""
     lock_written: bool = False
 
     @property
@@ -194,8 +195,13 @@ class RefreshReport(BaseModel):
         return t("kb.refresh.summary", locale, **self.totals())
 
     def all_problems(self) -> list[KbProblem]:
-        """Scan problems followed by every layer's per-file failures."""
-        return [*self.problems, *(p for r in self.layers for p in r.failed.values())]
+        """Scan problems followed by every layer's per-file failures, then the files indexed with part of
+        their text missing (``partly_unreadable``)."""
+        return [
+            *self.problems,
+            *(p for r in self.layers for p in r.failed.values()),
+            *(p for r in self.layers for p in r.partly_unreadable.values()),
+        ]
 
     def localized_problems(self, locale: str | None = None) -> list[str]:
         """User-facing texts of :meth:`all_problems` (``kb.problem.<code>``)."""

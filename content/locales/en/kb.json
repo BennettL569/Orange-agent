@@ -32,6 +32,7 @@
   "kb.problem.too_large": "{path} is larger than {max_bytes} bytes and was not indexed.",
   "kb.problem.unreadable": "{path} cannot be read.",
   "kb.problem.ingest_failed": "Could not read {path}: {reason}.",
+  "kb.problem.partly_unreadable": "Orange could not read the text of {glyphs, plural, one {# glyph} other {# glyphs}} in {path} (page(s) {pages}; font(s): {fonts}): the PDF gives no Unicode for them that Orange can use. They are indexed as “�”, so searches cannot find what those places say; read those pages in the PDF.",
   "kb.problem.embedder_missing": "The {layer} index was built with the embedding model {model_id}, which is not configured now, so it was not refreshed. Configure that model, or rebuild the index without vectors.",
   "kb.problem.lock_failed": "kb.lock.json could not be updated.",
   "kb.problem.builtin_tampered": "The built-in knowledge file {path} differs from the version shipped with Orange.",

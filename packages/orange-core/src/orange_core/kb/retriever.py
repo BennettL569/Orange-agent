@@ -11,8 +11,12 @@ One LanceDB database per location and one current table per layer:
 
 ``chunks_<layer>.meta.json`` records the index configuration (schema version, chunker fingerprint,
 full-text backend, **embedder model id and dimensions**), the name of the current table, a random
-``index_id`` per full build and, per source file, its SHA-256 and chunk count. Re-indexing is
-incremental by content hash; a configuration difference (another embedding model, chunker, schema,
+``index_id`` per full build and, per source file, its SHA-256, chunk count, the glyphs of a PDF whose
+text could not be decoded (``partly_unreadable``) and the PDF text version
+(:data:`~orange_core.kb.ingest.PDF_TEXT_VERSION`). Re-indexing is incremental by content hash; a PDF
+indexed by an older PDF text version is read again only when the new version reads it differently (it
+has a font that version decodes, :func:`~orange_core.kb.ingest.pdf_text_changed`), the others are only
+stamped. A configuration difference (another embedding model, chunker, schema,
 backend) makes the index ``needs_rebuild`` and the next :meth:`LanceRetriever.sync` rebuilds it from
 scratch (plan §D8: "换嵌入模型会触发重建索引"). Supplying **no** embedder is not a model change: an
 index with vectors is then left alone (``sync`` raises :class:`~orange_core.kb.errors.KbEmbedderMissing`
@@ -84,8 +88,9 @@ from orange_core.clock import format_ts, utcnow
 from orange_core.kb.bm25 import BM25Index
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.files import atomic_write_text
-from orange_core.kb.ingest import ChunkingOptions, ingest_file
+from orange_core.kb.ingest import PDF_TEXT_VERSION, ChunkingOptions, ingest_file, pdf_text_changed
 from orange_core.kb.model import INGEST_REASONS, Chunk, Hit, KbLayer, KbProblem, KbProblemCode, MediaType
+from orange_core.pdftext.fonts import UndecodableFont
 from orange_core.runtime_api import Embedder
 
 if TYPE_CHECKING:
@@ -188,6 +193,11 @@ class IndexedDoc(BaseModel):
     """Why the file could not be ingested (English, for logs; kept until its content changes)."""
     error_reason: str | None = None
     """Stable reason of the failure (a ``kb.ingest.reason.<reason>`` key)."""
+    undecodable: list[UndecodableFont] = Field(default_factory=list)
+    """A PDF whose text is incomplete: the fonts whose glyphs could not be decoded, with their pages."""
+    pdf_text: str | None = None
+    """The :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` a PDF was read with (``None``: before
+    versions were recorded, or not a PDF)."""
 
 
 class IndexMeta(BaseModel):
@@ -217,6 +227,8 @@ class IndexStatus(BaseModel):
     docs: int = 0
     chunks: int = 0
     failed: int = 0
+    partly_unreadable: int = 0
+    """Indexed PDFs whose text is incomplete (glyphs that could not be decoded)."""
     fts_backend: str | None = None
     embedder_model_id: str | None = None
     embedder_missing: bool = False
@@ -239,6 +251,9 @@ class SyncReport(BaseModel):
     failed: dict[str, KbProblem] = Field(default_factory=dict)
     """Files that could not be ingested: relpath → :class:`KbProblem` (``ingest_failed`` /
     ``unreadable``; localizable)."""
+    partly_unreadable: dict[str, KbProblem] = Field(default_factory=dict)
+    """Files ingested in this sync whose text is incomplete: relpath → :class:`KbProblem`
+    (``partly_unreadable``: PDF glyphs that could not be decoded, indexed as U+FFFD)."""
     docs: int = 0
     chunks: int = 0
     rebuilt: bool = False
@@ -426,6 +441,7 @@ class LanceRetriever:
             docs=sum(1 for d in meta.docs.values() if d.error is None),
             chunks=sum(d.chunks for d in meta.docs.values()),
             failed=sum(1 for d in meta.docs.values() if d.error is not None),
+            partly_unreadable=sum(1 for d in meta.docs.values() if d.error is None and d.undecodable),
             fts_backend=meta.fts_backend,
             embedder_model_id=meta.embedder_model_id,
             needs_rebuild=bool(reasons),
@@ -615,6 +631,14 @@ class LanceRetriever:
             elif old.content_sha256 != src.content_sha256 or old.pack_id != src.pack_id:
                 report.updated.append(rel)
                 todo.append(src)
+            elif old.error is None and old.media_type is MediaType.PDF and old.pdf_text != PDF_TEXT_VERSION:
+                # read by an older PDF text version: again only if this version reads it differently
+                if await asyncio.to_thread(pdf_text_changed, src.path, old.pdf_text):
+                    report.updated.append(rel)
+                    todo.append(src)
+                else:
+                    meta.docs[rel] = old.model_copy(update={"pdf_text": PDF_TEXT_VERSION})
+                    report.unchanged += 1
             else:
                 report.unchanged += 1
 
@@ -650,7 +674,13 @@ class LanceRetriever:
                 media_type=document.media_type,
                 title=document.title,
                 chunks=len(chunks),
+                undecodable=document.undecodable,
+                pdf_text=PDF_TEXT_VERSION if document.media_type is MediaType.PDF else None,
             )
+            if document.undecodable:
+                problem = _partly_unreadable_problem(self.layer, src.relpath, document.undecodable)
+                log.warning("indexed %s with text missing: %s", src.path, problem.message)
+                report.partly_unreadable[src.relpath] = problem
             for chunk in chunks:
                 chunks_all.append(chunk)
                 rows.append(
@@ -879,6 +909,32 @@ class LanceRetriever:
             media_type=MediaType(media) if media in MediaType._value2member_map_ else None,
             matched_by=rankers,
         )
+
+
+def _page_ranges(pages: list[int]) -> str:
+    """``[1, 2, 3, 7]`` → ``"1–3, 7"``."""
+    runs: list[list[int]] = []
+    for page in sorted(set(pages)):
+        if runs and page == runs[-1][1] + 1:
+            runs[-1][1] = page
+        else:
+            runs.append([page, page])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in runs)
+
+
+def _partly_unreadable_problem(layer: KbLayer, relpath: str, fonts: list[UndecodableFont]) -> KbProblem:
+    """An indexed PDF with glyphs that could not be decoded, as a localizable problem."""
+    glyphs = sum(f.glyphs for f in fonts)
+    pages = _page_ranges([p for f in fonts for p in f.pages]) or "-"
+    names = ", ".join(sorted({f.font for f in fonts}))
+    message = f"the text of {glyphs} glyph(s) on page(s) {pages} could not be decoded (fonts: {names})"
+    return KbProblem(
+        code=KbProblemCode.PARTLY_UNREADABLE,
+        layer=layer,
+        path=relpath,
+        args={"glyphs": glyphs, "pages": pages, "fonts": names},
+        message=message[:500],
+    )
 
 
 def _ingest_problem(layer: KbLayer, relpath: str, exc: Exception) -> KbProblem:

@@ -1,4 +1,4 @@
-# Third-party data in `orange_core/papers/data/mapping-resources-pdf/`
+# Third-party data in `orange_core/pdftext/data/mapping-resources-pdf/`
 
 The `*.cidmap` files are tables of **Mapping Resources for PDF** by Adobe
 (<https://github.com/adobe-type-tools/mapping-resources-pdf>, release `20190401`, commit
@@ -7,7 +7,7 @@ The `*.cidmap` files are tables of **Mapping Resources for PDF** by Adobe
 character collections Adobe-GB1 (`Adobe-GB1-UCS2` 8.004), Adobe-CNS1 (`Adobe-CNS1-UCS2` 14.001),
 Adobe-Japan1 (`Adobe-Japan1-UCS2` 9.002), Adobe-Korea1 (`Adobe-Korea1-UCS2` 5.005) and Adobe-KR
 (`Adobe-KR-UCS2` 1.001), converted by Orange's `scripts/build_cid_tables.py` into a compact format
-(`orange_core/papers/cidmaps.py`); the mappings themselves are unchanged. Orange uses them to read the
+(`orange_core/pdftext/cidmaps.py`); the mappings themselves are unchanged. Orange uses them to read the
 text of PDF fonts of these collections that carry no `/ToUnicode` map, as PDF readers do.
 
 They are distributed under the BSD 3-Clause License of the upstream project; its text is in

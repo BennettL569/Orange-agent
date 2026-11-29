@@ -382,7 +382,7 @@ How a package is judged:
     A front-matter `license:` naming a denied license is denied. A skill with a LICENSE file but no
     `metadata.orange.source` goes to review (record where it came from).
   * A folder under `packages/*/src/` with a LICENSE*/COPYING*/NOTICE* file (third-party data shipped
-    inside a wheel, such as `orange_core/papers/data/mapping-resources-pdf/`, Adobe's CID → Unicode
+    inside a wheel, such as `orange_core/pdftext/data/mapping-resources-pdf/`, Adobe's CID → Unicode
     tables): its own LICENSE (same rules; missing means deny) and a matching
     `third_party/<folder name>/UPSTREAM.md` with the upstream commit (missing means review).
   * Any other LICENSE*/NOTICE* file under `content/` or `schemas/` (third-party data such as
@@ -419,7 +419,7 @@ override entry that the CI agent added after checking the LICENSE and `package.j
 tag; a human should confirm or delete it. Vendored/ported material (`third_party/AI-Scientist-v3`,
 `third_party/EvoSkills`, `schemas/third_party/ai-scientist-v3`, the five EvoSkills-derived skills,
 `content/catalog/NOTICE.md`) passes, including the LICENSE sha256 checks. Since 2026-11-29 also
-`third_party/mapping-resources-pdf` and the package data `orange_core/papers/data/mapping-resources-pdf`
+`third_party/mapping-resources-pdf` and the package data `orange_core/pdftext/data/mapping-resources-pdf`
 (BSD-3-Clause): 11 vendored/ported locations.
 
 ## 4. Dependency upgrade policy (§5.16, D2)

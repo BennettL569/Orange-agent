@@ -1166,7 +1166,7 @@ def collect_vendored(third_party: Path, notes: list[str]) -> list[Finding]:
     * ``schemas/third_party/<project>/``: LICENSE + a matching ``third_party/<project>/UPSTREAM.md``;
     * ``content/skills/<skill>/`` with ``metadata.orange.source``: LICENSE + matching UPSTREAM.md;
     * a folder under ``packages/<package>/src/`` holding a LICENSE*/COPYING*/NOTICE* file (third-party
-      data shipped inside a wheel, e.g. ``orange_core/papers/data/mapping-resources-pdf/``): its own
+      data shipped inside a wheel, e.g. ``orange_core/pdftext/data/mapping-resources-pdf/``): its own
       LICENSE (same rules) and a matching ``third_party/<folder name>/UPSTREAM.md`` with the commit;
     * any other LICENSE*/NOTICE* file under ``content/`` or ``schemas/`` (third-party data such as
       ``content/catalog/NOTICE.md``): its license text must be allowed.

@@ -5,11 +5,11 @@
 | Source | Mapping Resources for PDF (Adobe), https://github.com/adobe-type-tools/mapping-resources-pdf |
 | Upstream commit | `a709991e67196a87af053e2c16d7a65108613a41` (tag `20190401`, 2019-04-01), retrieved 2026-11-29 from TeX Live 2026 and checked byte for byte against a clone of the tag |
 | License | BSD-3-Clause, verified from the repository's `LICENSE.txt` at this commit ("Copyright 1990-2019 Adobe. All rights reserved."; every mapping resource carries the same text); no NOTICE file |
-| Plan | D1′ license rules (BSD: direct port); needed by the review stage (B3) and the provenance eval, which read PDF text with pypdf |
+| Plan | D1′ license rules (BSD: direct port); needed by the review stage (B3), the provenance eval and knowledge-base ingestion (§D8 layer 0), which read PDF text with pypdf |
 | Method | direct port of data: the ToUnicode mapping resources `pdf2unicode/Adobe-{GB1,CNS1,Japan1,Korea1,KR}-UCS2` converted to compact tables by `scripts/build_cid_tables.py`; the mappings are unchanged; no code copied |
 | Records | `third_party/mapping-resources-pdf/` — `LICENSE`, `UPSTREAM.md` (files + sha256), `CHANGES.md` |
-| Files | `packages/orange-core/src/orange_core/papers/data/mapping-resources-pdf/` (`<collection>.cidmap`, `LICENSE.txt` verbatim, `NOTICE.md`); format and loader in `orange_core/papers/cidmaps.py` |
-| Tests | `packages/orange-core/tests/papers/test_visible_cid.py`, `evals/tests/test_provenance.py`; `uv run --frozen python scripts/build_cid_tables.py --check` |
+| Files | `packages/orange-core/src/orange_core/pdftext/data/mapping-resources-pdf/` (`<collection>.cidmap`, `LICENSE.txt` verbatim, `NOTICE.md`; moved from `orange_core/papers/data/` on 2026-11-29: the tables and `LICENSE.txt` byte for byte, `NOTICE.md` with its paths updated); format and loader in `orange_core/pdftext/cidmaps.py`, used by `orange_core/pdftext/fonts.py` |
+| Tests | `packages/orange-core/tests/papers/test_visible_cid.py`, `packages/orange-core/tests/kb/test_ingest_cid.py`, `evals/tests/test_provenance.py`; `uv run --frozen python scripts/build_cid_tables.py --check` |
 
 ## Why
 
@@ -17,8 +17,10 @@ XeLaTeX + ctex with the Fandol fonts (ctex's default fontset on Linux / WSL) wri
 `/CIDSystemInfo` Adobe-GB1-5, encoding `Identity-H` and no `/ToUnicode`. PDF readers (Acrobat, poppler's
 `pdftotext`) find the text of such fonts through the character collection's ToUnicode mapping; pypdf
 does not and returns garbage code points, some of them Unicode digits. With these tables,
-`orange_core.papers.visible.extract_visible_text` gives such fonts an in-memory `/ToUnicode` before
-pypdf extracts a page (details: `docs/dev/WRITING.md` part 3 §2). Nothing is fetched at run time.
+`orange_core.pdftext.fonts` gives such fonts an in-memory `/ToUnicode` before pypdf extracts a page, for
+the review stage's visible text (`orange_core.papers.visible.extract_visible_text`) and for
+knowledge-base ingestion (`orange_core.kb.ingest.read_pdf`); details: `docs/dev/WRITING.md` part 3 §2.
+Nothing is fetched at run time.
 
 ## What was taken
 

@@ -35,6 +35,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from orange_core.kb.errors import KbPackInvalid
+from orange_core.pdftext.fonts import UndecodableFont
 
 __all__ = [
     "BUILTIN_MANIFEST_FILE",
@@ -214,6 +215,9 @@ class Document(BaseModel):
     """PDF page count (``None`` for text formats)."""
     text: str = ""
     """Full extracted text (pages joined with form feeds for PDFs). Not stored in the index."""
+    undecodable: list[UndecodableFont] = Field(default_factory=list)
+    """PDF fonts whose glyphs could not be decoded, with their pages (U+FFFD stands there in ``text``
+    and in the chunks): the text of the source is incomplete (:func:`orange_core.kb.ingest.read_pdf`)."""
 
 
 class Chunk(BaseModel):
@@ -268,6 +272,8 @@ class KbProblemCode(StrEnum):
     TOO_LARGE = "too_large"  # a source file over the size limit (not indexed)
     UNREADABLE = "unreadable"  # a source / pack file that cannot be read (I/O error)
     INGEST_FAILED = "ingest_failed"  # the file was read but could not be parsed (args: reason)
+    # a PDF was indexed, but the text of some glyphs could not be decoded (args: glyphs, pages, fonts)
+    PARTLY_UNREADABLE = "partly_unreadable"
     EMBEDDER_MISSING = "embedder_missing"  # index has vectors but no embedder given (args: model_id)
     LOCK_FAILED = "lock_failed"  # kb.lock.json could not be written
     BUILTIN_TAMPERED = "builtin_tampered"  # an L0 file differs from content/kb/SHA256SUMS.json
@@ -285,7 +291,8 @@ class KbProblem(BaseModel):
     """Path relative to the layer root (posix), when the problem concerns one file or pack."""
     args: dict[str, Any] = Field(default_factory=dict)
     """Code-specific values: ``reason`` (ingest_failed: a ``kb.ingest.reason.<reason>`` key),
-    ``max_bytes`` (too_large), ``model_id`` (embedder_missing)."""
+    ``max_bytes`` (too_large), ``model_id`` (embedder_missing), ``glyphs`` / ``pages`` / ``fonts``
+    (partly_unreadable: the count, the 1-based pages as ``1–3, 7``, the font names)."""
     message: str = ""
 
     def __str__(self) -> str:
