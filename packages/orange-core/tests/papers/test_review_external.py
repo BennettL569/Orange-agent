@@ -174,6 +174,30 @@ async def test_a_results_folder_inside_a_git_repository_is_ignored_by_it(workspa
     assert staged.strip() == "", staged
 
 
+async def test_text_orange_cannot_decode_reaches_no_reviewer_as_garbage(workspace: Workspace, tmp_path: Path) -> None:
+    """A manuscript whose font has no Unicode mapping Orange can use (Adobe-Identity, no /ToUnicode): the
+    reviewers get U+FFFD there instead of the code points pypdf would guess (some read as digits), and
+    the user gets a warning — no blocker."""
+    from .test_visible_cid import _pdf as _cid_pdf
+    from .test_visible_cid import _show
+
+    path = tmp_path / "manuscript.pdf"
+    path.write_bytes(_cid_pdf(b"BT /F1 12 Tf 72 720 Td (A manuscript under review) Tj ET " + _show(bytes.fromhex("00390035")),
+                              ordering="Identity", supplement=0, name="Opaque"))  # fmt: skip
+    services, capture = _services(workspace, LOCAL)
+    result = await review_external(services, path, home=tmp_path / "home")
+    [font] = result["hidden_text"]["undecodable"]
+    assert font["font"] == "Opaque-Identity-H" and font["glyphs"] == 2 and font["reason"] == "unknown_collection"
+    assert all("A manuscript under review" in c.instructions and "\ufffd\ufffd" in c.instructions for c in capture.calls)
+    assert result["blockers"] == 0
+    import json
+
+    items = json.loads(_read(Path(result["dir"]) / "review.json"))["items"]
+    [check] = [i for i in items if i["origin"] == "check"]
+    assert check["code"] == "undecodable_text_external" and check["severity"] == "minor"
+    assert "Opaque-Identity-H" in _read(Path(result["dir"]) / "review.md")
+
+
 def test_the_manuscript_language_is_detected() -> None:
     from orange_core.papers.review_external import manuscript_language
 

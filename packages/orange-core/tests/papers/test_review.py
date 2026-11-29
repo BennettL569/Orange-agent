@@ -396,6 +396,35 @@ def test_text_a_trimmed_figure_cuts_off_is_a_minor_finding_not_the_hidden_text_b
     assert found["clipped_figure"].severity == "minor"
 
 
+def test_text_orange_could_not_decode_is_a_warning_in_the_user_s_language() -> None:
+    """Glyphs of fonts without a usable Unicode mapping (``HiddenTextReport.undecodable``): the reviewers
+    saw U+FFFD there. A minor item (no blocker), worded for the own paper or someone else's manuscript,
+    and a line of review.md."""
+    undecodable = [
+        {"font": "SomeFont-Identity-H", "reason": "unknown_collection", "glyphs": 3, "pages": [1, 2]},
+        {"font": "Other", "reason": "unmapped_cid", "glyphs": 2, "pages": [2]},
+    ]
+    inputs = {"hidden": {"pieces": {}, "characters": {}, "pages_affected": [], "undecodable": undecodable}}
+    [own] = rv.check_items(inputs, language="en")
+    assert (own.code, own.severity, own.args) == (
+        "undecodable_text", "minor", {"count": 5, "fonts": "Other, SomeFont-Identity-H", "pages": "1, 2"}
+    )
+    assert "5 glyphs" in own.issue and "page(s) 1, 2" in own.issue and "�" in own.issue
+    assert "build again" in own.required_change
+    [other] = rv.check_items(inputs, language="en", external=True)
+    assert other.code == "undecodable_text_external" and other.severity == "minor"
+    assert "manuscript" in other.issue and "build" not in other.required_change
+    zh_own = rv.check_items(inputs, language="zh-CN")[0]
+    zh_other = rv.check_items(inputs, language="zh-CN", external=True)[0]
+    assert "读不出" in zh_own.issue and "重新编译" in zh_own.required_change
+    assert "稿件" in zh_other.issue and "自己阅读" in zh_other.required_change
+    assert rv.check_items({"hidden": {"undecodable": []}}, language="en") == []
+    rnd = ReviewRound(paper_id="W1", round=1, created_at="2026-11-29T00:00:00Z",
+                      hidden_text={"pieces": {}, "characters": {}, "undecodable": undecodable})  # fmt: skip
+    assert "5 glyphs in the font(s) Other, SomeFont-Identity-H" in rv.render_review_md(rnd, "en")
+    assert "字体 Other, SomeFont-Identity-H 中的 5 个字形" in rv.render_review_md(rnd, "zh-CN")
+
+
 def test_reviewer_text_cannot_carry_markdown_links_or_images() -> None:
     from orange_core.papers.review_report import render_review_report
 

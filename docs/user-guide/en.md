@@ -1060,6 +1060,12 @@ How it works and what you can rely on:
    the PDF. Text that a trimmed figure cuts off (`\includegraphics[trim=…, clip]`) is stripped too, but
    reported as a **minor** item: it is still in the PDF, yet no sign of hiding on purpose (crop the
    figure file itself if it matters).
+   **Chinese, Japanese and Korean fonts without a Unicode map** — such as the Fandol fonts that ctex
+   uses on Linux — are read through Adobe's character tables, as PDF readers do, so the reviewers get the
+   real text. Glyphs Orange still cannot read (a font that gives no Unicode at all) reach the reviewers
+   as “�”, never as made-up characters, and are reported as a **minor** item with the fonts and pages
+   (no blocker): typeset that text with a font that fontspec or ctex loads as usual. `hidden-text.json`
+   lists them under `undecodable`.
    **Your names stay with you**: every line with an author's name, e-mail address, ORCID or affiliation
    from `paper.toml` reaches the models as `[author block removed]` — in the PDF's text (usually the title
    block), and also in the sentences that cite a work, the outline's claims, the title and everything the
@@ -1126,7 +1132,9 @@ Nothing is remembered: the next run asks again. Without your confirmation a clou
 never used either.
 
 The same hidden-text stripping applies: hidden text in a submission is reported as a blocker, with a
-note that it may be an attempt to manipulate an AI-assisted review — something to tell the editor. The
+note that it may be an attempt to manipulate an AI-assisted review — something to tell the editor.
+Glyphs Orange cannot read (fonts that give no Unicode for their text) are a minor item and a warning in
+the terminal: the reviewers saw “�” there, so read those pages yourself. The
 reviewers write in the manuscript's language (English or Chinese, detected from the text), so that
 their quotes are the manuscript's own words; Orange's headings stay in your language.
 Orange searches no literature for it and writes nothing into your project: the results go only to a local

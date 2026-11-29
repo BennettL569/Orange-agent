@@ -25,7 +25,8 @@ Orange Web.
    URL, commit, date and ported files (with sha256) in `third_party/<project>/UPSTREAM.md`.
 3. Record every modification in `third_party/<project>/CHANGES.md` (Apache-2.0 §4(b)); modified files
    also say so at their top. Material that ships inside the orange-core wheel (anything under
-   `content/`) carries its own copy of the license, because `third_party/` is not packaged.
+   `content/`, and package data such as `orange_core/papers/data/mapping-resources-pdf/`) carries its own
+   copy of the license, because `third_party/` is not packaged.
 4. Port the upstream tests with the code (translate TS tests to Python); when only contracts or text
    are ported, translate the applicable test cases.
 5. Before merging: license check and the regression evaluation of plan §5.14. After changing a builtin
@@ -41,6 +42,7 @@ Methods: **direct port** (code / text / schema copied and adapted, upstream lice
 | Orange item | Source | License (verified) | Method | Milestone | Where | Note |
 |---|---|---|---|---|---|---|
 | Research skills: `idea-tournament`, `experiment-stages`, `paper-drafting`, `adversarial-self-review`, `rebuttal-planning` | EvoSkills (EvoScientist/EvoSkills @ `85ad685`) | Apache-2.0 (LICENSE file checked; no NOTICE) | direct port of skill text, adapted | M1a (Elo ranking itself M2) | `content/skills/<name>/`, `third_party/EvoSkills/` | [evoskills.md](evoskills.md) |
+| CID → Unicode tables of the Adobe character collections (Adobe-GB1, -CNS1, -Japan1, -Korea1, -KR), to read CID fonts without `/ToUnicode` (Fandol) | Adobe mapping-resources-pdf (adobe-type-tools/mapping-resources-pdf @ `a709991`, tag `20190401`, the files TeX Live ships) | BSD-3-Clause (LICENSE.txt checked; no NOTICE) | direct port of data: `pdf2unicode/*-UCS2` converted to compact tables by `scripts/build_cid_tables.py`, mappings unchanged | M1a (review stage) | `packages/orange-core/src/orange_core/papers/data/mapping-resources-pdf/`, `third_party/mapping-resources-pdf/` | [mapping-resources-pdf.md](mapping-resources-pdf.md) |
 | Contract schemas: `idea_bundle`, `target_rubrics`, `evaluation_evidence`, `claims_grounding`, `paper_review`, venue YAML | Sakana AI-Scientist-v3 (SakanaAI/AI-Scientist-v3 @ `f8ae47d`) | Apache-2.0 (LICENSE file checked; no NOTICE) | direct port of schemas (one verbatim, five restated from Python as JSON Schema); no code | M1a | `schemas/third_party/ai-scientist-v3/`, `third_party/AI-Scientist-v3/` | [ai-scientist-v3.md](ai-scientist-v3.md) |
 | Long-running round verdicts `done / continue / blocked / paused / wait`, ≤ 50 rounds, stop after idle rounds | OpenCode `/goal` (anomalyco/opencode, formerly sst/opencode) | MIT (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** | M1a | `packages/orange-core/src/orange_core/explore/pipelines.py`, `docs/dev/EXPLORE-PIPELINE.md` §2 | — |
 | Three-layer funnel (explorers → screen / scoring → verification), findings memory, UCB top-k selection (`composite/100 + c·sqrt(ln(R+1)/(1+rounds_considered))`) | DeepScientist (ResearAI/DeepScientist) | Apache-2.0 (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** | M1a | `orange_core/explore/pipelines.py` (`ucb_score`), `orange_core/config.py` (`exploration_c`), `docs/dev/EXPLORE-PIPELINE.md` §2 | — |

@@ -880,6 +880,7 @@
   "cli.paper.review_external.done": "审稿辅助结果已写入 {dir}（只在本机）。",
   "cli.paper.review_external.counts": "阻断：{blockers} · 重要：{majors} · 次要：{minors}",
   "cli.paper.review_external.hidden": "审稿前去掉了隐藏文字：{pieces} 段，另有 {characters} 个不可见字符（见 hidden-text.json）。",
+  "cli.paper.review_external.undecodable": "Orange 读不出 {count} 个字形的文字（字体：{fonts}），审稿人在这些位置看到的是“�”。请自己阅读这些页（见 hidden-text.json）。",
   "cli.paper.review_external.remote_used": "按照你的确认，这一次使用了远程模型。",
   "cli.job.kind.review": "投稿前自查",
   "cli.budget.stage.review": "投稿前自查",

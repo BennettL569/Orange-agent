@@ -1040,6 +1040,11 @@ def paper_review_external(
         chars = sum(int(v) for v in (hidden.get("characters") or {}).values())
         if pieces or chars:
             state.text(msg("cli.paper.review_external.hidden", pieces=pieces, characters=chars), style="yellow")
+        undecodable = [f for f in hidden.get("undecodable") or [] if isinstance(f, dict)]
+        glyphs = sum(int(f.get("glyphs") or 0) for f in undecodable)
+        if glyphs:  # text Orange could not decode: the reviewers saw U+FFFD there
+            fonts = ", ".join(sorted({render.s(f.get("font")) for f in undecodable}))
+            state.text(msg("cli.paper.review_external.undecodable", count=glyphs, fonts=fonts), style="yellow")
         if data.get("remote_confirmed"):
             state.text(msg("cli.paper.review_external.remote_used"), style="yellow")
 

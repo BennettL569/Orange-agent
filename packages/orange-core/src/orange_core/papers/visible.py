@@ -70,12 +70,33 @@ is tested both with and without its translation (viewers differ). After extracti
 *characters* (zero-width characters, bidirectional controls, Unicode tags, other control characters …)
 are removed with :func:`orange_core.kb.ingest.sanitize_text` and counted by kind.
 
+**CID-keyed fonts without ``/ToUnicode``** (XeLaTeX + ctex with the Fandol fonts writes Adobe-GB1-5
+fonts with ``Identity-H`` and no ``/ToUnicode``): readers find their text through the character
+collection's mapping (Adobe's ``Adobe-<Ordering>-UCS2``), pypdf does not. Before extracting, Orange
+gives every Type 0 font with an ``Identity-H`` / ``Identity-V`` encoding, no usable ``/ToUnicode`` of
+its own and the collection Adobe-GB1, -CNS1, -Japan1, -Korea1 or -KR an in-memory ``/ToUnicode`` with
+the text of the CIDs each page shows (:mod:`orange_core.papers.cidmaps`; set before pypdf extracts the
+page), as poppler and Acrobat read it. A font's own ``/ToUnicode`` (a CMap stream with mappings, or ``/Identity-H``) is never
+replaced, and a font whose codes pypdf decodes itself (a predefined CMap it knows, ``-UCS2-`` /
+``-UTF16-`` CMaps, the ``Adobe-UCS`` collection) is left alone. What still cannot be decoded — a Type 0
+font without ``/ToUnicode`` in another collection (``Adobe-Identity``: CIDs are glyph numbers) or with an
+encoding pypdf does not read, and CIDs the collection's table has no text for — is shown as U+FFFD (never
+the code points pypdf would guess, which can look like letters or digits) and reported
+(:class:`UndecodableFont`): the text is incomplete there. pypdf decodes the string of a Type 0 font as
+UTF-16 before it looks the codes up, so a code 0xD800–0xDBFF directly followed by one 0xDC00–0xDFFF
+(glyph numbers of a large ``Adobe-Identity`` font reach them) would be one character beyond the BMP
+that no two-byte entry maps: the in-memory map also maps every such pair the page shows, and a hidden
+glyph removed between two such codes leaves them in two strings.
+
 The report (:class:`HiddenTextReport`) says what was stripped: pieces and glyphs per reason, characters
-per kind, the pages, and short samples of the hidden text for the user (never for a model).
+per kind, the pages, and short samples of the hidden text for the user (never for a model); and which
+fonts' glyphs could not be decoded (``undecodable``).
 
 Known limits: strokes are not paints (a very wide stroke over text is not seen); glyphs of ordinary
 fonts are paints only when large (their outline is unknown); text covered by an annotation's appearance
-is kept (pypdf does not extract annotations); a Type 0 font is read as two bytes per code; a form XObject
+is kept (pypdf does not extract annotations); a Type 0 font is read as two bytes per code; a font's own
+``/ToUnicode`` is used as it is (codes it does not map are not completed from the collection, as poppler
+would; two adjacent codes pypdf reads as one character, see above, show pypdf's guess); a simple font (Type 1, TrueType, Type 3) is decoded by pypdf alone; a form XObject
 painted both visibly and invisibly is treated as hidden in both places; a clip path or cover built to
 pass exactly through the test points of a glyph is not seen; glyphs that draw nothing or draw a solid
 block (an embedded font with empty or filled outlines, a Type 3 glyph procedure that paints nothing)
@@ -86,6 +107,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import logging
 import math
 import re
@@ -97,6 +119,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from orange_core.papers.cidmaps import cid_map, collection_of
 from orange_core.papers.errors import PdfUnreadable
 
 __all__ = [
@@ -109,8 +132,10 @@ __all__ = [
     "MAX_PDF_BYTES",
     "MIN_FONT_PT",
     "MIN_WIDTH_PT",
+    "UNDECODABLE_REASONS",
     "HiddenSample",
     "HiddenTextReport",
+    "UndecodableFont",
     "VisibleText",
     "blocking_pieces",
     "extract_visible_text",
@@ -167,6 +192,11 @@ HIDDEN_REASONS: tuple[str, ...] = (
 FIGURE_REASONS: tuple[str, ...] = ("clipped_figure",)
 #: The reasons of the ``hidden_text`` blocker.
 BLOCKING_REASONS: tuple[str, ...] = tuple(r for r in HIDDEN_REASONS if r not in FIGURE_REASONS)
+#: Why the text of a font's glyphs is unknown (:class:`UndecodableFont`): a Type 0 font without
+#: ``/ToUnicode`` in a character collection Orange has no table for (``Adobe-Identity``: the CIDs are
+#: glyph numbers), with an encoding pypdf does not read (an embedded CMap, a predefined CMap it does not
+#: know), or CIDs the collection's table has no text for.
+UNDECODABLE_REASONS: tuple[str, ...] = ("unknown_collection", "unsupported_encoding", "unmapped_cid")
 
 
 def blocking_pieces(pieces: dict[str, int] | None) -> int:
@@ -205,8 +235,26 @@ class HiddenSample(BaseModel):
     text: str
 
 
+class UndecodableFont(BaseModel):
+    """Glyphs of one font whose text Orange could not decode (U+FFFD in the extracted text)."""
+
+    font: str
+    """The font's ``/BaseFont`` without its subset tag."""
+    reason: str
+    """One of :data:`UNDECODABLE_REASONS`."""
+    collection: str = ""
+    """``Registry-Ordering-Supplement`` of the font's ``/CIDSystemInfo`` (empty when it has none)."""
+    encoding: str = ""
+    """The font's ``/Encoding`` (a CMap name, or ``embedded CMap``)."""
+    glyphs: int = 0
+    """Glyphs of the extracted text in this font that could not be decoded."""
+    pages: list[int] = Field(default_factory=list)
+    """1-based pages that show them."""
+
+
 class HiddenTextReport(BaseModel):
-    """What :func:`extract_visible_text` left out (shown to the user, never to a reviewer)."""
+    """What :func:`extract_visible_text` left out (shown to the user, never to a reviewer), and what it
+    could not decode."""
 
     pages: int = 0
     pieces: dict[str, int] = Field(default_factory=dict)
@@ -220,10 +268,17 @@ class HiddenTextReport(BaseModel):
     """1-based pages with hidden text."""
     samples: list[HiddenSample] = Field(default_factory=list)
     """The hidden text, per page and reason, cut at a few hundred characters."""
+    undecodable: list[UndecodableFont] = Field(default_factory=list)
+    """Fonts whose glyphs in the extracted text could not be decoded (U+FFFD there): the text is
+    incomplete, and checks that read it (numbers, quotes) must not trust those places."""
 
     @property
     def stripped(self) -> bool:
         return bool(self.pieces or self.characters)
+
+    @property
+    def undecodable_glyphs(self) -> int:
+        return sum(f.glyphs for f in self.undecodable)
 
     @property
     def total_pieces(self) -> int:
@@ -514,6 +569,107 @@ def _numbers(value: Any) -> list[float] | None:
 
 
 _STANDARD_MATRIX: Matrix = (0.001, 0.0, 0.0, 0.001, 0.0, 0.0)
+#: Predefined CMaps (ISO 32000-2 Table 116) whose codes pypdf decodes itself with a codec — the names of
+#: pypdf's own table (``pypdf._cmap._predefined_cmap``; a test keeps the two in step) other than the
+#: ``Identity`` ones. Every ``-UCS2-`` / ``-UTF16-`` CMap is decodable too: its codes are UTF-16.
+_PYPDF_CMAPS = frozenset({
+    "/GB-EUC-H", "/GB-EUC-V", "/GBpc-EUC-H", "/GBpc-EUC-V", "/GBK-EUC-H", "/GBK-EUC-V", "/GBK2K-H", "/GBK2K-V",
+    "/ETen-B5-H", "/ETen-B5-V", "/ETenms-B5-H", "/ETenms-B5-V", "/90ms-RKSJ-H", "/90ms-RKSJ-V",
+    "/UniCNS-UTF16-H", "/UniCNS-UTF16-V", "/UniGB-UTF16-H", "/UniGB-UTF16-V", "/UniJIS-UTF16-H",
+    "/UniJIS-UTF16-V",
+})  # fmt: skip
+_IDENTITY_CMAPS = ("/Identity-H", "/Identity-V")
+_REPLACEMENT = "\ufffd"
+
+
+def _is_high(code: int) -> bool:
+    return 0xD800 <= code <= 0xDBFF
+
+
+def _is_low(code: int) -> bool:
+    return 0xDC00 <= code <= 0xDFFF
+
+
+def _surrogate_pairs(codes: list[int]) -> set[tuple[int, int]]:
+    """The adjacent two-byte codes of one string that pypdf reads as one character: it decodes the
+    string of a Type 0 font as UTF-16-BE before it looks its characters up in the ``/ToUnicode``, so a
+    code 0xD800\u20130xDBFF directly followed by a code 0xDC00\u20130xDFFF becomes one character beyond the BMP,
+    which no two-byte entry maps (pypdf would keep it: its guess, possibly a digit such as U+1D7D7).
+    Greedy from the left, as the decoder: a low code has one predecessor, so the pairs never overlap."""
+    return {(a, b) for a, b in itertools.pairwise(codes) if _is_high(a) and _is_low(b)}
+
+
+@dataclass(frozen=True)
+class _Decoding:
+    """How the text of a Type 0 font's glyphs is found where pypdf alone would get it wrong
+    (:func:`_cid_decoding`)."""
+
+    font: str
+    """``/BaseFont`` without its subset tag (the report)."""
+    collection: str = ""
+    """Orange gives the font a ``/ToUnicode`` from this collection's table (:func:`cid_map`)."""
+    reason: str = ""
+    """Not decodable at all (:data:`UNDECODABLE_REASONS`): every glyph is U+FFFD."""
+    system: str = ""
+    """``Registry-Ordering-Supplement`` as the font gives it."""
+    encoding: str = ""
+
+
+def _text_value(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("latin-1")
+    return str(value) if value is not None else ""
+
+
+def _own_to_unicode(font_dict: Any) -> bool:
+    """Whether the font has a ``/ToUnicode`` pypdf uses: a CMap stream with mappings, or an ``/Identity…``
+    name (its codes are Unicode). Such a mapping is never replaced."""
+    raw = _get(font_dict, "/ToUnicode")
+    if raw is None:
+        return False
+    if isinstance(raw, str):
+        return str(raw).startswith("/Identity")
+    try:
+        data = raw.get_data()
+    except Exception:
+        return False
+    return isinstance(data, bytes) and (b"beginbfchar" in data or b"beginbfrange" in data)
+
+
+def _cid_decoding(font_dict: Any) -> _Decoding | None:
+    """What Orange does for the text of a font (module docstring). ``None``: nothing — not a Type 0
+    font, or pypdf finds the text itself (the font's own ``/ToUnicode``, an encoding pypdf decodes, the
+    ``Adobe-UCS`` collection, whose CIDs are Unicode)."""
+    if font_dict is None or str(_get(font_dict, "/Subtype") or "") != "/Type0" or _own_to_unicode(font_dict):
+        return None
+    try:
+        return _decoding_of(font_dict)
+    except Exception as exc:  # a font Orange cannot analyse: pypdf reads it as it is
+        log.debug("font not analysed: %s", exc)
+        return None
+
+
+def _decoding_of(font_dict: Any) -> _Decoding | None:
+    name = str(_get(font_dict, "/BaseFont") or "").removeprefix("/")
+    name = (name[7:] if re.match(r"[A-Z]{6}\+", name) else name)[:120] or "?"
+    descendants = _get(font_dict, "/DescendantFonts")
+    desc = _deref(descendants[0]) if isinstance(descendants, list) and descendants else None
+    info = _get(desc, "/CIDSystemInfo")
+    registry, ordering = _text_value(_get(info, "/Registry")), _text_value(_get(info, "/Ordering"))
+    system = f"{registry}-{ordering}-{int(_num(_get(info, '/Supplement'), 0))}" if registry or ordering else ""
+    raw = _get(font_dict, "/Encoding")
+    named = isinstance(raw, str)
+    encoding = str(raw).removeprefix("/") if named else ("embedded CMap" if raw is not None else "")
+    if named and str(raw) in _IDENTITY_CMAPS:
+        if (registry, ordering) == ("Adobe", "UCS"):
+            return None
+        collection = collection_of(registry, ordering)
+        if collection is not None and cid_map(collection) is not None:
+            return _Decoding(name, collection=collection, system=system, encoding=encoding)
+        return _Decoding(name, reason="unknown_collection", system=system, encoding=encoding)
+    if named and (str(raw) in _PYPDF_CMAPS or "-UCS2-" in str(raw) or "-UTF16-" in str(raw)):
+        return None
+    return _Decoding(name, reason="unsupported_encoding", system=system, encoding=encoding)
 
 
 @dataclass(frozen=True)
@@ -537,6 +693,8 @@ class _Font:
     """Type 3: code → glyph procedure (``/CharProcs`` through ``/Encoding /Differences``)."""
     resources: Any = None
     """Type 3: the resources of its glyph procedures."""
+    decoding: _Decoding | None = None
+    """A Type 0 font whose text Orange decodes, or cannot decode (:func:`_cid_decoding`)."""
 
     def width(self, code: int) -> float:
         return self.widths.get(code, self.default)
@@ -629,7 +787,8 @@ def _font(font_dict: Any) -> _Font:
         widths, default = _cid_widths(desc)
         encoding = _get(font_dict, "/Encoding")
         vertical = isinstance(encoding, str) and str(encoding).endswith("-V")
-        return _Font(two_byte=True, widths=widths, default=default, vertical=vertical)
+        return _Font(two_byte=True, widths=widths, default=default, vertical=vertical,
+                     decoding=_cid_decoding(font_dict))  # fmt: skip
     matrix = _STANDARD_MATRIX
     bbox: Box | None = None
     em = 1000.0
@@ -1268,6 +1427,9 @@ class _Piece:
     """Partly hidden: the reason per glyph."""
     forced: str | None = None
     """A reason fixed when the piece was recorded (``unreadable``)."""
+    undecodable: list[bool] | None = None
+    """Per glyph: its text cannot be decoded (``decoding`` says why); ``None``: every glyph decodes."""
+    decoding: _Decoding | None = None
 
     def hidden_reasons(self) -> list[str]:
         """The reason of every hidden glyph (for the report)."""
@@ -1430,6 +1592,11 @@ class _PageScan:
         self.unscanned: set[tuple[str, int]] = set()
         self.rasters: dict[Any, _Raster | None] = {}
         self.procs: dict[tuple[str, int], list[tuple[Any, bytes]] | None] = {}
+        self.cids: dict[str, set[int]] = {}
+        """Codes the page shows in fonts Orange decodes: per collection, and under ``""`` those of fonts it
+        cannot decode (:func:`_decoder`)."""
+        self.pairs: dict[str, set[tuple[int, int]]] = {}
+        """The same per key: the pairs of codes pypdf reads as one character (:func:`_surrogate_pairs`)."""
 
     def unreadable(self, key: tuple[str, int], op: int) -> None:
         self.seq += 1
@@ -1849,9 +2016,11 @@ class _PageScan:
         blank = [step == 1 and code == 32 for code in codes]
         if gs.render >= 4:  # a clipping render mode: the glyphs become the clip at ET
             text_clip.extend(p for q in quads for p in q)
+        undecodable = self._decodable(font.decoding, codes)
         self.pieces.append(
             _Piece(key, op, elem, seq, len(codes), quads, height, width, replace(gs), oc, blank=blank,
-                   advances=advances, step=step, figure=figure, spread=spread)
+                   advances=advances, step=step, figure=figure, spread=spread, undecodable=undecodable,
+                   decoding=font.decoding if undecodable is not None else None)
         )  # fmt: skip
         inked = gs.render in (0, 1, 2, 4, 5, 6) and not oc
         if inked and font.procs:
@@ -1867,6 +2036,22 @@ class _PageScan:
         if font.vertical:
             return _mul((1.0, 0.0, 0.0, 1.0, 0.0, y), tm)
         return _mul((1.0, 0.0, 0.0, 1.0, x, 0.0), tm)
+
+    def _decodable(self, decoding: _Decoding | None, codes: list[int]) -> list[bool] | None:
+        """Record the codes of a font Orange decodes (or cannot decode); per glyph whether its text
+        stays unknown (``None``: every glyph decodes)."""
+        if decoding is None or not codes:
+            return None
+        key = decoding.collection  # "" for the fonts Orange cannot decode
+        self.cids.setdefault(key, set()).update(codes)
+        pairs = _surrogate_pairs(codes)
+        if pairs:
+            self.pairs.setdefault(key, set()).update(pairs)
+        if key:
+            table = cid_map(key)
+            flags = [table is None or (table.get(code) or _REPLACEMENT) == _REPLACEMENT for code in codes]
+            return flags if any(flags) else None
+        return [True] * len(codes)
 
     def _glyph_procs(
         self, codes: list[int], font: _Font, base: Matrix, m0: Matrix, gs: _GState, resources: Any, depth: int,
@@ -2195,7 +2380,9 @@ def _decisions(scans: list[_PageScan]) -> Decisions:
 
 def _keep_string(item: Any, decision: Any, keep: Callable[[str | None], bool]) -> tuple[list[Any], bool]:
     """What of a string operand is shown: ``(TJ array elements, changed)``. A partly hidden string
-    becomes its kept glyph runs, each dropped run replaced by its displacement."""
+    becomes its kept glyph runs, each dropped run replaced by its displacement. Two-byte codes that a
+    dropped glyph without displacement separated are never joined into a pair pypdf would read as one
+    character (:func:`_surrogate_pairs`): they stay two strings."""
     from pypdf.generic import ByteStringObject, FloatObject
 
     if decision is _MISSING:
@@ -2207,6 +2394,7 @@ def _keep_string(item: Any, decision: Any, keep: Callable[[str | None], bool]) -
     parts: list[Any] = []
     run = b""
     skipped = 0.0
+    dropped = False
     for k, reason in enumerate(decision.reasons):
         glyph = data[k * step : (k + 1) * step]
         if keep(reason):
@@ -2216,9 +2404,15 @@ def _keep_string(item: Any, decision: Any, keep: Callable[[str | None], bool]) -
                     run = b""
                 parts.append(FloatObject(-skipped))
                 skipped = 0.0
+            elif (dropped and step == 2 and len(run) >= 2 and len(glyph) == 2
+                  and _is_high(int.from_bytes(run[-2:], "big")) and _is_low(int.from_bytes(glyph, "big"))):
+                parts.append(ByteStringObject(run))  # no offset: a 0 could read as a word gap
+                run = b""
+            dropped = False
             run += glyph
         else:
             skipped += decision.advances[k] if k < len(decision.advances) else 0.0
+            dropped = True
     if run:
         parts.append(ByteStringObject(run))
     if not any(_is_string(p) for p in parts):
@@ -2383,12 +2577,149 @@ def _apply(reader: Any, decisions: Decisions, keep: Callable[[str | None], bool]
             todo.append(used)
 
 
-def _extract(reader: Any, pages: int) -> list[str]:
+def _fonts_of(reader: Any, pages: int) -> Iterator[Any]:
+    """Every font dictionary the first ``pages`` pages can show text in, once: the ``/Font`` and
+    ExtGState ``/Font`` entries of the pages' resources and of the forms they paint (after
+    :func:`_apply`, the resources Orange interpreted each form with)."""
+    todo: list[Any] = [_get(page, "/Resources") for i, page in enumerate(reader.pages) if i < pages]
+    seen: set[int] = set()
+    alive: list[Any] = []  # keeps what was walked alive, so the ids stay unique
+    while todo:
+        resources = todo.pop()
+        if resources is None or not hasattr(resources, "keys") or id(resources) in seen:
+            continue
+        seen.add(id(resources))
+        alive.append(resources)
+        found: list[Any] = []
+        fonts = _get(resources, "/Font")
+        for name in list(fonts.keys()) if hasattr(fonts, "keys") else []:
+            found.append(_get(fonts, name))
+        states = _get(resources, "/ExtGState")
+        for name in list(states.keys()) if hasattr(states, "keys") else []:
+            entry = _get(_get(states, name), "/Font")
+            if isinstance(entry, list) and entry:
+                found.append(_deref(entry[0]))
+        for font in found:
+            if font is not None and hasattr(font, "keys") and id(font) not in seen:
+                seen.add(id(font))
+                alive.append(font)
+                yield font
+        xobjects = _get(resources, "/XObject")
+        for name in list(xobjects.keys()) if hasattr(xobjects, "keys") else []:
+            obj = _get(xobjects, name)
+            if str(_get(obj, "/Subtype") or "") == "/Form":
+                todo.append(_get(obj, "/Resources"))
+
+
+def _to_unicode_stream(entries: list[tuple[bytes, str]]) -> Any:
+    """A ToUnicode CMap with ``entries`` (source bytes → text) as ``bfchar`` lines: two-byte codes, and the
+    four bytes of a pair of codes pypdf reads as one character (:func:`_surrogate_pairs`; pypdf keys its
+    map by the UTF-16 decoding of each source, so such an entry is found, and it is only ever read in
+    memory, by pypdf)."""
+    from pypdf.generic import DecodedStreamObject
+
+    lines = [b"/CIDInit /ProcSet findresource begin", b"12 dict begin", b"begincmap",
+             b"/CMapName /Orange-CID-UCS2 def", b"/CMapType 2 def", b"1 begincodespacerange", b"<0000> <FFFF>",
+             b"endcodespacerange"]  # fmt: skip
+    for start in range(0, len(entries), 100):
+        chunk = entries[start : start + 100]
+        lines.append(b"%d beginbfchar" % len(chunk))
+        lines += [b"<%s> <%s>" % (source.hex().upper().encode(),
+                                  text.encode("utf-16-be", "surrogatepass").hex().upper().encode())
+                  for source, text in chunk]  # fmt: skip
+        lines.append(b"endbfchar")
+    lines += [b"endcmap", b"CMapName currentdict /CMap defineresource pop", b"end", b"end"]
+    stream = DecodedStreamObject()
+    stream.set_data(b"\n".join(lines) + b"\n")
+    return stream
+
+
+def _decoder(reader: Any, scans: list[_PageScan]) -> Callable[[int], None] | None:
+    """What runs before pypdf extracts page ``i`` (``None``: nothing to do). Every Type 0 font that needs
+    one (:func:`_cid_decoding`, decided once, before anything changes) gets an in-memory ``/ToUnicode``
+    for the codes page ``i`` shows (:attr:`_PageScan.cids`, the forms it paints included): a font of a
+    known collection the text of its CIDs (U+FFFD where the table has none), a font Orange cannot decode
+    U+FFFD for every code — never the code points pypdf would guess; each pair of codes pypdf would read
+    as one character (:attr:`_PageScan.pairs`) the text of both codes. Per page, so that pypdf, which
+    reads the ``/ToUnicode`` of every font of a page anew, parses only what the page shows; a font the
+    page shows nothing of gets its own entry back. A font's own ``/ToUnicode`` is never replaced
+    (:func:`_own_to_unicode`)."""
+    from pypdf.generic import NameObject
+
+    if not any(scan.cids for scan in scans):
+        return None
+    fonts: list[tuple[Any, _Decoding, Any]] = []
+    for font in _fonts_of(reader, len(scans)):
+        decoding = _cid_decoding(font)
+        if decoding is not None and hasattr(font, "raw_get"):
+            fonts.append((font, decoding, font.raw_get("/ToUnicode") if "/ToUnicode" in font else None))
+    if not fonts:
+        return None
+
+    def prepare(index: int) -> None:
+        cids = scans[index].cids if index < len(scans) else {}
+        pairs = scans[index].pairs if index < len(scans) else {}
+        streams: dict[str, Any] = {}
+        for font, decoding, original in fonts:
+            key = decoding.collection  # "" for the fonts Orange cannot decode
+            codes = cids.get(key)
+            try:
+                if codes:
+                    if key not in streams:
+                        table = cid_map(key) if key else None
+
+                        def text(code: int, table: Any = table) -> str:
+                            return (table.get(code) if table is not None else None) or _REPLACEMENT
+
+                        entries = [(code.to_bytes(2, "big"), text(code)) for code in sorted(codes)]
+                        entries += [(a.to_bytes(2, "big") + b.to_bytes(2, "big"), text(a) + text(b))
+                                    for a, b in sorted(pairs.get(key, ()))]  # fmt: skip
+                        streams[key] = _to_unicode_stream(entries)
+                    font[NameObject("/ToUnicode")] = streams[key]
+                elif original is not None:
+                    font[NameObject("/ToUnicode")] = original
+                else:
+                    font.pop("/ToUnicode", None)
+            except Exception as exc:  # a font dictionary pypdf will not change: pypdf reads it as it is
+                log.debug("no /ToUnicode for %s: %s", decoding.font, exc)
+
+    return prepare
+
+
+def _undecodable_of(scans: list[_PageScan], keep: Callable[[str | None], bool]) -> list[UndecodableFont]:
+    """Per font and reason, the extracted glyphs (those ``keep`` accepts) whose text is unknown."""
+    acc: dict[tuple[str, str], tuple[_Decoding, list[int], set[int]]] = {}
+    for scan in scans:
+        for piece in scan.pieces:
+            flags, decoding = piece.undecodable, piece.decoding
+            if not flags or decoding is None:
+                continue
+            reasons = piece.mixed.reasons if piece.mixed is not None else None
+            count = 0
+            for k, bad in enumerate(flags):
+                reason = reasons[k] if reasons is not None and k < len(reasons) else piece.reason
+                if bad and keep(reason):
+                    count += 1
+            if count:
+                why = decoding.reason or "unmapped_cid"
+                slot = acc.setdefault((decoding.font, why), (decoding, [0], set()))
+                slot[1][0] += count
+                slot[2].add(scan.page_index + 1)
+    return [
+        UndecodableFont(font=font, reason=why, collection=d.system, encoding=d.encoding, glyphs=n[0],
+                        pages=sorted(pages))
+        for (font, why), (d, n, pages) in sorted(acc.items())
+    ]  # fmt: skip
+
+
+def _extract(reader: Any, pages: int, prepare: Callable[[int], None] | None = None) -> list[str]:
     out: list[str] = []
     for i, page in enumerate(reader.pages):
         if i >= pages:
             break
         try:
+            if prepare is not None:
+                prepare(i)
             out.append(page.extract_text() or "")
         except Exception as exc:  # one broken page must not lose the whole document
             log.warning("pypdf could not extract page %d: %s", i + 1, exc)
@@ -2443,8 +2774,13 @@ def _iter_hidden(scans: list[_PageScan]) -> Iterator[_Piece]:
                 yield piece
 
 
-def extract_visible_text(source: Path | bytes, *, max_pages: int = MAX_PAGES) -> VisibleText:
+def extract_visible_text(
+    source: Path | bytes, *, max_pages: int = MAX_PAGES, include_hidden: bool = False
+) -> VisibleText:
     """The visible text of the PDF ``source`` (a path or its bytes) and what was stripped.
+
+    ``include_hidden``: the text of the hidden glyphs too (the report still says what is hidden), for a
+    check that must see every number a PDF carries (the provenance eval) — never for a reviewer.
 
     Raises :class:`~orange_core.papers.errors.PdfUnreadable` (``details.reason``: ``not_found``,
     ``not_a_file``, ``too_large``, ``too_many_pages``, ``encrypted``, ``invalid_pdf``)."""
@@ -2472,8 +2808,9 @@ def extract_visible_text(source: Path | bytes, *, max_pages: int = MAX_PAGES) ->
             )
         scans = _scan_pages(reader, count)
         decisions = _decisions(scans)
-        _apply(reader, decisions, lambda reason: reason is None, count)
-        raw_pages = _extract(reader, count)
+        keep: Callable[[str | None], bool] = (lambda _r: True) if include_hidden else (lambda r: r is None)
+        _apply(reader, decisions, keep, count)
+        raw_pages = _extract(reader, count, _decoder(reader, scans))
         report = HiddenTextReport(pages=count)
         pieces: Counter[str] = Counter()
         glyphs: Counter[str] = Counter()
@@ -2490,7 +2827,8 @@ def extract_visible_text(source: Path | bytes, *, max_pages: int = MAX_PAGES) ->
         report.pieces = dict(sorted(pieces.items()))
         report.glyphs = dict(sorted(glyphs.items()))
         report.pages_affected = sorted(affected)
-        report.samples = _samples_of(data, decisions, set(glyphs), count)
+        report.samples = _samples_of(data, decisions, set(glyphs), count, scans)
+        report.undecodable = _undecodable_of(scans, keep)
     except PdfUnreadable:
         raise
     except Exception as exc:
@@ -2504,8 +2842,11 @@ def extract_visible_text(source: Path | bytes, *, max_pages: int = MAX_PAGES) ->
     return VisibleText(pages=pages, report=report, pdf_sha256=hashlib.sha256(data).hexdigest())
 
 
-def _samples_of(data: bytes, decisions: Decisions, reasons: set[str], count: int) -> list[HiddenSample]:
-    """The hidden text per reason and page (one fresh parse of the PDF per reason that occurred)."""
+def _samples_of(
+    data: bytes, decisions: Decisions, reasons: set[str], count: int, scans: list[_PageScan]
+) -> list[HiddenSample]:
+    """The hidden text per reason and page (one fresh parse of the PDF per reason that occurred; CID
+    fonts decoded as in the visible text)."""
     from orange_core.kb.ingest import sanitize_text
 
     samples: list[HiddenSample] = []
@@ -2515,7 +2856,7 @@ def _samples_of(data: bytes, decisions: Decisions, reasons: set[str], count: int
         try:
             reader = _open(data)
             _apply(reader, decisions, lambda r, want=reason: r == want, count)
-            texts = _extract(reader, count)
+            texts = _extract(reader, count, _decoder(reader, scans))
         except Exception as exc:
             log.debug("hidden-text sample (%s) failed: %s", reason, exc)
             continue

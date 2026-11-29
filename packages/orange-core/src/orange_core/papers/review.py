@@ -423,7 +423,8 @@ def check_items(
     :mod:`orange_core.papers.reviewing`); ``issue`` / ``required_change`` are written in ``language``
     (catalog ``papers.review.check.<code>`` / ``.fix``). ``failed``: the reviewers whose call failed
     (``{role, error}``): each is a blocker, a round without it is no complete self-check. ``external``:
-    someone else's manuscript (the wording of ``hidden_text`` and ``reviewer_failed`` differs)."""
+    someone else's manuscript (the wording of ``hidden_text``, ``undecodable_text`` and ``reviewer_failed``
+    differs)."""
     found: list[dict[str, Any]] = []
     suffix = "_external" if external else ""
     for f in failed:
@@ -442,6 +443,13 @@ def check_items(
         found.append(_check("clipped_figure", "minor", count=figure, pages=pages or "-"))
     if characters:
         found.append(_check("invisible_characters", "minor", count=characters))
+    undecodable = [f for f in hidden.get("undecodable") or [] if isinstance(f, Mapping)]
+    glyphs = sum(int(f.get("glyphs") or 0) for f in undecodable)
+    if glyphs:  # text Orange could not decode: the reviewers saw U+FFFD there (no blocker)
+        fonts = ", ".join(sorted({str(f.get("font") or "?") for f in undecodable}))
+        where = sorted({int(p) for f in undecodable for p in f.get("pages") or [] if str(p).isdigit()})
+        found.append(_check("undecodable_text" + suffix, "minor", count=glyphs, fonts=fonts,
+                            pages=", ".join(str(p) for p in where) or "-"))  # fmt: skip
     for c in inputs.get("citation_findings") or []:
         code = str(c.get("code"))
         src = f"src:{c.get('file')}:{c.get('line')}"
@@ -602,6 +610,11 @@ def render_review_md(rnd: ReviewRound, locale: str, *, title: str = "") -> str:
     chars = int(sum((hidden.get("characters") or {}).values()))
     lines.append(r("hidden", pieces=pieces, characters=chars))
     lines.append("")
+    undecodable = [f for f in hidden.get("undecodable") or [] if isinstance(f, dict)]
+    glyphs = sum(int(f.get("glyphs") or 0) for f in undecodable)
+    if glyphs:
+        fonts = ", ".join(sorted({str(f.get("font") or "?") for f in undecodable}))
+        lines += [r("undecodable", count=glyphs, fonts=_md(fonts)), ""]
     for role in ("methods", "citations"):
         info = rnd.reviewers.get(role) or {}
         if not info:

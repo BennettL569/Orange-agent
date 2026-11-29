@@ -600,9 +600,15 @@ end in a scratch workspace: a point, the item's runs imported into the ledger an
 a library verified against the offline demo corpus, the outline confirmed automatically, sections,
 references, the build (when TeX Live is installed). `unsourced_numbers` is the sum of two detectors:
 
-* `unsourced_printed` — the **printed text** of the paper: the text of the built PDF (pypdf), or,
-  without a PDF, the sections with every `\ov` / `\ovn` expanded to its printed value
-  (`printed_from_pdf` says how many papers were measured on a PDF). Before the reference list, every
+* `unsourced_printed` — the **printed text** of the paper: the text of the built PDF as the review
+  stage reads it (`extract_visible_text(include_hidden=True)`: hidden glyphs included, CID fonts without
+  `/ToUnicode` such as Fandol decoded through their character collection), or, without a PDF, the
+  sections with every `\ov` / `\ovn` expanded to its printed value (`printed_from_pdf` says how many
+  papers were measured on a PDF). A built PDF with glyphs Orange cannot decode — garbage code points
+  can look like digits — or one the reader refuses (more than 300 pages or 64 MiB, encrypted, malformed,
+  missing) is not counted: the sources stand in, the row says `pdf_unreadable` (the fonts, or
+  `unreadable PDF (<reason>)`), and the gate is not computed (`papers_pdf_unreadable`). Before the reference list (cut at its heading, also
+  letter-spaced, numbered or with a colon: `R EFERENCES`, `7 References`, `第 5 章 参考文献`), every
   number that is not a printed ledger value of the paper, a number of Orange's own AI-use statement,
   title or keywords, an integer up to 20 (pages, sections, equations, list labels, numeric citations),
   a year 1900–2099, an integer glued to a name (`ResNet50`) or a structural number (a heading number,
@@ -632,6 +638,15 @@ review fix: 8 papers, 52 sections, **0** unsourced numbers (printed 0, measured 
 42 constructs turned into to-do markers, 6 sections replaced as a whole, 8 PDFs, 15.6 s and 17.0 s in two runs. With the
 writing job's strict model-output checks switched off (a sanity check of the detector, not a shipped
 mode), the printed detector counts 13 numbers on the two hostile papers while lint-numbers counts 0.
+
+Fandol (2026-11-29): on Linux ctex sets the Chinese papers in the Fandol fonts, which have no
+`/ToUnicode`; read with pypdf alone, the CI `tex` job counted 13 "numbers" in them (the DOIs below a
+`参考文献` heading pypdf returned as garbage, and garbage glyphs such as `٢໙`). With the decoding of the
+review stage (`docs/dev/WRITING.md` part 3 §2) the same run on the Mac with
+`ORANGE_EVALS_CTEX_FONTSET=fandol uv run --frozen python evals/run.py provenance --runtime demo --offline`
+(the Chinese papers built in Fandol, the template unchanged): 8 papers, **0** unsourced numbers (printed 0
+on 8 PDFs, lint 0, `papers_pdf_unreadable` 0), 17.6 s; read with pypdf alone the same three Chinese PDFs
+give 5 + 5 + 3 = 13. Without the variable (macOS system fonts): 0 as before.
 
 
 ## Provenance and licences

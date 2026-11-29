@@ -880,6 +880,7 @@
   "cli.paper.review_external.done": "Review aid written to {dir} (only on this computer).",
   "cli.paper.review_external.counts": "Blockers: {blockers} · major: {majors} · minor: {minors}",
   "cli.paper.review_external.hidden": "Hidden text was stripped before the review: {pieces, plural, one {# piece} other {# pieces}}, {characters, plural, one {# invisible character} other {# invisible characters}} (see hidden-text.json).",
+  "cli.paper.review_external.undecodable": "Orange could not read the text of {count, plural, one {# glyph} other {# glyphs}} (font(s): {fonts}); the reviewers saw “�” there. Read those pages yourself (see hidden-text.json).",
   "cli.paper.review_external.remote_used": "Remote models were used for this run, as you confirmed.",
   "cli.job.kind.review": "Self-check",
   "cli.budget.stage.review": "Pre-submission self-check",

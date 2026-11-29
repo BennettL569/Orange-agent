@@ -16,8 +16,9 @@ Sources
   * Web: ``pnpm --dir web -r licenses list --json`` (needs ``pnpm install`` first); the
     ``--prod`` listing marks runtime packages.
   * Vendored / ported material (``--only vendored``; included with python and all): ``third_party/``,
-    ``schemas/third_party/``, ported skills in ``content/skills/`` and any other LICENSE/NOTICE file
-    under ``content/`` or ``schemas/`` (plan D1'; see collect_vendored).
+    ``schemas/third_party/``, ported skills in ``content/skills/``, package folders under
+    ``packages/*/src/`` with a LICENSE/NOTICE file (data shipped in a wheel) and any other LICENSE/NOTICE
+    file under ``content/`` or ``schemas/`` (plan D1'; see collect_vendored).
 
 Verdicts per package: allow / review / deny (see ALLOWED, REVIEW_RULES, DENY_RULES and
 FREEFORM_RULES below). An SPDX ``OR`` takes the best branch, ``AND`` the worst; free-form strings are
@@ -1164,6 +1165,9 @@ def collect_vendored(third_party: Path, notes: list[str]) -> list[Finding]:
     * ``third_party/<project>/``: LICENSE + UPSTREAM.md (full commit; LICENSE sha256 if recorded);
     * ``schemas/third_party/<project>/``: LICENSE + a matching ``third_party/<project>/UPSTREAM.md``;
     * ``content/skills/<skill>/`` with ``metadata.orange.source``: LICENSE + matching UPSTREAM.md;
+    * a folder under ``packages/<package>/src/`` holding a LICENSE*/COPYING*/NOTICE* file (third-party
+      data shipped inside a wheel, e.g. ``orange_core/papers/data/mapping-resources-pdf/``): its own
+      LICENSE (same rules) and a matching ``third_party/<folder name>/UPSTREAM.md`` with the commit;
     * any other LICENSE*/NOTICE* file under ``content/`` or ``schemas/`` (third-party data such as
       ``content/catalog/NOTICE.md``): its license text must be allowed.
     """
@@ -1191,6 +1195,25 @@ def collect_vendored(third_party: Path, notes: list[str]) -> list[Finding]:
             if upstream is None:
                 problems.append(f"no matching third_party/{project.name}/UPSTREAM.md (D1')")
             findings.append(_vendored_finding(_rel(project), verdict, problems, "LICENSE file"))
+
+    # Third-party data inside a wheel: a package folder with a license file
+    packages_dir = root / "packages"
+    folders: set[Path] = set()
+    if packages_dir.is_dir():
+        for path in packages_dir.glob("*/src/**/*"):
+            if path.is_file() and "__pycache__" not in path.parts and path.name.upper().startswith(
+                VENDORED_LICENSE_FILES + NOTICE_FILES
+            ):
+                folders.add(path.parent)
+    for folder in sorted(folders):
+        seen.add(folder)
+        upstream = _upstream_for(third_party, folder.name)
+        verdict, problems = _license_checks(folder, upstream, what=_rel(folder))
+        if upstream is None:
+            problems.append(f"no matching third_party/{folder.name}/UPSTREAM.md (D1')")
+        elif not upstream.commits:
+            problems.append(f"{_rel(upstream.path)} does not record a full 40-hex upstream commit")
+        findings.append(_vendored_finding(_rel(folder), verdict, problems, "LICENSE file (package data)"))
 
     skills_dir = root / "content" / "skills"
     findings += _collect_ported_skills(skills_dir, third_party)
@@ -1458,6 +1481,16 @@ def _self_test_vendored(tmp: Path) -> tuple[int, list[str]]:
         "BigScience RAIL License v1.0\nResponsible AI License with use-based restrictions\n", "utf-8"
     )
 
+    data = tmp / "packages" / "demo" / "src" / "demo_pkg" / "data"
+    bsd = ("Copyright 2019 Example. All rights reserved.\n\nRedistribution and use in source and binary forms, "
+           "with or without modification, are permitted ... Neither the name of Example nor ...\n")  # fmt: skip
+    for name in ("good", "orphan"):
+        (data / name).mkdir(parents=True)
+        (data / name / "LICENSE.txt").write_text(apache if name == "good" else bsd, encoding="utf-8")
+        (data / name / "table.bin").write_bytes(b"\0")
+    (data / "nolicense").mkdir()
+    (data / "nolicense" / "NOTICE.md").write_text("Data from somewhere.\n", encoding="utf-8")
+
     got = {Path(f.name).relative_to(tmp).as_posix(): f.category for f in collect_vendored(tp, [])}
     expected = {
         "third_party/Good": ALLOW,
@@ -1474,6 +1507,9 @@ def _self_test_vendored(tmp: Path) -> tuple[int, list[str]]:
         "content/skills/own-with-gpl": DENY,
         "content/catalog/NOTICE.md": ALLOW,
         "content/models/LICENSE": DENY,
+        "packages/demo/src/demo_pkg/data/good": ALLOW,  # third_party/Good/UPSTREAM.md, LICENSE sha256 matches
+        "packages/demo/src/demo_pkg/data/orphan": REVIEW,  # no third_party/orphan/UPSTREAM.md
+        "packages/demo/src/demo_pkg/data/nolicense": DENY,  # a NOTICE but no LICENSE
     }
     errors = [
         f"vendored {name}: expected {cat}, got {got.get(name, 'nothing')}"

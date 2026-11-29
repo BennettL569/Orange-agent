@@ -144,7 +144,8 @@ class ReviewRound(BaseModel):
     """``methods`` / ``citations`` → ``{status: ok|failed, model, prompt_ref, summary, error?}``."""
     hidden_text: dict[str, Any] = Field(default_factory=dict)
     """What was stripped from the PDF before the reviewers saw it (counts and pages; the samples are
-    in ``hidden-text.json``)."""
+    in ``hidden-text.json``), and ``undecodable``: the fonts whose glyphs Orange could not decode (the
+    reviewers saw U+FFFD there)."""
     items: list[ReviewItem] = Field(default_factory=list)
     checklist: list[RigorVerdict] = Field(default_factory=list)
     stats: dict[str, Any] = Field(default_factory=dict)

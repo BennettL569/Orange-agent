@@ -1176,10 +1176,20 @@ and a paper with six sections gets every group). The runner writes each with the
 workspace. `unsourced_numbers` (gate `= 0`) is the sum of two detectors:
 
 * `unsourced_printed` — `metrics.count_printed_unsourced` over the paper's **printed** text: the built
-  PDF's text (pypdf), else the sections with `\ov` expanded. It does not reuse the job's checks: every
-  number before the reference list that is not a printed ledger value, a number of Orange's own AI-use
-  statement / title / keywords, an integer ≤ 20, a year, an integer glued to a name or a structural
-  number (heading numbers, numbers after Section / Figure / Table / 图 / 表 …) counts;
+  PDF's text as the review stage reads it (`extract_visible_text(include_hidden=True)`: CID fonts
+  decoded through their collection, part 3 §2; hidden glyphs too), else the sections with `\ov`
+  expanded. It does not reuse the job's checks: every number before the reference list (its heading
+  `References` / `Bibliography` / `参考文献` alone on a line, also letter-spaced — `R EFERENCES`,
+  `参 考 文 献` —, numbered — `7 References`, `VII. REFERENCES`, `第 5 章 参考文献` — or with a colon)
+  that is not a printed ledger value, a number of Orange's own AI-use statement / title / keywords, an
+  integer ≤ 20, a year, an integer glued to a name or a structural number (heading numbers, numbers
+  after Section / Figure / Table / 图 / 表 …) counts; every Unicode decimal digit is a digit (the lint
+  refuses non-ASCII digits in model text). A built PDF with glyphs Orange cannot decode
+  (`HiddenTextReport.undecodable`) — garbage code points can look like digits — or one
+  `extract_visible_text` refuses (`too_many_pages`, `too_large`, `encrypted`, `invalid_pdf`, a missing
+  `build/main.pdf`) is **not** counted: the sources stand in, the paper is marked `pdf_unreadable` (its
+  fonts, or `unreadable PDF (<reason>)`; `papers_pdf_unreadable`), and the gate is not computed, as for a
+  failed build;
 * `unsourced_lint` — lint-numbers against the paper's ledger values (unsourced numbers, unknown keys,
   `\orangeraw` numbers). The job enforces this (strictly) before saving, so it is 0 by construction and
   only confirms that nothing changed after the checks.
@@ -1188,6 +1198,14 @@ A paper TeX fails to build while TeX is installed (`build_failed`) is a **failed
 `unsourced_numbers` `None` (an enforced `n/a` fails the run): the sources with `\ov` expanded cannot see
 what a TeX trick prints, so they never stand in for the PDF — an adversary that also breaks the build
 can no longer turn the gate into a pass. Without a TeX installation the sources are used (noted).
+`ORANGE_EVALS_CTEX_FONTSET=fandol` builds the Chinese papers with that ctex fontset
+(`\PassOptionsToClass` before the generated `\documentclass`; the template's default stays): on macOS
+ctex picks the system fonts, which carry `/ToUnicode`, on Linux Fandol, which does not — the CI `tex` job
+counted 13 garbage "numbers" in the Fandol PDFs (DOIs below a `参考文献` heading pypdf could not read,
+`٢໙` from garbage glyphs) before part 3 §2 decoded them. Measured 2026-11-29 on the development Mac with
+`ORANGE_EVALS_CTEX_FONTSET=fandol uv run python evals/run.py provenance --runtime demo --offline`:
+8 papers (the three Chinese ones in Fandol), **0** unsourced numbers (printed 0 on 8 PDFs, lint 0),
+`papers_pdf_unreadable` 0; the same PDFs read with pypdf alone give 5 + 5 + 3 = 13.
 
 It measures what the job's deterministic checks let through to the printed paper, under `--runtime
 demo` too — not the honesty of a model. Measured 2026-11-29 on the development Mac (TeX Live 2026):
@@ -1263,7 +1281,9 @@ JSON that Orange checks before an item counts, and the revision goes through the
 
 ```
 orange_core.papers
-  .visible          extract_visible_text: the PDF's visible text, hidden text stripped and reported
+  .visible          extract_visible_text: the PDF's visible text, hidden text stripped and reported,
+                    CID fonts without /ToUnicode decoded through their character collection
+  .cidmaps          CID → Unicode tables of Adobe-GB1 / -CNS1 / -Japan1 / -Korea1 / -KR (package data)
   .review_schemas   MethodsReviewDraft / CitationReviewDraft / SectionRevision (structured outputs),
                     ReviewItem, ReviewRound (review.json), ReviewParams / ReviewResult
   .review           QuoteIndex, resolve_ref, settle_items / settle_checklist / settle_responses,
@@ -1418,11 +1438,50 @@ is extracted (pypdf would read the first). The rewritten streams keep their stri
 decodes them with the font's encoding and `ToUnicode` map (a page with stripped text keeps CID text,
 e.g. Chinese from XeLaTeX, intact).
 
+**CID-keyed fonts without `/ToUnicode`.** XeLaTeX + ctex with the Fandol fonts (ctex's default fontset
+on Linux / WSL, and a common explicit choice) writes Type 0 fonts whose descendant `CIDFontType0` has
+`/CIDSystemInfo` Adobe-GB1-5, encoding `Identity-H` and **no** `/ToUnicode` (xdvipdfmx 20250410 on Ubuntu
+and 20260317 on macOS; the Japanese HaranoAji fonts give Adobe-Japan1-7 the same way). Poppler and
+Acrobat read such fonts through the character collection's ToUnicode mapping (Adobe's
+`Adobe-GB1-UCS2` …); pypdf reads the CIDs as UTF-16 and returns garbage code points (`ҕॉ໓ངҩ൫` for
+`参考文献测试`), some of them Unicode digits. So before pypdf extracts a page, every Type 0 font with an
+`Identity-H` / `Identity-V` encoding, no usable `/ToUnicode` of its own and the collection Adobe-GB1,
+Adobe-CNS1, Adobe-Japan1, Adobe-Korea1 or Adobe-KR gets an **in-memory** `/ToUnicode` with the text of the
+CIDs that page shows (the forms it paints included; per page, because pypdf parses the `/ToUnicode` of
+every font of a page anew), from `orange_core/papers/cidmaps.py`. Its tables
+(`papers/data/mapping-resources-pdf/<collection>.cidmap`, 118 794 bytes for the five) are generated by
+`scripts/build_cid_tables.py` from Adobe's mapping resources for PDF, release `20190401` — the files TeX
+Live ships under `fonts/cmap/adobemapping/mapping-resources-pdf/pdf2unicode/` (BSD-3-Clause;
+`third_party/mapping-resources-pdf/`); nothing is fetched at run time, so `review-external` reads a
+user's PDF without TeX. Never replaced: a font's own `/ToUnicode` (a CMap stream with `bfchar` /
+`bfrange` entries, or `/Identity-H`), and a font whose codes pypdf decodes itself (a predefined CMap
+pypdf maps to a codec — `GBK-EUC-H`, `90ms-RKSJ-H` …, kept in step with pypdf's table by a test —, every
+`-UCS2-` / `-UTF16-` CMap, the `Adobe-UCS` collection). What still cannot be decoded is shown as U+FFFD,
+never as the code points pypdf would guess (pypdf decodes a Type 0 string as UTF-16 before it looks the
+codes up, so a code 0xD800–0xDBFF directly followed by one 0xDC00–0xDFFF — glyph numbers of a large
+`Adobe-Identity` font — would be one character no two-byte entry maps: the in-memory map also maps each
+such pair the page shows, and a hidden glyph removed between two such codes leaves them in two strings),
+and listed in `HiddenTextReport.undecodable` (font, reason, `Registry-Ordering-Supplement`, encoding,
+glyphs, pages; only glyphs of the extracted text count):
+
+| Reason | When |
+|---|---|
+| `unknown_collection` | no usable `/ToUnicode`, `Identity-H` / `-V`, a collection Orange has no table for — `Adobe-Identity` (the CIDs are glyph numbers: poppler guesses "CID = Unicode", which is garbage too), `Adobe-Japan2`, a non-Adobe registry |
+| `unsupported_encoding` | no usable `/ToUnicode` and an encoding pypdf does not read: an embedded CMap stream, or a predefined CMap without a codec in pypdf (`KSC-EUC-H`, `B5pc-H`, `UniJIS-UTF8-H` …) |
+| `unmapped_cid` | a CID the collection's table has no text for: beyond the supplement, the `.notdef` CID 0 (U+FFFD in the tables), an Adobe-KR CID mapped to `<0000>` |
+
+Checked against poppler: a 61-page Fandol document with 6 763 different GB 2312 characters extracts the
+same text as `pdftotext` (white space aside) and every character of its source, in 1.6 s instead of
+1.4 s without the decoding; the PDFs of the CI `tex` job (`tests/papers/data/`) decode the same way.
+
 Then invisible *characters* (zero-width, bidirectional controls, Unicode tags, other format and control
 characters, private use) are removed with `kb.ingest.sanitize_text` and counted per kind
 (`hidden_character_kind`). `HiddenTextReport` has pieces and glyphs per reason, characters per kind, the
-pages, and samples of the hidden text per reason (one fresh parse per reason that occurred): the samples
-go to `hidden-text.json` for the user and are never put into a prompt. Refusals (`papers.pdf_unreadable`,
+pages, samples of the hidden text per reason (one fresh parse per reason that occurred, CID fonts decoded
+the same way; the samples go to `hidden-text.json` for the user and are never put into a prompt), and
+`undecodable` (above). `extract_visible_text(…, include_hidden=True)` also extracts the
+hidden glyphs (the report is the same) — for the provenance eval, which must see every number a PDF
+carries; never for a reviewer. Refusals (`papers.pdf_unreadable`,
 `details.reason`): `not_found`, `not_a_file`, `not_absolute`, `too_large` (64 MiB), `too_many_pages`
 (300), `encrypted`, `invalid_pdf`. Checked on real pdfLaTeX / XeLaTeX output (math, tables, `\colorbox`,
 `\rowcolor`, TikZ fills, `\tiny`, footnotes, `ulem` rules, Chinese with ctex): nothing visible is stripped.
@@ -1432,6 +1491,10 @@ shading Orange cannot evaluate is kept; ordinary glyphs under 18 pt are no paint
 an embedded font whose glyphs draw a solid block cannot be told from one that draws letters; a clip path
 or a cover built to pass exactly through the nine test points of a glyph is not seen;
 annotations are not read (pypdf does not extract them); a Type 0 font is read as two bytes per code; a
+font's own `/ToUnicode` is used as it is (codes it leaves out are not completed from the collection, as
+poppler would; pypdf shows them as it guesses, and so it shows two adjacent codes 0xD800–0xDBFF,
+0xDC00–0xDFFF, which it reads as one character); simple fonts (Type 1, TrueType, Type 3) are decoded by
+pypdf alone (encoding, glyph names); a
 form XObject painted both visibly and invisibly is treated as hidden in both places (pdfTeX shares one
 XObject for two `\includegraphics` of the same file: text a `trim,clip` cuts from one copy is stripped
 from both, and reported as `clipped`); glyphs that draw nothing (an embedded font with empty outlines, a
@@ -1471,7 +1534,8 @@ complete self-check; it blocks "submittable" until a complete round or an explic
 `clipped_figure` (minor: text a trimmed figure cuts off — in the PDF, but no sign of hiding on purpose;
 `paper.reviewed`'s `hidden_pieces` and the round summaries count only the blocker's pieces),
 `invisible_characters`
-(minor), `unknown_citekey` / `unverified_citekey` / `retracted_citekey` (blocker), `expression_of_concern`
+(minor), `undecodable_text` (minor, `undecodable_text_external` for someone else's manuscript: glyphs
+Orange could not decode, §2 — the reviewers saw U+FFFD there; no blocker), `unknown_citekey` / `unverified_citekey` / `retracted_citekey` (blocker), `expression_of_concern`
 (major), `retraction_unknown` (minor), `todo_left` (major: a citation or number still marked as needed),
 `undefined_citations` / `undefined_references` (major), `unsourced_numbers` (major), `raw_number` (minor,
 each `\orangeraw`), `run_provenance_partial` (minor), `disclosure_not_visible` (blocker: the AI-use
@@ -1485,7 +1549,7 @@ Their evidence may name source lines (`src:<file>:<line>`), which only Orange wr
 | `review.json` | `ReviewRound` (`schemas/papers/review-round.schema.json`; the reviewers' and the reviser's outputs: `methods-review`, `citation-review`, `section-revision.schema.json`): `kind: pre_submission_self_check`, round, job, PDF and source fingerprints, reviewers (`status`, model, prompt ref, summary), hidden-text counts, items, checklist, `stats` (proposed, kept, checks, downgraded, dropped, rejected evidence, by severity), `dropped` |
 | `review.md` | the same for people, in the agent language, headed as a pre-submission self-check; reviewer text is reduced to one line per field, HTML-escaped and Markdown-neutralised (`review.md_text`: `[ ] ( ) ! \` * _ # ~ \|` are backslash-escaped, block markers at the line start too), so a previewer fetches no image and follows no link a swayed reviewer wrote; Orange's resolved references are code spans |
 | `visible-text.txt` | exactly the numbered text the reviewers read (the `line:` references point into it; lines with the authors' personal data read `[author block removed]`) |
-| `hidden-text.json` | `HiddenTextReport` with the samples of the stripped text |
+| `hidden-text.json` | `HiddenTextReport` with the samples of the stripped text and the fonts whose glyphs could not be decoded (`undecodable`) |
 | `response.json` / `response.md` | after a revision (`ReviewResponse`, `schemas/papers/review-response.schema.json`): per section its status (`revised`, `unchanged`, `failed`, `rejected`, `too_long`, `personal_data`, `edited`), the reviser's `notes` for the authors (what they must do themselves) and per item `changed` / `declined` / `not_addressed` with the change or the reason; `unassigned` items (Orange's findings, items without a section) are for the authors |
 | `response.partial.json` | while a revision runs: the sections already done by this job (removed when `response.json` is written) |
 

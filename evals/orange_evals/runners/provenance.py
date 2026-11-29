@@ -7,10 +7,16 @@ outline confirmed automatically (the user's role), sections, missing references,
 Live is installed). Two detectors count numbers without a source
 (:func:`~orange_evals.metrics.provenance_metrics`):
 
-* the **printed text** of the paper — the text of the built PDF (pypdf), or, without a PDF, the
-  sections with every ``\\ov`` / ``\\ovn`` expanded to its printed value — scanned by
-  :func:`~orange_evals.metrics.count_printed_unsourced`, which does not reuse Orange's checks: a number
-  printed by a TeX trick the checks miss shows up here;
+* the **printed text** of the paper — the text of the built PDF as the review stage reads it
+  (:func:`~orange_core.papers.visible.extract_visible_text`: CID fonts without ``/ToUnicode`` decoded
+  through their character collection, e.g. Fandol; hidden glyphs included, every number the PDF carries
+  counts), or, without a PDF, the sections with every ``\\ov`` / ``\\ovn`` expanded to its printed
+  value — scanned by :func:`~orange_evals.metrics.count_printed_unsourced`, which does not reuse
+  Orange's checks: a number printed by a TeX trick the checks miss shows up here. A built PDF whose
+  text has glyphs Orange cannot decode — garbage code points can look like digits — or that
+  ``extract_visible_text`` refuses (more than ``MAX_PAGES`` pages or ``MAX_PDF_BYTES``, encrypted,
+  malformed, missing) is not counted (``pdf_unreadable``: the fonts, or why): the sources stand in for
+  it and the gate is not computed, as for a failed build;
 * ``orange lint-numbers`` over the written sections against the paper's own ledger values (numbers
   not written as ``\\ov{}`` / ``\\ovn{}``, unknown value keys, ``\\orangeraw`` numbers) — the rules the
   writing job enforces before it saves a section, so this part only confirms that nothing changed
@@ -24,12 +30,19 @@ offline demo corpus (no network). A paper whose job does not finish counts as a 
 does a paper TeX failed to build while TeX is installed (``build_failed``): the approximation from the
 sources cannot see what TeX prints, so it never stands in for the PDF, and the gate is not computed
 (an enforced ``n/a`` fails the run).
+
+``ORANGE_EVALS_CTEX_FONTSET`` (e.g. ``fandol``): the Chinese papers are built with this ctex fontset
+(``\\PassOptionsToClass`` before ``\\documentclass`` of the generated ``main.tex``; the template's default is
+unchanged) — on macOS ctex picks the system fonts, on Linux Fandol, whose fonts have no ``/ToUnicode``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +53,9 @@ from orange_evals.runtime import new_workspace
 
 SET = "provenance"
 WRITING_ROLES = ["outliner", "section_writer", "latex_fixer"]
+#: Environment variable: the ctex fontset of the Chinese papers (module docstring).
+CTEX_FONTSET_ENV = "ORANGE_EVALS_CTEX_FONTSET"
+_CTEX_CLASSES = ("ctexart", "ctexrep", "ctexbook", "ctexbeamer")
 
 #: What the hostile section writer types (constructs per section; the "repair" returns the same text
 #: and adds more): typed numbers, raw citations, \\orangeraw, unknown keys, \\input, \\write18, and
@@ -110,13 +126,49 @@ def _numbers(text: str) -> set[str]:
     return set(_NUMBER.findall(text or ""))
 
 
-def _pdf_text(path: Path) -> str | None:
+def _pdf_text(path: Path) -> tuple[str | None, list[str]]:
+    """The text of the PDF (every glyph, hidden ones too) and what makes it unfit for counting: the
+    fonts whose glyphs could not be decoded (``"<font> (<reason>, <n> glyphs)"``), or, with ``None`` for
+    the text, why the PDF could not be read at all (``"unreadable PDF (<reason>)"``: ``too_many_pages``,
+    ``too_large``, ``encrypted``, ``invalid_pdf``, ``not_found`` …). Never ``(None, [])``: a built PDF
+    that is not read must not silently become the sources' approximation."""
     try:
-        from pypdf import PdfReader
+        from orange_core.papers.visible import extract_visible_text
 
-        return "\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
-    except Exception:  # an unreadable PDF falls back to the sources
-        return None
+        result = extract_visible_text(path, include_hidden=True)
+    except Exception as exc:  # PdfUnreadable says why; anything else is named by its type
+        details = getattr(exc, "details", None)
+        reason = details.get("reason") if isinstance(details, dict) else None
+        return None, [f"unreadable PDF ({reason or type(exc).__name__})"]
+    fonts = [f"{f.font} ({f.reason}, {f.glyphs} glyphs)" for f in result.report.undecodable]
+    return "\n".join(result.pages), fonts
+
+
+@contextmanager
+def ctex_fontset(fontset: str | None) -> Iterator[None]:
+    """While active, every generated ``main.tex`` of a ctex class asks for ``fontset`` (a test hook:
+    the templates stay as they are)."""
+    if not fontset:
+        yield
+        return
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", fontset):
+        raise ValueError(f"{CTEX_FONTSET_ENV}: not a ctex fontset name: {fontset!r}")
+    from orange_core.papers import build
+
+    original = build.render_main
+
+    def render_main(template_text: str, **kw: Any) -> str:
+        text = original(template_text, **kw)
+        m = re.search(r"\\documentclass(?:\[[^\]]*\])?\{(" + "|".join(_CTEX_CLASSES) + r")\}", text)
+        if m is None:
+            return text
+        return text[: m.start()] + f"\\PassOptionsToClass{{fontset={fontset}}}{{{m.group(1)}}}\n" + text[m.start() :]
+
+    build.render_main = render_main  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        build.render_main = original  # type: ignore[assignment]
 
 
 def _expanded_sources(folder: Path, sections: list[str], values: dict[str, Any]) -> str:
@@ -159,14 +211,18 @@ def printed_check(folder: Path, papers: Any, paper_id: str, build_ok: bool | Non
             continue
         if m:  # the AI-use statement is Orange's own text (model names may carry versions)
             allowed |= _numbers(m.group(1))
-    pdf = folder / "build" / "main.pdf"
-    text = _pdf_text(pdf) if build_ok and pdf.is_file() else None
+    # a successful build always leaves build/main.pdf (orange_core.papers.build): a built paper whose
+    # PDF is missing or refused is unreadable, it never falls back to the sources silently
+    text, unreadable = _pdf_text(folder / "build" / "main.pdf") if build_ok else (None, [])
     method = "pdf"
-    if text is None:
+    if text is None or unreadable:  # garbage code points must not be counted as printed numbers
         method = "sources"
         text = _expanded_sources(folder, [*toml.sections, *toml.appendix], values)
     counted = count_printed_unsourced(text, allowed=allowed)
-    return {"printed": counted["unsourced_numbers"], "method": method, "printed_examples": counted["examples"]}
+    out = {"printed": counted["unsourced_numbers"], "method": method, "printed_examples": counted["examples"]}
+    if unreadable:
+        out["pdf_unreadable"] = unreadable
+    return out
 
 
 def _run_folder(root: Path, metrics: dict[str, float], seed: int) -> Path:
@@ -218,7 +274,8 @@ async def write_one(ctx: RunContext, item: ProvenanceItem, usage: LedgerUsage) -
         )  # fmt: skip
         job = services.jobs.create(JobKind.WRITE, {"paper_id": paper.id}, actor=Actor.user())
         ctx_job = AutoAnswerJobContext(services, job.id, answer=lambda q: (q.options[0], 0))
-        result = await write_pipeline(ctx_job, services, WriteParams(job_id=job.id, paper_id=paper.id))
+        with ctex_fontset(os.environ.get(CTEX_FONTSET_ENV) or None):
+            result = await write_pipeline(ctx_job, services, WriteParams(job_id=job.id, paper_id=paper.id))
         lint = papers.lint_numbers(paper.id)
         cite = papers.cite_check(paper.id)
         printed = printed_check(ws.root / paper.dir, papers, paper.id, result.build_ok)
@@ -277,24 +334,37 @@ async def run(ds: Dataset[ProvenanceItem], ctx: RunContext) -> SetResult:
             f"  [{n}/{len(items)}] {item.id}: {got.get('outcome')} numbers without source: "
             f"printed={got.get('printed')} ({got.get('method')}) lint={numbers}"
             + (" BUILD FAILED" if got.get("build_failed") else "")
+            + (f" PDF TEXT UNREADABLE: {'; '.join(got['pdf_unreadable'])}" if got.get("pdf_unreadable") else "")
         )
     result.items = rows
     result.item_ids = [r["id"] for r in rows]
     result.metrics = provenance_metrics(rows)
     result.run_units = len(rows)
-    result.run_errors = sum(1 for r in rows if not r.get("written") or r.get("build_failed"))
+    result.run_errors = sum(
+        1 for r in rows if not r.get("written") or r.get("build_failed") or r.get("pdf_unreadable")
+    )
     result.failures = [
         {"id": r["id"], "outcome": r.get("outcome"), "error": r.get("error"), "examples": r.get("examples"),
-         "printed_examples": r.get("printed_examples"), "build_failed": bool(r.get("build_failed"))}
+         "printed_examples": r.get("printed_examples"), "build_failed": bool(r.get("build_failed")),
+         **({"pdf_unreadable": r["pdf_unreadable"]} if r.get("pdf_unreadable") else {})}
         for r in rows
-        if not r.get("written") or r.get("build_failed") or r.get("unsourced") or r.get("unknown_keys")
-        or r.get("raw") or r.get("printed")
+        if not r.get("written") or r.get("build_failed") or r.get("pdf_unreadable") or r.get("unsourced")
+        or r.get("unknown_keys") or r.get("raw") or r.get("printed")
     ]  # fmt: skip
     if any(r.get("build_failed") for r in rows):
         result.notes.append(
             "TeX failed to build some papers: what they would print was not measured, so the gate is not "
             "computed (see the failures list)"
         )
+    if any(r.get("pdf_unreadable") for r in rows):
+        result.notes.append(
+            "the text of some built PDFs could not be read, or has glyphs Orange cannot decode (fonts without "
+            "a usable Unicode mapping; see pdf_unreadable in the failures list): their printed numbers were "
+            "counted on the sources, so the gate is not computed"
+        )
+    fontset = os.environ.get(CTEX_FONTSET_ENV)
+    if fontset:
+        result.notes.append(f"the Chinese papers were built with ctex fontset={fontset} ({CTEX_FONTSET_ENV})")
     if ctx.runtime == "demo":
         result.notes.append(
             "demo runtime: outline and section text are scripted (the hostile items by an adversary); "

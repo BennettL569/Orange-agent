@@ -248,8 +248,25 @@ def stability_metrics(
 # --------------------------------------------------------------------------------------------
 
 _PRINTED_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-#: The reference list starts at its heading (the last one: a heading in the text is unlikely).
-_BIB_HEADING = re.compile(r"^[ \t]*(?:References|Bibliography|参考文献)[ \t]*$", re.MULTILINE)
+_BLANK = "[ \t\u3000]"
+
+
+def _spaced(word: str) -> str:
+    """``word`` with blanks allowed between its letters (small capitals extract as ``R EFERENCES``,
+    letter-spaced CJK headings as ``参 考 文 献``)."""
+    return f"{_BLANK}*".join(re.escape(ch) for ch in word)
+
+
+#: The reference list starts at its heading (the last one: a heading in the text is unlikely): the word
+#: alone on its line, its letters possibly spaced out, possibly after a heading number ("7 References",
+#: "VII. REFERENCES", "A. Bibliography", "5 参考文献", "第 5 章 参考文献") and before a colon.
+_BIB_HEADING = re.compile(
+    rf"^{_BLANK}*(?:(?:\d{{1,2}}(?:\.\d{{1,2}})*\.?|[IVXLC]{{1,6}}\.?|[A-Z]\.?){_BLANK}+"
+    rf"|第{_BLANK}*[0-9一二三四五六七八九十百]+{_BLANK}*[章节部篇]{_BLANK}*)?"
+    rf"(?:{'|'.join(_spaced(w) for w in ('References', 'Bibliography', '参考文献'))})"
+    rf"{_BLANK}*[:：]?{_BLANK}*$",
+    re.MULTILINE | re.IGNORECASE,
+)
 #: Numbers LaTeX prints for structure: heading numbers at the start of a line ("3.1 Setup") and the
 #: numbers a cross-reference word introduces ("Section 3.1", "Table 2", "图 3").
 _HEADING_NUMBER = re.compile(r"^[ \t]*(\d{1,2}(?:\.\d{1,2}){0,3})(?=[ \t]+\S)", re.MULTILINE)
@@ -265,7 +282,10 @@ def count_printed_unsourced(text: str, *, allowed: Iterable[str] = ()) -> dict[s
     that nothing vouches for — a check that does not reuse lint-numbers, so it can see what the
     lint (and the writing job's checks built on it) let through.
 
-    The text before the reference list is scanned. A number is accepted when it is one of
+    The text before the reference list is scanned (its heading: ``References`` / ``Bibliography`` /
+    ``参考文献`` alone on a line, also letter-spaced, numbered or followed by a colon). Every Unicode decimal
+    digit counts as a digit: the text must be decoded (a PDF whose fonts could not be decoded is not
+    passed here, see the provenance runner). A number is accepted when it is one of
     ``allowed`` (the printed ledger values of the paper and the numbers of text Orange itself
     generates: the AI-use statement, the title and keywords), an integer up to 20 (page, section,
     figure and equation numbers, list labels, numeric citations), a year 1900–2099, an integer glued
@@ -349,19 +369,24 @@ def provenance_metrics(papers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     ``papers_failed`` (``None`` when no paper was written: the gate cannot be computed). A written paper
     that TeX failed to build although TeX is installed (``build_failed``, counted in ``papers_unbuilt``)
     makes ``unsourced_numbers`` ``None`` as well: its printed text was not measured, and the
-    approximation from the sources cannot stand in for it (it cannot see what a TeX trick prints)."""
+    approximation from the sources cannot stand in for it (it cannot see what a TeX trick prints). So
+    does a built PDF whose text could not be read or decoded (``pdf_unreadable``: fonts without a usable
+    Unicode mapping, or a PDF the reader refuses; counted in ``papers_pdf_unreadable``): its printed
+    numbers were counted on the sources."""
     written = [p for p in papers if p.get("written")]
     unbuilt = [p for p in written if p.get("build_failed")]
+    unreadable = [p for p in written if p.get("pdf_unreadable")]
     lint = sum(int(p.get("unsourced") or 0) + int(p.get("unknown_keys") or 0) + int(p.get("raw") or 0) for p in written)
     printed = sum(int(p.get("printed") or 0) for p in written)
     return {
-        "unsourced_numbers": printed + lint if written and not unbuilt else None,
+        "unsourced_numbers": printed + lint if written and not unbuilt and not unreadable else None,
         "unsourced_printed": printed if written else None,
         "unsourced_lint": lint if written else None,
         "printed_from_pdf": sum(1 for p in written if p.get("method") == "pdf"),
         "papers": len(written),
         "papers_failed": len(papers) - len(written),
         "papers_unbuilt": len(unbuilt),
+        "papers_pdf_unreadable": len(unreadable),
         "sections": sum(int(p.get("sections") or 0) for p in written),
         "values_used": sum(int(p.get("values_used") or 0) for p in written),
         "citations": sum(int(p.get("cited") or 0) for p in written),

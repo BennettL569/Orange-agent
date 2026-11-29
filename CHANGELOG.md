@@ -283,6 +283,28 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Chinese papers set in Fandol reached the reviewers as garbage** (`docs/dev/WRITING.md` part 3 §2).
+  XeLaTeX + ctex with the Fandol fonts (ctex's default on Linux / WSL) writes Adobe-GB1-5 fonts with
+  `Identity-H` and no `/ToUnicode`; PDF readers decode them through the character collection, pypdf
+  returned garbage code points (`ҕॉ໓ངҩ൫` for `参考文献测试`), so the reviewers, the hidden-text and
+  personal-data checks and `review-external` read garbage, and the CI `tex` job's provenance eval
+  counted 13 "numbers" (DOIs below a reference heading it could not see, garbage digits). The visible
+  text now gives such fonts — Adobe-GB1, Adobe-CNS1, Adobe-Japan1, Adobe-Korea1 and Adobe-KR — an
+  in-memory `/ToUnicode` from Adobe's mapping resources for PDF (release `20190401`, as in TeX Live;
+  BSD-3-Clause; compact tables in `orange_core/papers/data/mapping-resources-pdf/`, 118 794 bytes, built
+  by `scripts/build_cid_tables.py`, `third_party/mapping-resources-pdf/`), page by page; a font's own
+  `/ToUnicode` is never replaced. Glyphs that still cannot be decoded (a collection without a table such
+  as `Adobe-Identity`, an encoding pypdf does not read, CIDs without text) are shown as U+FFFD and listed
+  in `HiddenTextReport.undecodable`; the self-check and `review-external` report them as a **minor**
+  item (`undecodable_text` / `undecodable_text_external`, en + zh-CN, also in `review.md` and the
+  terminal of `review-external`), never as a blocker. The provenance eval reads the PDF the same way
+  (`extract_visible_text(include_hidden=True)`), treats a built PDF with undecodable glyphs, or one the
+  reader refuses (more than 300 pages or 64 MiB, encrypted, malformed, missing), as unreadable (counted
+  on the sources, marked `pdf_unreadable`, gate not computed), cuts the reference list also at
+  a letter-spaced, numbered or colon-ended heading (`R EFERENCES`, `7 References`, `第 5 章 参考文献`),
+  and `ORANGE_EVALS_CTEX_FONTSET=fandol` builds its Chinese papers in Fandol on macOS too (0 unsourced
+  numbers). The license check also covers third-party data inside a wheel (a `packages/*/src/` folder
+  with a license file needs its `third_party/<name>/UPSTREAM.md`).
 - **The recorder check missed what XeLaTeX's converter, BibTeX and biber read, and could fail open**
   (`docs/dev/WRITING.md` §6; a conformance check of the recorder rules against the code). With the
   sanitizer bypassed, a `\special{pdf:fstream …}` made xdvipdfmx — which latexmk and XeTeX ran

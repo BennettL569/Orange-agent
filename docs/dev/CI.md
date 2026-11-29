@@ -68,7 +68,9 @@ after one repo-wide `ruff format` commit.
        `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
        `texlive-latex-base`) cannot run the LuaLaTeX test. Not installed: biber (the Chinese template
        then takes the `gbt7714` fallback, as on the development Mac, whose biber does not start), and
-       poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf);
+       poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
+       `/ToUnicode` — Fandol — through Orange's tables of the Adobe collections, `docs/dev/WRITING.md`
+       part 3 §2);
     3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex kpsewhich` are on `PATH`
        and `kpsewhich` finds the template files (`lmodern.sty`, `natbib.sty`, `ctexart.cls`, the Fandol
        fonts, `gbt7714.sty`, `pzdr.tfm`, `ScriptExtensions.txt` …); it prints the versions and the TeX trees the recorder check accepts;
@@ -76,7 +78,7 @@ after one repo-wide `ruff format` commit.
        timeout;
     5. `uv sync --all-packages --frozen`, then
        `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live" -q -rs`:
-       only the marked tests (65 cases on 2026-11-29). `ORANGE_REQUIRE_TEX=1` makes a marked test whose
+       only the marked tests (67 cases on 2026-11-29, with the Fandol and Japanese CID-font tests). `ORANGE_REQUIRE_TEX=1` makes a marked test whose
        programs are missing fail, reports a marked test skipped for any other reason as failed, and
        turns a test module skipped as a whole into a collection error; no test selected is pytest exit
        code 5. So the job cannot pass by not compiling;
@@ -379,6 +381,10 @@ How a package is judged:
     `third_party/<Project>/UPSTREAM.md` recording that commit, and the LICENSE sha256 recorded there.
     A front-matter `license:` naming a denied license is denied. A skill with a LICENSE file but no
     `metadata.orange.source` goes to review (record where it came from).
+  * A folder under `packages/*/src/` with a LICENSE*/COPYING*/NOTICE* file (third-party data shipped
+    inside a wheel, such as `orange_core/papers/data/mapping-resources-pdf/`, Adobe's CID → Unicode
+    tables): its own LICENSE (same rules; missing means deny) and a matching
+    `third_party/<folder name>/UPSTREAM.md` with the upstream commit (missing means review).
   * Any other LICENSE*/NOTICE* file under `content/` or `schemas/` (third-party data such as
     `content/catalog/NOTICE.md` for the models.dev snapshot) must carry an allowed license text.
 
@@ -412,7 +418,9 @@ replacing DBOS. `caniuse-lite` 1.0.30001828 (CC-BY-4.0, browser-support data) is
 override entry that the CI agent added after checking the LICENSE and `package.json` at the release
 tag; a human should confirm or delete it. Vendored/ported material (`third_party/AI-Scientist-v3`,
 `third_party/EvoSkills`, `schemas/third_party/ai-scientist-v3`, the five EvoSkills-derived skills,
-`content/catalog/NOTICE.md`) passes, including the LICENSE sha256 checks.
+`content/catalog/NOTICE.md`) passes, including the LICENSE sha256 checks. Since 2026-11-29 also
+`third_party/mapping-resources-pdf` and the package data `orange_core/papers/data/mapping-resources-pdf`
+(BSD-3-Clause): 11 vendored/ported locations.
 
 ## 4. Dependency upgrade policy (§5.16, D2)
 

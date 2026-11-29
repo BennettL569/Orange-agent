@@ -126,6 +126,21 @@ def test_review_external_shows_the_warning_and_the_folder(server: FakeServer, tm
     out = squash(result.output)
     assert squash(t("papers.review.external.warning", lang))[:40] in out
     assert squash(t("cli.paper.review_external.done", lang, dir=result_body["dir"])) in out
+    assert squash(t("cli.paper.review_external.undecodable", lang, count=1, fonts="x"))[:12] not in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_review_external_warns_about_text_orange_could_not_decode(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    pdf = tmp_path / "manuscript.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    undecodable = [{"font": "Opaque-Identity-H", "reason": "unknown_collection", "glyphs": 7, "pages": [2]},
+                   {"font": "Other", "reason": "unmapped_cid", "glyphs": 1, "pages": [3]}]  # fmt: skip
+    server.json("POST", server.wpath("/papers:review-external"),
+                {"dir": "/tmp/x", "hidden_text": {"pieces": {}, "characters": {}, "undecodable": undecodable}})  # fmt: skip
+    result = run_cli(["paper", "review-external", str(pdf), "--lang", lang])
+    assert result.exit_code == 0, result.output
+    want = t("cli.paper.review_external.undecodable", lang, count=8, fonts="Opaque-Identity-H, Other")
+    assert squash(want) in squash(result.output)
 
 
 def test_review_external_refused_for_remote_models_without_a_tty(server: FakeServer, tmp_path: Path) -> None:
