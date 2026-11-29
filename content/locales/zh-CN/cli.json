@@ -845,7 +845,7 @@
   "cli.opt.paper.accept-review.item": "只接受这一条阻断意见（可以重复给出多条）；默认接受全部未解决的阻断意见。",
   "cli.help.paper.review-external": "在本机审阅别人的稿件（PDF）：先去掉隐藏文字；只用本地模型，除非你在这一次另行确认；结果只保存在本地文件夹里。",
   "cli.opt.paper.review-external.file": "稿件 PDF。",
-  "cli.opt.paper.review-external.out": "结果文件夹（必须是新的或空的）；默认 ~/.orange/reviews/external/<id>/。",
+  "cli.opt.paper.review-external.out": "结果文件夹（必须是新的或空的，且不在任何 Orange 工作区内）；默认 ~/.orange/reviews/external/<id>/。",
   "cli.opt.paper.review-external.confirm_remote": "这一次允许使用远程审稿模型（你已经读过上面的提醒）。",
   "cli.paper.review.started": "已为论文 {paper} 启动自查任务 {id}。",
   "cli.paper.review.self_check_note": "这是 AI 审稿人做的投稿前自查，不是期刊或会议的正式审稿。",

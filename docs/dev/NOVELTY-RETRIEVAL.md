@@ -472,7 +472,14 @@ adjacent-word pairs), and whether it has at least `MIN_ABSTRACT_WORDS` (20) word
 `orange_core.literature.terms.AbstractProfile` is exactly that, and the ordering now reads every abstract
 only through it (`Work.text_profile`): built on this machine from `Work.abstract` when the record has
 the text, or taken from `Work.abstract_profile` when the record carries a stored profile instead — which
-no literature service sends; Orange's sanitised fixtures do. **One code path**: connectors → `Work` →
+no literature service sends; Orange's sanitised fixtures do. Because the connectors read the field from
+every response (the replay goes through them), a live record could carry one, so a stored profile is
+bounded like an abstract (`AbstractProfile.from_payload`, review of 2026-11-29): `length` ≤
+`MAX_PROFILE_LENGTH` (50 000 terms), `words` ≤ `MAX_PROFILE_WORDS` (50 000), and no more counted
+occurrences than `length` (the fixtures' largest: 391 terms, 292 words); anything else is refused and the
+record counts as one without abstract. Unbounded, a `length` of 10^400 made `score_works` raise
+`OverflowError` (not a `LiteratureError`, so the novelty lookup failed) and one of 10^15 switched off the
+length normalisation of every other work in the pool. **One code path**: connectors → `Work` →
 `score_works` / `has_abstract` / `merge_works` (the abstract, text or profile, of the first record by
 source priority that has one) for the pipeline and the evals alike. The tokeniser moved to `terms.py`
 (`text_terms`, `with_pairs`), and a score is the exactly rounded sum (`math.fsum`) of its terms'

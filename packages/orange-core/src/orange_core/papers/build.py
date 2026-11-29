@@ -24,7 +24,6 @@ TeX read or wrote outside ``build/`` and the TeX trees.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import shutil
 import tempfile
@@ -39,6 +38,7 @@ from orange_core.i18n import t
 from orange_core.literature.bibtex import escape_latex
 from orange_core.literature.library import LibraryEntry
 from orange_core.papers import aiuse, recorder
+from orange_core.papers import files as paper_files
 from orange_core.papers.cite import BIB_FILE, CiteReport, check_citations, convert_citations, render_bib
 from orange_core.papers.engine import TexEngine, run_build
 from orange_core.papers.figures import FigureInputs, check_figure, provenance_path
@@ -508,18 +508,10 @@ def prepare(
     return prepared
 
 
-def _write_if_changed(path: Path, text: str) -> bool:
-    data = text.encode("utf-8")
-    try:
-        if path.read_bytes() == data:
-            return False
-    except OSError:
-        pass
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
-    return True
+def _write_if_changed(path: Path, text: str, *, root: Path) -> bool:
+    """Write a file of the paper folder ``root`` when its content changes (:func:`files.write_text`:
+    never through a link, a planted temporary-file link or a folder outside ``root``)."""
+    return paper_files.write_text(root, path, text)
 
 
 def materialize(prepared: Prepared, *, write_build: bool = True) -> Path:
@@ -528,12 +520,12 @@ def materialize(prepared: Prepared, *, write_build: bool = True) -> Path:
 
     paper_dir = prepared.paper_dir
     for rel, text in prepared.generated.items():
-        _write_if_changed(paper_dir / rel, text)
+        _write_if_changed(paper_dir / rel, text, root=paper_dir)
     submission = paper_dir / aiuse.SUBMISSION_TEXT
     if prepared.disclosure.include:
-        _write_if_changed(submission, prepared.disclosure.text + "\n")
-    elif submission.is_file():
-        submission.unlink()
+        _write_if_changed(submission, prepared.disclosure.text + "\n", root=paper_dir)
+    else:
+        paper_files.remove_file(paper_dir, submission)  # never in a linked folder outside the paper
     build = paper_dir / BUILD_DIR
     if not write_build:
         return build

@@ -643,6 +643,11 @@ class LlmSpec:
     model_override: str | None = None
     language: str | None = None
     """Output language (default: the workspace's ``agent_language``; paper text: ``paper_language``)."""
+    avoid_families: tuple[str, ...] | None = None
+    """A family rule for this call (the review stage's reviewers): ``None`` — none; else the families
+    the call must not be served by. Fallbacks of such a family, or of a family Orange does not know, are
+    dropped from the call, and a result served by one is an error (``models.same_family``) — the
+    runtime may fall back, and the model that answered is what counts."""
 
 
 def _result_payload(s: ExploreServices, result: AgentResult[Any]) -> dict[str, Any]:
@@ -676,6 +681,8 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
             metadata={"idem": spec.idem if attempt == 0 else f"{spec.idem}#retry{attempt}"},
             language=spec.language,
         )
+        if spec.avoid_families is not None:
+            call = _within_family_rule(s, call, spec.avoid_families)
         try:
             result = await s.runtime.run(call)
         except ModelUnavailable as exc:
@@ -688,9 +695,27 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
         if result.output is None and result.needs_input is None:
             last = RuntimeFailure("empty agent result")
             continue
+        if spec.avoid_families is not None:
+            served = s.family_of(result.model)
+            if served is None or served in spec.avoid_families:
+                return {
+                    "error": {"code": "models.same_family",
+                              "message": f"{result.model.ref} ({served or 'unknown family'}) may not answer for {spec.role}"},
+                    "model": result.model.ref, "family": served or "",
+                }  # fmt: skip
         return _result_payload(s, result)
     assert last is not None
     return {"error": {"code": last.code, "message": last.message}, "model": None, "family": ""}
+
+
+def _within_family_rule(s: ExploreServices, call: AgentCall[Any], avoid: tuple[str, ...]) -> AgentCall[Any]:
+    """``call`` without the fallbacks a family rule forbids (an avoided or unknown family)."""
+    kept = []
+    for ref in call.fallback_models:
+        family = s.family_of(ref)
+        if family is not None and family not in avoid:
+            kept.append(ref)
+    return call if len(kept) == len(call.fallback_models) else call.model_copy(update={"fallback_models": kept})
 
 
 def _start_job(s: ExploreServices, job_id: str) -> dict[str, Any]:
@@ -1395,15 +1420,25 @@ def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem
 def report_stopped_job(
     s: ExploreServices, job_id: str, *, outcome: str = "cancelled", reason: str = "user"
 ) -> str | None:
-    """Report and final ``job.progress`` (phase ``done``) of an exploration, a writing or a review job that was
-    stopped outside its pipeline: the server cancels a job that waits for an answer, or is paused, by
-    stopping its run, so the pipeline's own cancel handler never runs. Not for workflows (reads the
-    clock). Returns the report path (``None`` for other job kinds)."""
+    """What the pipeline's own handler writes before its state change, for an exploration, a writing or
+    a review job that was stopped outside its pipeline (the server cancels or pauses a job that waits
+    for an answer, or is paused, by stopping its run, so the pipeline's handlers never run). The server
+    calls it *before* it writes the job's state (ARCHITECTURE.md §6). ``outcome``: ``cancelled`` — the
+    report and a final ``job.progress`` with phase ``done``; ``paused`` — a ``job.progress`` with phase
+    ``paused`` (and, for an exploration, its report, as the pipeline's pause handler writes). A pause
+    is recorded once per attempt (a job paused, resumed and paused again gets both). Not for workflows
+    (reads the clock). Returns the report path (``None`` for other job kinds and pauses without one)."""
     from orange_core.clock import utcnow
 
     if not s.jobs.exists(job_id):
         return None
     job = s.jobs.get(job_id)
+    prefix = f"{job_id}:a{job.resumes}:stopped"
+    if outcome == "paused" and job.kind.value != "explore":
+        if job.kind.value in ("write", "review"):
+            progress = {**(job.progress or {}), "phase": "paused", "agents": [], "verdict": "paused"}
+            _write_progress(s, job_id, progress, f"{prefix}:progress:paused")
+        return None
     if job.kind.value == "write":
         from orange_core.papers.writing import report_stopped_write_job  # the writing job imports this module
 
@@ -1423,9 +1458,10 @@ def report_stopped_job(
         "finished_at": utcnow().isoformat(),
         "kind": "explore",
     }
-    rel = _write_report(s, job_id, payload, f"{job_id}:stopped:report:{outcome}")
-    progress = {**(job.progress or {}), **_job_counts(s, job_id), "phase": "done", "agents": [], "verdict": "done"}
-    _write_progress(s, job_id, progress, f"{job_id}:stopped:progress:{outcome}")
+    rel = _write_report(s, job_id, payload, f"{prefix}:report:{outcome}")
+    phase = "done" if outcome == "cancelled" else "paused"
+    progress = {**(job.progress or {}), **_job_counts(s, job_id), "phase": phase, "agents": [], "verdict": phase}
+    _write_progress(s, job_id, progress, f"{prefix}:progress:{outcome}")
     return rel
 
 

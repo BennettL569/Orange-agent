@@ -686,6 +686,8 @@
   "web.paper.sections.appendix": "附录",
   "web.paper.sections.by_orange": "由 Orange 撰写",
   "web.paper.sections.missing": "缺少文件",
+  "web.paper.sections.link": "是链接：不读取",
+  "web.paper.sections.link_hint": "这个文件是一个链接。Orange 不会跟随论文文件夹里的链接（链接可能把你的任何文件交给模型）：请用文件本身替换它。",
   "web.paper.sections.show": "查看 LaTeX",
   "web.paper.sections.hide": "收起 LaTeX",
   "web.paper.sections.source_label": "{name} 的 LaTeX 源码",

@@ -11,6 +11,7 @@ __all__ = [
     "AiUseInvalid",
     "BuildDirInvalid",
     "BuildRunning",
+    "ExternalReviewInWorkspace",
     "ExternalReviewRemote",
     "FigureInputsInvalid",
     "GeneratedFigureForbidden",
@@ -22,6 +23,7 @@ __all__ = [
     "PackTooManyPoints",
     "PackWriteFailed",
     "PaperConfigInvalid",
+    "PaperFileLink",
     "PaperFilesFailed",
     "PaperLanguageUnsupported",
     "PaperNotFound",
@@ -168,6 +170,15 @@ class SectionInvalid(ValidationFailed):
     code = "papers.section_invalid"
 
 
+class PaperFileLink(ValidationFailed):
+    """A file of the paper folder is a link, or its real path lies outside the paper folder (a linked
+    parent folder): Orange never reads through it, writes through it or replaces it
+    (:mod:`orange_core.papers.files`; ``details.file``: the paper-relative path, ``details.paper``,
+    ``details.reason = "link"``)."""
+
+    code = "papers.file_link"
+
+
 class AiUseInvalid(ValidationFailed):
     """An AI-use ledger entry is incomplete (``details.reason``)."""
 
@@ -262,3 +273,11 @@ class ExternalReviewRemote(ConflictError):
     ``details.models``: the remote models, ``details.roles``: ``[{role, model, locality}]``."""
 
     code = "papers.external_review_remote"
+
+
+class ExternalReviewInWorkspace(ConflictError):
+    """The results of a review of someone else's manuscript would go into a workspace (the current one or
+    a registered one): its snapshots would commit the confidential manuscript's text into the workspace's
+    git history. ``details.path``: the folder, ``details.workspace``: the workspace root."""
+
+    code = "papers.external_review_in_workspace"

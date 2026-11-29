@@ -9,6 +9,7 @@
   "errors.models.panel_too_small": "评审团“{panel}”只有 {size} 个模型，至少需要 {min_size} 个。",
   "errors.models.panel_single_family": "评审团“{panel}”只用了 {family_count} 个已知的模型家族，至少需要 {min_families} 个。",
   "errors.models.same_family": "“{role}”不能和“{other_role}”使用同一个模型家族（{family}），请换一个其他家族的模型。",
+  "errors.models.family_unknown": "Orange 无法确认“{role}”（{model}）与“{other_role}”（{other_model}）使用不同的模型家族：{unknown} 的家族未知。请在 ~/.orange/models.toml 中声明它（一个写明 provider、id 和 family 的 [[models]] 条目），或者改用 Orange 认识的模型。",
   "errors.models.local_only": "本项目只允许使用本地模型，但“{role}”设置的是 {model}。{hint, select, self_hosted {如果“{provider}”是你自己运行的模型服务器，请用“orange provider self-hosted {provider}”把它标记为你的（网页端：设置 → 模型服务商）。} other {}}",
   "errors.models.provider_not_configured": "模型 Provider“{provider}”尚未配置。请用以下命令添加：{command}",
   "errors.models.provider_disabled": "模型 Provider“{provider}”已停用。",

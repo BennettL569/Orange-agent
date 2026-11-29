@@ -426,3 +426,251 @@ async def test_a_pause_during_the_revision_does_not_revise_a_section_twice(works
     response = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
     assert {s["section"] for s in response["sections"]} >= {r.removeprefix("sections/").removesuffix(".tex") for r in revised_before}
     assert not (folder / REVIEWS_DIR / "round-1" / "response.partial.json").exists()
+
+
+async def test_a_linked_section_never_reaches_the_reviser(workspace: Workspace, tmp_path: Path) -> None:
+    """The revision step reads the section it shows the reviser through the paper-file barrier: a
+    section file linked to a file outside the workspace is refused (``papers.file_link``)."""
+    import os
+
+    from orange_core.papers.errors import PaperFileLink
+    from orange_core.papers.reviewing import _r_revise_input
+
+    services, pid, st, _ = _reviewable(workspace, tmp_path)
+    intro = _paper_dir(workspace, pid) / "sections" / "introduction.tex"
+    secret = workspace.root.parent / "id_ed25519"
+    secret.write_text("SECRET-KEY-MATERIAL\n", encoding="utf-8")
+    intro.unlink()
+    os.symlink(secret, intro)
+    with pytest.raises(PaperFileLink) as info:
+        _r_revise_input(services, st, "introduction")
+    assert info.value.details["file"] == "sections/introduction.tex"
+
+
+async def test_the_authors_data_is_removed_from_every_prompt_block_built_from_the_sources(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """Not only the visible text: the citing sentences the citation reviewer reads, the claims, the
+    title and the reviser's items and references read ``[author block removed]`` where they carry an
+    author's name; a section whose body carries it is not shown to the reviser at all."""
+    from orange_core.papers.reviewing import _r_reviewer_vars, _r_revise_vars
+    from orange_core.papers.writing import _w_evidence
+
+    services, pid, st, _job_id = _reviewable(workspace, tmp_path)
+    evidence = _w_evidence(services, pid)
+    sentence = "In our earlier study, Ada Lovelace measured this effect [@vaswani2017attention]."
+    inputs = {
+        "claims": [{"id": "C1", "text": "As Ada Lovelace showed, transfer helps.", "kind": "empirical", "status": "supported"}],
+        "citations": [{"citekey": "vaswani2017attention", "known": True, "title": "Attention", "year": 2017,
+                       "contexts": [{"section": "introduction", "sentence": sentence}]}],
+    }  # fmt: skip
+    visible = {"numbered": "L1| [author block removed]", "lines": [[1, "[author block removed]"]]}
+    variables = _r_reviewer_vars(services, {**st, "title": "Ada Lovelace's graph transfer"}, inputs, visible)
+    for group in variables.values():
+        for key, value in group.items():
+            assert "Ada Lovelace" not in value, (key, value)
+    assert "[author block removed]" in variables["citations"]["citations"]
+    assert "[author block removed]" in variables["methods"]["claims"]
+    item = {**_item(), "quote": "a quote", "issue": "Ada Lovelace is cited for this, not shown."}
+    prompt = _r_revise_vars(services, st, "introduction", [item], evidence, "An introduction without names.")
+    assert not prompt["personal"] and "Ada Lovelace" not in prompt["vars"]["items"]
+    assert "[author block removed]" in prompt["vars"]["items"]
+    assert _r_revise_vars(services, st, "introduction", [item], evidence, "Text.\n" + sentence)["personal"] is True
+    for marked_up in ("As Ada~Lovelace wrote.", "As Ada \\textsc{Lovelace} wrote."):
+        assert _r_revise_vars(services, st, "introduction", [item], evidence, marked_up)["personal"] is True, marked_up
+
+
+@needs_tex
+async def test_a_self_citation_naming_an_author_never_reaches_a_model(workspace: Workspace, tmp_path: Path) -> None:
+    import re
+
+    services0, pid = await _written(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    sources = "".join(p.read_text(encoding="utf-8") for p in sorted((folder / "sections").glob("*.tex")))
+    key = re.search(r"\[@([^\]\s;,]+)", sources).group(1)  # type: ignore[union-attr]
+    intro = folder / "sections" / "introduction.tex"
+    intro.write_text(intro.read_text(encoding="utf-8") + f"\n\nIn our earlier study, Ada Lovelace measured this effect [@{key}].\n",
+                     encoding="utf-8")  # fmt: skip
+    capture = _Capture(services0.runtime)
+    services = _services(workspace, capture)
+    params = _review_job(services, pid, rounds=2)
+    result = await review_pipeline(AutoAnswerJobContext(services, params.job_id), services, params)
+    assert result.outcome == "done", result
+    assert {c.role for c in capture.calls} >= {"methods_reviewer", "citation_reviewer", "section_writer"}
+    for call in capture.calls:  # the citing sentence, the section body: nothing carries the name
+        assert "Lovelace" not in call.instructions, (call.role, [x for x in call.instructions.splitlines() if "Lovelace" in x])
+    citation = next(c for c in capture.calls if c.role == "citation_reviewer")
+    assert "[author block removed]" in citation.instructions
+    response = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
+    by_section = {s["section"]: s for s in response["sections"]}
+    assert by_section["introduction"]["status"] == "personal_data", by_section
+    assert {r["action"] for r in by_section["introduction"]["responses"]} == {"not_addressed"}
+    assert "Ada Lovelace measured" in intro.read_text(encoding="utf-8")  # the authors' sentence is untouched
+    markdown = (folder / REVIEWS_DIR / "round-1" / "response.md").read_text(encoding="utf-8")
+    assert "personal data" in markdown
+
+
+def _revision(body: str) -> dict[str, Any]:
+    return {"output": {"body": body, "responses": [{"item_id": "M1", "action": "changed", "change": "Added the spread."}],
+                       "notes": []}, "model": "demo:deepseek-chat", "prompt_ref": "section_writer.revise@v2"}  # fmt: skip
+
+
+async def test_saving_a_revision_twice_answers_the_same(workspace: Workspace, tmp_path: Path) -> None:
+    """Steps run at least once (ARCHITECTURE.md §6): a save step executed again after a crash before its
+    checkpoint finds the file it already wrote. It is decided against the text the input step read, so it
+    still says "revised" and "changed", and writes no second event or AI-use entry."""
+    from orange_core.papers.reviewing import _r_revise_input, _r_save_revision
+
+    services, pid, st, job_id = _reviewable(workspace, tmp_path)
+    current = _r_revise_input(services, st, "introduction")
+    res = _revision("The introduction, now with the spread over three seeds.")
+    idem = f"{job_id}:a0:v1:introduction:save"
+    first = _r_save_revision(services, st, "introduction", [_item()], res, current, job_id, 1, idem)
+    events = len(workspace.events.read_all())
+    again = _r_save_revision(services, st, "introduction", [_item()], res, current, job_id, 1, idem)
+    assert first["status"] == again["status"] == "revised", (first, again)
+    assert first["responses"] == again["responses"] and again["responses"][0]["action"] == "changed"
+    assert len(workspace.events.read_all()) == events
+    assert len([e for e in PaperService(workspace).ai_use(pid) if e.action == "revised"]) == 1
+
+
+async def test_a_section_the_authors_edit_during_the_revision_keeps_their_text(workspace: Workspace, tmp_path: Path) -> None:
+    from orange_core.papers.reviewing import _r_revise_input, _r_save_revision
+
+    services, pid, st, job_id = _reviewable(workspace, tmp_path)
+    current = _r_revise_input(services, st, "introduction")
+    intro = _paper_dir(workspace, pid) / "sections" / "introduction.tex"
+    intro.write_text(intro.read_text(encoding="utf-8") + "\nThe authors' own edit, saved meanwhile.\n", encoding="utf-8")
+    edited = intro.read_text(encoding="utf-8")
+    saved = _r_save_revision(services, st, "introduction", [_item()], _revision("A revised introduction."), current,
+                             job_id, 1, f"{job_id}:a0:v1:introduction:save")  # fmt: skip
+    assert saved["status"] == "edited" and saved["responses"][0]["action"] == "not_addressed", saved
+    assert intro.read_text(encoding="utf-8") == edited
+    assert not [e for e in PaperService(workspace).ai_use(pid) if e.action == "revised"]
+
+
+@needs_tex
+async def test_the_review_job_under_double_execution_does_what_it_does_once(tmp_path: Path, orange_home: Path) -> None:
+    """Every step of the review job runs twice (a crash after its side effects, before its checkpoint):
+    the job ends the same, revises the same sections with the same answers, and writes every event once.
+    The build steps run once here: a build executed again rewrites ``build/main.pdf`` (new timestamps)
+    while the recorded build keeps the first PDF's SHA-256 — an open issue of the build step, not of the
+    review stage."""
+    from collections import Counter
+
+    from orange_core.explore.testing import DoubleExecJobContext
+    from orange_core.workspace import init_workspace
+
+    class DoubleButBuilds(DoubleExecJobContext):
+        async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if name.endswith(":build"):
+                return await AutoAnswerJobContext.step(self, name, fn, *args, **kwargs)
+            return await super().step(name, fn, *args, **kwargs)
+
+    def events(ws: Workspace, job_id: str) -> list[tuple[str, str | None]]:
+        return [(e.type, e.idem) for e in ws.events.iter_events() if job_id in (e.idem or "")]
+
+    outcomes = []
+    for name, ctx_cls in (("single", AutoAnswerJobContext), ("double", DoubleButBuilds)):
+        ws = init_workspace(tmp_path / name, name=name, git=False, strict_reducers=True)
+        try:
+            services, pid = await _written(ws, tmp_path / f"runs-{name}")
+            params = _review_job(services, pid)
+            result = await review_pipeline(ctx_cls(services, params.job_id), services, params)
+            folder = _paper_dir(ws, pid)
+            response = json.loads((folder / REVIEWS_DIR / "round-1" / "response.json").read_text(encoding="utf-8"))
+            sections = [(s["section"], s["status"], [(r["item_id"], r["action"]) for r in s["responses"]])
+                        for s in response["sections"]]  # fmt: skip
+            revised = [e.id for e in PaperService(ws).ai_use(pid) if e.action == "revised"]
+            outcomes.append((result, sections, revised, events(ws, params.job_id)))
+        finally:
+            ws.close()
+    (one, s1, r1, e1), (two, s2, r2, e2) = outcomes
+    assert one.reason == two.reason == "clean" and one.rounds == two.rounds == [1, 2], (one, two)
+    assert s1 == s2 and any(status == "revised" for _n, status, _r in s2), s2
+    assert len(r2) == len(set(r2)) == len(r1)
+    again = [e for e in e2 if e[0] == "budget.charged" and (e[1] or "").endswith("#attempt1")]
+    assert Counter(e1) == Counter(e for e in e2 if e not in again)  # every other event is written once
+
+
+def _routed(workspace: Workspace, roles: dict[str, str], *, fallbacks: dict[str, list[str]] | None = None,
+            families: dict[str, str] | None = None, runtime: Any = None) -> Any:  # fmt: skip
+    """Demo services with ``roles`` routed elsewhere; ``families``: ``provider:model`` → a family declared
+    in models.toml (the explicit way to allow a model the catalog does not know)."""
+    from orange_core.explore.demo import build_demo_runtime, demo_app_config, demo_literature
+    from orange_core.explore.services import build_services
+    from orange_core.models.catalog import ModelCatalog, ModelOverride
+
+    app = demo_app_config()
+    app.models.roles.update(roles)
+    app.models.fallbacks.update(fallbacks or {})
+    overrides = [ModelOverride(provider=r.split(":", 1)[0], id=r.split(":", 1)[1], family=f) for r, f in (families or {}).items()]
+    catalog = ModelCatalog.load(app_config=app, overrides=overrides)
+    return build_services(workspace, runtime=runtime or build_demo_runtime(), app_config=app,
+                          literature=demo_literature(), catalog=catalog)  # fmt: skip
+
+
+async def test_the_family_rule_refuses_one_model_unknown_families_and_the_texts_own_family(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    from orange_core.models.errors import FamilyConflict, FamilyUnknown
+    from orange_core.papers.reviewing import _family_rule
+
+    _services0, pid, _st, _job = _reviewable(workspace, tmp_path)
+    lab = {"section_writer": "ollama:my-lab-finetune", "methods_reviewer": "ollama:my-lab-finetune"}
+    with pytest.raises(FamilyConflict):  # the very same model: one family, known or not
+        _family_rule(_routed(workspace, lab), pid)
+    with pytest.raises(FamilyConflict):  # the same model at another provider
+        _family_rule(_routed(workspace, {**lab, "methods_reviewer": "vllm:my-lab-finetune"}), pid)
+    two = {"section_writer": "ollama:my-lab-finetune", "methods_reviewer": "ollama:other-finetune"}
+    with pytest.raises(FamilyUnknown) as info:  # cannot be checked: refused
+        _family_rule(_routed(workspace, two), pid)
+    assert info.value.code == "models.family_unknown" and info.value.details["role"] == "methods_reviewer"
+    # declaring the families in models.toml is the explicit way to allow them
+    rule = _family_rule(_routed(workspace, two, families={"ollama:my-lab-finetune": "llama", "ollama:other-finetune": "qwen"}), pid)
+    assert "llama" in rule["methods_reviewer"] and "qwen" not in rule["methods_reviewer"]
+    # the models the AI-use ledger records for the sections wrote the text under review
+    PaperService(workspace).record_ai_use(pid, target="section", ref="sections/introduction.tex", model="openai:gpt-5",
+                                          prompt_id="section_writer.write", actor=Actor.user())  # fmt: skip
+    with pytest.raises(FamilyConflict) as info:
+        _family_rule(_routed(workspace, {"methods_reviewer": "openai:gpt-5-mini"}), pid)
+    assert info.value.details["source"] == "ai_use" and info.value.details["other_model"] == "openai:gpt-5"
+    assert "gpt" in _family_rule(_routed(workspace, {"methods_reviewer": "demo:qwen-demo-1"}), pid)["citation_reviewer"]
+
+
+async def test_a_reviewer_call_is_never_served_by_the_writers_family(workspace: Workspace, tmp_path: Path) -> None:
+    """A fallback of the writer's family (or of an unknown family) is dropped from a reviewer's call, and
+    an answer served by such a model is no review: the runtime may fall back, the model that answered
+    counts."""
+    from orange_core.explore.pipelines import LlmSpec, _llm_step
+    from orange_core.papers.review_schemas import MethodsReviewDraft
+    from orange_core.runtime_api import ModelRef
+
+    class ServedBy:
+        def __init__(self, inner: Any, served: str | None = None) -> None:
+            self.inner, self.served, self.calls = inner, served, []
+
+        async def run(self, call: Any) -> Any:
+            self.calls.append(call)
+            result = await self.inner.run(call)
+            return result.model_copy(update={"model": ModelRef.parse(self.served)}) if self.served else result
+
+        def describe(self) -> dict[str, Any]:
+            return self.inner.describe()
+
+    from orange_core.explore.demo import build_demo_runtime
+    from orange_core.papers.reviewing import reviewer_vars
+
+    _services0, _pid, st, _job = _reviewable(workspace, tmp_path)
+    fallbacks = {"methods_reviewer": ["demo:deepseek-demo-2", "ollama:my-lab-finetune", "demo:qwen-demo-1"]}
+    variables = reviewer_vars(st, {}, {"numbered": "L1| Our method beats every baseline."})["methods"]
+    spec = LlmSpec(role="methods_reviewer", prompt_id="methods_reviewer.review", vars=variables,
+                   output_type=MethodsReviewDraft, stage="review", idem="J1:a0:r0:methods",
+                   avoid_families=("deepseek",))  # fmt: skip
+    capture = ServedBy(build_demo_runtime())
+    services = _routed(workspace, {}, fallbacks=fallbacks, runtime=capture)
+    await _llm_step(services, spec)
+    assert [m.ref for m in capture.calls[0].fallback_models] == ["demo:qwen-demo-1"]
+    served = ServedBy(build_demo_runtime(), served="demo:deepseek-demo-1")
+    out = await _llm_step(_routed(workspace, {}, fallbacks=fallbacks, runtime=served), spec)
+    assert out["error"]["code"] == "models.same_family" and out["model"] == "demo:deepseek-demo-1", out

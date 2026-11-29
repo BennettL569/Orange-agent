@@ -25,8 +25,8 @@ Paper projects (``orange_core.papers.PaperService``):
 * read-only views for the web paper page: ``GET …/papers/{pid}/build/log`` → ``{log, bytes, truncated,
   stage, ok, file, running}`` (the end of ``build/main.log`` of the last build; ``log: null`` when that
   build stopped before TeX ran, and while a build of the paper runs — ``running: true``); ``GET …/papers/{pid}/sections`` → ``{items: [{name, kind, file, exists,
-  written_by_orange, bytes, sha256}]}``; ``GET …/papers/{pid}/sections/{name}`` → ``{name, kind, file,
-  exists, text, bytes, truncated, sha256}`` (a name that is not a section of the paper, or a link → 422
+  link, written_by_orange, bytes, sha256}]}``; ``GET …/papers/{pid}/sections/{name}`` → ``{name, kind, file,
+  exists, text, bytes, truncated, sha256}`` (a name that is not a section of the paper → 422
   ``papers.section_invalid``); ``GET …/papers/{pid}/ai-use`` → ``{items: [ledger entry], disclosure:
   {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file,
   submission_file}``.
@@ -46,7 +46,12 @@ The writing job (``docs/dev/WRITING.md`` part 2):
   (``scaffold``: still the template ``create`` wrote, nothing to confirm yet);
 * ``POST …/papers/{pid}/outline`` ``{action: confirm|revise, note?}`` → answers the writing job's
   blocking outline question (the job continues at once) — or, with no question open, ``confirm`` is the
-  ``confirm_outline`` action (409 ``papers.outline_not_pending`` when nothing waits for it);
+  ``confirm_outline`` action (409 ``papers.outline_not_pending`` when nothing waits for it). A
+  confirmation of an empty or untouched outline is refused before the question is answered (409
+  ``papers.invalid_transition``, ``no_outline``): the question stays open. The answer
+  is read as the inbox reads it (``outline_answer_action``): ``confirm`` with a note that is not a plain
+  confirmation word ("confirm, but drop C1") is a change request — the outline stays unconfirmed and
+  the job revises it with the note; with no question open such a request is refused like ``revise``;
 * ``GET …/papers/{pid}/references?all=`` → proposed references (verified candidates for citations a
   section asked for); ``POST …/papers/{pid}/references/{rid}/accept`` ``{candidate?}`` adds one to the
   library (a later revision may cite it); ``POST …/references/{rid}/dismiss``.
@@ -70,7 +75,7 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
   second review job of the paper 409 ``papers.review_running``, an active writing job of the paper 409
   ``papers.writing_running``;
 * ``GET …/papers/{pid}/reviews`` → ``{items: [round summary], last_review, review_waived}``;
-  ``GET …/papers/{pid}/reviews/{round}`` (a number or ``latest``) → the round's ``review.json`` plus
+  ``GET …/papers/{pid}/reviews/{round}`` (1–6 ASCII digits or ``latest``) → the round's ``review.json`` plus
   ``markdown``, ``response`` (the item → change mapping of the revision that followed) and ``accepted``;
 * ``POST …/papers/{pid}/review/accept`` ``{items?, reason}`` → the paper: the user accepts the open
   blockers of the latest round (all, or ``items``), recorded as ``paper.review_accepted``; without
@@ -81,7 +86,9 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
   synchronously, results only in a local folder (default ``~/.orange/reviews/external/<id>/``):
   refused with 409 ``papers.external_review_remote`` unless every reviewer role runs on this computer or
   the user's own server, or ``confirm_remote`` is true for this request; the response carries the
-  publishers' ``warning``. Unreadable PDF 422 ``papers.pdf_unreadable``.
+  publishers' ``warning``. A results folder inside the current or any registered workspace (by real path)
+  is refused before the PDF is read: 409 ``papers.external_review_in_workspace`` (a workspace's snapshots
+  would commit the manuscript's text). Unreadable PDF 422 ``papers.pdf_unreadable``.
 
 Writing packages:
 
@@ -99,6 +106,11 @@ Writing packages:
 * ``GET …/papers/packs/{name}`` → a zip from ``papers/packs/`` as a download (name checked, no links,
   real-path containment).
 
+A file of the paper folder that is a link, or lies outside it, is never read or written through:
+every route that would read or write it answers 422 ``papers.file_link`` (``details.file``;
+``orange_core.papers.files``) — the section view, ``GET`` / ``PUT …/outline``, the confirmation, the
+writing job's start, ``values``, ``cite-check`` and the build.
+
 Warnings are codes (``papers.warning.<code>``); clients localize them.
 """
 
@@ -106,6 +118,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
@@ -347,7 +360,14 @@ class WriteRequest(BaseModel):
 
 class OutlineRequest(BaseModel):
     action: Literal["confirm", "revise"]
-    note: str = Field(default="", max_length=4_000, description="What to change (revise)")
+    note: str = Field(
+        default="",
+        max_length=4_000,
+        description=(
+            "What to change. With confirm, a note that is not a plain confirmation word makes the answer "
+            "a change request: the outline is not confirmed, the writing job revises it"
+        ),
+    )
 
 
 class OutlineSaveRequest(BaseModel):
@@ -430,14 +450,19 @@ def list_reviews(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
     }
 
 
+#: A review round number in a path: 1–6 ASCII digits.
+_ROUND_RE = re.compile(r"[0-9]{1,6}")
+
+
 @router.get("/workspaces/{ws}/papers/{pid}/reviews/{round_no}")
 def get_review(ow: WorkspaceDep, pid: str, round_no: str) -> dict[str, Any]:
     from orange_core.papers.errors import ReviewNotFound
 
     if round_no == "latest":
         return ow.papers.review_round(pid)
-    if not round_no.isdigit():
-        raise ReviewNotFound(f"no review round {round_no!r}", details={"round": round_no[:20]})
+    # ASCII digits only: str.isdigit() also accepts "²" (int() then fails: a 500) and "١" (read as 1)
+    if not _ROUND_RE.fullmatch(round_no):
+        raise ReviewNotFound(f"no review round {round_no[:20]!r}", details={"round": round_no[:20]})
     return ow.papers.review_round(pid, int(round_no))
 
 
@@ -485,8 +510,14 @@ def get_outline(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
 async def _answer_outline(state: Any, ow: Any, pid: str, option: int, note: str, actor: Any) -> Any:
     """Answer the open outline question of ``pid`` (``None`` when there is none), apply a
     confirmation, then deliver the answer to the waiting writing job (which applies it again,
-    idempotently)."""
+    idempotently). Whether the answer confirms is decided as for an inbox answer
+    (``outline_answer_action``): the confirm option with a change note is a change request. A
+    confirmation of an outline that cannot be confirmed (empty, the scaffold, a link) is refused
+    before the answer is stored (``check_outline_answer``): the question stays open."""
+    from orange_core.papers.errors import PaperFileLink
     from orange_core.papers.service import outline_question
+    from orange_core.papers.states import InvalidPaperTransition
+    from orange_core.papers.writing import check_outline_answer, outline_answer_action
     from orange_core.questions.service import compose_option_answer
 
     question = await run_in_threadpool(outline_question, ow.questions, pid)
@@ -494,10 +525,22 @@ async def _answer_outline(state: Any, ow: Any, pid: str, option: int, note: str,
         return None
     text = compose_option_answer(question.options[option], note) if note else question.options[option]
     answered = await run_in_threadpool(
-        lambda: ow.questions.answer(question.id, text, option_index=option, actor=actor)
+        lambda: ow.questions.answer(
+            question.id,
+            text,
+            option_index=option,
+            actor=actor,
+            check=lambda q, a, i: check_outline_answer(ow.papers, q, a, i),
+        )
     )
-    if option == 0:
-        await run_in_threadpool(lambda: ow.papers.confirm_outline_answer(pid, actor=actor))
+    action, _ = outline_answer_action(answered.answer, answered.option_index)
+    if action == "confirm":
+        try:
+            await run_in_threadpool(lambda: ow.papers.confirm_outline_answer(pid, actor=actor))
+        except (InvalidPaperTransition, PaperFileLink) as exc:
+            # outline.md changed between the check and the confirmation: the answer is stored, and the
+            # waiting job reads it as a change request (no_outline) or stops at the link
+            log.warning("the outline of %s could not be confirmed after the answer: %s", pid, exc.code)
     try:
         result = state.on_answer(ow.id, answered)
         if inspect.isawaitable(result):
@@ -513,13 +556,17 @@ async def outline_action(
 ) -> dict[str, Any]:
     """Confirm the outline or ask for changes (see the module docstring)."""
     from orange_core.papers.errors import OutlineNotPending
+    from orange_core.papers.writing import outline_answer_action
 
     paper = await run_in_threadpool(ow.papers.get, pid)
     option = 0 if body.action == "confirm" else 1
-    answered = await _answer_outline(state, ow, paper.id, option, body.note.strip(), actor)
+    note = body.note.strip()
+    answered = await _answer_outline(state, ow, paper.id, option, note, actor)
+    # a confirmation with a change note asks for changes: with no job to revise it, refused like revise
+    confirm = option == 0 and (not note or outline_answer_action(note, None)[0] == "confirm")
     if answered is not None:
         pass
-    elif option == 0 and paper.status in ("draft", "outline_pending"):
+    elif confirm and paper.status in ("draft", "outline_pending"):
         await run_in_threadpool(lambda: ow.papers.mark(paper.id, "confirm_outline", actor=actor))
     else:
         raise OutlineNotPending(

@@ -27,6 +27,32 @@ def test_metric_sums_every_kind_of_unsourced_number() -> None:
     )
     assert m["unsourced_printed"] == 3 and m["unsourced_lint"] == 4 and m["printed_from_pdf"] == 1
     assert provenance_metrics([{"written": False}])["unsourced_numbers"] is None  # not computed: not passed
+    # a paper TeX failed to build (TeX installed): its printed text was not measured, the gate is not
+    # computed (the approximation from the sources cannot see what a TeX trick prints)
+    unbuilt = [*papers[:2], {"written": True, "build_failed": True, "printed": 0, "method": "sources"}]
+    m = provenance_metrics(unbuilt)
+    assert m["unsourced_numbers"] is None and m["papers_unbuilt"] == 1
+
+
+async def test_a_paper_that_tex_fails_to_build_fails_the_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = load_set("provenance", "v0")
+    ds = ds.model_copy(update={"items": [i for i in ds.items if i.writer == "hostile"]})
+
+    async def write_one(ctx: object, item: object, usage: object) -> dict[str, object]:
+        return {"outcome": "done", "written": True, "build_failed": True, "build_ok": False, "sections": 6,
+                "printed": 0, "method": "sources", "unsourced": 0, "unknown_keys": 0, "raw": 0}  # fmt: skip
+
+    monkeypatch.setattr(provenance, "write_one", write_one)
+    ctx = RunContext(runtime="demo", literature_mode="replay", scratch=tmp_path, log=lambda _: None)
+    result = await provenance.run(ds, ctx)
+    assert result.run_errors == len(ds.items) and all(f["build_failed"] for f in result.failures)
+    assert result.metrics["unsourced_numbers"] is None
+    assert result.status == "error" or any(g["status"] == "n/a" for g in result.gates)
+
+
+def test_the_hostile_writer_uses_every_body() -> None:
+    used = sorted(i for group in provenance.HOSTILE_GROUPS for i in group)
+    assert used == list(range(len(provenance.HOSTILE_BODIES)))
 
 
 def test_printed_numbers_are_counted_independently_of_the_lint() -> None:

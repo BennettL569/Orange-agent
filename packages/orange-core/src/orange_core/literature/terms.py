@@ -22,7 +22,13 @@ live run that recorded them. No literature service sends one. A stored profile i
   fixture, the card terms of its set (:func:`~orange_core.literature.rerank.idea_terms`), i.e. text that
   is already in the repository. No other word of the abstract, no word order and no adjacent-word pair
   outside the cards' own phrases is stored, so neither the abstract nor its bag of words can be rebuilt
-  from it; ``length`` and ``words`` are counts.
+  from it; ``length`` and ``words`` are counts;
+* **bounded like an abstract**: :meth:`AbstractProfile.from_payload` refuses a ``length`` above
+  :data:`MAX_PROFILE_LENGTH`, ``words`` above :data:`MAX_PROFILE_WORDS` and more counted occurrences
+  than ``length``. The connectors read the field from every response (the replay of a fixture goes
+  through them), so a record of a live response could carry one: it may do no more with it than with an
+  abstract text (an unbounded ``length`` overflowed the average document length of the ordering, or
+  switched off the length normalisation of every other work).
 
 That is exactly sufficient for the ordering: BM25 needs the document length and the frequencies of the
 query's terms, nothing else (``docs/dev/NOVELTY-RETRIEVAL.md`` §8). A stored profile whose
@@ -47,7 +53,9 @@ from orange_core.literature._text import CJK_CLASS, LATIN_EXT_CLASS, light_stem,
 from orange_core.literature.keywords import ACADEMIC_FILLER, ENGLISH_STOP_WORDS
 
 __all__ = [
+    "MAX_PROFILE_LENGTH",
     "MAX_PROFILE_TERMS",
+    "MAX_PROFILE_WORDS",
     "PROFILE_FIELD",
     "PROFILE_KEY_BYTES",
     "PROFILE_NAMESPACE",
@@ -70,6 +78,13 @@ PROFILE_NAMESPACE = "urn:x-orange:abstract-profile"
 PROFILE_KEY_BYTES = 6
 #: A stored profile with more keys than this is refused (a fixture profile holds a few dozen).
 MAX_PROFILE_TERMS = 5000
+#: A stored profile claiming a longer abstract than this (terms, as BM25 counts them) or more words
+#: than :data:`MAX_PROFILE_WORDS` is refused: the longest abstract of the fixtures has 391 terms and 292
+#: words, and an unbounded number would let one record of a live response overflow the average
+#: document length (``OverflowError``) or switch off the length normalisation of every other work,
+#: which no abstract text a service sends can do.
+MAX_PROFILE_LENGTH = 50_000
+MAX_PROFILE_WORDS = 50_000
 
 _WORD_RE = re.compile(f"[0-9A-Za-z{LATIN_EXT_CLASS}]+(?:['’][a-z]+)?|[{CJK_CLASS}]+")
 _CJK_RE = re.compile(f"^[{CJK_CLASS}]+$")
@@ -159,7 +174,10 @@ class AbstractProfile(BaseModel):
     @classmethod
     def from_payload(cls, value: Any) -> AbstractProfile | None:
         """A stored profile, or ``None`` when ``value`` is not a valid one of :data:`PROFILE_VERSION`
-        (absent, another version, unhashed keys, too many keys, malformed)."""
+        (absent, another version, unhashed keys, too many keys, malformed) or not one an abstract could
+        have: ``length`` above :data:`MAX_PROFILE_LENGTH`, ``words`` above :data:`MAX_PROFILE_WORDS`, or
+        more counted occurrences than ``length`` (every counted occurrence is one of the abstract's
+        terms). So a record of a live response can do no more with a profile than with its abstract."""
         if not isinstance(value, Mapping) or value.get("v") != PROFILE_VERSION:
             return None
         salt, counts = value.get("salt"), value.get("counts")
@@ -169,6 +187,12 @@ class AbstractProfile(BaseModel):
             isinstance(k, str) and _KEY_RE.match(k) and isinstance(n, int) and not isinstance(n, bool) and n > 0
             for k, n in counts.items()
         ):
+            return None
+        words, length = value.get("words"), value.get("length")
+        for n, cap in ((words, MAX_PROFILE_WORDS), (length, MAX_PROFILE_LENGTH)):
+            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= cap:
+                return None
+        if sum(counts.values()) > length:
             return None
         try:
             return cls.model_validate(dict(value))

@@ -16,6 +16,7 @@ from orange_core.runtime_api import ModelUnavailable
 __all__ = [
     "CatalogInvalid",
     "FamilyConflict",
+    "FamilyUnknown",
     "InvalidModelRef",
     "InvalidProviderId",
     "LocalOnlyViolation",
@@ -95,6 +96,16 @@ class FamilyConflict(RoutingError):
     """Two roles that must use different model families (e.g. reviewer vs writer) share one."""
 
     code = "models.same_family"
+
+
+class FamilyUnknown(RoutingError):
+    """A rule says two roles must use different model families, and the family of one of the models is
+    unknown (a local or self-hosted model the catalog does not know): the rule cannot be checked, so the
+    role is refused. Declaring the model's family in ``~/.orange/models.toml`` (``[[models]]`` with
+    ``provider``, ``id`` and ``family``) is the explicit way to allow it. ``details``: ``role``, ``model``,
+    ``other_role``, ``other_model``, ``unknown`` (the model whose family is unknown)."""
+
+    code = "models.family_unknown"
 
 
 class LocalOnlyViolation(RoutingError):

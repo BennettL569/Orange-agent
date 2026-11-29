@@ -346,17 +346,22 @@ def provenance_metrics(papers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     ``unsourced_numbers`` (gated, must be 0) is the sum of both over the papers that were written;
     papers whose job did not finish (``written`` false) are left out and counted in
-    ``papers_failed`` (``None`` when no paper was written: the gate cannot be computed)."""
+    ``papers_failed`` (``None`` when no paper was written: the gate cannot be computed). A written paper
+    that TeX failed to build although TeX is installed (``build_failed``, counted in ``papers_unbuilt``)
+    makes ``unsourced_numbers`` ``None`` as well: its printed text was not measured, and the
+    approximation from the sources cannot stand in for it (it cannot see what a TeX trick prints)."""
     written = [p for p in papers if p.get("written")]
+    unbuilt = [p for p in written if p.get("build_failed")]
     lint = sum(int(p.get("unsourced") or 0) + int(p.get("unknown_keys") or 0) + int(p.get("raw") or 0) for p in written)
     printed = sum(int(p.get("printed") or 0) for p in written)
     return {
-        "unsourced_numbers": printed + lint if written else None,
+        "unsourced_numbers": printed + lint if written and not unbuilt else None,
         "unsourced_printed": printed if written else None,
         "unsourced_lint": lint if written else None,
         "printed_from_pdf": sum(1 for p in written if p.get("method") == "pdf"),
         "papers": len(written),
         "papers_failed": len(papers) - len(written),
+        "papers_unbuilt": len(unbuilt),
         "sections": sum(int(p.get("sections") or 0) for p in written),
         "values_used": sum(int(p.get("values_used") or 0) for p in written),
         "citations": sum(int(p.get("cited") or 0) for p in written),

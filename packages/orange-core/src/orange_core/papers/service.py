@@ -47,6 +47,7 @@ from orange_core.ids import new_id
 from orange_core.literature.library import Library
 from orange_core.papers import aiuse
 from orange_core.papers import events as pevents
+from orange_core.papers import files as paper_files
 from orange_core.papers.build import (
     BUILD_DIR,
     BuildResult,
@@ -64,6 +65,7 @@ from orange_core.papers.errors import (
     BuildRunning,
     GeneratedFigureForbidden,
     PaperConfigInvalid,
+    PaperFileLink,
     PaperFilesFailed,
     PaperLanguageUnsupported,
     PaperNotFound,
@@ -101,6 +103,7 @@ from orange_core.papers.values import (
     render_values_json,
     render_values_tex,
 )
+from orange_core.papers.visible import blocking_pieces
 from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE
 
 if TYPE_CHECKING:
@@ -451,11 +454,9 @@ class PaperService:
         paper = self.get(paper_id)
         result = self._collect(toml)
         if write:
-            from orange_core.papers.build import _write_if_changed
-
             folder = self.paper_dir(paper)
-            _write_if_changed(folder / VALUES_FILE, render_values_tex(paper.id, result))
-            _write_if_changed(folder / VALUES_JSON, render_values_json(paper.id, result))
+            paper_files.write_text(folder, folder / VALUES_FILE, render_values_tex(paper.id, result), paper=paper.id)
+            paper_files.write_text(folder, folder / VALUES_JSON, render_values_json(paper.id, result), paper=paper.id)
         return result
 
     # --- body files ----------------------------------------------------------------------------
@@ -497,10 +498,9 @@ class PaperService:
         entries = Library.for_workspace(self.ws).list()
         report = check_citations(self._body(paper, toml), entries)
         if write_bib:
-            from orange_core.papers.build import _write_if_changed
-
-            _write_if_changed(
-                self.paper_dir(paper) / BIB_FILE, render_bib(paper.id, report.bib_keys, entries)
+            folder = self.paper_dir(paper)
+            paper_files.write_text(
+                folder, folder / BIB_FILE, render_bib(paper.id, report.bib_keys, entries), paper=paper.id
             )
         summary = {
             "ok": report.ok,
@@ -812,19 +812,7 @@ class PaperService:
                 )  # fmt: skip
             gates_passed = True
         if act is PaperAction.CONFIRM_OUTLINE:
-            outline = self.paper_dir(paper) / OUTLINE_FILE
-            try:
-                text = outline.read_bytes()
-            except OSError:
-                text = b""
-            # an empty file, or the untouched scaffold of `create` (headings and placeholders only),
-            # is no outline: confirming it would let the writing job skip the outliner and draft every
-            # section from empty plans
-            if not text.strip() or self._is_scaffold_outline(paper, text.decode("utf-8", errors="replace")):
-                raise InvalidPaperTransition(
-                    "write outline.md first, or let the writing job propose one",
-                    details={"status": paper.status, "action": act.value, "reason": "no_outline"},
-                )
+            text = self.check_outline_confirmable(paper.id)
             extra.append(
                 NewEvent(
                     type=pevents.PAPER_OUTLINE_CONFIRMED,
@@ -867,6 +855,27 @@ class PaperService:
                 [*extra, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
             )
         return self.get(paper.id)
+
+    def check_outline_confirmable(self, paper_id: str) -> bytes:
+        """The bytes of ``outline.md`` when they can be confirmed; else
+        :class:`~orange_core.papers.states.InvalidPaperTransition` (``details.reason = no_outline``): an
+        empty or missing file, or the untouched scaffold of ``create`` (headings and placeholders only),
+        is no outline — confirming it would let the writing job skip the outliner and draft every
+        section from empty plans. A linked ``outline.md`` raises
+        :class:`~orange_core.papers.errors.PaperFileLink`. ``confirm_outline`` and the answer routes
+        (before they answer the writing job's outline question) use this one check."""
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        try:
+            text = paper_files.read_bytes(folder, folder / OUTLINE_FILE, paper=paper.id)
+        except OSError:
+            text = b""
+        if not text.strip() or self._is_scaffold_outline(paper, text.decode("utf-8", errors="replace")):
+            raise InvalidPaperTransition(
+                "write outline.md first, or let the writing job propose one",
+                details={"status": paper.status, "action": PaperAction.CONFIRM_OUTLINE.value, "reason": "no_outline"},
+            )
+        return text
 
     def _is_scaffold_outline(self, paper: Paper, text: str) -> bool:
         """Whether ``text`` is still the scaffold ``create`` wrote (as ``paper.toml`` reads now). An
@@ -919,12 +928,11 @@ class PaperService:
             paper = self.get(paper.id)
             step = plan_transition(paper.status, PaperAction.PROPOSE_OUTLINE)
             data = text if text.endswith("\n") else text + "\n"
-            from orange_core.papers.build import _write_if_changed
-
-            path = self.paper_dir(paper) / OUTLINE_FILE
+            folder = self.paper_dir(paper)
+            path = folder / OUTLINE_FILE
             if expected_sha256 is not None:
-                try:  # read as the job and outline_view read it (text, universal newlines)
-                    current = path.read_text(encoding="utf-8")
+                try:  # read as the job and outline_view read it (text, universal newlines; no link)
+                    current = paper_files.read_text(folder, path, paper=paper.id)
                 except (OSError, UnicodeDecodeError):
                     current = ""
                 current_sha = _sha(current.encode("utf-8"))
@@ -933,7 +941,7 @@ class PaperService:
                         f"outline.md of {paper.id} changed while the outline was being written",
                         details={"paper": paper.id, "expected_sha256": expected_sha256, "sha256": current_sha},
                     )
-            _write_if_changed(path, data)
+            paper_files.write_text(folder, path, data, paper=paper.id)
             batch = [
                 NewEvent(
                     type=pevents.PAPER_OUTLINE_PROPOSED,
@@ -955,29 +963,55 @@ class PaperService:
         text: str,
         *,
         actor: Actor,
-        ai_use: Mapping[str, Any] | None = None,
+        ai_use: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
         idem: str | None = None,
         job_id: str | None = None,
         needed_references: Sequence[Mapping[str, Any]] | None = None,
+        expected_sha256: str | None = None,
     ) -> Paper:
-        """Write ``sections/<section>.tex`` (a section of paper.toml), record the AI use when given.
+        """Write ``sections/<section>.tex`` (a section of paper.toml), record the AI use when given
+        (``ai_use``: the fields of one entry, or a list of them, one per model whose text the section
+        holds; with ``idem`` the first entry's id is derived from it and the n-th from ``<idem>:<n>``).
 
         ``idem`` (writing job): a second execution of the same step writes the same file and no second
         event; ``job_id`` is recorded with the event (a resumed job skips what it already wrote), and so
         are the works the section asked for (``needed_references``: keyword descriptions), so that a
-        resumed job still searches them."""
+        resumed job still searches them.
+
+        ``expected_sha256`` (writing job): the SHA-256 of the file's text as the job read it before its
+        model call (of ``""`` when there was no file). When the file changed meanwhile (the author saved
+        an edit in an editor or the web) nothing is written, no AI use is recorded and
+        :class:`~orange_core.errors.ConflictError` is raised (``details.sha256``: the current text's), so
+        an edit is never overwritten silently. A file that already holds exactly this text (a
+        re-executed step) is not a change."""
+        from orange_core.errors import ConflictError
+
         toml = self.read_toml(paper_id, actor=actor)
         if section not in (*toml.sections, *toml.appendix):
-            raise SectionInvalid(f"{section!r} is not a section of the paper", details={"section": section})
+            raise SectionInvalid(
+                f"{section!r} is not a section of the paper", details={"section": section, "reason": "unknown"}
+            )
         paper = self.get(paper_id)
         rel = f"sections/{section}.tex"
         data = text if text.endswith("\n") else text + "\n"
         with self.ws.transaction():
             paper = self.get(paper.id)
             step = plan_transition(paper.status, PaperAction.WRITE_SECTION)
-            from orange_core.papers.build import _write_if_changed
-
-            _write_if_changed(self.paper_dir(paper) / rel, data)
+            folder = self.paper_dir(paper)
+            path = folder / rel
+            if expected_sha256 is not None:
+                try:  # read as the writing job reads it (text, universal newlines; no link)
+                    current = paper_files.read_text(folder, path, paper=paper.id)
+                except (OSError, UnicodeDecodeError):
+                    current = ""
+                current_sha = _sha(current.encode("utf-8"))
+                if current_sha not in (expected_sha256, _sha(data.encode("utf-8"))):
+                    raise ConflictError(
+                        f"{rel} of {paper.id} changed while it was being written",
+                        details={"paper": paper.id, "file": rel, "expected_sha256": expected_sha256,
+                                 "sha256": current_sha},
+                    )  # fmt: skip
+            paper_files.write_text(folder, path, data, paper=paper.id)
             if not self._replayed(idem):
                 event_data: dict[str, Any] = {"section": section, "sha256": _sha(data.encode("utf-8"))}
                 if job_id:
@@ -996,9 +1030,11 @@ class PaperService:
                 if step.changes_status:
                     batch.append(self._status_event(paper, step.action, step.to_status, None, None, actor))
                 self.ws.commit(batch)
-        if ai_use:
-            entry_id = f"aiu_{hashlib.sha256(idem.encode()).hexdigest()[:24]}" if idem else None
-            self.record_ai_use(paper.id, target="section", ref=rel, actor=actor, entry_id=entry_id, **dict(ai_use))
+        entries = [e for e in ([ai_use] if isinstance(ai_use, Mapping) else list(ai_use or [])) if e]
+        for n, entry in enumerate(entries):
+            key = idem if n == 0 else f"{idem}:{n}"
+            entry_id = f"aiu_{hashlib.sha256(key.encode()).hexdigest()[:24]}" if idem else None
+            self.record_ai_use(paper.id, target="section", ref=rel, actor=actor, entry_id=entry_id, **dict(entry))
         return self.get(paper.id)
 
     def start_review(
@@ -1167,7 +1203,8 @@ class PaperService:
                     "minors": counts["minor"],
                     "open_blockers": rv.open_blockers(rnd.items),
                     "dropped": len(rnd.dropped),
-                    "hidden_pieces": int(sum((rnd.hidden_text.get("pieces") or {}).values())),
+                    # pieces of the hidden_text blocker (text a trimmed figure cuts off is apart)
+                    "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),
                     "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
                     "response": (rv.round_dir(folder, rnd.round) / rv.RESPONSE_FILE).is_file(),
                 }
@@ -1194,9 +1231,9 @@ class PaperService:
         base = rv.round_dir(folder, number)
 
         def text(name: str) -> str | None:
-            try:
-                return (base / name).read_text(encoding="utf-8")
-            except OSError:
+            try:  # a linked file of the round is not shown
+                return paper_files.read_text(folder, base / name, paper=paper.id)
+            except (OSError, UnicodeDecodeError, PaperFileLink):
                 return None
 
         response: Any = None
@@ -1321,31 +1358,32 @@ class PaperService:
 
     def sections(self, paper_id: str) -> list[dict[str, Any]]:
         """The section files of the paper (read-only): name, kind, file, whether it exists, size,
-        SHA-256 and whether Orange wrote it (``paper.section_written``)."""
+        SHA-256, whether Orange wrote it (``paper.section_written``) and whether it is a link (``link``:
+        never followed, so ``exists`` is false and nothing of it is read)."""
         paper = self.get(paper_id)
         toml = self.read_toml(paper.id, sync=False)
         folder = self.paper_dir(paper)
         out: list[dict[str, Any]] = []
         for name, kind in self._section_names(paper, toml):
             path = folder / "sections" / f"{name}.tex"
-            regular = path.is_file() and not path.is_symlink()
             item: dict[str, Any] = {
                 "name": name,
                 "kind": kind,
                 "file": f"{paper.dir}/sections/{name}.tex",
-                "exists": regular,
+                "exists": False,
+                "link": False,
                 "written_by_orange": name in paper.sections_written,
                 "bytes": None,
                 "sha256": None,
             }
-            if regular:
-                try:
-                    data = path.read_bytes()
-                except OSError:
-                    item["exists"] = False
-                else:
-                    item["bytes"] = len(data)
-                    item["sha256"] = _sha(data)
+            try:
+                data = paper_files.read_bytes(folder, path, paper=paper.id)
+            except PaperFileLink:
+                item["link"] = True
+            except OSError:
+                pass
+            else:
+                item.update(exists=True, bytes=len(data), sha256=_sha(data))
             out.append(item)
         return out
 
@@ -1380,15 +1418,8 @@ class PaperService:
             "sha256": None,
             "written_by_orange": name in paper.sections_written,
         }
-        if path.is_symlink() or (path.exists() and not _inside(path, folder)):
-            raise SectionInvalid(
-                f"sections/{name}.tex of paper {paper.id} is a link",
-                details={"section": name, "paper": paper.id, "reason": "link"},
-            )
-        if not path.is_file():
-            return out
-        try:
-            data = path.read_bytes()
+        try:  # a link (or a file outside the paper folder) is refused: papers.file_link
+            data = paper_files.read_bytes(folder, path, paper=paper.id)
         except OSError:
             return out
         shown = data[: self.SECTION_VIEW_MAX]
@@ -1507,29 +1538,37 @@ class PaperService:
         names = [*toml.sections, *toml.appendix]
         for name in sections or ():
             if name not in names:
-                raise SectionInvalid(f"{name!r} is not a section of paper {paper.id}", details={"section": name})
+                raise SectionInvalid(
+                    f"{name!r} is not a section of paper {paper.id}", details={"section": name, "reason": "unknown"}
+                )
+        # files the job reads for its models: a link is refused before anything is asked (the job's
+        # own reads refuse it again, papers.file_link)
+        folder = self.paper_dir(paper)
+        for path in (folder / OUTLINE_FILE, *(folder / "sections" / f"{n}.tex" for n in (sections or names))):
+            paper_files.check_file(folder, path, paper=paper.id)
         return toml
 
     def outline_view(self, paper_id: str) -> dict[str, Any]:
         """``outline.md`` (text), the grounded outline of ``outline.json`` when it belongs to that
-        text, the status, and the open confirmation question of the writing job (if any)."""
+        text, the status, and the open confirmation question of the writing job (if any). A linked
+        ``outline.md`` is never shown (:class:`~orange_core.papers.errors.PaperFileLink`)."""
         from orange_core.papers.outline import OUTLINE_JSON
         from orange_core.questions import QuestionService
 
         paper = self.get(paper_id)
         folder = self.paper_dir(paper)
         try:
-            text = (folder / OUTLINE_FILE).read_text(encoding="utf-8")
+            text = paper_files.read_text(folder, folder / OUTLINE_FILE, paper=paper.id)
         except OSError:
             text = ""
         structured: dict[str, Any] | None = None
         try:
             import json
 
-            data = json.loads((folder / OUTLINE_JSON).read_text(encoding="utf-8"))
+            data = json.loads(paper_files.read_text(folder, folder / OUTLINE_JSON, paper=paper.id))
             if isinstance(data, dict) and data.get("source_sha256") == _sha(text.encode("utf-8")):
                 structured = data.get("outline") if isinstance(data.get("outline"), dict) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, PaperFileLink):  # a linked outline.json is not read
             structured = None
         question = outline_question(QuestionService(self.ws), paper.id)
         # a cancelled or archived paper: whether its outline was confirmed before it was set aside
@@ -1562,7 +1601,6 @@ class PaperService:
         :meth:`propose_outline` (``expected_sha256``): a writing job never writes its proposal over an
         edit saved during its outliner call. Returns the outline view."""
         from orange_core.errors import ConflictError
-        from orange_core.papers.build import _write_if_changed
         from orange_core.papers.errors import OutlineNotPending
 
         paper = self.get(paper_id)
@@ -1581,12 +1619,8 @@ class PaperService:
                 )
             folder = self.paper_dir(paper)
             path = folder / OUTLINE_FILE
-            if path.is_symlink() or (path.exists() and not _inside(path, folder)):
-                raise OutlineNotPending(
-                    f"outline.md of {paper.id} is a link", details={"paper": paper.id, "reason": "link"}
-                )
-            try:
-                current = path.read_text(encoding="utf-8")
+            try:  # a linked outline.md is refused (papers.file_link): never read, written or replaced
+                current = paper_files.read_text(folder, path, paper=paper.id)
             except OSError:
                 current = ""
             current_sha = _sha(current.encode("utf-8"))
@@ -1597,7 +1631,7 @@ class PaperService:
                 )
             if text and not text.endswith("\n"):
                 text += "\n"
-            _write_if_changed(path, text)
+            paper_files.write_text(folder, path, text, paper=paper.id)
         return self.outline_view(paper.id)
 
     def confirm_outline_answer(self, paper_id: str, *, actor: Actor) -> bool:

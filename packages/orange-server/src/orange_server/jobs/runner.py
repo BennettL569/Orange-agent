@@ -415,26 +415,38 @@ async def _stop_live_runs(host: JobHost, ows: Any, job_id: str) -> None:
         await host.stop_workflow(wf.workflow_id)
 
 
+def _report_stopped(ows: Any, job_id: str, state: JobState, reason: str) -> None:
+    """What the pipeline's own handler would write before its state change, for a run the server
+    stopped: the report and the final ``job.progress`` (cancel), the ``paused`` progress (pause).
+    Called before the job's state is written (ARCHITECTURE.md §6); never raises."""
+    outcome = "cancelled" if state == JobState.CANCELLED else "paused"
+    try:
+        from orange_core.explore.pipelines import report_stopped_job
+
+        report_stopped_job(ows.services, job_id, outcome=outcome, reason=reason)
+    except Exception as exc:
+        log.warning("cannot write the report of %s job %s: %s", outcome, job_id, redact(str(exc))[:200])
+
+
 def _finish_stopped(host: JobHost, ows: Any, job_id: str, state: JobState, reason: str) -> None:
-    """After the runs were stopped: drop a stale orphan entry and write the job's state."""
+    """After the runs were stopped: drop a stale orphan entry, write the report and the final
+    progress of the stop, then the job's state — in this order, under the job lock, so a client that
+    sees the new state also sees its progress and report (ARCHITECTURE.md §6)."""
     with host.job_lock(ows.id, job_id):
         OrphanRegistry(host.home).remove(ows.id, job_id)
+        if ows.jobs.get(job_id).state != state:  # a paused job cancelled at once was reported already
+            _report_stopped(ows, job_id, state, reason)
         set_state_if_changed(host, ows, job_id, state, reason=reason)
     if state == JobState.CANCELLED:
         try:
             ows.questions.cancel_open("job cancelled", SYSTEM_ACTOR, job_id=job_id)
         except Exception as exc:
             log.warning("cannot release the questions of job %s: %s", job_id, redact(str(exc))[:200])
-        try:
-            # the pipeline's cancel handler did not run: keep the summary of what was found so far
-            from orange_core.explore.pipelines import report_stopped_job
-
-            report_stopped_job(ows.services, job_id)
-        except Exception as exc:
-            log.warning("cannot write the report of cancelled job %s: %s", job_id, redact(str(exc))[:200])
 
 
 _PAUSABLE = frozenset({JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT})
+#: States a cancel request ends at once (``JobService.request_control``).
+_CANCELLED_AT_ONCE = frozenset({JobState.PENDING, JobState.PAUSED, JobState.ORPHANED})
 
 
 async def _pause(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: OrphanEntry | None) -> None:
@@ -467,6 +479,9 @@ async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
 
     def request() -> JobState:
         with host.job_lock(ows.id, job.id):
+            if ows.jobs.get(job.id).state in _CANCELLED_AT_ONCE:
+                # the request cancels it right away (nothing runs to honour it): report first
+                _report_stopped(ows, job.id, JobState.CANCELLED, "user")
             ows.jobs.request_control(job.id, Control.CANCEL, actor=actor)
             return ows.jobs.get(job.id).state
 

@@ -1,14 +1,15 @@
 import { useId, useState } from 'react';
-import type {
-  PaperDetail,
-  PaperGate,
-  ReviewItem,
-  ReviewItemResponse,
-  ReviewRoundDetail,
-  ReviewRoundSummary,
-  ReviewSectionResponse,
-  ReviewSeverity,
-  WorkspaceId,
+import {
+  REVIEWABLE_PAPER_STATUSES,
+  type PaperDetail,
+  type PaperGate,
+  type ReviewItem,
+  type ReviewItemResponse,
+  type ReviewRoundDetail,
+  type ReviewRoundSummary,
+  type ReviewSectionResponse,
+  type ReviewSeverity,
+  type WorkspaceId,
 } from '@orange/sdk';
 import { useAcceptPaperReview, usePaperReview, usePaperReviews, useStartPaperReview } from '../api/hooks';
 import { useT } from '../i18n/useT';
@@ -17,13 +18,15 @@ import { useToast } from './Toasts';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
 const SEVERITY_TONE: Record<ReviewSeverity, Tone> = { blocker: 'danger', major: 'warning', minor: 'neutral' };
-/** Outcome of a section's revision: `rejected` / `too_long` / `failed` left the section unchanged. */
+/** Outcome of a section's revision: `rejected` / `too_long` / `failed` / `personal_data` / `edited` left the section unchanged. */
 const SECTION_TONE: Record<ReviewSectionResponse['status'], Tone> = {
   revised: 'success',
   unchanged: 'neutral',
   failed: 'danger',
   rejected: 'danger',
   too_long: 'warning',
+  personal_data: 'warning',
+  edited: 'neutral',
 };
 const SEVERITIES: ReviewSeverity[] = ['blocker', 'major', 'minor'];
 
@@ -52,8 +55,8 @@ export function ReviewsPanel({
   const [rounds, setRounds] = useState('');
   const [revise, setRevise] = useState(true);
   const ids = { rounds: useId() };
-  // the server decides (409 papers.invalid_transition); these statuses can never be reviewed
-  const blocked = ['draft', 'outline_pending', 'submittable', 'cancelled', 'archived'].includes(paper.status);
+  // the server decides (409 papers.invalid_transition): only these statuses can be reviewed
+  const blocked = !REVIEWABLE_PAPER_STATUSES.includes(paper.status);
   const run = () =>
     start.mutate(
       { rounds: rounds ? Number(rounds) : null, revise },

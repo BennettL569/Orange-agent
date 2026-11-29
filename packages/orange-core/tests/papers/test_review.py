@@ -379,6 +379,23 @@ def test_external_manuscripts_get_their_own_hidden_text_wording() -> None:
     assert "稿件" in zh.issue and "编辑" in zh.required_change
 
 
+def test_text_a_trimmed_figure_cuts_off_is_a_minor_finding_not_the_hidden_text_blocker() -> None:
+    """``\\includegraphics[trim, clip]`` cuts text off a figure: stripped like hidden text, but no sign of
+    hiding on purpose — a minor ``clipped_figure`` item, never the ``hidden_text`` blocker."""
+    figure_only = {"hidden": {"pieces": {"clipped_figure": 4}, "characters": {}, "pages_affected": [1]}}
+    for external in (False, True):
+        found = rv.check_items(figure_only, language="en", external=external)
+        assert [(i.code, i.severity) for i in found] == [("clipped_figure", "minor")], found
+        assert "4 pieces" in found[0].issue and "crop the figure file" in found[0].required_change
+    zh = rv.check_items(figure_only, language="zh-CN")[0]
+    assert "裁剪" in zh.issue
+    both = {"hidden": {"pieces": {"clipped_figure": 4, "covered": 1, "clipped": 2}, "characters": {}, "pages_affected": [2]}}
+    found = {i.code: i for i in rv.check_items(both, language="en")}
+    assert found["hidden_text"].severity == "blocker" and found["hidden_text"].args["count"] == 3
+    assert found["hidden_text"].args["reasons"] == "clipped, covered"
+    assert found["clipped_figure"].severity == "minor"
+
+
 def test_reviewer_text_cannot_carry_markdown_links_or_images() -> None:
     from orange_core.papers.review_report import render_review_report
 

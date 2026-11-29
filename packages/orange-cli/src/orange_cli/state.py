@@ -338,10 +338,14 @@ class AppState:
 # ============================================================================================
 
 
-def _localize_help_option(option: Any) -> Any:
+def _localize_help_option(option: Any, cmd: Any) -> Any:
     if option is not None:
         text = t("cli.help_ui.help")
         if text != "cli.help_ui.help":
+            if getattr(cmd, "rich_markup_mode", None) == "rich":  # plain catalog text, not markup
+                from rich.markup import escape
+
+                text = escape(text)
             option.help = text
     return option
 
@@ -351,14 +355,14 @@ class LocalizedCommand(TyperCommand):
     option lazily, after :func:`orange_cli.main.localize_help` ran)."""
 
     def get_help_option(self, ctx: Any) -> Any:
-        return _localize_help_option(super().get_help_option(ctx))
+        return _localize_help_option(super().get_help_option(ctx), self)
 
 
 class LocalizedGroup(TyperGroup):
     """Group counterpart of :class:`LocalizedCommand` (``cls`` of every sub-app)."""
 
     def get_help_option(self, ctx: Any) -> Any:
-        return _localize_help_option(super().get_help_option(ctx))
+        return _localize_help_option(super().get_help_option(ctx), self)
 
 
 def get_state(ctx: typer.Context) -> AppState:

@@ -1,6 +1,6 @@
 ---
 id: latex_fixer.fix
-version: 1
+version: 2
 role: latex_fixer
 description: Fixes the compile errors of a paper build in its section files only; the fix passes the same checks as written sections before it is saved (plan §5.11 step 3, compile-fix loop).
 variables: [paper, errors, files, evidence, references]
@@ -22,7 +22,9 @@ files of the paper; their current content is given with line numbers. Return the
 - Keep citations as `[@citekey]` (only citekeys from `<references>`) and results as `\ov{key}` /
   `\ovn{key}` (only keys from `<evidence>`). Never type a result number, never use `\cite…`,
   `\input`, `\include`, `\write`, `\catcode`, `\csname`, `\def`, `\usepackage` or a command that
-  computes numbers (`\the`, `\numexpr`, `\setcounter` …). Keep every `\orangeraw{…}` of the file
+  computes numbers (`\the`, `\thefootnote`, `\numexpr`, `\setcounter` …). Never define a command or
+  an environment (`\newcommand`, `\renewcommand`, `\newenvironment` …): remove or replace an unknown
+  command instead; keep the file's own definitions unchanged. Keep every `\orangeraw{…}` of the file
   unchanged and add none (a file that loses one is refused). Orange checks your files like written
   sections; whatever breaks these rules becomes a to-do marker.
 - If an error cannot be fixed inside the given files (it comes from the template or a package), return

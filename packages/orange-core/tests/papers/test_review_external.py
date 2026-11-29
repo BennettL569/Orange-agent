@@ -5,14 +5,17 @@ workspace."""
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 from orange_core.explore.demo import build_demo_runtime, demo_app_config, demo_literature
 from orange_core.explore.services import build_services
-from orange_core.papers.errors import ExternalReviewRemote, PackDestinationExists
+from orange_core.papers.errors import ExternalReviewInWorkspace, ExternalReviewRemote, PackDestinationExists
 from orange_core.papers.review_external import EXTERNAL_DIR, external_review_models, review_external
 from orange_core.workspace import Workspace
 
@@ -123,6 +126,52 @@ async def test_the_results_folder_is_never_overwritten(workspace: Workspace, tmp
     empty.mkdir()
     result = await review_external(services, _paper(tmp_path), home=tmp_path / "home", out=empty)
     assert Path(result["dir"]) == empty and (empty / "review.json").is_file()
+
+
+async def test_the_results_never_go_into_a_workspace(workspace: Workspace, tmp_path: Path) -> None:
+    """A workspace's snapshots (``git add -A``) would commit the confidential manuscript: a results folder
+    in the current workspace, in another registered one, or reached through a link into one is refused
+    before the manuscript is read; so is an Orange home inside a workspace."""
+    from orange_core.workspace import init_workspace
+
+    services, capture = _services(workspace, LOCAL)
+    home = tmp_path / "home"
+    other = init_workspace(tmp_path / "other", name="Other workspace", git=False)  # registered
+    other.close()
+    link = tmp_path / "link"
+    link.symlink_to(workspace.root, target_is_directory=True)
+    before = len(workspace.events.read_all())
+    for out in (workspace.root / "my-review", workspace.root / "papers" / "deep" / "review", link / "review",
+                tmp_path / "other" / "review"):  # fmt: skip
+        with pytest.raises(ExternalReviewInWorkspace) as info:
+            await review_external(services, _paper(tmp_path), home=home, out=out)
+        assert info.value.code == "papers.external_review_in_workspace"
+        assert info.value.details["path"] == str(out) and info.value.details["workspace"] in (
+            str(workspace.root.resolve()), str((tmp_path / "other").resolve()))  # fmt: skip
+        assert not out.exists()
+    with pytest.raises(ExternalReviewInWorkspace):  # the default folder under a home inside the workspace
+        await review_external(services, _paper(tmp_path), home=workspace.root / "orange-home")
+    assert capture.calls == [] and len(workspace.events.read_all()) == before
+    assert not (workspace.root / "orange-home").exists()
+    # outside every workspace: the results folder keeps itself out of any git repository around it
+    result = await review_external(services, _paper(tmp_path), home=home, out=tmp_path / "outside")
+    assert _read(Path(result["dir"]) / ".gitignore") == "*\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+async def test_a_results_folder_inside_a_git_repository_is_ignored_by_it(workspace: Workspace, tmp_path: Path) -> None:
+    services, _capture = _services(workspace, LOCAL)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+
+    await asyncio.to_thread(git, "init", "-q")
+    await review_external(services, _paper(tmp_path), home=tmp_path / "home", out=repo / "review")
+    await asyncio.to_thread(git, "add", "-A")
+    staged = await asyncio.to_thread(git, "status", "--porcelain")
+    assert staged.strip() == "", staged
 
 
 def test_the_manuscript_language_is_detected() -> None:

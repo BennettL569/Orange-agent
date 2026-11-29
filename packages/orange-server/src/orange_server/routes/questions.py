@@ -70,7 +70,9 @@ def get_question(ow: WorkspaceDep, qid: str) -> dict[str, Any]:
 async def answer_question(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, qid: str, body: Annotated[AnswerRequest, Body()]
 ) -> dict[str, Any]:
-    """Answer an open question (409 ``question.not_open`` if it was answered or cancelled)."""
+    """Answer an open question (409 ``question.not_open`` if it was answered or cancelled). A "confirm"
+    of a writing job's outline that cannot be confirmed is refused before it is stored (409
+    ``papers.invalid_transition`` ``no_outline``, 422 ``papers.file_link``): the question stays open."""
     question = await run_in_threadpool(
         ow.questions.answer,
         qid,
@@ -78,6 +80,7 @@ async def answer_question(
         option_index=body.option_index,
         actor=actor,
         expected_revision=body.revision,
+        check=_paper_answer_check(ow),
     )
     try:
         await run_in_threadpool(_apply_direction_answer, ow, question)
@@ -112,6 +115,17 @@ def _apply_direction_answer(ow: Any, question: Any) -> dict[str, Any]:
     if direction is None or question.point_id:
         return {}
     return direction.apply_answer(question, locale=_locale(ow))
+
+
+def _paper_answer_check(ow: Any) -> Any:
+    """The check of an answer to a writing job's outline question (``check_outline_answer``), or
+    ``None`` when the workspace has no paper service."""
+    papers = getattr(ow, "papers", None)
+    if papers is None:
+        return None
+    from orange_core.papers.writing import check_outline_answer
+
+    return lambda question, answer, option_index: check_outline_answer(papers, question, answer, option_index)
 
 
 def _apply_paper_answer(ow: Any, question: Any, actor: Any) -> bool:

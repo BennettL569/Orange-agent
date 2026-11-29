@@ -140,8 +140,8 @@ All notable changes to Orange are listed here. The format follows
   where the venue's `ai_policy` asks (new optional field `disclosure_placement`); with nothing
   recorded Orange never claims that no tool was used: the authors write `[disclosure] statement` in
   `paper.toml`, a `\todo` until then. Figures need a `.provenance.json` from code that names existing,
-  non-void ledger entries or runs; generated images are refused. No model writes paper text yet. JSON
-  Schemas in `schemas/papers/`.
+  non-void ledger entries or runs; generated images are refused. This infrastructure writes no paper
+  text itself (the writing job below does). JSON Schemas in `schemas/papers/`.
 - **Compute servers** (D7, §5.10; `docs/dev/COMPUTE.md`): `orange compute list|add|remove|test|default`
   and Settings → Compute servers. SSH servers are defined machine-wide in `[compute.backends.<id>]`;
   the connection test runs the system `ssh` (argv list, clean environment, no controlling terminal,
@@ -270,6 +270,116 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Hidden text reached the reviewers** (second review of the review stage; `docs/dev/WRITING.md`
+  part 3 §2): `extract_visible_text` did not fail closed in five ways, each rendering identically to the
+  page without the text. (1) pypdf looked a form's resources up through a non-standard `/Parent` and
+  extracted a form Orange never interpreted: every rewritten form now names the resources Orange used
+  and has no `/Parent`. (2) Visibility was tested at the glyph origin only: the glyph's **box** (0.7 em
+  high, its advance wide, through the full matrix; a Type 3 glyph's `/FontBBox`) must now be on the page
+  and inside the clip, standard-14 fonts without `/Widths` advance by their AFM widths (they advanced
+  0.5 em, so text ran off the page unseen), fonts without any widths are tested wherever their glyphs
+  may lie, and `tiny_font` measures one em across the baseline (`|det| / |baseline|`: a skewed or
+  collinear matrix that flattens the glyphs is tiny). (3) Clips were their bounding box and text clip
+  modes were ignored: clip paths are now tested on their shape (non-zero / even-odd; two 1-pt squares,
+  a ring), and glyphs shown with `Tr` 4–7 make a clip of unknown shape, so what follows is clipped.
+  (4) A cover counted only alone, opaque and half a glyph in size: the paints after a glyph are now
+  composited at nine points of its box (several thin white rules side by side, two layers of 90 %
+  white), Type 3 glyph procedures are interpreted as paints, glyphs ≥ 18 pt cover much smaller earlier
+  text, and a soft mask, a blend mode other than Normal or a transfer function in an ExtGState hides the
+  text under it (`transparent`; an ExtGState `/Font` sets the size). (5) Only `/D /OFF` was honoured:
+  `/BaseState`, `/ON`, `/AS` View auto-states and membership dictionaries (`/OCMD` with `/P` or `/VE`)
+  are now evaluated, and an `/OC` target Orange cannot evaluate hides its content. Case (4) worked
+  through plain LaTeX the sanitizer accepts (three white `\rule`s): the sentence reached both reviewer
+  prompts and the gate passed with no `hidden_text` blocker; it is now stripped and blocks.
+- **A trimmed figure blocked "ready to submit"**: text that `\includegraphics[trim=…, clip]` cuts off was
+  a `hidden_text` blocker. It is now its own reason `clipped_figure` (text of a form XObject the page shows
+  at least 10 % of) and Orange's check `clipped_figure` (minor, en + zh-CN); the blocker keeps every other
+  reason, and `hidden_pieces` counts only those. A form the clip hides almost entirely stays `clipped`.
+- **The authors' names reached the models** through the sentences that cite a work (citation reviewer)
+  and the section body (reviser), which were not redacted. Every prompt block built from the paper's
+  sources — citing sentences, claims, the ledger's names, the title, the reviser's items and references —
+  now reads `[author block removed]` where it carries a `paper.toml` author's name, e-mail, ORCID or
+  affiliation, and a section whose own body carries one is not revised (new section status
+  `personal_data`, listed for the authors).
+- **The family rule had gaps**: a reviewer on the very same model as the section writer, or on a model
+  of an unknown family, was allowed, and a reviewer's fallback of the writer's family could answer. One
+  model is now one family whatever the catalog knows (also the same model id at two providers); an
+  unknown family that must be compared is refused (409 `models.family_unknown`; declaring the family in
+  `~/.orange/models.toml` allows it); reviewers are also checked against every model the AI-use ledger
+  records for the paper's sections; fallbacks of an avoided or unknown family are dropped from reviewer
+  calls, and an answer served by such a model fails the reviewer (`models.same_family`).
+- **A revision saved twice stopped the job**: the save step compared the revision with the section file,
+  which an earlier execution of the same step had already written, so a re-executed step (steps run at
+  least once) answered `unchanged` / `not_addressed` and the job stopped with `revision_unchanged`. It
+  now compares with the text the input step read, and passes that file's SHA-256 to the save, so an edit
+  the authors make while the reviser works is kept (new section status `edited`) instead of overwritten.
+- **Someone else's manuscript could land in a workspace's git history**: `review-external --out` inside
+  a workspace (a relative `--out` typed in the project folder resolves there) was accepted, and the
+  workspace's snapshots then committed the manuscript's text. A results folder inside the current or any
+  registered workspace (by real path; also the default folder under an Orange home inside one) is now
+  refused before the manuscript is read (409 `papers.external_review_in_workspace`, en + zh-CN), and the
+  results folder carries a `.gitignore` of `*`.
+- **Links in a paper folder** (review of the writing job and the paper pages; `docs/dev/WRITING.md`
+  part 1 §1): a paper folder from a cloned or shared repository can hold symbolic links, and the writing
+  job read `outline.md` and the section files through them, so a link to `~/.ssh/id_ed25519` or
+  `~/.orange/server.json` reached the outliner or the section writer, and `GET …/outline` showed it.
+  Every read of a paper file whose text goes to a model or a client (the writing job, the compile fixer,
+  the reviser, the outline view, save and confirmation, the section view, the files of a review round)
+  and every write Orange makes in the folder now go through one barrier (`papers/files.py`): a link —
+  or a file or folder whose real path lies outside the paper — is refused with the new error
+  `papers.file_link` (422, `details.file`; it replaces `papers.section_invalid` / `outline_not_pending`
+  with `reason: link`, whose messages named the wrong cause), and a writing job is refused before it
+  exists when `outline.md` or a section it writes is a link. Writes used a fixed temporary name
+  `.<name>.tmp` and followed a link planted there, so `PUT …/outline`, `cite-check`, `values`, the build
+  and the writing job could overwrite a file outside the workspace; they now create the temporary file
+  with `O_EXCL` under a random name, refuse a linked target or folder, and never create or remove
+  anything outside the paper. `GET …/sections` marks a linked file (`link: true`), and the web shows it
+  as "A link: not read" instead of "File missing".
+- **Confirming an empty outline** while the writing job waits for it (`outline.md` saved empty from the
+  web, or cleared in an editor): the outline route and the inbox stored the answer first and then
+  refused the confirmation, so the question was used up and the job failed with an untranslated
+  message. The confirmation is now checked before the answer is stored (409
+  `papers.invalid_transition` `no_outline`; new `check` hook of `QuestionService.answer`): the question
+  stays open and the job keeps waiting. An outline emptied after the answer was stored is read by the
+  job as a change request — the outliner proposes again — instead of failing it.
+- `GET …/papers/{pid}/reviews/{round}` accepts only ASCII digits: "²" returned 500 and "١" was read as
+  round 1 (`orange paper reviews W1 --round ²` printed "Something went wrong inside the Orange server").
+- **Stored abstract profiles are bounded like an abstract** (`docs/dev/NOVELTY-RETRIEVAL.md` §8.1): the
+  connectors accept `orange_abstract_profile` from any response, and an unbounded `length` (10^400) made
+  the novelty ranking raise `OverflowError`, or (10^15) switched off the length normalisation of every
+  other work. A profile with `length` or `words` above 50 000, or more counted occurrences than
+  `length`, is now refused (the fixtures' largest has 391 terms).
+- CLI help: catalog texts are escaped for Rich, which took `[@key]`, `[review]` and `[user@]` for markup
+  and dropped them ("every  must be a verified library entry", `compute add --jump`).
+- Web: "Start self-check" is offered only in the statuses the server reviews (`drafting`, `built`,
+  `revising`, `reviewing`; it was enabled in `outline_confirmed` and always refused). The zh-CN user
+  guide named a command that does not exist (`orange models route`; it is `orange model set`).
+
+- **Numbers a model hides from the checks** (second review of the writing job; `docs/dev/WRITING.md`
+  part 1 §4, part 2 §3): model-written text could print invented results that passed lint-numbers and
+  the citation gate. A control word that prints nothing no longer counts as the letters of a name
+  (`\relax95.\relax3` printed "95.3") and is glue between digits (`$8\relax7.\relax6$`,
+  `\ensuremath{7}\ensuremath{7}.\ensuremath{4}`, `\tag*{63.\relax2}`, `\ov{key}\relax7`, `\hspace{0pt}`,
+  `\kern0pt`, `\left.`, zero-width characters …); next to an exempt number every command that is not
+  known to print a visible mark is reported. Model text may no longer define commands or environments
+  (`\newcommand`, `\newenvironment`, `\DeclareMathOperator`, `\newcolumntype`, `\crefname` …; new issue
+  `macro_definition`; `\newtheorem` and the author's own definitions in a revised file stay allowed) or
+  print counters (`\thefootnote` after hidden `\footnotemark`s, `\thepage`: every `\the<counter>`), and
+  a bare `\ref` / `\pageref` needs a reference word before it ("Table~\ref{…}"). Prompts
+  `section_writer.write` / `repair` / `revise` and `latex_fixer.fix` v2 say so. In the author's own text
+  `\kern0pt5` now ends the dimension at the unit, as TeX does.
+- **Writing job**: `POST …/papers/{pid}/outline {action: confirm, note}` with a note that asks for a
+  change ("confirm, but drop C1") confirmed the outline and the job drafted the unrevised one; it is now a
+  change request, as in the inbox (with no question open it is refused). The job no longer writes a
+  section or a compile fix over an edit the author saved during the model call (the edit is kept, the
+  report says so). A repaired section records the model that drafted it and, when a fallback model
+  served the repair, that one too (AI-use ledger and statement). When the server pauses or cancels a job
+  that waits for an answer, the report and the final progress (phase `paused` / `done`) are written
+  before the state change — also for a paused job that is cancelled; a pause used to leave the panel
+  at "waiting".
+- **Provenance eval**: a paper that TeX fails to build while TeX is installed is a failed unit and the
+  gate is not computed — the approximation from the sources cannot see TeX tricks, so an adversary that
+  also broke the build passed the gate. The hostile writer now also types the constructs above.
 - **Novelty lookup** (review of the change above): an agent point's search queries no longer include
   the lookup's own any-term query or, with `external_search = "full"`, the semantic search's card
   text (later verifications re-sent them as keyword queries); a work whose record has no abstract

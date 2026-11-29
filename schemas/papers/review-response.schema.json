@@ -21,7 +21,9 @@
             "unchanged",
             "failed",
             "rejected",
-            "too_long"
+            "too_long",
+            "personal_data",
+            "edited"
           ],
           "title": "Status",
           "type": "string"

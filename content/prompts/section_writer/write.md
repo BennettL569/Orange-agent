@@ -1,6 +1,6 @@
 ---
 id: section_writer.write
-version: 1
+version: 2
 role: section_writer
 description: Writes the LaTeX body of one section of a paper from the confirmed outline; cites only verified citekeys as [@key] and writes results only as \ov{key} (plan §5.11 step 2).
 variables: [paper, section, plan, outline, evidence, references, figures, materials, venue, existing]
@@ -32,15 +32,21 @@ marker, so following the rules is the only way to get your text into the paper.
    accuracy, a percentage, a count of samples or a hyper-parameter; if the number you need is not in
    the ledger, write `\todo{number pending: <what, in words>}` instead (no digits and no `\ov` inside
    a `\todo`). Small integers in prose (two methods, three datasets) should be written as words.
-   Years, and references written as `\ref{…}`, are fine; never type a cross-reference, a version or a
-   name with a decimal ("Section 3.2", "GPT-3.5": a decimal is never exempt in your text). Never use
-   `\orangeraw` — except that you keep, unchanged, every `\orangeraw{…}` already in `<current_text>`
-   (the researcher asserted those numbers). Never compute or print a number with TeX (`\the`,
-   `\number`, `\numexpr`, `\inteval`, `\fpeval`, `\setcounter`, `\arabic`, `\char`, `\symbol` …),
-   never use superscript or other non-ASCII digits, and never join numbers into a new one.
+   Years are fine, and so are references: `\ref{…}` after a reference word (`Table~\ref{…}`,
+   `Section~\ref{…}`, `图~\ref{…}`), `\eqref{…}`, `\autoref{…}`. Never type a cross-reference, a
+   version or a name with a decimal ("Section 3.2", "GPT-3.5": a decimal is never exempt in your
+   text). Never use `\orangeraw` — except that you keep, unchanged, every `\orangeraw{…}` already in
+   `<current_text>` (the researcher asserted those numbers). Never compute or print a number with TeX
+   (`\the`, `\thepage`, `\thefootnote` or any other `\the<counter>`, `\number`, `\numexpr`,
+   `\inteval`, `\fpeval`, `\setcounter`, `\arabic`, `\char`, `\symbol` …), never use superscript or
+   other non-ASCII digits, never join numbers into a new one, and never put a command that prints
+   nothing (`\relax`, `\null`, `\/`, `\hspace{0pt}` …) next to a digit.
 3. **Files and commands.** Never use `\input`, `\include`, `\write`, `\immediate`, `\catcode`,
-   `\csname`, `\def`, `\usepackage` or links other than `http(s)://` with `\href` / `\url`. Use
-   `\includegraphics` only for a figure listed under `<figures>`.
+   `\csname`, `\def`, `\usepackage` or links other than `http(s)://` with `\href` / `\url`. Never
+   define commands, environments, operators or column types (`\newcommand`, `\renewcommand`,
+   `\newenvironment`, `\DeclareMathOperator`, `\newcolumntype` …), except `\newtheorem`; keep the
+   definitions already in `<current_text>` unchanged. Use `\includegraphics` only for a figure listed
+   under `<figures>`.
 4. **Claims.** Make the claims the outline assigns to this section, with their support, and no
    stronger ones. Underclaim in prose; let the evidence carry the strength. Do not invent results,
    experiments, datasets or references.

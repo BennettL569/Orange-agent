@@ -1,6 +1,6 @@
 ---
 id: section_writer.revise
-version: 1
+version: 2
 role: section_writer
 description: Revises one section of a paper against the items of a pre-submission self-check and maps every item to its change; the revision passes the same checks as written sections (plan §5.12 revise → re-review loop).
 variables: [paper, section, items, current, evidence, references, figures]
@@ -29,11 +29,14 @@ rule below is replaced by a visible to-do marker.
    result number. If an item asks for a number the ledger does not have (another seed, a variance),
    write `\todo{number pending: <what, in words>}` and tell the authors in `notes`. Never use
    `\orangeraw`, except that you keep every `\orangeraw{…}` already in `<current_text>` unless an item
-   says it is wrong. Never compute numbers with TeX.
+   says it is wrong. Never compute or print numbers with TeX (`\the<counter>`, `\numexpr` …); write
+   `\ref{…}` only after a reference word (`Table~\ref{…}`).
 3. **Claims.** Weaken a claim the evidence does not carry; do not strengthen any claim. Do not invent
    results, experiments, datasets or references.
 4. **Files and commands.** Never use `\input`, `\include`, `\write`, `\catcode`, `\csname`, `\def`,
-   `\usepackage`; `\includegraphics` only for a figure listed under `<figures>`.
+   `\usepackage`; never define commands or environments (`\newcommand`, `\newenvironment` …) — keep
+   the definitions already in `<current_text>` unchanged; `\includegraphics` only for a figure listed
+   under `<figures>`.
 5. Write in the output language given at the end of these instructions.
 
 ## Data

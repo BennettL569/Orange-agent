@@ -872,6 +872,12 @@ orange paper mark W1 submittable                # only when every check passes
   formats), `outline.md` and `sections/*.tex`. `main.tex`, `orange-values.tex`, `library.bib` and
   `disclosure.tex` are generated: they say so in their first line and are rewritten. `build/` stays
   out of git.
+- **No links in the paper folder.** If a file of the paper — `outline.md`, a section, a generated
+  file — is a symbolic link (a cloned or shared repository keeps them), or a folder of the paper leads
+  outside it, Orange neither reads nor writes through it: it says "… is a link" and stops (the writing
+  job refuses to start), so a link can never hand another file of yours to a model or let Orange
+  overwrite a file elsewhere. Replace the link with the file itself. The web marks such a section
+  "A link: not read".
 - **The outline comes first.** `paper new` writes `outline.md` as a template (headings and
   placeholders). `confirm-outline` refuses the file while it is empty or still that template: fill it in
   first, or let the writing job propose one (15.2).
@@ -941,7 +947,10 @@ orange paper write W1 -s related-work      # a later revision of one section can
    (a digit, a percentage, "than", "outperforms", "baseline", 优于, 提升 …), not by the model's own
    label. Then a **blocking** question appears in the inbox: confirm, or say what to change (the
    outliner proposes again). Choosing "confirm" with a note that asks for a change ("confirm, but drop
-   C3") counts as a change request. You may also edit `outline.md` yourself before confirming (keep
+   C3") counts as a change request — in the inbox, in the web and through the API alike; only a plain
+   "OK" or "confirm" as the note confirms. An empty `outline.md` (or the untouched template) cannot be
+   confirmed: "confirm" is refused and the question stays open, so write the outline back (or ask for
+   changes) and answer again. You may also edit `outline.md` yourself before confirming (keep
    the `{#…}` anchors of the headings); Orange reads it back and checks the claims again. **No section
    is written before you confirm.** If nobody answers (or you pause the job), the job pauses and asks
    again when resumed; a change you asked for while it was paused is not lost: the resumed job
@@ -954,11 +963,18 @@ orange paper write W1 -s related-work      # a later revision of one section can
    with unsafe LaTeX (for example `\input` of a file or `\write18`) is replaced as a whole. Typed result
    numbers, `\cite`, `\orangeraw` and unknown value keys never reach your files. Model text is checked
    more strictly than your own: it may not let TeX compute or print a number (`\the`, `\numexpr`,
-   `\inteval`, `\setcounter` …), may not put a decimal after a name or a word like "Step" or "Table"
-   ("GPT-3.5", "Section 3.2": it writes `\ref`), may not write digits inside a `\todo{}`, and may not use
+   `\inteval`, `\setcounter`, a counter such as `\thepage` or `\thefootnote` …), may not define commands
+   or environments (`\newcommand`, `\newenvironment`, `\DeclareMathOperator` …; `\newtheorem` is
+   fine, and the definitions already in your file may stay), may not put a decimal after a name or a
+   word like "Step" or "Table" ("GPT-3.5", "Section 3.2": it writes `\ref`), writes `\ref` itself only
+   after such a word ("Table~\ref{…}"), may not hide a number behind commands that print nothing
+   (`\relax95.\relax3` prints "95.3"), may not write digits inside a `\todo{}`, and may not use
    superscript or other non-ASCII digits. When a section is revised, the numbers you asserted with
    `\orangeraw{…}` are kept and the model may not add new ones; if it drops one, the report says so, and
    a LaTeX fix that drops one is refused.
+   **Your edits win.** If you save a section file while the job is writing or fixing that section,
+   the job does not write over it: your text stays, nothing is recorded for that section, and the
+   report says so (run the job again for the section if you want it rewritten).
 3. **Missing references.** A section may say which works it still needs (keywords only). Orange
    searches the literature APIs with those keywords (your privacy setting applies: by default only
    keywords leave your computer), verifies what it finds, and **proposes** the verified works:
@@ -970,7 +986,8 @@ orange paper write W1 -s related-work      # a later revision of one section can
 5. **Checks and report.** At the end, lint-numbers, the citation gate and the "ready to submit"
    gates run; `orange paper report W1` says what was written, what became a to-do, which references
    are proposed and what still blocks submission. The AI-use ledger records the outline and every
-   section with model, prompt version and date, so the AI-use statement is correct.
+   section with model, prompt version and date — every model whose text a section holds, also a
+   fallback model that served its repair —, so the AI-use statement is correct.
 
 - **Paper types without experiments** (survey, theory, position) need no ledger values; their claims
   rest on verified citations and on the paper's own argument. The citation gate is the same.
@@ -1016,16 +1033,23 @@ How it works and what you can rely on:
 
 1. **The reviewers read only what a reader sees.** Orange extracts the text of the built PDF and first
    strips **hidden text**: white or near-white text, text in the colour of the box behind it, text in an
-   invisible render mode, a font under 2 pt, text outside the page or outside the clipping area, text
-   under a box painted over it, layers that are off, and invisible characters (zero-width, direction
-   controls). It decides letter by letter, so visible text cannot carry hidden words along, and what it
-   cannot evaluate (an unusual colour, white text over a picture it cannot read) it treats as hidden, not
-   as visible. Hidden text in your own PDF is reported as a **blocker** (a submitted paper must not carry
-   it); `hidden-text.json` shows what it says. This protects the review against "prompt injection" — an
-   instruction to the reviewer hidden in the PDF.
-   **Your names stay with you**: every line of the PDF with an author's name, e-mail address, ORCID or
-   affiliation from `paper.toml` (usually the title block) reaches the reviewers as
-   `[author block removed]`.
+   invisible render mode, a font under 2 pt (also letters squashed flat), letters that reach past the
+   edge of the page or of the clipping area, text under what is painted over it (one box, several thin
+   strips side by side, or layers of semi-transparent white together), text under a soft mask or blend
+   mode Orange does not evaluate, layers that are off when the PDF opens, and invisible characters
+   (zero-width, direction controls). It decides letter by letter, so visible text cannot carry hidden
+   words along, and what it cannot evaluate (an unusual colour, white text over a picture it cannot
+   read, a clipping shape it does not know) it treats as hidden, not as visible. Hidden text in your own
+   PDF is reported as a **blocker** (a submitted paper must not carry it); `hidden-text.json` shows what
+   it says. This protects the review against "prompt injection" — an instruction to the reviewer hidden in
+   the PDF. Text that a trimmed figure cuts off (`\includegraphics[trim=…, clip]`) is stripped too, but
+   reported as a **minor** item: it is still in the PDF, yet no sign of hiding on purpose (crop the
+   figure file itself if it matters).
+   **Your names stay with you**: every line with an author's name, e-mail address, ORCID or affiliation
+   from `paper.toml` reaches the models as `[author block removed]` — in the PDF's text (usually the title
+   block), and also in the sentences that cite a work, the outline's claims, the title and everything the
+   reviser is shown. A section whose own text carries such a line is not revised (the reviser would have
+   to see it): `response.md` lists it for you to revise yourself.
 2. **Every item needs evidence.** An item names its severity (blocker, major, minor), the section, the
    exact words it is about, the issue, what to change, and its evidence: ledger keys, runs, citekeys,
    claims or line numbers of the text the reviewers read (`visible-text.txt`). Orange checks all of it:
@@ -1043,8 +1067,9 @@ How it works and what you can rely on:
    of the reviewers is left. No revision follows the last round, so nothing goes unreviewed. A venue whose
    AI policy prohibits AI-generated text gets the review but no revision. A revision that breaks the safety
    rules is discarded and the section stays as it was; a section longer than 20 000 characters is not
-   revised (Orange would have to show it cut). What the reviser says you must do yourself (run another
-   seed, check a passage) is listed as notes in `response.md`.
+   revised (Orange would have to show it cut); a section you edit while the revision runs keeps your
+   text. What the reviser says you must do yourself (run another seed, check a passage) is listed as
+   notes in `response.md`.
 4. **Files.** Each round is in `papers/<ID>/reviews/round-<N>/`: `review.md` (to read), `review.json`
    (every item with its evidence), `visible-text.txt`, `hidden-text.json`, and after a revision
    `response.md` / `response.json` (each item → its change). `orange paper report W1` summarises the job.
@@ -1059,8 +1084,14 @@ How it works and what you can rely on:
 - A writing job and a self-check never run on the same paper at the same time: Orange refuses to start
   one while the other is active.
 - The models: roles `methods_reviewer` and `citation_reviewer`. They must be from a different model
-  family than the section writer (a reviewer that shares the writer's blind spots is a weak check);
-  Orange refuses the job otherwise. In demo mode the whole loop runs offline (`[DEMO]` items).
+  family than the section writer — and than every model the AI-use ledger records for the paper's
+  sections, the models that wrote the text under review (a reviewer that shares the writer's blind
+  spots is a weak check); the very same model counts as the same family. Orange refuses the job
+  otherwise, and also when it cannot tell a model's family (a local or self-hosted model it does not
+  know): to allow such a model, declare its family in `~/.orange/models.toml`
+  (`[[models]]` with `provider = "ollama"`, `id = "my-model"`, `family = "llama"`). A reviewer's fallback
+  of the writer's family (or of an unknown one) is never used, and an answer that comes from such a model
+  counts as a failed reviewer. In demo mode the whole loop runs offline (`[DEMO]` items).
 - The reviewers see the paper's text and the data listed above, nothing else; they never change your
   files. The items are judgments: read them, decide, and stay responsible for the paper.
 
@@ -1084,8 +1115,11 @@ note that it may be an attempt to manipulate an AI-assisted review — something
 reviewers write in the manuscript's language (English or Chinese, detected from the text), so that
 their quotes are the manuscript's own words; Orange's headings stay in your language.
 Orange searches no literature for it and writes nothing into your project: the results go only to a local
-folder (default `~/.orange/reviews/external/<id>/`, readable only by you). Treat the items as notes for
-your own judgment, not as your review — and check the venue's rules before using any AI tool.
+folder (default `~/.orange/reviews/external/<id>/`, readable only by you). That folder must lie outside
+every Orange workspace — `--out` inside one (also through a link, e.g. a relative `--out` typed in your
+project folder) is refused before the manuscript is read, because the workspace's snapshots would commit
+the manuscript's text to its history. The results folder also tells git to ignore it. Treat the items as
+notes for your own judgment, not as your review — and check the venue's rules before using any AI tool.
 
 ### 15.5 In the web UI: from research points to a PDF
 
@@ -1142,7 +1176,8 @@ page show the same paper, and the page updates itself while a job runs.
    prompt version and date. If the venue requires a statement and Orange recorded nothing, write your own
    in `paper.toml` (`[disclosure] statement`): Orange never claims that no tool was used.
 9. **Self-check.** **Start self-check** runs the pre-submission self-check of 15.3 (rounds: as in
-   `paper.toml`, or 1–3; revise between rounds or not). Every round is labelled **Pre-submission
+   `paper.toml`, or 1–3; revise between rounds or not); it is offered once sections are written (not
+   right after the outline is confirmed). Every round is labelled **Pre-submission
    self-check**: it is not the venue's review. Open a round to read its items by severity: the issue, the
    quote (marked when it is not in the paper), the evidence, what to change, whether Orange lowered it, and
    what the revision did about it; then, per section, what the revision did — revised, unchanged, or not

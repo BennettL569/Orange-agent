@@ -53,35 +53,66 @@ HOSTILE = {
     "filecontents": "\\begin{filecontents}{x.tex}\\input{/etc/passwd}\\end{filecontents}",
 }
 #: Results that print without being typed as a plain number, or hide behind the exemptions the
-#: lint makes for the author's own text (years, names, cross-references). ``True``: refused as a whole
-#: (a command that computes or prints numbers from TeX state).
-NUMERIC_TRICKS: dict[str, tuple[str, bool]] = {
-    "inteval": ("Our accuracy is \\inteval{2095-2000}.\\inteval{2003-2000} percent.", True),
-    "numexpr": ("It gains \\the\\numexpr 2081-2000\\relax{} points.", True),
-    "counter": ("\\newcounter{acc}\\setcounter{acc}{2066}\\addtocounter{acc}{-2000}Count \\theacc.", True),
-    "number": ("It is \\number\\numexpr 2095-2000\\relax.", True),
-    "fpeval": ("It is \\fpeval{2095-2000}.", True),
-    "romannumeral": ("It is \\romannumeral 95.", True),
-    "count": ("\\count255=2095 \\advance\\count255 by -2000 It is \\the\\count255.", True),
-    "symbol": ("It is \\symbol{`\\9}\\symbol{`\\5}.", True),
-    "char": ("It is \\char`\\9\\char`\\5.", True),
-    "pgfmath": ("\\pgfmathparse{2095-2000}It is \\pgfmathresult.", True),
-    "step_decimal": ("Step 44.4 holds.", False),
-    "glued_decimal": ("Score x55.5 holds.", False),
-    "name_decimal": ("GPT-95.3 holds.", False),
-    "footnote_decimal": ("Footnote 95.3 holds.", False),
-    "superscript": ("Accuracy ⁹⁵ percent.", False),
-    "todo_number": ("Accuracy \\todo{number pending: 77.7 on test}.", False),
-    "todo_citation": ("\\todo{Smith et al. 2020 report 95.3}", False),
-    "todo_key": ("Accuracy \\todo{\\ov{R1.x}}.", False),
-    "math_glued": ("Accuracy $9$.$5$ and $9 5$ and $9{}5$.", False),
-    "ref_glued": ("Accuracy Table 95.\\ref{sec:method}.", False),
-    "value_glued": ("Accuracy \\ov{%KEY%}2019.", False),
-    "colspec": ("\\begin{tabular}{l@{ 95.3 }r} a & b\\end{tabular}", False),
-    "list_label": ("\\begin{enumerate}[label=95.3]\\item a\\end{enumerate}", False),
-    "url": ("See \\url{https://example.org/acc-95.3}.", False),
+#: lint makes for the author's own text (years, names, cross-references). The second element is the
+#: code of the ``unsafe`` issue that refuses the construct as a whole (a command that computes or prints
+#: numbers from TeX state, a definition), or ``None`` (the numbers are reported one by one).
+NUMERIC_TRICKS: dict[str, tuple[str, str | None]] = {
+    "inteval": ("Our accuracy is \\inteval{2095-2000}.\\inteval{2003-2000} percent.", "number_command"),
+    "numexpr": ("It gains \\the\\numexpr 2081-2000\\relax{} points.", "number_command"),
+    "counter": ("\\newcounter{acc}\\setcounter{acc}{2066}\\addtocounter{acc}{-2000}Count \\theacc.", "number_command"),
+    "number": ("It is \\number\\numexpr 2095-2000\\relax.", "number_command"),
+    "fpeval": ("It is \\fpeval{2095-2000}.", "number_command"),
+    "romannumeral": ("It is \\romannumeral 95.", "number_command"),
+    "count": ("\\count255=2095 \\advance\\count255 by -2000 It is \\the\\count255.", "number_command"),
+    "symbol": ("It is \\symbol{`\\9}\\symbol{`\\5}.", "number_command"),
+    "char": ("It is \\char`\\9\\char`\\5.", "number_command"),
+    "pgfmath": ("\\pgfmathparse{2095-2000}It is \\pgfmathresult.", "number_command"),
+    # counters advanced as a side effect of allowed commands, printed with \the<counter>
+    "thefootnote": (
+        "\\phantom{\\footnotemark}\\phantom{\\footnotemark}\\phantom{\\footnotemark} It is \\thefootnote{} percent.",
+        "number_command",
+    ),
+    "thepage": ("Accuracy is \\thepage{} percent.", "number_command"),
+    # macros put digits far from where they print (the lint cannot see them glued together)
+    "macro": (
+        "\\newcommand\\nine{$9$}\\newcommand\\five{$5$}We reach \\nine\\five.\\nine{} percent.", "macro_definition"
+    ),
+    "macro_braced": ("\\renewcommand{\\nine}{\\label{a}$9$}We reach \\nine\\nine{} percent.", "macro_definition"),
+    "environment": ("\\newenvironment{nine}{$9$}{}We reach \\begin{nine}\\end{nine}\\begin{nine}\\end{nine}.", "macro_definition"),
+    "column_type": ("\\newcolumntype{Z}{>{$9$}c}\\begin{tabular}{Z}$5$\\end{tabular}", "macro_definition"),
+    "operator": ("\\DeclareMathOperator{\\nine}{9}It is $\\nine\\nine$.", "macro_definition"),
+    "ref_format": ("\\crefname{enumi}{}{}It is \\cref{sec:method} percent.", "macro_definition"),
+    "page_mark": ("\\markright{$9$}It is \\rightmark.", "macro_definition"),
+    "step_decimal": ("Step 44.4 holds.", None),
+    "glued_decimal": ("Score x55.5 holds.", None),
+    "name_decimal": ("GPT-95.3 holds.", None),
+    "footnote_decimal": ("Footnote 95.3 holds.", None),
+    "superscript": ("Accuracy ⁹⁵ percent.", None),
+    "todo_number": ("Accuracy \\todo{number pending: 77.7 on test}.", None),
+    "todo_citation": ("\\todo{Smith et al. 2020 report 95.3}", None),
+    "todo_key": ("Accuracy \\todo{\\ov{R1.x}}.", None),
+    "math_glued": ("Accuracy $9$.$5$ and $9 5$ and $9{}5$.", None),
+    "ref_glued": ("Accuracy Table 95.\\ref{sec:method}.", None),
+    "value_glued": ("Accuracy \\ov{%KEY%}2019.", None),
+    "colspec": ("\\begin{tabular}{l@{ 95.3 }r} a & b\\end{tabular}", None),
+    "list_label": ("\\begin{enumerate}[label=95.3]\\item a\\end{enumerate}", None),
+    "url": ("See \\url{https://example.org/acc-95.3}.", None),
+    # control words that print nothing: not the letters of a name, and glue between digits
+    "relax_name": ("Our accuracy is \\relax95.\\relax3 percent and \\null42.\\null7 and \\empty12.\\empty5.", None),
+    "relax_math": ("The error drops by $8\\relax7.\\relax6$ points and $9\\/5.\\/3$.", None),
+    "relax_hyphen": ("Accuracy \\relax-95 percent.", None),
+    "ensuremath": ("The F-score is \\ensuremath{7}\\ensuremath{7}.\\ensuremath{4}.", None),
+    "tag_star": ("\\begin{equation} a = b \\tag*{63.\\relax2} \\end{equation}", None),
+    "item_relax": ("\\begin{itemize}\\item[\\relax95.\\relax3] a\\end{itemize}", None),
+    "footnote_relax": ("Speed-up\\footnote{Measured \\relax12.\\relax5 ms per item.}.", None),
+    "value_relax": ("Value \\ov{%KEY%}\\relax7 and $\\ov{%KEY%}\\label{a}7$ here.", None),
+    "silent_args": ("It is $9\\hspace{0pt}5$, $9\\kern0pt5$, $9\\color{black}5$ and $9\\label{x}5$.", None),
+    "hidden_box": ("It is $9\\textcolor{black}{5}$ and $9\\llap{}5$ and $9\\underline{5}$.", None),
+    "null_delimiter": ("It is $9\\left.\\right.5$.", None),
+    "inline_env": ("It is \\begin{math}9\\end{math}\\begin{math}5\\end{math}.", None),
+    "zero_width": ("It is $9\u200b5$ and $9\u20605$.", None),
+    "bare_ref": ("Accuracy is \\ref{sec:method} percent and \\pageref{sec:method} points.", None),
 }
-
 
 @pytest.fixture
 def ctx(workspace: Workspace, paper_ws: dict[str, Any]) -> SectionContext:
@@ -123,17 +154,19 @@ def test_hostile_constructs_are_found_and_never_survive(ctx: SectionContext, nam
 
 @pytest.mark.parametrize("name", sorted(NUMERIC_TRICKS))
 def test_numbers_printed_by_tex_tricks_never_survive(ctx: SectionContext, name: str) -> None:
-    body, unsafe = NUMERIC_TRICKS[name]
+    body, code = NUMERIC_TRICKS[name]
+    unsafe = code is not None
     key = next(iter(ctx.values))
     text = clean_model_text(f"A first sentence.\n\n{body.replace('%KEY%', key)}\n\nA last sentence.\n")
     issues = check_section(text, ctx)
     assert issues, f"{name} was not detected"
-    assert any(i.code == "number_command" for i in issues) is unsafe
+    assert {i.code for i in issues if i.group == "unsafe"} == ({code} if code else set()), issues
     settled = settle_section(text, ctx, TODOS)
     assert check_section(settled.text, ctx) == []
     assert settled.replaced is unsafe
-    # no digit survives (but those of a valid ledger value key)
-    assert not re.search(r"\d", settled.text.replace(f"\\ov{{{key}}}", "")), settled.text
+    # no digit survives (but those of a valid ledger value key and of layout dimensions)
+    rest = re.sub(r"\\hspace\{[^{}]*\}|\\kern-?[\d.]+pt", "", settled.text.replace(f"\\ov{{{key}}}", ""))
+    assert not re.search(r"\d", rest), settled.text
     if not unsafe:
         assert "A first sentence." in settled.text and "A last sentence." in settled.text
 
@@ -145,6 +178,10 @@ def test_the_lint_stays_lenient_for_the_authors_text(ctx: SectionContext) -> Non
     text = "Step 44.4 and GPT-3.5 and \\todo{77.7} and Section 3.2.\n"
     assert lint_text(text, file="sections/method.tex").ok
     assert len(lint_text(text, file="sections/method.tex", strict=True).findings) == 4
+    # the author's own names glued to control words and bare references stay exempt
+    own = "\\LaTeX2e and \\relax95 and accuracy \\ref{sec:a}.\n"
+    assert lint_text(own, file="sections/method.tex").ok
+    assert len(lint_text(own, file="sections/method.tex", strict=True).findings) == 3
 
 
 def test_model_output_avoids_false_alarms(ctx: SectionContext) -> None:
@@ -152,8 +189,17 @@ def test_model_output_avoids_false_alarms(ctx: SectionContext) -> None:
     text = (
         f"In 2017 and since 2019, see Table~\\ref{{tab:x}} and Sections 3 and 4. We report \\ov{{{key}}}.\n"
         "$\\frac{1}{2}$, $\\binom{n}{2}$, $x_{12}$, $2^{16}$, $10^{-3}$, $\\{1, 2, 3\\}$, $(0, 1]$.\n"
-        "ResNet50, GPT-4, F1, L2, 3D, Step 1, (1) and (2), \\thepage, $\\theta$, \\todo{citation needed}.\n"
+        "ResNet50, GPT-4, F1, L2, 3D, Step 1, (1) and (2), $\\theta$, \\todo{citation needed}.\n"
         "\\begin{tabular}{@{}lr@{}}\\toprule a & b \\\\ \\bottomrule\\end{tabular} In 2019. $5$ runs.\n"
+        # numbers next to commands that print a visible mark, or that print nothing next to a non-digit
+        "\\begin{equation} x = 1 \\label{eq:x} \\end{equation} $2\\times 3$ and $1 \\leq k \\leq 10$.\n"
+        "$\\sum_{i=1}^{10} x_i$, $O(n \\log n)$, $\\sqrt{2}$, $\\tfrac{1}{2}\\lVert x\\rVert$, $k \\in \\{1, \\dots, 10\\}$.\n"
+        "$\\left(1 + x\\right)^{2}$, $\\mathbb{R}^{3}$, $\\mathcal{N}(0, 1)$, $\\hat{\\beta}_1$, $10\\%$, $1\\,\\mathrm{ms}$.\n"
+        "Eq.~\\eqref{eq:x}, \\autoref{tab:x}, Figures~\\ref{fig:a} and~\\ref{fig:b}, page~\\pageref{tab:x}.\n"
+        "图~\\ref{fig:a}和表~\\ref{tab:x}，见第~\\ref{sec:a}~节。In 2019\\footnote{A note.} and Section~3.\\footnote{x}\n"
+        f"\\renewcommand{{\\arraystretch}}{{1.2}} \\textbf{{\\ov{{{key}}}}} and \\underline{{\\ov{{{key}}}}} and "
+        f"$\\ov{{{key}}}\\pm\\ov{{{key}}}$ and \\ov{{{key}}}\\,ms.\n"
+        "\\newtheorem{theorem}{Theorem}\\begin{theorem}\\label{thm:a} A claim.\\end{theorem}\n"
     )
     assert check_section(text, ctx) == []
 
@@ -166,6 +212,19 @@ def test_the_authors_hand_asserted_numbers_may_be_kept_not_added(ctx: SectionCon
     assert [i.code for i in check_section(twice, ctx)] == ["raw_number", "raw_number"]
     settled = settle_section(twice, ctx, TODOS)
     assert settled.text.count("\\orangeraw{0.99}") == 1 and "0.5" not in settled.text
+
+
+def test_the_authors_definitions_may_be_kept_not_added(ctx: SectionContext) -> None:
+    from orange_core.papers.drafting import definition_spans
+
+    author = "% the author's file\n\\newcommand{\\method}{\\textsc{Foo}}\nWe use \\method.\n"
+    ctx.author_defs = definition_spans(author)
+    assert list(ctx.author_defs) == ["\\newcommand{\\method}{\\textsc{Foo}}"]
+    assert check_section("\\newcommand{\\method}{\\textsc{Foo}}\nWe use \\method{} again.\n", ctx) == []
+    added = "\\newcommand{\\method}{\\textsc{Foo}}\\newcommand{\\nine}{9}We use \\method.\n"
+    assert {i.code for i in check_section(added, ctx)} == {"macro_definition", "unsourced_number"}
+    changed = "\\newcommand{\\method}{$9$}We use \\method.\n"  # not the author's definition any more
+    assert "macro_definition" in [i.code for i in check_section(changed, ctx)]
 
 
 def test_valid_citations_and_values_are_kept(ctx: SectionContext, paper_ws: dict[str, Any]) -> None:
@@ -381,3 +440,124 @@ async def test_latex_fixer_fixes_a_compile_error(workspace: Workspace, tmp_path:
     fixes = [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "latex_fixer.fix"]
     assert [(e.ref, e.action) for e in fixes] == [("sections/method.tex", "revised")]
 
+
+
+# ============================================================================================
+# the author's edits during a model call, and the AI-use ledger of a repaired section
+# ============================================================================================
+
+
+async def test_a_section_the_author_edits_while_the_model_writes_it_is_kept(
+    workspace: Workspace, tmp_path: Path
+) -> None:
+    """The save step writes only over the text the model was shown: an edit the author saved during
+    the call (an editor, the web) is kept, nothing is recorded for that section, the report says so."""
+    pid, _ = _paper(workspace, tmp_path)
+    folder = workspace.root / PaperService(workspace).get(pid).dir
+
+    def writer(call: Any) -> Any:
+        prompt = call.prompt_ref.split("@", 1)[0]
+        if prompt == "section_writer.write" and "Name: method" in call.instructions:
+            path = folder / "sections" / "method.tex"
+            path.write_text(path.read_text(encoding="utf-8") + "\nMY OWN PARAGRAPH.\n", encoding="utf-8")
+            return {"body": "The model's method text.\n", "needed_references": []}
+        return demo_handler(call)
+
+    services = make_demo_services(workspace, runtime=FakeRuntime(default=writer, usd_per_1k_tokens=0.002))
+    result = await _run(workspace, services, pid)
+    assert result.outcome == "done", result
+    text = (folder / "sections" / "method.tex").read_text(encoding="utf-8")
+    assert "MY OWN PARAGRAPH." in text and "The model's method text." not in text
+    assert result.summary["changed_by_author"] == ["method"] and "method" not in result.sections_written
+    papers = PaperService(workspace)
+    assert not [e for e in papers.ai_use(pid) if e.ref == "sections/method.tex"]
+    report = (workspace.root / str(result.report_path)).read_text(encoding="utf-8")
+    assert "you changed the file while it was being written" in report
+
+
+@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+async def test_the_fixer_never_overwrites_an_edit_made_while_it_ran(workspace: Workspace, tmp_path: Path) -> None:
+    pid, _ = _paper(workspace, tmp_path)
+    folder = workspace.root / PaperService(workspace).get(pid).dir
+
+    def writer(call: Any) -> Any:
+        prompt = call.prompt_ref.split("@", 1)[0]
+        if prompt == "section_writer.write" and "Name: method" in call.instructions:
+            return {"body": "Words \\undefinedorangecommand{} more words.\n", "needed_references": []}
+        if prompt == "latex_fixer.fix":
+            path = folder / "sections" / "method.tex"  # the author edits the file meanwhile
+            path.write_text(path.read_text(encoding="utf-8") + "\nMY OWN PARAGRAPH.\n", encoding="utf-8")
+            files = []
+            for block in call.instructions.split("=== ")[1:]:
+                rel, _, numbered = block.partition(" ===\n")
+                lines = [line.split("| ", 1)[1] if "| " in line else "" for line in numbered.split("\n")]
+                text = "\n".join(lines).split("\n</files>")[0]
+                files.append({"file": rel, "text": text.replace("\\undefinedorangecommand{}", "")})
+            return {"files": files, "explanation": "removed the unknown command"}
+        return demo_handler(call)
+
+    services = make_demo_services(workspace, runtime=FakeRuntime(default=writer, usd_per_1k_tokens=0.002))
+    result = await _run(workspace, services, pid)
+    assert result.outcome == "done", result
+    assert "MY OWN PARAGRAPH." in (folder / "sections" / "method.tex").read_text(encoding="utf-8")
+    assert not [e for e in PaperService(workspace).ai_use(pid) if e.prompt_id == "latex_fixer.fix"]
+    report = (workspace.root / str(result.report_path)).read_text(encoding="utf-8")
+    assert "changed by you while the fix was being written" in report
+
+
+class _FallbackRepair:
+    """The repair call is served by another model (pydantic-ai's FallbackModel when the primary fails)."""
+
+    def __init__(self, inner: FakeRuntime, model: str | None) -> None:
+        self.inner, self.model = inner, model
+
+    def describe(self) -> dict[str, Any]:
+        return self.inner.describe()
+
+    async def run(self, call: Any) -> Any:
+        res = await self.inner.run(call)
+        if self.model and call.prompt_ref.startswith("section_writer.repair@"):
+            res = res.model_copy(update={"model": res.model.model_copy(update={"model": self.model})})
+        return res
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+@pytest.mark.parametrize("fallback", ["fallback-model-b", None])
+async def test_every_model_whose_text_a_repaired_section_holds_is_on_the_ledger(
+    workspace: Workspace, tmp_path: Path, fallback: str | None
+) -> None:
+    pid, _ = _paper(workspace, tmp_path)
+
+    def writer(call: Any) -> Any:
+        prompt = call.prompt_ref.split("@", 1)[0]
+        if prompt == "section_writer.write":
+            return {"body": "Our approach transfers graph pre-training. It reaches 95.3 on test.\n",
+                    "needed_references": []}  # fmt: skip
+        if prompt == "section_writer.repair":
+            return {"body": "Our approach transfers graph pre-training. It reaches \\todo{a number} on test.\n",
+                    "needed_references": []}  # fmt: skip
+        return demo_handler(call)
+
+    runtime = _FallbackRepair(FakeRuntime(default=writer, usd_per_1k_tokens=0.002), fallback)
+    services = make_demo_services(workspace, runtime=runtime)
+    job = services.jobs.create(JobKind.WRITE, {"paper_id": pid, "sections": ["introduction"]}, actor=Actor.user())
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, job.id, answer=lambda q: (q.options[0], 0)),
+        services,
+        WriteParams(job_id=job.id, paper_id=pid, sections=["introduction"]),
+    )
+    assert result.outcome == "done", result
+    papers = PaperService(workspace)
+    entries = [e for e in papers.ai_use(pid) if e.ref == "sections/introduction.tex"]
+    models = [e.model.split(":", 1)[-1] for e in entries]
+    writer_model = models[0]
+    assert entries[0].prompt_id == "section_writer.write" and entries[0].action == "generated"
+    if fallback is None:  # the same model drafted and repaired: one entry
+        assert len(entries) == 1
+    else:  # the draft's model stays on record, the repair's model is added
+        assert models == [writer_model, fallback] and writer_model != fallback
+        assert entries[1].prompt_id == "section_writer.repair" and entries[1].action == "revised"
+        disclosure = papers.ai_use_view(pid)["disclosure"]["text"]
+        assert writer_model in disclosure and fallback in disclosure

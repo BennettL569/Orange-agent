@@ -5,11 +5,13 @@ statement, and the TeX log of the last build."""
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 from orange_core.events import Actor, NewEvent
 from orange_core.papers import PaperService, SectionInvalid
+from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.model import BUILD_ISSUES_KEPT, HISTORY_KEPT
 from orange_core.workspace import Workspace
 
@@ -119,10 +121,11 @@ def test_sections_and_their_sources(svc: PaperService, workspace: Workspace) -> 
     outside = workspace.root.parent / "secret.tex"
     outside.write_text("secret", encoding="utf-8")
     os.symlink(outside, folder / "sections" / f"{first}.tex")
-    with pytest.raises(SectionInvalid) as info:
+    with pytest.raises(PaperFileLink) as info:  # its own code: the message says it is a link
         svc.section_source(paper.id, first)
-    assert info.value.details["reason"] == "link"
-    assert next(s for s in svc.sections(paper.id) if s["name"] == first)["exists"] is False
+    assert info.value.details == {"file": f"sections/{first}.tex", "reason": "link", "paper": paper.id}
+    listed_link = next(s for s in svc.sections(paper.id) if s["name"] == first)
+    assert listed_link["exists"] is False and listed_link["link"] is True and listed_link["sha256"] is None
 
 
 def test_large_sections_are_cut(svc: PaperService, workspace: Workspace) -> None:
@@ -272,3 +275,104 @@ def test_a_proposal_never_overwrites_an_edit_saved_meanwhile(svc: PaperService, 
     svc.propose_outline(paper.id, "# Proposal\n", actor=Actor.agent("outliner"), expected_sha256=mine)
     assert path.read_text(encoding="utf-8") == "# Proposal\n" and svc.get(paper.id).status == "outline_pending"
     svc.propose_outline(paper.id, "# Proposal\n", actor=Actor.agent("outliner"), expected_sha256=mine)
+
+
+# --- links in the paper folder (a cloned or shared workspace: git keeps symbolic links) -------------
+
+
+def _outside(workspace: Workspace, name: str, text: str) -> Path:
+    path = workspace.root.parent / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_linked_outline_is_never_shown_saved_or_confirmed(svc: PaperService, workspace: Workspace) -> None:
+    """``outline.md`` linked to a file outside the workspace (``~/.ssh/id_ed25519``): the outline view,
+    the user's save and the confirmation refuse it (``papers.file_link``); nothing of it is read."""
+    from orange_core.papers.files import read_text
+
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    secret = _outside(workspace, "id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY----- SECRET\n")
+    (folder / "outline.md").unlink()
+    os.symlink(os.path.relpath(secret, folder), folder / "outline.md")  # relative, as a repository carries it
+    for call in (
+        lambda: svc.outline_view(paper.id),
+        lambda: svc.save_outline(paper.id, "# Mine\n", expected_sha256="0" * 64),
+        lambda: svc.mark(paper.id, "confirm_outline"),
+        lambda: svc.check_writable(paper.id),
+    ):
+        with pytest.raises(PaperFileLink) as info:
+            call()
+        assert info.value.details["file"] == "outline.md" and info.value.code == "papers.file_link"
+    assert svc.get(paper.id).status == "draft"
+    assert secret.read_text(encoding="utf-8").endswith("SECRET\n") and (folder / "outline.md").is_symlink()
+    # a linked parent folder leads outside the paper too, and a link inside the paper is refused as well
+    (folder / "outline.md").unlink()
+    (folder / "notes.md").write_text("mine\n", encoding="utf-8")
+    os.symlink("notes.md", folder / "outline.md")
+    with pytest.raises(PaperFileLink):
+        svc.outline_view(paper.id)
+    elsewhere = workspace.root.parent / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "introduction.tex").write_text("SECRET", encoding="utf-8")
+    shutil.rmtree(folder / "sections")
+    os.symlink(elsewhere, folder / "sections", target_is_directory=True)
+    with pytest.raises(PaperFileLink):
+        read_text(folder, folder / "sections" / "introduction.tex")
+    with pytest.raises(PaperFileLink):
+        svc.section_source(paper.id, "introduction")
+
+
+@pytest.mark.parametrize("target", ["outline.md", "library.bib", "orange-values.tex", "sections/introduction.tex"])
+def test_writes_never_follow_a_planted_temporary_file_link(
+    svc: PaperService, workspace: Workspace, target: str
+) -> None:
+    """A link planted at the name the old writer used for its temporary file (``.<name>.tmp``) is
+    never written through: the outside file keeps its content and the written file is a regular file."""
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    victim = _outside(workspace, "victim.txt", "precious user data\n")
+    path = folder / target
+    os.symlink(victim, path.with_name(f".{path.name}.tmp"))
+    if target == "outline.md":
+        view = svc.outline_view(paper.id)
+        svc.save_outline(paper.id, "# My outline\n", expected_sha256=view["sha256"])
+    elif target == "library.bib":
+        path.unlink(missing_ok=True)  # written again
+        svc.cite_check(paper.id)
+    elif target == "orange-values.tex":
+        path.unlink(missing_ok=True)
+        svc.values(paper.id)
+    else:  # the writing job's write (after the outline is confirmed)
+        svc.propose_outline(paper.id, "# Outline\n- one\n", actor=Actor.agent("outliner"))
+        svc.mark(paper.id, "confirm_outline")
+        svc.write_section(paper.id, "introduction", "\\section{Introduction}\nNew.", actor=Actor.agent("section_writer"))
+    assert victim.read_text(encoding="utf-8") == "precious user data\n"
+    assert path.is_file() and not path.is_symlink()
+    assert path.with_name(f".{path.name}.tmp").is_symlink()  # left alone, never followed
+
+
+def test_writes_refuse_a_linked_target_or_folder(svc: PaperService, workspace: Workspace) -> None:
+    """A generated file that is a link, or a folder of the paper linked outside it, is refused
+    (``papers.file_link``): Orange neither writes through it nor creates files outside the paper."""
+    from orange_core.papers.files import remove_file, write_text
+
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    victim = _outside(workspace, "victim.bib", "precious\n")
+    os.symlink(victim, folder / "library.bib")
+    with pytest.raises(PaperFileLink):
+        svc.cite_check(paper.id)
+    assert victim.read_text(encoding="utf-8") == "precious\n" and (folder / "library.bib").is_symlink()
+    outside_dir = workspace.root.parent / "outside-submission"
+    outside_dir.mkdir()
+    (outside_dir / "ai-disclosure.txt").write_text("theirs\n", encoding="utf-8")
+    os.symlink(outside_dir, folder / "submission", target_is_directory=True)
+    with pytest.raises(PaperFileLink):
+        write_text(folder, folder / "submission" / "ai-disclosure.txt", "statement\n")
+    with pytest.raises(PaperFileLink):
+        write_text(folder, folder / "submission" / "new" / "file.txt", "x\n")
+    assert not (outside_dir / "new").exists()
+    assert remove_file(folder, folder / "submission" / "ai-disclosure.txt") is False
+    assert (outside_dir / "ai-disclosure.txt").read_text(encoding="utf-8") == "theirs\n"

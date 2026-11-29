@@ -143,6 +143,28 @@ def test_review_external_refused_for_remote_models_without_a_tty(server: FakeSer
     assert route.call_count == 1  # asked once, never again without the user's confirmation
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_review_external_into_a_workspace_is_refused_and_said_so(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    """A relative ``--out`` resolves against the current folder, usually the project: the server refuses a
+    results folder inside a workspace, and the CLI says why (its snapshots would commit the manuscript)."""
+    import httpx
+
+    pdf = tmp_path / "manuscript.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    target = Path("my-review").resolve()
+    details = {"path": str(target), "workspace": str(target.parent)}
+    route = server.route("POST", server.wpath("/papers:review-external")).mock(
+        return_value=httpx.Response(409, json={"error": {"code": "papers.external_review_in_workspace",
+                                                         "message": "inside", "details": details}})
+    )  # fmt: skip
+    result = run_cli(["paper", "review-external", str(pdf), "--out", "my-review", "--lang", lang])
+    assert result.exit_code != 0 and route.called, result.output
+    assert body(route)["out"] == str(target)
+    expected = t("errors.papers.external_review_in_workspace", lang, **details)
+    assert squash(expected)[:60] in squash(result.output), result.output
+    assert not target.exists()
+
+
 def test_review_external_with_confirmation(server: FakeServer, tmp_path: Path) -> None:
     pdf = tmp_path / "manuscript.pdf"
     pdf.write_bytes(b"%PDF-1.4\n")

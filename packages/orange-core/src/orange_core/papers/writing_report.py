@@ -67,7 +67,15 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
         out.append(f"- {headings.get(name, name)}: {t('papers.writing.report.section_failed', lang)}")
     for name in payload.get("too_long_sections") or []:
         out.append(f"- {headings.get(name, name)}: {t('papers.writing.report.section_too_long', lang)}")
-    if not (sections or payload.get("skipped") or payload.get("failed_sections") or payload.get("too_long_sections")):
+    for name in payload.get("changed_sections") or []:
+        out.append(f"- {headings.get(name, name)}: {t('papers.writing.report.section_changed', lang)}")
+    if not (
+        sections
+        or payload.get("skipped")
+        or payload.get("failed_sections")
+        or payload.get("too_long_sections")
+        or payload.get("changed_sections")
+    ):
         out.append(t("papers.writing.report.no_sections", lang))
     out += ["", f"## {t('papers.writing.report.references_title', lang)}", ""]
     proposals = payload.get("proposals") or []
@@ -109,6 +117,9 @@ def render_write_report(settings: dict[str, Any], job_id: str, payload: dict[str
             t("papers.writing.report.fix", lang, round=int(fix.get("round") or 0), changed=len(fix.get("changed") or []),
               rejected=len(fix.get("rejected") or []))
         )  # fmt: skip
+        kept = [r for r in fix.get("rejected") or [] if r.get("reason") == "changed_by_author"]
+        if kept:
+            out.append(t("papers.writing.report.fix_changed", lang, count=len(kept)))
     checks = payload.get("checks") or {}
     if checks:
         out += ["", f"## {t('papers.writing.report.checks_title', lang)}", ""]

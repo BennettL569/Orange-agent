@@ -590,6 +590,16 @@ def check_constraints(
     return issues
 
 
+def same_model(a: ModelRef, b: ModelRef) -> bool:
+    """The same model: the same reference, or the same model id at two providers (case and an
+    ``org/`` prefix ignored: ``deepseek:deepseek-chat`` and ``openrouter:deepseek/deepseek-chat``)."""
+
+    def key(ref: ModelRef) -> str:
+        return ref.model.strip().lower().rsplit("/", 1)[-1]
+
+    return a.ref == b.ref or (bool(key(a)) and key(a) == key(b))
+
+
 def _check_pair(
     plan: RoutePlan,
     other_role: str,
@@ -602,6 +612,9 @@ def _check_pair(
     assert plan.primary is not None and other.primary is not None
     issues: list[ConstraintIssue] = []
     mine, theirs = cat.family_of(plan.primary), cat.family_of(other.primary)
+    if (mine is None or theirs is None) and same_model(plan.primary, other.primary):
+        # one model is one family, whether the catalog knows the family or not
+        mine = theirs = mine or theirs or plan.primary.ref
     common = {
         "strength": strength,
         "role": plan.role,
@@ -627,7 +640,7 @@ def _check_pair(
         issues.append(ConstraintIssue(code="models.constraint.same_family", family=mine, **common))
     if strength == "required":
         for fb in plan.fallbacks:
-            if cat.family_of(fb) == theirs:
+            if cat.family_of(fb) == theirs or same_model(fb, other.primary):
                 issues.append(
                     ConstraintIssue(
                         code="models.constraint.fallback_same_family",

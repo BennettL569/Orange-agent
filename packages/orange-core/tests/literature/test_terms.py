@@ -4,6 +4,7 @@ the stored form that replaces an abstract in a sanitised eval fixture. Texts and
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 from orange_core.literature.model import Work, WorkIds, merge_works
@@ -18,7 +19,9 @@ from orange_core.literature.sources.arxiv import parse_atom
 from orange_core.literature.sources.crossref import work_from_crossref
 from orange_core.literature.sources.openalex import work_from_openalex
 from orange_core.literature.terms import (
+    MAX_PROFILE_LENGTH,
     MAX_PROFILE_TERMS,
+    MAX_PROFILE_WORDS,
     PROFILE_FIELD,
     PROFILE_NAMESPACE,
     PROFILE_VERSION,
@@ -167,3 +170,30 @@ def test_the_connectors_read_a_stored_profile_from_the_record() -> None:
     assert parse_atom(broken)[0][0].abstract_profile is None
     # no service sends a profile: a live record without one has none
     assert work_from_openalex({"id": "https://openalex.org/W2", "title": "T"}).abstract_profile is None  # type: ignore[union-attr]
+
+
+def test_a_stored_profile_can_do_no_more_than_an_abstract() -> None:
+    """A record of a live response may carry ``orange_abstract_profile`` (the connectors read it for the
+    fixture replay): a length or word count no abstract has, or more counted occurrences than terms, is
+    refused (the record counts as one without abstract) — a length of 10**400 made the ordering raise
+    ``OverflowError``, one of 10**15 switched off the length normalisation of every other work."""
+    payload = _stored(ABSTRACT).to_payload()
+    one_key = next(iter(payload["counts"]))
+    for value in (
+        {**payload, "length": 10**400},
+        {**payload, "length": 10**15},
+        {**payload, "length": MAX_PROFILE_LENGTH + 1},
+        {**payload, "words": MAX_PROFILE_WORDS + 1},
+        {**payload, "length": True},
+        {**payload, "length": sum(payload["counts"].values()) - 1},  # more occurrences than terms
+        {**payload, "counts": {**payload["counts"], one_key: 10**400}},
+    ):
+        assert AbstractProfile.from_payload(value) is None, {k: v for k, v in value.items() if k != "counts"}
+    assert AbstractProfile.from_payload({**payload, "length": MAX_PROFILE_LENGTH}) is not None
+    # through a connector: the ordering is computed, and the hostile record counts as one without abstract
+    hostile = work_from_openalex({"id": "https://openalex.org/W8", "title": "Kelp canopy radar",
+                                  "abstract_inverted_index": None, PROFILE_FIELD: {**payload, "length": 10**400}})
+    assert hostile is not None and hostile.abstract_profile is None and not has_abstract(hostile)
+    others = [_work(1, "Mapping kelp with radar", ABSTRACT), _work(2, "A radar study in finance", "We use radar.")]
+    scores = score_works([*others, hostile], CARD)  # raised OverflowError before
+    assert all(math.isfinite(x) for x in scores) and scores[0] > scores[1]

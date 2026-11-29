@@ -15,8 +15,11 @@ service that does not comply with their rules. So :func:`review_external`
 * never searches the literature (no reference of the manuscript leaves the machine) and writes nothing
   into the workspace: no event and no file. The result goes only to a local folder
   (default ``~/.orange/reviews/external/<id>/``, created ``0700``; or ``out``, which must not exist or
-  be an empty folder). The budget ledger records the calls' cost (stage ``review_external``) as for any
-  call, without content.
+  be an empty folder) that lies outside every workspace — the current one and every registered one,
+  compared by real path (:class:`~orange_core.papers.errors.ExternalReviewInWorkspace`: a workspace's
+  snapshots would commit the manuscript's text). The folder also gets a ``.gitignore`` of ``*``, so no
+  git repository around it takes the files in. The budget ledger records the calls' cost (stage
+  ``review_external``) as for any call, without content.
 """
 
 from __future__ import annotations
@@ -32,7 +35,12 @@ from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.ids import new_id
 from orange_core.papers import review as rv
-from orange_core.papers.errors import ExternalReviewRemote, PackDestinationExists, PackDestinationInvalid
+from orange_core.papers.errors import (
+    ExternalReviewInWorkspace,
+    ExternalReviewRemote,
+    PackDestinationExists,
+    PackDestinationInvalid,
+)
 from orange_core.papers.review_schemas import CitationReviewDraft, MethodsReviewDraft
 from orange_core.papers.reviewing import REVIEW_ROLES, reviewer_vars, settle_round, write_round_files
 from orange_core.runtime_api import RuntimeFailure
@@ -77,7 +85,37 @@ def manuscript_language(lines: list[str], fallback: str = "en") -> str:
     return "zh-CN" if cjk * 5 >= cjk + latin else "en"
 
 
-def _destination(out: Path | None, home: Path, review_id: str) -> Path:
+def _workspace_roots(s: ExploreServices) -> list[Path]:
+    """The real paths of the current workspace and of every registered one."""
+    from orange_core.workspace import list_registered_workspaces
+
+    roots: list[Path] = []
+    candidates: list[Any] = [getattr(getattr(s, "workspace", None), "root", None)]
+    try:
+        candidates += [w.path for w in list_registered_workspaces()]
+    except Exception as exc:  # an unreadable registry: the current workspace is still checked
+        log.warning("workspace registry not read: %s", exc)
+    for path in candidates:
+        if path:
+            try:
+                roots.append(Path(os.path.realpath(path)))
+            except (OSError, ValueError):
+                continue
+    return roots
+
+
+def _refuse_workspace_folder(folder: Path, roots: list[Path]) -> None:
+    """Refuse a results folder inside a workspace (by real path: a link into one is inside too)."""
+    real = Path(os.path.realpath(folder))
+    for root in roots:
+        if real == root or root in real.parents:
+            raise ExternalReviewInWorkspace(
+                f"{folder} is inside the workspace {root}", details={"path": str(folder), "workspace": str(root)}
+            )
+
+
+def _destination(out: Path | None, home: Path, review_id: str, roots: list[Path]) -> Path:
+    _refuse_workspace_folder(out if out is not None else home / EXTERNAL_DIR / review_id, roots)
     if out is None:
         folder = home / EXTERNAL_DIR / review_id
         folder.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -140,10 +178,13 @@ async def review_external(
             },
         )
     allowed = {m["model"] for m in models if confirm_remote or m["locality"] != "remote"}
+    review_id = new_id("xrev")
+    roots = _workspace_roots(s)
+    # refused before the manuscript is read: its results never go into a workspace
+    _refuse_workspace_folder(out if out is not None else home / EXTERNAL_DIR / review_id, roots)
     visible = await asyncio.to_thread(extract_visible_text, pdf)  # CPU-bound: not on the event loop
     numbered = visible.numbered()
-    review_id = new_id("xrev")
-    folder = _destination(out, home, review_id)
+    folder = _destination(out, home, review_id, roots)
     view = {
         "lines": [[p, line] for p, line in visible.lines()],
         "numbered": numbered[:300_000],
@@ -175,6 +216,7 @@ async def review_external(
         st, inputs, view, methods, citations, round_no=1, job_id=None, created_at=utcnow().isoformat(), external=True
     )
     write_round_files(folder, rnd, view, s.agent_language, pdf.name)
+    (folder / ".gitignore").write_text("*\n", encoding="utf-8")  # no repository around it takes the files in
     for child in folder.iterdir():
         os.chmod(child, 0o600)
     counts = rv.severity_counts(rnd.items)

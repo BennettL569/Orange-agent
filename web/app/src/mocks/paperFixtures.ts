@@ -42,7 +42,8 @@ export interface MockPaper {
   /** The scaffold `create` wrote (outline.md still equal to it: nothing to confirm). */
   scaffold?: string;
   questionId: string | null;
-  sections: (PaperSection & { text: string })[];
+  /** `link`: the file is a link in the paper folder (the server refuses it: 422 `papers.file_link`). */
+  sections: (PaperSection & { text: string; link?: boolean })[];
   gates: PaperGate[];
   lint: LintReport;
   cite: CiteReport;

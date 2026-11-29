@@ -105,12 +105,23 @@ def _translated(key: str, locale: str) -> str | None:
     return None if text == key else text
 
 
+def help_text(text: str, cmd: Any) -> str:
+    """A catalog text as ``cmd`` renders it: the catalog holds plain text, and Typer's rich help reads
+    help as Rich markup (``[@key]``, ``[review]``, ``[user@]`` would be taken for tags and dropped), so
+    brackets are escaped for a command in ``rich`` markup mode."""
+    if getattr(cmd, "rich_markup_mode", None) == "rich":
+        from rich.markup import escape
+
+        return escape(text)
+    return text
+
+
 def localize_help(cmd: Any, path: tuple[str, ...], locale: str) -> None:
     """Apply ``cli.help.*`` / ``cli.opt.*`` texts to a command tree (fresh per invocation)."""
     dotted = ".".join(path) if path else "orange"
     text = _translated(f"cli.help.{dotted}", locale)
     if text is not None:
-        cmd.help = text
+        cmd.help = help_text(text, cmd)
         cmd.short_help = None
     for param in getattr(cmd, "params", []):
         name = getattr(param, "name", None)
@@ -118,7 +129,7 @@ def localize_help(cmd: Any, path: tuple[str, ...], locale: str) -> None:
             continue
         ptext = _translated(f"cli.opt.{dotted}.{name}", locale)
         if ptext is not None:
-            param.help = ptext
+            param.help = help_text(ptext, cmd)
     for name, sub in (getattr(cmd, "commands", None) or {}).items():
         localize_help(sub, (*path, name), locale)
 

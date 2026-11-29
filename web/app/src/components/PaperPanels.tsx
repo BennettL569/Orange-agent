@@ -225,7 +225,11 @@ export function SectionsPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDeta
                 <span className="muted font-mono text-xs">{s.file}</span>
                 {s.kind === 'appendix' && <Badge>{t('web.paper.sections.appendix')}</Badge>}
                 {s.written_by_orange && <Badge tone="violet">{t('web.paper.sections.by_orange')}</Badge>}
-                {!s.exists && <Badge tone="warning">{t('web.paper.sections.missing')}</Badge>}
+                {s.link ? (
+                  <Badge tone="danger">{t('web.paper.sections.link')}</Badge>
+                ) : (
+                  !s.exists && <Badge tone="warning">{t('web.paper.sections.missing')}</Badge>
+                )}
                 {s.exists && (
                   <button
                     type="button"
@@ -237,6 +241,7 @@ export function SectionsPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDeta
                   </button>
                 )}
               </div>
+              {s.link && <p className="muted mt-1 text-xs">{t('web.paper.sections.link_hint')}</p>}
               {open === s.name && <SectionSource ws={ws} pid={paper.id} name={s.name} />}
             </li>
           ))}

@@ -72,18 +72,20 @@ from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature import LiteratureError, count_literature_calls
 from orange_core.literature.library import Library
+from orange_core.papers import files as paper_files
 from orange_core.papers.drafting import (
     SectionContext,
     SectionIssue,
     Todos,
     check_section,
     clean_model_text,
+    definition_spans,
     issues_text,
     raw_spans,
     section_body,
     settle_section,
 )
-from orange_core.papers.errors import TexEngineNotFound
+from orange_core.papers.errors import PaperFileLink, TexEngineNotFound
 from orange_core.papers.outline import (
     CLAIMS_FILE,
     OUTLINE_JSON,
@@ -96,7 +98,7 @@ from orange_core.papers.outline import (
 )
 from orange_core.papers.scaffold import outline_md, section_file, section_title
 from orange_core.papers.service import OUTLINE_STAGE_PREFIX, PaperService, outline_question
-from orange_core.papers.states import PaperStatus
+from orange_core.papers.states import InvalidPaperTransition, PaperStatus
 from orange_core.papers.writing_schemas import LatexFix, OutlineDraft, SectionDraft, WriteParams, WriteResult
 from orange_core.runtime_api import QuestionCategory
 
@@ -107,6 +109,7 @@ __all__ = [
     "WRITE_ACTIVITY_KEYS",
     "WRITE_PHASES",
     "WRITING_ROLES",
+    "check_outline_answer",
     "fence",
     "outline_answer_action",
     "report_stopped_write_job",
@@ -201,6 +204,25 @@ def outline_answer_action(answer: str | None, option_index: int | None) -> tuple
     if _confirm_word(text):
         return "confirm", ""
     return "revise", text
+
+
+def check_outline_answer(papers: PaperService, question: Any, answer: str, option_index: int | None) -> None:
+    """Refuse a "confirm" answer to a writing job's outline question, before it is stored
+    (``QuestionService.answer(check=…)``), when the outline cannot be confirmed
+    (:meth:`PaperService.check_outline_confirmable`: an empty ``outline.md`` or the untouched scaffold →
+    ``papers.invalid_transition`` with ``details.reason = no_outline``; a linked one →
+    ``papers.file_link``). The question stays open and the waiting job keeps waiting, so the answer is
+    not used up. Any other question, a change request, or a paper whose outline is already confirmed
+    passes."""
+    stage = str(getattr(question, "stage", None) or "")
+    if not stage.startswith(OUTLINE_STAGE_PREFIX) or outline_answer_action(answer, option_index)[0] != "confirm":
+        return
+    try:
+        paper = papers.get(stage.removeprefix(OUTLINE_STAGE_PREFIX))
+    except OrangeError:
+        return
+    if paper.status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
+        papers.check_outline_confirmable(paper.id)
 
 
 def _sha(text: str) -> str:
@@ -406,10 +428,10 @@ def _outline_from_text(text: str, settings: dict[str, Any], evidence: dict[str, 
     """The grounded outline of ``outline.md``: ``outline.json`` when it was written for exactly this
     text, else the text read back (:func:`parse_outline_md`) and grounded again."""
     try:
-        data = json.loads((folder / OUTLINE_JSON).read_text(encoding="utf-8"))
+        data = json.loads(paper_files.read_text(folder, folder / OUTLINE_JSON))
         if isinstance(data, dict) and data.get("source_sha256") == _sha(text):
             return Outline.model_validate(data["outline"])
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, PaperFileLink):  # a linked outline.json is not read
         pass
     lang = settings["language"]
     placeholders = [t("papers.outline.message", lang), t("papers.outline.evidence", lang)]
@@ -426,19 +448,17 @@ def _outline_from_text(text: str, settings: dict[str, Any], evidence: dict[str, 
 
 
 def _write_outline_files(folder: Any, outline: Outline, markdown: str) -> None:
-    from orange_core.papers.build import _write_if_changed
-
     payload = {
         "generated_by": "Orange (writing job); the authority is outline.md",
         "source_sha256": _sha(markdown),
         "outline": outline.model_dump(mode="json"),
     }
-    _write_if_changed(folder / OUTLINE_JSON, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    paper_files.write_text(folder, folder / OUTLINE_JSON, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     claims = claims_grounding_json(outline)
     if claims is not None:
-        _write_if_changed(folder / CLAIMS_FILE, claims)
-    elif (folder / CLAIMS_FILE).is_file():
-        (folder / CLAIMS_FILE).unlink()
+        paper_files.write_text(folder, folder / CLAIMS_FILE, claims)
+    else:
+        paper_files.remove_file(folder, folder / CLAIMS_FILE)
 
 
 def _outline_answer_pending(s: ExploreServices, paper_id: str) -> dict[str, Any] | None:
@@ -465,16 +485,23 @@ def _outline_answer_pending(s: ExploreServices, paper_id: str) -> dict[str, Any]
     return {"question_id": q.id, "answer": q.answer, "option_index": q.option_index}
 
 
+def _read_outline(folder: Any, paper_id: str) -> str:
+    """``outline.md`` as the job reads it: a missing or undecodable file is empty; a link is refused
+    (:class:`~orange_core.papers.errors.PaperFileLink`: the job fails before its content can reach the
+    outliner or the section writer)."""
+    try:
+        return paper_files.read_text(folder, folder / "outline.md", paper=paper_id)
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def _w_outline_state(
     s: ExploreServices, settings: dict[str, Any], evidence: dict[str, Any]
 ) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
     folder = papers.paper_dir(paper)
-    try:
-        text = (folder / "outline.md").read_text(encoding="utf-8")
-    except OSError:
-        text = ""
+    text = _read_outline(folder, paper.id)
     confirmed = paper.status not in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING)
     question = outline_question(s.questions, paper.id)
     out: dict[str, Any] = {
@@ -532,12 +559,7 @@ def _w_record_outline(
             pid, markdown, actor=Actor.agent("outliner"), idem=idem, expected_sha256=seen_sha256
         )
     except ConflictError:
-        current = papers.get(pid)
-        try:
-            text = (papers.paper_dir(current) / "outline.md").read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            text = ""
-        return {"changed": True, "markdown": text}
+        return {"changed": True, "markdown": _read_outline(papers.paper_dir(papers.get(pid)), pid)}
     _write_outline_files(papers.paper_dir(paper), outline, markdown)
     prompt_id, version = _prompt_version(payload.get("prompt_ref"))
     papers.record_ai_use(
@@ -584,19 +606,26 @@ def _w_ask_outline(
 def _w_apply_outline_answer(
     s: ExploreServices, settings: dict[str, Any], evidence: dict[str, Any], answer: dict[str, Any]
 ) -> dict[str, Any]:
+    """Apply the answer to the outline question: confirm (``confirmed``) or a change request
+    (``feedback``, and the ``markdown`` the next proposal is based on). A "confirm" of an outline that
+    cannot be confirmed — ``outline.md`` emptied, or put back to the scaffold, after the question was
+    answered — is a change request without a note (``no_outline``): the outliner proposes again and a
+    new question is asked, the job does not fail."""
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
     folder = papers.paper_dir(paper)
-    try:
-        text = (folder / "outline.md").read_text(encoding="utf-8")
-    except OSError:
-        text = ""
+    text = _read_outline(folder, paper.id)
     action, note = outline_answer_action(answer.get("answer"), answer.get("option_index"))
     confirmed = paper.status not in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING)
     if not confirmed and action == "confirm":
         # the user's own answer (only users answer blocking questions): applied once, also when the
         # answer route already applied it
-        papers.confirm_outline_answer(paper.id, actor=Actor.user("inbox"))
+        try:
+            papers.confirm_outline_answer(paper.id, actor=Actor.user("inbox"))
+        except InvalidPaperTransition as exc:
+            if exc.details.get("reason") != "no_outline":
+                raise
+            return {"confirmed": False, "feedback": "", "markdown": text, "no_outline": True}
         confirmed = True
     if not confirmed:
         return {"confirmed": False, "feedback": note, "markdown": text}
@@ -608,9 +637,9 @@ def _w_apply_outline_answer(
 def _w_section_input(s: ExploreServices, settings: dict[str, Any], name: str) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(settings["paper_id"])
-    path = papers.paper_dir(paper) / f"sections/{name}.tex"
-    try:
-        text = path.read_text(encoding="utf-8")
+    folder = papers.paper_dir(paper)
+    try:  # a linked section file is refused (papers.file_link): its content never reaches the model
+        text = paper_files.read_text(folder, folder / f"sections/{name}.tex", paper=paper.id)
     except (OSError, UnicodeDecodeError):
         text = ""
     scaffold = text == section_file(paper.id, name, settings["language"])
@@ -623,11 +652,18 @@ def _w_section_input(s: ExploreServices, settings: dict[str, Any], name: str) ->
         "too_long": too_long,
         "revision": bool(text.strip()) and not scaffold,
         "author_raw": dict(raw_spans(text)),
+        "author_defs": dict(definition_spans(text)),
+        # the text the model call is based on: the save step never writes over a later edit
+        "sha256": _sha(text),
     }
 
 
 def _section_context(
-    s: ExploreServices, settings: dict[str, Any], name: str, author_raw: dict[str, int] | None = None
+    s: ExploreServices,
+    settings: dict[str, Any],
+    name: str,
+    author_raw: dict[str, int] | None = None,
+    author_defs: dict[str, int] | None = None,
 ) -> SectionContext:
     papers = _papers(s)
     values = papers.values(settings["paper_id"], write=False).by_key()
@@ -640,6 +676,7 @@ def _section_context(
         # numbers the author asserted by hand in the file before the job changed it (read in the
         # step before the model call, so a second execution sees the same): kept, never added
         author_raw=Counter(author_raw or {}),
+        author_defs=Counter(author_defs or {}),  # the author's definitions, read in the same step
     )
 
 
@@ -649,9 +686,14 @@ def _raw_removed(ctx: SectionContext, text: str) -> int:
 
 
 def _w_check(
-    s: ExploreServices, settings: dict[str, Any], name: str, body: str, author_raw: dict[str, int]
+    s: ExploreServices,
+    settings: dict[str, Any],
+    name: str,
+    body: str,
+    author_raw: dict[str, int],
+    author_defs: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    ctx = _section_context(s, settings, name, author_raw)
+    ctx = _section_context(s, settings, name, author_raw, author_defs)
     issues = check_section(clean_model_text(body), ctx)
     return {"issues": [i.model_dump(mode="json") for i in issues]}
 
@@ -681,6 +723,34 @@ def _compose(settings: dict[str, Any], name: str, heading: str, body: str, job_i
     return text
 
 
+def _ai_use_entries(meta: dict[str, Any], note: str) -> list[dict[str, Any]]:
+    """The AI-use entries of a saved section: one per model whose text it holds — the model that wrote
+    the draft and, when another model served the repair call (a fallback), that one too."""
+    prompt_id, version = _prompt_version(meta.get("prompt_ref"))
+    entries = [
+        {
+            "model": meta.get("model") or "unknown",
+            "prompt_id": prompt_id,
+            "prompt_version": version,
+            "action": "revised" if meta.get("revision") else "generated",
+            "note": note,
+        }
+    ]
+    repair = meta.get("repair") or {}
+    if meta.get("repaired") and (repair.get("model") or "unknown") != entries[0]["model"]:
+        rid, rversion = _prompt_version(repair.get("prompt_ref"))
+        entries.append(
+            {
+                "model": repair.get("model") or "unknown",
+                "prompt_id": rid,
+                "prompt_version": rversion,
+                "action": "revised",
+                "note": note.split(";", 1)[0] + "; the repair after Orange's checks",
+            }
+        )
+    return entries
+
+
 def _w_save_section(
     s: ExploreServices,
     settings: dict[str, Any],
@@ -690,10 +760,15 @@ def _w_save_section(
     job_id: str,
     idem: str,
 ) -> dict[str, Any]:
+    """Check, compose and save one section. When the author changed the file after the input step
+    read it (``meta["sha256"]``), nothing is written: the result says ``changed`` and the author's
+    text stays."""
+    from orange_core.errors import ConflictError
+
     papers = _papers(s)
     lang = settings["language"]
     heading = dict((n, h) for n, h in settings["sections"]).get(name, name)
-    ctx = _section_context(s, settings, name, meta.get("author_raw"))
+    ctx = _section_context(s, settings, name, meta.get("author_raw"), meta.get("author_defs"))
     todos = _todos(lang)
     checked = settle_section(clean_model_text(body), ctx, todos)
     text = _compose(settings, name, heading, checked.text, job_id)
@@ -701,7 +776,6 @@ def _w_save_section(
         text = _compose(settings, name, heading, todos.tex("unsafe") + "\n", job_id)
         checked.replaced = True
     raw_removed = _raw_removed(ctx, text)
-    prompt_id, version = _prompt_version(meta.get("prompt_ref"))
     note = f"writing job {job_id}"
     if meta.get("repaired"):
         note += "; repaired once after Orange's checks"
@@ -709,22 +783,21 @@ def _w_save_section(
         note += f"; {checked.neutralized} construct(s) replaced by a to-do marker"
     if raw_removed:
         note += f"; {raw_removed} number(s) the author asserted with \\orangeraw removed"
-    papers.write_section(
-        settings["paper_id"],
-        name,
-        text,
-        actor=Actor.agent("section_writer"),
-        ai_use={
-            "model": meta.get("model") or "unknown",
-            "prompt_id": prompt_id,
-            "prompt_version": version,
-            "action": "revised" if meta.get("revision") else "generated",
-            "note": note,
-        },
-        idem=idem,
-        job_id=job_id,
-        needed_references=meta.get("needed_references") or [],
-    )
+    try:
+        papers.write_section(
+            settings["paper_id"],
+            name,
+            text,
+            actor=Actor.agent("section_writer"),
+            ai_use=_ai_use_entries(meta, note),
+            idem=idem,
+            job_id=job_id,
+            needed_references=meta.get("needed_references") or [],
+            expected_sha256=meta.get("sha256"),
+        )
+    except ConflictError:
+        # the author edited the section while the model was writing it: their text is kept
+        return {"section": name, "changed": True}
     return {
         "section": name,
         "issues": len(checked.issues),
@@ -888,13 +961,14 @@ def _w_build(s: ExploreServices, settings: dict[str, Any], idem: str) -> dict[st
 
 
 def _w_fix_files(s: ExploreServices, settings: dict[str, Any], files: list[str]) -> dict[str, str]:
+    """The section files the compile fixer is given (a linked or unreadable one is left out)."""
     papers = _papers(s)
     folder = papers.paper_dir(papers.get(settings["paper_id"]))
     out: dict[str, str] = {}
     for rel in files:
         try:
-            out[rel] = (folder / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            out[rel] = paper_files.read_text(folder, folder / rel)
+        except (OSError, UnicodeDecodeError, PaperFileLink):
             continue
     return out
 
@@ -909,7 +983,10 @@ def _w_apply_fix(
     idem: str,
 ) -> dict[str, Any]:
     """Save the fixer's files: only the section files it was given, each through the same checks as a
-    written section (an unsafe file is rejected and the old one kept)."""
+    written section (an unsafe file is rejected and the old one kept), and only over the text the fixer
+    was given (a file the author changed meanwhile is kept: ``changed_by_author``)."""
+    from orange_core.errors import ConflictError
+
     papers = _papers(s)
     lang = settings["language"]
     changed, rejected = [], []
@@ -925,7 +1002,8 @@ def _w_apply_fix(
         text = clean_model_text(text) if text.lstrip().startswith("```") else text.rstrip("\n") + "\n"
         if text == current.get(rel):
             continue
-        ctx = _section_context(s, settings, name, dict(raw_spans(current.get(rel) or "")))
+        before = current.get(rel) or ""
+        ctx = _section_context(s, settings, name, dict(raw_spans(before)), dict(definition_spans(before)))
         checked = settle_section(text, ctx, _todos(lang))
         if checked.replaced:
             rejected.append({"file": rel, "reason": "unsafe"})
@@ -934,22 +1012,28 @@ def _w_apply_fix(
             # a compile fix never drops a number the author asserted by hand: refused, old file kept
             rejected.append({"file": rel, "reason": "author_raw_removed"})
             continue
+        try:
+            papers.write_section(
+                settings["paper_id"],
+                name,
+                checked.text,
+                actor=Actor.agent("latex_fixer"),
+                ai_use={
+                    "model": payload.get("model") or "unknown",
+                    "prompt_id": prompt_id,
+                    "prompt_version": version,
+                    "action": "revised",
+                    "note": f"writing job {job_id}: compile fix",
+                },
+                idem=f"{idem}:{k}",
+                job_id=job_id,
+                # the text the fixer was given: an edit the author saved meanwhile is never overwritten
+                expected_sha256=_sha(current.get(rel) or ""),
+            )
+        except ConflictError:
+            rejected.append({"file": rel, "reason": "changed_by_author"})
+            continue
         neutralized += checked.neutralized
-        papers.write_section(
-            settings["paper_id"],
-            name,
-            checked.text,
-            actor=Actor.agent("latex_fixer"),
-            ai_use={
-                "model": payload.get("model") or "unknown",
-                "prompt_id": prompt_id,
-                "prompt_version": version,
-                "action": "revised",
-                "note": f"writing job {job_id}: compile fix",
-            },
-            idem=f"{idem}:{k}",
-            job_id=job_id,
-        )
         changed.append(rel)
     return {"changed": changed, "rejected": rejected, "neutralized": neutralized}
 
@@ -1007,6 +1091,8 @@ class _Acc:
     sections: list[dict[str, Any]] = field(default_factory=list)
     failed_sections: list[str] = field(default_factory=list)
     too_long_sections: list[str] = field(default_factory=list)
+    changed_sections: list[str] = field(default_factory=list)
+    """Sections the author edited while the model wrote them (not saved: the edit is kept)."""
     needed: list[dict[str, Any]] = field(default_factory=list)
     proposals: list[dict[str, Any]] = field(default_factory=list)
     lookups_failed: int = 0
@@ -1248,6 +1334,12 @@ async def _wait_outline(run: _WriteRun, qid: str, name: str) -> dict[str, Any] |
     return {"status": "answered", "answer": answer.answer, "option_index": answer.option_index}
 
 
+def _revise_from(applied: dict[str, Any]) -> str:
+    """The outline the next proposal revises: the text the change request was about; nothing when a
+    confirmation found no outline to confirm (an emptied file or the scaffold: a fresh proposal)."""
+    return "" if applied.get("no_outline") else applied["markdown"]
+
+
 async def _outline_phase(run: _WriteRun, evidence: dict[str, Any], mat: dict[str, Any]) -> dict[str, Any]:
     s, st, acc = run.s, run.acc.settings, run.acc
     state = await run.step("outline:state", _w_outline_state, s, st, evidence)
@@ -1267,8 +1359,7 @@ async def _outline_phase(run: _WriteRun, evidence: dict[str, Any], mat: dict[str
             outline = applied["outline"]
             acc.outline_counts = Outline.model_validate(outline).counts()
             return outline
-        feedback, previous = applied["feedback"], applied["markdown"]
-        seen = previous
+        feedback, previous, seen = applied["feedback"], _revise_from(applied), applied["markdown"]
     elif qid is None and state["proposed"]:
         # proposed earlier, but nobody waits any more (the job was paused or cancelled): ask again
         asked = await run.step(
@@ -1331,8 +1422,7 @@ async def _outline_phase(run: _WriteRun, evidence: dict[str, Any], mat: dict[str
             outline = applied["outline"]
             acc.outline_counts = Outline.model_validate(outline).counts()
             return outline
-        feedback, previous, qid = applied["feedback"], applied["markdown"], None
-        seen = previous
+        feedback, previous, seen, qid = applied["feedback"], _revise_from(applied), applied["markdown"], None
     raise _Blocked("outline_rounds_exhausted", acc.question_ids)
 
 
@@ -1388,8 +1478,12 @@ async def _sections_phase(
         draft = res["output"]
         body, meta = draft["body"], {"model": res.get("model"), "prompt_ref": res.get("prompt_ref"),
                                      "revision": current["revision"], "repaired": False,
-                                     "author_raw": current["author_raw"]}  # fmt: skip
-        check = await run.step(f"{tag}:check", _w_check, s, st, name, body, current["author_raw"])
+                                     "author_raw": current["author_raw"],
+                                     "author_defs": current.get("author_defs") or {},
+                                     "sha256": current.get("sha256")}  # fmt: skip
+        check = await run.step(
+            f"{tag}:check", _w_check, s, st, name, body, current["author_raw"], current.get("author_defs") or {}
+        )
         if check["issues"]:
             await run.progress(f"{tag}:repair", "drafting",
                                agents=[run.agent("section_writer", "repairing_section", section=heading)])  # fmt: skip
@@ -1411,7 +1505,8 @@ async def _sections_phase(
             )
             if not rep.get("error") and rep.get("output"):
                 body = rep["output"]["body"]
-                meta.update(model=rep.get("model"), prompt_ref=rep.get("prompt_ref"), repaired=True)
+                # the draft's model stays on record: the repair keeps most of its text
+                meta.update(repaired=True, repair={"model": rep.get("model"), "prompt_ref": rep.get("prompt_ref")})
                 draft["needed_references"] = [
                     *draft.get("needed_references", []),
                     *rep["output"].get("needed_references", []),
@@ -1425,7 +1520,11 @@ async def _sections_phase(
         saved = await run.step(
             f"{tag}:save", _w_save_section, s, st, name, body, meta, run.job_id, run.idem(tag, "save")
         )
-        acc.sections.append(saved)
+        if saved.get("changed"):
+            log.warning("writing job %s: section %s was edited meanwhile; the edit is kept", run.job_id, name)
+            acc.changed_sections.append(name)
+        else:
+            acc.sections.append(saved)
         acc.done_count += 1
 
 
@@ -1547,6 +1646,7 @@ def _payload(run: _WriteRun, outcome: str, reason: str | None, finished: str) ->
         "skipped": list(acc.settings.get("done") or []),
         "failed_sections": acc.failed_sections,
         "too_long_sections": acc.too_long_sections,
+        "changed_sections": acc.changed_sections,
         "needed": len(acc.needed),
         "proposals": acc.proposals,
         "lookups_failed": acc.lookups_failed,
@@ -1584,6 +1684,7 @@ def _result(run: _WriteRun, outcome: str, reason: str | None, report: str | None
             "outline_counts": dict(acc.outline_counts),
             "neutralized": sum(int(x.get("neutralized") or 0) for x in acc.sections),
             "replaced": [x["section"] for x in acc.sections if x.get("replaced")],
+            "changed_by_author": list(acc.changed_sections),
             "proposals": [p["id"] for p in acc.proposals],
             "builds": len(acc.builds),
             "no_tex": bool(last.get("no_tex")) if last else False,

@@ -686,6 +686,8 @@
   "web.paper.sections.appendix": "Appendix",
   "web.paper.sections.by_orange": "Written by Orange",
   "web.paper.sections.missing": "File missing",
+  "web.paper.sections.link": "A link: not read",
+  "web.paper.sections.link_hint": "This file is a link. Orange does not follow links in a paper folder (a link could hand any of your files to a model): replace it with the file itself.",
   "web.paper.sections.show": "Show LaTeX",
   "web.paper.sections.hide": "Hide LaTeX",
   "web.paper.sections.source_label": "LaTeX source of {name}",

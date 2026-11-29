@@ -8,9 +8,17 @@ rules for model output:
   ``\\write18``, ``\\catcode``, ``\\csname`` …), no ``\\input`` / ``\\include`` of any file (a model never
   pulls other files into the paper), ``\\includegraphics`` only of the figures the job offered (they
   have valid provenance), no command that computes or prints a number from TeX state
-  (:data:`~orange_core.papers.lint.NUMBER_COMMANDS`: ``\\the``, ``\\numexpr``, ``\\inteval``,
-  ``\\setcounter``, ``\\char`` … — lint-numbers cannot see a number that is not typed as digits), and a
-  size limit;
+  (``number_command``: :data:`~orange_core.papers.lint.NUMBER_COMMANDS`: ``\\the``, ``\\numexpr``,
+  ``\\inteval``, ``\\setcounter``, ``\\char`` …, and every ``\\the<name>`` but ``\\theta``, ``\\therefore``,
+  ``\\thead``: ``\\thefootnote`` prints a counter that ``\\footnotemark`` & co. advance as a side effect —
+  lint-numbers cannot see a number that is not typed as digits), **no definition**
+  (``macro_definition``: ``\\newcommand`` & co., environment definers, ``\\newcolumntype``,
+  ``\\DeclareMathOperator`` … — every command starting with ``new`` / ``renew`` / ``provide`` /
+  ``Declare`` / ``Define`` but ``\\newline``, ``\\newpage``, ``\\newtheorem`` and
+  ``\\renewcommand{\\arraystretch}{<number>}`` —, the formats of references and marks: ``\\crefname``,
+  ``\\labelformat``, ``\\markboth`` …: a macro prints digits far from where they are typed, so the lint
+  could not see them glued together; the definitions the author already wrote in the file a model
+  revises, :attr:`SectionContext.author_defs`, may be kept as they are, not added to), and a size limit;
 * ``citation``: the citation gate (:func:`~orange_core.papers.cite.check_citations`): only ``[@key]``
   of verified, not retracted library entries; raw ``\\cite`` & co. and ``thebibliography`` are refused;
 * ``number``: lint-numbers in strict mode (:func:`~orange_core.papers.lint.lint_text` with
@@ -56,6 +64,7 @@ __all__ = [
     "Todos",
     "check_section",
     "clean_model_text",
+    "definition_spans",
     "issues_text",
     "neutralize",
     "raw_spans",
@@ -95,6 +104,9 @@ class SectionContext:
     author_raw: Counter[str] = field(default_factory=Counter)
     """``\\orangeraw{…}`` arguments the author wrote in the current file (:func:`raw_spans`): a model
     revising the file may keep them (as often as the author wrote them), never add others."""
+    author_defs: Counter[str] = field(default_factory=Counter)
+    """Definitions (``\\newcommand…`` & co.) the author wrote in the current file, as written
+    (:func:`definition_spans`): a model revising the file may keep them unchanged, never add others."""
 
     @property
     def citable(self) -> set[str]:
@@ -160,8 +172,72 @@ def raw_spans(text: str) -> Counter[str]:
     return out
 
 
+#: Commands starting with "the" that print a symbol or word, not a counter (``\theta``).
+_THE_WORDS = frozenset({"theta", "therefore", "thead"})
+#: Commands that define commands, environments, column types, operators, lists, boxes … in model text
+#: (prefixes; :func:`_definition`).
+_DEFINER_PREFIXES = ("new", "renew", "provide", "Declare", "Define", "New", "Renew", "Provide")
+_NOT_DEFINERS = frozenset({"newline", "newpage", "newtheorem"})
+#: What references and page marks print (cleveref / varioref / hyperref formats, ``\markboth`` …).
+_FORMAT_RE = re.compile(
+    r"^(?:[A-Za-z]*ref[A-Za-z]*(?:name|names|format|alias)|labelformat|marks?|markboth|markright|leftmark|"
+    r"rightmark|(?:top|first|bot|splitfirst|splitbot)marks?)$"
+)
+_ARRAYSTRETCH_RE = re.compile(
+    r"\\renewcommand\s*(?:\{\s*\\arraystretch\s*\}|\\arraystretch)\s*\{\s*\d+(?:\.\d+)?\s*\}"
+)
+
+
 def _number_command(name: str) -> bool:
-    return name in NUMBER_COMMANDS or name.startswith(NUMBER_COMMAND_PREFIXES)
+    """A command that prints a number from TeX state (:data:`NUMBER_COMMANDS`, a calculator, or a
+    ``\\the<counter>``: ``\\thefootnote`` prints how often ``\\footnotemark`` was used)."""
+    return (
+        name in NUMBER_COMMANDS
+        or name.startswith(NUMBER_COMMAND_PREFIXES)
+        or (name.startswith("the") and name not in _THE_WORDS)
+    )
+
+
+def _definition(text: str, offset: int, name: str) -> bool:
+    """``\\name`` at ``offset`` defines something (a command, an environment, a column type, the format
+    of a reference or a mark): refused in model text. ``\\renewcommand{\\arraystretch}{1.2}`` sets a
+    layout factor and is allowed."""
+    if _FORMAT_RE.match(name):
+        return True
+    if not name.startswith(_DEFINER_PREFIXES) or name in _NOT_DEFINERS:
+        return False
+    return not (name == "renewcommand" and _ARRAYSTRETCH_RE.match(text, offset))
+
+
+def _definition_text(text: str, offset: int, name: str) -> str:
+    """The definition at ``offset`` as written (white space normalized): the command, an unbraced
+    name and up to five ``{…}`` / ``[…]`` arguments (``\\newcommand{\\x}[1][a]{…}``,
+    ``\\newenvironment{x}{…}{…}``)."""
+    i = offset + 1 + len(name)
+    if i < len(text) and text[i] == "*":
+        i += 1
+    j = skip_space(text, i)
+    m = re.compile(r"\\[A-Za-z]+").match(text, j)
+    if m is not None:  # \newcommand\x{…}
+        i = m.end()
+    for _ in range(5):
+        j = skip_space(text, i)
+        if j >= len(text) or text[j] not in "[{":
+            break
+        group = read_group(text, j, text[j])
+        if group is None:
+            break
+        i = group[1]
+    return " ".join(text[offset:i].split())
+
+
+def definition_spans(text: str) -> Counter[str]:
+    """Every definition in ``text`` that model text may not add (:func:`_definition`), as written."""
+    out: Counter[str] = Counter()
+    for offset, name in control_words(text):
+        if _definition(text, offset, name):
+            out[_definition_text(text, offset, name)] += 1
+    return out
 
 
 def _graphics(text: str) -> list[tuple[int, str | None]]:
@@ -192,6 +268,7 @@ def check_section(text: str, ctx: SectionContext) -> list[SectionIssue]:
     if len(text) > MAX_SECTION_CHARS:
         issues.append(SectionIssue(code="too_long", group="unsafe", detail=str(len(text))))
         return issues
+    author_defs = Counter(ctx.author_defs)
     for f in sanitize_text(text, file=ctx.file, mode="strict", environments=ctx.environments, defined=set()):
         issues.append(
             SectionIssue(
@@ -208,6 +285,15 @@ def check_section(text: str, ctx: SectionContext) -> list[SectionIssue]:
             line, col = at(offset)
             issues.append(
                 SectionIssue(code="number_command", group="unsafe", line=line, column=col, token="\\" + name)
+            )
+        elif _definition(text, offset, name):
+            written = _definition_text(text, offset, name)
+            if author_defs[written] > 0:
+                author_defs[written] -= 1  # the author's own definition, kept by the model
+                continue
+            line, col = at(offset)
+            issues.append(
+                SectionIssue(code="macro_definition", group="unsafe", line=line, column=col, token="\\" + name)
             )
     for offset, path in _graphics(text):
         if path is None or check_relative_path(path) is not None or path not in ctx.figures:

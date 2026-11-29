@@ -479,11 +479,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (rest === '/lint-numbers' && method === 'POST') return json(p.lint);
     if (rest === '/cite-check' && method === 'POST') return json(p.cite);
-    if (rest === '/sections' && method === 'GET') return json({ items: p.sections.map(({ text: _text, ...s }) => s) });
+    if (rest === '/sections' && method === 'GET')
+      return json({ items: p.sections.map(({ text: _text, link, ...s }) => (link ? { ...s, link: true, exists: false, bytes: null, sha256: null } : { ...s, link: false })) });
     if ((m = rest.match(/^\/sections\/([^/]+)$/)) && method === 'GET') {
       const sec = p.sections.find((x) => x.name === decodeURIComponent(m![1]!));
       if (!sec) return error(422, 'papers.section_invalid', 'not a section of this paper', { section: decodeURIComponent(m[1]!), reason: 'unknown' });
-      return json({ ...sec, paper: p.detail.id, truncated: false });
+      if (sec.link) return error(422, 'papers.file_link', `sections/${sec.name}.tex is a link`, { paper: p.detail.id, file: `sections/${sec.name}.tex`, reason: 'link' });
+      const { link: _link, ...shown } = sec;
+      return json({ ...shown, paper: p.detail.id, truncated: false });
     }
     if (rest === '/ai-use' && method === 'GET') return json(p.aiUse);
     if (rest === '/outline' && method === 'GET') return json(outlineView(p));

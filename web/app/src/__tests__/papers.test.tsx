@@ -156,6 +156,18 @@ describe('paper page: sections, build, checks', () => {
     expect(within(sections).getByText(/Read-only here/)).toBeTruthy();
   });
 
+  it('marks a section file that is a link instead of calling it missing, and never opens it', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.sections.find((x) => x.name === 'method')!.link = true;
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const sections = await screen.findByRole('region', { name: 'Sections' });
+    const row = await within(sections).findByTestId('section-method');
+    expect(within(row).getByText('A link: not read')).toBeTruthy();
+    expect(row.textContent).toContain('Orange does not follow links in a paper folder');
+    expect(within(row).queryByText('File missing')).toBeNull();
+    expect(within(row).queryByRole('button', { name: 'Show LaTeX' })).toBeNull();
+  });
+
   it('shows the last build with its issues, the PDF link and the TeX log, and builds again', async () => {
     const { user, backend } = renderApp(wsPath('/papers/W0001'));
     const build = await screen.findByRole('region', { name: 'Build' });
@@ -242,6 +254,15 @@ describe('paper page: references, AI use, self-check, checklist, timeline', () =
     expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review$/)[0]?.body).toEqual({ rounds: 1, revise: true });
     await waitFor(() => expect((within(reviews).getByRole('button', { name: 'Start self-check' }) as HTMLButtonElement).disabled).toBe(true));
     expect((screen.getByRole('button', { name: 'Run the writing job again' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('offers the self-check only in the statuses the server reviews', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[1]!.detail.status = 'outline_confirmed'; // confirmed, no section written yet
+    renderApp(wsPath('/papers/W0002'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    expect((within(reviews).getByRole('button', { name: 'Start self-check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(reviews).getByText(/A self-check needs written sections/)).toBeTruthy();
   });
 
   it('lists the submittable checklist with what fails and refuses to mark it ready', async () => {

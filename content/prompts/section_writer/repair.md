@@ -1,6 +1,6 @@
 ---
 id: section_writer.repair
-version: 1
+version: 2
 role: section_writer
 description: One bounded repair of a section body that failed Orange's checks (citation gate, ledger numbers, LaTeX sanitizer); what still fails afterwards becomes a visible \todo{} (plan §5.11).
 variables: [paper, section, issues, draft, evidence, references, figures]
@@ -21,11 +21,16 @@ is replaced by a visible to-do marker.
   `[@citekey]` from `<references>`; where no listed work fits, write `\todo{citation needed: <topic>}`.
 - `raw_cite_command`: replace `\cite…` / `\bibitem` / `thebibliography` with `[@citekey]` or a `\todo{}`.
 - `unsourced_number`: write the number as `\ov{key}` from `<evidence>`, as words (small counts in
-  prose), or `\todo{number pending: <what, in words>}`; a cross-reference as `\ref{…}`.
+  prose), or `\todo{number pending: <what, in words>}`; a cross-reference as `\ref{…}` after a
+  reference word (`Table~\ref{…}`). A reported `\ref{…}` needs a reference word before it. Remove
+  commands that print nothing next to a digit (`\relax`, `\null`, `\/`, `\ensuremath` around single
+  digits …).
 - `unknown_value_key`, `invalid_value_key`: use a key listed under `<evidence>` or a `\todo{}`.
 - `raw_number`: remove `\orangeraw`; use `\ov{key}` or a `\todo{}`.
-- `number_command`: remove the command (`\the`, `\numexpr`, `\inteval`, `\setcounter`, `\char` …);
-  Orange never lets TeX compute or print a number.
+- `number_command`: remove the command (`\the`, `\thepage`, `\thefootnote`, `\numexpr`, `\inteval`,
+  `\setcounter`, `\char` …); Orange never lets TeX compute or print a number.
+- `macro_definition`: remove the definition (`\newcommand`, `\renewcommand`, `\newenvironment`,
+  `\DeclareMathOperator`, `\newcolumntype`, `\crefname` …) and write its text where it was used.
 - `input_forbidden`, `figure_not_allowed`, `forbidden_command` and other LaTeX issues: remove the
   construct; never read files or define commands that change how TeX reads text.
 

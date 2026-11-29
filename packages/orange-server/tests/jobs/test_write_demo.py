@@ -206,3 +206,151 @@ async def test_cancel_and_pause_while_the_outline_question_waits(demo_server: An
     assert r.status_code == 200 and pid in r.text
     paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
     assert paper["sections_written"] == []  # nothing was drafted
+
+
+def _job_sequence(events: list[dict[str, Any]], jid: str) -> list[tuple[str, str | None]]:
+    """``(type, state / phase / kind)`` of the job's state changes, progress and report events."""
+    out: list[tuple[str, str | None]] = []
+    for e in events:
+        data = e.get("data") or {}
+        if e["type"] == "job.state_changed" and e.get("subject") == jid:
+            out.append(("state", data.get("to")))
+        elif e["type"] == "job.progress" and e.get("subject") == jid:
+            out.append(("progress", (data.get("progress") or {}).get("phase")))
+        elif e["type"] == "report.generated" and e.get("subject") == jid:
+            out.append(("report", data.get("kind")))
+    return out
+
+
+async def test_a_confirmation_with_a_change_note_is_a_change_request(demo_server: Any, tmp_path: Path) -> None:
+    """``POST …/outline {action: confirm, note}`` reads the answer as the inbox does: a note that is not a
+    plain confirmation word asks for changes, so the outline is not confirmed and the job revises it
+    (nothing is drafted from the unrevised outline)."""
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    jid = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+    q1 = await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/outline",
+        json={"action": "confirm", "note": "but drop claim C1 and do not compare with baselines"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["confirmed"] is False and r.json()["answered_question"] == q1["id"]
+
+    async def second_question() -> dict[str, Any]:
+        import asyncio
+
+        for _ in range(600):
+            qs = [q for q in await demo_server.open_questions(ws) if q["id"] != q1["id"]]
+            if qs:
+                return qs[0]
+            await asyncio.sleep(0.05)
+        raise AssertionError("the change request was not applied: no second outline question")
+
+    q2 = await second_question()
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    events = _events(Path(demo_server.ows(ws).workspace.root))
+    assert len([e for e in events if e["type"] == "paper.outline_proposed"]) == 2
+    assert not [e for e in events if e["type"] == "paper.section_written"]  # nothing drafted yet
+    # a plain confirmation word in the note still confirms
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "confirm", "note": "OK"}
+    )
+    assert r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q2["id"]
+    final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+    assert final["state"] == "completed", final
+    # with no question open, a confirmation with a change note has no job to revise it: refused
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "confirm", "note": "drop C2"}
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "papers.outline_not_pending"
+
+
+async def test_a_stopped_waiting_job_writes_report_and_progress_before_its_state(
+    demo_server: Any, tmp_path: Path
+) -> None:
+    """ARCHITECTURE.md §6 also when the server stops a run that waits for the outline answer: the
+    paused progress comes before ``paused`` (each pause), the report and the final progress before
+    ``cancelled`` — also when a paused job is cancelled (cancelled at once by the request)."""
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    root = Path(demo_server.ows(ws).workspace.root)
+    jid = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+    await demo_server.wait_question(ws, limit_s=30)
+    for _ in range(2):
+        await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+        n = len(_events(root))
+        r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/pause")
+        assert r.status_code in (200, 202), r.text
+        paused = await demo_server.wait_state(ws, jid, "paused", limit_s=30)
+        assert paused["progress"]["phase"] == "paused" and paused["progress"]["verdict"] == "paused", paused
+        seq = _job_sequence(_events(root)[n:], jid)
+        assert seq.index(("progress", "paused")) < seq.index(("state", "paused")), seq
+        r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/resume")
+        assert r.status_code in (200, 202), r.text
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    # cancel while it waits
+    n = len(_events(root))
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/cancel")
+    assert r.status_code in (200, 202), r.text
+    final = await demo_server.wait_state(ws, jid, "cancelled", limit_s=30)
+    assert final["has_report"] is True and final["progress"]["phase"] == "done", final
+    seq = _job_sequence(_events(root)[n:], jid)
+    cancelled = seq.index(("state", "cancelled"))
+    assert seq.index(("report", "write")) < cancelled and seq.index(("progress", "done")) < cancelled, seq
+
+
+async def test_a_paused_job_cancelled_at_once_is_reported_first(demo_server: Any, tmp_path: Path) -> None:
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    root = Path(demo_server.ows(ws).workspace.root)
+    jid = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+    await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/pause")
+    await demo_server.wait_state(ws, jid, "paused", limit_s=30)
+    n = len(_events(root))
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/cancel")
+    assert r.status_code in (200, 202), r.text
+    final = await demo_server.wait_state(ws, jid, "cancelled", limit_s=30)
+    assert final["has_report"] is True and final["progress"]["phase"] == "done", final
+    seq = _job_sequence(_events(root)[n:], jid)
+    cancelled = seq.index(("state", "cancelled"))
+    assert seq.index(("report", "write")) < cancelled and seq.index(("progress", "done")) < cancelled, seq
+
+
+async def test_confirming_an_empty_outline_keeps_the_question_open(demo_server: Any, tmp_path: Path) -> None:
+    """``outline.md`` emptied while the writing job waits for the confirmation (saved empty from the web,
+    or cleared in an editor): "confirm" — through the outline route or the inbox — is refused before the
+    answer is stored (409 ``no_outline``), so the question stays open, the job keeps waiting, and a
+    confirmation after the outline is written again lets it finish."""
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    jid = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+    q = await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    base = f"/api/workspaces/{ws}/papers/{pid}"
+    view = (await demo_server.client.get(f"{base}/outline")).json()
+    proposal = view["markdown"]
+    r = await demo_server.client.put(f"{base}/outline", json={"markdown": "", "sha256": view["sha256"]})
+    assert r.status_code == 200, r.text
+    r = await demo_server.client.post(f"{base}/outline", json={"action": "confirm"})
+    assert r.status_code == 409 and r.json()["error"]["details"]["reason"] == "no_outline", r.text
+    folder = Path(demo_server.ows(ws).workspace.root) / demo_server.ows(ws).papers.get(pid).dir
+    (folder / "outline.md").write_text("\n\n", encoding="utf-8")  # cleared in an editor
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/questions/{q['id']}/answer", json={"answer": q["options"][0], "option_index": 0}
+    )
+    assert r.status_code == 409 and r.json()["error"]["details"]["reason"] == "no_outline", r.text
+    assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]  # not used up
+    job = (await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}")).json()
+    assert job["state"] == "waiting_input", job
+    paper = (await demo_server.client.get(base)).json()
+    assert paper["status"] == "outline_pending"
+    # the author writes the outline again and confirms: the job continues and finishes
+    (folder / "outline.md").write_text(proposal, encoding="utf-8")
+    r = await demo_server.client.post(f"{base}/outline", json={"action": "confirm"})
+    assert r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q["id"]
+    final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+    assert final["state"] == "completed", final

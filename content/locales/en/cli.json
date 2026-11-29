@@ -845,7 +845,7 @@
   "cli.opt.paper.accept-review.item": "Accept only this blocker (repeat for several); default: every open blocker.",
   "cli.help.paper.review-external": "Review someone else's manuscript (a PDF) on this computer: hidden text stripped, local models only unless you confirm otherwise for this run, results in a local folder only.",
   "cli.opt.paper.review-external.file": "The manuscript PDF.",
-  "cli.opt.paper.review-external.out": "Results folder (new or empty); default ~/.orange/reviews/external/<id>/.",
+  "cli.opt.paper.review-external.out": "Results folder (new or empty, outside every Orange workspace); default ~/.orange/reviews/external/<id>/.",
   "cli.opt.paper.review-external.confirm_remote": "Allow remote reviewer models for this run (you have read the warning).",
   "cli.paper.review.started": "Self-check job {id} started for paper {paper}.",
   "cli.paper.review.self_check_note": "This is a pre-submission self-check by AI reviewers, not a review by the venue.",

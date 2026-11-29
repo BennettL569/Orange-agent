@@ -17,6 +17,7 @@ Event types owned here (``subject`` is the paper id)::
     paper.review_started   {round, job_id?}
     paper.reviewed         {round, job_id?, aborted?, blockers, majors, minors, open_blockers, dropped,
                             downgraded, hidden_pieces, failed_reviewers, sources_sha256, pdf_sha256, path}
+                           (hidden_pieces: pieces of the hidden_text blocker, clipped_figure not counted)
     paper.review_accepted  {round, items, reason, sources_sha256?}   round 0: no self-check at all (a waiver)
     paper.ai_use_recorded  {entry_id, target, ref, action, model}
     paper.status_changed   {from, to, action, status_before?, status_before_cancel?, sources_sha256?,

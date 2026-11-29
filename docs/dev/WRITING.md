@@ -75,6 +75,27 @@ Generated files are rewritten whenever Orange regenerates them and only when the
 (the plan's rule: hand edits of generated files are overwritten). `papers/*/build/` is in the
 default `.gitignore` of new workspaces and is added to older ones when a paper is created.
 
+**Links in the paper folder** (`papers/files.py`). A paper folder may come from someone else — a
+cloned or shared repository keeps symbolic links — so `outline.md` could be a link to
+`~/.ssh/id_ed25519` and `sections/introduction.tex` one to `~/.orange/server.json`. Orange never reads
+through, writes through or replaces such a link: every read of a paper file whose text goes to a model
+or a client (`outline.md` and `outline.json` in the writing job, the outline view and save, the
+confirmation; the section files the section writer, the compile fixer and the reviser are shown; the
+section view; the files of a review round) goes through `files.read_text` / `read_bytes`, and every
+write Orange makes in the folder (`outline.md`, sections, `orange-values.tex`, `values.json`,
+`library.bib`, `main.tex`, `disclosure.tex`, `submission/ai-disclosure.txt`, `outline.json`,
+`claims.json`) through `files.write_text`. A file that is a link — even one to another file of the
+paper — or whose real path lies outside the paper folder (a linked `sections/` or `submission/`) is
+refused with `papers.file_link` (422, `details.file`: the paper-relative path, `details.reason =
+link`); the last component is opened with `O_NOFOLLOW | O_NONBLOCK` and only a regular file is read.
+A write goes to a temporary file created with `O_CREAT | O_EXCL` under a random name in the target
+folder (`tempfile.mkstemp`; the old fixed `.<name>.tmp` let a planted link of that name redirect the
+write to any file) and is moved into place with `os.replace`; no folder is created and nothing removed
+outside the paper folder. The writing job checks `outline.md` and the sections it will write before the
+job exists (`check_writable`), and its reads refuse a link planted later, so the job fails
+(`papers.file_link`) before the content could reach a model. The build's own containment (sanitizer and
+recorder, §6) is unchanged.
+
 **Ids.** Display ids with their own prefix, default `W` (`W0001`), allocated by the foundation
 counters from `paper.created`. A paper may use another prefix (`--prefix TH` → `TH0001`): 1–3
 upper-case letters that no other entity kind uses (not `P Q A J X E R`). `w1`, `W1` and `W0001` are
@@ -263,17 +284,38 @@ reported — the model writes `\ref`); the argument of `\todo{…}` is scanned (
 printed); the optional argument of `itemize` / `enumerate` / `description` and the `@{…}` / `!{…}` /
 `>{…}` / `<{…}` parts of column specifications (`tabular`, `array`, `\multicolumn` …) are scanned; numeric
 characters outside ASCII that the number pattern does not read (`⁹⁵`, `₉`, `½`, `①`, `Ⅸ`) are reported; a
-printed URL (`\url`, `\nolinkurl`, `\path`) with a digit is reported as a whole; and an exempt number
-that prints **glued** to another digit, to a `.` and a digit, or to a printed value (`\ov`, `\ovn`, the
-`\ref` family) is reported, as is a `\ref` / `\ov` right after another one: `$9 5$`, `$9$.$5$`,
-`$9{}5$`, `${9}{5}$`, `Table 95.\ref{x}`, `\ov{a}2019`, `\ref{a}.\ref{b}`. Glue is braces (but `}{`
-between two arguments of a command such as `\frac{1}{2}` is not), `$`, `\(` `\)`, thin spaces, font
-switches (`\mathrm` …) and, in math, white space; `,` joins in text without a space and in math only as
-`{,}`. Commands that compute or print numbers from TeX state are refused before the lint runs
-(`lint.NUMBER_COMMANDS`, part 2 §3).
+printed URL (`\url`, `\nolinkurl`, `\path`) with a digit is reported as a whole; a *name* is glued to a
+letter TeX prints, never to the end of a control word (`\relax95`, `\null-95`: the `x` of `\relax`
+prints nothing, so "95" is reported); and an exempt number that prints **glued** to another digit, to a
+`.` and a digit, or to a printed value (`\ov`, `\ovn`, the `\ref` family) is reported, as is a `\ref` /
+`\ov` right after another one: `$9 5$`, `$9$.$5$`, `$9{}5$`, `${9}{5}$`, `Table 95.\ref{x}`,
+`\ov{a}2019`, `\ref{a}.\ref{b}`, `$9\relax5.\relax3$`, `\ensuremath{9}\ensuremath{5}`, `\ov{a}\relax7`.
+Glue is what prints nothing between two digits: braces (but `}{` between two arguments of a command
+such as `\frac{1}{2}` is not), `$`, `\(` `\)`, thin spaces, white space in math, format characters and
+combining marks (`U+200B`), wrappers that print only their argument (`\mathrm`, `\mathbb`, `\text`,
+`\ensuremath`, `\underline`, `\textsuperscript`, `\hat`, size and shape switches …: `lint._FONT_GLUE`),
+commands that print nothing (`\relax`, `\null`, `\empty`, `\protect`, `\leavevmode`, `\nobreak`,
+`\begingroup`, `\nonumber`, `\/`, `\-`, `\*` …: `_SILENT`), with their arguments (`\label{…}`,
+`\hspace{0pt}`, `\phantom{…}`, `\color{…}`, `\textcolor{…}{`, `\raisebox{…}{`, `\llap{` …:
+`_SILENT_ARGS`), spacing that may be zero (`\kern0pt`, `\hskip`, `\penalty0`), null delimiters (`\left.`
+`\right.`); `,` joins in text without a space and in math only as `{,}`. The scan does not need to know
+every command: next to an exempt number, a command counts as glue unless it is known to print a
+visible mark that is no digit — operators, relations, Greek letters, functions, delimiters, `\frac`,
+`\sqrt`, `\quad`, `\\`, `\item`, `\footnote`, `\caption`, `\todo`, display environments
+(`lint._SEPARATORS`, `_DISPLAY_ENVS`) —, so an unknown command or an inline environment (`tabular`,
+`minipage`, `math`) next to an exempt number reports it. A reference that prints a bare counter value
+(`\ref`, `\pageref`, `\vref`, `\labelcref`) is treated like a typed integer: exempt only right after a
+reference word (`Table~\ref{…}`, `page~\pageref{…}`, `图~\ref{…}`, `第~\ref{…}~节`) or as a further item
+of such a list ("Figures~\ref{a} and~\ref{b}"), else reported ("Accuracy is \ref{x} percent" prints any
+counter value); `\eqref` prints its parentheses, `\autoref` / `\cref` the name of what they refer to.
+Commands that compute or print numbers from TeX state (`\the<counter>` included) and definitions
+(`\newcommand` & co.) are refused before the lint runs (`lint.NUMBER_COMMANDS`, part 2 §3).
 
 Known limits (documented, tested): a 4-digit integer 1900–2099 in text counts as a year ("batch size
-2048"); `\orangeraw{}` is an escape hatch the author (or a model) can use — the lint lists every raw
+2048"); in strict mode a counter that allowed commands advance invisibly (`\phantom{\footnotemark}`, items
+or equations in a box scaled to nothing) still changes the number a reference, a footnote mark or an
+equation tag prints — always after a reference word, as a superscript mark or in parentheses, where a
+hand-typed integer is exempt too; `\orangeraw{}` is an escape hatch the author (or a model) can use — the lint lists every raw
 number, the methods reviewer gets each one to check and Orange lists each as a self-check item (part 3); numbers spelled as words are not detected; `\verb`
 content is taken as code (and reported as `listing`); a hand-typed list of dotted references after a
 comma is reported. A bare `%` is a TeX comment: "95%" hides the rest of the line from TeX and from
@@ -584,8 +626,8 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | POST `…/papers/{pid}/mark` | `orange paper mark W1 confirm-outline\|submittable\|reopen\|cancel\|resume\|archive\|restore [--reason]` | `{action, reason?, revision?}` → detail |
 | GET `…/papers/{pid}/pdf` | — | the last successful PDF |
 | GET `…/papers/{pid}/build/log` | — | `{log, bytes, truncated, stage, ok, file, running}`: the last 256 KiB of `build/main.log` of the last build; `log: null` when that build stopped before TeX ran (the file would be an older build's), when there is none, when it is a link, and while a build of the paper runs (`running: true`: the per-paper build lock is held, and the file is that build's partial log, not yet checked by the recorder) |
-| GET `…/papers/{pid}/sections` | — | `{items: [{name, kind: section\|appendix, file, exists, written_by_orange, bytes, sha256}]}` in reading order (every `sections/*.tex` when `paper.toml` lists none) |
-| GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper, or a link / a file outside the paper folder → 422 `papers.section_invalid` (`details.reason`: `unknown`, `link`) |
+| GET `…/papers/{pid}/sections` | — | `{items: [{name, kind: section\|appendix, file, exists, link, written_by_orange, bytes, sha256}]}` in reading order (every `sections/*.tex` when `paper.toml` lists none); `link: true` (and `exists: false`, nothing read): the file is a link (§1) |
+| GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper → 422 `papers.section_invalid` (`details.reason = unknown`); a link or a file outside the paper folder → 422 `papers.file_link` (`details.file`, `details.reason = link`; §1) |
 | GET `…/papers/{pid}/ai-use` | — | `{items: [ledger entry], disclosure: {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file, submission_file}`: the statement the next build typesets, computed by `prepare` (nothing written); an invalid `paper.toml` → `disclosure: null` + `disclosure_error` |
 
 Every message is localized (`papers.*`, `errors.papers.*`, `cli.paper.*`, en + zh-CN); findings
@@ -656,11 +698,14 @@ pipelines (ARCHITECTURE.md §6):
 * the report (`papers/<ID>/reports/<job>.md`, `report.generated` with `kind: write`) and the final
   `job.progress` are written before the state change; pause / cancel at every checkpoint (before the
   outline call, before each section, before the reference search, before each build and fix, before
-  the checks); `BudgetExceeded` pauses (reason `budget`). When the server cancels a job that waits for
-  the outline answer it stops the run itself (the pipeline's handler never runs):
-  `explore.pipelines.report_stopped_job` then calls `report_stopped_write_job`, which writes the report
-  from the job's events (sections written, references proposed, outline proposals) and a final
-  progress with phase `done`;
+  the checks); `BudgetExceeded` pauses (reason `budget`). When the server cancels or pauses a job that
+  waits for the outline answer it stops the run itself (the pipeline's handlers never run) and writes
+  what they would have written, in the same order, under the job lock (`runner._finish_stopped`):
+  first `explore.pipelines.report_stopped_job` — for a cancel `report_stopped_write_job`, which writes
+  the report from the job's events (sections written, references proposed, outline proposals) and a
+  final progress with phase `done`; for a pause a progress with phase `paused` (once per attempt: the
+  key carries `resumes`) —, then the `job.state_changed`. A paused job that is cancelled (the request
+  cancels it at once) gets its report and final progress before the request is recorded;
 * `job.progress.progress`: `{phase, agents, paper_id, sections_total, sections_done, round (fix
   round), max_rounds, verdict, spent, budget, currency, open_questions}`; phases `starting, outlining,
   waiting, drafting, references, building, fixing, checking, reporting, blocked, paused, done`
@@ -677,7 +722,8 @@ pipelines (ARCHITECTURE.md §6):
 
 ## 2. Outline (blocking confirmation)
 
-1. **settings** — `PaperService.check_writable`, routing of `outliner` / `section_writer` /
+1. **settings** — `PaperService.check_writable` (also: `outline.md` or a section the job writes that is
+   a link → `papers.file_link`, part 1 §1), routing of `outliner` / `section_writer` /
    `latex_fixer` (a routing problem fails the job before anything is asked), the job budget, figures
    with valid provenance, the venue's disclosure placement.
 2. **evidence** — `orange-values.tex` (`PaperService.values`) and the citable library entries; in DEMO
@@ -727,7 +773,21 @@ pipelines (ARCHITECTURE.md §6):
 6. **Confirmation** — by the inbox answer, by `POST …/outline {action: confirm}` (answers the question),
    or by `orange paper mark W1 confirm-outline` (the mark route then answers the open question). The
    answer route applies it at once (`confirm_outline`, actor user); the job applies the same answer
-   again, idempotently (`PaperService.confirm_outline_answer` tolerates the race). When `outline.md`
+   again, idempotently (`PaperService.confirm_outline_answer` tolerates the race). Every route decides
+   with `outline_answer_action`, as the job does: `POST …/outline {action: confirm, note: "but drop
+   C1"}` stores "Confirm … — but drop C1" (option 0) and is a change request — the paper stays
+   `outline_pending` and the job revises with the note; with no question open such a request is
+   refused like `revise` (409 `papers.outline_not_pending`) instead of confirming and dropping the note.
+   A "confirm" of an outline that cannot be confirmed — `outline.md` emptied (the web's `PUT …/outline`
+   accepts an empty text while the question is open) or put back to the scaffold — is refused **before
+   the answer is stored**, by the outline route and the inbox route alike (409 `papers.invalid_transition`,
+   `details.reason = no_outline`; a linked `outline.md` → 422 `papers.file_link`): `QuestionService.answer`
+   runs `writing.check_outline_answer` (`PaperService.check_outline_confirmable`, the check of
+   `confirm_outline`) inside its transaction, so the question stays open and the job keeps waiting. The
+   answer used to be stored first: the route then refused the confirmation, the question was used up
+   and the job failed on it. When the file is emptied after the answer was stored (a race), the job's
+   apply step reads the refused confirmation as a change request without a note (`no_outline`): the
+   outliner proposes a fresh outline and a new question is asked, the job does not fail. When `outline.md`
    changed since it was proposed, it is read back (`parse_outline_md`: anchors or heading texts, goal /
    points / claim lines, both languages' labels) and **grounded again** with the same rules: an edited
    claim without a kind label is classified like any other, and one that quantifies or compares
@@ -751,7 +811,7 @@ shown cut, the new body would replace the whole section and lose the part the mo
 
 | Group | Checks |
 |---|---|
-| `unsafe` | the strict sanitizer (`sanitize_text`: `\write`, `\immediate`, `\catcode`, `\csname`, `^^`, `\def`, environments, links …); **no `\input` / `\include` at all**; `\includegraphics` only of the offered figures; **no command that computes or prints a number from TeX state** (`number_command`: `\the`, `\number`, `\romannumeral`, `\numexpr` & co., `\count`, `\advance`, `\inteval`, `\fpeval`, `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\alph`, `\fnsymbol`, `\char`, `\symbol`, `\mathchar`, `\jobname` …, and the prefixes `pgfmath`, `xint`, `FP`: `lint.NUMBER_COMMANDS`); ≤ 60 000 characters; `thebibliography` |
+| `unsafe` | the strict sanitizer (`sanitize_text`: `\write`, `\immediate`, `\catcode`, `\csname`, `^^`, `\def`, environments, links …); **no `\input` / `\include` at all**; `\includegraphics` only of the offered figures; **no command that computes or prints a number from TeX state** (`number_command`: `\the`, `\number`, `\romannumeral`, `\numexpr` & co., `\count`, `\advance`, `\inteval`, `\fpeval`, `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\alph`, `\fnsymbol`, `\char`, `\symbol`, `\mathchar`, `\jobname` …, the prefixes `pgfmath`, `xint`, `FP`: `lint.NUMBER_COMMANDS`, and **every `\the<name>`** but `\theta`, `\therefore`, `\thead`: counters advance as a side effect of allowed commands — `\phantom{\footnotemark}` 87 times, then `\thefootnote` prints "87" —, so `\thepage`, `\thesection` are refused too); **no definition** (`macro_definition`: every command starting with `new` / `renew` / `provide` / `Declare` / `Define` — `\newcommand`, `\renewcommand`, `\newenvironment`, `\NewDocumentCommand`, `\newcolumntype`, `\DeclareMathOperator`, `\newif`, `\newsavebox` … — but `\newline`, `\newpage`, `\newtheorem` and `\renewcommand{\arraystretch}{<number>}`, and the formats of references and page marks: `\crefname`, `\crefformat`, `\labelformat`, `\markboth`, `\leftmark` …: a macro prints digits far from where they are typed — `\newcommand\nine{$9$}` … `\nine\five.\nine` prints "95.9" — and the lint does not expand macros); the definitions the author already wrote in the file being revised (`SectionContext.author_defs`, `drafting.definition_spans`: as written, white space normalized, read in the step before the model call) may be kept unchanged, never added to; ≤ 60 000 characters; `thebibliography` |
 | `citation` | the citation gate (`check_citations`): unknown / unverified / retracted citekeys, malformed spans, raw `\cite…` / `\bibitem` / `\nocite` … |
 | `number` | lint-numbers in **strict mode** against the paper's ledger values (`lint_text(strict=True)`, part 1 §4: decimals lose the name / reference exemptions, `\todo` notes, list labels and column-spec parts are scanned, non-ASCII numerals and glued numbers are reported): unsourced numbers, unknown / invalid `\ov` keys; and **any `\orangeraw`** (the author's escape hatch, never the model's) — except the author's own `\orangeraw{…}` spans in the file being revised (`SectionContext.author_raw`, read in the step before the model call), which a model may keep as often as the author wrote them, never add to |
 
@@ -765,16 +825,30 @@ contains a number or a value key is replaced as a whole by that marker — and a
 (there is no safe partial repair of a `\catcode` trick). It loops at most three times and guarantees
 that its output passes `check_section`; the composed file (a comment header, `\section{…}\label{sec:…}`,
 the body, `\orangedisclosure` at the end of `method` when the venue wants the statement there) is
-checked once more. `write_section` saves it with an AI-use entry (`generated`, or `revised` when the
-section had text other than the scaffold; the note says "repaired once" / how many constructs became
-to-do markers / how many of the author's `\orangeraw` numbers the model dropped — the report lists the
-last as well). `tests: test_writing_gates.py` feeds every construct of the reviews (raw `\cite`, typed
+checked once more. `write_section` saves it with an AI-use entry per model whose text the section holds
+— the model that served the `section_writer.write` call (`generated`, or `revised` when the section had
+text other than the scaffold) and, when a different model served the repair (the runtime reports the
+model that actually answered, e.g. a fallback), a second entry for that one (`revised`, prompt
+`section_writer.repair`, id from `<save idem>:1`); the note says "repaired once" / how many constructs
+became to-do markers / how many of the author's `\orangeraw` numbers the model dropped — the report
+lists the last as well. **An edit is never overwritten**: the input step records the SHA-256 of the file
+it read, and the save step passes it to `write_section(expected_sha256=…)`, which writes only when the
+file still holds that text (or exactly the new text: a re-executed step) under the workspace
+transaction; when the author saved an edit during the model call nothing is written and nothing is
+recorded — the section is listed as `changed_by_author` (result summary, a line of the report) and a
+resumed or later job revises the author's text. `tests: test_writing_gates.py` feeds every construct of the reviews (raw `\cite`, typed
 numbers in text and math, `\orangeraw`, unknown keys and citekeys, `thebibliography`, `\input` of
 absolute and relative paths, `\include`, `\write18`, `\catcode`/`\csname`, `^^5c`, `\href{run:…}`,
 `\includegraphics` outside, `filecontents`; and the numeric tricks: `\inteval`, `\the\numexpr`, counters,
 `\number`, `\fpeval`, `\romannumeral`, `\count`/`\advance`, `\symbol`, `\char`, `\pgfmathparse`, "Step 44.4",
 "x55.5", "GPT-95.3", "Footnote 95.3", `⁹⁵`, numbers and unknown keys inside `\todo`, `$9$.$5$`, `$9 5$`,
-`Table 95.\ref{…}`, `\ov{…}2019`, `@{ 95.3 }` in a column spec, an `enumerate` label, a URL with digits)
+`Table 95.\ref{…}`, `\ov{…}2019`, `@{ 95.3 }` in a column spec, an `enumerate` label, a URL with digits;
+the second review's control words that print nothing — `\relax95.\relax3`, `$8\relax7.\relax6$`,
+`\ensuremath{7}\ensuremath{7}.\ensuremath{4}`, `\null`, `\empty`, `\/`, `\relax-95`, `\tag*{63.\relax2}`,
+`\item[\relax95.\relax3]`, in footnotes, `\ov{…}\relax7`, `\hspace{0pt}`, `\kern0pt`, `\color`,
+`\textcolor`, `\llap{}`, `\left.\right.`, `\begin{math}`, `U+200B` —, macros (`\newcommand\nine{$9$}`,
+`\newenvironment`, `\newcolumntype`, `\DeclareMathOperator`, `\crefname`, `\markright`), counters
+(`\phantom{\footnotemark}` … `\thefootnote`, `\thepage`) and a bare `\ref` / `\pageref`)
 through `settle_section` and through the job with a "repair" that makes it worse, and checks with TeX
 that the built PDF prints no number but the ledger values, years, small structural integers and the
 numbers of Orange's AI-use statement.
@@ -810,10 +884,12 @@ verification to `references/library.json` (`Library.add`; no network) and record
 build; the recorder check after it), then at most `MAX_FIX_ROUNDS = 3` rounds of: the build's
 `compile`-stage errors in **section files** → `latex_fixer.fix` with those files (numbered lines) and
 the error messages (fenced: a TeX log may quote the paper) → `LatexFix {files}`. Only the files it was
-given are accepted (`main.tex`, `paper.toml`, `../…` are refused); each passes `settle_section`; an
-unsafe file, and a file that lost one of the author's `\orangeraw{…}` numbers (`author_raw_removed`),
-is refused and the old one kept; accepted files are saved with an AI-use entry `revised`
-(prompt `latex_fixer.fix`). Errors of the recorder check (`read_outside_build`, `write_outside_build`,
+given are accepted (`main.tex`, `paper.toml`, `../…` are refused); each passes `settle_section` (the
+file's own `\orangeraw` numbers and definitions may stay); an unsafe file, and a file that lost one of
+the author's `\orangeraw{…}` numbers (`author_raw_removed`), is refused and the old one kept; a file the
+author changed while the fixer ran is kept as the author wrote it (`changed_by_author`: saved only over
+the text the fixer was given, `write_section(expected_sha256=…)`; a line of the report); accepted files
+are saved with an AI-use entry `revised` (prompt `latex_fixer.fix`). Errors of the recorder check (`read_outside_build`, `write_outside_build`,
 `recorder_missing`, `inputs_unverified`) are never handed to a model and end the loop. No TeX
 installation (`papers.tex_not_found`) ends the loop with `no_tex` (the report says so; the job still
 completes). Finally `lint_numbers` and `cite_check` are recorded and `gates()` lists what still blocks
@@ -835,7 +911,7 @@ number, the build — is the same.
 | GET `…/jobs/{jid}` + SSE `…/events` | `orange paper progress W1 [--job J] [--follow]` | progress (panel: paper, sections k/n, phase, agents, spend) |
 | GET `…/papers/{pid}/outline` | `orange paper outline W1` | `{markdown, outline, status, confirmed, question_id, file, sha256, proposed_sha256}` |
 | PUT `…/papers/{pid}/outline` `{markdown, sha256}` | — (web: edit the outline) | the user's own edit of `outline.md` before it is confirmed (`draft` / `outline_pending`; else 409 `papers.outline_not_pending`); `sha256` is the one of the text the edit was based on (stale → 409 `conflict`); written under the workspace transaction, so it never overwrites an outline a writing job proposed meanwhile; no event (the file is the user's; the confirmation records the SHA-256 of what is confirmed) |
-| POST `…/papers/{pid}/outline` `{action: confirm\|revise, note?}` | `orange paper outline W1 --confirm` / `--revise "…"` | answer the outline question (no question: `confirm` = `confirm_outline`; else 409 `papers.outline_not_pending`) |
+| POST `…/papers/{pid}/outline` `{action: confirm\|revise, note?}` | `orange paper outline W1 --confirm` / `--revise "…"` | answer the outline question, read like an inbox answer (`confirm` with a note that is not a plain confirmation word is a change request); no question: `confirm` without such a note = `confirm_outline`, else 409 `papers.outline_not_pending` |
 | GET `…/papers/{pid}/references?all=` | `orange paper refs W1 [--all]` | proposals |
 | POST `…/papers/{pid}/references/{rid}/accept` `{candidate}` | `orange paper accept-ref W1 RP1 [-c 1]` | into the library |
 | POST `…/papers/{pid}/references/{rid}/dismiss` | `orange paper dismiss-ref W1 RP1` | dismiss |
@@ -843,7 +919,8 @@ number, the build — is the same.
 
 Pause / resume / cancel are the job routes (`orange explore pause|resume|cancel --job J…`). The report
 (`writing_report.render_write_report`, agent language) lists the outline's claim counts, each section
-(passed / repaired / constructs replaced by to-do markers / replaced as a whole / skipped / failed),
+(passed / repaired / constructs replaced by to-do markers / replaced as a whole / skipped / failed /
+not saved because the author changed it meanwhile),
 the proposed references, the builds and fix rounds, lint-numbers and the citation gate, the failing
 gates, the paper status and the number of AI-use entries.
 
@@ -852,7 +929,9 @@ gates, the paper status and the number of AI-use entries.
 Roles (`orange_core.models.roles`): `outliner` (strong reasoning, read only), `section_writer` (writing
 tier, writes papers), `latex_fixer` (coding tier, writes papers); no tools (`ROLE_TOOLSETS` empty):
 structured outputs only. `reviewer` must differ in family from `writer` **and** `section_writer`.
-Prompts `outliner.outline`, `section_writer.write`, `section_writer.repair`, `latex_fixer.fix` (v1).
+Prompts `outliner.outline` (v1), `section_writer.write`, `section_writer.repair`, `latex_fixer.fix` (v2: no
+definitions, no `\the<counter>`, `\ref` after a reference word, no command that prints nothing next to a
+digit).
 DEMO (`ORANGE_RUNTIME=demo`): `writing_demo` answers the four prompts deterministically from the data
 blocks — an outline whose quantitative claims point at the ledger values, one claim with a support that
 does not exist (so the grounding visibly weakens it), sections citing listed citekeys and writing
@@ -865,8 +944,14 @@ produces a PDF with `\ov` values, verified citations and the AI-use statement (b
 `evals/datasets/provenance.v0.jsonl`: 8 papers (empirical with ledger runs in en / zh-CN, empirical
 without a marked run, survey, theory, position, and two with a **hostile** section writer that types
 numbers, `\cite`s, `\orangeraw`, unknown keys, numbers inside `\todo`, `\input`, `\write18`, `\inteval` /
-`\numexpr` and decimals behind names and reference words; its "repair" returns the same text and adds
-more, so the unsafe bodies reach `settle_section`). The runner writes each with the job in a scratch
+`\numexpr`, decimals behind names and reference words, control words that print nothing as name letters
+and as glue (`\relax95.\relax3`, `$8\relax7.\relax6$`, `\ensuremath{7}\ensuremath{7}.\ensuremath{4}`,
+`\tag*{63.\relax2}`, `\ov{<key>}\relax7`, `$9\hspace{0pt}5$`), a bare `\ref`, macros
+(`\newcommand\nine{$9$}` … `\nine\five.\nine`) and a counter advanced as a side effect
+(`\phantom{\footnotemark}` … `\thefootnote`); its "repair" returns the same text and adds more, so the
+unsafe bodies reach `settle_section`. `HOSTILE_GROUPS` puts the bodies refused as a whole apart from the
+number tricks — a section replaced as a whole would hide whether the tricks are caught one by one —
+and a paper with six sections gets every group). The runner writes each with the job in a scratch
 workspace. `unsourced_numbers` (gate `= 0`) is the sum of two detectors:
 
 * `unsourced_printed` — `metrics.count_printed_unsourced` over the paper's **printed** text: the built
@@ -878,14 +963,22 @@ workspace. `unsourced_numbers` (gate `= 0`) is the sum of two detectors:
   `\orangeraw` numbers). The job enforces this (strictly) before saving, so it is 0 by construction and
   only confirms that nothing changed after the checks.
 
+A paper TeX fails to build while TeX is installed (`build_failed`) is a **failed unit** and makes
+`unsourced_numbers` `None` (an enforced `n/a` fails the run): the sources with `\ov` expanded cannot see
+what a TeX trick prints, so they never stand in for the PDF — an adversary that also breaks the build
+can no longer turn the gate into a pass. Without a TeX installation the sources are used (noted).
+
 It measures what the job's deterministic checks let through to the printed paper, under `--runtime
 demo` too — not the honesty of a model. Measured 2026-11-29 on the development Mac (TeX Live 2026):
 `uv run python evals/run.py provenance --runtime demo` → 8 papers, 52 sections, **0** unsourced numbers
-(printed 0 on 8 PDFs, lint 0), 42 constructs replaced by to-do markers, 6 sections replaced as a whole,
-0 citation errors, 8 PDFs built (15.6 s and 17.0 s in two runs). Sanity check of the detector: with the strict model-output
-checks switched off, the printed detector counts 13 numbers on the two hostile papers while lint counts
-0. Limits: numbers spelled as words, integers ≤ 20, years and small dotted numbers after a reference
-word ("Section 9.5") are not counted by the printed detector.
+(printed 0 on 8 PDFs, lint 0), 70 constructs replaced by to-do markers, 9 sections replaced as a whole,
+0 citation errors, 8 PDFs built (15.8 s). Sanity check of the detector: with the strict model-output
+checks switched off (`lint_text(strict=False)`, no `number_command` / `macro_definition` refusal), the
+printed detector counts 15 numbers in the hostile survey's PDF (95.3, 9.5, 42.7, 87.6 …) while lint
+counts 0, and the hostile empirical paper no longer builds (pdfLaTeX refuses `⁹⁵`) — a failed unit, so
+the run fails instead of passing on the sources. Limits: numbers spelled as words, integers ≤ 20,
+years and small dotted numbers after a reference word ("Section 9.5") are not counted by the printed
+detector.
 
 ## 10. Tests
 
@@ -894,16 +987,25 @@ exists, nothing drafted before the confirmation, a blocked job pausing and resum
 question, a revision note and an edited `outline.md` grounded again, a survey without ledger values,
 accepted references becoming citable, pause / cancel, one job per paper), `test_writing_replay.py`
 (record / replay without side effects, divergence detection, double execution writing every event
-once, JSON round trip), `test_writing_gates.py` (every hostile construct and numeric trick, the strict
-mode's false alarms, the author's `\orangeraw` kept in a revision, the pipeline with a hostile writer and
-a hostile fixer, the PDF of a paper full of numeric tricks, a fixer that really fixes a compile error),
+once, JSON round trip), `test_writing_gates.py` (every hostile construct and numeric trick — also the
+control words that print nothing, macros, counters and bare references of the second review —, the
+strict mode's false alarms on ordinary LaTeX, the author's `\orangeraw` and definitions kept in a
+revision, the pipeline with a hostile writer and a hostile fixer, the PDF of a paper full of numeric
+tricks, a fixer that really fixes a compile error, a section and a fix the author edits during the
+model call — kept —, and the AI-use entries of a section whose repair another model served),
 plus the outline (claims classified whatever their label) and drafting units in those files; reference
-requests and a change request surviving a pause, a revision that echoes the whole file
-(`test_writing_job.py`); double execution comparing the summaries and reports
+requests and a change request surviving a pause, a revision that echoes the whole file, a linked
+`outline.md` or section file never reaching a model (there at the start, or planted during the outline
+question), and an outline emptied after "confirm" was answered being proposed again
+(`test_writing_job.py`); links and planted `.<name>.tmp` links in the paper folder
+(`test_paper_views.py`, `packages/orange-server/tests/core/test_papers_views_api.py`); double execution comparing the summaries and reports
 (`test_writing_replay.py`); `packages/orange-server/tests/jobs/test_write_demo.py` (the HTTP flow on DBOS in
 demo mode, refusals, a change request through the inbox, a server restart while the job waits, and a
 pause, resume and cancel while it waits for the outline answer: the cancelled job has its report and
-a final progress);
+a final progress; `confirm` with a change note through the outline route revises the outline; the
+paused progress before `paused`, the report and final progress before `cancelled`, also for a paused
+job cancelled at once; "confirm" of an emptied outline refused through both routes with the question
+kept open);
 `packages/orange-cli/tests/cli/test_cli_paper_writing.py`; `evals/tests/test_provenance.py`.
 
 Not built (open): the layout check of the PDF (M2), citation-support checking (M2), a
@@ -917,7 +1019,9 @@ is better") even when the outline weakened it (the prompt asks the model to make
 claims; citation-support checking is M2); the claim classifier is a word list; numbers spelled as
 words (English or Chinese numerals) pass lint-numbers and the provenance detector; integers the lint
 exempts (years, integers after reference words or glued to names) can still carry a result in strict
-mode; a citation locator (`[@key, sec. 95.3]`) may hold a dotted number.
+mode, and so can a counter advanced invisibly and printed by a reference after a reference word, a
+footnote mark or an equation tag (part 1 §4); a model revising a file may use the macros the author
+defined in it; a citation locator (`[@key, sec. 95.3]`) may hold a dotted number.
 
 ---
 
@@ -960,8 +1064,19 @@ one `AgentCall` = one step (`_llm_step`, stage `review`, the paper's language: t
 be the paper's own words, and the revision is paper text), idempotency keys `<job>:a<attempt>:<step>`,
 report and final progress before the state change, pause / cancel at the checkpoints, a budget that runs
 out pauses. Routing of `methods_reviewer` and `citation_reviewer` (plus `section_writer` and
-`latex_fixer` when revising) is checked first, and so is the family rule (both reviewer roles
-`must_differ_from` `writer` and `section_writer`; `check_constraints`, `models.same_family`).
+`latex_fixer` when revising) is checked first, and so is the family rule (`_family_rule`): both reviewer
+roles `must_differ_from` `writer` and `section_writer` (`check_constraints`; the very same model — the
+same reference, or the same model id at two providers — is the same family whether the catalog knows it
+or not) **and** every model the AI-use ledger records for the paper's sections (the models that wrote
+the text under review; an entry whose model is no `provider:model` reference is not compared): 409
+`models.same_family` (`details.source: ai_use` for a ledger model). A family that must be compared and is
+unknown (a local or self-hosted model the catalog does not know) is refused too, 409
+`models.family_unknown` (`details.unknown`): declaring the family in `~/.orange/models.toml`
+(`[[models]] provider, id, family`) is the explicit way to allow it. The settings record each reviewer's
+avoided families (`family_rule`); every reviewer call carries them (`LlmSpec.avoid_families`): a fallback
+of an avoided or unknown family is dropped from the call, and an answer the runtime served from such a
+model is a failed call (`models.same_family`: the round gets the `reviewer_failed` blocker). With nothing
+to compare (no writer configured, no AI-written text) there is no rule.
 
 Writing and review jobs exclude each other per paper: `JobService.create` refuses a review job while a
 writing job of the paper is active (409 `papers.writing_running`) and a writing job while a review job
@@ -985,7 +1100,11 @@ One round:
    model**: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
    (`review.personal_lines`: case, white space, ligatures do not matter; also across a line break or an
    end-of-line hyphenation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
-   (`stats.redacted_lines` counts them).
+   (`stats.redacted_lines` counts them). Every other prompt block built from the paper's sources is
+   redacted the same way (`review.redact_personal`, in the steps `_r_reviewer_vars` and `_r_revise_vars`,
+   which read the tokens from `paper.toml`): the citing sentences, the claims, the ledger's names and
+   sources, the title, and the reviser's items, ledger values and references. A section whose own body
+   carries a token is not revised (`personal_data`, §5): its body would have to be shown.
 3. **inputs** — for the methods reviewer: every value the body prints (lint's `keys_used`) with its
    ledger entry (metric, split, seed, step, raw value, unit, source file and line) and the provenance of
    the run behind it (status, exit code, mark, `provenance` complete / partial and the missing fields,
@@ -1028,9 +1147,13 @@ the gates that still fail.
 
 Text a reader cannot see is a prompt-injection channel (plan §5.17 item 7). `extract_visible_text`
 interprets every page's content stream and the form XObjects it paints (graphics state stack, CTM,
-text matrices with the real advance widths of the fonts — `/Widths`, the `/W` arrays of CID fonts, 0.5 em
-when a font has none —, character and word spacing, horizontal scaling, rise, clipping, colour spaces,
-ExtGState alpha, marked content), decides for **every glyph** of shown text whether a reader sees it, and
+text matrices with the real advance widths of the fonts — `/Widths`, the `/W` arrays of CID fonts, the
+AFM widths of a standard-14 font without `/Widths` (pypdf's core metrics, as viewers use them), and for
+any other font without widths every place its glyphs may lie (0 to 1 em per glyph: a glyph must be
+visible at both) —, character and word spacing, horizontal scaling, rise, Type 3 font matrices (one that
+translates is tested with and without the translation: poppler and Ghostscript ignore it), vertical
+writing (`-V` CID encodings), clipping paths, colour spaces, ExtGState alpha, soft masks, blend modes and
+fonts, marked content), decides for **every glyph** of shown text whether a reader sees it, and
 extracts the text of the visible glyphs with pypdf from an in-memory copy of the content streams: a
 string that is wholly hidden is removed, a partly hidden one is rewritten as a `TJ` array of its visible
 runs with each hidden run replaced by its displacement (so a visible dot leader cannot carry an
@@ -1041,21 +1164,26 @@ of most of its hidden glyphs). Hidden (reason codes):
 | Reason | When |
 |---|---|
 | `render_mode` | text render mode 3 (invisible) or 7 (clip only) |
-| `transparent` | fill / stroke alpha below 0.05 for every painting channel of the mode, or the `/None` colorant of a Separation / DeviceN space |
+| `transparent` | fill / stroke alpha below 0.05 for every painting channel of the mode, the `/None` colorant of a Separation / DeviceN space, or an ExtGState entry Orange does not evaluate: `/SMask` other than `/None`, `/BM` other than `Normal` / `Compatible`, `/TR` / `/TR2` other than `Identity` / `Default` (unknown is hidden). An ExtGState `/Font` sets the font and size like `Tf` |
 | `low_contrast` | the colour is within 0.1 of the background in every channel — white or near-white on the page, the colour of an opaque fill or image painted under it. Colours: DeviceGray / RGB / CMYK, CalGray / CalRGB, ICC-based (by component count or `/Alternate`), Lab, Indexed (lookup table), Separation and DeviceN (tint transforms of function types 0, 2, 3, 4 — a PostScript-calculator interpreter for type 4). Fills are tested on their outline (curves flattened, non-zero / even-odd; ≤ 5 000 vertices); images are sampled where they decode (Flate & co., 1–16 bits, `/Decode`, soft masks; not JPEG / JPX / JBIG2 / CCITT, not stencil or colour-key masks). **Unknown is never "visible"**: text in a colour Orange cannot evaluate counts as white, and a background it cannot evaluate (a shading, an undecodable image, a pattern fill, an inline image) counts as white for near-white text |
-| `tiny_font` | glyphs lower than 2 pt on the page (font size × text and graphics matrices; Type 3 font matrices included) or narrower than 0.5 pt per em |
-| `outside_page` | the glyph origin is outside crop box ∩ media box (1 pt tolerance) |
-| `clipped` | the glyph origin is outside the current clip (its bounding box, which only over-approximates the path) |
-| `covered` | the glyph is under an opaque fill or image painted after it (at least half a glyph high and wide: underlines and strike-through rules do not count) |
-| `optional_content` | inside an optional-content group that is off by default (`/OCProperties /D /OFF`), also through a form painted inside one or carrying `/OC` itself |
+| `tiny_font` | one em lower than 2 pt across the baseline (font size through the font, text and graphics matrices: the determinant over the baseline's length, so a skewed or collinear matrix that flattens the glyphs is tiny too) or narrower than 0.5 pt along it |
+| `outside_page` | the glyph's **box** reaches more than 1 pt outside crop box ∩ media box: from the baseline to 0.7 em, its advance (at least ¼ em) wide, through the full glyph matrix (a Type 3 glyph: the font's `/FontBBox` through its `/FontMatrix`); every corner counts, not the origin |
+| `clipped` | the glyph's box reaches more than 1 pt outside a clip. Clips are kept as paths (`_Clip`: non-zero / even-odd, ≤ 5 000 points; an axis-aligned rectangle as its box): a box is inside when no edge of the path reaches into it and its centre is inside — two 1-pt squares in opposite corners or an even-odd ring hide what they hide. Glyphs shown in a clipping render mode (`Tr` 4–7) become a clip of unknown shape at `ET`, so what follows at that level is clipped; so does a path over 5 000 points |
+| `clipped_figure` | as `clipped`, for text of a form XObject the page shows at least 10 % of (a figure): text a trimmed `\includegraphics[trim, clip]` cuts off — pdfTeX's wrapper form box and xdvipdfmx's page-level clip alike. Stripped like the rest; reported apart (`FIGURE_REASONS`; Orange's check `clipped_figure`, minor, §3). A form the clip hides almost entirely is no figure: its text is `clipped` |
+| `covered` | the paints **after** the glyph hide more than half of nine points of its box: at each point the later paints are composited (`1 − alpha` multiplied; an image's soft mask sampled) and the point is hidden when the glyph's contrast times what is left is below 0.1 — several thin white rules side by side cover, two layers of 90 % white cover, one underline or strike-through rule does not. Paints: fills, images, inline images, shadings, the fills of **Type 3 glyph procedures** (interpreted, `d1` in the text's colour; never over the piece that paints them), and glyphs ≥ 18 pt over glyphs a third of their height or less (by their box: the outline is unknown). A paint whose shape is unknown (a stencil mask, a clip of unknown shape, an ExtGState Orange does not evaluate) counts wherever it may paint |
+| `optional_content` | off in the default view: groups from `/OCProperties /D` (`/BaseState`, `/ON`, `/OFF`, `/AS` View auto-states with `/ViewState` or a `/Zoom` that excludes 100 %), membership dictionaries (`/OCMD` with `/OCGs` and `/P` AnyOn / AllOn / AnyOff / AllOff, or a `/VE` expression), and any `/OC` target Orange cannot evaluate (no group, no membership dictionary, a name the resources lack) — also through a form painted inside such content or carrying `/OC` itself |
 | `unreadable` | an operator the interpreter could not place, a form nested deeper than 8 or beyond 5 000 form calls per page, a stream it cannot parse: left out rather than passed on unchecked |
 
 Paints count only where they paint: their area is cut by the current clip, and nothing is painted
 inside an optional-content group that is off (so an invisible black page cannot make white text "white
 on black", and an invisible white page cannot "cover" real text). **Fail closed**: a text operator the
 interpreter did not decide on is never extracted (`_filter_ops` drops it); every form reachable from a
-page's resources is filtered — once per object, and replaced in *every* resource dictionary that names
-it (a form shared by two pages is filtered on both); a stream that cannot be parsed is emptied. A
+page's resources is filtered — once per object and resources it is interpreted with, and replaced in
+*every* resource dictionary that names it (a form shared by two pages is filtered on both); a stream
+that cannot be parsed is emptied. The extraction sees only streams Orange decided on: a replaced form
+names the resources Orange interpreted it with (its own, or — without its own — those of the stream that
+paints it) and has no `/Parent` (pypdf's `get_inherited` would follow it to resources no viewer uses, and
+extract a form Orange never interpreted). A
 malformed text operator is decided on the operand a viewer shows (the last one) and only that operand
 is extracted (pypdf would read the first). The rewritten streams keep their strings as bytes, so pypdf
 decodes them with the font's encoding and `ToUnicode` map (a page with stripped text keeps CID text,
@@ -1069,8 +1197,11 @@ go to `hidden-text.json` for the user and are never put into a prompt. Refusals 
 `details.reason`): `not_found`, `not_a_file`, `not_absolute`, `too_large` (64 MiB), `too_many_pages`
 (300), `encrypted`, `invalid_pdf`. Checked on real pdfLaTeX / XeLaTeX output (math, tables, `\colorbox`,
 `\rowcolor`, TikZ fills, `\tiny`, footnotes, `ulem` rules, Chinese with ctex): nothing visible is stripped.
-Known limits: blend modes and transfer functions are not evaluated; strokes are not paints (a very wide
-stroke over text is not seen); dark text over an image or shading Orange cannot evaluate is kept;
+Known limits: soft masks, blend modes and transfer functions are not evaluated (what they paint is
+hidden); strokes are not paints (a very wide stroke over text is not seen); dark text over an image or
+shading Orange cannot evaluate is kept; ordinary glyphs under 18 pt are no paints over earlier text, and
+an embedded font whose glyphs draw a solid block cannot be told from one that draws letters; a clip path
+or a cover built to pass exactly through the nine test points of a glyph is not seen;
 annotations are not read (pypdf does not extract them); a Type 0 font is read as two bytes per code; a
 form XObject painted both visibly and invisibly is treated as hidden in both places (pdfTeX shares one
 XObject for two `\includegraphics` of the same file: text a `trim,clip` cuts from one copy is stripped
@@ -1107,7 +1238,10 @@ Orange then decides what an item is worth:
 Orange's own findings (`check_items`, `origin: check`, ids `K1…`, text from `papers.review.check.<code>`
 in the agent language): `reviewer_failed` (blocker, one per reviewer whose call failed: the round is no
 complete self-check; it blocks "submittable" until a complete round or an explicit acceptance),
-`hidden_text` (blocker: a submitted PDF must not carry it), `invisible_characters`
+`hidden_text` (blocker: a submitted PDF must not carry it; every reason but `clipped_figure`),
+`clipped_figure` (minor: text a trimmed figure cuts off — in the PDF, but no sign of hiding on purpose;
+`paper.reviewed`'s `hidden_pieces` and the round summaries count only the blocker's pieces),
+`invisible_characters`
 (minor), `unknown_citekey` / `unverified_citekey` / `retracted_citekey` (blocker), `expression_of_concern`
 (major), `retraction_unknown` (minor), `todo_left` (major: a citation or number still marked as needed),
 `undefined_citations` / `undefined_references` (major), `unsourced_numbers` (major), `raw_number` (minor,
@@ -1123,7 +1257,7 @@ Their evidence may name source lines (`src:<file>:<line>`), which only Orange wr
 | `review.md` | the same for people, in the agent language, headed as a pre-submission self-check; reviewer text is reduced to one line per field, HTML-escaped and Markdown-neutralised (`review.md_text`: `[ ] ( ) ! \` * _ # ~ \|` are backslash-escaped, block markers at the line start too), so a previewer fetches no image and follows no link a swayed reviewer wrote; Orange's resolved references are code spans |
 | `visible-text.txt` | exactly the numbered text the reviewers read (the `line:` references point into it; lines with the authors' personal data read `[author block removed]`) |
 | `hidden-text.json` | `HiddenTextReport` with the samples of the stripped text |
-| `response.json` / `response.md` | after a revision (`ReviewResponse`, `schemas/papers/review-response.schema.json`): per section its status (`revised`, `unchanged`, `failed`, `rejected`, `too_long`), the reviser's `notes` for the authors (what they must do themselves) and per item `changed` / `declined` / `not_addressed` with the change or the reason; `unassigned` items (Orange's findings, items without a section) are for the authors |
+| `response.json` / `response.md` | after a revision (`ReviewResponse`, `schemas/papers/review-response.schema.json`): per section its status (`revised`, `unchanged`, `failed`, `rejected`, `too_long`, `personal_data`, `edited`), the reviser's `notes` for the authors (what they must do themselves) and per item `changed` / `declined` / `not_addressed` with the change or the reason; `unassigned` items (Orange's findings, items without a section) are for the authors |
 | `response.partial.json` | while a revision runs: the sections already done by this job (removed when `response.json` is written) |
 
 Files are written atomically, before the `paper.reviewed` event (a step that runs twice rewrites the
@@ -1137,13 +1271,20 @@ section that has reviewer items gets **one** `section_writer.revise` call: the i
 the paper), the current body, the ledger values, the citable references and the figures; output
 `SectionRevision {body, responses: [{item_id, action: changed | declined, change, reason}], notes}`. The
 body goes through `settle_section` exactly like a written section (part 2 §3: sanitizer, citation gate,
-strict lint-numbers, `\todo{}` for whatever fails; the author's `\orangeraw` spans are kept as written)
+strict lint-numbers, `\todo{}` for whatever fails; the author's `\orangeraw` spans and definitions are
+kept as written: `author_raw`, `author_defs`, prompt `section_writer.revise` v2)
 and is saved with an AI-use entry `revised` (prompt `section_writer.revise`, note `review job J…, round N:
 revised for M1, C2`). Two differences from writing, because the section was already reviewed: an
 **unsafe** revision (a `\def`, `\input` … — perhaps copied from an injected item) is discarded, not
 saved as a `\todo{}` (`rejected`: the section stays as it was, every item `not_addressed`), like an unsafe
 compile fix; and a section whose body is longer than `REVISE_LIMIT` (20 000 characters) is not revised
-(`too_long`): the reviser returns the whole body, so a cut would lose the rest. The reviser's `notes`
+(`too_long`): the reviser returns the whole body, so a cut would lose the rest; a section whose body
+carries the authors' personal data is not shown to the reviser (`personal_data`: listed for the authors);
+a section the authors edit while the reviser works on it keeps their text (`edited`: the save passes the
+input step's `file_sha256` as `expected_sha256`, like the writing job). Whether a revision changed the
+section is decided against the body the input step read (`body_sha256`), never against the file — a save
+step executed again after a crash (ARCHITECTURE.md §6) finds the file it already wrote, and still answers
+`revised` / `changed` (its second `write_section` writes no event or AI-use entry). The reviser's `notes`
 (what the authors must do themselves: run another seed, check a passage) are kept per section in
 `response.json`, `response.md` and the report. `settle_responses` maps every
 item of the section: an unknown id is ignored, an item without a response is `not_addressed`, and a
@@ -1177,8 +1318,14 @@ AI services that do not comply). Then:
 * **nothing goes into the workspace**: no event, no file, no literature search (no reference of the
   manuscript leaves the machine). The results go to `~/.orange/reviews/external/<xrev_…>/` (folder
   `0700`, files `0600`) or to `out` (absolute; a new or empty folder; never overwritten:
-  `papers.destination_exists`); `review.json` has `kind: external_review_aid` and `review.md` says it is
-  an aid for the user's own review. The budget ledger records the two calls' cost (stage
+  `papers.destination_exists`). The folder must lie outside every workspace — the current one and every
+  registered one, compared by real path, so a link into one counts — or the request is refused before
+  the manuscript is read: 409 `papers.external_review_in_workspace` (`details.path`, `details.workspace`;
+  a workspace's snapshots run `git add -A` and would commit the manuscript's text; the CLI resolves a
+  relative `--out` against the current folder, usually the project). The same holds for the default
+  folder under an Orange home inside a workspace. The results folder gets a `.gitignore` of `*`, so no git
+  repository around it takes the files in. `review.json` has `kind: external_review_aid` and `review.md`
+  says it is an aid for the user's own review. The budget ledger records the two calls' cost (stage
   `review_external`) like any call — prompt ids and tokens, no content.
 
 ## 7. Submittable
@@ -1219,7 +1366,7 @@ writing job goes round 1 → revision → round 2 → `clean`.
 | POST `…/papers/{pid}/review` `{rounds?, revise?, engine?, timeout_s?, budget?}` | `orange paper review W1 [--rounds N] [--no-revise] [--engine] [--timeout] [--budget] [--follow]` | start the job (202) |
 | GET `…/jobs/{jid}` + SSE | `orange paper progress W1 [--follow]` | progress (the newest writing or review job of the paper) |
 | GET `…/papers/{pid}/reviews` | `orange paper reviews W1` | rounds, `last_review`, `review_waived` |
-| GET `…/papers/{pid}/reviews/{round\|latest}` | `orange paper reviews W1 --round latest` | one round with its Markdown and response |
+| GET `…/papers/{pid}/reviews/{round\|latest}` | `orange paper reviews W1 --round latest` | one round with its Markdown and response; `round` is 1–6 ASCII digits (anything else, e.g. `²` or `١`, → 404 `papers.review_not_found`); a linked file of the round is not shown |
 | POST `…/papers/{pid}/review/accept` `{reason, items?}` | `orange paper accept-review W1 --reason "…" [-i K1]` | accept open blockers / waive the self-check → detail + `gates` |
 | POST `…/papers:review-external` `{path, out?, confirm_remote?}` | `orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` | review someone else's manuscript |
 | GET `…/jobs/{jid}/report` | `orange paper report W1 [--job J]` | the report |
@@ -1238,27 +1385,43 @@ optional content that is off under white text (and the same page over real text)
 an off-page or covered injection in the same string, white text in Indexed / Separation (types 2 and 4)
 / Lab / `/None` / pattern colours, over a white 1 × 1 image, a shading or an undecodable image, white text
 on the dark half of an image and in a black disc, black text between two black squares, malformed
-operators with two operands, a rewritten page keeping its `ToUnicode` map), `test_review.py` (references,
+operators with two operands, a rewritten page keeping its `ToUnicode` map; and the second review's: glyph
+boxes on the page and clip edges, an upside-down baseline, flattened matrices, two 1-pt clip squares, an
+even-odd ring, a rotated clip, text clips (`Tr` 7 and 4), thin white rules side by side and two layers of
+90 % white, a large white glyph, a Type 3 glyph that paints a box, a soft mask, a blend mode, a transfer
+function, an ExtGState font size, Helvetica's AFM widths, optional content (`/BaseState`, `/ON`, `/AS`,
+membership dictionaries with `/P` and `/VE`, a name the resources lack), a form with a `/Parent`, a
+trimmed figure (`clipped_figure`) and a form hidden by a clip (`clipped`), with pdfLaTeX three white
+`\rule`s over a sentence and a trimmed `\includegraphics`; and what must be kept), `test_review.py` (references,
 quotes — also compounds hyphenated at the line end —, kept / lowered / dropped items, the checklist,
 responses, Orange's checks in both languages, failed reviewers, the external wording, author lines,
 Markdown neutralisation, the self-check label, the review gates — also `review_outdated` and its
 acceptance —, acceptance, waiver, aborted rounds, a round opened and recorded twice, the round cap of one
-job),
+job, `clipped_figure` as a minor item apart from the `hidden_text` blocker),
 `test_review_job.py` (the demo flow round 1 → revision → round 2 clean with every file, the cap and
 review-only, hidden text never reaching the reviewer prompts and blocking until accepted, a budget stop
 closing the open round and the resumed job continuing, a pause before the revision, one job per paper, no
 revision for a venue that prohibits AI text, reviewers whose calls fail, the authors' personal data never
 in a prompt, writing and review jobs excluding each other, an unsafe revision discarded, a section too
-long to revise, a pause during the revision reusing what was done), `test_review_external.py` (remote reviewers refused with
+long to revise, a pause during the revision reusing what was done; the authors' data removed from every
+prompt block and a self-citation naming an author never reaching a model, its section not revised; a
+save step executed twice answering the same, an edit during the revision kept, the whole job under double
+execution; the family rule: one model, the same model at two providers, unknown families refused and
+allowed once declared, the AI-use ledger's families, fallbacks dropped and a served model of the writer's
+family failing the call), `test_review_external.py` (remote reviewers refused with
 nothing sent and nothing written, a confirmed run, local reviewers with the remote fallback dropped,
 folder and file modes, hidden text stripped, the workspace untouched but for budget events, no
-overwrite, the manuscript's language); `packages/orange-server/tests/jobs/test_review_demo.py` (HTTP on DBOS in demo mode);
+overwrite, the manuscript's language, a results folder in a workspace — the current one, another
+registered one, through a link, under an Orange home — refused before anything is read, a results folder
+inside a git repository ignored by it); `packages/orange-server/tests/jobs/test_review_demo.py` (HTTP on DBOS in demo mode);
 `packages/orange-cli/tests/cli/test_cli_paper_review.py`.
 
 Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), full-text citation
 support (M2), a SIGKILL crash drill for the review job, a replay test of the review job like
-`test_writing_replay.py`, and a provenance-eval extension that runs the review stage (§5.14 measures the
-writing job only). The quote check proves that the words are in the paper, not that the item is right;
+`test_writing_replay.py` (its double-execution test runs the build steps once: a build step executed
+again rewrites `build/main.pdf` with new timestamps while the recorded build keeps the first PDF's
+SHA-256, so the PDF is no longer served — an open issue of the build step), and a provenance-eval
+extension that runs the review stage (§5.14 measures the writing job only). The quote check proves that the words are in the paper, not that the item is right;
 the evidence check proves that a reference exists, not that it supports the item — the reviewers'
 judgment stays a judgment, and the authors decide.
 
@@ -1293,12 +1456,16 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   to `inbox#<question_id>` —, edit before confirming with `PUT …/outline`). The untouched scaffold
   (`outline_view.scaffold`) is "Not proposed yet" and offers no confirmation (the server refuses it as
   well); while a job of the paper is running and no question is open (it is drafting the outline) the box
-  says so and offers neither confirmation nor editing (a paused job makes no call: then both are offered). **Sections** (read-only LaTeX); **Build** (last
+  says so and offers neither confirmation nor editing (a paused job makes no call: then both are offered); a
+  linked `outline.md` is shown as `errors.papers.file_link`. **Sections** (read-only LaTeX; a file that is
+  a link — `link` of the list — is marked "A link: not read" with what to do, and is not opened); **Build** (last
   build from `last_build` with its issues at file and line, "Build PDF", the TeX log — not served while a
   build runs —, the PDF link); **Numbers and citations** (lint-numbers and the citation gate on request,
   every finding with `file:line:column`); **Self-check** (labelled
   `papers.review.kind.<kind>` — the pre-submission self-check — on the box and on every round; start a
-  job with rounds and revision; rounds with their items by severity, Orange's own checks as
+  job with rounds and revision, offered only in the statuses `check_reviewable` accepts
+  (`REVIEWABLE_PAPER_STATUSES` of the SDK: `drafting`, `built`, `revising`, `reviewing` — not
+  `outline_confirmed`, which has no section yet); rounds with their items by severity, Orange's own checks as
   `papers.review.check.<code>` + `.fix`, lowered items, quotes not found, evidence, the revision's answer
   per item, and per section what the revision did — `papers.review.md.section_status.<status>`, e.g. an
   unsafe revision discarded —, the reviser's notes and the items left to the authors; only the latest
@@ -1320,7 +1487,8 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   build with issues / log / PDF link, the log of a running build, checks with locations, accepting and
   dismissing a reference, AI use, rounds labelled as self-checks with their items and the acceptance
   (with `items`), acceptance of an outdated round as a separate step, the revision's outcome per section,
-  an older round superseded, waiving, starting a self-check and the one-job rule, cancel / archive with
+  an older round superseded, waiving, starting a self-check and the one-job rule, no self-check offered
+  in `outline_confirmed`, a linked section file marked as a link, cancel / archive with
   reason and revision and their refusal while a job runs, the section choice of the writing dialog, the
   job page of a paper job, the checklist and marking, the timeline with Orange's reasons and SSE, Chinese
   texts) against the mock backend (`mocks/paperFixtures.ts`);

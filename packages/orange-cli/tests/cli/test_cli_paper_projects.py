@@ -343,3 +343,21 @@ def test_help_is_localized() -> None:
     result = run_cli(["paper", "build", "--help", "--lang", "zh-CN"])
     assert result.exit_code == 0
     assert t("cli.help.paper.build", "zh-CN")[:10] in result.output
+
+
+@pytest.mark.parametrize("lang", ["en", "zh-CN"])
+def test_help_keeps_bracketed_text(lang: str) -> None:
+    """Catalog help is plain text; Typer's rich help reads Rich markup, which took ``[@key]``,
+    ``[review]`` and ``[user@]`` for tags and dropped them ("every  must be a verified library entry")."""
+    import re
+
+    def shown(args: list[str]) -> str:
+        result = run_cli([*args, "--help", "--lang", lang], env={"COLUMNS": "400"})
+        assert result.exit_code == 0, result.output
+        return re.sub(r"[\s│]+", " ", result.output)  # the panels wrap and frame long lines
+
+    assert "[@key]" in shown(["paper", "cite-check"])
+    assert "[@key]" in shown(["paper"])  # the command list of the group
+    assert "[review]" in shown(["paper", "review"])
+    assert "[user@]host[:port]" in shown(["compute", "add"])
+    assert "\\[" not in shown(["paper", "cite-check"])

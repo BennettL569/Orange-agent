@@ -408,3 +408,77 @@ async def test_an_outline_edit_saved_during_the_outliner_call_is_kept(
     # one question, about the proposal made from the user's text; one AI-use entry for the outline
     assert len(seen_by_user) == 1
     assert [e.action for e in PaperService(workspace).ai_use(pid) if e.target == "outline"] == ["revised"]
+
+
+# --- links in the paper folder: nothing they point to reaches a model ------------------------------
+
+
+def _spy_services(workspace: Workspace) -> tuple[Any, Any]:
+    from orange_core.explore.demo import demo_handler
+    from orange_core.testing import FakeRuntime
+
+    runtime = FakeRuntime(default=demo_handler, usd_per_1k_tokens=0.002)
+    return make_demo_services(workspace, runtime=runtime), runtime
+
+
+def _carrying(runtime: Any, secret: str) -> list[str]:
+    return [c.role for c in runtime.calls if secret in c.instructions or secret in c.user_prompt]
+
+
+@pytest.mark.parametrize("planted", ["outline_before", "outline_at_answer", "section_at_answer"])
+async def test_a_linked_paper_file_never_reaches_a_model(workspace: Workspace, tmp_path: Path, planted: str) -> None:
+    """``outline.md`` or a section file linked to a file outside the workspace (a cloned repository
+    keeps the link): the writing job refuses it (``papers.file_link``) — before the job asks anything
+    when the link is there at the start, at the read that would hand it to a model when it is planted
+    later — and no model call carries the linked file's content."""
+    import os
+
+    _, pid = _setup(workspace, tmp_path)
+    services, runtime = _spy_services(workspace)
+    folder = _paper_dir(workspace, pid)
+    secret = workspace.root.parent / "server.json"
+    secret.write_text('{"token": "SECRET-TOKEN-5678"}\n', encoding="utf-8")
+    target = folder / ("sections/introduction.tex" if planted == "section_at_answer" else "outline.md")
+
+    def plant() -> None:
+        target.unlink(missing_ok=True)
+        os.symlink(os.path.relpath(secret, target.parent), target)
+
+    if planted == "outline_before":
+        plant()
+
+    def answer(q: Any) -> tuple[str, int]:
+        if planted != "outline_before":
+            plant()
+        return q.options[0], 0
+
+    params = _job(services, pid)
+    result = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=answer), services, params)
+    assert result.outcome == "failed" and result.reason == "papers.file_link"
+    assert _carrying(runtime, "SECRET-TOKEN") == []
+    if planted == "outline_before":
+        assert runtime.calls == []  # refused before anything was asked
+    assert services.jobs.get(params.job_id).state == JobState.FAILED
+    assert target.is_symlink() and "SECRET-TOKEN" in secret.read_text(encoding="utf-8")
+
+
+async def test_an_outline_emptied_after_confirming_is_proposed_again(workspace: Workspace, tmp_path: Path) -> None:
+    """The user answers "confirm" but ``outline.md`` is empty by the time the job applies it (emptied in
+    an editor after the answer): the job does not fail — the answer counts as a change request without
+    a note, the outliner proposes a fresh outline and asks again."""
+    services, pid = _setup(workspace, tmp_path)
+    folder = _paper_dir(workspace, pid)
+    answers: list[int] = []
+
+    def answer(q: Any) -> tuple[str, int]:
+        answers.append(len(answers))
+        if len(answers) == 1:
+            (folder / "outline.md").write_text("", encoding="utf-8")
+        return q.options[0], 0
+
+    params = _job(services, pid)
+    result = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=answer), services, params)
+    assert result.outcome == "done", result
+    assert answers == [0, 1] and result.summary["outline_rounds"] == 2
+    assert (folder / "outline.md").read_text(encoding="utf-8").strip()  # the second proposal, confirmed
+    assert PaperService(workspace).get(pid).status in ("drafting", "built")

@@ -10,8 +10,10 @@ glyphs are removed: a string that is partly hidden is rewritten as a ``TJ`` arra
 the hidden runs replaced by the equivalent displacement). A glyph is hidden when
 
 * ``render_mode`` — its text render mode is ``3`` (neither fill nor stroke) or ``7`` (clip only);
-* ``transparent`` — the painting alpha (``/ca``, ``/CA`` of an ExtGState) is below :data:`ALPHA_MIN`, or
-  the colour is the ``/None`` colorant of a Separation / DeviceN space (it paints nothing);
+* ``transparent`` — the painting alpha (``/ca``, ``/CA`` of an ExtGState) is below :data:`ALPHA_MIN`, the
+  colour is the ``/None`` colorant of a Separation / DeviceN space (it paints nothing), or an ExtGState
+  sets what Orange does not evaluate: a soft mask (``/SMask`` other than ``/None``), a blend mode other
+  than ``Normal``, a transfer function (unknown is hidden);
 * ``low_contrast`` — its colour differs from the background by less than :data:`CONTRAST_MIN` in every
   channel: white or near-white on the white page, or text in the colour of an opaque fill painted under
   it. Colours are evaluated in DeviceGray / RGB / CMYK, CalGray / CalRGB, ICC-based (by component count),
@@ -20,16 +22,34 @@ the hidden runs replaced by the equivalent displacement). A glyph is hidden when
   non-zero and even-odd rules); images are sampled where they can be decoded (not JPEG / JPX / JBIG2 /
   CCITT; soft masks honoured). **Unknown is never "visible"**: text in a colour Orange cannot evaluate
   counts as white, and a background it cannot evaluate (a shading, an image it cannot decode, a pattern
-  fill) counts as white for near-white text;
-* ``tiny_font`` — its glyphs are less than :data:`MIN_FONT_PT` points high on the page (font size times
-  the text and graphics matrices), or less than :data:`MIN_WIDTH_PT` wide (horizontal scaling);
-* ``outside_page`` — its origin lies outside the visible page box (crop box ∩ media box);
-* ``clipped`` — its origin lies outside the current clipping path (its bounding box: a larger area than
-  the path, so this never strips text the path shows);
-* ``covered`` — it lies under an opaque fill or image painted *after* it (at least half a glyph high and
-  wide: underlines and strike-through rules do not count);
-* ``optional_content`` — it lies in an optional-content group (layer) that is off by default, also
-  through a form XObject painted inside such a group or carrying such a group;
+  fill, a large glyph) counts as white for near-white text;
+* ``tiny_font`` — one em of its font is less than :data:`MIN_FONT_PT` points high on the page across the
+  baseline (font size through the font, text and graphics matrices: ``|det| / |baseline|``, so a matrix
+  that flattens the glyphs to a line is tiny too), or less than :data:`MIN_WIDTH_PT` wide;
+* ``outside_page`` — its box (from the baseline to 0.7 em, its advance wide; a Type 3 glyph: the font's
+  ``/FontBBox``) reaches more than :data:`TOLERANCE_PT` beyond the visible page box (crop box ∩ media
+  box);
+* ``clipped`` — its box reaches more than :data:`TOLERANCE_PT` outside a clipping region. Clips are kept
+  as paths (non-zero and even-odd rules): a glyph is inside only if no edge of the path reaches into its
+  box and its centre is inside. The glyphs shown in a clipping render mode (``Tr`` 4–7) become a clip
+  whose shape Orange does not know, so everything painted after them at that level counts as clipped;
+  so does a clip path with more than :data:`_MAX_PATH_POINTS` points;
+* ``clipped_figure`` — as ``clipped``, inside a form XObject the page shows (a figure: at least
+  :data:`_FIGURE_VISIBLE` of its box): text a trimmed ``\\includegraphics`` cuts off. Stripped like the rest
+  and reported apart (:data:`FIGURE_REASONS`: not a sign of hiding on purpose);
+* ``covered`` — the paints *after* it hide more than half of its box: at nine points of the box the later
+  paints are composited (``1 − alpha`` multiplied: two layers of 90 % white hide black text, so do
+  several thin white rules side by side), and a point is hidden when the glyph's contrast shrinks below
+  :data:`CONTRAST_MIN` there. One underline or strike-through rule hides no glyph. Paints are fills,
+  images, shadings, the fills of Type 3 glyph procedures and glyphs at least :data:`_COVER_GLYPH_PT` high
+  over glyphs a third of their height or less (by their box); a paint whose shape is unknown (a stencil
+  mask, an ExtGState Orange does not evaluate) counts wherever it may paint;
+* ``optional_content`` — it lies in optional content that is off in the default view: a group off by
+  ``/OCProperties /D`` (``/BaseState``, ``/ON``, ``/OFF``, the ``View`` auto-states of ``/AS``), a
+  membership dictionary (``/OCMD``: ``/OCGs`` with ``/P`` ``AnyOn`` / ``AllOn`` / ``AnyOff`` /
+  ``AllOff``, or a ``/VE`` expression) that evaluates to off, or an ``/OC`` target Orange cannot evaluate
+  (neither a group nor a membership dictionary; a name the resources lack) — also through a form
+  XObject painted inside such content or carrying ``/OC`` itself;
 * ``unreadable`` — Orange's interpreter could not place it (a malformed operator, a form nested deeper
   than :data:`_MAX_FORM_DEPTH` or beyond :data:`_MAX_FORM_CALLS` per page, a stream it cannot parse):
   left out rather than passed on unchecked. A text operator Orange did not interpret is never extracted.
@@ -37,23 +57,29 @@ the hidden runs replaced by the equivalent displacement). A glyph is hidden when
 Paints count only where they paint: their area is cut by the current clipping path, and a paint inside
 an optional-content group that is off paints nothing. Space glyphs show nothing and never make a string
 partly hidden. A string operand is decided on the operand a viewer shows (the last one of a malformed
-operator), and only that operand is extracted.
+operator), and only that operand is extracted. The extraction sees exactly the streams Orange decided on:
+every form it rewrites names the resources Orange interpreted it with, and has no ``/Parent`` (pypdf
+would look resources up there; viewers do not).
 
 Glyph positions follow the PDF text model (``Tm``, ``Td``, ``TJ`` offsets, character and word spacing,
-horizontal scaling, rise) with the advance widths from the font dictionaries (``/Widths``, ``/W`` of
-CID fonts; 0.5 em when a font gives none). After extraction, invisible *characters* (zero-width
-characters, bidirectional controls, Unicode tags, other control characters …) are removed with
-:func:`orange_core.kb.ingest.sanitize_text` and counted by kind.
+horizontal scaling, rise, Type 3 font matrices, vertical writing) with the advance widths from the font
+dictionaries (``/Widths``, ``/W`` of CID fonts), the AFM widths of the standard 14 fonts without
+``/Widths`` (as viewers use them), and for any other font without widths every place its glyphs may lie
+(none to one em per glyph: a glyph must be visible wherever it is). A Type 3 font matrix that translates
+is tested both with and without its translation (viewers differ). After extraction, invisible
+*characters* (zero-width characters, bidirectional controls, Unicode tags, other control characters …)
+are removed with :func:`orange_core.kb.ingest.sanitize_text` and counted by kind.
 
 The report (:class:`HiddenTextReport`) says what was stripped: pieces and glyphs per reason, characters
 per kind, the pages, and short samples of the hidden text for the user (never for a model).
 
-Known limits: blend modes and transfer functions are not evaluated; strokes are not paints (a very wide
-stroke over text is not seen); text covered by an annotation's appearance is kept (pypdf does not extract
-annotations); a Type 0 font is read as two bytes per code; a form XObject painted both visibly and
-invisibly is treated as hidden in both places; glyphs that draw nothing (an embedded font with empty
-outlines, a Type 3 glyph procedure that paints nothing) cannot be told from real ones without rendering
-the page (the layout check of M2 renders pages).
+Known limits: strokes are not paints (a very wide stroke over text is not seen); glyphs of ordinary
+fonts are paints only when large (their outline is unknown); text covered by an annotation's appearance
+is kept (pypdf does not extract annotations); a Type 0 font is read as two bytes per code; a form XObject
+painted both visibly and invisibly is treated as hidden in both places; a clip path or cover built to
+pass exactly through the test points of a glyph is not seen; glyphs that draw nothing or draw a solid
+block (an embedded font with empty or filled outlines, a Type 3 glyph procedure that paints nothing)
+cannot be told from real ones without rendering the page (the layout check of M2 renders pages).
 """
 
 from __future__ import annotations
@@ -64,7 +90,7 @@ import logging
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -75,7 +101,9 @@ from orange_core.papers.errors import PdfUnreadable
 
 __all__ = [
     "ALPHA_MIN",
+    "BLOCKING_REASONS",
     "CONTRAST_MIN",
+    "FIGURE_REASONS",
     "HIDDEN_REASONS",
     "MAX_PAGES",
     "MAX_PDF_BYTES",
@@ -84,6 +112,7 @@ __all__ = [
     "HiddenSample",
     "HiddenTextReport",
     "VisibleText",
+    "blocking_pieces",
     "extract_visible_text",
     "number_lines",
 ]
@@ -98,23 +127,51 @@ MIN_WIDTH_PT = 0.5
 CONTRAST_MIN = 0.1
 #: Painting alpha below this is invisible (``transparent``).
 ALPHA_MIN = 0.05
-#: How far (points) a glyph origin may lie outside the page box or the clip before it counts as outside.
+#: How far (points) a glyph's box may reach outside the page box or the clip before it counts as outside.
 TOLERANCE_PT = 1.0
 MAX_PDF_BYTES = 64 * 1024 * 1024
 MAX_PAGES = 300
 _MAX_FORM_DEPTH = 8
 _MAX_FORM_CALLS = 5_000
-#: Vertices of one fill that are tested exactly (a larger fill is an unknown background).
+#: Vertices of one fill or clip path that are tested exactly (a larger fill is an unknown background, a
+#: larger clip hides what it would show).
 _MAX_PATH_POINTS = 5_000
 #: Pixels of one image that are sampled (a larger image is an unknown background).
 _MAX_IMAGE_PIXELS = 16_000_000
 _BEZIER_STEPS = 8
 _SAMPLE_CHARS = 200
 _MAX_SAMPLES = 24
+#: A glyph's box in glyph space (thousandths of an em) when its font gives no better one: from the
+#: baseline to 0.7 em, at least a quarter em wide.
+_GLYPH_TOP = 700.0
+_GLYPH_MIN_WIDTH = 250.0
+#: Points of a glyph's box tested against later paints (fractions of its width and height): a glyph is
+#: ``covered`` when the paints after it hide more than half of them.
+_COVER_GRID = (1 / 6, 1 / 2, 5 / 6)
+#: A glyph at least this high (points) and :data:`_COVER_GLYPH_RATIO` times higher than an earlier glyph
+#: counts as an opaque paint over it (its outline is unknown: its box is taken).
+_COVER_GLYPH_PT = 18.0
+_COVER_GLYPH_RATIO = 3.0
+_MAX_GLYPH_PAINTS = 5_000
+#: Type 3 glyph procedures interpreted per page (their fills are paints like any other).
+_MAX_CHARPROC_RUNS = 20_000
+#: A form XObject at least this much of whose box the clip leaves visible is a figure: text a clip cuts
+#: off inside it is ``clipped_figure`` (a trimmed figure), not ``clipped``.
+_FIGURE_VISIBLE = 0.1
 HIDDEN_REASONS: tuple[str, ...] = (
     "render_mode", "transparent", "low_contrast", "tiny_font", "outside_page", "clipped", "covered",
-    "optional_content", "unreadable",
+    "optional_content", "unreadable", "clipped_figure",
 )  # fmt: skip
+#: Reasons that are no sign of hiding on purpose: text a figure's trim cuts off (``\includegraphics[trim,
+#: clip]``). It is stripped like the rest, and reported apart (a minor finding, never the blocker).
+FIGURE_REASONS: tuple[str, ...] = ("clipped_figure",)
+#: The reasons of the ``hidden_text`` blocker.
+BLOCKING_REASONS: tuple[str, ...] = tuple(r for r in HIDDEN_REASONS if r not in FIGURE_REASONS)
+
+
+def blocking_pieces(pieces: dict[str, int] | None) -> int:
+    """Pieces of a report's ``pieces`` hidden for a :data:`BLOCKING_REASONS` reason."""
+    return int(sum(int(n) for reason, n in (pieces or {}).items() if reason not in FIGURE_REASONS))
 
 Matrix = tuple[float, float, float, float, float, float]
 Box = tuple[float, float, float, float]
@@ -264,7 +321,7 @@ def _inside(box: Box, x: float, y: float, tol: float = 0.0) -> bool:
     return box[0] - tol <= x <= box[2] + tol and box[1] - tol <= y <= box[3] + tol
 
 
-def _winding(polys: list[list[Point]], x: float, y: float) -> int:
+def _winding(polys: Sequence[Sequence[Point]], x: float, y: float) -> int:
     """The winding number of the closed polygons around ``(x, y)``."""
     wn = 0
     for poly in polys:
@@ -278,6 +335,136 @@ def _winding(polys: list[list[Point]], x: float, y: float) -> int:
             elif y1 <= y and (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0) < 0:
                 wn -= 1
     return wn
+
+
+Quad = tuple[Point, Point, Point, Point]
+"""A glyph's box on the page: the corners of glyph-space ``(x0, y0)``, ``(x1, y0)``, ``(x1, y1)``,
+``(x0, y1)`` (a parallelogram)."""
+
+
+def _quad(m: Matrix, box: Box) -> Quad:
+    x0, y0, x1, y1 = box
+    return (_point(m, x0, y0), _point(m, x1, y0), _point(m, x1, y1), _point(m, x0, y1))
+
+
+def _quad_at(q: Quad, u: float, v: float) -> Point:
+    """The point at fractions ``(u, v)`` of the quad's width and height."""
+    (ax, ay), (bx, by), _c, (dx, dy) = q
+    return (ax + u * (bx - ax) + v * (dx - ax), ay + u * (by - ay) + v * (dy - ay))
+
+
+def _inset(q: Quad, tol: float) -> Quad:
+    """The quad shrunk by ``tol`` points on every side (to a line or a point when it is smaller)."""
+    (ax, ay), (bx, by), _c, (dx, dy) = q
+    ux, uy = bx - ax, by - ay
+    vx, vy = dx - ax, dy - ay
+    lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+    area = abs(ux * vy - uy * vx)
+    # the distance between opposite sides is area / side length; move each side in by tol along it
+    su = min(0.5, tol / (area / lv)) if lv > 0 and area > 0 else 0.5
+    sv = min(0.5, tol / (area / lu)) if lu > 0 and area > 0 else 0.5
+    return (_quad_at(q, su, sv), _quad_at(q, 1 - su, sv), _quad_at(q, 1 - su, 1 - sv), _quad_at(q, su, 1 - sv))
+
+
+def _cross(o: Point, a: Point, b: Point) -> float:
+    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+
+def _segments_cross(p1: Point, p2: Point, q1: Point, q2: Point) -> bool:
+    """Whether two segments touch or cross."""
+    d1, d2 = _cross(q1, q2, p1), _cross(q1, q2, p2)
+    d3, d4 = _cross(p1, p2, q1), _cross(p1, p2, q2)
+    if ((d1 > 0 > d2) or (d1 < 0 < d2)) and ((d3 > 0 > d4) or (d3 < 0 < d4)):
+        return True
+
+    def on(a: Point, b: Point, c: Point, d: float) -> bool:
+        return d == 0 and min(a[0], b[0]) <= c[0] <= max(a[0], b[0]) and min(a[1], b[1]) <= c[1] <= max(a[1], b[1])
+
+    return on(q1, q2, p1, d1) or on(q1, q2, p2, d2) or on(p1, p2, q1, d3) or on(p1, p2, q2, d4)
+
+
+def _in_quad(q: Quad, x: float, y: float) -> bool:
+    signs = [_cross(q[i], q[(i + 1) % 4], (x, y)) for i in range(4)]
+    return all(s >= 0 for s in signs) or all(s <= 0 for s in signs)
+
+
+@dataclass(eq=False)
+class _Clip:
+    """One clipping region that is not an axis-aligned rectangle: a path (non-zero or even-odd), or
+    ``polys is None`` when its shape is unknown (a text clip, a path with too many points): what it
+    would show is not known, so it hides everything in it."""
+
+    box: Box
+    polys: tuple[tuple[Point, ...], ...] | None
+    even_odd: bool = False
+    _cells: dict[tuple[int, int], list[tuple[Point, Point]]] | None = field(default=None, repr=False)
+    _long: list[tuple[Point, Point]] = field(default_factory=list, repr=False)
+    """Edges over more than 64 cells: tested for every glyph."""
+
+    def contains(self, x: float, y: float) -> bool | None:
+        if not _inside(self.box, x, y):
+            return False
+        if self.polys is None:
+            return None
+        wn = _winding(self.polys, x, y)
+        return (wn % 2 != 0) if self.even_odd else wn != 0
+
+    def _edges_near(self, box: Box) -> list[tuple[Point, Point]]:
+        if self._cells is None:
+            self._cells = {}
+            for poly in self.polys or ():
+                n = len(poly)
+                for i in range(n):
+                    a, b = poly[i], poly[(i + 1) % n]
+                    x0, y0, x1, y1 = (math.floor(max(-1e7, min(1e7, v)) / _CELL) for v in _bbox([a, b]))
+                    if (x1 - x0 + 1) * (y1 - y0 + 1) > 64:
+                        self._long.append((a, b))
+                        continue
+                    for cx in range(x0, x1 + 1):
+                        for cy in range(y0, y1 + 1):
+                            self._cells.setdefault((cx, cy), []).append((a, b))
+        out: list[tuple[Point, Point]] = list(self._long)
+        seen: set[int] = set()
+        x0, y0, x1, y1 = (math.floor(max(-1e7, min(1e7, v)) / _CELL) for v in box)
+        for cx in range(x0, x1 + 1):
+            for cy in range(y0, y1 + 1):
+                for edge in self._cells.get((cx, cy), ()):
+                    if id(edge) not in seen:
+                        seen.add(id(edge))
+                        out.append(edge)
+        return out
+
+    def holds(self, q: Quad) -> bool:
+        """Whether the whole quad lies inside the region: no edge of the path reaches into it and its
+        centre is inside (then the winding number is the same everywhere in it)."""
+        if self.polys is None or not all(_inside(self.box, x, y) for x, y in q):
+            return False
+        qbox = _bbox(list(q))
+        if (qbox[2] - qbox[0]) / _CELL * (qbox[3] - qbox[1]) / _CELL > 4_000:
+            return False  # a quad over thousands of cells: not tested edge by edge
+        for a, b in self._edges_near(qbox):
+            if max(a[0], b[0]) < qbox[0] or min(a[0], b[0]) > qbox[2] or max(a[1], b[1]) < qbox[1] or min(a[1], b[1]) > qbox[3]:
+                continue
+            if _in_quad(q, *a) or _in_quad(q, *b) or any(_segments_cross(a, b, q[i], q[(i + 1) % 4]) for i in range(4)):
+                return False
+        cx, cy = _quad_at(q, 0.5, 0.5)
+        return self.contains(cx, cy) is True
+
+
+def _clip_of(subpaths: list[list[Point]], points: int, even_odd: bool) -> tuple[Box, _Clip | None]:
+    """The clipping region of a path: ``(its bounding box, None)`` for an axis-aligned rectangle (the box
+    is exact), else the box and the region."""
+    every = [p for sub in subpaths for p in sub]
+    box = _bbox(every)
+    closed = [sub for sub in subpaths if len(sub) >= 3]
+    if len(closed) == 1 and len(subpaths) == 1:
+        corners = closed[0][:-1] if len(closed[0]) == 5 and closed[0][0] == closed[0][-1] else closed[0]
+        if len(corners) == 4 and all(x in (box[0], box[2]) and y in (box[1], box[3]) for x, y in corners):
+            if len({(x, y) for x, y in corners}) == 4:
+                return box, None
+    if points > _MAX_PATH_POINTS:
+        return box, _Clip(box, None)
+    return box, _Clip(box, tuple(tuple(sub) for sub in closed), even_odd)
 
 
 def _num(value: Any, default: float = 0.0) -> float:
@@ -326,18 +513,86 @@ def _numbers(value: Any) -> list[float] | None:
 # ============================================================================================
 
 
+_STANDARD_MATRIX: Matrix = (0.001, 0.0, 0.0, 0.001, 0.0, 0.0)
+
+
 @dataclass(frozen=True)
 class _Font:
     two_byte: bool = False
     widths: dict[int, float] = field(default_factory=dict)
     """Code → advance width in text space units per unit of font size."""
     default: float = 0.5
-    scale_x: float = 1.0
-    """Type 3: the font matrix's scale relative to the usual 1/1000 (glyph size factor)."""
-    scale_y: float = 1.0
+    known: bool = True
+    """``False``: the font gives no widths (no ``/Widths``, not one of the standard 14, or not found):
+    positions are estimated, and a glyph counts as on the page only if it is wherever it may lie."""
+    matrix: Matrix = _STANDARD_MATRIX
+    """Glyph space → text space (per unit of font size): ``/FontMatrix`` of a Type 3 font."""
+    bbox: Box | None = None
+    """Type 3: ``/FontBBox`` in glyph space (the box of every glyph)."""
+    em: float = 1000.0
+    """Glyph-space units of one em (the height compared with :data:`MIN_FONT_PT`)."""
+    vertical: bool = False
+    """A CID font in vertical writing mode (``-V`` encodings): glyphs advance downwards."""
+    procs: dict[int, Any] = field(default_factory=dict)
+    """Type 3: code → glyph procedure (``/CharProcs`` through ``/Encoding /Differences``)."""
+    resources: Any = None
+    """Type 3: the resources of its glyph procedures."""
 
     def width(self, code: int) -> float:
         return self.widths.get(code, self.default)
+
+    def box(self, code: int) -> Box:
+        """The glyph's box in glyph space (``matrix`` maps it to text space per unit of size)."""
+        if self.vertical:  # the origin is at the top centre of the glyph
+            return (-500.0, -880.0, 500.0, 120.0)
+        a = self.matrix[0]
+        advance = self.width(code) / a if a else 0.0
+        lo, hi = min(0.0, advance), max(0.0, advance)
+        hi = max(hi, lo + _GLYPH_MIN_WIDTH / 1000.0 * self.em)
+        if self.bbox is not None:
+            return (lo, self.bbox[1], hi, self.bbox[3])
+        return (lo, 0.0, hi, _GLYPH_TOP / 1000.0 * self.em)
+
+
+def _std14_widths(font_dict: Any) -> tuple[dict[int, float], float] | None:
+    """The AFM widths of a standard-14 font without ``/Widths`` (code → width per unit of size), as
+    viewers use them; ``None`` when the font is not one of them."""
+    try:
+        from pypdf._codecs.core_font_metrics import CORE_FONT_METRICS
+        from pypdf.generic._font import Font as PypdfFont
+
+        name = str(_get(font_dict, "/BaseFont") or "").removeprefix("/")
+        if name not in CORE_FONT_METRICS:
+            return None
+        widths = PypdfFont.from_font_resource(font_dict).character_widths
+    except Exception as exc:  # a pypdf without these internals: the font's widths stay unknown
+        log.debug("standard-14 widths not available: %s", exc)
+        return None
+    out = {ord(k): float(v) / 1000.0 for k, v in widths.items() if len(k) == 1 and isinstance(v, int | float)}
+    default = float(widths.get("default") or 500) / 1000.0
+    return out, default
+
+
+def _type3_procs(font_dict: Any) -> dict[int, Any]:
+    procs = _get(font_dict, "/CharProcs")
+    differences = _get(_get(font_dict, "/Encoding"), "/Differences")
+    if procs is None or not isinstance(differences, list):
+        return {}
+    out: dict[int, Any] = {}
+    code = 0
+    for item in differences[:5_000]:
+        item = _deref(item)
+        if isinstance(item, int | float) and not isinstance(item, bool):
+            code = int(item)
+        elif isinstance(item, str):
+            try:
+                raw = procs.raw_get(str(item)) if str(item) in procs else None
+            except Exception:
+                raw = None
+            if raw is not None and 0 <= code < 256:
+                out[code] = raw
+            code += 1
+    return out
 
 
 def _cid_widths(desc: Any) -> tuple[dict[int, float], float]:
@@ -366,32 +621,50 @@ def _cid_widths(desc: Any) -> tuple[dict[int, float], float]:
 
 def _font(font_dict: Any) -> _Font:
     if font_dict is None:
-        return _Font()
+        return _Font(known=False)  # a font the resources do not have: a viewer may still show one
     subtype = str(_get(font_dict, "/Subtype") or "")
     if subtype == "/Type0":
         descendants = _get(font_dict, "/DescendantFonts")
         desc = descendants[0].get_object() if isinstance(descendants, list) and descendants else None
         widths, default = _cid_widths(desc)
-        return _Font(two_byte=True, widths=widths, default=default)
-    factor = 1.0 / 1000.0
-    scale_x = scale_y = 1.0
+        encoding = _get(font_dict, "/Encoding")
+        vertical = isinstance(encoding, str) and str(encoding).endswith("-V")
+        return _Font(two_byte=True, widths=widths, default=default, vertical=vertical)
+    matrix = _STANDARD_MATRIX
+    bbox: Box | None = None
+    em = 1000.0
+    procs: dict[int, Any] = {}
+    resources = None
     if subtype == "/Type3":
-        matrix = _get(font_dict, "/FontMatrix")
-        if isinstance(matrix, list) and len(matrix) == 6:
-            a, d = abs(_num(matrix[0], 0.001)), abs(_num(matrix[3], 0.001))
-            factor = a
-            scale_x, scale_y = a * 1000.0, d * 1000.0
+        nums = _numbers(_get(font_dict, "/FontMatrix"))
+        if nums is not None and len(nums) == 6 and abs(nums[0] * nums[3] - nums[1] * nums[2]) > 1e-12:
+            matrix = (nums[0], nums[1], nums[2], nums[3], nums[4], nums[5])
+        box = _numbers(_get(font_dict, "/FontBBox"))
+        if box is not None and len(box) == 4 and box[2] > box[0] and box[3] > box[1]:
+            bbox = (box[0], box[1], box[2], box[3])
+        # one em: the glyph-space height that the font matrix maps to one unit of the font size
+        em = 1.0 / math.hypot(matrix[2], matrix[3]) if math.hypot(matrix[2], matrix[3]) > 0 else 1000.0
+        procs = _type3_procs(font_dict)
+        resources = _get(font_dict, "/Resources")
     first = int(_num(_get(font_dict, "/FirstChar"), 0))
     raw = _get(font_dict, "/Widths")
     widths: dict[int, float] = {}
+    known = True
     if isinstance(raw, list):
         for k, value in enumerate(raw[:65_536]):
             value = value.get_object() if hasattr(value, "get_object") else value
-            widths[first + k] = _num(value) * factor
+            widths[first + k] = _num(value) * matrix[0]  # a Type 3 width is in glyph space
+    else:
+        std = _std14_widths(font_dict) if subtype in ("/Type1", "/TrueType", "/MMType1") else None
+        if std is not None:
+            widths, std_default = std
+            return _Font(widths=widths, default=std_default)
+        known = False
     descriptor = _get(font_dict, "/FontDescriptor")
     missing = _get(descriptor, "/MissingWidth") if descriptor is not None else None
-    default = _num(missing) * factor if missing is not None else 0.5 * scale_x
-    return _Font(widths=widths, default=default, scale_x=scale_x, scale_y=scale_y)
+    default = _num(missing) * matrix[0] if missing is not None else 0.5 * matrix[0] * 1000.0
+    return _Font(widths=widths, default=default, known=known, matrix=matrix, bbox=bbox, em=em, procs=procs,
+                 resources=resources)  # fmt: skip
 
 
 # ============================================================================================
@@ -891,6 +1164,14 @@ class _GState:
     tl: float = 0.0
     rise: float = 0.0
     clip: Box | None = None
+    """The bounding box of the clip (exact for axis-aligned rectangles; ``clips`` has the others)."""
+    clips: tuple[_Clip, ...] = ()
+    # ExtGState entries Orange does not evaluate: a soft mask (``/SMask`` other than ``/None``), a blend
+    # mode other than ``Normal``, a transfer function. What is painted under them may not show: text is
+    # hidden (``transparent``), a paint is an opaque cover of unknown colour.
+    smask: bool = False
+    blend: bool = False
+    transfer: bool = False
 
 
 @dataclass
@@ -899,8 +1180,9 @@ class _Paint:
     box: Box
     """Where it paints at most (cut by the clip)."""
     kind: str
-    """``fill`` (a path: ``polys`` is its outline, ``None`` when too large), ``image``, ``inline`` or
-    ``shading`` (colour unknown)."""
+    """``fill`` (a path: ``polys`` is its outline, ``None`` when too large), ``image``, ``inline``,
+    ``shading`` (colour unknown) or ``glyph`` (a large glyph: ``polys`` is its box, its outline is
+    unknown)."""
     color: Color | None
     alpha: float
     polys: list[list[Point]] | None = None
@@ -908,21 +1190,43 @@ class _Paint:
     image: Any = None
     """``(key, obj, resources)`` of an image XObject (sampled lazily)."""
     inverse: Matrix | None = None
-    """Page → image space."""
+    """Page → image space (images and inline images)."""
+    clips: tuple[_Clip, ...] = ()
+    """The clipping regions it was painted in (other than the box)."""
+    owner: int = 0
+    """The text piece whose glyphs painted it (Type 3 glyph procedures, large glyphs): never a paint
+    over that piece itself."""
+    height: float = 0.0
+    """``glyph``: the glyph's height (points)."""
+    unknown: bool = False
+    """Painted where it is unknown what shows (a stencil mask, an ExtGState Orange does not evaluate):
+    an unknown background, and an opaque cover wherever it may paint."""
 
     def contains(self, x: float, y: float) -> bool | None:
         """Whether the paint paints ``(x, y)`` (``None``: somewhere in its box, not known where)."""
         if not _inside(self.box, x, y):
             return False
-        if self.kind == "fill":
+        own: bool | None = True
+        if self.kind in ("fill", "glyph"):
             if self.polys is None:
-                return None
-            wn = _winding(self.polys, x, y)
-            return (wn % 2 != 0) if self.even_odd else wn != 0
-        if self.kind == "image" and self.inverse is not None:
+                own = None
+            else:
+                wn = _winding(self.polys, x, y)
+                own = (wn % 2 != 0) if self.even_odd else wn != 0
+        elif self.kind in ("image", "inline") and self.inverse is not None:
             u, v = _point(self.inverse, x, y)
-            return 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0
-        return True
+            own = 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0
+        if own is False:
+            return False
+        if self.unknown and self.kind == "inline":
+            own = None
+        for clip in self.clips:
+            inside = clip.contains(x, y)
+            if inside is False:
+                return False
+            if inside is None:
+                own = None
+        return own
 
 
 @dataclass(frozen=True)
@@ -942,16 +1246,22 @@ class _Piece:
     elem: int
     seq: int
     glyphs: int
-    origins: list[Point]
-    bodies: list[Point]
+    quads: list[Quad]
+    """Every glyph's box on the page."""
     height: float
+    """One em perpendicular to the baseline (points)."""
     width: float
+    """One em along the baseline (points)."""
     gs: _GState
     oc_hidden: bool
     blank: list[bool] = field(default_factory=list)
     """Space glyphs (they show nothing)."""
     advances: list[float] = field(default_factory=list)
     step: int = 1
+    figure: bool = False
+    """Inside a form XObject the page shows (a figure): a clip that cuts its text is ``clipped_figure``."""
+    spread: list[Quad | None] = field(default_factory=list)
+    """A font without widths: every glyph's box at the farthest place it may lie (``None``: known)."""
     reason: str | None = None
     """Every glyph that shows something is hidden, for this reason (``None``: visible or partly hidden)."""
     mixed: _Mixed | None = None
@@ -968,46 +1278,215 @@ class _Piece:
         return []
 
 
+class _OcState:
+    """Optional content of the default view: every group's state from ``/OCProperties /D`` (``/BaseState``,
+    ``/ON``, ``/OFF``, the ``View`` auto-states of ``/AS``) and membership dictionaries (``/OCMD``:
+    ``/OCGs`` with ``/P``, or a ``/VE`` expression). **Unknown is off**: an ``/OC`` target that is neither
+    a group nor a membership dictionary, or that cannot be evaluated, hides its content."""
+
+    def __init__(self, reader: Any) -> None:
+        self.base_on = True
+        self.states: dict[int, bool] = {}
+        try:
+            root = reader.trailer["/Root"].get_object()
+            props = _get(root, "/OCProperties")
+            config = _get(props, "/D")
+        except Exception:
+            return
+        if config is None:
+            return
+        if str(_get(config, "/BaseState") or "/ON") == "/OFF":
+            self.base_on = False
+        for key, state in (("/ON", True), ("/OFF", False)):
+            for ref in self._refs(_get(config, key)):
+                self.states[ref] = state
+        for app in _get(config, "/AS") or []:
+            app = _deref(app)
+            if str(_get(app, "/Event") or "") != "/View":
+                continue
+            categories = {str(_deref(c)) for c in (_get(app, "/Category") or [])}
+            groups = _get(app, "/OCGs") or []
+            for raw in groups if isinstance(groups, list) else []:
+                idnum = getattr(raw, "idnum", None)
+                usage = _get(_deref(raw), "/Usage")
+                if idnum is None or usage is None:
+                    continue
+                if "/View" in categories and str(_get(_get(usage, "/View"), "/ViewState") or "") == "/OFF":
+                    self.states[int(idnum)] = False
+                zoom = _get(usage, "/Zoom")
+                if "/Zoom" in categories and zoom is not None:
+                    low, high = _num(_get(zoom, "/min"), 0.0), _num(_get(zoom, "/max"), math.inf)
+                    if not low <= 1.0 < high:  # not shown at 100 %
+                        self.states[int(idnum)] = False
+
+    @staticmethod
+    def _refs(value: Any) -> list[int]:
+        value = _deref(value)
+        out: list[int] = []
+        for ref in value if isinstance(value, list) else []:
+            idnum = getattr(ref, "idnum", None)
+            if idnum is not None:
+                out.append(int(idnum))
+        return out
+
+    def _group_on(self, raw: Any) -> bool:
+        idnum = getattr(raw, "idnum", None)
+        return self.states.get(int(idnum), self.base_on) if idnum is not None else self.base_on
+
+    def _expression(self, raw: Any, depth: int = 0) -> bool | None:
+        obj = _deref(raw)
+        if depth > 12:
+            return None
+        if isinstance(obj, list):
+            if not obj:
+                return None
+            name = str(_deref(obj[0]))
+            args = [self._expression(a, depth + 1) for a in obj[1:]]
+            if not args or any(a is None for a in args):
+                return None
+            if name == "/And":
+                return all(args)
+            if name == "/Or":
+                return any(args)
+            if name == "/Not" and len(args) == 1:
+                return not args[0]
+            return None
+        if isinstance(obj, dict) and str(_get(obj, "/Type") or "") == "/OCG":
+            return self._group_on(raw)
+        return None
+
+    def _membership(self, obj: Any) -> bool | None:
+        if _get(obj, "/VE") is not None:
+            return self._expression(obj.raw_get("/VE"))
+        raw = obj.raw_get("/OCGs") if "/OCGs" in obj else None
+        value = _deref(raw)
+        refs = list(value) if isinstance(value, list) else ([raw] if value is not None else [])
+        states: list[bool] = []
+        for ref in refs:
+            group = _deref(ref)
+            if group is None:
+                continue  # a null entry is ignored
+            if str(_get(group, "/Type") or "") != "/OCG":
+                return None
+            states.append(self._group_on(ref))
+        if not states:
+            return True  # no groups: the dictionary has no effect
+        policy = str(_get(obj, "/P") or "/AnyOn")
+        return {"/AllOn": all(states), "/AnyOn": any(states), "/AnyOff": not all(states),
+                "/AllOff": not any(states)}.get(policy)  # fmt: skip
+
+    def off(self, raw: Any) -> bool:
+        """Whether content of the group / membership dictionary ``raw`` is hidden."""
+        try:
+            obj = _deref(raw)
+            kind = str(_get(obj, "/Type") or "") if isinstance(obj, dict) else ""
+            if kind == "/OCG":
+                return not self._group_on(raw)
+            if kind == "/OCMD":
+                return self._membership(obj) is not True
+        except Exception as exc:
+            log.debug("optional content not evaluated: %s", exc)
+        return True
+
+    def marked_off(self, operands: list[Any], resources: Any) -> bool:
+        """``/OC <name> BDC``: whether its content is hidden (a name the resources lack: hidden)."""
+        if len(operands) < 2 or str(operands[0]) != "/OC":
+            return False
+        prop = operands[1]
+        if isinstance(prop, dict):
+            return self.off(prop)
+        props = _get(resources, "/Properties")
+        try:
+            raw = props.raw_get(str(prop)) if props is not None and str(prop) in props else None
+        except Exception:
+            raw = None
+        return True if raw is None else self.off(raw)
+
+    def object_off(self, obj: Any) -> bool:
+        """A form or image XObject carrying ``/OC``."""
+        try:
+            return "/OC" in obj and self.off(obj.raw_get("/OC"))
+        except Exception:
+            return True
+
+
+def _area(box: Box) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
 class _PageScan:
     """Interprets one page (and the forms it paints) into text pieces and paints."""
 
-    def __init__(self, page_index: int, off_groups: set[int]) -> None:
+    def __init__(self, page_index: int, oc: _OcState, page_box: Box) -> None:
         self.page_index = page_index
-        self.off_groups = off_groups
+        self.oc = oc
+        self.page_box = page_box
         self.pieces: list[_Piece] = []
         self.paints: list[_Paint] = []
         self.seq = 0
         self.form_calls = 0
+        self.charproc_runs = 0
+        self.glyph_paints = 0
         self.unscanned: set[tuple[str, int]] = set()
         self.rasters: dict[Any, _Raster | None] = {}
+        self.procs: dict[tuple[str, int], list[tuple[Any, bytes]] | None] = {}
 
     def unreadable(self, key: tuple[str, int], op: int) -> None:
         self.seq += 1
-        self.pieces.append(_Piece(key, op, -1, self.seq, 1, [], [], 0.0, 0.0, _GState(), False, forced="unreadable"))
+        self.pieces.append(_Piece(key, op, -1, self.seq, 1, [], 0.0, 0.0, _GState(), False, forced="unreadable"))
 
     def _paint(self, paint: _Paint, gs: _GState, oc: bool) -> None:
         """Record a paint where it can paint: nothing inside optional content that is off, nothing
-        outside the clip."""
+        outside the clip (or far off the page)."""
         if oc:
             return
-        box = _intersect(gs.clip, paint.box)
+        x0, y0, x1, y1 = self.page_box
+        box = _intersect(_intersect(gs.clip, paint.box), (x0 - 50, y0 - 50, x1 + 50, y1 + 50))
         if _empty(box):
             return
         paint.box = box
+        paint.clips = gs.clips
+        if (gs.smask or gs.blend or gs.transfer) and paint.alpha >= ALPHA_MIN:
+            paint.unknown, paint.alpha = True, 1.0  # what it paints is not evaluated: it may cover
         self.paints.append(paint)
+
+    def _ext_gstate(self, ext: Any, gs: _GState) -> None:
+        if ext is None:
+            return
+        if _get(ext, "/ca") is not None:
+            gs.fill_alpha = _num(_get(ext, "/ca"), 1.0)
+        if _get(ext, "/CA") is not None:
+            gs.stroke_alpha = _num(_get(ext, "/CA"), 1.0)
+        if "/SMask" in ext:
+            gs.smask = str(_get(ext, "/SMask")) != "/None"
+        if "/BM" in ext:
+            mode = _get(ext, "/BM")
+            first = _deref(mode[0]) if isinstance(mode, list) and mode else mode
+            gs.blend = str(first) not in ("/Normal", "/Compatible")
+        for key in ("/TR", "/TR2"):
+            if key in ext:
+                gs.transfer = str(_get(ext, key)) not in ("/Identity", "/Default")
+        font = _get(ext, "/Font")
+        if isinstance(font, list) and len(font) == 2:  # [font size]: sets the font like Tf
+            gs.font = _font(_deref(font[0]))
+            gs.size = _num(_deref(font[1]))
 
     def run(
         self, ops: list[tuple[Any, bytes]], resources: Any, gs: _GState, key: tuple[str, int], depth: int,
-        oc_outer: bool = False,
+        oc_outer: bool = False, *, figure: bool = False, paint_only: bool = False, owner: int = 0,
+        locked: bool = False,
     ) -> None:  # fmt: skip
+        """Interpret ``ops``. ``paint_only``: a Type 3 glyph procedure (``owner``: the piece it draws;
+        ``locked``: ``d1``, its colour is the text's)."""
         stack: list[_GState] = []
         tm = tlm = _IDENTITY
         subpaths: list[list[Point]] = []
         current: Point | None = None
         points = 0
-        pending_clip = False
+        pending_clip: bytes | None = None
         marked: list[bool] = []
         fonts: dict[str, _Font] = {}
+        text_clip: list[Point] = []  # glyph boxes shown in a clipping render mode in this BT … ET
 
         def oc_hidden() -> bool:
             return oc_outer or any(marked)
@@ -1037,37 +1516,13 @@ class _PageScan:
                     if m is not None:
                         gs.ctm = _mul((m[0], m[1], m[2], m[3], m[4], m[5]), gs.ctm)
                 elif op == b"gs" and operands:
-                    ext = _get(_get(resources, "/ExtGState"), str(operands[0]))
-                    if ext is not None:
-                        if _get(ext, "/ca") is not None:
-                            gs.fill_alpha = _num(_get(ext, "/ca"), 1.0)
-                        if _get(ext, "/CA") is not None:
-                            gs.stroke_alpha = _num(_get(ext, "/CA"), 1.0)
+                    self._ext_gstate(_get(_get(resources, "/ExtGState"), str(operands[0])), gs)
+                elif op == b"d1":
+                    locked = True  # a stencil glyph: painted in the text's colour
                 # --- colour
-                elif op in (b"g", b"G", b"rg", b"RG", b"k", b"K"):
-                    space = {b"g": _GRAY, b"G": _GRAY, b"rg": _RGB, b"RG": _RGB, b"k": _CMYK, b"K": _CMYK}[op]
-                    values = [_num(v, math.nan) for v in operands]
-                    color = space.color(values) if all(math.isfinite(v) for v in values) else None
-                    if op in (b"g", b"rg", b"k"):
-                        gs.fill_space, gs.fill = space, color
-                    else:
-                        gs.stroke_space, gs.stroke = space, color
-                elif op in (b"cs", b"CS") and operands:
-                    space = _resolve_space(operands[-1], resources)
-                    initial = space.color(list(space.initial))
-                    if op == b"cs":
-                        gs.fill_space, gs.fill = space, initial
-                    else:
-                        gs.stroke_space, gs.stroke = space, initial
-                elif op in (b"sc", b"scn", b"SC", b"SCN"):
-                    values = [_num(v, math.nan) for v in operands if not isinstance(v, str)]
-                    fill = op in (b"sc", b"scn")
-                    space = gs.fill_space if fill else gs.stroke_space
-                    color = space.color(values) if values and all(math.isfinite(v) for v in values) else None
-                    if fill:
-                        gs.fill = color
-                    else:
-                        gs.stroke = color
+                elif op in (b"g", b"G", b"rg", b"RG", b"k", b"K", b"cs", b"CS", b"sc", b"scn", b"SC", b"SCN"):
+                    if not locked:
+                        self._colour(op, operands, gs, resources)
                 # --- paths, clipping, painting
                 elif op == b"re":
                     r = _nums(operands, 4)
@@ -1112,7 +1567,7 @@ class _PageScan:
                     if subpaths and subpaths[-1]:
                         current = subpaths[-1][0]
                 elif op in (b"W", b"W*"):
-                    pending_clip = True
+                    pending_clip = op
                 elif op in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"n"):
                     every = [p for sub in subpaths for p in sub]
                     if every and op not in (b"S", b"s", b"n"):
@@ -1120,33 +1575,51 @@ class _PageScan:
                         polys = [list(sub) for sub in subpaths if len(sub) >= 3] if points <= _MAX_PATH_POINTS else None
                         self._paint(
                             _Paint(self.seq, _bbox(every), "fill", gs.fill, gs.fill_alpha, polys=polys,
-                                   even_odd=op in (b"f*", b"B*", b"b*")),
+                                   even_odd=op in (b"f*", b"B*", b"b*"), owner=owner),
                             gs, oc_hidden(),
                         )  # fmt: skip
                     if pending_clip and every:
-                        gs.clip = _intersect(gs.clip, _bbox(every))
-                    subpaths, current, points, pending_clip = [], None, 0, False
+                        box, region = _clip_of(subpaths, points, pending_clip == b"W*")
+                        gs.clip = _intersect(gs.clip, box)
+                        if region is not None:
+                            gs.clips = (*gs.clips, region)
+                    subpaths, current, points, pending_clip = [], None, 0, None
                 elif op == b"sh":
                     self.seq += 1
-                    self._paint(_Paint(self.seq, (-1e9, -1e9, 1e9, 1e9), "shading", None, gs.fill_alpha), gs, oc_hidden())
+                    self._paint(
+                        _Paint(self.seq, (-1e9, -1e9, 1e9, 1e9), "shading", None, gs.fill_alpha, owner=owner), gs, oc_hidden()
+                    )
                 elif op == b"INLINE IMAGE":
+                    settings = operands.get("settings") if isinstance(operands, dict) else None
+                    stencil = bool(_get(settings, "/IM") or _get(settings, "/ImageMask"))
                     self.seq += 1
                     self._paint(
-                        _Paint(self.seq, _rect_box(gs.ctm, 0, 0, 1, 1), "inline", None, gs.fill_alpha), gs, oc_hidden()
-                    )
+                        _Paint(self.seq, _rect_box(gs.ctm, 0, 0, 1, 1), "inline", None, gs.fill_alpha,
+                               inverse=_inverse(gs.ctm), owner=owner, unknown=stencil),
+                        gs, oc_hidden(),
+                    )  # fmt: skip
                 elif op == b"Do" and operands:
-                    self._do(operands[0], resources, gs, depth, oc_hidden())
+                    self._do(operands[0], resources, gs, depth, oc_hidden(), paint_only=paint_only, owner=owner)
                 # --- marked content (optional content groups)
                 elif op == b"BMC":
                     marked.append(False)
                 elif op == b"BDC":
-                    marked.append(self._oc_off(operands, resources))
+                    marked.append(self.oc.marked_off(operands, resources))
                 elif op == b"EMC":
                     if marked:
                         marked.pop()
                 # --- text state and positioning
                 elif op == b"BT":
                     tm = tlm = _IDENTITY
+                    text_clip = []
+                elif op == b"ET":
+                    if text_clip:
+                        # the glyph outlines shown in a clipping mode become the clip: their shape is
+                        # unknown, so what is painted after them at this level counts as clipped away
+                        box = _bbox(text_clip)
+                        gs.clip = _intersect(gs.clip, box)
+                        gs.clips = (*gs.clips, _Clip(box, None))
+                    text_clip = []
                 elif op == b"Tf" and len(operands) >= 2:
                     name = str(operands[-2])
                     if name not in fonts:
@@ -1178,6 +1651,8 @@ class _PageScan:
                 elif op == b"T*":
                     tm = tlm = _mul((1.0, 0.0, 0.0, 1.0, 0.0, -gs.tl), tlm)
                 elif op in _TEXT_SHOW:
+                    if paint_only:
+                        continue  # text inside a glyph procedure is not extracted
                     if op in (b"'", b'"'):
                         if op == b'"' and len(operands) >= 3:
                             gs.tw, gs.tc = _num(operands[-3]), _num(operands[-2])
@@ -1191,36 +1666,50 @@ class _PageScan:
                     elem = 0
                     for item in strings:
                         if _is_string(item):
-                            tm = self._show(_raw(item), gs, tm, key, index, elem, oc_hidden())
+                            tm = self._show(_raw(item), gs, tm, (key, index, elem), oc_hidden(), figure, text_clip,
+                                            resources, depth)  # fmt: skip
                             elem += 1
                         else:
-                            offset = _num(item)
-                            tm = _mul((1.0, 0.0, 0.0, 1.0, -offset / 1000.0 * gs.size * gs.th, 0.0), tm)
+                            offset = -_num(item) / 1000.0 * gs.size
+                            move = (0.0, offset) if gs.font.vertical else (offset * gs.th, 0.0)
+                            tm = _mul((1.0, 0.0, 0.0, 1.0, move[0], move[1]), tm)
             except Exception as exc:  # one odd operator never loses the page
                 log.debug("page %d: operator %r skipped: %s", self.page_index + 1, operator, exc)
-                if operator in _TEXT_SHOW:  # text Orange cannot place is left out, never passed on unchecked
+                if operator in _TEXT_SHOW and not paint_only:  # text Orange cannot place is left out
                     self.unreadable(key, index)
 
-    def _oc_off(self, operands: list[Any], resources: Any) -> bool:
-        if len(operands) < 2 or str(operands[0]) != "/OC":
-            return False
-        props = _get(resources, "/Properties")
-        try:
-            raw = props.raw_get(str(operands[1])) if props is not None else None
-        except Exception:
-            return False
-        idnum = getattr(raw, "idnum", None)
-        return idnum is not None and idnum in self.off_groups
+    @staticmethod
+    def _colour(op: bytes, operands: list[Any], gs: _GState, resources: Any) -> None:
+        if op in (b"g", b"G", b"rg", b"RG", b"k", b"K"):
+            space = {b"g": _GRAY, b"G": _GRAY, b"rg": _RGB, b"RG": _RGB, b"k": _CMYK, b"K": _CMYK}[op]
+            values = [_num(v, math.nan) for v in operands]
+            color = space.color(values) if all(math.isfinite(v) for v in values) else None
+            if op in (b"g", b"rg", b"k"):
+                gs.fill_space, gs.fill = space, color
+            else:
+                gs.stroke_space, gs.stroke = space, color
+        elif op in (b"cs", b"CS"):
+            if not operands:
+                return
+            space = _resolve_space(operands[-1], resources)
+            initial = space.color(list(space.initial))
+            if op == b"cs":
+                gs.fill_space, gs.fill = space, initial
+            else:
+                gs.stroke_space, gs.stroke = space, initial
+        else:
+            values = [_num(v, math.nan) for v in operands if not isinstance(v, str)]
+            fill = op in (b"sc", b"scn")
+            space = gs.fill_space if fill else gs.stroke_space
+            color = space.color(values) if values and all(math.isfinite(v) for v in values) else None
+            if fill:
+                gs.fill = color
+            else:
+                gs.stroke = color
 
-    def _form_oc_off(self, obj: Any) -> bool:
-        try:
-            raw = obj.raw_get("/OC") if "/OC" in obj else None
-        except Exception:
-            return False
-        idnum = getattr(raw, "idnum", None)
-        return idnum is not None and idnum in self.off_groups
-
-    def _do(self, name: Any, resources: Any, gs: _GState, depth: int, oc: bool) -> None:
+    def _do(
+        self, name: Any, resources: Any, gs: _GState, depth: int, oc: bool, *, paint_only: bool = False, owner: int = 0
+    ) -> None:
         xobjects = _get(resources, "/XObject")
         if xobjects is None:
             return
@@ -1230,38 +1719,50 @@ class _PageScan:
             return
         obj = raw.get_object() if hasattr(raw, "get_object") else raw
         subtype = str(_get(obj, "/Subtype") or "")
-        oc = oc or self._form_oc_off(obj)
+        oc = oc or self.oc.object_off(obj)
         if subtype == "/Image":
             self.seq += 1
             self._paint(
                 _Paint(self.seq, _rect_box(gs.ctm, 0, 0, 1, 1), "image", None, gs.fill_alpha,
-                       image=(_form_key(raw, obj), obj, resources), inverse=_inverse(gs.ctm)),
+                       image=(_form_key(raw, obj), obj, resources), inverse=_inverse(gs.ctm), owner=owner),
                 gs, oc,
             )  # fmt: skip
             return
         if subtype != "/Form":
             return
         if depth >= _MAX_FORM_DEPTH or self.form_calls >= _MAX_FORM_CALLS:
-            self._unscanned_form(raw, obj, resources)  # fail closed: its text is left out
+            if not paint_only:
+                self._unscanned_form(raw, obj, resources)  # fail closed: its text is left out
             return
         self.form_calls += 1
         inner = replace(gs)
-        matrix = _get(obj, "/Matrix")
-        if isinstance(matrix, list) and len(matrix) == 6:
-            m = [_num(x) for x in matrix]
-            inner.ctm = _mul((m[0], m[1], m[2], m[3], m[4], m[5]), gs.ctm)
-        bbox = _get(obj, "/BBox")
-        if isinstance(bbox, list) and len(bbox) == 4:
-            b = [_num(x) for x in bbox]
-            inner.clip = _intersect(gs.clip, _rect_box(inner.ctm, b[0], b[1], b[2] - b[0], b[3] - b[1]))
+        matrix = _numbers(_get(obj, "/Matrix"))
+        if matrix is not None and len(matrix) == 6:
+            inner.ctm = _mul((matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]), gs.ctm)
+        figure = False
+        bbox = _numbers(_get(obj, "/BBox"))
+        if bbox is not None and len(bbox) == 4:
+            x0, y0 = min(bbox[0], bbox[2]), min(bbox[1], bbox[3])
+            w, h = abs(bbox[2] - bbox[0]), abs(bbox[3] - bbox[1])
+            corners = [_point(inner.ctm, x0, y0), _point(inner.ctm, x0 + w, y0), _point(inner.ctm, x0 + w, y0 + h),
+                       _point(inner.ctm, x0, y0 + h)]  # fmt: skip
+            box, region = _clip_of([corners], 4, False)
+            # a form the page shows a good part of is a figure (a trim cuts text off its edge)
+            shown = _intersect(_intersect(gs.clip, self.page_box), box)
+            figure = _area(box) > 0 and not _empty(shown) and _area(shown) >= _FIGURE_VISIBLE * _area(box)
+            inner.clip = _intersect(gs.clip, box)  # the form is clipped to its box
+            if region is not None:
+                inner.clips = (*gs.clips, region)
         try:
             ops = _parse(obj, None)
         except Exception as exc:
             log.debug("form %s cannot be parsed: %s", name, exc)
-            self.unreadable(_form_key(raw, obj), -1)
+            if not paint_only:
+                self.unreadable(_form_key(raw, obj), -1)
             return
         form_resources = _get(obj, "/Resources") or resources
-        self.run(ops, form_resources, inner, _form_key(raw, obj), depth + 1, oc)
+        self.run(ops, form_resources, inner, _form_key(raw, obj), depth + 1, oc, figure=figure, paint_only=paint_only,
+                 owner=owner)  # fmt: skip
 
     def _unscanned_form(self, raw: Any, obj: Any, resources: Any) -> None:
         """Mark every text operator of a form Orange does not interpret (and of the forms it paints) as
@@ -1295,41 +1796,111 @@ class _PageScan:
                     todo.append((child_raw, child, inner))
 
     def _show(
-        self, data: bytes, gs: _GState, tm: Matrix, key: tuple[str, int], op: int, elem: int, oc: bool
-    ) -> Matrix:
+        self, data: bytes, gs: _GState, tm: Matrix, where: tuple[tuple[str, int], int, int], oc: bool, figure: bool,
+        text_clip: list[Point], resources: Any, depth: int,
+    ) -> Matrix:  # fmt: skip
+        key, op, elem = where
         font = gs.font
         step = 2 if font.two_byte else 1
         codes = [int.from_bytes(data[i : i + step], "big") for i in range(0, len(data) - step + 1, step)]
         m0 = _mul(tm, gs.ctm)
         size = gs.size
-        height = abs(size) * font.scale_y * math.hypot(m0[2], m0[3])
-        width = abs(size * gs.th) * font.scale_x * math.hypot(m0[0], m0[1])
-        origins: list[Point] = []
-        bodies: list[Point] = []
-        advances: list[float] = []
-        x = 0.0
-        for code in codes:
-            w = font.width(code)
-            origins.append(_point(m0, x, gs.rise))
-            bodies.append(_point(m0, x + 0.4 * w * size * gs.th, gs.rise + 0.35 * size * font.scale_y))
-            spacing = gs.tc + (gs.tw if step == 1 and code == 32 else 0.0)
-            x += (w * size + spacing) * gs.th
-            advances.append(w * 1000.0 + (spacing * 1000.0 / size if size else 0.0))
         self.seq += 1
+        seq = self.seq
+        # glyph space → the text position: the font matrix, the size and horizontal scaling, the rise
+        base = _mul(font.matrix, (size * gs.th, 0.0, 0.0, size, 0.0, gs.rise))
+        em = _mul(base, m0)
+        det = abs(em[0] * em[3] - em[1] * em[2])
+        ex, ey = math.hypot(em[0], em[1]), math.hypot(em[2], em[3])
+        # one em across the baseline and along it: a glyph flattened by a skewed matrix is tiny too
+        height = font.em * det / ex if ex > 0 else 0.0
+        width = font.em * det / ey if ey > 0 else 0.0
+        quads: list[Quad] = []
+        spread: list[Quad | None] = []
+        advances: list[float] = []
+        xs: list[float] = []
+        x = y = 0.0
+        near = far = 0.0  # a font without widths: where its glyphs may lie at most and at least
+        # a Type 3 font matrix that translates: viewers differ (poppler and Ghostscript ignore the
+        # translation), so a glyph must be visible both ways
+        shifted = font.matrix[4] != 0 or font.matrix[5] != 0
+        fm = font.matrix
+        plain = _mul((fm[0], fm[1], fm[2], fm[3], 0.0, 0.0), (size * gs.th, 0.0, 0.0, size, 0.0, gs.rise))
+        for code in codes:
+            xs.append(x)
+            w = font.width(code)
+            box = font.box(code)
+            quads.append(_quad(_mul(_mul(base, (1.0, 0.0, 0.0, 1.0, x, y)), m0), box))
+            spacing = gs.tc + (gs.tw if step == 1 and code == 32 else 0.0)
+            if shifted:
+                spread.append(_union_quad(quads[-1], _quad(_mul(_mul(plain, (1.0, 0.0, 0.0, 1.0, x, y)), m0), box)))
+            elif not font.known:
+                spread.append(_union_quad(
+                    _quad(_mul(_mul(base, (1.0, 0.0, 0.0, 1.0, near, y)), m0), box),
+                    _quad(_mul(_mul(base, (1.0, 0.0, 0.0, 1.0, far, y)), m0), box),
+                ))  # fmt: skip
+                near += spacing * gs.th
+                far += (abs(size) + spacing) * gs.th  # at most one em per glyph
+            if font.vertical:
+                y += -size + spacing
+            else:
+                x += (w * size + spacing) * gs.th
+            advances.append(w * 1000.0 + (spacing * 1000.0 / size if size else 0.0))
+        blank = [step == 1 and code == 32 for code in codes]
+        if gs.render >= 4:  # a clipping render mode: the glyphs become the clip at ET
+            text_clip.extend(p for q in quads for p in q)
         self.pieces.append(
-            _Piece(key, op, elem, self.seq, len(codes), origins, bodies, height, width, replace(gs), oc,
-                   blank=[step == 1 and code == 32 for code in codes], advances=advances, step=step)
+            _Piece(key, op, elem, seq, len(codes), quads, height, width, replace(gs), oc, blank=blank,
+                   advances=advances, step=step, figure=figure, spread=spread)
         )  # fmt: skip
+        inked = gs.render in (0, 1, 2, 4, 5, 6) and not oc
+        if inked and font.procs:
+            self._glyph_procs(codes, font, base, m0, gs, resources, depth, seq, xs)
+        elif inked and height >= _COVER_GLYPH_PT and self.glyph_paints < _MAX_GLYPH_PAINTS:
+            alpha = gs.fill_alpha if gs.render in (0, 2, 4, 6) else gs.stroke_alpha
+            for k, quad in enumerate(quads):
+                if not blank[k]:
+                    self.seq += 1
+                    self.glyph_paints += 1
+                    self._paint(_Paint(self.seq, _bbox(list(quad)), "glyph", gs.fill, alpha, polys=[list(quad)],
+                                       owner=seq, height=height), gs, False)  # fmt: skip
+        if font.vertical:
+            return _mul((1.0, 0.0, 0.0, 1.0, 0.0, y), tm)
         return _mul((1.0, 0.0, 0.0, 1.0, x, 0.0), tm)
 
+    def _glyph_procs(
+        self, codes: list[int], font: _Font, base: Matrix, m0: Matrix, gs: _GState, resources: Any, depth: int,
+        owner: int, xs: list[float],
+    ) -> None:  # fmt: skip
+        """Interpret the Type 3 glyph procedures of a shown string: their fills are paints (a glyph that
+        paints an opaque box covers what lies under it)."""
+        if depth >= _MAX_FORM_DEPTH:
+            return
+        for code, x in zip(codes, xs, strict=False):
+            raw = font.procs.get(code)
+            if raw is None or self.charproc_runs >= _MAX_CHARPROC_RUNS:
+                continue
+            obj = _deref(raw)
+            pkey = _form_key(raw, obj)
+            if pkey not in self.procs:
+                try:
+                    self.procs[pkey] = _parse(obj, None)
+                except Exception:
+                    self.procs[pkey] = None
+            ops = self.procs[pkey]
+            if not ops:
+                continue
+            self.charproc_runs += 1
+            inner = replace(gs)
+            inner.ctm = _mul(_mul(base, (1.0, 0.0, 0.0, 1.0, x, 0.0)), m0)
+            self.run(ops, font.resources or resources, inner, pkey, depth + 1, False, paint_only=True, owner=owner)
+
     # --- classification ----------------------------------------------------------------------
-    def classify(self, page_box: Box) -> None:
+    def classify(self) -> None:
         self._under = _PaintIndex([p for p in self.paints if p.alpha >= 0.5])
-        self._over = _PaintIndex(
-            [p for p in self.paints if p.alpha >= 0.95 and (p.kind != "shading" or p.box[2] - p.box[0] < 1e8)]
-        )
+        self._later = _PaintIndex([p for p in self.paints if p.alpha >= ALPHA_MIN])
         for piece in self.pieces:
-            self._classify(piece, page_box)
+            self._classify(piece)
 
     def _whole(self, piece: _Piece) -> str | None:
         """A reason that hides every glyph of the piece (the graphics state is the piece's)."""
@@ -1341,6 +1912,8 @@ class _PageScan:
         channels = self._channels(gs)
         if channels and all(alpha < ALPHA_MIN for _c, alpha in channels):
             return "transparent"
+        if gs.smask or gs.blend or gs.transfer:
+            return "transparent"  # a soft mask, blend mode or transfer function Orange does not evaluate
         if piece.height < MIN_FONT_PT or piece.width < MIN_WIDTH_PT:
             return "tiny_font"
         return None
@@ -1354,7 +1927,16 @@ class _PageScan:
             channels.append((gs.stroke, gs.stroke_alpha if gs.stroke_space.ink else 0.0))
         return channels
 
-    def _classify(self, piece: _Piece, page_box: Box) -> None:
+    def _on_page(self, q: Quad) -> bool:
+        return all(_inside(self.page_box, x, y) for x, y in q)
+
+    @staticmethod
+    def _in_clip(gs: _GState, q: Quad) -> bool:
+        if gs.clip is not None and not all(_inside(gs.clip, x, y) for x, y in q):
+            return False
+        return all(region.holds(q) for region in gs.clips)
+
+    def _classify(self, piece: _Piece) -> None:
         if piece.forced is not None:
             piece.reason = piece.forced
             return
@@ -1365,21 +1947,28 @@ class _PageScan:
             piece.reason = whole
             return
         visible = [(c, a) for c, a in self._channels(piece.gs) if a >= ALPHA_MIN]
-        clip = piece.gs.clip
         reasons: list[str | None] = []
         for k in range(piece.glyphs):
             if k < len(piece.blank) and piece.blank[k]:
                 reasons.append(None)
                 continue
-            x, y = piece.origins[k]
-            bx, by = piece.bodies[k]
-            if not _inside(page_box, x, y, TOLERANCE_PT):
+            quad = piece.quads[k]
+            # the whole box must be on the page and inside the clip (less 1 pt on each side)
+            tests = [_inset(quad, TOLERANCE_PT)]
+            spread = piece.spread[k] if k < len(piece.spread) else None
+            if spread is not None:
+                tests.append(_inset(spread, TOLERANCE_PT))
+            if not all(self._on_page(q) for q in tests):
                 reasons.append("outside_page")
-            elif clip is not None and not _inside(clip, x, y, TOLERANCE_PT):
-                reasons.append("clipped")
-            elif visible and self._invisible_at(bx, by, piece.seq, visible):
+                continue
+            if not all(self._in_clip(piece.gs, q) for q in tests):
+                reasons.append("clipped_figure" if piece.figure else "clipped")
+                continue
+            cx, cy = _quad_at(quad, 0.5, 0.5)
+            contrast = self._contrast_at(cx, cy, piece.seq, visible)
+            if contrast < CONTRAST_MIN:
                 reasons.append("low_contrast")
-            elif self._over.paints and self._covered_at(bx, by, piece):
+            elif self._covered(piece, quad, contrast):
                 reasons.append("covered")
             else:
                 reasons.append(None)
@@ -1392,25 +1981,43 @@ class _PageScan:
             return
         piece.mixed = _Mixed(tuple(reasons), tuple(piece.advances), piece.step)
 
-    def _covered_at(self, x: float, y: float, piece: _Piece) -> bool:
-        # a thin rule (underline, strike-through) does not hide a glyph: the paint must be at least
-        # half a glyph high and wide
-        least = 0.5 * piece.height
-        for p in self._over.at(x, y):
-            if p.seq <= piece.seq or p.box[3] - p.box[1] < least or p.box[2] - p.box[0] < least:
-                continue
-            if p.contains(x, y) is True and self._opaque_at(p, x, y):
-                return True
-        return False
+    def _covered(self, piece: _Piece, quad: Quad, contrast: float) -> bool:
+        """Whether the paints after the glyph hide more than half of its box: at each test point they
+        are composited (``1 − alpha`` multiplied), and the point is hidden when the glyph's contrast
+        shrinks below :data:`CONTRAST_MIN` there. Several thin rules together cover a glyph; one
+        underline or strike-through rule does not. A paint whose shape is unknown counts where it may
+        paint."""
+        paints = [
+            p for p in self._later.overlapping(_bbox(list(quad)))
+            if p.seq > piece.seq and p.owner != piece.seq
+            and (p.kind != "glyph" or p.height >= _COVER_GLYPH_RATIO * piece.height)
+        ]  # fmt: skip
+        if not paints:
+            return False
+        hidden = 0
+        for u in _COVER_GRID:
+            for v in _COVER_GRID:
+                x, y = _quad_at(quad, u, v)
+                residual = 1.0
+                for paint in paints:
+                    if paint.contains(x, y) is False:
+                        continue
+                    residual *= 1.0 - min(1.0, paint.alpha * self._opacity_at(paint, x, y))
+                    if contrast * residual < CONTRAST_MIN:
+                        break
+                if contrast * residual < CONTRAST_MIN:
+                    hidden += 1
+        return hidden * 2 > len(_COVER_GRID) ** 2
 
-    def _opaque_at(self, paint: _Paint, x: float, y: float) -> bool:
+    def _opacity_at(self, paint: _Paint, x: float, y: float) -> float:
+        """An image's own alpha (its soft mask) at ``(x, y)``; 1 for everything else."""
         if paint.kind != "image" or paint.inverse is None:
-            return True
+            return 1.0
         raster = self._raster(paint)
         if raster is None or raster.alpha is None:
-            return True
+            return 1.0
         u, v = _point(paint.inverse, x, y)
-        return raster.at(u, v)[1] >= 0.5
+        return min(1.0, max(0.0, raster.at(u, v)[1]))
 
     def _raster(self, paint: _Paint) -> _Raster | None:
         key, obj, resources = paint.image
@@ -1429,7 +2036,7 @@ class _PageScan:
             inside = paint.contains(x, y)
             if inside is False:
                 continue
-            if inside is None or paint.kind in ("shading", "inline"):
+            if inside is None or paint.unknown or paint.kind in ("shading", "inline", "glyph"):
                 return UNKNOWN
             if paint.kind == "image":
                 raster = self._raster(paint) if paint.inverse is not None else None
@@ -1443,18 +2050,22 @@ class _PageScan:
             return paint.color if paint.color is not None else UNKNOWN
         return _WHITE
 
-    def _invisible_at(self, x: float, y: float, seq: int, channels: list[tuple[Color | None, float]]) -> bool:
+    def _contrast_at(self, x: float, y: float, seq: int, channels: list[tuple[Color | None, float]]) -> float:
+        """How far the glyph's colour is from what lies under it (the largest channel difference of its
+        most visible painting channel). A colour Orange cannot evaluate counts as white; so does a
+        background it cannot evaluate, for near-white text."""
         background = self._background(x, y, seq)
+        best = 0.0
         for color, _alpha in channels:
-            # a colour Orange cannot evaluate counts as white; so does a background it cannot evaluate,
-            # for near-white text
             shown = color if color is not None else _WHITE
-            if isinstance(background, _Unknown):
-                if _distance(shown, _WHITE) >= CONTRAST_MIN:
-                    return False
-            elif _distance(shown, background) >= CONTRAST_MIN:
-                return False
-        return True
+            best = max(best, _distance(shown, _WHITE if isinstance(background, _Unknown) else background))
+        return best
+
+
+def _union_quad(a: Quad, b: Quad) -> Quad:
+    """The axis-aligned box around two quads (as a quad)."""
+    x0, y0, x1, y1 = _bbox([*a, *b])
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
 
 
 class _PaintIndex:
@@ -1480,6 +2091,22 @@ class _PaintIndex:
         if not self.wide:
             return local
         return sorted([*local, *self.wide], key=lambda p: p.seq)
+
+    def overlapping(self, box: Box) -> list[_Paint]:
+        """The paints whose box meets ``box``, in paint order."""
+        if not self.paints:
+            return []
+        x0, y0, x1, y1 = (math.floor(max(-1e7, min(1e7, v)) / _CELL) for v in box)
+        found: dict[int, _Paint] = {}
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 256:
+            candidates: list[_Paint] = list(self.paints)
+        else:
+            candidates = [p for cx in range(x0, x1 + 1) for cy in range(y0, y1 + 1) for p in self.cells.get((cx, cy), ())]
+            candidates += self.wide
+        for p in candidates:
+            if p.box[0] <= box[2] and p.box[2] >= box[0] and p.box[1] <= box[3] and p.box[3] >= box[1]:
+                found[id(p)] = p
+        return sorted(found.values(), key=lambda p: p.seq)
 
 
 _CELL = 50.0
@@ -1529,23 +2156,6 @@ def _page_box(page: Any) -> Box:
     except Exception:
         box = (0.0, 0.0, 612.0, 792.0)
     return (min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3]))
-
-
-def _off_groups(reader: Any) -> set[int]:
-    try:
-        root = reader.trailer["/Root"].get_object()
-        props = _get(root, "/OCProperties")
-        default = _get(props, "/D")
-        off = default.get("/OFF") if default is not None else None
-        off = off.get_object() if hasattr(off, "get_object") else off
-    except Exception:
-        return set()
-    out: set[int] = set()
-    for ref in off or []:
-        idnum = getattr(ref, "idnum", None)
-        if idnum is not None:
-            out.add(int(idnum))
-    return out
 
 
 # ============================================================================================
@@ -1691,38 +2301,49 @@ def _dropped(operands: list[Any], operator: bytes) -> list[tuple[Any, bytes]]:
     return _moves(operands, operator)
 
 
-def _replacement(obj: Any, ops: list[tuple[Any, bytes]], reader: Any) -> Any:
-    """A form XObject with the filtered operations (its dictionary entries kept)."""
+def _replacement(obj: Any, ops: list[tuple[Any, bytes]], reader: Any, resources: Any) -> Any:
+    """A form XObject with the filtered operations, its dictionary entries kept but ``/Parent`` (pypdf
+    would look resources up there, which no viewer does) and with ``/Resources`` set to ``resources``
+    (the ones Orange interpreted it with)."""
     from pypdf.generic import ContentStream, NameObject
 
     cs = ContentStream(None, reader, "bytes")
     cs.operations = ops
     for k, v in obj.items():
-        if k not in ("/Length", "/Filter", "/DecodeParms"):
+        if k not in ("/Length", "/Filter", "/DecodeParms", "/Parent", "/Resources"):
             cs[NameObject(k)] = v
+    if resources is not None:
+        cs[NameObject("/Resources")] = resources
     return cs
 
 
 def _apply(reader: Any, decisions: Decisions, keep: Callable[[str | None], bool], pages: int) -> None:
     """Rewrite the content streams of ``reader`` (in memory) so they show only the glyphs ``keep``
-    accepts. Every form XObject reachable from a page is filtered once and replaced in every resource
-    dictionary that names it; a stream that cannot be parsed is emptied."""
+    accepts. Every form XObject reachable from a page is filtered once per resources it is interpreted
+    with and replaced in every resource dictionary that names it; a stream that cannot be parsed is
+    emptied. The extraction sees exactly the streams Orange decided on: each replacement names the
+    resources Orange used for it (its own, or — without its own — those of the stream that paints it)
+    and has no ``/Parent``, so pypdf cannot reach a form Orange never interpreted."""
     from pypdf.generic import ContentStream, NameObject
 
-    replaced: dict[tuple[str, int], Any] = {}  # form key → its replacement (None: unchanged)
+    replaced: dict[tuple[tuple[str, int], int], Any] = {}  # (form key, resources) → its replacement
 
-    def replacement_of(raw: Any, obj: Any) -> Any:
+    def replacement_of(raw: Any, obj: Any, resources: Any) -> tuple[Any, Any]:
+        """The replacement of a form named in ``resources`` and the resources its content uses."""
         key = _form_key(raw, obj)
-        if key in replaced:
-            return replaced[key]
-        replaced[key] = None  # a form that paints itself is filtered once
+        own = _get(obj, "/Resources")
+        used = own or resources
+        slot = (key, 0 if own else id(resources))
+        if slot in replaced:
+            return replaced[slot], used
+        replaced[slot] = None  # a form that paints itself is filtered once
         try:
             ops, changed = _filter_ops(_parse(obj, reader), decisions.get(key, {}), keep)
         except Exception:
             ops, changed = [], True  # fail closed: what Orange cannot parse is not extracted
-        if changed:
-            replaced[key] = _replacement(obj, ops, reader)
-        return replaced[key]
+        if changed or not own or "/Parent" in obj:
+            replaced[slot] = _replacement(obj, ops, reader, used)
+        return replaced[slot], used
 
     todo: list[Any] = []
     for i, page in enumerate(reader.pages):
@@ -1740,12 +2361,14 @@ def _apply(reader: Any, decisions: Decisions, keep: Callable[[str | None], bool]
                 page[NameObject("/Contents")] = cs
         todo.append(_get(page, "/Resources"))
     seen: dict[int, Any] = {}
+    alive: list[Any] = []  # keeps the resources walked alive, so their ids stay unique
     while todo:
         resources = todo.pop()
         xobjects = _get(resources, "/XObject")
         if xobjects is None or id(xobjects) in seen:
             continue
-        seen[id(xobjects)] = xobjects  # (kept alive: ids stay unique)
+        seen[id(xobjects)] = xobjects
+        alive.append(resources)
         for name in list(xobjects.keys()):
             try:
                 raw = xobjects.raw_get(name)
@@ -1754,12 +2377,10 @@ def _apply(reader: Any, decisions: Decisions, keep: Callable[[str | None], bool]
             obj = _deref(raw)
             if str(_get(obj, "/Subtype") or "") != "/Form":
                 continue
-            first = _form_key(raw, obj) not in replaced
-            new = replacement_of(raw, obj)
+            new, used = replacement_of(raw, obj, resources)
             if new is not None:
                 xobjects[NameObject(name)] = new
-            if first:
-                todo.append(_get(obj, "/Resources"))
+            todo.append(used)
 
 
 def _extract(reader: Any, pages: int) -> list[str]:
@@ -1795,12 +2416,12 @@ def _strip_characters(text: str, counts: Counter[str]) -> str:
 
 
 def _scan_pages(reader: Any, pages: int) -> list[_PageScan]:
-    off = _off_groups(reader)
+    oc = _OcState(reader)
     scans: list[_PageScan] = []
     for i, page in enumerate(reader.pages):
         if i >= pages:
             break
-        scan = _PageScan(i, off)
+        scan = _PageScan(i, oc, _page_box(page))
         contents = _get(page, "/Contents")
         ops: list[tuple[Any, bytes]] = []
         if contents is not None:
@@ -1810,7 +2431,7 @@ def _scan_pages(reader: Any, pages: int) -> list[_PageScan]:
                 log.warning("page %d: content stream unreadable: %s", i + 1, exc)
                 scan.unreadable(("p", i), -1)
         scan.run(ops, _get(page, "/Resources"), _GState(), ("p", i), 0)
-        scan.classify(_page_box(page))
+        scan.classify()
         scans.append(scan)
     return scans
 

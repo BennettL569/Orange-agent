@@ -32,6 +32,7 @@ describe('useErrorText', () => {
             new ApiError(418, 'teapot.unknown', 'I am a teapot.'),
             new ApiError(0, 'network', 'Failed to fetch'),
             new ApiError(409, 'question.not_open', 'x'),
+            new ApiError(422, 'papers.file_link', 'x', { file: 'sections/method.tex', reason: 'link', paper: 'W0001' }),
           ]}
         />
       </I18nProvider>,
@@ -44,5 +45,7 @@ describe('useErrorText', () => {
     expect(screen.getByTestId('e5').textContent).toBe('I am a teapot.');
     expect(screen.getByTestId('e6').textContent).toMatch(/Cannot reach the Orange server/);
     expect(screen.getByTestId('e7').textContent).toBe('This question was already answered or cancelled.');
+    // a link in the paper folder is named as such, not "not a section" or "no outline is waiting"
+    expect(screen.getByTestId('e8').textContent).toMatch(/^sections\/method\.tex is a link, or lies outside the paper folder\./);
   });
 });

@@ -355,7 +355,9 @@ export interface paths {
         put?: never;
         /**
          * Answer Question
-         * @description Answer an open question (409 ``question.not_open`` if it was answered or cancelled).
+         * @description Answer an open question (409 ``question.not_open`` if it was answered or cancelled). A "confirm"
+         *     of a writing job's outline that cannot be confirmed is refused before it is stored (409
+         *     ``papers.invalid_transition`` ``no_outline``, 422 ``papers.file_link``): the question stays open.
          */
         post: operations["answer_question_api_workspaces__ws__questions__qid__answer_post"];
         delete?: never;
@@ -1902,7 +1904,7 @@ export interface components {
             action: "confirm" | "revise";
             /**
              * Note
-             * @description What to change (revise)
+             * @description What to change. With confirm, a note that is not a plain confirmation word makes the answer a change request: the outline is not confirmed, the writing job revises it
              * @default
              */
             note?: string;

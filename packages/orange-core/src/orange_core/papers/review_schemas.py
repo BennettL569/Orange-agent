@@ -191,9 +191,12 @@ class SectionResponse(BaseModel):
 
     section: str
     heading: str = ""
-    status: Literal["revised", "unchanged", "failed", "rejected", "too_long"]
+    status: Literal["revised", "unchanged", "failed", "rejected", "too_long", "personal_data", "edited"]
     """``rejected``: the revision was unsafe and discarded (the section is unchanged); ``too_long``: the
-    section is longer than a revision call is shown, so it was not revised."""
+    section is longer than a revision call is shown, so it was not revised; ``personal_data``: the
+    section carries the authors' personal data (a name, e-mail, ORCID or affiliation of paper.toml), which
+    never goes to a model, so it was not revised; ``edited``: the authors edited the section while the
+    reviser worked on it, so their text was kept."""
     responses: list[SettledResponse] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     """The reviser's notes for the authors (what they must do themselves)."""

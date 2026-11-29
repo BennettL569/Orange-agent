@@ -405,6 +405,22 @@ def test_unknown_family_cannot_be_verified(catalog: ModelCatalog) -> None:
     assert [i.code for i in issues] == ["models.constraint.family_unknown"]
 
 
+def test_one_model_is_one_family_even_when_its_family_is_unknown(catalog: ModelCatalog) -> None:
+    for writer, reviewer in (("vllm:house-writer", "vllm:house-writer"), ("ollama:house-writer", "vllm:house-writer"),
+                             ("deepseek:deepseek-chat", "openrouter:deepseek/deepseek-chat")):  # fmt: skip
+        a = app_cfg(roles={"writer": writer, "reviewer": reviewer})
+        with pytest.raises(FamilyConflict) as exc:
+            check_constraints(resolve_role("reviewer", app=a, catalog=catalog), app=a, catalog=catalog)
+        assert exc.value.details["other_role"] == "writer", (writer, reviewer)
+    # a fallback that is the writer's very model is reported like one of its family
+    a = app_cfg(roles={"writer": "vllm:house-writer", "reviewer": DS}, fallbacks={"reviewer": ["ollama:house-writer"]})
+    issues = check_constraints(resolve_role("reviewer", app=a, catalog=catalog), app=a, catalog=catalog)
+    assert [i.code for i in issues] == ["models.constraint.family_unknown"]  # the primaries cannot be compared
+    known = app_cfg(roles={"writer": CLAUDE, "reviewer": DS}, fallbacks={"reviewer": [CLAUDE]})
+    issues = check_constraints(resolve_role("reviewer", app=known, catalog=catalog), app=known, catalog=catalog)
+    assert [(i.code, i.ref) for i in issues] == [("models.constraint.fallback_same_family", CLAUDE)]
+
+
 def test_unconstrained_and_unset_plans(catalog: ModelCatalog) -> None:
     a = app_cfg(roles={"orchestrator": DS})
     assert (

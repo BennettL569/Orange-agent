@@ -42,6 +42,7 @@ from orange_core.papers.review_schemas import (
     RigorVerdict,
     RigorVerdictDraft,
 )
+from orange_core.papers.visible import FIGURE_REASONS, blocking_pieces
 
 __all__ = [
     "AUTHOR_BLOCK",
@@ -62,6 +63,7 @@ __all__ = [
     "open_blockers",
     "personal_lines",
     "read_round",
+    "redact_personal",
     "render_response_md",
     "render_review_md",
     "resolve_ref",
@@ -188,6 +190,20 @@ def personal_lines(lines: Sequence[str], tokens: Iterable[str]) -> set[int]:
                 if m.end() > m.start():
                     hits.update(owner[m.start() : m.end()])
     return hits
+
+
+def redact_personal(text: str, tokens: Iterable[str]) -> str:
+    """``text`` with every line that carries one of ``tokens`` (:func:`personal_lines`) replaced by
+    :data:`AUTHOR_BLOCK`: for every prompt block built from the paper's sources (citing sentences,
+    claims, ledger names, the items, the title)."""
+    tokens = [x for x in tokens if x and str(x).strip()]
+    if not tokens or not text:
+        return text
+    lines = text.split("\n")
+    hits = personal_lines(lines, tokens)
+    if not hits:
+        return text
+    return "\n".join(AUTHOR_BLOCK if i in hits else line for i, line in enumerate(lines))
 
 
 # ============================================================================================
@@ -397,12 +413,16 @@ def check_items(
         found.append(_check("reviewer_failed" + suffix, "blocker", reviewer=str(f.get("role") or "-"),
                             error=str(f.get("error") or "unknown")))  # fmt: skip
     hidden = inputs.get("hidden") or {}
-    pieces = int(sum((hidden.get("pieces") or {}).values()))
+    by_reason = {str(k): int(v) for k, v in (hidden.get("pieces") or {}).items()}
+    pieces = blocking_pieces(by_reason)
+    figure = sum(n for reason, n in by_reason.items() if reason in FIGURE_REASONS)
     characters = int(sum((hidden.get("characters") or {}).values()))
     pages = ", ".join(str(p) for p in hidden.get("pages_affected") or [])
     if pieces:
-        reasons = ", ".join(sorted(hidden.get("pieces") or {}))
+        reasons = ", ".join(sorted(r for r in by_reason if r not in FIGURE_REASONS))
         found.append(_check("hidden_text" + suffix, "blocker", count=pieces, pages=pages or "-", reasons=reasons))
+    if figure:  # text a trimmed figure cuts off: in the PDF, but no sign of hiding on purpose
+        found.append(_check("clipped_figure", "minor", count=figure, pages=pages or "-"))
     if characters:
         found.append(_check("invisible_characters", "minor", count=characters))
     for c in inputs.get("citation_findings") or []:

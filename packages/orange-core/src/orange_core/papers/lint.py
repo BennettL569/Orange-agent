@@ -57,16 +57,30 @@ result number must not be able to use them. In strict mode
   subscripts, circled numbers, fractions, Roman numeral signs) are reported one by one;
 * a URL argument that is printed (``\url``, ``\nolinkurl``, ``\path``) and contains a digit is
   reported as a whole;
+* a *name* is glued to a letter TeX prints, not to the last letter of a control word: ``\relax95``
+  prints "95" (:func:`_printed_letter`);
 * an exempt number that prints *glued* to another digit, to a ``.`` and a digit, or to a value that
   prints a number (``\ov``, ``\ovn``, the ``\ref`` family) is reported: ``$9 5$`` and ``$9$.$5$``
   print "95" and "9.5" from two exempt integers, ``Table 95.\ref{x}`` and ``\ov{a}2019`` extend a
   printed number; so is a ``\ref`` / ``\ov`` that directly follows another one (``\ref{a}.\ref{b}``).
-  Glue: braces, ``$``, ``\(``, ``\)``, thin spaces (``\,`` ``\!`` ``\:`` ``\;`` ``\>``), font
-  switches (``\mathrm`` …) and, in math, white space; a ``,`` joins only in text without a space
-  and in math as ``{,}``.
+  Glue is everything that prints nothing between two digits: braces, ``$``, ``\(``, ``\)``, thin
+  spaces (``\,`` ``\!`` ``\:`` ``\;`` ``\>``), white space in math, format characters and combining
+  marks, wrappers that print only their argument (:data:`_FONT_GLUE`: ``\mathrm``, ``\ensuremath``,
+  ``\underline`` …), commands that print nothing (:data:`_SILENT`: ``\relax``, ``\null``, ``\/`` …; with
+  their arguments, :data:`_SILENT_ARGS`: ``\label{…}``, ``\hspace{0pt}``, ``\phantom{…}`` …), spacing
+  that may be zero (``\kern0pt``) and null delimiters (``\left.``); a ``,`` joins only in text without a
+  space and in math as ``{,}``. Next to an exempt number, a command that is not known to print a
+  visible mark that is no digit (:data:`_SEPARATORS`, display environments) counts as hiding
+  something and the number is reported (:func:`_kind_of`): a command the tables do not list never
+  opens a gap;
+* a reference that prints a bare counter value (``\ref``, ``\pageref`` …: :data:`_BARE_REFS`) is
+  exempt only after a reference word, like a typed integer ("Accuracy is \ref{x} percent" prints any
+  counter value).
 
 Commands that compute or print numbers from TeX state (``\the``, ``\numexpr``, ``\inteval``,
-``\setcounter`` …) are refused by ``drafting`` before this lint runs (:data:`NUMBER_COMMANDS`).
+``\setcounter``, every ``\the<counter>`` …) and definitions (``\newcommand`` & co., whose digits print
+far from where they are typed) are refused by ``drafting`` before this lint runs
+(:data:`NUMBER_COMMANDS`).
 """
 
 from __future__ import annotations
@@ -102,7 +116,7 @@ _REF_EN = (
     r"Steps?|Parts?|Items?|Listings?|Cases?|Stages?|Phases?|Footnotes?|Claims?|Conjectures?|Hypothes[ie]s|"
     r"Rows?|Columns?|Pages?|pp?\.|"
     r"section|sections|figure|figures|table|tables|equation|equations|chapter|appendix|algorithm|line|lines|"
-    r"theorem|lemma|step|steps|part|case|stage|phase|row|column"
+    r"theorem|lemma|step|steps|part|case|stage|phase|row|column|page|pages"
 )
 _REF_CJK = r"公式|定理|引理|推论|命题|定义|算法|附录|步骤|图|表|式|章|节|第"
 #: A cross-reference word right before the number. English words must start a word ("baseline 72.4"
@@ -123,7 +137,7 @@ _LIST_CONTINUES = re.compile(
     r"^(?:[\s~]|\\,)*(?:,|，|、|;|；|:|：|\.(?!\d)|。|\)|）|]|and\b|or\b|&|--|–|to\b|和|与|及|至|或|所示|中|$)"
 )
 _DIMEN_RE = re.compile(
-    r"\s*=?\s*[-+]?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:true\s*)?(?:pt|em|ex|cm|mm|in|bp|sp|pc|dd|cc|mu|px)\b"
+    r"\s*=?\s*[-+]?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:true\s*)?(?:pt|em|ex|cm|mm|in|bp|sp|pc|dd|cc|mu|px)"
     r"(?:\s+(?:plus|minus)\s*[-+]?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:fil+|pt|em|ex|cm|mm|in|bp|sp|pc|dd|cc|mu))*"
 )
 _COUNT_RE = re.compile(r"\s*=?\s*-?\s*\d+")
@@ -138,7 +152,8 @@ _PENALTIES = frozenset(
 _SKIP: dict[str, str] = {
     "ov": "m", "ovn": "m", "orangeraw": "m", "orangedisclosure": "",
     "label": "m", "ref": "m", "eqref": "m", "pageref": "m", "autoref": "m", "nameref": "m", "cref": "m",
-    "Cref": "m", "cpageref": "m", "Cpageref": "m", "vref": "m", "crefrange": "mm", "hyperref": "o",
+    "Cref": "m", "cpageref": "m", "Cpageref": "m", "vref": "m", "Vref": "m", "vpageref": "m",
+    "labelcref": "m", "labelcpageref": "m", "crefrange": "mm", "hyperref": "o",
     "hypertarget": "m", "hyperlink": "m",
     "cite": "oom", "citep": "oom", "citet": "oom", "parencite": "oom", "textcite": "oom", "autocite": "oom",
     "footcite": "oom", "citeauthor": "oom", "citeyear": "oom", "nocite": "m",
@@ -189,9 +204,10 @@ _ENV_SKIP: dict[str, str] = {
 #: Commands and primitives that compute numbers or print them from TeX state (registers, counters,
 #: expressions, character codes, ``\jobname`` …). A number they print never appears as digits in the
 #: source, so lint-numbers cannot see it: model-written text may not use them at all
-#: (``drafting.check_section``, group ``unsafe``). ``\the<counter>`` of the standard counters
-#: (``\thepage``, ``\thesection``) stays allowed — counters cannot be changed without
-#: ``\setcounter`` & co., which are refused.
+#: (``drafting.check_section``, group ``unsafe``), nor any ``\the<counter>`` (``\thepage``,
+#: ``\thefootnote``): counters advance as a side effect of allowed commands — ``\footnotemark``,
+#: ``\item``, equations, captions —, also invisibly (``\phantom{\footnotemark}``), so a counter can be
+#: made to hold any number without ``\setcounter``.
 NUMBER_COMMANDS: frozenset[str] = frozenset(
     {
         # TeX primitives that print or compute numbers
@@ -224,19 +240,111 @@ _PRINTED = frozenset(
         "cref",
         "Cref",
         "vref",
+        "Vref",
+        "vpageref",
+        "labelcref",
+        "labelcpageref",
         "cpageref",
         "Cpageref",
     }
 )
-#: Font and style switches that print nothing between two digits (``$9\mathrm{5}$``).
+#: Font and style switches and other wrappers that print their argument and nothing else between two
+#: digits (``$9\mathrm{5}$``, ``\ensuremath{9}\ensuremath{5}``, ``9\textsuperscript{5}``, ``9\bar{5}``):
+#: glue, and a group after them is their argument (strict mode).
 _FONT_GLUE = frozenset(
-    "mathrm mathbf mathit mathsf mathtt mathnormal boldsymbol bm textrm textbf textit textsf texttt "
-    "textup textnormal textsl emph mbox hbox text rm bf it sf tt displaystyle textstyle scriptstyle "
-    "scriptscriptstyle mathord".split()
+    "mathrm mathbf mathit mathsf mathtt mathnormal mathbb mathcal mathfrak mathscr mathds boldsymbol bm "
+    "textrm textbf textit textsf texttt textup textnormal textsl textsc textmd emph mbox hbox text rm bf it "
+    "sf tt sc sl md up displaystyle textstyle scriptstyle scriptscriptstyle mathord mathop mathbin mathrel "
+    "mathopen mathclose mathpunct mathinner ensuremath operatorname textsuperscript textsubscript smash "
+    "fbox boxed underline overline hat bar tilde vec dot ddot check breve acute grave widehat widetilde "
+    "overbrace underbrace rmfamily sffamily ttfamily bfseries mdseries itshape upshape slshape scshape "
+    "normalfont boldmath unboldmath tiny scriptsize footnotesize small normalsize large Large LARGE huge "
+    "Huge".split()
 )
+#: Commands that print nothing between two digits (strict mode: glue, ``\relax95.\relax3`` prints
+#: "95.3"): no-ops, grouping, breaks that need not happen, invisible struts, spacing that may be
+#: zero, paragraph-shape switches.
+_SILENT = frozenset(
+    "relax null empty protect leavevmode unskip ignorespaces nobreak allowbreak break noindent indent strut "
+    "mathstrut begingroup endgroup bgroup egroup nonumber notag xspace selectfont limits nolimits "
+    "displaylimits centering raggedright raggedleft space hfil hfill hss hfilneg thinspace negthinspace "
+    "medspace negmedspace thickspace negthickspace smallskip medskip bigskip nobreakdash".split()
+)
+#: Commands with arguments that print nothing (or only their last argument, which is then glue as
+#: well): name → argument spec as in :data:`_SKIP` (strict mode).
+_SILENT_ARGS: dict[str, str] = {
+    "label": "m", "index": "m", "glossary": "m", "hspace": "m", "vspace": "m", "addvspace": "m",
+    "phantom": "m", "hphantom": "m", "vphantom": "m", "color": "om", "textcolor": "om", "colorbox": "om",
+    "fcolorbox": "omm", "linebreak": "o", "nolinebreak": "o", "pagebreak": "o", "nopagebreak": "o",
+    "enlargethispage": "m", "setlength": "mm", "addtolength": "mm", "fontsize": "mm", "linespread": "m",
+    "hyperlink": "m", "hypertarget": "m", "href": "om", "raisebox": "moo", "makebox": "oo",
+    "framebox": "oo", "parbox": "Om", "resizebox": "mm", "scalebox": "m", "rotatebox": "om",
+    "marginpar": "om", "llap": "", "rlap": "", "clap": "", "mathllap": "", "mathrlap": "", "mathclap": "",
+}  # fmt: skip
+#: Commands that print a visible mark that is neither a digit nor a decimal sign (operators,
+#: relations, letters, delimiters, spaces, structure): an exempt number next to one is not glued to
+#: anything (strict mode). Any other command next to an exempt number counts as hiding something.
+_SEPARATORS = frozenset(
+    """
+    quad qquad enspace enskip ldots dots cdots vdots ddots textellipsis dotsc dotsb dotsm dotsi dotso
+    times cdot pm mp div ast star circ bullet diamond oplus ominus otimes oslash odot cup cap sqcup sqcap
+    vee wedge setminus wr uplus amalg dagger ddagger bigcirc triangleleft triangleright intercal
+    leq le geq ge neq ne equiv approx sim simeq cong propto ll gg prec succ preceq succeq subset supset
+    subseteq supseteq subsetneq supsetneq in ni notin mid nmid parallel perp models vdash dashv leqslant
+    geqslant lesssim gtrsim doteq asymp coloneqq eqqcolon triangleq approxeq colon
+    to gets mapsto rightarrow leftarrow leftrightarrow Rightarrow Leftarrow Leftrightarrow iff implies
+    impliedby longrightarrow longleftarrow longmapsto Longrightarrow Longleftarrow Longleftrightarrow
+    uparrow downarrow Uparrow Downarrow updownarrow nearrow searrow swarrow nwarrow hookrightarrow
+    hookleftarrow rightharpoonup leftharpoonup
+    sum prod coprod int iint iiint oint bigcup bigcap bigoplus bigotimes bigodot bigvee bigwedge bigsqcup
+    biguplus log ln lg exp sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth max min sup
+    inf lim liminf limsup arg det dim ker deg gcd hom Pr mod bmod pmod
+    frac dfrac tfrac cfrac binom dbinom tbinom sqrt over choose atop
+    alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi pi varpi
+    rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma
+    Upsilon Phi Psi Omega
+    infty partial nabla ell hbar imath jmath emptyset varnothing forall exists nexists neg lnot top bot
+    prime angle triangle square Box checkmark aleph Re Im wp
+    langle rangle lvert rvert lVert rVert vert Vert lfloor rfloor lceil rceil lbrace rbrace lbrack rbrack
+    backslash left right big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr bigm Bigm biggm
+    item par newline newpage clearpage section subsection subsubsection paragraph subparagraph caption
+    footnote footnotemark footnotetext todo hline toprule midrule bottomrule cmidrule cline addlinespace
+    multicolumn multirow includegraphics
+    S P dag ddag textbullet textendash textemdash textasciitilde textbar textbackslash textless textgreater
+    textdegree textpm texttimes textdiv copyright textregistered texttrademark pounds euro textquoteleft
+    textquoteright textquotedblleft textquotedblright LaTeX TeX LaTeXe LuaTeX LuaLaTeX XeTeX XeLaTeX
+    """.split()
+)
+#: Delimiter commands followed by ``.`` print the null delimiter (nothing): glue then.
+_DELIMITER_CMDS = frozenset(
+    "left right big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr bigm Bigm biggm".split()
+)
+#: Control symbols: thin spaces (glue), ``\/`` ``\-`` ``\*`` (print nothing unless a line breaks
+#: there) and the ones that print a visible character; any other one (accents ``\'``, ``\.`` …) hides
+#: what it applies to.
+_GLUE_SYMBOLS = frozenset("!,:;>")
+_SILENT_SYMBOLS = frozenset("/-*")
+_SEPARATOR_SYMBOLS = frozenset(" \\%&#$_{}|[]\t\n")
+#: Environments that start or end a display or a paragraph: nothing is glued across them. Any other
+#: environment (``tabular``, ``minipage``, ``math`` …) is an inline box: an exempt number next to it
+#: is reported (strict mode).
+_DISPLAY_ENVS = frozenset(
+    "equation equation* align align* gather gather* multline multline* flalign flalign* alignat alignat* "
+    "eqnarray eqnarray* displaymath center flushleft flushright figure figure* table table* itemize "
+    "enumerate description quote quotation verse abstract proof theorem lemma corollary proposition "
+    "definition remark example assumption conjecture claim observation fact hypothesis problem notation "
+    "algorithm algorithmic subequations list trivlist verbatim verbatim* lstlisting threeparttable "
+    "tablenotes wrapfigure subfigure subtable longtable".split()
+)
+#: References that print a bare counter value ("87"): in strict mode only after a reference word
+#: (``Table~\ref{…}``, ``page~\pageref{…}``, ``图~\ref{…}``), like a typed integer. ``\eqref`` prints
+#: its number in parentheses and ``\autoref`` / ``\cref`` print the name of what they refer to.
+_BARE_REFS = frozenset({"ref", "pageref", "vref", "Vref", "vpageref", "labelcref", "labelcpageref"})
 _LIST_ENVS = frozenset({"itemize", "enumerate", "description"})
 _CONTROL_WORD = re.compile(r"\\([A-Za-z]+)")
 _TABULAR_ENVS = frozenset({"tabular", "tabular*", "tabularx", "tabulary", "array", "longtable"})
+#: Characters that print nothing (format characters, combining marks: ``9\u200b5``).
+_INVISIBLE_CATEGORIES = frozenset({"Cf", "Mn", "Me"})
 
 Context = Literal["text", "math", "listing"]
 
@@ -288,6 +396,10 @@ class _Frame:
     env: str | None = None
     tag: bool = False  # inside \tag{…}: integers are equation numbers, other numbers are reported
     owner: str | None = None  # the command whose argument this group is (\frac, \mathrm …)
+    owner_start: int | None = None  # where that command starts
+
+
+_Owner = tuple[str | None, int | None]  # (command name, offset of its backslash)
 
 
 @dataclass
@@ -305,7 +417,11 @@ class _Scan:
     last_ref_plural: bool = False
     strict: bool = False  # model output (see the module docstring)
     printed_ends: set[int] = field(default_factory=set)  # ends of \ov / \ref … (strict mode)
-    closed_owner: dict[int, str | None] = field(default_factory=dict)  # end of a group → its owner
+    closed_owner: dict[int, _Owner] = field(default_factory=dict)  # end of a scanned group → its owner
+    open_owner: dict[int, _Owner] = field(default_factory=dict)  # offset of a group's "{" → its owner
+    spans: dict[int, tuple[int, str]] = field(default_factory=dict)
+    """End of every command the scan consumed (with its skipped arguments) → ``(start, name)``;
+    ``name`` is ``begin:<env>`` / ``end:<env>`` for environments, the character for control symbols."""
 
     @property
     def top(self) -> _Frame:
@@ -422,9 +538,12 @@ class _Scan:
         s = self.text
         prev = s[start - 1] if start > 0 else ""
         nxt = s[end] if end < len(s) else ""
-        if loose and (_latin_letter(prev) or prev == "_"):
+        # a name is glued to a letter TeX prints: in model text not to the end of a control word
+        # (``\relax95`` prints "95")
+        letter = _printed_letter if self.strict else _latin_letter_at
+        if loose and (letter(s, start - 1) or (prev == "_" and (not self.strict or letter(s, start - 2)))):
             return None
-        if loose and prev in "-‐" and start > 1 and _latin_letter(s[start - 2]):
+        if loose and prev in "-‐" and start > 1 and letter(s, start - 2):
             return None
         suffix = re.match(r"[A-Za-z]+", s[end : end + 8])
         if suffix:
@@ -436,107 +555,182 @@ class _Scan:
             return "text"
         if _YEAR_RE.fullmatch(tok) and nxt not in ("%", "×") and not s[end : end + 2].startswith("\\%"):
             return None
-        if loose:
-            base = max(0, start - 48)
-            ref = _REF_BEFORE.search(s, base, start)
-            if ref is not None and "," not in tok and _ref_word_ok(s, ref):
-                self.last_ref_end = end
-                word = ref.group("en") or ref.group("sec") or ""
-                self.last_ref_plural = word.rstrip(".").endswith("s") or word.startswith("§§")
-                return None
-        if self.last_ref_end >= 0 and self.last_ref_end < start and integer:
-            join = s[self.last_ref_end : start]
-            if _REF_JOIN.match(join) and (
-                not ("," in join or "，" in join)
-                or self.last_ref_plural
-                or _LIST_CONTINUES.match(s[end : end + 12])
-            ):
-                self.last_ref_end = end  # a further number of the same list ("Sections 3 and 4")
-                return None
+        if loose and "," not in tok and self._after_reference_word(start, end):
+            return None
+        if integer and self._continues_reference_list(start, end):
+            return None
         if prev == "(" and nxt == ")" and integer and 1 <= int(tok) <= 20:
             return None
         return "text"
 
+    def _after_reference_word(self, start: int, end: int) -> bool:
+        """A reference word (Section, Table, 图 …) stands right before ``start``; remembers the list."""
+        s = self.text
+        ref = _REF_BEFORE.search(s, max(0, start - 48), start)
+        if ref is None or not _ref_word_ok(s, ref):
+            return False
+        self.last_ref_end = end
+        word = ref.group("en") or ref.group("sec") or ""
+        self.last_ref_plural = word.rstrip(".").endswith("s") or word.startswith("§§")
+        return True
+
+    def _continues_reference_list(self, start: int, end: int) -> bool:
+        """``[start, end)`` is a further item of the reference list before it ("Sections 3 and 4")."""
+        s = self.text
+        if not 0 <= self.last_ref_end < start:
+            return False
+        join = s[self.last_ref_end : start]
+        if _REF_JOIN.match(join) and (
+            not ("," in join or "，" in join) or self.last_ref_plural or _LIST_CONTINUES.match(s[end : end + 12])
+        ):
+            self.last_ref_end = end
+            return True
+        return False
+
     # --- strict mode: numbers glued together ----------------------------------------------------
-    def _owner_at(self, i: int) -> str | None:
-        """The command whose argument the group opened at ``i`` is: the control word right before
-        it, or the owner of the group that closes right before it (``\\frac{1}{2}``)."""
+    def _owner_at(self, i: int) -> _Owner:
+        """The command whose argument the group opened at ``i`` is (with the offset of its backslash):
+        the control word right before it (also after its skipped arguments: ``\\textcolor{red}{5}``),
+        before an optional argument the scan read (``\\sqrt[3]{x}``), or the owner of the argument
+        that closes right before it (``\\frac{1}{2}``)."""
         s = self.text
         j = i - 1
         while j >= 0 and s[j] in " \t\n":
             j -= 1
         if j < 0:
-            return None
+            return None, None
+        span = self.spans.get(j + 1)
+        if span is not None:
+            start, name = span
+            return (None, None) if (not name[:1].isalpha() or ":" in name) else (name, start)
         if s[j] == "}":
-            return self.closed_owner.get(j + 1)
-        k = j
-        while k >= 0 and s[k].isascii() and s[k].isalpha():
-            k -= 1
-        if k < j and k >= 0 and s[k] == "\\" and not (k >= 1 and s[k - 1] == "\\"):
-            return s[k + 1 : j + 1]
-        return None
+            return self.closed_owner.get(j + 1, (None, None))
+        if s[j] == "]":
+            k = s.rfind("[", 0, j)
+            if k < 0 or "{" in s[k:j] or "}" in s[k:j]:
+                return None, None
+            return self._owner_at(k)
+        return None, None
 
-    def _boundary(self) -> bool:
-        """``}{`` after the current group separates two arguments of a command (``\\frac{1}{2}``
-        prints no "12"); between bare groups or font switches it is glue (``{9}{5}`` prints "95")."""
-        owner = self.top.owner if self.top.kind == "group" else None
-        return owner is not None and owner not in _FONT_GLUE
-
-    def _glue_forward(self, k: int, math: bool) -> tuple[int, bool]:
-        """First offset at or after ``k`` that is not glue (prints nothing between two digits), and
-        whether it is in math (``$``, ``\\(``, ``\\)`` switch; white space is glue in math only)."""
+    def _glue_forward(self, k: int, math: bool) -> tuple[int, bool, bool]:
+        """``(offset, math, hidden)``: the first offset at or after ``k`` that is not glue (prints
+        nothing between two digits); whether it is in math (``$``, ``\\(``, ``\\)`` switch; white space
+        is glue in math only); and whether the scan stopped at a command that may hide what it prints
+        (one that is neither glue nor a visible separator, :func:`_kind_of`)."""
         s, n = self.text, len(self.text)
-        closed = False
+        frames = [f for f in self.stack if f.kind == "group"]  # the groups the number is in
+        entered: list[str | None] = []  # groups opened during the scan (their owners)
+        closed: object = _NOTHING  # owner of the group that closed right before (``}{``)
+        wrapper: str | None = None  # a wrapper whose argument the next "{" is
         while k < n:
             ch = s[k]
             if ch == "}":
-                closed, k = True, k + 1
-            elif ch == "{":
-                if closed and self._boundary():
-                    return k, math
-                k += 1
-            elif ch == "$":
+                owner = entered.pop() if entered else (frames.pop().owner if frames else None)
+                closed, wrapper, k = owner, None, k + 1
+                continue
+            if ch == "{":
+                if closed is not _NOTHING and wrapper is None:
+                    kind = _kind_of(closed) if isinstance(closed, str) else "wrapper"
+                    if kind == "separator":
+                        return k, math, False  # the next argument of \frac{1}{2}
+                    if kind != "wrapper":
+                        return k, math, True  # \textcolor{red}{9}{5}
+                entered.append(wrapper)
+                closed, wrapper, k = _NOTHING, None, k + 1
+                continue
+            if ch == "$":
                 math, k = not math, k + 1
-            elif math and ch in " \t\n":
+                continue
+            if math and ch in " \t\n":
                 k += 1
-            elif ch == "\\" and k + 1 < n and s[k + 1] in "!,:;>()":
-                if s[k + 1] in "()":
-                    math = s[k + 1] == "("
-                k += 2
-            elif ch == "\\":
-                m = _CONTROL_WORD.match(s, k)
-                if m is None or m.group(1) not in _FONT_GLUE:
-                    return k, math
-                k = m.end()
-            else:
-                return k, math
-        return k, math
+                continue
+            if not ch.isascii() and unicodedata.category(ch) in _INVISIBLE_CATEGORIES:
+                k += 1
+                continue
+            if ch != "\\" or k + 1 >= n:
+                return k, math, False
+            closed = _NOTHING
+            c = s[k + 1]
+            if not (c.isascii() and c.isalpha()):
+                if c in "()":
+                    math, k = c == "(", k + 2
+                    continue
+                if c in _GLUE_SYMBOLS or c in _SILENT_SYMBOLS:
+                    k += 2
+                    continue
+                return k, math, c not in _SEPARATOR_SYMBOLS
+            m = _CONTROL_WORD.match(s, k)
+            assert m is not None
+            name, j = m.group(1), m.end()
+            kind = _kind_of(name)
+            if kind == "printed":
+                return k, math, False
+            if name in ("begin", "end"):
+                group = read_group(s, skip_space(s, j))
+                return k, math, group is None or group[0].strip() not in _DISPLAY_ENVS
+            if name in _DELIMITER_CMDS and s.startswith(".", skip_space(s, j)):
+                k = skip_space(s, j) + 1  # \left. \right.: the null delimiter prints nothing
+                continue
+            if kind == "wrapper":
+                wrapper, k = name, j
+                continue
+            if kind == "silent":
+                if j < n and s[j] == "*":
+                    j += 1
+                if name in _SILENT_ARGS:
+                    j = _skip_spec(s, j, _SILENT_ARGS[name])
+                elif name in _DIMEN_CMDS:
+                    dim = _DIMEN_RE.match(s, j)
+                    j = dim.end() if dim else j
+                elif name in _PENALTIES:
+                    count = _COUNT_RE.match(s, j)
+                    j = count.end() if count else j
+                k = j
+                continue
+            return k, math, kind == "hidden"
+        return k, math, False
 
     def _glue_backward(self, k: int, math: bool) -> tuple[int, bool]:
         """Smallest ``j <= k`` such that ``s[j:k]`` is glue only (it stops at the end of a printed
-        value), and whether ``s[j - 1]`` is in math."""
+        value), and whether ``s[j - 1]`` is in math. Every command before ``k`` was read already
+        (:attr:`spans`): glue, silent and unknown commands are skipped with their arguments (what they
+        print themselves is checked from the number before them), separators stop."""
         s = self.text
-        opened = False
         while k > 0:
             if k in self.printed_ends:
                 return k, math
-            ch = s[k - 1]
-            if ch == "{":
-                opened, k = True, k - 1
-            elif ch == "}":
-                if opened and self._boundary():
+            span = self.spans.get(k)
+            if span is not None:
+                start, name = span
+                if _kind_of(name) == "separator":
                     return k, math
-                k -= 1
-            elif ch == "$":
+                if name in ("(", ")"):
+                    math = name == ")"
+                k = start
+                continue
+            ch = s[k - 1]
+            if ch in "{}":
+                owner, start = (self.open_owner if ch == "{" else self.closed_owner).get(
+                    k - 1 if ch == "{" else k, (None, None)
+                )
+                kind = _kind_of(owner) if owner else "wrapper"
+                if kind == "separator":
+                    return k, math  # \frac{1}{2}
+                k = start if kind != "wrapper" and start is not None else k - 1
+                continue
+            if ch == "$":
                 math, k = not math, k - 1
-            elif math and ch in " \t\n":
+                continue
+            if math and ch in " \t\n":
                 k -= 1
-            elif k >= 2 and s[k - 2] == "\\" and ch in "!,:;>()" and not (k >= 3 and s[k - 3] == "\\"):
-                if ch in "()":
-                    math = ch == ")"
-                k -= 2
-            else:
-                return k, math
+                continue
+            if ch == "." and k - 1 in self.spans and self.spans[k - 1][1] in _DELIMITER_CMDS:
+                k = self.spans[k - 1][0]  # \left. \right.
+                continue
+            if not ch.isascii() and unicodedata.category(ch) in _INVISIBLE_CATEGORIES:
+                k -= 1
+                continue
+            return k, math
         return k, math
 
     def _printed_at(self, k: int) -> bool:
@@ -558,13 +752,15 @@ class _Scan:
     def _glued(self, start: int, end: int) -> bool:
         s = self.text
         here = self.top.mode == "math"
-        k, math = self._glue_forward(end, here)
+        k, math, hidden = self._glue_forward(end, here)
+        if hidden:
+            return True
         if k < len(s):
             if s[k].isdigit() or self._printed_at(k):
                 return True
             if self._joiner(k, math):
-                j, _ = self._glue_forward(k + 1, math)
-                if j < len(s) and (s[j].isdigit() or self._printed_at(j)):
+                j, _, hidden = self._glue_forward(k + 1, math)
+                if hidden or (j < len(s) and (s[j].isdigit() or self._printed_at(j))):
                     return True
         return self._glued_before(start, here)
 
@@ -579,16 +775,21 @@ class _Scan:
                 return True
         return False
 
-    def printed(self, start: int, end: int) -> None:
+    def printed(self, start: int, end: int, name: str) -> None:
         """A ``\\ov`` / ``\\ref`` … at ``[start, end)`` (strict mode): reported when it directly
-        follows another printed value (``\\ref{a}.\\ref{b}`` prints "3.2"); digits glued to it are
-        reported on their own."""
+        follows another printed value (``\\ref{a}.\\ref{b}`` prints "3.2"), and a reference that prints
+        a bare counter value (:data:`_BARE_REFS`) unless a reference word stands before it ("Accuracy
+        is \\ref{x} percent" prints any counter value as a result); digits glued to it are reported on
+        their own."""
         here = self.top.mode == "math"
         k, math = self._glue_backward(start, here)
         glued = k in self.printed_ends
         if not glued and k > 0 and self._joiner(k - 1, math):
             glued = self._glue_backward(k - 1, math)[0] in self.printed_ends
-        if glued:
+        bare = name in _BARE_REFS and not (
+            self._after_reference_word(start, end) or self._continues_reference_list(start, end)
+        )
+        if glued or bare:
             self.report(start, self.text[start:end], "math" if here else "text")
         self.printed_ends.add(end)
 
@@ -634,9 +835,14 @@ class _Scan:
                 elif self.pending == "tag":
                     mode, tag = "text", True
                 self.pending = None
+                owner, owner_start = self._owner_at(i)
+                self.open_owner[i] = (owner, owner_start)
                 self.stack.append(
-                    _Frame("group", mode, exempt=top.exempt, script=script, tag=tag, owner=self._owner_at(i))
-                )
+                    _Frame(
+                        "group", mode, exempt=top.exempt, script=script, tag=tag, owner=owner,
+                        owner_start=owner_start,
+                    )
+                )  # fmt: skip
                 i += 1
                 continue
             if ch == "#":  # a macro parameter (#1, ##1) is not a number
@@ -647,7 +853,8 @@ class _Scan:
                 continue
             if ch == "}":
                 if len(self.stack) > 1 and self.top.kind == "group":
-                    self.closed_owner[i + 1] = self.stack.pop().owner
+                    frame = self.stack.pop()
+                    self.closed_owner[i + 1] = (frame.owner, frame.owner_start)
                 i += 1
                 continue
             if ch == "$":
@@ -723,6 +930,22 @@ class _Scan:
             self.stack.append(_Frame("math", "math", exempt=self.top.exempt, closer=closer))
 
     def command(self, i: int) -> int:
+        """Read the command at ``i`` (with the arguments that are not scanned); records its span."""
+        end = self._command(i)
+        s = self.text
+        if end > i + 1:
+            m = _CONTROL_WORD.match(s, i)
+            if m is None:
+                name = s[i + 1]
+            elif m.group(1) in ("begin", "end"):
+                group = read_group(s, skip_space(s, m.end()))
+                name = f"{m.group(1)}:{group[0].strip() if group else ''}"
+            else:
+                name = m.group(1)
+            self.spans[end] = (i, name)
+        return end
+
+    def _command(self, i: int) -> int:
         s = self.text
         n = len(s)
         if i + 1 >= n:
@@ -793,7 +1016,7 @@ class _Scan:
         if name in _SKIP:
             end = self.skip_args(j, _SKIP[name], name)
             if self.strict and name in _PRINTED:
-                self.printed(i, end)
+                self.printed(i, end, name)
             return end
         if name in _PENALTIES:
             mm = _COUNT_RE.match(s, j)
@@ -878,6 +1101,84 @@ def _cjk(ch: str) -> bool:
 
 def _latin_letter(ch: str) -> bool:
     return bool(ch) and ch.isalpha() and ord(ch) < 0x2E80
+
+
+def _latin_letter_at(s: str, k: int) -> bool:
+    return k >= 0 and _latin_letter(s[k])
+
+
+def _active_backslash(s: str, k: int) -> bool:
+    """``s[k]`` is a backslash that starts a control sequence (not the second half of ``\\\\``)."""
+    n = 0
+    while k - n >= 0 and s[k - n] == "\\":
+        n += 1
+    return n % 2 == 1
+
+
+def _printed_letter(s: str, k: int) -> bool:
+    """``s[k]`` is a Latin letter that TeX prints: not part of the name of a control word (the ``x``
+    of ``\\relax95``, which prints "95")."""
+    if not _latin_letter_at(s, k):
+        return False
+    if not s[k].isascii():
+        return True  # control words are made of ASCII letters
+    j = k
+    while j >= 0 and s[j].isascii() and s[j].isalpha():
+        j -= 1
+    return not (j >= 0 and _active_backslash(s, j))
+
+
+#: No group closed right before (:meth:`_Scan._glue_forward`).
+_NOTHING = object()
+
+
+def _kind_of(name: str) -> str:
+    """What a command (or a control symbol, ``begin:<env>`` / ``end:<env>``) prints between two
+    digits (strict mode): ``printed`` (a value: :data:`_PRINTED`), ``wrapper`` (its argument:
+    :data:`_FONT_GLUE`), ``silent`` (nothing: :data:`_SILENT`, :data:`_SILENT_ARGS`, spacing that may be
+    zero, thin spaces), ``separator`` (a visible mark that is no digit: :data:`_SEPARATORS`, display
+    environments) or ``hidden`` — anything else, which may print nothing as well as digits from
+    elsewhere, so an exempt number next to it is reported."""
+    if name in _PRINTED:
+        return "printed"
+    if name.startswith(("begin:", "end:")):
+        return "separator" if name.split(":", 1)[1] in _DISPLAY_ENVS else "hidden"
+    if len(name) == 1 and not name.isalpha():
+        if name in _GLUE_SYMBOLS or name in _SILENT_SYMBOLS or name in ("(", ")"):
+            return "silent"
+        return "separator" if name in _SEPARATOR_SYMBOLS else "hidden"
+    if name in _FONT_GLUE:
+        return "wrapper"
+    if name in _SILENT or name in _SILENT_ARGS or name in _DIMEN_CMDS or name in _PENALTIES:
+        return "silent"
+    return "separator" if name in _SEPARATORS else "hidden"
+
+
+def _skip_spec(s: str, i: int, spec: str) -> int:
+    """End of the arguments ``spec`` (as in :data:`_SKIP`) of a command whose name ends at ``i``."""
+    for kind in spec:
+        j = skip_space(s, i)
+        if kind in "oO":
+            while j < len(s) and s[j] == "[":
+                group = read_group(s, j, "[")
+                if group is None:
+                    return j
+                i = group[1]
+                j = skip_space(s, i)
+                if kind == "o":
+                    break
+            continue
+        if j < len(s) and s[j] == "{":
+            group = read_group(s, j)
+            if group is None:
+                return j
+            i = group[1]
+        elif j < len(s) and s[j] == "\\":
+            m = re.compile(r"\\(?:[A-Za-z]+|.)").match(s, j)
+            i = m.end() if m else j + 1
+        elif j < len(s) and kind == "m":
+            i = j + 1  # a single character argument
+    return i
 
 
 def _suggest(number: str, values: Mapping[str, PaperValue]) -> str | None:

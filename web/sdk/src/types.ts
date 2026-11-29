@@ -1000,6 +1000,12 @@ export const PAPER_STATUSES = [
   'archived',
 ] as const;
 export type PaperStatus = (typeof PAPER_STATUSES)[number];
+/**
+ * Statuses in which a self-check (review job) can start: `PaperService.check_reviewable` refuses every
+ * other one with 409 `papers.invalid_transition` (a paper without sections yet — up to
+ * `outline_confirmed` —, a submittable, cancelled or archived one).
+ */
+export const REVIEWABLE_PAPER_STATUSES: readonly PaperStatus[] = ['drafting', 'built', 'revising', 'reviewing'];
 export type PaperType = 'empirical' | 'survey' | 'theory' | 'position';
 /** User actions of `POST …/papers/{pid}/mark` (`orange paper mark`). */
 export type PaperUserAction = 'confirm_outline' | 'mark_submittable' | 'reopen' | 'cancel' | 'resume' | 'archive' | 'restore';
@@ -1285,6 +1291,8 @@ export interface PaperSection {
   kind: 'section' | 'appendix';
   file: string;
   exists: boolean;
+  /** The file is a link (or leads outside the paper folder): Orange never follows it (`exists` false). */
+  link?: boolean;
   written_by_orange: boolean;
   bytes?: number | null;
   sha256?: string | null;
@@ -1374,11 +1382,11 @@ export interface ReviewItemResponse {
   reason?: string;
 }
 
-/** What the revision did to one section (`response.json`): `rejected` / `too_long` / `failed` leave it unchanged. */
+/** What the revision did to one section (`response.json`): `rejected` / `too_long` / `failed` / `personal_data` / `edited` leave it unchanged. */
 export interface ReviewSectionResponse {
   section: string;
   heading?: string;
-  status: 'revised' | 'unchanged' | 'failed' | 'rejected' | 'too_long';
+  status: 'revised' | 'unchanged' | 'failed' | 'rejected' | 'too_long' | 'personal_data' | 'edited';
   responses: ReviewItemResponse[];
   /** What the reviser asks the authors to do themselves. */
   notes?: string[];

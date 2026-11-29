@@ -48,7 +48,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from orange_core.errors import BudgetExceeded, OrangeError
+from orange_core.errors import BudgetExceeded, ConflictError, OrangeError
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
 from orange_core.explore.pipelines import LlmSpec, _cancel_job, _llm_step, _write_progress
@@ -56,14 +56,17 @@ from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature.library import Library
+from orange_core.papers import files as paper_files
 from orange_core.papers import review as rv
 from orange_core.papers.drafting import (
     check_section,
     clean_model_text,
+    definition_spans,
     raw_spans,
     section_body,
     settle_section,
 )
+from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.review_schemas import (
     CitationReviewDraft,
     MethodsReviewDraft,
@@ -74,6 +77,7 @@ from orange_core.papers.review_schemas import (
     SectionRevision,
 )
 from orange_core.papers.scaffold import section_file, section_title
+from orange_core.papers.visible import blocking_pieces
 from orange_core.papers.writing import (
     _Acc,
     _available_figures,
@@ -131,9 +135,68 @@ REVIEW_ACTIVITY_KEYS: tuple[str, ...] = (
 # ============================================================================================
 
 
-def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[str, Any]:
-    from orange_core.models.routing import check_constraints
+def _family_rule(s: ExploreServices, paper_id: str) -> dict[str, list[str]]:
+    """The families each reviewer role must not be served by: those of the configured ``writer`` and
+    ``section_writer`` and those of every model the AI-use ledger records for the paper's sections (the
+    models that wrote the text under review). Refused before anything is reviewed:
+    :class:`~orange_core.models.errors.FamilyConflict` when a reviewer's model shares one (also: the very
+    same model, whatever its family), :class:`~orange_core.models.errors.FamilyUnknown` when a family
+    that must be compared is unknown (declaring it in ``~/.orange/models.toml`` allows the model)."""
+    from orange_core.models.errors import FamilyConflict, FamilyUnknown
+    from orange_core.models.routing import check_constraints, same_model
+    from orange_core.runtime_api import ModelRef
 
+    written: list[tuple[str | None, ModelRef, str]] = []  # (family, model, role) of the sections' text
+    for entry in _papers(s).ai_use(paper_id):
+        if entry.target != "section":
+            continue
+        try:
+            ref = ModelRef.parse(entry.model)
+        except (ValueError, OrangeError):
+            continue  # "unknown" or a name typed by hand: nothing to compare
+        role = (entry.prompt_id or "").split(".", 1)[0] or "writer"
+        written.append((s.family_of(ref), ref, role))
+    avoid: set[str] = {f for f, _r, _role in written if f}
+    for other in ("writer", "section_writer"):
+        try:
+            plan = s.route(other)
+        except OrangeError:
+            continue
+        if plan.primary is not None and s.family_of(plan.primary):
+            avoid.add(str(s.family_of(plan.primary)))
+    out: dict[str, list[str]] = {}
+    for role in REVIEW_ROLES:
+        plan = s.route(role)
+        # raises FamilyConflict for a writer of the same family, or the same model
+        issues = check_constraints(plan, app=s.app_config, project=s.workspace.config, catalog=s.catalog)
+        assert plan.primary is not None
+        unknown = next((i for i in issues if i.code == "models.constraint.family_unknown"), None)
+        if unknown is not None:
+            missing = unknown.ref if s.family_of(plan.primary) is None else unknown.other_ref
+            raise FamilyUnknown(
+                f"the model family of {missing} is unknown: {role} cannot be checked against {unknown.other_role}",
+                details={"role": role, "model": plan.primary.ref, "other_role": unknown.other_role,
+                         "other_model": unknown.other_ref, "unknown": missing},
+            )  # fmt: skip
+        mine = s.family_of(plan.primary)
+        for family, ref, other_role in written:
+            if same_model(plan.primary, ref) or (mine is not None and family == mine):
+                raise FamilyConflict(
+                    f"{role} ({plan.primary.ref}) is of the family of {ref.ref}, which wrote the paper's text",
+                    details={"role": role, "other_role": other_role, "family": mine or family or ref.ref,
+                             "model": plan.primary.ref, "other_model": ref.ref, "source": "ai_use"},
+                )  # fmt: skip
+            if mine is None:
+                raise FamilyUnknown(
+                    f"the model family of {plan.primary.ref} is unknown: {role} cannot be checked against {ref.ref}",
+                    details={"role": role, "model": plan.primary.ref, "other_role": other_role,
+                             "other_model": ref.ref, "unknown": plan.primary.ref},
+                )  # fmt: skip
+        out[role] = sorted(avoid)
+    return out
+
+
+def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(params.paper_id)
     papers.read_toml(paper.id, actor=Actor.system("review"))  # records a hand edit of paper.toml
@@ -148,8 +211,9 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
     roles = list(REVIEW_ROLES) + (list(_REVISE_ROLES) if revise_blocked is None else [])
     for role in roles:  # a routing problem fails the job before anything is reviewed
         s.route(role).require_primary()
-    for role in REVIEW_ROLES:  # a reviewer of the writer's family would share its blind spots
-        check_constraints(s.route(role), app=s.app_config, project=s.workspace.config, catalog=s.catalog)
+    # a reviewer of the writer's family would share its blind spots: checked against the configured
+    # writers and the models that wrote the text; the calls are held to it too (fallbacks, served model)
+    family_rule = _family_rule(s, paper.id)
     if params.budget is not None:
         status = s.budget.status("job", job_id)
         if status.limit_source != "set":
@@ -185,6 +249,7 @@ def _r_settings(s: ExploreServices, params: ReviewParams, job_id: str) -> dict[s
         "timeout_s": params.timeout_s,
         "rounds": int(params.rounds or toml.review.max_rounds),
         "revise_blocked": revise_blocked,
+        "family_rule": family_rule,
     }
 
 
@@ -321,7 +386,7 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
     # claims of the confirmed outline
     claims: list[dict[str, Any]] = []
     try:
-        outline = json.loads((folder / "outline.json").read_text(encoding="utf-8")).get("outline") or {}
+        outline = json.loads(paper_files.read_text(folder, folder / "outline.json")).get("outline") or {}
         for c in outline.get("claims") or []:
             if isinstance(c, dict) and c.get("id"):
                 claims.append(
@@ -329,7 +394,7 @@ def _r_inputs(s: ExploreServices, st: dict[str, Any], visible: dict[str, Any]) -
                      "status": c.get("status"), "section": c.get("section"),
                      "support": [f"{x.get('kind')}:{x.get('ref')}" for x in c.get("support") or [] if isinstance(x, dict)]}
                 )  # fmt: skip
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, PaperFileLink):  # a linked outline.json is not read
         claims = []
     # rigor checklist: what the verification of the paper's points recorded
     rigor = []
@@ -535,7 +600,7 @@ def _r_record(
         "open_blockers": blockers,
         "dropped": len(rnd.dropped),
         "downgraded": int(rnd.stats.get("downgraded") or 0),
-        "hidden_pieces": int(sum((rnd.hidden_text.get("pieces") or {}).values())),
+        "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),  # clipped_figure apart
         "failed_reviewers": [k for k, v in rnd.reviewers.items() if v.get("status") == "failed"],
         "sources_sha256": rnd.sources_sha256,
         "pdf_sha256": rnd.pdf_sha256,
@@ -608,8 +673,9 @@ def _r_abort(s: ExploreServices, paper_id: str, job_id: str, idem: str) -> bool:
 def _r_revise_input(s: ExploreServices, st: dict[str, Any], name: str) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
-    try:
-        text = (papers.paper_dir(paper) / f"sections/{name}.tex").read_text(encoding="utf-8")
+    folder = papers.paper_dir(paper)
+    try:  # a linked section file is refused (papers.file_link): its content never reaches the reviser
+        text = paper_files.read_text(folder, folder / f"sections/{name}.tex", paper=paper.id)
     except (OSError, UnicodeDecodeError):
         text = ""
     scaffold = text == section_file(paper.id, name, st["language"])
@@ -620,7 +686,10 @@ def _r_revise_input(s: ExploreServices, st: dict[str, Any], name: str) -> dict[s
         "too_long": too_long,
         "chars": len(body),
         "file_sha256": _sha(text),
+        # what the save step compares the revision with: never the file it may already have written
+        "body_sha256": _sha(section_body(text).strip()),
         "author_raw": dict(raw_spans(text)),
+        "author_defs": dict(definition_spans(text)),  # the author's definitions a revision may keep
     }
 
 
@@ -637,7 +706,10 @@ def _r_save_revision(
 ) -> dict[str, Any]:
     """Save a revised section through the writing gates; map every item to its change. An unsafe
     revision is discarded (``rejected``: the section stays as it was); so is every revision of a
-    section too long to be shown whole (``too_long``)."""
+    section too long to be shown whole (``too_long``); a section that carries the authors' personal
+    data is not revised (``personal_data``); a section the authors edited after the input step read it is
+    kept as they wrote it (``edited``). Whether the revision changed the section is decided against the
+    text the input step read (``body_sha256``), so a re-executed step answers the same."""
     papers = _papers(s)
     lang = st["language"]
     heading = dict((n, h) for n, h in st["sections"]).get(name, name)
@@ -651,11 +723,13 @@ def _r_save_revision(
 
     if current.get("too_long"):
         return done({"status": "too_long", "responses": rv.settle_responses(models, [], changed=False)})
+    if (res.get("error") or {}).get("code") == "personal_data":
+        return done({"status": "personal_data", "responses": rv.settle_responses(models, [], changed=False)})
     output = res.get("output") or {}
     if res.get("error") or not output:
         return done({"status": "failed", "responses": rv.settle_responses(models, [], changed=False)})
     notes = [" ".join(str(n).split())[:500] for n in output.get("notes") or [] if str(n).strip()][:5]
-    ctx = _section_context(s, st, name, current.get("author_raw"))
+    ctx = _section_context(s, st, name, current.get("author_raw"), current.get("author_defs"))
     todos = _todos(lang)
     checked = settle_section(clean_model_text(str(output.get("body") or "")), ctx, todos)
     text = _compose(st, name, heading, checked.text, job_id)
@@ -664,11 +738,16 @@ def _r_save_revision(
         # stays as it was; nothing of the revision is saved
         return done({"status": "rejected", "responses": rv.settle_responses(models, [], changed=False),
                      "notes": notes, "neutralized": checked.neutralized})  # fmt: skip
-    try:
-        before = (folder / f"sections/{name}.tex").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        before = ""
-    changed = section_body(before).strip() != section_body(text).strip()
+    if current.get("body_sha256") is not None:
+        # against the section as the input step read it: a re-executed step (at least once, ARCHITECTURE
+        # §6) finds the file it already wrote, and that is no reason to call the revision "unchanged"
+        changed = _sha(section_body(text).strip()) != current["body_sha256"]
+    else:  # the input step of an older attempt recorded no body hash: the file it read
+        try:
+            before = paper_files.read_text(folder, folder / f"sections/{name}.tex")
+        except (OSError, UnicodeDecodeError):
+            before = ""
+        changed = section_body(before).strip() != section_body(text).strip()
     responses = rv.settle_responses(models, output.get("responses") or [], changed=changed)
     if not changed:
         return done({"status": "unchanged", "responses": responses, "notes": notes})
@@ -680,21 +759,28 @@ def _r_save_revision(
     raw_removed = _raw_removed(ctx, text)
     if raw_removed:
         note += f"; {raw_removed} number(s) the author asserted with \\orangeraw removed"
-    papers.write_section(
-        st["paper_id"],
-        name,
-        text,
-        actor=Actor.agent("section_writer"),
-        ai_use={
-            "model": res.get("model") or "unknown",
-            "prompt_id": prompt_id,
-            "prompt_version": version,
-            "action": "revised",
-            "note": note,
-        },
-        idem=idem,
-        job_id=job_id,
-    )
+    try:
+        papers.write_section(
+            st["paper_id"],
+            name,
+            text,
+            actor=Actor.agent("section_writer"),
+            ai_use={
+                "model": res.get("model") or "unknown",
+                "prompt_id": prompt_id,
+                "prompt_version": version,
+                "action": "revised",
+                "note": note,
+            },
+            idem=idem,
+            job_id=job_id,
+            # the file as the input step read it (a file that already holds this revision, written by
+            # an earlier execution of this step, is accepted too)
+            expected_sha256=current.get("file_sha256"),
+        )
+    except ConflictError:
+        # the authors edited the section while the reviser worked on it: their text is kept
+        return done({"status": "edited", "responses": rv.settle_responses(models, [], changed=False), "notes": notes})
     return done({
         "status": "revised",
         "responses": responses,
@@ -911,14 +997,19 @@ def _sections_list(st: dict[str, Any]) -> str:
     return "\n".join(f"- {n}: {h}" for n, h in sections) or "unknown (use null)"
 
 
-def reviewer_vars(st: dict[str, Any], inputs: dict[str, Any], visible: dict[str, Any], *, external: bool = False) -> dict[str, dict[str, Any]]:
-    """The prompt variables of both reviewers (``methods`` / ``citations``)."""
+def reviewer_vars(
+    st: dict[str, Any], inputs: dict[str, Any], visible: dict[str, Any], *, external: bool = False,
+    tokens: list[str] | tuple[str, ...] = (),
+) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """The prompt variables of both reviewers (``methods`` / ``citations``). ``tokens``: the authors'
+    personal data (:func:`author_tokens`): every line of every block that carries it reads
+    :data:`~orange_core.papers.review.AUTHOR_BLOCK` (the visible text is redacted already, line by line)."""
     text = fence(visible.get("numbered"), limit=TEXT_LIMIT)
     if visible.get("truncated"):
         text += "\n[the text is cut here: the rest of the paper is not shown]"
     paper = _paper_block(st, external=external)
     sections = _sections_list(st)
-    return {
+    out = {
         "methods": {
             "paper": paper, "sections": sections, "text": text, "values": _values_block(inputs),
             "raw": _raw_block(inputs), "claims": _claims_block(inputs), "rigor": _rigor_block(inputs),
@@ -928,6 +1019,43 @@ def reviewer_vars(st: dict[str, Any], inputs: dict[str, Any], visible: dict[str,
             "findings": _findings_block(inputs),
         },
     }  # fmt: skip
+    for group in out.values():
+        for key, value in group.items():
+            if key != "text" and isinstance(value, str):
+                group[key] = rv.redact_personal(value, tokens)
+    return out
+
+
+def _r_reviewer_vars(s: ExploreServices, st: dict[str, Any], inputs: dict[str, Any], visible: dict[str, Any]) -> dict[str, Any]:
+    """The reviewers' prompt variables with the authors' personal data removed from every block built
+    from the paper's sources: the citing sentences, the claims, the ledger's names, the title."""
+    toml = _papers(s).read_toml(st["paper_id"], sync=False)
+    return reviewer_vars(st, inputs, visible, tokens=author_tokens(toml))
+
+
+def _r_revise_vars(
+    s: ExploreServices, st: dict[str, Any], name: str, items: list[dict[str, Any]], evidence: dict[str, Any],
+    existing: str,
+) -> dict[str, Any]:  # fmt: skip
+    """The reviser's prompt variables, the authors' personal data removed from every block. A section
+    whose own body carries it is not revised (``personal``: the body cannot be shown redacted, the
+    revision would replace it): it is listed for the authors."""
+    tokens = author_tokens(_papers(s).read_toml(st["paper_id"], sync=False))
+    lines = existing.split("\n")
+    # as written and reduced to its words (``Ada~Lovelace``, ``Ada \\textsc{Lovelace}``)
+    if tokens and (rv.personal_lines(lines, tokens) or rv.personal_lines([_plain(x) for x in lines], tokens)):
+        return {"personal": True, "vars": None}
+    blocks = {
+        "paper": _paper_block(st),
+        "evidence": _evidence_block(evidence),
+        "references": _references_block(evidence),
+        "figures": _figures_block(st),
+        "items": _items_block(items),
+    }
+    out: dict[str, Any] = {key: rv.redact_personal(value, tokens) for key, value in blocks.items()}
+    out["section"] = name
+    out["current"] = fence(existing, limit=REVISE_LIMIT, empty="(empty)")
+    return {"personal": False, "vars": out}
 
 
 def _items_block(items: list[dict[str, Any]]) -> str:
@@ -1001,9 +1129,13 @@ class _ReviewRun(_WriteRun):
     async def llm(
         self, name: str, role: str, prompt_id: str, vars: dict[str, Any], output: type[BaseModel]
     ) -> dict[str, Any]:
+        rule = (self.acc.settings.get("family_rule") or {}).get(role)
         spec = LlmSpec(
             role=role, prompt_id=prompt_id, vars=vars, output_type=output, stage="review",
             idem=self.idem(name), job_id=self.job_id, language=self._language_for(role),
+            # a reviewer is never served by the writers' families (nor, then, by a family Orange does not
+            # know); with nothing to compare (no writer, no AI-written text) there is no rule
+            avoid_families=tuple(rule) if role in REVIEW_ROLES and rule else None,
         )  # fmt: skip
         return await self.step(name, _llm_step, self.s, spec)
 
@@ -1038,7 +1170,7 @@ async def _review_round(run: _ReviewRun, k: int, rounds_done: int) -> dict[str, 
     inputs = await run.step(f"{tag}:inputs", _r_inputs, s, st, visible)
     begun = await run.step(f"{tag}:begin", _r_begin, s, st, run.job_id, rounds_done, run.idem(tag, "begin"))
     round_no = int(begun["round"])
-    variables = reviewer_vars(st, inputs, visible)
+    variables = await run.step(f"{tag}:vars", _r_reviewer_vars, s, st, inputs, visible)
     await run.progress(f"{tag}:methods", "reviewing",
                        agents=[run.agent("methods_reviewer", "reviewing_methods", round=round_no)])  # fmt: skip
     methods = await run.llm(f"{tag}:methods", "methods_reviewer", "methods_reviewer.review", variables["methods"],
@@ -1069,12 +1201,6 @@ async def _revise_phase(run: _ReviewRun, last: dict[str, Any], evidence: dict[st
             by_section.setdefault(item["section"], []).append(item)
         else:
             unassigned.append(item["id"])
-    common = {
-        "paper": _paper_block(st),
-        "evidence": _evidence_block(evidence),
-        "references": _references_block(evidence),
-        "figures": _figures_block(st),
-    }
     results = []
     # an interrupted attempt of this job may have revised some sections already: their results stand
     before = await run.step(f"v{round_no}:before", _r_revised_before, s, st, run.job_id, round_no)
@@ -1087,15 +1213,18 @@ async def _revise_phase(run: _ReviewRun, last: dict[str, Any], evidence: dict[st
         heading = dict((n, h) for n, h in st["sections"]).get(name, name)
         await run.progress(tag, "revising", agents=[run.agent("section_writer", "revising_section", section=heading)])
         current = await run.step(f"{tag}:input", _r_revise_input, s, st, name)
+        res: dict[str, Any]
         if current.get("too_long"):  # shown cut, the revision would lose the rest of the section
-            res: dict[str, Any] = {"error": {"code": "too_long", "message": "the section is too long to revise"}}
+            res = {"error": {"code": "too_long", "message": "the section is too long to revise"}}
         else:
-            res = await run.llm(
-                f"{tag}:revise", "section_writer", "section_writer.revise",
-                {**common, "section": name, "items": _items_block(by_section[name]),
-                 "current": fence(current["existing"], limit=REVISE_LIMIT, empty="(empty)")},
-                SectionRevision,
-            )  # fmt: skip
+            prompt = await run.step(
+                f"{tag}:vars", _r_revise_vars, s, st, name, by_section[name], evidence, current["existing"]
+            )
+            if prompt["personal"]:  # the authors' personal data never goes to a model
+                res = {"error": {"code": "personal_data", "message": "the section carries the authors' personal data"}}
+            else:
+                res = await run.llm(f"{tag}:revise", "section_writer", "section_writer.revise", prompt["vars"],
+                                    SectionRevision)  # fmt: skip
         saved = await run.step(
             f"{tag}:save", _r_save_revision, s, st, name, by_section[name], res, current, run.job_id, round_no,
             run.idem(tag, "save"),

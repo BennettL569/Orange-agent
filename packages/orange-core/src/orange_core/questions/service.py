@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -488,6 +488,7 @@ class QuestionService:
         option_index: int | None = None,
         actor: Actor,
         expected_revision: int | None = None,
+        check: Callable[[Question, str, int | None], None] | None = None,
     ) -> Question:
         """Answer an open question.
 
@@ -500,6 +501,10 @@ class QuestionService:
           have no default.
         * Only user actors may answer blocking questions (:class:`AnswerForbidden`).
         * ``expected_revision`` mismatch → :class:`~orange_core.errors.ConflictError`.
+        * ``check(question, answer, option_index)`` is called with the answer as it would be stored,
+          inside the transaction, before anything is written: an error it raises refuses the answer and
+          the question stays open (the outline question of a writing job refuses a "confirm" of an
+          outline that cannot be confirmed: ``orange_core.papers.writing.check_outline_answer``).
         """
         if option_index is not None and (isinstance(option_index, bool) or not isinstance(option_index, int)):
             raise InvalidAnswer(
@@ -541,6 +546,8 @@ class QuestionService:
                 index = _match_option(text, q.options)
             if not text:
                 raise InvalidAnswer("the answer must not be empty", details={"question_id": q.id})
+            if check is not None:
+                check(q, text, index)
             self._ws.commit(
                 NewEvent(
                     type=qevents.QUESTION_ANSWERED,
