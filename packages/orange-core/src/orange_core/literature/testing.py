@@ -157,6 +157,24 @@ class CorpusSource:
         works = [w for _, _, w in scored[:limit]]
         return SourceSearch(source=self.name, works=works, query="fake-any:" + " ".join(terms), total=len(scored))
 
+    async def semantic_search(self, text: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:
+        """A stand-in for OpenAlex's semantic search: works sharing any word of ``text`` (longer than
+        three letters), most shared first. Recorded as ``semantic:<text>``."""
+        self.queries.append("semantic:" + text)
+        record_literature_call(self.name)
+        if self.error is not None:
+            raise self.error
+        wanted = {t for t in text.casefold().split() if len(t) > 3}
+        scored: list[tuple[int, int, Work]] = []
+        for w in self._visible():
+            words = set(" ".join([w.title, w.abstract or "", *w.topics]).casefold().split())
+            score = len(wanted & words)
+            if score and (year_from is None or w.year is None or w.year >= year_from):
+                scored.append((score, w.cited_by or 0, w))
+        scored.sort(key=lambda s: (-s[0], -s[1]))
+        works = [w for _, _, w in scored[:limit]]
+        return SourceSearch(source=self.name, works=works, query="fake-semantic:" + text, total=len(scored))
+
     async def get(self, scheme: KeyScheme, value: str) -> Work | None:
         self.queries.append(f"{scheme.value}:{value}")
         record_literature_call(self.name)

@@ -136,11 +136,15 @@ def verify_queries(card: dict[str, Any]) -> list[str]:
     )
 
 
-async def verify_literature(service: Any, card: dict[str, Any], *, limit: int, per_query: int) -> Any:
-    """The verify pipeline's literature lookup of a card (``NoveltyCandidates``)."""
+async def verify_literature(
+    service: Any, card: dict[str, Any], *, limit: int, per_query: int, seed_filter: Any = None
+) -> Any:
+    """The verify pipeline's literature lookup of a card (``NoveltyCandidates``; ``seed_filter``: which
+    works may seed its citation stage, novelty-fresh only)."""
     fn = _get("verify_literature")
     if fn is not None:
-        return await fn(service, card, limit=limit, per_query=per_query)
+        extra = {"seed_filter": seed_filter} if seed_filter is not None else {}
+        return await fn(service, card, limit=limit, per_query=per_query, **extra)
     return await cheap_novelty_candidates(
         service, verify_queries(card), per_query=per_query, limit=limit, metered_searches=METERED_SEARCHES
     )

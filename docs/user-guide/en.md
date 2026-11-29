@@ -493,7 +493,10 @@ orange point restore P0009
   to OpenAlex, Crossref and arXiv: several queries of 4 key terms of the title, problem, method and
   claimed delta, plus one query that accepts papers matching *any* of the 10 strongest of those
   keywords. It then follows OpenAlex's citation links of the best hits (only the papers' public ids are
-  sent) and finally ranks everything on your computer against the whole card. Agent points also use
+  sent) and finally ranks everything on your computer against the whole card. A paper whose record
+  carries no abstract cannot be compared that way: if its title contains every keyword of one of the
+  queries it keeps its place, otherwise it comes after the papers with an abstract, so the novelty check
+  can miss it. Agent points also use
   the explorer's own queries. For a point you added, the `literature_scout` model first suggests 2–4
   keyword queries in the field's usual vocabulary (one cheap model call; the model sees the card like
   every model Orange uses, the literature services only get the keywords); they are kept as the point's

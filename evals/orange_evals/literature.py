@@ -35,6 +35,18 @@ from orange_evals.httpfixtures import (
 __all__ = ["FIXTURES_DIR", "EvalLiterature", "LiteratureMode", "Privacy", "fixture_path", "open_literature"]
 
 FIXTURES_DIR = EVALS_DIR / "fixtures" / "http"
+
+
+class _FixtureFirstUsage(OpenAlexUsageStore):
+    """``--record-missing``: the fixture answers most OpenAlex requests, so the local credit gate of
+    :class:`~orange_core.literature.http.LiteratureHttp` (which refuses a request whose cost exceeds the
+    credits the last live response reported) must not refuse them — it runs before the transport and
+    would turn a fixture-held search into ``credits_exhausted`` once a few live calls used the budget
+    up, changing the run (and what it records) from then on. OpenAlex itself answers a live request
+    beyond the budget with 429, which :class:`RecordMissingTransport` does not add to the fixture."""
+
+    def remaining(self, *, account: str, now: datetime | None = None) -> int | None:
+        return None
 LiteratureMode = Literal["live", "record", "record-missing", "replay"]
 Privacy = Literal["keywords_only", "full"]
 
@@ -56,6 +68,7 @@ class EvalLiterature:
     client: httpx.AsyncClient
     store: FixtureStore | None = None
     transport: ReplayTransport | RecordingTransport | None = None
+    usage: OpenAlexUsageStore | None = None
     extra_header: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -95,7 +108,34 @@ class EvalLiterature:
                     f"{stamp}: {added} missing exchange(s) recorded live by evals/run.py --record-missing "
                     f"(orange_core {orange_core_version})",
                 ]
+                pending = {k: v for k, v in self.not_recorded.items() if k not in self.store.exchanges}
+                if pending:
+                    header["not_recorded"] = pending
+                else:
+                    header.pop("not_recorded", None)
                 self.store.save(header=header)
+
+    @property
+    def not_recorded(self) -> dict[str, str]:
+        """Requests the fixture's header declares it could not record (key → why, e.g. OpenAlex's daily
+        credits ran out): a replay misses them knowingly, and the report says so. Any other miss is a
+        broken fixture (``tests/test_runner.py``); ``--record-missing`` fetches them and clears the
+        declaration."""
+        value = (self.store.header.get("not_recorded") if self.store is not None else None) or {}
+        return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+    def notes(self) -> list[str]:
+        """Report notes about the replay (declared, unrecorded requests that it missed)."""
+        declared = self.not_recorded
+        hit = sorted({m for m in self.misses if m in declared})
+        if not hit:
+            return []
+        reasons = sorted({declared[k] for k in hit})
+        return [
+            f"{len(hit)} request(s) of this replay were never recorded ({'; '.join(reasons)}): the replay "
+            "answers them as unavailable, so their results are missing from the pool; record them with "
+            "evals/run.py --record-missing"
+        ]
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {"mode": self.mode, "privacy": self.privacy, "sources": list(SERVICES)}
@@ -104,10 +144,17 @@ class EvalLiterature:
             out["fixture_recorded"] = self.store.header.get("recorded")
             if self.mode in ("replay", "record-missing"):
                 out["fixture_digest"] = self.store.digest()
+                replaces = self.store.header.get("replaces")
+                if isinstance(replaces, dict) and replaces:
+                    # recordings this one replaces on purpose (digest → why): gates.compare_to_baseline
+                    out["fixture_replaces"] = {str(k): str(v) for k, v in replaces.items()}
         if isinstance(self.transport, RecordMissingTransport):
             out["recorded_missing"] = len(set(self.transport.recorded))
         if self.mode == "replay":
             out["fixture_misses"] = len(self.misses)
+            declared = self.not_recorded
+            out["fixture_misses_declared"] = len({m for m in self.misses if m in declared})
+            out["fixture_misses_undeclared"] = len({m for m in self.misses if m not in declared})
             if self.misses:
                 out["fixture_miss_keys"] = self.misses[:20]
             if isinstance(self.transport, ReplayTransport):
@@ -132,6 +179,7 @@ def open_literature(
     all of them)."""
     store: FixtureStore | None = None
     transport: ReplayTransport | RecordingTransport | None = None
+    usage: OpenAlexUsageStore | None = None
     path = fixture_path(set_name, privacy, fixtures_dir)
     if mode == "replay":
         if not path.exists():
@@ -151,6 +199,7 @@ def open_literature(
         store = FixtureStore.load(path)
         transport = RecordMissingTransport(store, sanitize=sanitize)
         limiters, sleep, retries = None, None, 3
+        usage = _FixtureFirstUsage(scratch / "openalex_usage.json")
     else:
         limiters, sleep, retries = None, None, 3
     client = httpx.AsyncClient(transport=transport, timeout=30.0, follow_redirects=True)
@@ -162,7 +211,7 @@ def open_literature(
         limiters=limiters,
         sleep=sleep,
         max_retries=retries,
-        usage_store=OpenAlexUsageStore(scratch / "openalex_usage.json"),
+        usage_store=usage or OpenAlexUsageStore(scratch / "openalex_usage.json"),
     )
     service = LiteratureService(
         http, LiteratureSettings(sources=list(sources or SERVICES), external_search=privacy)

@@ -65,7 +65,8 @@ Each round `r`:
 5. **Cheap novelty screen** per card: step = literature lookup with the card's queries
    (`pipelines.novelty_lookup`: an any-term query of the strongest of those keywords, the queries,
    OpenAlex citation-graph neighbours of the first hits by id, local BM25 ordering against the whole
-   card; keywords-only privacy mode respected, see `docs/dev/NOVELTY-RETRIEVAL.md`) → ≤ 10 unique
+   card — a record without abstract keeps its retrieval place only when its title covers a query;
+   keywords-only privacy mode respected, see `docs/dev/NOVELTY-RETRIEVAL.md`) → ≤ 10 unique
    works; step = `novelty_critic/screen`
    (prefer a model family different from the explorer's) returns
    `{n_score, refuted_by: key|None, closest: [{key, differences{problem,method,data,finding}}],
@@ -76,7 +77,9 @@ Each round `r`:
    N is capped at the critic's `n_score` (and 0 if refuted). Aggregate with
    `points.scoring.aggregate_judges` (disagreement > 1 ⇒ needs_human_review).
 7. **Create candidates** (`PointService.create_candidate`, idem `<job>:a<attempt>:r<round>:create:<card#>`) with
-   scores, `closest_work` as verified `WorkRef`s, provenance (models, prompt refs, queries).
+   scores, `closest_work` as verified `WorkRef`s, provenance (models, prompt refs, queries: the
+   card's own queries as sent — never the lookup's any-term query, its broadened retries or the
+   semantic search's text, which later verifications would re-send as all-terms keyword queries).
    Cards failing pre-gates are created then immediately archived as negative memory with reason
    (so they are never re-proposed).
 8. **Layer 2 — selection**: among all live candidates, rank by

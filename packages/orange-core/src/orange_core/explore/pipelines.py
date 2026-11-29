@@ -24,7 +24,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Awaitable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
@@ -66,6 +66,7 @@ from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature import (
     LiteratureCalls,
     LiteratureError,
+    Work,
     build_queries,
     cheap_novelty_candidates,
     count_literature_calls,
@@ -480,6 +481,7 @@ async def novelty_lookup(
     *,
     limit: int,
     per_query: int = CARD_PER_QUERY,
+    seed_filter: Callable[[Work], Awaitable[bool]] | None = None,
 ) -> NoveltyCandidates:
     """The novelty literature lookup of one card (an explore card's screen, a point's quick
     verification): one any-term query of the card's strongest terms (only words ``queries`` send
@@ -488,7 +490,8 @@ async def novelty_lookup(
     against the card (:func:`idea_fields`). OpenAlex receives the first :data:`METERED_SEARCHES`
     searches, the any-term query first. Only with ``[literature] external_search = "full"`` (never the
     default) OpenAlex also gets one semantic search of the card's title, problem and method (10 more
-    credits)."""
+    credits). ``seed_filter``: which works may seed the citation stage (default: the first hits; the
+    novelty-fresh eval admits only works published before its cutoff)."""
     wide = any_query(
         queries,
         title=card.get("title"),
@@ -506,6 +509,7 @@ async def novelty_lookup(
         any_queries=[wide] if wide else [],
         idea=idea_fields(card),
         citations=True,
+        seed_filter=seed_filter,
         semantic_text=_semantic_text(literature, card),
     )
 
@@ -554,12 +558,20 @@ def expansion_queries(output: dict[str, Any] | None) -> list[str]:
 
 
 async def verify_literature(
-    literature: Any, card: dict[str, Any], *, limit: int = VERIFY_WORKS, per_query: int = CARD_PER_QUERY
+    literature: Any,
+    card: dict[str, Any],
+    *,
+    limit: int = VERIFY_WORKS,
+    per_query: int = CARD_PER_QUERY,
+    seed_filter: Callable[[Work], Awaitable[bool]] | None = None,
 ) -> NoveltyCandidates:
     """The literature lookup of a point's quick verification (step ``<tag>:lit``):
     :func:`novelty_lookup` with :func:`verify_queries`. The evals (novelty-prior / novelty-fresh) call
-    this too, so they measure exactly this retrieval."""
-    return await novelty_lookup(literature, card, verify_queries(card), limit=limit, per_query=per_query)
+    this too, so they measure exactly this retrieval (``seed_filter``: see :func:`novelty_lookup`; the
+    pipeline never sets it)."""
+    return await novelty_lookup(
+        literature, card, verify_queries(card), limit=limit, per_query=per_query, seed_filter=seed_filter
+    )
 
 
 # Former module-private names (kept for older callers; the public names are the contract).

@@ -340,7 +340,9 @@ class RecordMissingTransport(RecordingTransport):
 
     For a run that adds a few new requests (a new lookup in a runner, a changed query) without
     re-sending everything else, e.g. the dblp keyword searches that cost ~2 minutes each. The
-    recorded exchanges stay as they were; the new ones are listed in ``recorded``."""
+    recorded exchanges stay as they were; the new ones are listed in ``recorded``. A 429 (rate limit,
+    OpenAlex's daily credits) is passed on but **not added**: it is no answer, only a gap the next
+    ``--record-missing`` run fills (a full ``--record`` keeps it, so a replay fails the same way)."""
 
     def __init__(
         self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None, *, sanitize: bool = True
@@ -352,7 +354,11 @@ class RecordMissingTransport(RecordingTransport):
         key = request_key(request.method, request.url)
         ex = self.store.exchanges.get(key)
         if ex is None or key in self.recorded:
-            return await super().handle_async_request(request)
+            response = await super().handle_async_request(request)
+            if response.status_code == 429 and ex is None:
+                self.store.exchanges.pop(key, None)
+                self.recorded = [k for k in self.recorded if k != key]
+            return response
         self.served.append(key)
         if ex.content_type == TRANSPORT_ERROR:
             raise httpx.ReadTimeout(

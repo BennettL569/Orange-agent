@@ -82,10 +82,21 @@ All notable changes to Orange are listed here. The format follows
   reviewer's cards — both development sets, not a held-out result; the offline gate (fixtures without
   abstracts) measures the retrieval order only: 0.2. A lookup costs ≤ 23 OpenAlex credits instead of 20.
 - Evals: the novelty-prior and novelty-fresh fixtures were re-recorded with OpenAlex (2026-11-29);
-  `summary.json` names the replayed recording of each literature set (`fixture_digest`), and the
-  baseline comparison no longer compares replays of different recordings (`baseline_not_compared`).
+  `summary.json` names the replayed recording of each literature set (`fixture_digest`). A
+  re-recorded set is still compared with its baseline; only a fixture whose header names the
+  recording it replaces (`replaces`) is a warning instead. novelty-fresh's fixture declares 6 OpenAlex
+  list calls it could not record yet (`not_recorded`; credits), reported in a note.
 
 ### Fixed
+
+- **Novelty lookup** (review of the change above): an agent point's search queries no longer include
+  the lookup's own any-term query or, with `external_search = "full"`, the semantic search's card
+  text (later verifications re-sent them as keyword queries); a work whose record has no abstract
+  keeps its retrieval place when its title contains every key term of a query, instead of always
+  falling behind the works with an abstract.
+- Evals: novelty-fresh no longer expands the citation graph from the source paper or from works
+  published after the cutoff; `evals/run.py --record-missing` no longer lets the local OpenAlex credit
+  gate refuse requests the fixture holds, and never adds a 429 to a fixture.
 
 - **Budget ledger after a crash**: a model request in flight when the server died, and a call
   re-executed because its step was not recorded, were billed by the provider but missing from the

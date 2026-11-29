@@ -20,8 +20,10 @@ against the retrieved works, and its output is sanitised like in the pipeline.
   (scripted terms say nothing about retrieval).
 * **novelty-fresh** — gated: ``false_refutation_rate`` (the critic sets ``refuted_by``, i.e. N = 0,
   for an idea that was new at its publication date). Retrieval is cut off before the publication
-  date: works are retrieved with a larger budget (the pipeline's depth per query, 30 merged), every
-  work published on or after the cutoff — and the source itself — is dropped, and the first 15
+  date: works are retrieved with a larger budget (the pipeline's depth per query, 30 merged), the
+  citation stage expands only from works known to be published before the cutoff (never from the
+  source: :meth:`FreshDating.may_seed`), every work published on or after the cutoff — and the source
+  itself — is dropped, and the first 15
   remaining works are shown to the critic (the size the verify pipeline uses). Publication dates come from the year, the
   arXiv id (month), the OpenAlex record and the Crossref record (posted / published dates; a DOI
   registered before the cutoff dates the work before it). A work that still cannot be placed is
@@ -115,16 +117,18 @@ async def retrieve(
     per_query: int,
     limit: int,
     expanded: list[str] | None = None,
+    seed_filter: Any = None,
 ) -> dict[str, Any]:
     """The verify pipeline's lookup for the item's card (``expanded``: the search-term expansion's
-    queries, which the pipeline puts where an explorer's queries go)."""
+    queries, which the pipeline puts where an explorer's queries go; ``seed_filter``: which works may
+    seed the citation stage — novelty-fresh's cutoff, :meth:`FreshDating.may_seed`)."""
     card = item.idea.as_card()
     if expanded:
         card["queries"] = list(expanded)
     queries = adapters.verify_queries(card)
     spy = _SearchSpy(lit.service)
     started = time.monotonic()
-    found = await adapters.verify_literature(spy, card, limit=limit, per_query=per_query)
+    found = await adapters.verify_literature(spy, card, limit=limit, per_query=per_query, seed_filter=seed_filter)
     return {
         "queries": queries,
         "outgoing": list(found.outgoing_queries),
@@ -380,6 +384,7 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
             "adapter_fallbacks": list(adapters.uses_fallback),
         }
     )
+    result.notes.extend(lit.notes())
     return finish(result, ctx, watch)
 
 
@@ -494,6 +499,32 @@ async def published_before(lit: EvalLiterature, work: Work, cutoff: date) -> boo
     return None
 
 
+class FreshDating:
+    """The publication-date cutoff of one novelty-fresh item, memoised per work (the seed filter and
+    the cutoff ask about the same works)."""
+
+    def __init__(self, lit: EvalLiterature, item: NoveltyFreshItem) -> None:
+        self.lit, self.item = lit, item
+        self._memo: dict[str, bool | None] = {}
+        self.seeds_offered = 0
+        self.seeds_refused = 0
+
+    async def before(self, work: Work) -> bool | None:
+        """:func:`published_before` the item's cutoff."""
+        if work.key not in self._memo:
+            self._memo[work.key] = await published_before(self.lit, work, self.item.published)
+        return self._memo[work.key]
+
+    async def may_seed(self, work: Work) -> bool:
+        """The citation stage expands only from works known to be published before the cutoff, never
+        from the source itself: at the idea's date neither the source nor later work existed, so their
+        reference lists and citing works must not shape the pool shown to the critic."""
+        self.seeds_offered += 1
+        ok = not is_source(work, self.item) and (await self.before(work)) is True
+        self.seeds_refused += not ok
+        return ok
+
+
 async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult:
     set_name = "novelty-fresh"
     watch = Stopwatch()
@@ -514,7 +545,10 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
     rows: list[dict[str, Any]] = []
     try:
         for n, item in enumerate(items, start=1):
-            got = await retrieve(lit, item, per_query=FRESH_PER_QUERY, limit=FRESH_POOL)
+            dating = FreshDating(lit, item)
+            got = await retrieve(
+                lit, item, per_query=FRESH_PER_QUERY, limit=FRESH_POOL, seed_filter=dating.may_seed
+            )
             kept: list[Work] = []
             dropped_after = dropped_source = 0
             undated: list[dict[str, Any]] = []
@@ -522,7 +556,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
                 if is_source(w, item):
                     dropped_source += 1
                     continue
-                before = await published_before(lit, w, item.published)
+                before = await dating.before(w)
                 if before is None:
                     undated.append({"key": w.key, "title": w.title, "year": w.year})
                 elif before:
@@ -541,6 +575,8 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
                 "source": item.source,
                 "cutoff": item.published.isoformat(),
                 "queries_sent": got["outgoing"],
+                "citation_lookups": got["citation_lookups"],
+                "citation_seeds_refused": dating.seeds_refused,
                 "query_errors": got["errors"],
                 "source_errors": got["source_errors"],
                 "retrieved": len(got["works"]),
@@ -609,6 +645,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
                 "pool": FRESH_POOL,
                 "shown": adapters.VERIFY_WORKS,
                 "cutoff": "strictly before the item's 'published' date",
+                "citation_seeds": "only works known to be published before the cutoff, never the source",
                 "dating": "year, arXiv id month, OpenAlex publication_date, Crossref posted/published "
                 "dates and DOI registration date",
                 "max_undated_share": MAX_UNDATED_SHARE,
@@ -618,6 +655,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
     )
     if ctx.runtime == "real" and lit.mode == "replay":
         result.notes.append(OFFLINE_CRITIC_NOTE)
+    result.notes.extend(lit.notes())
     result = finish(result, ctx, watch)
     if result.status == "ok" and undated_share is not None and undated_share > MAX_UNDATED_SHARE:
         result.status = "error"

@@ -22,6 +22,17 @@ Nothing is sent anywhere: it reads the metadata the services already returned.
   words do.
 
 CJK text is compared character bigram by bigram (no segmenter ships with Orange).
+
+**Works without an abstract** (:func:`has_abstract`: about a third of a live pool, e.g. Crossref-only
+records and publishers whose abstracts OpenAlex does not carry) cannot be judged against the card. A
+title-only score does not place them fairly either: the any-word services (Crossref) return exactly the
+records whose *titles* repeat the query words, often figure captions, reviews and other fields, so their
+titles outscore the readable works' titles (measured on the 2026-11-29 recordings,
+``docs/dev/NOVELTY-RETRIEVAL.md`` §3). :func:`permute_by_text` therefore keeps such a work in its
+*retrieval* place when its title alone contains every key term of one of the all-terms queries
+(:func:`title_covers`: the precision an all-terms engine requires, checked on this machine) — an exact
+or near-exact title match stays where plain fusion put it — and puts the others after the readable
+works, in retrieval order.
 """
 
 from __future__ import annotations
@@ -30,7 +41,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from itertools import pairwise
 from typing import Any
 
@@ -43,12 +54,14 @@ __all__ = [
     "BM25_K1",
     "FIELD_WEIGHTS",
     "MIN_ABSTRACT_WORDS",
+    "MIN_COVER_TERMS",
     "TITLE_REPEAT",
     "has_abstract",
     "idea_terms",
     "permute_by_text",
     "rerank",
     "score_works",
+    "title_covers",
     "work_terms",
 ]
 
@@ -166,18 +179,74 @@ def has_abstract(work: Work) -> bool:
     return len((work.abstract or "").split()) >= MIN_ABSTRACT_WORDS
 
 
-def permute_by_text(works: Sequence[Work], idea: Mapping[str, Any]) -> list[int]:
+#: An all-terms query needs at least this many key terms before a title that contains them all counts
+#: as a precise match (two common words in a title say little).
+MIN_COVER_TERMS = 3
+_TITLE_WORD_RE = re.compile(f"[0-9a-z{LATIN_EXT_CLASS}]+(?:-[0-9a-z{LATIN_EXT_CLASS}]+)*")
+
+
+def _cover_stem(word: str) -> str:
+    return light_stem(us_spelling(word))
+
+
+def _title_stems(title: str) -> set[str]:
+    out: set[str] = set()
+    for m in _TITLE_WORD_RE.finditer(unicodedata.normalize("NFKC", title or "").casefold()):
+        word = m.group(0)
+        out.add(_cover_stem(word))
+        if "-" in word:
+            out.update(_cover_stem(part) for part in word.split("-") if part)
+    return out
+
+
+def _query_terms(query: str) -> list[str]:
+    terms = []
+    for m in _TITLE_WORD_RE.finditer(unicodedata.normalize("NFKC", query or "").casefold()):
+        word = m.group(0)
+        if len(word) >= 2 and word not in _SKIP:
+            terms.append(word)
+    return list(dict.fromkeys(terms))
+
+
+def title_covers(title: str, query: str) -> bool:
+    """Does ``title`` contain every key term of the keyword query ``query`` (at least
+    :data:`MIN_COVER_TERMS` of them; stop words and generic filler ignored, plurals and British
+    spellings folded, a hyphenated term also matched by its parts)?"""
+    terms = _query_terms(query)
+    if len(terms) < MIN_COVER_TERMS:
+        return False
+    have = _title_stems(title)
+    return all(
+        _cover_stem(t) in have or ("-" in t and all(_cover_stem(p) in have for p in t.split("-") if p))
+        for t in terms
+    )
+
+
+def permute_by_text(
+    works: Sequence[Work], idea: Mapping[str, Any], *, keep_place: Collection[int] = ()
+) -> list[int]:
     """The local text order of ``works`` (given in retrieval order), as the position of each work in it:
-    the works whose record has an abstract (:func:`has_abstract`) first, best BM25 match with the card
-    first, then the works without one in retrieval order — a record that carries only a title cannot be
-    judged against the card (and the cut-off text of a recorded fixture, which has no abstracts, leaves
-    the retrieval order exactly as it is)."""
+    the works whose record has an abstract (:func:`has_abstract`), best BM25 match with the card first;
+    the works without one whose index is in ``keep_place`` (the caller's precise title matches,
+    :func:`title_covers`) at their retrieval index among them (an exact-title match answered first stays
+    first); then the other works without one, in retrieval order — a record that carries only a title
+    cannot be judged against the card (and the cut-off text of a recorded fixture, which has no
+    abstracts, leaves the retrieval order exactly as it is)."""
     readable = [i for i, w in enumerate(works) if has_abstract(w)]
     if not readable or not idea:
         return list(range(len(works)))
     scores = score_works([works[i] for i in readable], idea)
-    order = [readable[j] for j in sorted(range(len(readable)), key=lambda j: (-scores[j], j))]
-    taken = set(readable)
+    text_order = [readable[j] for j in sorted(range(len(readable)), key=lambda j: (-scores[j], j))]
+    anchored = sorted(i for i in set(keep_place) if 0 <= i < len(works) and not has_abstract(works[i]))
+    order: list[int] = []
+    next_anchor = 0
+    for i in text_order:
+        while next_anchor < len(anchored) and anchored[next_anchor] <= len(order):
+            order.append(anchored[next_anchor])
+            next_anchor += 1
+        order.append(i)
+    order += anchored[next_anchor:]
+    taken = set(order)
     order += [i for i in range(len(works)) if i not in taken]
     positions = [0] * len(works)
     for pos, i in enumerate(order):

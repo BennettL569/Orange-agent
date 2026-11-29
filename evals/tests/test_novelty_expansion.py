@@ -32,7 +32,13 @@ def _fake_literature(items: list[Any]) -> Any:
         return None
 
     return SimpleNamespace(
-        service=service, mode="live", describe=lambda: {"mode": "fake"}, aclose=aclose, misses=[], http=None
+        service=service,
+        mode="live",
+        describe=lambda: {"mode": "fake"},
+        notes=lambda: [],
+        aclose=aclose,
+        misses=[],
+        http=None,
     )
 
 

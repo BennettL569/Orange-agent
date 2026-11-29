@@ -51,6 +51,7 @@ def set_summary(r: SetResult, *, literature_mode: str, privacy: str, limit: int 
         "n_items": r.n_items,
         "items_digest": r.digest,
         "fixture_digest": (r.config.get("literature") or {}).get("fixture_digest") if uses_literature else None,
+        "fixture_replaces": (r.config.get("literature") or {}).get("fixture_replaces") if uses_literature else None,
         "metrics": r.metrics,
         "gates": r.gates,
         "notes": r.notes,

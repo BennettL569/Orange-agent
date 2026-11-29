@@ -31,7 +31,9 @@ containing *any* of them, relevance order — the cure for an all-terms-required
 because the paper says one term differently), the **citation-graph neighbours** of the first hits
 (OpenAlex ids only, :meth:`LiteratureService.citation_neighbours`), and a **local ordering** of the
 whole pool by its BM25 match with the full card (:mod:`~orange_core.literature.rerank`, on this
-machine): the searches gather candidates, the card orders them.
+machine): the searches gather candidates, the card orders them. A record without an abstract cannot be
+judged that way; it keeps its retrieval place when its title alone contains every key term of a query
+(a precise title match), and otherwise follows the readable works.
 
 Privacy: every query is built by :func:`~orange_core.literature.keywords.extract_keywords` — only
 keywords of the card leave the machine — and :meth:`LiteratureService.search` reduces them again in
@@ -54,7 +56,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -65,7 +67,7 @@ from orange_core.literature.errors import InvalidQuery, LiteratureError, Privacy
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.matching import group_duplicates
 from orange_core.literature.model import Work, merge_works
-from orange_core.literature.rerank import permute_by_text
+from orange_core.literature.rerank import has_abstract, permute_by_text, title_covers
 
 if TYPE_CHECKING:
     from orange_core.literature.service import LiteratureService
@@ -81,6 +83,7 @@ __all__ = [
     "METERED_MAX_WORKS",
     "METERED_SOURCES",
     "RRF_K",
+    "SEED_SCAN",
     "NoveltyCandidates",
     "QuerySet",
     "any_query",
@@ -103,6 +106,8 @@ ANY_QUERY_TERMS = 10
 ANY_DEPTH = 50
 #: Works of the first ranking whose citation-graph neighbours are added (``citations=True``).
 CITATION_SEEDS = 5
+#: With a ``seed_filter``, at most ``SEED_SCAN × citation_seeds`` works of the ranking are offered to it.
+SEED_SCAN = 3
 #: How much an occurrence in each card field counts towards a term's score.
 FIELD_WEIGHTS: Mapping[str, float] = {
     "keywords": 3.0,
@@ -452,8 +457,12 @@ class NoveltyCandidates(BaseModel):
     including queries whose services all failed afterwards and broadened retries — for the provenance
     log."""
     sent: dict[str, str] = Field(default_factory=dict)
-    """Query → what was sent for it (its privacy-reduced form), for the queries of the call that left
-    the machine — without the broadened retries (what a later lookup may reuse as the work's queries)."""
+    """Query → what was sent for it (its privacy-reduced form), for the normal (all-terms) queries of the
+    call that left the machine — what a later lookup may reuse as the work's own search queries. Not the
+    broadened retries, not the any-term queries (``any_queries``) and not the semantic search's text
+    (``semantic_query``): a later lookup would send those again as all-terms keyword queries."""
+    semantic_query: str | None = None
+    """What the semantic search sent (``external_search = "full"`` only), when it left the machine."""
     errors: dict[str, str] = Field(default_factory=dict)
     """Query → error code for queries that failed completely (a failed broadened retry is listed under
     the broadened query, see ``broadened``)."""
@@ -489,6 +498,7 @@ async def cheap_novelty_candidates(
     idea: Mapping[str, Any] | None = None,
     citations: bool = False,
     citation_seeds: int = CITATION_SEEDS,
+    seed_filter: Callable[[Work], Awaitable[bool]] | None = None,
     semantic_text: str | None = None,
 ) -> NoveltyCandidates:
     """Run every query (each source returns up to ``per_query`` works, metered ones
@@ -512,12 +522,16 @@ async def cheap_novelty_candidates(
 
     ``citations``: the first ``citation_seeds`` works of that ranking are expanded through OpenAlex's
     citation graph (:meth:`LiteratureService.citation_neighbours`, identifiers only); each neighbour list
-    is fused like one more answer list. ``idea`` (the card's fields): the merged pool is then ordered on
+    is fused like one more answer list. ``seed_filter`` (an eval that simulates an earlier date): only
+    works it accepts become seeds, the first ``citation_seeds`` of at most :data:`SEED_SCAN` ×
+    ``citation_seeds`` works offered in ranking order. ``idea`` (the card's fields): the merged pool is then ordered on
     this machine by its match with the whole card (:func:`~orange_core.literature.rerank.permute_by_text`:
-    BM25 over title and abstract) — the searches only gather candidates, they saw a few keywords; the
-    works whose record has no abstract follow in retrieval order (so a replay of recorded fixtures, which
-    carry no abstracts, keeps the retrieval order). ``scores`` stay the retrieval scores. Citations are
-    expanded from the re-ranked order."""
+    BM25 over title and abstract) — the searches only gather candidates, they saw a few keywords; a work
+    whose record has no abstract keeps its retrieval place when its title contains every key term of one
+    of ``query_set``'s queries (:func:`~orange_core.literature.rerank.title_covers`), the others follow
+    the readable works in retrieval order (so a replay of recorded fixtures, which carry no abstracts,
+    keeps the retrieval order). ``scores`` stay the retrieval scores. Citations are expanded from the
+    re-ranked order (``seed_filter``: only from works it accepts)."""
     queries = list(query_set.queries if isinstance(query_set, QuerySet) else query_set)
     per_query = max(1, int(per_query))
     k = float(rank_constant) if rank_constant is not None else float(RRF_K)
@@ -553,6 +567,13 @@ async def cheap_novelty_candidates(
             collected.append(work)
             found_by.append(label)
 
+    def note_sent(sent: str, label: str, match: str, retry: bool) -> None:
+        result.outgoing_queries.append(sent)
+        if match == "semantic":
+            result.semantic_query = result.semantic_query or sent
+        elif match == "all" and not retry:
+            result.sent.setdefault(label, sent)
+
     async def run(
         query: str, names: list[str] | None, label: str, *, retry: bool = False, match: str = "all"
     ) -> Any:
@@ -583,15 +604,11 @@ async def cheap_novelty_candidates(
             result.errors.setdefault(err_key, exc.code)
             sent = exc.details.get("outgoing_query") or service.outgoing_query(query)
             if sent:
-                result.outgoing_queries.append(str(sent))
-                if not retry:
-                    result.sent.setdefault(label, str(sent))
+                note_sent(str(sent), label, match, retry)
             return None
         if match != "semantic":
             spend(names)
-        result.outgoing_queries.append(res.outgoing_query)
-        if not retry:
-            result.sent.setdefault(label, res.outgoing_query)
+        note_sent(res.outgoing_query, label, match, retry)
         ranks: Mapping[str, Mapping[str, int]] = getattr(res, "ranks", None) or {}
         take(
             res.works,
@@ -629,21 +646,36 @@ async def cheap_novelty_candidates(
             result.broadened[query] = wider
             await run(wider, retry, query, retry=True)
 
-    ranked = _fuse(collected, contributions, first_answers, found_by, first_answers_first, idea, k)
+    ranked = _fuse(collected, contributions, first_answers, found_by, first_answers_first, idea, k, queries)
     if citations and ranked:
-        neighbours = await _citation_neighbours(service, [r[0] for r in ranked[: max(0, citation_seeds)]])
+        seeds = await _citation_seeds([r[0] for r in ranked], citation_seeds, seed_filter)
+        neighbours = await _citation_neighbours(service, seeds)
         if neighbours is not None:
             result.citation_lookups = [
                 f"{q.source}:{q.query}" + (f" ({q.error})" if q.error else "") for q in neighbours.requests
             ]
             for nl in neighbours.lists:
                 take(nl.works, f"citations:{nl.kind}", lambda w, i: {"openalex": i}, first=False)
-            ranked = _fuse(collected, contributions, first_answers, found_by, first_answers_first, idea, k)
+            ranked = _fuse(collected, contributions, first_answers, found_by, first_answers_first, idea, k, queries)
     for work, score, queries_hit in ranked[: max(0, limit)]:
         result.works.append(work)
         result.hits[work.key] = queries_hit
         result.scores[work.key] = round(score, 6)
     return result
+
+
+async def _citation_seeds(
+    ranked: list[Work], n: int, seed_filter: Callable[[Work], Awaitable[bool]] | None
+) -> list[Work]:
+    if seed_filter is None:
+        return ranked[: max(0, n)]
+    seeds: list[Work] = []
+    for work in ranked[: max(0, n) * SEED_SCAN]:
+        if len(seeds) >= n:
+            break
+        if await seed_filter(work):
+            seeds.append(work)
+    return seeds
 
 
 async def _citation_neighbours(service: Any, seeds: list[Work]) -> Any:
@@ -665,9 +697,11 @@ def _fuse(
     first_answers_first: bool,
     idea: Mapping[str, Any] | None,
     k: float,
+    queries: Sequence[str] = (),
 ) -> list[tuple[Work, float, list[str]]]:
     """Merged works best first, with their final score and the labels of the lists that found them
-    (see :func:`cheap_novelty_candidates`)."""
+    (see :func:`cheap_novelty_candidates`; ``queries``: the normal all-terms queries, whose precise title
+    matches keep their retrieval place when they have no abstract)."""
     ranked: list[tuple[bool, float, int, int, int, Work, list[str]]] = []
     for order, group in enumerate(group_duplicates(list(collected))):
         work = merge_works([collected[i] for i in group])
@@ -679,6 +713,12 @@ def _fuse(
     if not idea:
         return [(r[5], -r[1], r[6]) for r in ranked]
     # two stages: the searches gathered the candidates, the match with the whole card orders them
-    text_positions = permute_by_text([r[5] for r in ranked], idea)
+    works = [r[5] for r in ranked]
+    keep = [
+        pos
+        for pos, work in enumerate(works)
+        if not has_abstract(work) and any(title_covers(work.title, q) for q in queries)
+    ]
+    text_positions = permute_by_text(works, idea, keep_place=keep)
     order = sorted(range(len(ranked)), key=lambda pos: (text_positions[pos], pos))
     return [(ranked[pos][5], -ranked[pos][1], ranked[pos][6]) for pos in order]

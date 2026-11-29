@@ -12,6 +12,7 @@ from orange_core.literature.rerank import (
     permute_by_text,
     rerank,
     score_works,
+    title_covers,
 )
 
 CARD = {
@@ -74,6 +75,27 @@ def test_works_without_an_abstract_keep_the_retrieval_order_and_go_after_readabl
     # readable records first, by their match; a title-only record after them, in retrieval order
     positions = permute_by_text([TITLE_ONLY, OFF_TOPIC, ON_TOPIC], CARD)
     assert positions == [2, 1, 0]
+
+
+def test_title_covers_needs_every_key_term_of_a_query() -> None:
+    assert title_covers("Kelp Canopies from Synthetic-Aperture Radar: a survey", "kelp canopy radar")
+    assert title_covers("Mapping kelp canopy with SAR backscatter.", "kelp canopy backscatter")
+    assert title_covers("Fine tuning of kelp canopy maps", "kelp canopy fine-tuning")  # hyphen parts
+    assert not title_covers("Kelp canopy mapping", "kelp canopy radar")
+    assert not title_covers("Kelp canopy radar", "kelp radar")  # two key terms say too little
+    assert not title_covers("The radar of the kelp", "the kelp of radar")  # stop words do not count
+
+
+def test_a_precise_title_match_without_abstract_keeps_its_retrieval_place() -> None:
+    readable = [_work(i, f"Coastal study {i}", "kelp canopy radar backscatter " + FILLER) for i in range(1, 6)]
+    bare = _work(9, "Kelp canopy mapping from synthetic aperture radar backscatter")
+    works = [bare, *readable]  # retrieval order: the bare exact-title match first
+    positions = permute_by_text(works, CARD, keep_place=[0])
+    assert positions[0] == 0
+    # not kept: after every readable work, as before
+    assert permute_by_text(works, CARD)[0] == len(readable)
+    # a kept index of a readable work changes nothing (it is ordered by its text)
+    assert permute_by_text(works, CARD, keep_place=[1]) == permute_by_text(works, CARD)
 
 
 def test_empty_inputs() -> None:

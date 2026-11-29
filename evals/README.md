@@ -116,11 +116,17 @@ never a stale cache. LLM calls and cost per set come from the scratch workspaces
   finally failed live fails the same way offline.
 * **record-missing** (`--record-missing`) — the fixture answers what it already has; only the
   requests it lacks go live and are added (the header's `amended` list says when and how many).
-  For a runner that starts making a new lookup, without re-sending everything else.
+  For a runner that starts making a new lookup, without re-sending everything else. The local
+  OpenAlex credit gate does not apply (the fixture answers first; only OpenAlex's own 429 stops a live
+  request), and a 429 is never added: it stays a gap the next run fills.
 * **replay** (`--offline`) — no network; requests are answered from the fixture with zero retries.
   A request that is not in the fixture is a *fixture miss* (counted in the report; the source then
   fails like an unreachable service). The offline tests fail on any miss: if orange_core starts
-  sending different requests, re-record (or `--record-missing`).
+  sending different requests, re-record (or `--record-missing`). The one exception is a request the
+  fixture header declares it could not record (`"not_recorded": {"<key>": "<why>"}`, e.g. OpenAlex's
+  daily credits ran out): the replay misses it knowingly, the report adds a note, and the next
+  `--record-missing` run fetches it and removes the declaration. (2026-11-29: 6 OpenAlex list calls of
+  novelty-fresh, `docs/dev/NOVELTY-RETRIEVAL.md` §4.4.)
 
 Fixtures are sanitised before they are written: Crossref `abstract` and `reference`, OpenAlex
 `abstract_inverted_index` and arXiv `<summary>` are removed, HTML pages (bot walls) are reduced to a
@@ -198,7 +204,9 @@ information.
   lookup after the pipeline's search-term expansion of user-added points.
 * **novelty-fresh** — the same retrieval with a larger pool (20 per query, 30 merged), then a
   publication-date cutoff: works first published on/after the item's `published` date and the
-  source itself are dropped. Dates come from the year, the arXiv id's month, the OpenAlex
+  source itself are dropped. The citation stage of the lookup expands only from works known to be
+  published before the cutoff, never from the source (`runners.novelty.FreshDating`): at the idea's
+  date neither existed, so their references and citing works must not shape the pool. Dates come from the year, the arXiv id's month, the OpenAlex
   `publication_date` (`YYYY-01-01` means year only) and, for works still undated, the Crossref record
   (`posted` / `published-online` / `-print` / `issued` dates; a DOI registered before the cutoff
   dates the work before it). A work that still cannot be placed is dropped and counted
@@ -388,8 +396,8 @@ undated share 0.014).
 
 The fixtures `novelty-prior.keywords_only.jsonl` and `novelty-fresh.keywords_only.jsonl` were rebuilt
 on 2026-11-29 (with OpenAlex), and `summary.json` now names each replayed recording
-(`fixture_digest`): a set whose baseline replayed another recording, or does not say which, is listed
-under `baseline_not_compared` instead of being compared.
+(`fixture_digest`). A re-recorded set is still compared with its baseline (below), so the PR of this
+change reports novelty-prior 0.3 → 0.2 offline as a regression, to be accepted in its review.
 
 ## Reports
 
@@ -487,12 +495,15 @@ Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI �
   `summary.md` and the decision.
 * **What the harness compares** (`gates.compare_to_baseline`): a set is compared only when both
   runs used the same gold-set version, the same item sample (`items_digest`; `n_items` for older
-  summaries) and, for the literature sets, the same literature mode and privacy and — for a replay —
-  the same recording (`fixture_digest`, a content digest of the fixture's exchanges; a summary
-  without one is not comparable either); otherwise it is listed under `baseline_not_compared` (a
-  warning, never a failure). A change that re-records fixtures is therefore not compared offline:
-  its live numbers belong in the PR. LLM-dependent gates are never
-  compared when either run used the demo runtime.
+  summaries) and, for the literature sets, the same literature mode and privacy; otherwise it is
+  listed under `baseline_not_compared` (a warning, never a failure). **A re-recorded fixture is
+  compared like any other change** (every retrieval change needs new exchanges: skipping
+  re-recordings would exempt exactly the changes the gate is for), and so is a summary without a
+  `fixture_digest` (older harness). Only when the new fixture's header says which recording it
+  replaces — `"replaces": {"<fixture_digest of the baseline's recording>": "<why>"}`, written by hand
+  when re-recording — is the set a warning instead, naming the reason; a later amendment (another
+  digest) is compared again. Put the live numbers of such a change in the PR. LLM-dependent gates
+  are never compared when either run used the demo runtime.
 * **What this measures, and what not**: the rule-based gates (citation gate, retrieval recall@10)
   and the harness plumbing. **Under the demo runtime a prompt change is not evaluated** — the
   scripted outputs do not depend on prompt text, so the LLM metrics are plumbing checks; the PR's

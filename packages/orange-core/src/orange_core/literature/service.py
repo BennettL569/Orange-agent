@@ -743,8 +743,11 @@ class LiteratureService:
     ) -> SourceSearch:
         src = self._sources[name]
         if semantic:
-            assert isinstance(src, OpenAlexSource)
-            return await src.semantic_search(text, limit=limit, year_from=year_from)
+            semantic_search = getattr(src, "semantic_search", None)
+            if not callable(semantic_search):  # only OpenAlex (and the test corpus) has one
+                raise InvalidQuery("no semantic search on this source", details={"source": name})
+            found: SourceSearch = await semantic_search(text, limit=limit, year_from=year_from)
+            return found
         if match == "any":
             result: SourceSearch = await src.search_any(text.split(), limit=limit, year_from=year_from)  # type: ignore[attr-defined]
             return result

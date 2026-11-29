@@ -156,3 +156,36 @@ def test_expansion_queries_are_reduced_to_keywords() -> None:
     assert len(out) == 1  # the duplicate, the empty query and one of one-letter words (no keyword) are dropped
     assert all(len(q.split()) <= pipelines.EXPANSION_TERMS for q in out)
     assert pipelines.expansion_queries(None) == []
+
+
+async def test_an_exact_title_match_without_abstract_stays_in_the_verify_works() -> None:
+    """Crossref-only journal records and publishers whose abstracts OpenAlex lacks have no abstract: the
+    local ordering cannot judge them, but a precise title match (every key term of a query in its title)
+    keeps its retrieval place instead of falling behind every readable work (here: 20 readable
+    distractors that match the card's words better)."""
+    exact = Work(
+        ids=WorkIds(doi="10.1000/exact"),
+        title=CARD["title"],
+        year=2019,
+        sources_seen=["crossref"],
+    )
+    distractors = [
+        _work(
+            100 + i,
+            f"Kelp canopy radar backscatter survey {i}",
+            "Kelp canopy mapping from synthetic aperture radar backscatter of Sentinel-1 with a segmentation "
+            "network, Landsat labels and cloud-free scenes for coastal managers. " + FILLER,
+            cited=1000 - i,
+        )
+        for i in range(20)
+    ]
+    svc = FakeLiteratureService([exact, *distractors], LiteratureSection(sources=["openalex", "crossref"]))
+    found = await pipelines.verify_literature(svc, dict(CARD))
+    keys = [w.key for w in found.works]
+    assert len(keys) == pipelines.VERIFY_WORKS and sum(k != exact.key for k in keys) >= 14
+    assert exact.key in keys[: pipelines.VERIFY_WORKS]
+    # the same record under a title that covers no query is not kept (the documented limit)
+    vague = exact.model_copy(update={"title": "Notes on coastal observation"})
+    svc2 = FakeLiteratureService([vague, *distractors], LiteratureSection(sources=["openalex", "crossref"]))
+    found2 = await pipelines.verify_literature(svc2, {**CARD, "claimed_delta": CARD["claimed_delta"] + " coastal observation notes"})
+    assert vague.key not in [w.key for w in found2.works]
