@@ -178,7 +178,10 @@ jobs:
         run: |
           out="$RUNNER_TEMP/evals-provenance"
           rc=0  # the gate's exit code; the report is printed first
-          uv run --frozen python evals/run.py provenance --runtime demo --offline --out "$out" || rc=$?
+          # The scratch workspaces stay (under evals-scratch) so a failure can upload the PDFs.
+          export TMPDIR="$RUNNER_TEMP/evals-scratch"
+          mkdir -p "$TMPDIR"
+          uv run --frozen python evals/run.py provenance --runtime demo --offline --keep-scratch --out "$out" || rc=$?
           summary="$(find "$out" -name summary.json -print -quit)"
           # The report's provenance part, with the items the system got wrong and the numbers found.
           sed -n '/^## provenance/,$p' "$(dirname "$summary")/summary.md"
@@ -197,6 +200,19 @@ jobs:
               sys.exit(1)
           PY
           exit "$rc"
+
+      - name: Upload the provenance papers (on failure)
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provenance-papers-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/evals-scratch/**/papers/*/build/main.pdf
+            ${{ runner.temp }}/evals-scratch/**/papers/*/build/main.log
+            ${{ runner.temp }}/evals-scratch/**/papers/*/sections/*.tex
+            ${{ runner.temp }}/evals-provenance/**/summary.*
+          if-no-files-found: ignore
+          retention-days: 14
 
   web:
     name: web
