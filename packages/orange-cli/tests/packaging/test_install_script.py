@@ -437,3 +437,41 @@ def test_install_test_waits_for_the_jobs_it_started() -> None:
     assert '--job "$scan_job" --follow' in TEST_SCRIPT and '--job "$explore_job" --follow' in TEST_SCRIPT
     smoke = (REPO / "packaging" / "smoke_test.sh").read_text(encoding="utf-8")
     assert "--job J0001" not in smoke and '--job "$scan_job"' in smoke
+
+
+def test_captured_uv_output_is_never_coloured() -> None:
+    """With FORCE_COLOR set (CI does), uv wraps `tool dir` / `cache dir` paths and `tool list` names in ANSI
+    codes. Every uv call whose output a script reads must pass `--color never` (install-test.yml failed
+    on 2026-11-29: the tool environment's path came back as '\\x1b[36m…\\x1b[39m')."""
+    bad = []
+    for path, text in ((INSTALL_SH, SCRIPT), (REPO / "packaging" / "install_test.sh", TEST_SCRIPT)):
+        for n, line in enumerate(text.splitlines(), 1):
+            for capture in re.findall(r"\$\(\s*(\"\$UV\"|\"\$\{uv_cmd\[@\]\}\")([^)]*)\)", line):
+                if "--color never" not in capture[1]:
+                    bad.append(f"{path.name}:{n}: {line.strip()}")
+    assert not bad, "uv output read by a script must use --color never:\n" + "\n".join(bad)
+
+
+def test_install_with_force_color_finds_the_tool_bin_dir(tmp_path: Path) -> None:
+    """The fake uv colours its answers when FORCE_COLOR is set unless --color never is given."""
+    fake = tmp_path / "uv"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --color never "*) c="" ;; *) [ -n "$FORCE_COLOR" ] && c=1 ;; esac\n'
+        'if [ "$1" = "--color" ]; then shift 2; fi\n'
+        'if [ "$1 $2 $3" = "tool dir --bin" ]; then\n'
+        '  if [ -n "$c" ]; then printf "\\033[36m%s\\033[39m\\n" "$HOME/.local/bin"; else echo "$HOME/.local/bin"; fi\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FORCE_COLOR": "1"}
+    script = (
+        'UV="$1"; '
+        + next(line.strip() for line in SCRIPT.splitlines() if line.strip().startswith("bin_dir="))
+        + '; printf "%s" "$bin_dir"'
+    )
+    out = subprocess.run(
+        ["sh", "-c", script, "sh", str(fake)], capture_output=True, text=True, env=env, check=True
+    )
+    assert out.stdout == f"{tmp_path}/.local/bin"

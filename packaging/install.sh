@@ -462,13 +462,13 @@ find_uv
 if [ -z "$UV" ]; then
   install_uv
 else
-  uv_text="$("$UV" --version 2>/dev/null || echo uv)"
+  uv_text="$("$UV" --color never --version 2>/dev/null || echo uv)"
   info "Using ${UV} (${uv_text})" "使用 ${UV}（${uv_text}）"
 fi
 
 # Already installed? Leave it alone unless --force (this script never upgrades on its own).
 if [ "$dry_run" = 0 ] && "$UV" tool list 2>/dev/null | grep -q '^orange-cli '; then
-  current="$("$UV" tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
+  current="$("$UV" --color never tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
   if [ "$force" = 0 ]; then
     msg "Orange (${current}) is already installed. Nothing changed; run again with --force to reinstall or upgrade." \
       "Orange（${current}）已经安装，未做任何改动；如需重装或升级，请加 --force 重新运行。"
@@ -588,9 +588,9 @@ rememberable() { # rememberable URL -> URL, or nothing if it carries a user name
   printf '%s' "$1"
 }
 write_record() {
-  installed="$("$UV" tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
+  installed="$("$UV" --color never tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
   installed="${installed#v}"
-  uv_ver="$("$UV" --version 2>/dev/null | awk '{print $2}')"
+  uv_ver="$("$UV" --color never --version 2>/dev/null | awk '{print $2}')"
   rec_mirror="$mirror"
   if [ "$rec_mirror" = none ]; then rec_mirror=""; fi
   skipped=""
@@ -626,7 +626,7 @@ write_record || note "Could not write ${RECORD}; the mirror settings will not be
   "无法写入 ${RECORD}，镜像设置不会被记住。"
 
 # ------------------------------------------------------------------------------------ 3. next steps
-bin_dir="$("$UV" tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")"
+bin_dir="$("$UV" --color never tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")"
 on_path=0
 case ":$PATH:" in *":$bin_dir:"*) on_path=1 ;; esac
 

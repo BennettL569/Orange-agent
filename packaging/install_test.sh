@@ -273,8 +273,8 @@ fi
 
 uv_cmd=("$uv_bin")
 if [[ ! -x "$uv_bin" ]]; then uv_cmd=(false); fi
-tool_dir="$("${uv_cmd[@]}" tool dir 2>/dev/null || echo "$fake_home/.local/share/uv/tools")"
-cache_dir="$("${uv_cmd[@]}" cache dir 2>/dev/null || echo "")"
+tool_dir="$("${uv_cmd[@]}" --color never tool dir 2>/dev/null || echo "$fake_home/.local/share/uv/tools")"
+cache_dir="$("${uv_cmd[@]}" --color never cache dir 2>/dev/null || echo "")"
 tool_env="$tool_dir/orange-cli"
 if [[ -x "$tool_env/bin/python" ]]; then tool_python="$tool_env/bin/python"; fi
 
@@ -381,7 +381,7 @@ ok=1
 [[ -z "$failed_steps" ]] || ok=0
 [[ "$time_verdict" != fail && "$time_verdict" != unknown ]] || ok=0
 
-uv_version="$("${uv_cmd[@]}" --version 2>/dev/null || echo "?")"
+uv_version="$("${uv_cmd[@]}" --color never --version 2>/dev/null || echo "?")"
 orange_version="$(orange --version 2>/dev/null || echo "?")"
 python_used=""
 if [[ -n "$tool_python" ]]; then
