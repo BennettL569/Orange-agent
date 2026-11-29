@@ -738,7 +738,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Paper Pdf */
+        /**
+         * Paper Pdf
+         * @description The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response
+         *     would open the file again, after a build may have replaced it).
+         */
         get: operations["paper_pdf_api_workspaces__ws__papers__pid__pdf_get"];
         put?: never;
         post?: never;

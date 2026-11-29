@@ -29,6 +29,7 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test`, `… .github/scripts/install_report.py --self-test` (`check_all.sh` does not run the last two yet) | python | D12, §5.14 |
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
+| TeX compiles (every `needs_tex` / `uses_tex` test, none may skip) + provenance eval on built PDFs | `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live"`, `uv run --frozen python evals/run.py provenance --runtime demo --offline` (`check_all.sh` does not run it: with TeX installed its tests step compiles already) | tex (ubuntu) | §5.14 |
 | web install | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
 | web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
 | web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
@@ -46,6 +47,58 @@ after one repo-wide `ruff format` commit.
 * **`workflows/ci.yml`**: on push to `main`, every pull request and manual dispatch.
   * `python`: matrix `ubuntu-latest` + `macos-latest` (the two M1 platforms, §5.16). Python comes from
     `.python-version` (3.12) via uv. Uploads the license report as an artifact.
+  * `tex` (`tex (ubuntu-latest)`): the real TeX compiles. The `python` job installs no TeX, so there
+    every `needs_tex` test is skipped and every `uses_tex` test takes its branch without TeX (markers:
+    `orange_core.testing_tex`, `docs/dev/WRITING.md` §6). Before this job those compiles had only
+    ever run on the development Mac (TeX Live 2026). Steps:
+    1. checkout and setup-uv as in `python` (pinned, `persist-credentials: false`, uv cache keyed on
+       `uv.lock`);
+    2. TeX Live from the runner's Ubuntu archive, nothing cached (the packages as they are that day):
+       `apt-get install --no-install-recommends latexmk texlive-latex-base texlive-latex-recommended
+       texlive-latex-extra lmodern texlive-xetex texlive-luatex texlive-lang-chinese
+       texlive-bibtex-extra` (about 330 MB to download at most, from the noble package index). Why each:
+       `lmodern` is what `article-en` loads and only a *Recommends* of `texlive-base`; `texlive-xetex`
+       + `texlive-lang-chinese` (pulls `texlive-lang-cjk`: xeCJK) give ctex and the Fandol fonts of
+       `article-zh-cn`; `texlive-bibtex-extra` holds `gbt7714`, the Chinese template's BibTeX fallback;
+       `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
+       `texlive-latex-base`) cannot run the LuaLaTeX test. Not installed: biber (the Chinese template
+       then takes the `gbt7714` fallback, as on the development Mac, whose biber does not start), and
+       poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf);
+    3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex kpsewhich` are on `PATH`
+       and `kpsewhich` finds the template files (`lmodern.sty`, `natbib.sty`, `ctexart.cls`, the Fandol
+       fonts, `gbt7714.sty` …); it prints the versions and the TeX trees the recorder check accepts;
+    4. `luaotfload-tool --update`: the font name database is built here, not inside a test's 120 s
+       timeout;
+    5. `uv sync --all-packages --frozen`, then
+       `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live" -q -rs`:
+       only the marked tests (65 cases on 2026-11-29). `ORANGE_REQUIRE_TEX=1` makes a marked test whose
+       programs are missing fail, reports a marked test skipped for any other reason as failed, and
+       turns a test module skipped as a whole into a collection error; no test selected is pytest exit
+       code 5. So the job cannot pass by not compiling;
+    6. `uv run --frozen python evals/run.py provenance --runtime demo --offline`, then a check of its
+       `summary.json`: every paper built (`builds_ok` = `papers`, no `papers_failed`, `papers_unbuilt`,
+       `builds_without_tex`) and measured on its PDF (`printed_from_pdf` = `papers`). The harness
+       already fails on the `unsourced_numbers` gate.
+
+    `ubuntu-latest` is Ubuntu 24.04 with TeX Live 2023 today; it differs from TeX Live 2026 in ways the
+    tests take into account: `openin_any=p` is still honoured (absolute and `..` names are refused
+    before they are opened; the recorder tests run TeX with `openin_any=a`, WRITING.md §6), and the
+    Debian tree layout (`/usr/share/texlive`, `/usr/share/texmf`, `/var/lib/texmf`, `/etc/texmf`,
+    fonts in `/usr/share/fonts`) was read from the noble packages and needs no change of the recorder's
+    rules (WRITING.md §6). When GitHub moves `ubuntu-latest` to a newer Ubuntu, the job gets that
+    release's TeX Live; the packages keep their names.
+
+    **Not run yet.** Nothing has been pushed, so the job has not run on GitHub. On the development Mac
+    on 2026-11-29: its two check scripts (steps 3 and 6, taken from the YAML) and the test selection of
+    step 5 passed against TeX Live 2026; the apt steps were not run, because Docker Desktop is installed
+    there but its engine was not running, so no `ubuntu:24.04` container was available. To check the job
+    locally once Docker runs, mount a copy of the repository, never the original or the home folder
+    (`mkdir /tmp/orange-tex && git archive HEAD | tar -x -C /tmp/orange-tex`, plus uncommitted changes
+    if they are what you check), then in `docker run --rm -it -v /tmp/orange-tex:/src -w /src
+    ubuntu:24.04 bash`: `apt-get update && apt-get install -y --no-install-recommends ca-certificates
+    curl git` and the job's step 2 as root; then a non-root user like the runner's (`useradd -m runner`,
+    `chown -R runner /src`, so that file-permission tests behave as there), uv `UV_VERSION` for it
+    (`curl -LsSf https://astral.sh/uv/<UV_VERSION>/install.sh | sh`) and steps 3–6 as that user.
   * `web`: Node `NODE_VERSION` + pnpm from `"packageManager"` in `web/package.json` (12.18.0).
   * `eval-gate` (PRs only): runs when the PR touches `content/{prompts,skills,catalog,kb-venues}/`,
     `orange_core/prompts.py`, `orange_core/points/scoring.py`, `orange_core/models/{presets,roles,routing,catalog}.py`,
@@ -267,7 +320,8 @@ differ. `check_all.sh` reads them from `ci.yml` and prints a note when your loca
 Required status checks (`python (ubuntu-latest)`, `python (macos-latest)`, `web`,
 `regression gate (§5.14)`) must be set in the GitHub branch-protection settings; a workflow file can't
 enforce them. The regression gate can be required from day one: it passes on PRs that don't touch
-gated files and on PRs that leave the eval results as they are on `main`.
+gated files and on PRs that leave the eval results as they are on `main`. Add `tex (ubuntu-latest)`
+once its first run on GitHub is green (it has not run yet, §2).
 
 ## 3. License policy (D12, D1′)
 
@@ -460,6 +514,11 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 * A hard per-run cost cap: `evals/run.py` has no cost limit, so the budget guard decides only whether
   a run starts. An option that stops a run at a given spend belongs to the eval harness (evals
   owner).
+* TeX paths no CI job compiles: biber (the Chinese template's first choice, `biblatex-gb7714-2015`; the
+  `tex` job installs no biber and the development Mac's does not start, so only the `gbt7714`
+  fallback is compiled anywhere), TeX on macOS (only the development Mac; the `python (macos-latest)`
+  job installs none), the Docker and Tectonic engines (argv only, WRITING.md §6), and LuaLaTeX paper
+  builds (no template uses it; one engine-level test).
 * Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
   (it is compared with the last default-branch run), or run the small sample by hand
   (`evals/README.md`).

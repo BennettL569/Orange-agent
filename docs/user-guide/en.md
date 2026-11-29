@@ -873,11 +873,17 @@ orange paper mark W1 submittable                # only when every check passes
   `disclosure.tex` are generated: they say so in their first line and are rewritten. `build/` stays
   out of git.
 - **No links in the paper folder.** If a file of the paper — `outline.md`, a section, a generated
-  file — is a symbolic link (a cloned or shared repository keeps them), or a folder of the paper leads
-  outside it, Orange neither reads nor writes through it: it says "… is a link" and stops (the writing
-  job refuses to start), so a link can never hand another file of yours to a model or let Orange
-  overwrite a file elsewhere. Replace the link with the file itself. The web marks such a section
-  "A link: not read".
+  file, `ai-use.jsonl` — is a symbolic link (a cloned or shared repository keeps them), or a folder of
+  the paper leads outside it, Orange neither reads nor writes through it: it says "… is a link" and
+  stops (the writing job refuses to start), so a link can never hand another file of yours to a model
+  or let Orange overwrite a file elsewhere. Replace the link with the file itself. The web marks such
+  a section "A link: not read". The folders Orange fills itself — `reviews/` (the self-check rounds)
+  and `reports/` (the job reports) — may not be links at all, not even to another folder of the paper:
+  a writing or self-check job refuses to start, and a self-check round or report is never written
+  into or read from such a folder (the paper then shows no self-check rounds). The build follows the
+  same rule: a section, or a file a section `\input`s, that is a link is an error of the build ("… is
+  a link"), even when it points to another file of the paper — the same files the writing job and the
+  section view refuse.
 - **The outline comes first.** `paper new` writes `outline.md` as a template (headings and
   placeholders). `confirm-outline` refuses the file while it is empty or still that template: fill it in
   first, or let the writing job propose one (15.2).
@@ -907,11 +913,20 @@ orange paper mark W1 submittable                # only when every check passes
   to the usual ones (`figure`, `table`, `tabular`, `itemize`, `equation`, `align`, `theorem` …), ones
   your template lists in `template.toml` (`environments`) and ones you define with `\newenvironment`
   or `\newtheorem`. LaTeX then runs without shell escape, with a time limit (`--timeout`, default
-  180 s), and Orange checks afterwards which files TeX read and wrote in every pass: anything outside
-  the build folder and the TeX installation stops the build and deletes its files. Orange uses TeX
+  180 s), and Orange checks which files TeX read and wrote in every pass, and — before they run —
+  which files BibTeX, biber and the PDF converter of XeLaTeX (xdvipdfmx) would read: anything outside
+  the build folder and the TeX installation stops the build and deletes its files, and so does a
+  record of a pass that Orange cannot check. Orange uses TeX
   Live on this computer, else a TeX Live Docker image you pulled yourself (Orange never downloads
   it). Tectonic is recognized but not used: it cannot show which files it read. Errors and warnings
-  are shown with file and line.
+  are shown with file and line. On Ubuntu or Debian these packages are enough (the set Orange's own
+  tests compile with): `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`,
+  and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`.
+- **The same sources give the same PDF.** Building unchanged sources again gives a byte-identical
+  `build/main.pdf`, so a writing or self-check job that has to repeat a build (after a crash, say)
+  still serves and reviews the PDF it recorded. For that, TeX takes every date from the time the paper
+  project was created, not from the clock: the PDF's creation date is that time, and `\today` in a
+  section prints the day the paper was created. If a section should show another date, write it out.
 - **AI-use statement.** Orange writes a statement in the paper's language from its AI-use ledger
   (`ai-use.jsonl`) and puts it where the target venue asks: a section before the references, the
   acknowledgements, your method section (write `\orangedisclosure` there, in any section), and

@@ -23,6 +23,7 @@ def _summary(out: Path) -> dict:
     return json.loads((run / "summary.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.uses_tex("xelatex")
 def test_cli_demo_llm_sets_report_info_gates(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out = tmp_path / "results"
     code = cli.main(

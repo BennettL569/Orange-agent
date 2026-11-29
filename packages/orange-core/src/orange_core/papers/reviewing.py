@@ -44,6 +44,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
@@ -95,6 +96,7 @@ from orange_core.papers.writing import (
     _w_build,
     _w_checks,
     _w_evidence,
+    _write_report,
     _WriteRun,
     fence,
 )
@@ -273,7 +275,7 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
     if last is not None:
         papers = _papers(s)
         folder = papers.paper_dir(papers.get(st["paper_id"]))
-        last = {**last, "revised": (rv.round_dir(folder, int(last["round"])) / rv.RESPONSE_FILE).is_file()}
+        last = {**last, "revised": rv.round_has(folder, int(last["round"]), rv.RESPONSE_FILE)}
         rnd = rv.read_round(folder, int(last["round"]))
         last["items"] = [i.model_dump(mode="json") for i in rnd.items] if rnd is not None else []
     return {"done": len(rounds), "rounds": [int(r["round"]) for r in rounds], "last": last}
@@ -304,7 +306,7 @@ def _r_visible(s: ExploreServices, st: dict[str, Any]) -> dict[str, Any]:
 
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
-    visible = extract_visible_text(papers.pdf_path(paper.id))
+    visible = extract_visible_text(papers.pdf_bytes(paper.id))  # the bytes whose hash was checked
     lines = visible.lines()
     # the authors' personal data never goes to a model (the title block typesets it)
     personal = rv.personal_lines([line for _p, line in lines], author_tokens(papers.read_toml(paper.id, sync=False)))
@@ -558,19 +560,33 @@ def settle_round(
     )
 
 
-def write_round_files(folder: Any, rnd: ReviewRound, visible: dict[str, Any], locale: str, title: str = "") -> str:
+def write_round_files(
+    folder: Path,
+    rnd: ReviewRound,
+    visible: dict[str, Any],
+    locale: str,
+    title: str = "",
+    *,
+    root: Path | None = None,
+    paper: str | None = None,
+) -> str:
     """Write ``review.json``, ``review.md``, ``visible-text.txt`` and ``hidden-text.json`` into
-    ``folder`` (atomically, each); returns the Markdown."""
-    from orange_core.explore.direction import atomic_write_text
-
-    folder.mkdir(parents=True, exist_ok=True)
+    ``folder`` (each atomically and ``fsync``-ed, never through a link: :mod:`~orange_core.papers.files`);
+    returns the Markdown. ``root`` is the folder the files must stay in — the paper folder of a review
+    job (``folder`` is its ``reviews/round-<N>/``; a ``reviews/`` or ``round-<N>/`` that is a link is
+    refused, ``papers.file_link``, before anything is written), by default ``folder`` itself (the results
+    folder of an external review)."""
+    root = folder if root is None else root
+    paper_files.check_folder(root, folder, paper=paper)
     markdown = rv.render_review_md(rnd, locale, title=title)
-    atomic_write_text(folder / rv.ROUND_FILE, json.dumps(rnd.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n")
-    atomic_write_text(folder / rv.ROUND_MD, markdown)
-    atomic_write_text(folder / rv.TEXT_FILE, str(visible.get("numbered") or "") + "\n")
-    atomic_write_text(
-        folder / rv.HIDDEN_FILE, json.dumps(visible.get("report") or {}, ensure_ascii=False, indent=2) + "\n"
-    )
+    files = {
+        rv.ROUND_FILE: json.dumps(rnd.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        rv.ROUND_MD: markdown,
+        rv.TEXT_FILE: str(visible.get("numbered") or "") + "\n",
+        rv.HIDDEN_FILE: json.dumps(visible.get("report") or {}, ensure_ascii=False, indent=2) + "\n",
+    }
+    for name, text in files.items():
+        paper_files.write_text(root, folder / name, text, paper=paper)
     return markdown
 
 
@@ -588,9 +604,12 @@ def _r_record(
 ) -> dict[str, Any]:
     papers = _papers(s)
     paper = papers.get(st["paper_id"])
-    rnd = settle_round(st, inputs, visible, methods, citations, round_no=round_no, job_id=job_id, created_at=created_at)
-    folder = rv.round_dir(papers.paper_dir(paper), round_no)
-    write_round_files(folder, rnd, visible, st["locale"], st["title"])
+    rnd = settle_round(
+        st, inputs, visible, methods, citations, round_no=round_no, job_id=job_id, created_at=created_at
+    )
+    paper_dir = papers.paper_dir(paper)
+    folder = rv.round_dir(paper_dir, round_no)
+    write_round_files(folder, rnd, visible, st["locale"], st["title"], root=paper_dir, paper=paper.id)
     counts = rv.severity_counts(rnd.items)
     blockers = rv.open_blockers(rnd.items)
     summary = {
@@ -791,26 +810,30 @@ def _r_save_revision(
     })  # fmt: skip
 
 
-def _r_partial_put(folder: Any, job_id: str, round_no: int, result: dict[str, Any]) -> None:
+def _r_section_sha(folder: Path, name: str) -> str | None:
+    """SHA-256 of a section file's text, ``None`` when it cannot be read — or is a link (never followed)."""
+    try:
+        return _sha(paper_files.read_text(folder, folder / f"sections/{name}.tex"))
+    except (OSError, UnicodeDecodeError, PaperFileLink):
+        return None
+
+
+def _r_partial_put(folder: Path, job_id: str, round_no: int, result: dict[str, Any]) -> None:
     """Record what the revision of one section did (``response.partial.json``): a job that stops during
-    the revision and resumes does not revise that section again."""
-    from orange_core.explore.direction import atomic_write_text
+    the revision and resumes does not revise that section again. Written through
+    :mod:`~orange_core.papers.files`: a linked ``reviews/`` or ``round-<N>/`` is refused
+    (``papers.file_link``)."""
+    path = rv.round_folder(folder, round_no) / rv.PARTIAL_FILE
+    data = _r_partial_read(folder, round_no, job_id)
+    data[result["section"]] = {**result, "file_sha256": _r_section_sha(folder, result["section"])}
+    text = json.dumps({"job_id": job_id, "sections": data}, ensure_ascii=False, indent=2) + "\n"
+    paper_files.write_text(folder, path, text)
 
-    path = rv.round_dir(folder, round_no) / rv.PARTIAL_FILE
-    data = _r_partial_read(path, job_id)
+
+def _r_partial_read(folder: Path, round_no: int, job_id: str) -> dict[str, dict[str, Any]]:
     try:
-        sha = _sha((folder / f"sections/{result['section']}.tex").read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        sha = None
-    data[result["section"]] = {**result, "file_sha256": sha}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps({"job_id": job_id, "sections": data}, ensure_ascii=False, indent=2) + "\n")
-
-
-def _r_partial_read(path: Any, job_id: str) -> dict[str, dict[str, Any]]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(rv.read_round_text(folder, round_no, rv.PARTIAL_FILE) or "")
+    except ValueError:
         return {}
     if not isinstance(raw, dict) or raw.get("job_id") != job_id or not isinstance(raw.get("sections"), dict):
         return {}
@@ -823,14 +846,11 @@ def _r_revised_before(s: ExploreServices, st: dict[str, Any], job_id: str, round
     papers = _papers(s)
     folder = papers.paper_dir(papers.get(st["paper_id"]))
     out = {}
-    for name, result in _r_partial_read(rv.round_dir(folder, round_no) / rv.PARTIAL_FILE, job_id).items():
+    for name, result in _r_partial_read(folder, round_no, job_id).items():
         if result.get("status") == "failed":
             continue
-        try:
-            sha = _sha((folder / f"sections/{name}.tex").read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            continue
-        if sha == result.get("file_sha256"):
+        sha = _r_section_sha(folder, name)
+        if sha is not None and sha == result.get("file_sha256"):
             out[name] = {k: v for k, v in result.items() if k != "file_sha256"}
     return out
 
@@ -843,29 +863,28 @@ def _r_write_response(
     sections: list[dict[str, Any]],
     unassigned: list[str],
 ) -> str:
-    from orange_core.explore.direction import atomic_write_text
     from orange_core.papers.review_schemas import ReviewResponse
 
     papers = _papers(s)
-    folder = rv.round_dir(papers.paper_dir(papers.get(st["paper_id"])), round_no)
+    paper_dir = papers.paper_dir(papers.get(st["paper_id"]))
+    folder = rv.round_folder(paper_dir, round_no, paper=st["paper_id"])  # a linked folder: papers.file_link
     response = ReviewResponse(
         paper_id=st["paper_id"], round=round_no, job_id=job_id, sections=sections, unassigned=unassigned
     ).model_dump(mode="json")  # type: ignore[arg-type]
-    atomic_write_text(folder / rv.RESPONSE_FILE, json.dumps(response, ensure_ascii=False, indent=2) + "\n")
-    atomic_write_text(folder / rv.RESPONSE_MD, rv.render_response_md(response, st["locale"]))
-    (folder / rv.PARTIAL_FILE).unlink(missing_ok=True)
+    for name, text in (
+        (rv.RESPONSE_FILE, json.dumps(response, ensure_ascii=False, indent=2) + "\n"),
+        (rv.RESPONSE_MD, rv.render_response_md(response, st["locale"])),
+    ):
+        paper_files.write_text(paper_dir, folder / name, text, paper=st["paper_id"])
+    paper_files.remove_file(paper_dir, folder / rv.PARTIAL_FILE)
     return f"{st['dir']}/{rv.REVIEWS_DIR}/round-{round_no}/{rv.RESPONSE_FILE}"
 
 
-def _r_report(
-    s: ExploreServices, st: dict[str, Any], job_id: str, payload: dict[str, Any], idem: str
-) -> str:
-    from orange_core.explore.direction import atomic_write_text
+def _r_report(s: ExploreServices, st: dict[str, Any], job_id: str, payload: dict[str, Any], idem: str) -> str:
     from orange_core.papers.review_report import render_review_report
 
-    rel = f"{st['dir']}/reports/{job_id}.md"
     text = render_review_report(st, job_id, payload)
-    atomic_write_text(s.workspace.root / rel, text)
+    rel = _write_report(s, st, job_id, text)  # never through a link (papers.file_link)
     s.workspace.commit(
         NewEvent(
             type=xev.REPORT_GENERATED,

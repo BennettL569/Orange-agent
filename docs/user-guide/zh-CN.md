@@ -756,10 +756,13 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
 - **文件。** 你编辑 `paper.toml`（标题、作者、研究点、实验、运行、章节、数值格式）、`outline.md` 和
   `sections/*.tex`。`main.tex`、`orange-values.tex`、`library.bib` 和 `disclosure.tex` 是生成的，第一行会注明，
   会被重新生成覆盖。`build/` 不进 git。
-- **论文文件夹里不能有链接。** 如果论文的某个文件（`outline.md`、某一节或某个生成文件）是符号链接（克隆或共享的仓库会
-  保留链接），或者论文的某个子文件夹指向论文文件夹之外，Orange 既不会通过它读取，也不会通过它写入：它会提示“……是一个
-  链接”并停下（写作任务也不会启动）。这样，链接既不能把你的其他文件交给模型，也不能让 Orange 覆盖别处的文件。请用文件
-  本身替换链接。网页会把这样的章节标为“是链接：不读取”。
+- **论文文件夹里不能有链接。** 如果论文的某个文件（`outline.md`、某一节、某个生成文件或 `ai-use.jsonl`）是符号链接（克隆
+  或共享的仓库会保留链接），或者论文的某个子文件夹指向论文文件夹之外，Orange 既不会通过它读取，也不会通过它写入：它会提示
+  “……是一个链接”并停下（写作任务也不会启动）。这样，链接既不能把你的其他文件交给模型，也不能让 Orange 覆盖别处的文件。
+  请用文件本身替换链接。网页会把这样的章节标为“是链接：不读取”。Orange 自己写入的文件夹——`reviews/`（自查轮次）和
+  `reports/`（任务报告）——根本不能是链接，即使指向论文里的另一个文件夹也不行：写作任务和自查任务不会启动，自查轮次和报告
+  也绝不会写进或读自这样的文件夹（论文这时不显示任何自查轮次）。编译也遵循同样的规则：某一节或某一节 `\input` 的文件是链接
+  时，编译报错（“……是一个链接”），即使它指向论文里的另一个文件——与写作任务和章节查看拒绝的文件完全一致。
 - **先有大纲。** `paper new` 写出的 `outline.md` 只是一个模板（只有标题和占位提示）。文件还是空的或者还是这个模板时，
   `confirm-outline` 会拒绝：请先写好大纲，或者让写作任务先提出一份（15.2 节）。
 - **作者必须是人。** Orange 和语言模型都不能列为作者，`paper new` 和 `paper.toml` 里出现这类名字都会被拒绝。
@@ -780,10 +783,17 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   说明它是由代码根据写明的账本条目或运行生成的（生成式模型做的图会被拒绝）。正文里只能用常见的环境（`figure`、
   `table`、`tabular`、`itemize`、`equation`、`align`、`theorem` 等）、模板在 `template.toml` 里列出的环境
   （`environments`），以及你用 `\newenvironment` 或 `\newtheorem` 定义的环境。随后在禁用 shell escape、限定
-  时间（`--timeout`，默认 180 秒）的情况下运行 LaTeX，编译后 Orange 还会检查 TeX 在每一遍编译中读写了哪些文件：
-  只要碰到编译文件夹和 TeX 安装之外的文件，编译就会停止，编译文件也会删除。Orange 依次使用本机的 TeX Live、
+  时间（`--timeout`，默认 180 秒）的情况下运行 LaTeX。Orange 会检查 TeX 在每一遍编译中读写了哪些文件，并在
+  BibTeX、biber 和 XeLaTeX 的 PDF 转换程序（xdvipdfmx）运行之前检查它们将要读取哪些文件：只要碰到编译文件夹和
+  TeX 安装之外的文件，编译就会停止，编译文件也会删除；某一遍编译的记录无法核查时也是如此。Orange 依次使用本机的 TeX Live、
   你自己拉取的 TeX Live Docker 镜像（Orange 不会替你下载）。Tectonic 能识别但不会用来编译，因为它无法说明读取了
-  哪些文件。错误和警告都会给出文件和行号。
+  哪些文件。错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
+  `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`；写中文论文还要加上
+  `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`。
+- **同样的源文件，同样的 PDF。** 源文件没有改动时再编译一次，得到的 `build/main.pdf` 逐字节相同；所以写作任务或
+  自查任务（比如在崩溃之后）不得不重做一次编译时，仍然能提供并审阅它记录下的那份 PDF。为此 TeX 用到的所有日期都取
+  论文项目创建的时间，而不是当前时间：PDF 的创建日期就是这个时间，章节里的 `\today` 印出的也是论文创建的那一天。
+  如果某一节需要显示别的日期，请直接把日期写出来。
 - **AI 使用声明。** Orange 根据 AI 使用记录（`ai-use.jsonl`）用论文语言写出声明，并放到目标期刊要求的位置：
   参考文献之前的单独一节、致谢、你的方法部分（在那里写上 `\orangedisclosure`），以及给投稿表单用的
   `submission/ai-disclosure.txt`。`\orangedisclosure` 写在任何一节都可以。请自己核对一遍：Orange 只知道它

@@ -42,7 +42,8 @@ orange_core.papers
   .aiuse      ai-use.jsonl, disclosure statement
   .build      prepare → materialize → compile; main.tex rendering
   .engine     TeX engine discovery (D10 order), argv, environment, limits, run
-  .recorder   the recorder check: what TeX read and wrote, every pass (._texpass runs each pass)
+  .recorder   the recorder check: what TeX, BibTeX / biber and xdvipdfmx read and wrote, every pass
+              (._texpass runs each pass and keeps its record), the XDV check
   .texlog     .log / .blg parsing
 content/templates/article-en, article-zh-cn       built-in templates (Apache-2.0, written for Orange)
 orange_server.routes.papers                       REST
@@ -81,20 +82,57 @@ cloned or shared repository keeps symbolic links — so `outline.md` could be a 
 through, writes through or replaces such a link: every read of a paper file whose text goes to a model
 or a client (`outline.md` and `outline.json` in the writing job, the outline view and save, the
 confirmation; the section files the section writer, the compile fixer and the reviser are shown; the
-section view; the files of a review round) goes through `files.read_text` / `read_bytes`, and every
-write Orange makes in the folder (`outline.md`, sections, `orange-values.tex`, `values.json`,
-`library.bib`, `main.tex`, `disclosure.tex`, `submission/ai-disclosure.txt`, `outline.json`,
-`claims.json`) through `files.write_text`. A file that is a link — even one to another file of the
-paper — or whose real path lies outside the paper folder (a linked `sections/` or `submission/`) is
-refused with `papers.file_link` (422, `details.file`: the paper-relative path, `details.reason =
+section view; the files of a review round — `review.json`, `response.json`, `response.partial.json`
+and the Markdown —; the TeX sources the build reads, §6; `ai-use.jsonl`) goes through
+`files.read_text` / `read_bytes`, and every write Orange makes in the folder (`outline.md`, sections,
+`orange-values.tex`, `values.json`, `library.bib`, `main.tex`, `disclosure.tex`,
+`submission/ai-disclosure.txt`, `outline.json`, `claims.json`, the files of a review round under
+`reviews/round-<N>/`, the job reports `reports/<job>.md`) through `files.write_text`; the AI-use
+ledger is appended to with `files.append_line`. A file that is a link — even one to another file of
+the paper — or whose real path lies outside the paper folder (a linked `sections/` or `submission/`)
+is refused with `papers.file_link` (422, `details.file`: the paper-relative path, `details.reason =
 link`); the last component is opened with `O_NOFOLLOW | O_NONBLOCK` and only a regular file is read.
 A write goes to a temporary file created with `O_CREAT | O_EXCL` under a random name in the target
 folder (`tempfile.mkstemp`; the old fixed `.<name>.tmp` let a planted link of that name redirect the
-write to any file) and is moved into place with `os.replace`; no folder is created and nothing removed
-outside the paper folder. The writing job checks `outline.md` and the sections it will write before the
-job exists (`check_writable`), and its reads refuse a link planted later, so the job fails
-(`papers.file_link`) before the content could reach a model. The build's own containment (sanitizer and
-recorder, §6) is unchanged.
+write to any file), is flushed and `fsync`-ed (a crash leaves the old file or the new one, never an
+empty one: the durability the review stage's writer had) and is moved into place with `os.replace`; no
+folder is created and nothing removed outside the paper folder. `append_line` opens `ai-use.jsonl`
+with `O_NOFOLLOW` (a link is never appended to), only appends to a regular file, adds the newline a
+crashed writer left out and `fsync`s the line.
+
+**Folders Orange makes** (`files.check_folder`). `reviews/`, `reviews/round-<N>/` and `reports/` hold
+only Orange's generated files, so a link there is refused wherever it points — outside the workspace
+or to another folder of the paper — and so is a folder below one (`papers.file_link`, `details.file`
+the linked folder): the review job's round files, its record of an interrupted revision and its
+response, and the reports of the writing and the review job are never written through it, and the
+review rounds are never read through it — a linked `reviews/` has no rounds for the views
+(`review_rounds`, `review_round` → `papers.review_not_found`) or the job, a linked `round-<N>/`,
+`review.json` or `response.json` is no round or no response, a linked `response.partial.json` or
+section file is not reused when an interrupted revision resumes. (A linked folder that stays inside the
+paper is followed by `files.write_text` / `read_text` elsewhere, e.g. `sections/` → `chapters/`; it
+is never one of these.) The external review writes its results folder with the same rules, the folder
+being its own root; its modes are set on regular files only (a link put there is skipped, its target's
+mode never changed).
+
+**Before a job exists.** The writing job checks `outline.md`, the sections it will write, `reports/`
+and `ai-use.jsonl` (`check_writable`); the review job `reviews/`, `reports/` and `ai-use.jsonl`
+(`check_reviewable`) — the server runs both checks before it creates the job, and the jobs again as
+their first step. A link planted later is refused by the read or write it would redirect, so the job
+fails (`papers.file_link`) before the content could reach a model or a generated file could go
+through it. A linked `ai-use.jsonl` is refused by the ledger view and the build too (`papers.file_link`,
+nothing written; a statement built from another file, or from nothing, would misreport the AI use);
+the paper's detail is still shown, with `ai_use_entries: 0` and `ai_use_error`. The build's sanitizer
+refuses a linked section or `\input` file the same way (`file_link`, §6); the recorder check (§6) is
+unchanged.
+
+Not covered (open): `paper.toml` is read by the TOML reader, which follows a link (its content is
+validated as `PaperToml`, unknown keys refused, and only its fields are used); `GET …/jobs/{id}/report`
+reads the report by workspace containment (`resolve_inside`), so a report file replaced by a link to
+another workspace file after the job wrote it is followed; a folder swapped for a link between the check
+and the write (a race with a process on this computer, not a link from a repository) is not caught: the
+writes do not use `openat`. The writing pack's default folder `papers/packs/` follows a linked `papers/`
+on purpose (a workspace whose papers live on another disk; `test_pack_into_a_linked_papers_folder`): a
+package is a new file or folder under a fresh name and never overwrites (`WRITING-PACK.md` §4).
 
 **Ids.** Display ids with their own prefix, default `W` (`W0001`), allocated by the foundation
 counters from `paper.created`. A paper may use another prefix (`--prefix TH` → `TH0001`): 1–3
@@ -390,8 +428,43 @@ citations no bibliography is set up.
 4. `compile_build`: run, check the recorder files of every pass (below), parse `main.log` /
    `main.blg`, map build paths back to the paper's files. `ok` needs exit 0, no timeout, a PDF, no
    parsed error and no recorder violation. A per-paper lock refuses a parallel build
-   (`papers.build_running`, 409). `GET …/pdf` serves `build/main.pdf` only when its SHA-256 is the
-   one of the last successful build (a running build rewrites `build/`).
+   (`papers.build_running`, 409); the build is recorded (`paper.built`) while the lock is still held,
+   so no other build can replace `build/` between the compile and its record. `GET …/pdf`
+   (`PaperService.pdf_bytes`) reads `build/main.pdf` once (`O_NOFOLLOW`, a regular file) and serves
+   those bytes only when their SHA-256 is the one of the last successful build — a running build
+   rewrites `build/`, and a successful build without a recorded hash (a legacy or hand-made event) is
+   refused, not served unchecked; the response holds the bytes that were hashed (a file response
+   would open the file again). The self-check reads the PDF the same way.
+
+**Reproducible builds; a build step that runs twice.** The same sources give a byte-identical PDF,
+so that a durable job's build step can run again (steps are at least once, ARCHITECTURE.md §6) without
+leaving a record that no longer describes `build/`. Two things TeX would take from the clock are fixed:
+* **the trailer `/ID`**: Orange's preamble in `main.tex` (`render_main`, never model or section text —
+  the sanitizer refuses `\special` and `\pdf…` there) sets it to the first 32 hex digits of
+  SHA-256(`sources_sha256` + the rest of `main.tex`): pdfTeX `\pdftrailerid{…}` (it writes the MD5 of
+  the string), LuaTeX `\pdfvariable trailerid{[<…> <…>]}`, XeTeX the xdvipdfmx special
+  `pdf:trailerid [<…> <…>]` on the first page (`\AddToHook{shipout/firstpage}`). Changed sources give
+  another `/ID`; a `/ID` is still written (PDF 2.0 requires one);
+* **the dates**: TeX runs with `SOURCE_DATE_EPOCH` = the paper's creation time (`paper.created`,
+  recorded with the paper, the same for every build — never the build's clock; 1980-01-01 for a
+  paper without one) and `FORCE_SOURCE_DATE=1`, in the clean environment of TeX Live and the `-e`
+  options of a Docker build. The PDF's `/CreationDate` / `/ModDate` and TeX's `\today`, `\year`,
+  `\time` are that time (user-visible: `\today` prints the paper's creation date). A
+  `SOURCE_DATE_EPOCH` of the user's shell never reaches TeX.
+
+Verified with TeX Live 2026: pdfLaTeX (`article-en`, natbib + BibTeX) and XeLaTeX (`article-zh-cn`,
+ctex, the `gbt7714` fallback) build byte-identical PDFs from the same sources, one second or more
+apart, and LuaLaTeX does at the engine level (a LuaLaTeX paper build is refused by the recorder check
+here: luaotfload writes a probe file into its font cache under `~/Library/texlive`).
+
+When a build step with an idempotency key runs again and the log already holds `paper.built` under
+that key, `_record_build` compares the new build with the paper's last recorded build (outcome, stage,
+counts, issues, pages, PDF SHA-256, sources; not `duration_ms`): the same → nothing is written (a
+reproducible build); different (sources changed meanwhile, another TeX, a template that is not
+reproducible) → the new build is recorded under `<key>:rev<revision>` (the paper's revision it
+supersedes, so an execution that finds the same state again writes nothing), with the status changes a
+build makes; the last build then describes `build/` and `GET …/pdf` serves its PDF. The step returns
+the result of the build it ran. A user's builds (no key) are each recorded, as before.
 
 **Engines** (`engine.py`). System TeX Live first (`latexmk` and the template's engine; without
 `latexmk` the engine and BibTeX / biber are run directly, a BibTeX warning exit does not stop the
@@ -408,12 +481,20 @@ sandbox.
 
 **Every run:** `latexmk -norc` (no `latexmkrc` — they are Perl code — from the system, the user or the
 build folder), `-interaction=nonstopmode -halt-on-error -file-line-error -no-shell-escape -recorder`,
-each TeX pass run through `python -I -S _texpass.py <engine> %O %S` (`-pdflatex=` / `-xelatex=` /
-`-lualatex=`; standard library only) so that the recorder file of every pass is kept — without
-latexmk (or when a path contains `%`, which latexmk would read as a placeholder) Orange runs the
-passes itself with `-recorder` and keeps each `main.fls`; a clean
+every pass run through `python -I -S _texpass.py <program> %O %S` (standard library only): the TeX
+passes (`-pdflatex=` / `-xelatex=` / `-lualatex=`) and BibTeX and biber (`-e '$bibtex = …'`,
+`-e '$biber = …'`, the command hex-encoded so that no path needs Perl quoting), so that every pass
+leaves a record (below) — without latexmk (or when a path contains `%`, which latexmk would read as a
+placeholder) Orange runs the passes itself, through the same wrapper. **XeLaTeX** writes an XDV file
+(`latexmk -xdv`, `xelatex -no-pdf`) and Orange runs xdvipdfmx itself (`xdvipdfmx -q -E -o main.pdf`,
+the XDV bytes on standard input, as XeTeX runs it) only after the recorder check of the passes so
+far and the XDV check (below) found nothing: xdvipdfmx has no recorder, and a special such as
+`pdf:fstream` would make it read and embed any file. xdvipdfmx derives the font subset tags from the
+file names it is given, so the names are fixed (`-o main.pdf`, standard input) and the PDF is the
+one XeTeX itself would write, byte for byte; a clean
 environment (`PATH` with the TeX binaries, `HOME`, `TMPDIR`, locale, user; never Orange's secrets,
-`TEXINPUTS` or `TEXMFOUTPUT`); kpathsea `shell_escape=f` (also disables the restricted command
+`TEXINPUTS` or `TEXMFOUTPUT`; `SOURCE_DATE_EPOCH` / `FORCE_SOURCE_DATE=1` from the paper, above);
+kpathsea `shell_escape=f` (also disables the restricted command
 list), `openout_any=p` (no writes outside the build folder, no dot files; tested), `openin_any=p`,
 `max_print_line=1000`; POSIX limits via `/bin/sh -c 'ulimit -f … ; ulimit -t …; exec "$@"'` (file size
 512 MiB — 1 GiB where the shell counts 1 KiB blocks —, 900 CPU seconds); a wall-clock timeout
@@ -429,28 +510,122 @@ return true". Verified on this machine: with `openin_any=p`, `\input{/etc/hosts}
 with the server token, SSH keys — and typeset it into a PDF that may be shared, or into log messages
 that the writing job (B2) would pass to a model. Two barriers stand against that: the sanitizer, which
 refuses section text that could reach files or build commands from strings, and the recorder check,
-which does not depend on how the source looks.
+which does not depend on how the source looks. TeX Live before 2026 — Ubuntu 24.04 ships TeX Live
+2023, the TeX of the `tex` CI job — still honours `openin_any=p` ("p (paranoid): as `r` and disallow
+going to parent directories, and restrict absolute paths to be under `$TEXMFOUTPUT`", its
+`texmf.cnf`): there an absolute or `..` name is refused before it is opened and the build fails with a
+TeX error instead. Neither barrier relies on that. The tests of the recorder check run TeX with
+`openin_any=a` (`_tex_reads_anywhere` in `test_tex_build.py`), so that every TeX Live reads the file
+and the check has to stop it; `test_the_recorder_stops_reads_the_sanitizer_missed[as installed]`
+takes the installed TeX as it is (the file is read and the build stopped, or the name is refused and
+nothing of the file reaches `build/`).
 
-**Recorder check** (`recorder.py`). TeX's recorder file lists every file a pass opened (`INPUT`) and
-wrote (`OUTPUT`); the list of every pass goes to a folder outside `build/` (TeX cannot write there
-with `openout_any=p`). A build is accepted only when every file TeX read lies inside `build/` or a TeX
-tree — `kpsewhich -expand-path=$TEXMF:$TEXMFCNF:$TEXMFROOT:$OSFONTDIR` (real paths; a tree that is the
+**Recorder check** (`recorder.py`, `_texpass.py`). TeX's recorder file lists every file a pass opened
+(`INPUT`) and wrote (`OUTPUT`). The wrapper writes `pass-NNN.start` before each TeX pass, removes the
+old `main.fls` (so that a pass that writes none never gets the previous one's) and copies the new one
+to `pass-NNN.fls` after it; for each BibTeX / biber pass, which has no recorder, it writes
+`bib-NNN.fls` in the same format — the `.aux` files BibTeX reads (`\@input`), the `\bibdata` /
+`\bibstyle` files and biber's `.bcf` data sources as kpathsea finds them (`kpsewhich -must-exist
+-format=bib|bst`) — all in a folder outside `build/` (TeX cannot write there with `openout_any=p`).
+A build is accepted only when every file read lies inside `build/` or a TeX tree —
+`kpsewhich -expand-path=$TEXMF:$TEXMFCNF:$TEXMFROOT:$OSFONTDIR` (real paths; a tree that is the
 file-system root, the home folder or one of its parents, or that contains the paper, is dropped) — or
 a system font folder (macOS `/System/Library/Fonts`, `/System/Library/AssetsV2`, `/Library/Fonts`,
-`~/Library/Fonts`; Linux `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts`,
-`~/.local/share/fonts`), never the paper folder outside `build/`; and every file it wrote lies inside
-`build/` and is no `.tex`, `.fls`, `.bib`, `.bbl`, `.sty`, `.cls`, `.cfg`, `.def`, `.fd`, `.lua` … (a
-document must not rewrite the input of its next pass, e.g. `orange-values.tex`). Each pass counts: a
-file read only in the first pass and carried on through `.aux` is gone from the last `main.fls`
-(`test_the_recorder_file_of_every_pass_is_kept`). A violation (`read_outside_build`,
-`write_outside_build`; `recorder_missing` when a PDF exists but no recorder file) fails the build at
-stage `compile` with only those findings — no log messages, which could quote what was read — and
-deletes `build/` (PDF, `.aux`, `.toc`, log). Reported paths shorten the home folder to `~` (no user
-name in a message that may reach a model). It is a check after the fact: a document able to open
-files for writing could forge the list, which is why writes are refused by the sanitizer and
-confined to `build/` by `openout_any=p`. Docker builds are confined by the container instead (only
-`build/` is mounted) and are not checked. An OS sandbox for local TeX (sandbox-exec, bubblewrap,
-Landlock) would make the barrier preventive; it is not built (open item).
+`/Network/Library/Fonts`, `~/Library/Fonts`; Linux `/usr/share/fonts`, `/usr/local/share/fonts`,
+`~/.fonts`, `~/.local/share/fonts`; Windows `%WINDIR%\Fonts`,
+`~\AppData\Local\Microsoft\Windows\Fonts`; each only when it exists), or is `/dev/null`, never the
+paper folder outside `build/`; and every file TeX wrote lies inside `build/` and is no `.tex`, `.fls`,
+`.bib`, `.bbl`, `.bst`, `.sty`, `.cls`, `.cfg`, `.def`, `.fd`, `.lua`, `.map`, `.enc`, `.cnf`, `.conf`
+… (any case; a document must not rewrite the input of its next pass, e.g. `orange-values.tex`, a
+`dvipdfmx.cfg` xdvipdfmx would read, or a `biber.conf` biber would read from the build folder). Each
+pass counts: a file read only in the first pass and carried on through `.aux` is gone from the last
+`main.fls` (`test_the_recorder_file_of_every_pass_is_kept`).
+
+Folders are compared **by identity** (device and inode of the path and each folder above it), not by
+spelling: on a case-insensitive file system (the macOS system volume) `~/Paper` and `~/paper` are one
+folder — a workspace opened as `-w ~/research` for `~/Research` no longer fails every build, and a tree
+spelled in another case, or through the `/System/Volumes/Data` firmlink, is still recognised as the
+home folder, one of its parents or a folder holding the paper (also by joining the tree with the end
+of the home folder's path: a firmlink or bind mount of a parent). Reported paths shorten the home
+folder to `~` in any spelling.
+
+**Fail closed.** A record that cannot be checked is a violation, `recorder_invalid`: it cannot be read;
+it does not start with a `PWD` line whose folder is `build/` (absolute; a relative or missing `PWD`
+would be resolved against Orange's own folder); a TeX pass's record does not read `main.tex`; or a
+line is not `PWD` / `INPUT` / `OUTPUT` with a path, or holds a control character (a document that
+rewrites `main.fls` with `\openout` leaves NUL bytes; a path with NUL made `os.path.realpath` raise).
+`recorder_missing`: a TeX pass started (`pass-NNN.start`) left no `pass-NNN.fls`, or there is no
+record at all, while TeX produced anything in `build/` (a log or `.aux` can quote what was read, not
+only a PDF). An error inside the check itself is `recorder_invalid` (`check failed (<error>)`), and an
+error or interrupt during the run deletes `build/` before it propagates: an unchecked build never
+stays, and `GET …/build/log` never serves its log as the previous build's.
+
+**BibTeX and biber.** The wrapper refuses before the program runs — nothing is read, nothing is fetched
+— a `\bibdata`, `\bibstyle` or `\@input` name (in `main.aux` and every `.aux` it inputs, also with
+leading spaces, in any case, `\r` as a line end: BibTeX itself honours a command only at the start of a
+line) that is not a relative `[A-Za-z0-9_./+-]` name without `..` (absolute paths, `..`, kpathsea's `$`,
+`~`, `!`, braces), and for biber a `.bcf` that is no plain biblatex control file (a DOCTYPE, entities,
+XInclude, another namespace or a `datasource` element its parser does not read), a remote (`http:`,
+`ftp:` …), globbed or unsafe data source, an option naming a file or folder, and a `biber.conf` in
+the build folder (biber reads it from there). A refusal is `read_outside_build` (a name) or
+`special_refused` (what else was refused); the files a pass will read are checked like TeX's. A name
+that resolves outside through an unusual `BIBINPUTS` of the installation is caught after the fact by
+the record. makeindex (which latexmk runs when there is a `.idx`) reads only `build/main.idx` and
+the style named on its command line (none): it is not wrapped. latexmk itself hashes the files named
+in the `.fls` and the `.aux` `\bibdata` into `build/main.fdb_latexmk` (a hash, not the content); a
+refused build deletes it with `build/`.
+
+**XDV check** (`check_xdv`, before xdvipdfmx runs). The file must be XDV 7 (TeX Live 2016 and later)
+with the structure xdvipdfmx relies on — it reads the pages backwards from the postamble, so every
+`bop` must point to the one before it, the postamble to the last, and nothing may follow the trailer
+(`recorder_invalid` otherwise). Every special must be on an allowlist (`special_refused` otherwise,
+the command as detail): the `pdf:` specials that read no file and change no configuration
+(annotations, destinations, outlines, `docinfo`, `docview`, objects, `put`, `stream` with inline data,
+literal content, colours, transformations, forms, `pagesize`, `majorversion` / `minorversion`, Orange's
+`trailerid` …), XeTeX's `x:` graphics state, `color` / `background`, `papersize=` / `landscape`, and
+`dvipdfmx:config` only for `C` / `z` / `g` with a number (hyperref and l3backend write them; `D`, the
+Ghostscript command, `f`, a map file, and the rest are refused). Refused: `pdf:fstream`, `pdf:mapline`,
+`pdf:mapfile`, `pdf:tounicode`, `pdf:include`, `pdf:img`, `pdf:epdf`, `pdf:encrypt`, `x:fontmapline`,
+`x:fontmapfile`, `ps:`, `PSfile=`, `header=`, `html:`, `postscriptbox`, `em:` and everything unknown — an
+allowed form must start the special (after spaces): xdvipdfmx also skips `%` comments there, which
+never match. `pdf:image` (graphicx's `xetex.def`, l3backend, `\XeTeXpicfile`) is accepted only in the
+form those write — keywords and numbers, the file as a literal string without escapes or
+parentheses, an optional dictionary of names and numbers — and its file must be relative to `build/`
+(no `..`, no kpathsea expansion) and present there, or absolute inside the rules above. Native font
+files (`native_font_def`) must be absolute inside the rules or present in `build/`; a TFM font name
+may not hold a folder. So a XeLaTeX figure is a file in `build/` (Orange copies every figure there)
+or, by absolute path, a file of a TeX tree; a template that embeds files with `pdf:fstream` (the colour
+profile of `\DocumentMetadata{pdfstandard=…}`) cannot be built with XeLaTeX.
+
+A violation (`read_outside_build`, `write_outside_build`, `recorder_missing`, `recorder_invalid`,
+`special_refused`; at most 20) fails the build at stage `compile` with only those findings — no log
+messages, which could quote what was read — and deletes `build/` (PDF, `.aux`, `.toc`, log). Reported
+paths shorten the home folder to `~` (no user name in a message that may reach a model; recorder codes
+never do reach one: they end the writing job's fix loop). It is a check after the fact: a document
+able to open files for writing could forge the list, which is why writes are refused by the sanitizer
+and confined to `build/` by `openout_any=p`. Limits: XeTeX opens the font files it loads without
+recording them (only those an XDV file names are checked; a file that is no font does not load), and
+the files a TeX pass wrote into `build/` without a refused suffix (a CMap, a font) are inputs a later
+pass or xdvipdfmx may read. Docker builds are confined by the container instead (only `build/` is
+mounted) and are not checked (`record_dir` is `None`; `test_docker_builds_are_confined_not_recorded`).
+An OS sandbox for local TeX (sandbox-exec, bubblewrap, Landlock) would make the barrier preventive; it
+is not built (open item).
+
+The trees differ by installation. MacTeX (TeX Live 2026 on the development Mac): `/usr/local/texlive/2026`
+and its `texmf-dist`, `texmf-var`, `texmf-config`, `bin/universal-darwin` (`$TEXMFCNF` holds the
+binary folder: TeX records the `texmf.cnf` it read), `/usr/local/texlive/texmf-local`,
+`~/Library/texlive/2026/texmf-var`. Debian / Ubuntu (24.04: TeX Live 2023; the `tex` CI job): the
+`texmf.cnf` of the noble packages sets `TEXMFROOT = /usr/share/texlive` (`texmf-dist` below it),
+`TEXMFDEBIAN = /usr/share/texmf` (Latin Modern), `TEXMFSYSVAR = /var/lib/texmf` (formats, font maps,
+`ls-R`), `TEXMFSYSCONFIG = /etc/texmf`, `TEXMFLOCAL = /usr/local/share/texmf`,
+`TEXMFCNF = /etc/texmf/web2c;/usr/local/share/texmf/web2c;/usr/share/texlive/texmf-dist/web2c`,
+`OSFONTDIR = /usr/share/fonts` and `~/.texlive2023/texmf-{var,config}`, `~/texmf` (each only when
+it exists); the compiled-in default of `libkpathsea6` adds `$SELFAUTOPARENT/share/texmf/web2c`, which
+is `/share/texmf/web2c` there and does not exist. No tree is `/usr`, `/usr/share` or `/`, so the
+rules need no Linux exception. Files linked out of a tree (Debian links fonts between `/usr/share/texmf`,
+`/usr/share/texlive` and `/usr/share/fonts`) are judged by their real path and stay inside. This was
+read from the packages (`texlive-base`, `libkpathsea6`, `tex-common` of noble) on 2026-11-29; the
+`tex` job prints the expanded trees of the runner in its log.
 
 **Sanitizer, strict mode** (`sanitize.py`; section files and every file they `\input`; refusals stop the
 build at stage `sanitize`). Names are read as TeX reads them in the document body: letters only, `@`
@@ -509,6 +684,17 @@ in `build/`; inputs are `.tex` and are checked recursively (depth ≤ 8, cycles 
 `.pdf`/`.png`/`.jpg`/`.jpeg` (no `.eps`: its conversion needs a shell) from the paper folder or, for
 `figures/<name>`, from the workspace's `results/figures/`.
 
+**Links.** A section file or an `\input` file that is a link is refused — `file_link` (stage
+`sanitize`, an error: the build stops before TeX, the `sources` gate fails), even when it points to
+another file of the paper — as the writing job, the reviser and the section view refuse it
+(`papers.file_link`, part 1 §1), so the build and the writing job accept the same files. The
+sanitizer reads every TeX source through `files.read_bytes` (`O_NOFOLLOW`, a regular file only; a link
+planted after the check is refused too). A section file that is a dangling link is a link, not a
+missing section (`body_files` lists it, the sanitizer refuses it). A linked folder that stays inside
+the paper (`\input{sections/more/c}` with `sections/more` → `chapters/`) is followed, as by
+`files.read_text`; one that leads outside is `path_outside_paper`. Figures keep the rule above (real
+path inside the paper folder or `results/figures/`): they are bytes for TeX, not text a model reads.
+
 **What is scanned.** Refused tokens, environments, links and path syntax are checked on the **raw
 text** — comments and verbatim text included. The scanner's idea of a comment can differ from TeX's
 (for TeX a `%` inside `\verb|…|`, a verbatim environment or `\url{…}` is no comment, so
@@ -525,7 +711,9 @@ command as text; the review found three (`\begin{input}`, `\verb|%|`, `\string\i
 `\addcontentsline`), all closed above and kept as tests (`test_review_exploits_never_reach_tex`). The
 recorder check is the barrier that does not depend on the scanner
 (`test_the_recorder_stops_reads_the_sanitizer_missed` switches the sanitizer off and the build still
-fails, with `build/` deleted). Below both: no shell escape and `openout_any=p`, verified by a real
+fails, with `build/` deleted; `test_tex_recorder.py` does the same for XeLaTeX — a read TeX records
+and a `pdf:fstream` xdvipdfmx would follow —, for a `\bibdata` BibTeX would follow, with and without
+latexmk, and for a write). Below both: no shell escape and `openout_any=p`, verified by a real
 compile (`test_engine_blocks_shell_escape_and_writes_outside`).
 
 **Template mode** (template `main.tex` and its TeX files) is a lint, not a barrier — templates are
@@ -545,7 +733,9 @@ heuristic); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `�
 `papers/<ID>/ai-use.jsonl` (append-only, under the paper's lock, fsynced; malformed lines skipped):
 `{schema_version, id, target: section|outline|code|figure, ref, model, prompt_id, prompt_version,
 date, action: generated|revised, script?, note?}`. `PaperService.record_ai_use` and
-`write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry.
+`write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry. It is
+appended to (`files.append_line`) and read through `papers/files.py`: an `ai-use.jsonl` that is a link
+is refused (`papers.file_link`) — never appended to, never read into the statement (part 1 §1).
 
 **Figures** are never produced by generative models (D11c). A `figure` ledger entry must name the
 plotting `script` the model wrote or revised (`papers.generated_figure_forbidden` otherwise): the image
@@ -617,14 +807,14 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
 | POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
 | GET `/workspaces/{ws}/papers:templates` | — | templates of all layers |
-| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper; `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
 | POST `…/papers/{pid}/cite-check` | `orange paper cite-check W1` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib}`; CLI exit 1 on errors |
 | POST `…/papers/{pid}/build` | `orange paper build W1 [--engine auto\|texlive\|docker\|tectonic] [--timeout 180]` | build result (200 also when it fails: `ok`, `stage`, `errors`, `warnings`, `pdf`, `log`, `engine`, `bibliography`, `disclosure`); CLI exit 1 on failure; the SDK waits `timeout_s + 120` |
 | GET `…/papers/{pid}/gates` | (shown by `mark submittable` when refused) | failing gates |
 | POST `…/papers/{pid}/mark` | `orange paper mark W1 confirm-outline\|submittable\|reopen\|cancel\|resume\|archive\|restore [--reason]` | `{action, reason?, revision?}` → detail |
-| GET `…/papers/{pid}/pdf` | — | the last successful PDF |
+| GET `…/papers/{pid}/pdf` | — | the last successful PDF: the bytes whose SHA-256 that build recorded (404 `papers.not_found` otherwise, also without a recorded hash) |
 | GET `…/papers/{pid}/build/log` | — | `{log, bytes, truncated, stage, ok, file, running}`: the last 256 KiB of `build/main.log` of the last build; `log: null` when that build stopped before TeX ran (the file would be an older build's), when there is none, when it is a link, and while a build of the paper runs (`running: true`: the per-paper build lock is held, and the file is that build's partial log, not yet checked by the recorder) |
 | GET `…/papers/{pid}/sections` | — | `{items: [{name, kind: section\|appendix, file, exists, link, written_by_orange, bytes, sha256}]}` in reading order (every `sections/*.tex` when `paper.toml` lists none); `link: true` (and `exists: false`, nothing read): the file is a link (§1) |
 | GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper → 422 `papers.section_invalid` (`details.reason = unknown`); a link or a file outside the paper folder → 422 `papers.file_link` (`details.file`, `details.reason = link`; §1) |
@@ -639,21 +829,48 @@ travel as codes with arguments.
 `test_paper_project.py` (creation, refusals, AI authors, paper.toml sync and validation, rebuild,
 marks and gates, writing hooks, AI-use), `test_values.py`, `test_lint_numbers.py`,
 `test_cite_gate.py` (also locators, every cite command, verbatim), `test_sanitize.py` (malicious
-inputs, environment tricks, name builders, links, verbatim / comment tricks on raw text, paths,
-template mode), `test_tex_build.py` (discovery order, Docker never pulled, argv, clean environment,
-log parsing, the recorder rules, Tectonic refused, the review's exploits never reaching TeX, and real
-compiles: shell escape and outside writes blocked, timeout, the recorder file of every pass kept
-(latexmk and plain passes), the recorder stopping a read with the sanitizer switched off, an English
-paper with citations, values and a figure, unsafe sources never reaching TeX, the macro failing on
-an unknown key, a Chinese paper with GB/T 7714, the submittable state following the sources and
-blocked by `??`), `test_aiuse_templates.py`;
+inputs, environment tricks, name builders, links, verbatim / comment tricks on raw text, paths, a
+section or `\input` file linked inside the paper refused, template mode), `test_tex_build.py` (discovery order, Docker never pulled, argv, clean environment,
+log parsing, the recorder rules, Tectonic refused, the review's exploits never reaching TeX,
+`SOURCE_DATE_EPOCH` from the paper only (never the user's shell; Docker too), a build step executed
+again recording what `build/` holds — the same PDF once, another PDF under `<key>:rev<n>` and served,
+a failed build then fixed —, and real compiles: shell escape and outside writes blocked, timeout, the
+recorder file of every pass kept (latexmk and plain passes), the recorder stopping a read with the
+sanitizer switched off, an English paper with citations, values and a figure, unsafe sources never
+reaching TeX, the macro failing on an unknown key, a Chinese paper with GB/T 7714, the submittable
+state following the sources and blocked by `??`, two builds of the same sources byte-identical with
+pdfLaTeX / XeLaTeX (English / Chinese template; the fixed `/ID`, `/CreationDate` and `\today` the
+paper's creation time) and with LuaLaTeX at the engine), `test_tex_recorder.py` (the recorder rules
+one by one: trees that are the root, the home folder or a parent of it, or hold the paper; whole-folder
+containment; real paths through links; every refused written suffix in any case; the font folders;
+records that cannot be checked — empty, `PWD` only, relative, missing or foreign `PWD`, unknown or NUL
+lines, unreadable —; a case-insensitive file system (skipped on a case-sensitive one); the XDV
+allowlist, pictures, fonts and structure; BibTeX `.aux` names and biber `.bcf` data sources, refused
+before the program runs; the wrapper never keeping an old record; the XeLaTeX and BibTeX command
+lines; `compile_build` failing closed — no record, a pass without one, a write, an invalid record, a
+refusal, more than 20 violations without log text, an error inside the check, Docker not recorded —;
+the PDF served only with its build's hash; and real builds with the sanitizer off: XeLaTeX with a
+figure, then a read and a `pdf:fstream`, a `\bibdata` with and without latexmk, a write of
+`orange-values.tex`, an ordinary XDV file passing), `test_aiuse_templates.py` (also the fixed `/ID`
+of `main.tex`);
 `packages/orange-server/tests/core/test_papers_projects_api.py`;
-`packages/orange-cli/tests/cli/test_cli_paper_projects.py`. The real compiles are skipped where
-`latexmk`/`pdflatex` (or `xelatex` for the Chinese test) are missing: the CI runners (`ubuntu-latest`,
-`macos-latest`, `.github/workflows/ci.yml`) install no TeX, so they skip there. Installing TeX Live in
-CI would add several minutes and hundreds of MB per run; that trade-off is left to the CI owner. The
-compiles ran on the development Mac (TeX Live 2026; the Chinese test there exercises the `gbt7714`
-fallback because biber does not start, §5).
+`packages/orange-cli/tests/cli/test_cli_paper_projects.py`. Tests that compile carry a marker
+(`orange_core.testing_tex`, loaded by the root `conftest.py`): `@pytest.mark.needs_tex` (also
+`needs_tex("xelatex")`, `needs_tex("lualatex", "luaotfload-tool")`) is skipped where `latexmk` /
+`pdflatex` or a program named is not on `PATH`; `@pytest.mark.uses_tex` runs without TeX too and
+checks the build where TeX is installed (`if tex_installed():` — the writing and review jobs, the
+replay tests, the demo server jobs, the provenance set). With `ORANGE_REQUIRE_TEX=1` none of them can
+pass by not running: missing programs fail the test, a marked test skipped for any other reason is
+reported as failed, and a test module skipped as a whole is a collection error. The `python` CI job
+(`ubuntu-latest`, `macos-latest`) installs no TeX, so `needs_tex` tests skip there; the **`tex` job**
+(`.github/workflows/ci.yml`, `docs/dev/CI.md` §2) installs TeX Live from Ubuntu's archive (24.04: TeX
+Live 2023) and runs exactly the marked tests with `ORANGE_REQUIRE_TEX=1`, then
+`evals/run.py provenance --runtime demo --offline` with every paper built and read from its PDF. Which
+tests compile was checked on 2026-11-29 by recording every TeX command of the whole fast suite: 57
+cases, all marked. Run locally: `ORANGE_REQUIRE_TEX=1 uv run pytest -m "needs_tex or uses_tex"` (58
+cases, 167 s on the development Mac, TeX Live 2026; the Chinese tests there exercise the `gbt7714`
+fallback because biber does not start, §5 — the `tex` job installs no biber, so it takes the same
+path). A new test that compiles needs one of the markers, or the `tex` job does not run it.
 
 ---
 
@@ -694,9 +911,12 @@ pipelines (ARCHITECTURE.md §6):
   `LlmSpec.language` = the paper's `paper_language`, so the model writes in the paper's language);
 * every event write carries `<job>:a<attempt>:<step>[:<item>]` — `PaperService.propose_outline`,
   `write_section`, `build`, `propose_references` take `idem`; an AI-use entry's id is derived from the
-  step's key (`aiu_<sha256(idem)[:24]>`), so a step that runs twice appends it once;
-* the report (`papers/<ID>/reports/<job>.md`, `report.generated` with `kind: write`) and the final
-  `job.progress` are written before the state change; pause / cancel at every checkpoint (before the
+  step's key (`aiu_<sha256(idem)[:24]>`), so a step that runs twice appends it once; a build step that
+  runs twice builds twice, and the reproducible build gives the same PDF, recorded once (a build that
+  differs is recorded under `<key>:rev<revision>`, §6);
+* the report (`papers/<ID>/reports/<job>.md`, `report.generated` with `kind: write`; written atomically,
+  `fsync`-ed and never through a link: a linked `reports/` or report file → `papers.file_link`, part 1
+  §1) and the final `job.progress` are written before the state change; pause / cancel at every checkpoint (before the
   outline call, before each section, before the reference search, before each build and fix, before
   the checks); `BudgetExceeded` pauses (reason `budget`). When the server cancels or pauses a job that
   waits for the outline answer it stops the run itself (the pipeline's handlers never run) and writes
@@ -890,7 +1110,8 @@ the author's `\orangeraw{…}` numbers (`author_raw_removed`), is refused and th
 author changed while the fixer ran is kept as the author wrote it (`changed_by_author`: saved only over
 the text the fixer was given, `write_section(expected_sha256=…)`; a line of the report); accepted files
 are saved with an AI-use entry `revised` (prompt `latex_fixer.fix`). Errors of the recorder check (`read_outside_build`, `write_outside_build`,
-`recorder_missing`, `inputs_unverified`) are never handed to a model and end the loop. No TeX
+`recorder_missing`, `recorder_invalid`, `special_refused`, `inputs_unverified`) are never handed to a
+model and end the loop. No TeX
 installation (`papers.tex_not_found`) ends the loop with `no_tex` (the report says so; the job still
 completes). Finally `lint_numbers` and `cite_check` are recorded and `gates()` lists what still blocks
 "submittable" (typically the `\todo` markers); the paper's status follows from the service calls
@@ -998,7 +1219,14 @@ requests and a change request surviving a pause, a revision that echoes the whol
 `outline.md` or section file never reaching a model (there at the start, or planted during the outline
 question), and an outline emptied after "confirm" was answered being proposed again
 (`test_writing_job.py`); links and planted `.<name>.tmp` links in the paper folder
-(`test_paper_views.py`, `packages/orange-server/tests/core/test_papers_views_api.py`); double execution comparing the summaries and reports
+(`test_paper_views.py`, `packages/orange-server/tests/core/test_papers_views_api.py`); generated files
+never through a link (`test_generated_file_links.py`: the files of a review round, the record of an
+interrupted revision and the response under a `reviews/` or `round-<N>/` linked outside or inside the
+paper; the reports of both jobs under a linked `reports/` or as a linked file; a link planted while a
+writing or a review job runs; both jobs refused before anything is asked; review rounds, responses,
+partial records and sections never read through a link; the AI-use ledger, figure provenance, an
+external review's `.gitignore` and modes; the build refusing a linked or dangling section as the
+section view does; `fsync` kept; each test checked to fail with its fix undone); double execution comparing the summaries and reports
 (`test_writing_replay.py`); `packages/orange-server/tests/jobs/test_write_demo.py` (the HTTP flow on DBOS in
 demo mode, refusals, a change request through the inbox, a server restart while the job waits, and a
 pause, resume and cancel while it waits for the outline answer: the cancelled job has its report and
@@ -1139,7 +1367,8 @@ resumed attempt counts the rounds this job finished from the events, revises the
 `response.json` is missing — reusing what an interrupted attempt already did for a section
 (`response.partial.json`, per section with the file's SHA-256 after the save: a section nobody changed
 since is not revised again; a section whose call failed is tried again) — and goes on. `report_stopped_job` covers a review job the server cancels
-while it is paused. The report (`papers/<ID>/reports/<job>.md`, `report.generated` kind `review`) lists
+while it is paused. The report (`papers/<ID>/reports/<job>.md`, `report.generated` kind `review`;
+never through a link, as the writing job's) lists
 the rounds (items per severity, dropped and lowered items, hidden text), the revisions, the builds and
 the gates that still fail.
 
@@ -1260,9 +1489,14 @@ Their evidence may name source lines (`src:<file>:<line>`), which only Orange wr
 | `response.json` / `response.md` | after a revision (`ReviewResponse`, `schemas/papers/review-response.schema.json`): per section its status (`revised`, `unchanged`, `failed`, `rejected`, `too_long`, `personal_data`, `edited`), the reviser's `notes` for the authors (what they must do themselves) and per item `changed` / `declined` / `not_addressed` with the change or the reason; `unassigned` items (Orange's findings, items without a section) are for the authors |
 | `response.partial.json` | while a revision runs: the sections already done by this job (removed when `response.json` is written) |
 
-Files are written atomically, before the `paper.reviewed` event (a step that runs twice rewrites the
-same files and records once). `GET …/reviews` lists rounds; `GET …/reviews/{round|latest}` returns
-`review.json` plus `markdown`, `response`, `response_markdown`, `accepted`, `latest`.
+Files are written atomically and `fsync`-ed, before the `paper.reviewed` event (a step that runs twice
+rewrites the same files and records once), through `papers/files.py` (part 1 §1): a `reviews/` or
+`round-<N>/` that is a link — wherever it points — or a file of the round that is one is refused
+(`papers.file_link`, the job fails) and nothing is written through it; the job's report
+(`reports/<job>.md`) follows the same rule. Rounds are read the same way: a linked `reviews/` has no
+rounds, a linked `round-<N>/`, `review.json`, `response.json` or `response.partial.json` is not read.
+`GET …/reviews` lists rounds; `GET …/reviews/{round|latest}` returns `review.json` plus `markdown`,
+`response`, `response_markdown`, `accepted`, `latest`.
 
 ## 5. Revision (`section_writer.revise`)
 
@@ -1406,7 +1640,7 @@ in a prompt, writing and review jobs excluding each other, an unsafe revision di
 long to revise, a pause during the revision reusing what was done; the authors' data removed from every
 prompt block and a self-citation naming an author never reaching a model, its section not revised; a
 save step executed twice answering the same, an edit during the revision kept, the whole job under double
-execution; the family rule: one model, the same model at two providers, unknown families refused and
+execution, build steps included; the family rule: one model, the same model at two providers, unknown families refused and
 allowed once declared, the AI-use ledger's families, fallbacks dropped and a served model of the writer's
 family failing the call), `test_review_external.py` (remote reviewers refused with
 nothing sent and nothing written, a confirmed run, local reviewers with the remote fallback dropped,
@@ -1418,9 +1652,8 @@ inside a git repository ignored by it); `packages/orange-server/tests/jobs/test_
 
 Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), full-text citation
 support (M2), a SIGKILL crash drill for the review job, a replay test of the review job like
-`test_writing_replay.py` (its double-execution test runs the build steps once: a build step executed
-again rewrites `build/main.pdf` with new timestamps while the recorded build keeps the first PDF's
-SHA-256, so the PDF is no longer served — an open issue of the build step), and a provenance-eval
+`test_writing_replay.py` (its double-execution test runs every step twice, the build steps included:
+the rebuilt PDF is byte-identical and recorded once, §6), and a provenance-eval
 extension that runs the review stage (§5.14 measures the writing job only). The quote check proves that the words are in the paper, not that the item is right;
 the evidence check proves that a reference exists, not that it supports the item — the reviewers'
 judgment stays a judgment, and the authors decide.

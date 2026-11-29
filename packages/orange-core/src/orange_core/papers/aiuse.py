@@ -10,7 +10,9 @@ generated or revised which part of the paper and when::
 ``target`` is ``section``, ``outline``, ``code`` or ``figure``. A ``figure`` entry always names the
 plotting ``script`` the model wrote or revised: the figure itself is drawn by that code from the
 ledger, never by a generative model (:class:`~orange_core.papers.errors.GeneratedFigureForbidden`).
-The file is append-only and written only by Orange (:func:`append_entry`, under the paper's lock).
+The file is append-only and written only by Orange (:func:`append_entry`, under the paper's lock), and
+it is read and appended to through :mod:`~orange_core.papers.files`: a ``ai-use.jsonl`` that is a link
+is never followed (``papers.file_link``) — neither appended to nor read into a statement.
 
 The disclosure statement is generated in the paper's language from the ledger, from the models that
 explored and assessed the research points the paper builds on (their ``provenance.models``), and from
@@ -32,7 +34,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -43,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orange_core.i18n import t
 from orange_core.literature.bibtex import escape_latex
+from orange_core.papers import files as paper_files
 
 __all__ = [
     "AI_USE_FILE",
@@ -82,41 +84,39 @@ class AiUseEntry(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-def read_entries(path: Path) -> list[AiUseEntry]:
-    """Entries in file order; malformed lines are skipped (and logged)."""
+def read_entries(path: Path, *, folder: Path | None = None, paper: str | None = None) -> list[AiUseEntry]:
+    """Entries in file order; malformed lines are skipped (and logged). ``folder`` is the paper folder
+    (default: the file's folder): a file that is a link, or lies outside ``folder``, is refused
+    (:class:`~orange_core.papers.errors.PaperFileLink`), never read."""
     try:
-        fh = open(path, encoding="utf-8")
+        text = paper_files.read_text(path.parent if folder is None else folder, path, paper=paper)
     except FileNotFoundError:
         return []
     out: list[AiUseEntry] = []
-    with fh:
-        for number, line in enumerate(fh, start=1):
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                out.append(AiUseEntry.model_validate(json.loads(text)))
-            except (ValueError, ValidationError) as exc:
-                log.warning("%s line %d is not an AI-use entry: %s", path, number, str(exc)[:200])
+    # universal newlines (as reading the file line by line did); never str.splitlines, which also splits
+    # at U+2028 and the like that an entry may hold (json.dumps with ensure_ascii=False keeps them)
+    for number, line in enumerate(text.split("\n"), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(AiUseEntry.model_validate(json.loads(line)))
+        except (ValueError, ValidationError) as exc:
+            log.warning("%s line %d is not an AI-use entry: %s", path, number, str(exc)[:200])
     return out
 
 
-def append_entry(path: Path, entry: AiUseEntry) -> None:
-    """Append one entry (fsynced; a partial last line of a crashed writer is never glued to it)."""
+def append_entry(
+    path: Path, entry: AiUseEntry, *, folder: Path | None = None, paper: str | None = None
+) -> None:
+    """Append one entry (fsynced; a partial last line of a crashed writer is never glued to it). A file
+    that is a link, or lies outside ``folder`` (default: the file's folder), is refused
+    (:class:`~orange_core.papers.errors.PaperFileLink`): nothing is appended to what it points to."""
     line = (
         json.dumps(entry.model_dump(mode="json", exclude_none=True), ensure_ascii=False, sort_keys=True)
         + "\n"
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8", newline="\n") as fh:
-        if fh.tell() > 0:
-            with open(path, "rb") as check:
-                check.seek(-1, os.SEEK_END)
-                if check.read(1) != b"\n":
-                    fh.write("\n")
-        fh.write(line)
-        fh.flush()
-        os.fsync(fh.fileno())
+    paper_files.append_line(path.parent if folder is None else folder, path, line, paper=paper)
 
 
 @dataclass

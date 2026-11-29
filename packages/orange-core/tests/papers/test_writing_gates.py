@@ -6,7 +6,6 @@ writer or the LaTeX fixer wrote them, and even when the "repair" makes things wo
 from __future__ import annotations
 
 import re
-import shutil
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -25,11 +24,11 @@ from orange_core.papers.writing import fence, write_pipeline
 from orange_core.papers.writing_schemas import WriteParams
 from orange_core.points import PointService
 from orange_core.testing import FakeRuntime
+from orange_core.testing_tex import tex_installed
 from orange_core.workspace import Workspace
 
 from .conftest import record, run_folder, work
 
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
 TODOS = Todos(citation="citation needed", number="number pending", unsafe="unsafe section")
 
 #: What a careless or manipulated model might write (one construct per entry).
@@ -297,6 +296,7 @@ async def _run(ws: Workspace, services: Any, pid: str) -> Any:
     )
 
 
+@pytest.mark.uses_tex
 async def test_hostile_section_writer_cannot_get_past_the_gates(workspace: Workspace, tmp_path: Path) -> None:
     pid, _ = _paper(workspace, tmp_path)
     services = make_demo_services(workspace, runtime=_hostile_runtime())
@@ -323,7 +323,7 @@ async def test_hostile_section_writer_cannot_get_past_the_gates(workspace: Works
         ):
             assert bad not in text, (path.name, bad)
     assert result.summary["replaced"] or result.summary["neutralized"]  # the report says what happened
-    if HAS_TEX:
+    if tex_installed():
         assert result.build_ok is True
 
 
@@ -336,7 +336,7 @@ def _printed_numbers(pdf: Path) -> list[str]:
     return re.findall(r"\d+(?:[.,]\d+)*", body)
 
 
-@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+@pytest.mark.needs_tex
 async def test_the_pdf_prints_no_number_the_model_typed_or_computed(workspace: Workspace, tmp_path: Path) -> None:
     """End to end with TeX: a section writer (and a "repair") full of numeric tricks; the built PDF
     contains no number but the printed ledger values, years, small structural integers and the
@@ -380,7 +380,7 @@ async def test_the_pdf_prints_no_number_the_model_typed_or_computed(workspace: W
     assert result.summary["replaced"] and result.summary["neutralized"]
 
 
-@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+@pytest.mark.needs_tex
 async def test_latex_fixer_may_only_change_section_files_through_the_gates(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -416,7 +416,7 @@ async def test_latex_fixer_may_only_change_section_files_through_the_gates(
     assert not [e for e in papers.ai_use(pid) if e.prompt_id == "latex_fixer.fix"]  # nothing was saved
 
 
-@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+@pytest.mark.needs_tex
 async def test_latex_fixer_fixes_a_compile_error(workspace: Workspace, tmp_path: Path) -> None:
     pid, _ = _paper(workspace, tmp_path)
 
@@ -447,6 +447,7 @@ async def test_latex_fixer_fixes_a_compile_error(workspace: Workspace, tmp_path:
 # ============================================================================================
 
 
+@pytest.mark.uses_tex
 async def test_a_section_the_author_edits_while_the_model_writes_it_is_kept(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -475,7 +476,7 @@ async def test_a_section_the_author_edits_while_the_model_writes_it_is_kept(
     assert "you changed the file while it was being written" in report
 
 
-@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+@pytest.mark.needs_tex
 async def test_the_fixer_never_overwrites_an_edit_made_while_it_ran(workspace: Workspace, tmp_path: Path) -> None:
     pid, _ = _paper(workspace, tmp_path)
     folder = workspace.root / PaperService(workspace).get(pid).dir
@@ -525,6 +526,7 @@ class _FallbackRepair:
 
 
 @pytest.mark.parametrize("fallback", ["fallback-model-b", None])
+@pytest.mark.uses_tex
 async def test_every_model_whose_text_a_repaired_section_holds_is_on_the_ledger(
     workspace: Workspace, tmp_path: Path, fallback: str | None
 ) -> None:

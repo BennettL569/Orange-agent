@@ -43,7 +43,9 @@ unchanged.
 
 ``issues`` of ``paper.built`` are the first errors and the first warnings of the build (at most
 :data:`~orange_core.papers.model.BUILD_ISSUES_KEPT` of each, with file and line), so that clients show
-where a build failed without building again; ``errors`` / ``warnings`` stay the full counts. Every
+where a build failed without building again; ``errors`` / ``warnings`` stay the full counts. A build
+step of a job that runs again (at least once) writes a second ``paper.built`` only when its build
+differs from the last recorded one, under ``<key>:rev<revision>`` (``PaperService._record_build``). Every
 event but ``paper.ai_use_recorded`` also adds an entry to :attr:`~orange_core.papers.model.Paper.history`
 (the paper's timeline, capped at :data:`~orange_core.papers.model.HISTORY_KEPT`).
 
@@ -60,6 +62,7 @@ Reducers are tolerant and replace the frozen :class:`~orange_core.papers.model.P
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 from orange_core.events import EntityRow, Event, register_slice
@@ -85,6 +88,7 @@ __all__ = [
     "PAPER_UPDATED",
     "SLICE_NAME",
     "PapersState",
+    "build_record",
     "metadata_data",
 ]
 
@@ -305,10 +309,11 @@ def _on_section_written(state: PapersState, event: Event) -> None:
     _touch(state, event, {"sections_written": written})
 
 
-def _on_built(state: PapersState, event: Event) -> None:
-    data = event.data
+def build_record(data: dict[str, Any], at: datetime | None = None) -> BuildRecord | None:
+    """The :class:`~orange_core.papers.model.BuildRecord` the data of a ``paper.built`` event projects
+    to (``None`` when it is malformed)."""
     try:
-        record = BuildRecord(
+        return BuildRecord(
             ok=data.get("ok") is True,
             stage=_str(data.get("stage")) or "compile",
             engine=_str(data.get("engine")),
@@ -325,11 +330,16 @@ def _on_built(state: PapersState, event: Event) -> None:
             undefined_citations=_int(data.get("undefined_citations")) or 0,
             undefined_references=_int(data.get("undefined_references")) or 0,
             issues=_issues(data.get("issues")),
-            at=event.ts,
+            at=at,
         )
     except ValueError:
-        return
-    _touch(state, event, {"last_build": record})
+        return None
+
+
+def _on_built(state: PapersState, event: Event) -> None:
+    record = build_record(event.data, event.ts)
+    if record is not None:
+        _touch(state, event, {"last_build": record})
 
 
 _ISSUE_TEXT = {"code": 80, "stage": 20, "severity": 10, "file": 300, "key": 200, "token": 200, "detail": 300, "message": 500}

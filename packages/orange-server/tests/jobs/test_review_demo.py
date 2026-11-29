@@ -6,7 +6,6 @@ workspace) and its refusal for remote reviewers."""
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +15,7 @@ from .test_write_demo import _paper
 
 pytest.importorskip("orange_core.papers.reviewing")
 
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
-needs_tex = pytest.mark.skipif(not HAS_TEX, reason="needs latexmk and pdflatex")
+needs_tex = pytest.mark.needs_tex  # skipped without TeX Live, a failure with ORANGE_REQUIRE_TEX=1
 
 
 async def _written(server: Any, ws: str, tmp_path: Path) -> str:

@@ -17,7 +17,9 @@
 * the review files of one round (``papers/<ID>/reviews/round-<N>/``): ``review.json``
   (:class:`~orange_core.papers.review_schemas.ReviewRound`), ``review.md``, ``visible-text.txt`` (what
   the reviewers read, with the line numbers of the evidence), ``hidden-text.json`` (what was stripped),
-  and after a revision ``response.json`` / ``response.md`` (each item mapped to its change).
+  and after a revision ``response.json`` / ``response.md`` (each item mapped to its change). They are
+  read and written through :mod:`~orange_core.papers.files` only: a ``reviews/`` or ``round-<N>/``
+  that is a link, or a file of a round that is one, is never followed (:func:`round_folder`).
 
 Every file and heading calls the review a pre-submission self-check (投稿前自查).
 """
@@ -33,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 from orange_core.i18n import t
+from orange_core.papers import files as paper_files
+from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.review_schemas import (
     SEVERITIES,
     ItemResponse,
@@ -63,11 +67,14 @@ __all__ = [
     "open_blockers",
     "personal_lines",
     "read_round",
+    "read_round_text",
     "redact_personal",
     "render_response_md",
     "render_review_md",
     "resolve_ref",
     "round_dir",
+    "round_folder",
+    "round_has",
     "settle_checklist",
     "settle_items",
     "settle_responses",
@@ -95,6 +102,16 @@ _TYPOGRAPHIC = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "�
 
 def round_dir(paper_dir: Path, round_no: int) -> Path:
     return paper_dir / REVIEWS_DIR / f"round-{round_no}"
+
+
+def round_folder(paper_dir: Path, round_no: int, *, paper: str | None = None) -> Path:
+    """:func:`round_dir`, checked: ``reviews/`` and ``round-<N>/`` are folders Orange makes, so one that
+    is a link (wherever it points) or lies outside the paper folder is refused
+    (:class:`~orange_core.papers.errors.PaperFileLink`, ``papers.file_link``) — nothing is read from it
+    or written into it. A missing folder is no refusal."""
+    folder = round_dir(paper_dir, round_no)
+    paper_files.check_folder(paper_dir, folder, paper=paper)
+    return folder
 
 
 def downgrade(severity: str) -> str:
@@ -488,23 +505,51 @@ def check_items(
 
 
 def list_rounds(paper_dir: Path) -> list[int]:
-    """Round numbers with a ``review.json`` (ascending)."""
+    """Round numbers with a ``review.json`` (ascending). A ``reviews/`` that is a link (or lies outside
+    the paper folder) has no rounds; a ``round-<N>/`` or ``review.json`` that is a link is no round."""
     root = paper_dir / REVIEWS_DIR
+    try:
+        paper_files.check_folder(paper_dir, root)
+    except PaperFileLink:
+        return []
     if not root.is_dir():
         return []
     out = []
     for child in root.iterdir():
         m = re.fullmatch(r"round-(\d+)", child.name)
-        if m and (child / ROUND_FILE).is_file() and not child.is_symlink():
+        if m and not child.is_symlink() and round_has(paper_dir, int(m.group(1)), ROUND_FILE):
             out.append(int(m.group(1)))
     return sorted(out)
 
 
-def read_round(paper_dir: Path, round_no: int) -> ReviewRound | None:
-    path = round_dir(paper_dir, round_no) / ROUND_FILE
+def read_round_text(paper_dir: Path, round_no: int, name: str) -> str | None:
+    """The text of the file ``name`` of a round; ``None`` when it is missing, not UTF-8, or a link —
+    or in a ``reviews/`` / ``round-<N>/`` that is one (:func:`round_folder`): a link is never followed."""
     try:
-        return ReviewRound.model_validate(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        return paper_files.read_text(paper_dir, round_folder(paper_dir, round_no) / name)
+    except (OSError, UnicodeDecodeError, PaperFileLink):
+        return None
+
+
+def round_has(paper_dir: Path, round_no: int, name: str) -> bool:
+    """Whether the round has the regular file ``name`` (a link, or a file in a linked folder, is none)."""
+    try:
+        path = round_folder(paper_dir, round_no) / name
+        paper_files.check_file(paper_dir, path)
+    except PaperFileLink:
+        return False
+    return path.is_file()
+
+
+def read_round(paper_dir: Path, round_no: int) -> ReviewRound | None:
+    """``review.json`` of a round; ``None`` when it is missing, invalid or a link
+    (:func:`read_round_text`)."""
+    text = read_round_text(paper_dir, round_no, ROUND_FILE)
+    if text is None:
+        return None
+    try:
+        return ReviewRound.model_validate(json.loads(text))
+    except ValueError:
         return None
 
 

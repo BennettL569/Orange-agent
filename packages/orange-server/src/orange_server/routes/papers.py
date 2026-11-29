@@ -123,7 +123,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir
 from orange_core.papers.engine import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S
 from orange_core.papers.templates import list_templates
@@ -316,9 +316,16 @@ async def mark_paper(
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/pdf")
-def paper_pdf(ow: WorkspaceDep, pid: str) -> FileResponse:
-    path = ow.papers.pdf_path(pid)
-    return FileResponse(path, media_type="application/pdf", filename=f"{ow.papers.get(pid).id}.pdf")
+def paper_pdf(ow: WorkspaceDep, pid: str) -> Response:
+    """The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response
+    would open the file again, after a build may have replaced it)."""
+    data = ow.papers.pdf_bytes(pid)
+    name = ow.papers.get(pid).id
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'},
+    )
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/build/log")

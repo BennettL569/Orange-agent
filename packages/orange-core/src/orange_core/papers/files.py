@@ -18,9 +18,18 @@ this module:
   SHA-256 of its text is the one the callers always computed.
 * :func:`write_text` writes only when the content changes, through a temporary file created with
   ``O_CREAT | O_EXCL`` under a random name in the target folder (:func:`tempfile.mkstemp`: a planted
-  ``.<name>.tmp`` link is never followed) that is moved into place with :func:`os.replace`. A target
+  ``.<name>.tmp`` link is never followed), flushed and ``fsync``-ed, then moved into place with
+  :func:`os.replace` (a crash leaves the old file or the new one, never a half-written one). A target
   that is a link, or a target folder whose real path lies outside the paper folder, is refused before
   anything is written or any folder created.
+* :func:`append_line` appends a line to a file that only Orange writes (``ai-use.jsonl``): the file is
+  opened with ``O_NOFOLLOW`` (a link is refused, never appended to), must be a regular file, and the
+  line is ``fsync``-ed; a partial last line left by a crashed writer is never glued to it.
+* :func:`check_folder` refuses a folder Orange makes for its generated files — ``reviews/round-<N>/``,
+  ``reports/`` — when it, or a folder between the paper folder and it, is a link (wherever the link
+  points), or when its real path lies outside the paper folder. Callers check the folder before they
+  read or write the files in it (:func:`write_text` alone accepts a linked folder that stays inside
+  the paper).
 * :func:`check_file` is the check alone (for a refusal before a job exists, or before a file is used).
 """
 
@@ -35,7 +44,15 @@ from pathlib import Path
 
 from orange_core.papers.errors import PaperFileLink
 
-__all__ = ["check_file", "read_bytes", "read_text", "remove_file", "write_text"]
+__all__ = [
+    "append_line",
+    "check_file",
+    "check_folder",
+    "read_bytes",
+    "read_text",
+    "remove_file",
+    "write_text",
+]
 
 _READ_FLAGS = (
     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -72,6 +89,24 @@ def check_file(folder: Path, path: Path, *, paper: str | None = None) -> None:
     """Raise :class:`~orange_core.papers.errors.PaperFileLink` when ``path`` is a link, or when its real
     path (or, for a missing file, its folder's) lies outside ``folder``. A missing file is no refusal."""
     if path.is_symlink() or not _inside(path.parent, folder) or (path.exists() and not _inside(path, folder)):
+        raise _refuse(folder, path, paper)
+
+
+def check_folder(folder: Path, path: Path, *, paper: str | None = None) -> None:
+    """Raise :class:`~orange_core.papers.errors.PaperFileLink` when the folder ``path`` inside
+    ``folder`` — one Orange makes for generated files (``reviews/round-<N>``, ``reports``) — or any
+    folder between ``folder`` and it is a link (wherever it points), or when its real path lies
+    outside ``folder``. A missing folder is no refusal (Orange makes it as a real folder)."""
+    try:
+        parts = path.relative_to(folder).parts
+    except ValueError:
+        raise _refuse(folder, path, paper) from None
+    current = folder
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise _refuse(folder, current, paper)
+    if not _inside(path, folder):
         raise _refuse(folder, path, paper)
 
 
@@ -118,12 +153,48 @@ def write_text(folder: Path, path: Path, text: str, *, paper: str | None = None)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())  # on disk before the rename: a crash never leaves an empty file
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)  # a link at ``path`` (planted meanwhile) is replaced, never followed
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
     return True
+
+
+_APPEND_FLAGS = (
+    os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+def append_line(folder: Path, path: Path, line: str, *, paper: str | None = None) -> None:
+    """Append ``line`` (UTF-8, ending in a newline) to the paper file ``path``, ``fsync``-ed; a file
+    whose last line has no newline (a crashed writer) gets one first. A target that is a link, or a
+    target folder whose real path lies outside ``folder``, is refused (see the module docstring)."""
+    data = line.encode("utf-8")
+    check_file(folder, path, paper=paper)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_file(folder, path, paper=paper)  # the folders just created are the paper's
+    try:
+        fd = os.open(path, _APPEND_FLAGS, 0o644)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # a link planted after the check
+            raise _refuse(folder, path, paper) from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "not a regular file", str(path))
+        if info.st_size > 0 and os.pread(fd, 1, info.st_size - 1) != b"\n":
+            data = b"\n" + data
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def remove_file(folder: Path, path: Path) -> bool:

@@ -14,13 +14,21 @@ Every run:
   planted next to the sources);
 * kpathsea ``openout_any=p`` (no writes outside the build folder, no dot files) and ``openin_any=p``
   — the latter is a no-op since TeX Live 2026, so reading is restricted by the sanitizer and checked
-  after the build: TeX runs with ``-recorder`` and the recorder file of **every** pass is kept
-  (latexmk runs each pass through :mod:`~orange_core.papers._texpass`) for
-  :func:`~orange_core.papers.recorder.check_records`. Docker confines reads to the container (only
-  the build folder is mounted); Tectonic writes no recorder file, so a Tectonic build is refused
-  (``inputs_unverified``) until it can run under a sandbox;
+  after the build: TeX runs with ``-recorder`` and **every** pass runs through
+  :mod:`~orange_core.papers._texpass` (latexmk's, ``$bibtex`` / ``$biber`` included, and Orange's own
+  passes without latexmk), which keeps the recorder file of each TeX pass and writes one for each
+  BibTeX / biber pass, for :func:`~orange_core.papers.recorder.check_records`. XeTeX writes an XDV
+  file (``latexmk -xdv``, ``xelatex -no-pdf``) and Orange runs xdvipdfmx itself — which has no
+  recorder — only after ``check_xdv`` (the caller's: the recorder check so far and
+  :func:`~orange_core.papers.recorder.check_xdv`) found nothing. Docker confines reads to the
+  container (only the build folder is mounted); Tectonic writes no recorder file, so a Tectonic build
+  is refused (``inputs_unverified``) until it can run under a sandbox;
 * a clean environment (``PATH`` with the TeX binaries, ``HOME``, ``TMPDIR``, locale; no Orange
   secrets, no ``TEXINPUTS`` / ``TEXMFOUTPUT`` of the user), ``max_print_line=1000`` for parseable logs;
+* reproducible output: ``SOURCE_DATE_EPOCH`` (a fixed epoch the caller passes — the paper's creation
+  time, never the clock) and ``FORCE_SOURCE_DATE=1``, so the PDF's dates and TeX's ``\\today`` /
+  ``\\time`` come from it; with the fixed trailer ``/ID`` of ``main.tex``
+  (:func:`~orange_core.papers.build.render_main`) the same sources give the same bytes;
 * POSIX limits through ``/bin/sh -c 'ulimit …'``: at most :data:`FILE_LIMIT_BLOCKS` 512-byte blocks per
   written file and :data:`CPU_LIMIT_S` CPU seconds; a wall-clock timeout that kills the whole process
   group (``docker kill`` for a container); stdout / stderr go to files in the build folder and only
@@ -84,7 +92,8 @@ _EXTRA_BIN_DIRS = (
 class TexEngine:
     kind: EngineKind
     programs: dict[str, str] = field(default_factory=dict)
-    """Program → absolute path (``latexmk``, ``pdflatex``, ``xelatex``, ``bibtex``, ``biber``, ``kpsewhich``)."""
+    """Program → absolute path (``latexmk``, ``pdflatex``, ``xelatex``, ``xdvipdfmx``, ``bibtex``, ``biber``,
+    ``kpsewhich``)."""
     version: str | None = None
     docker: str | None = None
     image: str | None = None
@@ -110,6 +119,8 @@ class TexEngine:
             return True
         if self.kind == "tectonic":
             return program in ("pdflatex", "xelatex", "bibtex")
+        if program == "xelatex":  # Orange converts XeTeX's XDV file with xdvipdfmx itself
+            return "xelatex" in self.programs and "xdvipdfmx" in self.programs
         return program in self.programs
 
     def has_tex_file(self, name: str) -> bool:
@@ -178,7 +189,7 @@ def _program_works(path: str) -> bool:
 
 
 def _texlive(which: Callable[[str], str | None]) -> TexEngine | None:
-    names = ("latexmk", "pdflatex", "xelatex", "lualatex", "bibtex", "biber", "kpsewhich")
+    names = ("latexmk", "pdflatex", "xelatex", "xdvipdfmx", "lualatex", "bibtex", "biber", "kpsewhich")
     programs = {name: path for name in names if (path := _which(name, which))}
     if not ({"pdflatex", "xelatex"} & set(programs)):
         return None
@@ -290,8 +301,20 @@ def _base_env() -> dict[str, str]:
     return env
 
 
-def tex_env(engine: TexEngine, workdir: Path | None) -> dict[str, str]:
-    """The clean, paranoid environment of a TeX run."""
+def _source_date_env(source_date_epoch: int | None) -> dict[str, str]:
+    """``SOURCE_DATE_EPOCH`` / ``FORCE_SOURCE_DATE`` of a reproducible build (none without an epoch)."""
+    if source_date_epoch is None:
+        return {}
+    if isinstance(source_date_epoch, bool) or not isinstance(source_date_epoch, int) or source_date_epoch < 0:
+        raise ValueError(f"SOURCE_DATE_EPOCH must be a non-negative integer: {source_date_epoch!r}")
+    return {"SOURCE_DATE_EPOCH": str(source_date_epoch), "FORCE_SOURCE_DATE": "1"}
+
+
+def tex_env(
+    engine: TexEngine, workdir: Path | None, *, source_date_epoch: int | None = None
+) -> dict[str, str]:
+    """The clean, paranoid environment of a TeX run. ``source_date_epoch``: the fixed time TeX uses
+    for the PDF's dates and for ``\\today`` (``SOURCE_DATE_EPOCH``, ``FORCE_SOURCE_DATE=1``)."""
     env = _base_env()
     if engine.bin_dir and engine.bin_dir not in env["PATH"].split(os.pathsep):
         env["PATH"] = engine.bin_dir + os.pathsep + env["PATH"]
@@ -303,6 +326,7 @@ def tex_env(engine: TexEngine, workdir: Path | None) -> dict[str, str]:
             "max_print_line": "1000",
             "error_line": "254",
             "half_error_line": "238",
+            **_source_date_env(source_date_epoch),
         }
     )
     return env
@@ -312,15 +336,46 @@ _LATEXMK_MODE = {"pdflatex": "-pdf", "xelatex": "-xelatex", "lualatex": "-lualat
 _TEX_FLAGS = ("-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-no-shell-escape")
 
 
-def _pass_command(engine: TexEngine, program: str) -> str | None:
-    """latexmk's command for one TeX pass through :mod:`~orange_core.papers._texpass` (``None`` when a
-    path contains ``%``, which latexmk would read as a placeholder)."""
+def _wrapper_prefix() -> list[str]:
     from orange_core.papers.recorder import WRAPPER
 
-    parts = [sys.executable, "-I", "-S", str(WRAPPER), engine.programs[program]]
-    if any("%" in part for part in parts):
+    return [sys.executable, "-I", "-S", str(WRAPPER)]
+
+
+def _unwrapped(argv: Sequence[str]) -> Sequence[str]:
+    """The program's command of ``argv`` (without the :mod:`~orange_core.papers._texpass` prefix)."""
+    prefix = _wrapper_prefix()
+    return argv[len(prefix) :] if list(argv[: len(prefix)]) == prefix else argv
+
+
+def _wrapped(engine: TexEngine, program: str) -> list[str] | None:
+    """The command of one pass of ``program`` through :mod:`~orange_core.papers._texpass` (``None`` when
+    a path contains ``%``, which latexmk would read as a placeholder)."""
+    parts = [*_wrapper_prefix(), engine.programs.get(program, program)]
+    return None if any("%" in part for part in parts) else parts
+
+
+def _latexmk_record_args(engine: TexEngine, program: str) -> list[str] | None:
+    """latexmk options that run every pass through :mod:`~orange_core.papers._texpass`: the TeX engine
+    (``-xelatex=…``) and BibTeX and biber (``-e``; the command hex-encoded, so no path needs Perl
+    quoting). ``None``: a path contains ``%``."""
+    tex = _wrapped(engine, program)
+    if tex is None:
         return None
-    return shlex.join(parts) + " %O %S"
+    args = [f"-{program}={shlex.join(tex)} %O %S"]
+    for var in ("bibtex", "biber"):
+        bib = _wrapped(engine, var)
+        if bib is None:
+            return None
+        args += ["-e", f"${var} = pack('H*', '{shlex.join(bib).encode().hex()}') . ' %O %S';"]
+    return args
+
+
+def _convert_argv(engine: TexEngine, stem: str) -> list[str]:
+    """xdvipdfmx as XeTeX runs it (quiet, ``-E`` embeds every font, the XDV file on standard input):
+    xdvipdfmx derives the font subset tags from the file names it is given, so the same names give
+    the same PDF — the one XeTeX itself would write."""
+    return [engine.programs.get("xdvipdfmx", "xdvipdfmx"), "-q", "-E", "-o", f"{stem}.pdf"]
 
 
 def build_argv(
@@ -332,9 +387,12 @@ def build_argv(
     workdir: Path | None = None,
     container: str | None = None,
     record: bool = False,
+    source_date_epoch: int | None = None,
 ) -> list[list[str]]:
-    """The command(s) of one build, in order (one ``latexmk`` call, or engine / bib / engine passes).
-    ``record``: keep the recorder file of every pass (``ORANGE_TEX_RECORD``, TeX Live only)."""
+    """The command(s) of one build, in order (one ``latexmk`` call, or engine / bib / engine passes;
+    then, for XeLaTeX on TeX Live, the conversion of the XDV file). ``record``: every pass runs through
+    :mod:`~orange_core.papers._texpass` (``ORANGE_TEX_RECORD``, TeX Live only). ``source_date_epoch``
+    goes into the container's environment (TeX Live and Tectonic get it from :func:`tex_env`)."""
     if engine.kind == "tectonic":
         assert engine.tectonic is not None
         return [
@@ -349,14 +407,7 @@ def build_argv(
                 main,
             ]
         ]
-    latexmk_args = [
-        "-norc",
-        _LATEXMK_MODE[program],
-        *_TEX_FLAGS,
-        "-recorder",
-        "-bibtex" if bib_backend else "-bibtex-",
-        main,
-    ]
+    bib_flag = "-bibtex" if bib_backend else "-bibtex-"
     if engine.kind == "docker":
         assert engine.docker and engine.image and workdir is not None
         uid = getattr(os, "getuid", lambda: 1000)()
@@ -368,6 +419,7 @@ def build_argv(
             ("openout_any", "p"),
             ("shell_escape", "f"),
             ("max_print_line", "1000"),
+            *_source_date_env(source_date_epoch).items(),
         ):
             envs += ["-e", f"{key}={value}"]
         return [
@@ -376,24 +428,25 @@ def build_argv(
                 "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g",
                 "--user", f"{uid}:{gid}", *envs, "-v", f"{workdir}:/work", "-w", "/work", engine.image,
-                "latexmk", *latexmk_args,
+                "latexmk", "-norc", _LATEXMK_MODE[program], *_TEX_FLAGS, "-recorder", bib_flag, main,
             ]
         ]  # fmt: skip
-    pass_cmd = _pass_command(engine, program) if record and "latexmk" in engine.programs else None
-    if "latexmk" in engine.programs and (pass_cmd is not None or not record):
-        if pass_cmd is not None:
-            latexmk_args.insert(1, f"-{program}={pass_cmd}")
-        return [[engine.programs["latexmk"], *latexmk_args]]
-    tex = engine.programs[program]
     stem = main.removesuffix(".tex")
-    flags = (*_TEX_FLAGS, "-recorder")
-    passes = [[tex, *flags, main]]
+    xdv = program == "xelatex"  # Orange converts the XDV file itself (after the caller's check)
+    tail = [_convert_argv(engine, stem)] if xdv else []
+    record_args = _latexmk_record_args(engine, program) if record and "latexmk" in engine.programs else None
+    if "latexmk" in engine.programs and (record_args is not None or not record):
+        mode = "-xdv" if xdv else _LATEXMK_MODE[program]
+        args = ["-norc", *(record_args or []), mode, *_TEX_FLAGS, "-recorder", bib_flag, main]
+        return [[engine.programs["latexmk"], *args], *tail]
+    wrap = _wrapper_prefix() if record else []
+    tex = [*wrap, engine.programs[program], *_TEX_FLAGS, "-recorder", *(["-no-pdf"] if xdv else []), main]
+    passes = [tex]
     if bib_backend:
-        passes.append([engine.programs[bib_backend], stem])
-        passes += [[tex, *flags, main], [tex, *flags, main]]
+        passes += [[*wrap, engine.programs[bib_backend], stem], tex, tex]
     else:
-        passes.append([tex, *flags, main])
-    return passes
+        passes.append(tex)
+    return [list(p) for p in passes] + tail
 
 
 @dataclass
@@ -404,6 +457,8 @@ class RunOutcome:
     stdout_tail: str = ""
     stderr_tail: str = ""
     argv: list[list[str]] = field(default_factory=list)
+    refused: list[object] = field(default_factory=list)
+    """What ``check_xdv`` found: the XDV file was not converted (no PDF)."""
 
 
 def _tail(path: Path) -> str:
@@ -433,9 +488,14 @@ def run_build(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     main: str = "main.tex",
     record_dir: Path | None = None,
+    source_date_epoch: int | None = None,
+    check_xdv: Callable[[bytes], Sequence[object]] | None = None,
 ) -> RunOutcome:
     """Run the build in ``workdir`` (see the module docstring); never raises for a failing build.
-    ``record_dir`` (outside ``workdir``) receives the recorder file of every TeX pass."""
+    ``record_dir`` (outside ``workdir``) receives the records of every pass; ``source_date_epoch``
+    makes the run reproducible (:func:`tex_env`). ``check_xdv`` gets the XDV file of a XeLaTeX build
+    before xdvipdfmx converts it: when it finds anything (``RunOutcome.refused``), there is no
+    conversion and no PDF. xdvipdfmx reads the bytes that were checked (on standard input)."""
     from orange_core.papers.recorder import RECORD_ENV
 
     container = f"orange-tex-{os.getpid()}-{int(time.time() * 1000) % 10**9}"
@@ -448,19 +508,31 @@ def run_build(
         workdir=workdir,
         container=container,
         record=record,
+        source_date_epoch=source_date_epoch,
     )
-    env = tex_env(engine, workdir)
+    env = tex_env(engine, workdir, source_date_epoch=source_date_epoch)
     if record and record_dir is not None:
         env[RECORD_ENV] = str(record_dir)
-    tex_program = engine.programs.get(program)
-    fls = workdir / (main.removesuffix(".tex") + ".fls")
+    converts = engine.kind == "texlive" and program == "xelatex"
+    bib_program = engine.programs.get(bib_backend or "")
     deadline = time.monotonic() + max(1.0, min(float(timeout_s), MAX_TIMEOUT_S))
     started = time.monotonic()
     out_path = workdir / "orange-build.out"
     err_path = workdir / "orange-build.err"
     outcome = RunOutcome(returncode=0, argv=commands)
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
-        for argv in commands:
+        for index, argv in enumerate(commands):
+            data: bytes | None = None
+            if converts and index == len(commands) - 1:  # xdvipdfmx: only an XDV file that was checked
+                xdv = workdir / (main.removesuffix(".tex") + ".xdv")
+                if xdv.is_symlink() or not xdv.is_file():
+                    break  # TeX wrote no page
+                data = xdv.read_bytes()
+                if check_xdv is not None:
+                    outcome.refused = list(check_xdv(data))
+                    if outcome.refused:
+                        outcome.returncode = 1
+                        break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 outcome.timed_out = True
@@ -471,7 +543,7 @@ def run_build(
                     _limited(argv),
                     cwd=workdir,
                     env=env,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
                     stdout=out,
                     stderr=err,
                     start_new_session=True,
@@ -481,21 +553,22 @@ def run_build(
                 outcome.returncode = 127
                 break
             try:
-                code = proc.wait(timeout=remaining)
+                if data is None:
+                    code = proc.wait(timeout=remaining)
+                else:
+                    proc.communicate(data, timeout=remaining)
+                    code = proc.returncode
             except subprocess.TimeoutExpired:
                 outcome.timed_out = True
                 _kill(proc, engine, container)
                 outcome.returncode = -1
                 break
             outcome.returncode = code
-            if record and record_dir is not None and argv[0] == tex_program and fls.is_file():
-                count = len(list(record_dir.glob("*.fls")))
-                shutil.copyfile(fls, record_dir / f"pass-{count + 1:03d}.fls")  # a plain TeX pass
             if (
                 code != 0
                 and engine.kind == "texlive"
-                and "latexmk" not in engine.programs
-                and argv[0] == engine.programs.get(bib_backend or "")
+                and bib_program is not None
+                and _unwrapped(argv)[:1] == [bib_program]
             ):
                 continue  # a BibTeX warning exit (1/2) must not stop the TeX passes; the log tells
             if code != 0:

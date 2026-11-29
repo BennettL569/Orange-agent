@@ -6,7 +6,6 @@ against hostile model output are in ``test_writing_replay.py`` / ``test_writing_
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +21,10 @@ from orange_core.papers.outline import OUTLINE_JSON
 from orange_core.papers.writing import outline_answer_action, write_pipeline
 from orange_core.papers.writing_schemas import WriteParams
 from orange_core.points import PointService
+from orange_core.testing_tex import tex_installed
 from orange_core.workspace import Workspace
 
 from .conftest import run_folder
-
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
 
 
 def _setup(
@@ -60,6 +58,7 @@ def _paper_dir(ws: Workspace, pid: str) -> Path:
     return ws.root / PaperService(ws).get(pid).dir
 
 
+@pytest.mark.uses_tex
 async def test_demo_flow_writes_a_grounded_paper(workspace: Workspace, tmp_path: Path) -> None:
     services, pid = _setup(workspace, tmp_path)
     params = _job(services, pid)
@@ -107,7 +106,7 @@ async def test_demo_flow_writes_a_grounded_paper(workspace: Workspace, tmp_path:
     job = services.jobs.get(params.job_id)
     assert job.state is JobState.COMPLETED and job.progress["phase"] == "done"
     assert (workspace.root / (result.report_path or "")).is_file()
-    if HAS_TEX:
+    if tex_installed():
         assert result.build_ok is True and result.pdf and (workspace.root / result.pdf).is_file()
         assert paper.status == "built"
     else:  # pragma: no cover - CI without TeX
@@ -127,6 +126,7 @@ def test_outline_answers_are_interpreted_conservatively() -> None:
     assert outline_answer_action("Confirm the outline — ok", 0) == ("confirm", "")
 
 
+@pytest.mark.uses_tex
 async def test_nothing_is_drafted_while_the_outline_is_unconfirmed(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -151,6 +151,7 @@ async def test_nothing_is_drafted_while_the_outline_is_unconfirmed(
     assert len([e for e in papers.ai_use(pid) if e.target == "outline"]) == 1
 
 
+@pytest.mark.uses_tex
 async def test_a_note_revises_the_outline_and_an_edit_is_grounded_again(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -190,6 +191,7 @@ async def test_a_note_revises_the_outline_and_an_edit_is_grounded_again(
     assert c9["status"] == "dropped"  # an edit can never add an unsupported quantitative claim
 
 
+@pytest.mark.uses_tex
 async def test_survey_without_ledger_values(workspace: Workspace, tmp_path: Path) -> None:
     services, pid = _setup(workspace, tmp_path, type="survey", runs=False)
     params = _job(services, pid)
@@ -201,10 +203,11 @@ async def test_survey_without_ledger_values(workspace: Workspace, tmp_path: Path
     lint = papers.lint_numbers(pid)
     cite = papers.cite_check(pid)
     assert lint.ok and cite.ok and cite.bib_keys  # the citation gate is the same for every type
-    if HAS_TEX:
+    if tex_installed():
         assert result.build_ok is True
 
 
+@pytest.mark.uses_tex
 async def test_accepted_references_become_citable(workspace: Workspace, tmp_path: Path) -> None:
     services, pid = _setup(workspace, tmp_path)
     params = _job(services, pid)
@@ -251,6 +254,7 @@ class _PauseAfter(AutoAnswerJobContext):
         return out
 
 
+@pytest.mark.uses_tex
 async def test_reference_requests_survive_a_pause(workspace: Workspace, tmp_path: Path) -> None:
     """A pause after the last section (before the reference search): the resumed attempt writes no
     section again, but still searches what the related-work section asked for."""
@@ -272,6 +276,7 @@ async def test_reference_requests_survive_a_pause(workspace: Workspace, tmp_path
     assert "asked for no further references" not in report and proposals[0]["id"] in report
 
 
+@pytest.mark.uses_tex
 async def test_a_change_request_survives_a_pause(workspace: Workspace, tmp_path: Path) -> None:
     """The user asks for a change, the job is paused before it revises: the resumed attempt revises
     with the user's note instead of asking about the old outline again."""
@@ -302,6 +307,7 @@ async def test_a_change_request_survives_a_pause(workspace: Workspace, tmp_path:
     assert [e.action for e in entries] == ["generated", "revised"]
 
 
+@pytest.mark.uses_tex
 async def test_a_revision_keeps_the_header_once_and_the_authors_numbers(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -349,6 +355,7 @@ async def test_one_writing_job_per_paper(workspace: Workspace, tmp_path: Path) -
         services.jobs.create(JobKind.WRITE, {"paper_id": pid}, actor=Actor.user())
 
 
+@pytest.mark.uses_tex
 async def test_the_outliner_starts_from_the_authors_own_outline(workspace: Workspace, tmp_path: Path) -> None:
     from orange_core.explore.demo import demo_handler
     from orange_core.testing import FakeRuntime
@@ -371,6 +378,7 @@ async def test_the_outliner_starts_from_the_authors_own_outline(workspace: Works
     assert [e.action for e in PaperService(workspace).ai_use(pid) if e.target == "outline"] == ["revised"]
 
 
+@pytest.mark.uses_tex
 async def test_an_outline_edit_saved_during_the_outliner_call_is_kept(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -462,6 +470,7 @@ async def test_a_linked_paper_file_never_reaches_a_model(workspace: Workspace, t
     assert target.is_symlink() and "SECRET-TOKEN" in secret.read_text(encoding="utf-8")
 
 
+@pytest.mark.uses_tex
 async def test_an_outline_emptied_after_confirming_is_proposed_again(workspace: Workspace, tmp_path: Path) -> None:
     """The user answers "confirm" but ``outline.md`` is empty by the time the job applies it (emptied in
     an editor after the answer): the job does not fail — the answer counts as a change request without

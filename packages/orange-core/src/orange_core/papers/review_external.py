@@ -34,6 +34,7 @@ from orange_core.clock import utcnow
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.ids import new_id
+from orange_core.papers import files as paper_files
 from orange_core.papers import review as rv
 from orange_core.papers.errors import (
     ExternalReviewInWorkspace,
@@ -215,10 +216,11 @@ async def review_external(
     rnd = settle_round(
         st, inputs, view, methods, citations, round_no=1, job_id=None, created_at=utcnow().isoformat(), external=True
     )
-    write_round_files(folder, rnd, view, s.agent_language, pdf.name)
-    (folder / ".gitignore").write_text("*\n", encoding="utf-8")  # no repository around it takes the files in
+    write_round_files(folder, rnd, view, s.agent_language, pdf.name)  # never through a link
+    paper_files.write_text(folder, folder / ".gitignore", "*\n")  # no repository around it takes the files in
     for child in folder.iterdir():
-        os.chmod(child, 0o600)
+        if not child.is_symlink():  # a link put there meanwhile: its target's mode is not changed
+            os.chmod(child, 0o600)
     counts = rv.severity_counts(rnd.items)
     return {
         "id": review_id,

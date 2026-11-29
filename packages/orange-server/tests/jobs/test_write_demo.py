@@ -7,17 +7,16 @@ server restart while the job waits for the outline confirmation."""
 from __future__ import annotations
 
 import json
-import shutil
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 from dbos import DBOS
+from orange_core.testing_tex import tex_installed
 
 pytest.importorskip("orange_core.papers.writing")
 
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
 
 
 def _events(root: Path) -> list[dict[str, Any]]:
@@ -55,6 +54,7 @@ async def _paper(server: Any, ws: str, tmp_path: Path) -> str:
     return r.json()["id"]
 
 
+@pytest.mark.uses_tex
 async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Path) -> None:
     ws = await demo_server.new_workspace()
     pid = await _paper(demo_server, ws, tmp_path)
@@ -96,7 +96,7 @@ async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Pat
     lint = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/lint-numbers")).json()
     cite = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/cite-check")).json()
     assert lint["ok"] and cite["ok"] and cite["bib_keys"]
-    if HAS_TEX:
+    if tex_installed():
         assert paper["status"] == "built" and paper["last_build"]["ok"] is True
         r = await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/pdf")
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
@@ -134,6 +134,7 @@ async def test_write_refusals_before_a_job_exists(demo_server: Any, tmp_path: Pa
     assert jobs == []
 
 
+@pytest.mark.uses_tex
 async def test_a_revision_request_through_the_inbox_and_a_restart_while_waiting(
     server_factory: Any, tmp_path: Path
 ) -> None:
@@ -222,6 +223,7 @@ def _job_sequence(events: list[dict[str, Any]], jid: str) -> list[tuple[str, str
     return out
 
 
+@pytest.mark.uses_tex
 async def test_a_confirmation_with_a_change_note_is_a_change_request(demo_server: Any, tmp_path: Path) -> None:
     """``POST …/outline {action: confirm, note}`` reads the answer as the inbox does: a note that is not a
     plain confirmation word asks for changes, so the outline is not confirmed and the job revises it
@@ -320,6 +322,7 @@ async def test_a_paused_job_cancelled_at_once_is_reported_first(demo_server: Any
     assert seq.index(("report", "write")) < cancelled and seq.index(("progress", "done")) < cancelled, seq
 
 
+@pytest.mark.uses_tex
 async def test_confirming_an_empty_outline_keeps_the_question_open(demo_server: Any, tmp_path: Path) -> None:
     """``outline.md`` emptied while the writing job waits for the confirmation (saved empty from the web,
     or cleared in an editor): "confirm" — through the outline route or the inbox — is refused before the

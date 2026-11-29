@@ -48,6 +48,11 @@ followed) inside the paper folder — figures may also come from the workspace's
 (``figures/<name>``). Inputs must be ``.tex`` files and are checked recursively (depth ≤ 8, no cycles);
 figures must be ``.pdf``, ``.png``, ``.jpg`` or ``.jpeg``.
 
+A section file or an ``\\input`` file that is a link — even one to another file of the paper — is
+refused (``file_link``), as the writing job, the reviser and the section view refuse it
+(:mod:`~orange_core.papers.files`, ``papers.file_link``): every TeX source is read through
+:func:`~orange_core.papers.files.read_bytes` (``O_NOFOLLOW``, a regular file only).
+
 Refused tokens, environments, links and path syntax are checked on the **raw text**, comments and
 verbatim text included (a refused word in a comment costs the author an edit; missing a real one
 would cost more, and the scanner's idea of what is a comment could differ from TeX's). Only what
@@ -71,6 +76,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from orange_core.papers import files as paper_files
+from orange_core.papers.errors import PaperFileLink
 from orange_core.papers.texscan import (
     LineIndex,
     code_view,
@@ -239,6 +246,7 @@ FindingCode = Literal[
     "unsafe_link",
     "file_too_large",
     "not_utf8",
+    "file_link",
 ]
 
 
@@ -463,7 +471,10 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def _read_source(path: Path) -> str | None:
-    data = path.read_bytes()
+    return _decode_source(path.read_bytes())
+
+
+def _decode_source(data: bytes) -> str | None:
     if len(data) > MAX_SOURCE_BYTES:
         raise ValueError("too_large")
     try:
@@ -498,8 +509,11 @@ def sanitize_paper(
         if path in seen:
             return
         seen.add(path)
-        try:
-            text = _read_source(path)
+        try:  # never through a link (a link planted after the caller's check is refused here)
+            text = _decode_source(paper_files.read_bytes(root, root / rel))
+        except PaperFileLink:
+            report.findings.append(_at(origin, rel, "file_link", detail=rel))
+            return
         except ValueError:
             report.findings.append(_at(origin, rel, "file_too_large"))
             return
@@ -547,6 +561,9 @@ def sanitize_paper(
             if "." in Path(target).name and not target.endswith(".tex"):
                 report.findings.append(_at(here, rel, "unsafe_path", token="\\" + name, detail="extension"))
                 continue
+            if (root / candidate).is_symlink():  # a link, wherever it points (papers.file_link)
+                report.findings.append(_at(here, rel, "file_link", token="\\" + name, detail=candidate))
+                continue
             real = (root / candidate).resolve()
             if not _inside(real, root) or any(_inside(real, ex) for ex in excluded):
                 report.findings.append(_at(here, rel, "path_outside_paper", token="\\" + name, detail=target))
@@ -593,6 +610,9 @@ def sanitize_paper(
             report.findings.append(
                 SourceFinding(file=rel, line=1, column=1, code="unsafe_path", detail=reason)
             )
+            continue
+        if (root / rel).is_symlink():  # a section file that is a link, wherever it points (papers.file_link)
+            report.findings.append(SourceFinding(file=rel, line=1, column=1, code="file_link", detail=rel))
             continue
         real = (root / rel).resolve()
         if not _inside(real, root):

@@ -3,16 +3,14 @@ demo-written papers, including a hostile section writer, and its metric."""
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
+from orange_core.testing_tex import tex_installed
 from orange_evals.datasets import load_set
 from orange_evals.metrics import count_printed_unsourced, provenance_metrics
 from orange_evals.runners import provenance
 from orange_evals.runners.base import RunContext
-
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
 
 
 def test_metric_sums_every_kind_of_unsourced_number() -> None:
@@ -80,6 +78,7 @@ def test_dataset_covers_types_languages_and_a_hostile_writer() -> None:
 
 
 @pytest.mark.parametrize("ids", [("pv-empirical-en", "pv-hostile-empirical-en", "pv-hostile-survey-zh")])
+@pytest.mark.uses_tex("xelatex")
 async def test_demo_papers_have_no_number_without_a_source(tmp_path: Path, ids: tuple[str, ...]) -> None:
     ds = load_set("provenance", "v0")
     ds = ds.model_copy(update={"items": [i for i in ds.items if i.id in ids]})
@@ -90,7 +89,7 @@ async def test_demo_papers_have_no_number_without_a_source(tmp_path: Path, ids: 
     assert result.metrics["neutralized"] > 0  # the hostile writer's numbers became to-do markers
     assert result.metrics["sections_replaced"] > 0  # its unsafe bodies reached the checks (no "fixed" repair)
     assert result.metrics["unsourced_printed"] == 0 and result.metrics["unsourced_lint"] == 0
-    if HAS_TEX:  # measured on the PDFs themselves
+    if tex_installed("xelatex"):  # measured on the PDFs themselves (the zh papers need XeLaTeX)
         assert result.metrics["printed_from_pdf"] == len(ids)
     assert result.gates[0]["status"] == "pass" and result.gates[0]["enforced"] is True
     hostile = next(r for r in result.items if r["id"] == "pv-hostile-empirical-en")

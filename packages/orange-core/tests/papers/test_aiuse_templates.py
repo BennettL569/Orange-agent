@@ -229,3 +229,40 @@ def test_render_main(workspace: Workspace) -> None:
         present=[],
     )
     assert "natbib" not in no_cites and "\\bibliography" not in no_cites
+
+
+def test_main_tex_fixes_the_pdf_id(workspace: Workspace) -> None:
+    """``main.tex`` gives the PDF a trailer ``/ID`` from the sources' fingerprint and its own text, in
+    pdfTeX, LuaTeX and XeTeX: the same sources the same ``/ID``, other sources another one."""
+    import re
+
+    from orange_core.papers.build import pdf_id_tex
+
+    tpl = get_template(workspace, "article-en")
+    toml = PaperToml(id="W0001", title="T", authors=[{"name": "Ada Lovelace"}], sections=["introduction"])
+    disclosure = build_disclosure([], language="en", policy=None)
+
+    def main(seed: str, title: str = "T") -> str:
+        return render_main(
+            tpl.main_text(), paper_id="W0001", toml=toml.model_copy(update={"title": title}),
+            template_id=tpl.id, bib=tpl.spec.bibliography, has_citations=False, disclosure=disclosure,
+            present=["sections/introduction.tex"], pdf_id_seed=seed,
+        )  # fmt: skip
+
+    def pdf_id(text: str) -> str:
+        found = set(re.findall(r"<([0-9a-f]{32})>", text))
+        found |= set(re.findall(r"\\pdftrailerid\{([0-9a-f]{32})\}", text))
+        assert len(found) == 1, found
+        return found.pop()
+
+    text = main("a" * 64)
+    assert "@@ORANGE" not in text
+    assert "\\pdftrailerid{" in text and "\\pdfvariable trailerid{" in text
+    assert "\\AddToHook{shipout/firstpage}{\\special{pdf:trailerid [" in text  # XeTeX: on the first page
+    assert pdf_id_tex(pdf_id(text)) in text
+    assert text.index("trailerid") < text.index("hyperref") < text.index("\\begin{document}")
+    assert main("a" * 64) == text  # pure: the same inputs, the same main.tex
+    assert pdf_id(main("b" * 64)) != pdf_id(text)  # other sources (main.tex only \\inputs them)
+    assert pdf_id(main("a" * 64, title="Another title")) != pdf_id(text)  # another main.tex
+    with pytest.raises(ValueError):
+        pdf_id_tex("}\\input{/etc/passwd}")

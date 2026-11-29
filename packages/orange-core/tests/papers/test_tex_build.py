@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import struct
 import time
 import zlib
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -28,10 +28,10 @@ from orange_core.papers.recorder import check_records, tex_trees
 from orange_core.papers.texlog import parse_blg, parse_log
 from orange_core.workspace import Workspace
 
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
-HAS_XETEX = HAS_TEX and shutil.which("xelatex") is not None
-needs_tex = pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
-needs_xetex = pytest.mark.skipif(not HAS_XETEX, reason="TeX Live with xelatex is not installed")
+# Real compiles: skipped without TeX Live, a failure in the CI job ``tex`` (ORANGE_REQUIRE_TEX=1,
+# orange_core.testing_tex).
+needs_tex = pytest.mark.needs_tex
+needs_xetex = pytest.mark.needs_tex("xelatex")
 
 
 # ============================================================================================
@@ -512,10 +512,28 @@ def test_check_records_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     )
 
 
+def _tex_reads_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run TeX as every TeX Live since 2026 does, whatever ``openin_any`` says: it reads absolute and
+    ``..`` paths. Older ones (Ubuntu 24.04: TeX Live 2023) still refuse such names under
+    ``openin_any=p`` before reading; the recorder check must stop a read either way, so the tests of
+    the check make every TeX read them (``openin_any=a``)."""
+    import orange_core.papers.engine as engine_mod
+
+    real = engine_mod.tex_env
+
+    def tex_env_reading_anywhere(*args: Any, **kwargs: Any) -> dict[str, str]:
+        return {**real(*args, **kwargs), "openin_any": "a"}
+
+    monkeypatch.setattr(engine_mod, "tex_env", tex_env_reading_anywhere)
+
+
 @needs_tex
 @pytest.mark.parametrize("latexmk", [True, False])
-def test_the_recorder_file_of_every_pass_is_kept(tmp_path: Path, latexmk: bool) -> None:
+def test_the_recorder_file_of_every_pass_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, latexmk: bool
+) -> None:
     """A file read only in the first pass is gone from the last pass's main.fls."""
+    _tex_reads_anywhere(monkeypatch)
     secret = tmp_path / "secret.txt"
     secret.write_text("SECRET-FIRST-PASS\n", encoding="utf-8")
     build = tmp_path / "build"
@@ -544,11 +562,17 @@ def test_the_recorder_file_of_every_pass_is_kept(tmp_path: Path, latexmk: bool) 
 
 
 @needs_tex
+@pytest.mark.parametrize("openin", ["ignored", "as installed"])
 def test_the_recorder_stops_reads_the_sanitizer_missed(
-    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, openin: str
 ) -> None:
+    """``ignored``: TeX reads the absolute path (TeX Live 2026 and later, ``_tex_reads_anywhere``) and
+    the recorder check stops the build. ``as installed``: the installed TeX Live as it is — one before
+    2026 refuses the absolute name under ``openin_any=p`` and the build fails without reading it."""
     import orange_core.papers.sanitize as sanitize_mod
 
+    if openin == "ignored":
+        _tex_reads_anywhere(monkeypatch)
     secret = tmp_path / "secret.txt"
     secret.write_text("SECRET-OUTSIDE-PAPER-42\n", encoding="utf-8")
     svc = PaperService(workspace)
@@ -566,12 +590,16 @@ def test_the_recorder_stops_reads_the_sanitizer_missed(
     # a sanitizer bypass nobody knows yet: the recorder check still stops the build
     monkeypatch.setattr(sanitize_mod, "sanitize_text", lambda *args, **kwargs: [])
     result = svc.build(paper.id)
-    assert not result.ok and result.stage == "compile"
-    assert [e.code for e in result.errors] == ["read_outside_build"] and "secret.txt" in (
-        result.errors[0].detail or ""
-    )
-    assert result.pdf is None and result.log is None and not (folder / "build").exists()
+    assert not result.ok and result.stage == "compile" and result.pdf is None
     assert svc.get(paper.id).last_build is not None and not svc.get(paper.id).last_build.ok
+    codes = [e.code for e in result.errors]
+    if openin == "ignored" or "read_outside_build" in codes:  # TeX read it
+        assert codes == ["read_outside_build"] and "secret.txt" in (result.errors[0].detail or "")
+        assert result.log is None and not (folder / "build").exists()
+    else:  # kpathsea refused the name (openin_any=p before TeX Live 2026): nothing of it was read
+        assert codes and "read_outside_build" not in codes
+        files = [p for p in (folder / "build").rglob("*") if p.is_file()]
+        assert files and not [p for p in files if b"SECRET-OUTSIDE" in p.read_bytes()]
 
 
 def test_engines_without_a_read_barrier_are_refused(
@@ -656,3 +684,236 @@ def test_submittable_follows_the_sources(workspace: Workspace) -> None:
     change = [e for e in workspace.events.read_all() if e.type == "paper.status_changed"][-1]
     assert change.data["reason"] == "sources_changed" and change.data["to"] == "revising"
     assert {g["gate"] for g in svc.gates(paper.id)} == {"undefined_references"}  # ?? in the PDF
+
+
+# ============================================================================================
+# reproducible builds; a build step that runs twice (steps are at least once)
+# ============================================================================================
+
+# lualatex alone is not LuaLaTeX: Debian's texlive-latex-base links it without luaotfload
+# (texlive-luatex), and then every LuaLaTeX run fails.
+needs_luatex = pytest.mark.needs_tex("lualatex", "luaotfload-tool")
+
+
+def test_the_tex_environment_fixes_the_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SOURCE_DATE_EPOCH`` / ``FORCE_SOURCE_DATE`` come only from Orange (never the user's shell), and
+    reach a Docker build too."""
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1")
+    monkeypatch.setenv("FORCE_SOURCE_DATE", "0")
+    engine = TexEngine(kind="texlive", programs={"pdflatex": "/opt/tex/bin/pdflatex"})
+    plain = tex_env(engine, None)
+    assert "SOURCE_DATE_EPOCH" not in plain and "FORCE_SOURCE_DATE" not in plain
+    env = tex_env(engine, None, source_date_epoch=1_764_400_000)
+    assert env["SOURCE_DATE_EPOCH"] == "1764400000" and env["FORCE_SOURCE_DATE"] == "1"
+    docker = TexEngine(kind="docker", docker="/usr/bin/docker", image=DEFAULT_DOCKER_IMAGE)
+    (argv,) = build_argv(
+        docker, program="pdflatex", bib_backend=None, workdir=Path("/w"), source_date_epoch=1_764_400_000
+    )
+    assert "SOURCE_DATE_EPOCH=1764400000" in argv and "FORCE_SOURCE_DATE=1" in argv
+    assert argv.index("FORCE_SOURCE_DATE=1") < argv.index(DEFAULT_DOCKER_IMAGE)
+    for bad in (-1, True, "1764400000"):
+        with pytest.raises(ValueError):
+            tex_env(engine, None, source_date_epoch=bad)  # type: ignore[arg-type]
+
+
+def test_a_build_runs_tex_at_the_papers_creation_time(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import orange_core.papers.build as build_mod
+    import orange_core.papers.service as service_mod
+    from orange_core.papers.engine import RunOutcome
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    seen: list[Any] = []
+
+    def run(*args: Any, **kwargs: Any) -> RunOutcome:
+        seen.append(kwargs.get("source_date_epoch"))
+        return RunOutcome(returncode=1)
+
+    engine = TexEngine(kind="texlive", programs={"pdflatex": "/t/pdflatex"})
+    monkeypatch.setattr(service_mod, "discover_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(build_mod, "run_build", run)
+    svc.build(paper.id)
+    created = svc.get(paper.id).created_at
+    assert created is not None and seen == [int(created.timestamp())]  # recorded with the paper: no clock
+
+
+def _fake_tex(monkeypatch: pytest.MonkeyPatch, pdfs: list[bytes]) -> None:
+    """TeX replaced by a stand-in that writes the next of ``pdfs`` as ``build/main.pdf``."""
+    import hashlib
+
+    import orange_core.papers.service as service_mod
+    from orange_core.papers.build import BuildResult
+
+    engine = TexEngine(kind="texlive", programs={"latexmk": "/t/latexmk", "pdflatex": "/t/pdflatex"})
+    monkeypatch.setattr(service_mod, "discover_engine", lambda *a, **k: engine)
+
+    def compile_build(prepared: Any, tex: TexEngine, build: Path, *, timeout_s: float) -> BuildResult:
+        data = pdfs.pop(0)
+        (build / "main.pdf").write_bytes(data)
+        return BuildResult(
+            ok=True, stage="done", paper=prepared.paper_id, engine=tex.as_json(), program="pdflatex",
+            template=prepared.template.id, bibliography=prepared.bib.label,
+            pdf=f"{prepared.rel_dir}/build/main.pdf", pdf_sha256=hashlib.sha256(data).hexdigest(), pages=1,
+            sources_sha256=prepared.sources_sha256,
+            duration_ms=1000 + len(pdfs),  # the time a build takes differs from run to run
+        )  # fmt: skip
+
+    monkeypatch.setattr(service_mod, "compile_build", compile_build)
+
+
+def _built(ws: Workspace) -> list[str | None]:
+    return [e.idem for e in ws.events.read_all() if e.type == "paper.built"]
+
+
+def test_a_build_step_executed_again_records_what_build_holds(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A durable job's build step that runs again (a crash after it recorded its build, before its
+    checkpoint) builds again. The same bytes keep the record; other bytes are recorded too — under
+    ``<key>:rev<n>`` —, so that the last recorded build describes ``build/main.pdf`` and it is served."""
+    import hashlib
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    key = "J0001:a0:b0:build"
+    a, b = b"%PDF-1.5\n% first build\n%%EOF\n", b"%PDF-1.5\n% another TeX\n%%EOF\n"
+    _fake_tex(monkeypatch, [a, a, b, b, a, a, a, a])
+    assert svc.build(paper.id, idem=key).ok
+    assert svc.build(paper.id, idem=key).ok  # executed again, the same bytes: recorded once
+    assert _built(workspace) == [key] and svc.pdf_path(paper.id).read_bytes() == a
+    again = svc.build(paper.id, idem=key)  # executed again, other bytes
+    assert again.pdf_sha256 == hashlib.sha256(b).hexdigest()
+    assert svc.pdf_path(paper.id).read_bytes() == b  # served, not "has no built PDF"
+    assert svc.get(paper.id).last_build.pdf_sha256 == again.pdf_sha256  # type: ignore[union-attr]
+    keys = _built(workspace)
+    assert len(keys) == 2 and keys[0] == key and (keys[1] or "").startswith(f"{key}:rev"), keys
+    svc.build(paper.id, idem=key)  # b once more: nothing new
+    assert len(_built(workspace)) == 2
+    svc.build(paper.id, idem=key)  # back to the first bytes: the record follows build/ again
+    assert len(_built(workspace)) == len(set(_built(workspace))) == 3
+    assert svc.pdf_path(paper.id).read_bytes() == a
+    # a user's own builds (no key) are each recorded, also when they give the same PDF
+    svc.build(paper.id)
+    svc.build(paper.id)
+    assert _built(workspace)[3:] == [None, None]
+    # a build the user started meanwhile with the same PDF: the step executed again adds nothing
+    svc.build(paper.id, idem=key)
+    assert len(_built(workspace)) == 5 and svc.pdf_path(paper.id).read_bytes() == a
+
+
+def test_a_build_step_executed_again_after_a_fix_records_the_new_outcome(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first execution's build stopped before TeX; the authors fixed the section before the step ran
+    again: the successful build is recorded and its PDF served."""
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    key = "J0001:a0:b0:build"
+    _write(folder, "sections/method.tex", "\\section{Method}\n\\input{/etc/passwd}\n")
+    _fake_tex(monkeypatch, [b"%PDF-1.5\n%%EOF\n"])
+    first = svc.build(paper.id, idem=key)
+    assert not first.ok and first.stage == "sanitize"
+    _write(folder, "sections/method.tex", "\\section{Method}\nFixed.\n")
+    assert svc.build(paper.id, idem=key).ok
+    assert svc.pdf_path(paper.id).is_file()
+    assert len(_built(workspace)) == 2 and svc.get(paper.id).last_build.ok  # type: ignore[union-attr]
+
+
+def _two_builds(svc: PaperService, paper_id: str, folder: Path) -> tuple[Any, Any, bytes]:
+    first = svc.build(paper_id, timeout_s=300)
+    assert first.ok, [e.model_dump() for e in first.errors]
+    pdf = (folder / "build" / "main.pdf").read_bytes()
+    time.sleep(1.2)  # TeX's clock counts seconds: without SOURCE_DATE_EPOCH the dates would differ
+    second = svc.build(paper_id, timeout_s=300)
+    assert second.ok, [e.model_dump() for e in second.errors]
+    return first, second, pdf
+
+
+def _trailer_id(pdf: bytes) -> tuple[str, str]:
+    import io
+
+    from pypdf import PdfReader
+
+    def raw(value: Any) -> bytes:  # pypdf decodes a string it can read as text
+        return bytes(getattr(value, "original_bytes", value))
+
+    first, second = PdfReader(io.BytesIO(pdf)).trailer["/ID"]
+    return raw(first).hex(), raw(second).hex()
+
+
+@needs_tex
+@pytest.mark.parametrize(
+    ("language", "program"),
+    [("en", "pdflatex"), pytest.param("zh-CN", "xelatex", marks=needs_xetex)],
+)
+def test_the_same_sources_build_the_same_pdf(
+    workspace: Workspace, paper_ws: dict[str, Any], language: str, program: str
+) -> None:
+    """Byte for byte, with the English (pdfLaTeX) and the Chinese (XeLaTeX) template: a fixed trailer
+    ``/ID`` from ``main.tex`` and the paper's creation time for every date TeX writes or prints."""
+    import io
+
+    from orange_core.papers.visible import extract_visible_text
+    from pypdf import PdfReader
+
+    svc = PaperService(workspace)
+    zh = language == "zh-CN"
+    paper = svc.create(title="图迁移" if zh else "Graph transfer", paper_language=language,
+                       authors=["张三" if zh else "Ada Lovelace"])  # fmt: skip
+    folder = workspace.root / paper.dir
+    cite = f"[@{paper_ws['good']}]"
+    _write(folder, "sections/introduction.tex",
+           f"\\section{{引言}}\n已有工作{cite}。写于 \\today。\n" if zh
+           else f"\\section{{Introduction}}\nPrior work {cite}. Written on \\today.\n")  # fmt: skip
+    first, second, pdf = _two_builds(svc, paper.id, folder)
+    assert first.program == second.program == program
+    assert second.pdf_sha256 == first.pdf_sha256 and (folder / "build" / "main.pdf").read_bytes() == pdf
+    one, two = _trailer_id(pdf)
+    assert one == two and len(one) == 32  # a /ID is still written (PDF 2.0 requires one)
+    created = svc.get(paper.id).created_at
+    assert created is not None
+    created = created.astimezone(UTC)
+    metadata = PdfReader(io.BytesIO(pdf)).metadata
+    assert metadata is not None and str(metadata["/CreationDate"]).startswith(f"D:{created:%Y%m%d%H%M%S}")
+    if not zh:  # \today is the paper's creation date too (FORCE_SOURCE_DATE=1)
+        text = " ".join(extract_visible_text(pdf).text.split())
+        assert f"Written on {created:%B} {created.day}, {created.year}" in text, text
+    # other sources: another PDF and another /ID
+    intro = folder / "sections" / "introduction.tex"
+    intro.write_text(intro.read_text(encoding="utf-8") + "\nMore.\n", encoding="utf-8")
+    changed = svc.build(paper.id, timeout_s=300)
+    assert changed.ok and changed.pdf_sha256 != first.pdf_sha256
+    assert _trailer_id((folder / "build" / "main.pdf").read_bytes())[0] != one
+
+
+@needs_luatex
+def test_lualatex_builds_the_same_pdf_too(tmp_path: Path) -> None:
+    """The LuaTeX branch of the fixed ``/ID`` (``\\pdfvariable trailerid``) and ``SOURCE_DATE_EPOCH``, at the
+    engine (no built-in template uses LuaLaTeX; luaotfload's font cache lies outside ``build/``, which the
+    recorder check of a paper build refuses)."""
+    from orange_core.papers.build import pdf_id_tex
+    from orange_core.papers.visible import extract_visible_text
+
+    pdf_id = "00112233445566778899aabbccddeeff"
+    pdfs: list[bytes] = []
+    for name in ("one", "two"):
+        build = tmp_path / name
+        build.mkdir()
+        (build / "main.tex").write_text(
+            "\\documentclass{article}\n"
+            + pdf_id_tex(pdf_id)
+            + "\\begin{document}\nWritten on \\today.\n\\end{document}\n",
+            encoding="utf-8",
+        )
+        engine = discover_engine("texlive", program="lualatex")
+        outcome = run_build(engine, build, program="lualatex", bib_backend=None, timeout_s=300,
+                            source_date_epoch=1_700_000_000)  # fmt: skip
+        assert outcome.returncode == 0, outcome.stdout_tail[-2000:]
+        pdfs.append((build / "main.pdf").read_bytes())
+        time.sleep(1.2)
+    assert pdfs[0] == pdfs[1]
+    assert _trailer_id(pdfs[0]) == (pdf_id, pdf_id)
+    assert "November 14, 2023" in " ".join(extract_visible_text(pdfs[0]).text.split())

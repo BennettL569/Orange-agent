@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -50,6 +51,7 @@ from orange_core.papers import events as pevents
 from orange_core.papers import files as paper_files
 from orange_core.papers.build import (
     BUILD_DIR,
+    DEFAULT_SOURCE_DATE_EPOCH,
     BuildResult,
     Prepared,
     compile_build,
@@ -77,6 +79,7 @@ from orange_core.papers.lint import LintReport, lint_files
 from orange_core.papers.model import (
     DEFAULT_SECTIONS,
     PAPER_PREFIX,
+    BuildRecord,
     Paper,
     PaperAuthor,
     PaperToml,
@@ -110,13 +113,15 @@ if TYPE_CHECKING:
     from orange_core.venues.loader import VenueRegistry
     from orange_core.workspace import Workspace
 
-__all__ = ["BUILD_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "PaperService", "outline_question"]
+__all__ = ["BUILD_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "REPORTS_DIR", "PaperService", "outline_question"]
 
 log = logging.getLogger(__name__)
 
 BUILD_GITIGNORE_LINE = PAPER_BUILD_GITIGNORE_LINE
 TOML_FILE = "paper.toml"
 OUTLINE_FILE = "outline.md"
+#: The folder of a paper with the reports of its writing and review jobs (``reports/<job>.md``).
+REPORTS_DIR = "reports"
 _ACTION_ALIASES = {
     "submittable": PaperAction.MARK_SUBMITTABLE,
     "confirm-outline": PaperAction.CONFIRM_OUTLINE,
@@ -150,6 +155,29 @@ def _issue_summaries(result: BuildResult) -> list[dict[str, Any]]:
                 data[key] = data[key][:200]
         out.append(data)
     return out
+
+
+def _source_date_epoch(paper: Paper) -> int:
+    """The fixed time of the paper's builds (``SOURCE_DATE_EPOCH``): when the paper was created —
+    recorded in ``paper.created``, the same for every build, never the clock of the build."""
+    if paper.created_at is None:
+        return DEFAULT_SOURCE_DATE_EPOCH
+    return max(0, int(paper.created_at.timestamp()))
+
+
+#: Fields of a recorded build that are no fact about the build's output (how long it took, when).
+_BUILD_TIMING = frozenset({"duration_ms", "at"})
+
+
+def _same_build(last: BuildRecord | None, data: Mapping[str, Any]) -> bool:
+    """Whether ``last`` records the build ``data`` describes: the same outcome, issues, PDF (SHA-256)
+    and sources; only the time it took may differ."""
+    new = pevents.build_record(dict(data))
+    if last is None or new is None:
+        return False
+    return last.model_dump(mode="json", exclude=set(_BUILD_TIMING)) == new.model_dump(
+        mode="json", exclude=set(_BUILD_TIMING)
+    )
 
 
 def _venue_slug(venue: str | None) -> str:
@@ -572,12 +600,13 @@ class PaperService:
             template=self._template(toml),
             values=self._collect(toml),
             library=Library.for_workspace(self.ws).list(),
-            ai_entries=aiuse.read_entries(folder / aiuse.AI_USE_FILE),
+            ai_entries=aiuse.read_entries(folder / aiuse.AI_USE_FILE, folder=folder, paper=paper.id),
             ai_policy=policy,
             ideation_models=self._ideation_models(toml),
             figures_dir=self.ws.paths.results_figures,
             figure_inputs=self.figure_inputs(),
             engine=engine,
+            source_date_epoch=_source_date_epoch(paper),
         )
 
     def build(
@@ -590,8 +619,14 @@ class PaperService:
         idem: str | None = None,
     ) -> BuildResult:
         """Build the PDF in ``build/`` (synchronous). Gate failures are a result (``ok: false`` with
-        the stage), not an exception; no TeX engine raises :class:`TexEngineNotFound`. ``idem``
-        (writing job) records the build once when the step runs twice."""
+        the stage), not an exception; no TeX engine raises :class:`TexEngineNotFound`.
+
+        ``idem`` (the build step of a writing or review job): steps run at least once, so a step may
+        build again after it recorded its build. The same sources give the same PDF bytes (the build
+        is reproducible), and then the build is recorded once; a build that differs — other sources,
+        another TeX — is recorded too (:meth:`_record_build`), so the last recorded build always
+        describes ``build/`` and :meth:`pdf_path` serves its PDF. The build is recorded while the
+        per-paper build lock is held: no other build can replace ``build/`` in between."""
         toml = self.read_toml(paper_id, actor=actor)
         paper = self.get(paper_id)
         transition = plan_transition(paper.status, PaperAction.BUILD)  # refuses cancelled / archived papers
@@ -613,9 +648,9 @@ class PaperService:
             else:
                 build_dir = materialize(prepared)
                 result = compile_build(prepared, tex, build_dir, timeout_s=timeout_s)
+            self._record_build(paper, result, transition.to_status if result.ok else None, actor, idem)
         finally:
             lock.release()
-        self._record_build(paper, result, transition.to_status if result.ok else None, actor, idem)
         return result
 
     def _record_build(
@@ -645,14 +680,23 @@ class PaperService:
             "issues": _issue_summaries(result),
         }
         with self.ws.transaction():
-            if self._replayed(idem):
-                return
             fresh = self.get(paper.id)
-            batch = [
-                NewEvent(
-                    type=pevents.PAPER_BUILT, actor=actor or Actor.user(), subject=paper.id, data=data, idem=idem
-                )
-            ]
+            key = idem
+            if idem and self._replayed(idem):
+                # the step ran before and recorded its build (steps are at least once, ARCHITECTURE.md
+                # §6); this execution built again, and build/ now holds what it built
+                if _same_build(fresh.last_build, data):
+                    return  # recorded already: the same PDF bytes (a reproducible build), the same outcome
+                # another PDF or outcome (changed sources, another TeX): record it, so that the last
+                # build — and pdf_path — describe build/. The key names the state this record
+                # supersedes: an execution that finds the same state again writes nothing new.
+                key = f"{idem}:rev{fresh.revision}"
+                if self._replayed(key):
+                    return
+            built = NewEvent(
+                type=pevents.PAPER_BUILT, actor=actor or Actor.user(), subject=paper.id, data=data, idem=key
+            )
+            batch = [built]
             if (
                 fresh.status == PaperStatus.SUBMITTABLE
                 and result.sources_sha256
@@ -674,23 +718,33 @@ class PaperService:
                     batch.append(self._status_event(fresh, step.action, step.to_status, None, None, actor))
             self.ws.commit(batch)
 
-    def pdf_path(self, paper_id: str) -> Path:
-        """``build/main.pdf`` of the last successful build (404 otherwise)."""
+    def pdf_bytes(self, paper_id: str) -> bytes:
+        """The bytes of ``build/main.pdf`` of the last successful build (404 otherwise): read once, never
+        through a link, and served only when their SHA-256 is the one that build recorded — a running
+        build rewrites ``build/``, and a build without a recorded hash proves nothing about the file."""
         paper = self.get(paper_id)
         path = self.paper_dir(paper) / BUILD_DIR / "main.pdf"
         last = paper.last_build
-        ok = not path.is_symlink() and path.is_file() and last is not None and last.ok
-        if ok and last is not None and last.pdf_sha256:
-            # build/ is rewritten by a running build: serve only the PDF of the last successful one
+        data: bytes | None = None
+        if last is not None and last.ok and last.pdf_sha256:
             try:
-                ok = _sha(path.read_bytes()) == last.pdf_sha256
+                fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+                with os.fdopen(fd, "rb") as fh:
+                    if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                        data = fh.read()
             except OSError:
-                ok = False
-        if not ok:
+                data = None
+        if data is None or last is None or _sha(data) != last.pdf_sha256:
             raise PaperNotFound(
                 f"paper {paper.id} has no built PDF", details={"paper": paper.id, "reason": "no_pdf"}
             )
-        return path
+        return data
+
+    def pdf_path(self, paper_id: str) -> Path:
+        """``build/main.pdf`` of the last successful build (404 otherwise; see :meth:`pdf_bytes`, which a
+        caller that reads the file uses: the file may change after this check)."""
+        self.pdf_bytes(paper_id)
+        return self.paper_dir(self.get(paper_id)) / BUILD_DIR / "main.pdf"
 
     # --- gates and status -----------------------------------------------------------------------
     def gates(self, paper_id: str) -> list[dict[str, Any]]:
@@ -1109,7 +1163,8 @@ class PaperService:
     def check_reviewable(self, paper_id: str) -> PaperToml:
         """Refuse a review job that could not run (before it exists): only a paper that is being drafted,
         built or revised can be reviewed — a paper without sections, a submittable one (``reopen`` it
-        first), a cancelled or archived one are refused (``papers.invalid_transition``). A paper left
+        first), a cancelled or archived one are refused (``papers.invalid_transition``), and so is one
+        whose ``reviews/``, ``reports/`` or ``ai-use.jsonl`` is a link (``papers.file_link``). A paper left
         ``reviewing`` by a job that stopped is accepted: the new job closes that round first."""
         paper = self.get(paper_id)
         toml = self.read_toml(paper.id, sync=False)
@@ -1119,7 +1174,19 @@ class PaperService:
                 f"paper {paper.id} cannot be reviewed while it is {paper.status}",
                 details={"status": paper.status, "action": "start_review", "reason": "not_allowed"},
             )
+        from orange_core.papers.review import REVIEWS_DIR
+
+        self._check_job_files(paper, REVIEWS_DIR)  # its rounds, its report, the AI use of its revisions
         return toml
+
+    def _check_job_files(self, paper: Paper, *folders: str) -> None:
+        """Refuse a job whose generated files would go through a link (``papers.file_link``): the folders
+        it writes into (``reports/``, and ``reviews/`` for a review job) must be no link, wherever one
+        would point, and ``ai-use.jsonl`` no link. The job's own writes refuse a link planted later."""
+        folder = self.paper_dir(paper)
+        for name in (REPORTS_DIR, *folders):
+            paper_files.check_folder(folder, folder / name, paper=paper.id)
+        paper_files.check_file(folder, folder / aiuse.AI_USE_FILE, paper=paper.id)
 
     def accept_review(
         self,
@@ -1206,7 +1273,7 @@ class PaperService:
                     # pieces of the hidden_text blocker (text a trimmed figure cuts off is apart)
                     "hidden_pieces": blocking_pieces(rnd.hidden_text.get("pieces")),
                     "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
-                    "response": (rv.round_dir(folder, rnd.round) / rv.RESPONSE_FILE).is_file(),
+                    "response": rv.round_has(folder, rnd.round, rv.RESPONSE_FILE),
                 }
             )
         return out
@@ -1228,13 +1295,9 @@ class PaperService:
             raise ReviewNotFound(
                 f"paper {paper.id} has no review round {number}", details={"paper": paper.id, "round": number}
             )
-        base = rv.round_dir(folder, number)
 
         def text(name: str) -> str | None:
-            try:  # a linked file of the round is not shown
-                return paper_files.read_text(folder, base / name, paper=paper.id)
-            except (OSError, UnicodeDecodeError, PaperFileLink):
-                return None
+            return rv.read_round_text(folder, number, name)  # a linked file or folder of the round: None
 
         response: Any = None
         raw = text(rv.RESPONSE_FILE)
@@ -1296,12 +1359,15 @@ class PaperService:
             loc = ".".join(str(p) for p in exc.errors()[0]["loc"]) if exc.errors() else "entry"
             raise AiUseInvalid(f"incomplete AI-use entry ({loc})", details={"reason": loc}) from exc
         with self._lock(paper.id, timeout=60, purpose="ai-use"), self.ws.transaction():
-            path = self.paper_dir(paper) / aiuse.AI_USE_FILE
+            folder = self.paper_dir(paper)
+            path = folder / aiuse.AI_USE_FILE
+            # a linked ai-use.jsonl is refused (papers.file_link): never read, never appended to
             if entry_id is not None:
-                existing = next((e for e in aiuse.read_entries(path) if e.id == entry_id), None)
+                entries = aiuse.read_entries(path, folder=folder, paper=paper.id)
+                existing = next((e for e in entries if e.id == entry_id), None)
                 if existing is not None:
                     return existing
-            aiuse.append_entry(path, entry)
+            aiuse.append_entry(path, entry, folder=folder, paper=paper.id)
             self.ws.commit(
                 NewEvent(
                     type=pevents.PAPER_AI_USE_RECORDED,
@@ -1319,8 +1385,10 @@ class PaperService:
         return entry
 
     def ai_use(self, paper_id: str) -> list[aiuse.AiUseEntry]:
+        """The AI-use ledger; a linked ``ai-use.jsonl`` is refused (``papers.file_link``), never read."""
         paper = self.get(paper_id)
-        return aiuse.read_entries(self.paper_dir(paper) / aiuse.AI_USE_FILE)
+        folder = self.paper_dir(paper)
+        return aiuse.read_entries(folder / aiuse.AI_USE_FILE, folder=folder, paper=paper.id)
 
     # --- read-only views for clients (web paper page) ---------------------------------------------
     def ai_use_view(self, paper_id: str) -> dict[str, Any]:
@@ -1502,12 +1570,16 @@ class PaperService:
                 f"{BUILD_DIR}/main.pdf",
             )
         }
-        out["ai_use_entries"] = len(self.ai_use(paper.id))
+        try:
+            out["ai_use_entries"] = len(self.ai_use(paper.id))
+        except PaperFileLink as exc:  # a linked ai-use.jsonl is not read; the paper is still shown
+            out["ai_use_entries"] = 0
+            out["ai_use_error"] = exc.to_dict()
         if paper.status == PaperStatus.SUBMITTABLE and "toml" in out:
             # the gates are checked when the paper is marked; show the ones it fails now
             try:
                 out["failing_gates"] = self.gates(paper.id)
-            except (PaperConfigInvalid, AiAuthorForbidden) as exc:
+            except (PaperConfigInvalid, AiAuthorForbidden, PaperFileLink) as exc:
                 out["failing_gates"] = [{"gate": "sources", "error": exc.to_dict()}]
         from orange_core.papers.states import allowed_actions
 
@@ -1518,7 +1590,8 @@ class PaperService:
     def check_writable(self, paper_id: str, sections: Sequence[str] | None = None) -> PaperToml:
         """Refuse a writing job that could not run: a cancelled, archived or reviewed paper
         (``papers.invalid_transition``), a venue whose AI-use policy prohibits AI-generated text
-        (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``)."""
+        (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``), a linked
+        ``outline.md``, section file, ``reports/`` or ``ai-use.jsonl`` (``papers.file_link``)."""
         from orange_core.papers.errors import AiTextProhibited
 
         paper = self.get(paper_id)
@@ -1546,6 +1619,7 @@ class PaperService:
         folder = self.paper_dir(paper)
         for path in (folder / OUTLINE_FILE, *(folder / "sections" / f"{n}.tex" for n in (sections or names))):
             paper_files.check_file(folder, path, paper=paper.id)
+        self._check_job_files(paper)  # the report and the AI-use ledger it writes
         return toml
 
     def outline_view(self, paper_id: str) -> dict[str, Any]:

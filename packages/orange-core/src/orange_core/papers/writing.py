@@ -73,6 +73,7 @@ from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
 from orange_core.literature import LiteratureError, count_literature_calls
 from orange_core.literature.library import Library
 from orange_core.papers import files as paper_files
+from orange_core.papers.build import RECORDER_CODES
 from orange_core.papers.drafting import (
     SectionContext,
     SectionIssue,
@@ -97,7 +98,7 @@ from orange_core.papers.outline import (
     render_outline_md,
 )
 from orange_core.papers.scaffold import outline_md, section_file, section_title
-from orange_core.papers.service import OUTLINE_STAGE_PREFIX, PaperService, outline_question
+from orange_core.papers.service import OUTLINE_STAGE_PREFIX, REPORTS_DIR, PaperService, outline_question
 from orange_core.papers.states import InvalidPaperTransition, PaperStatus
 from orange_core.papers.writing_schemas import LatexFix, OutlineDraft, SectionDraft, WriteParams, WriteResult
 from orange_core.runtime_api import QuestionCategory
@@ -147,9 +148,8 @@ _CONFIRM_WORDS = frozenset(
     {"confirm", "confirmed", "yes", "ok", "okay", "approve", "approved", "lgtm",
      "确认", "确定", "同意", "可以", "好", "好的", "没问题", "通过"}
 )  # fmt: skip
-_RECORDER_CODES = frozenset(
-    {"read_outside_build", "write_outside_build", "recorder_missing", "inputs_unverified"}
-)
+#: Errors of the recorder check (and an engine without one): never handed to a model.
+_RECORDER_CODES = frozenset({*RECORDER_CODES.values(), "inputs_unverified"})
 #: Anything a model could read as the start or end of a data block: ``<name>``, ``</name>``, also with
 #: spaces (``</ materials >``, ``< /materials>``) and hyphens (``</current-text>``).
 _TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z_][\w-]*)\s*>")
@@ -1055,15 +1055,27 @@ def _w_checks(s: ExploreServices, settings: dict[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def _write_report(s: ExploreServices, settings: dict[str, Any], job_id: str, text: str) -> str:
+    """Write the report of a writing or review job, ``papers/<ID>/reports/<job>.md`` (atomically and
+    ``fsync``-ed, never through a link: :mod:`~orange_core.papers.files`); returns its
+    workspace-relative path. ``reports/`` is a folder Orange makes: one that is a link (wherever it
+    points), or a report file that is one, is refused (``papers.file_link``) and nothing is written."""
+    papers = _papers(s)
+    paper = papers.get(settings["paper_id"])
+    folder = papers.paper_dir(paper)
+    reports = folder / REPORTS_DIR
+    paper_files.check_folder(folder, reports, paper=paper.id)
+    paper_files.write_text(folder, reports / f"{job_id}.md", text, paper=paper.id)
+    return f"{settings['dir']}/{REPORTS_DIR}/{job_id}.md"
+
+
 def _w_report(
     s: ExploreServices, settings: dict[str, Any], job_id: str, payload: dict[str, Any], idem: str
 ) -> str:
-    from orange_core.explore.direction import atomic_write_text
     from orange_core.papers.writing_report import render_write_report
 
-    rel = f"{settings['dir']}/reports/{job_id}.md"
     text = render_write_report(settings, job_id, payload)
-    atomic_write_text(s.workspace.root / rel, text)
+    rel = _write_report(s, settings, job_id, text)  # never through a link (papers.file_link)
     s.workspace.commit(
         NewEvent(
             type=xev.REPORT_GENERATED,
@@ -1759,14 +1771,19 @@ def report_stopped_write_job(s: ExploreServices, job_id: str, *, outcome: str = 
             continue
         if event.type == pevents.PAPER_SECTION_WRITTEN and event.data.get("job_id") == job_id:
             name = str(event.data.get("section"))
-            try:
-                todos = (papers.paper_dir(paper) / f"sections/{name}.tex").read_text(encoding="utf-8").count("\\todo{")
-            except (OSError, UnicodeDecodeError):
+            folder = papers.paper_dir(paper)
+            try:  # a linked section file is not read
+                todos = paper_files.read_text(folder, folder / f"sections/{name}.tex").count("\\todo{")
+            except (OSError, UnicodeDecodeError, PaperFileLink):
                 todos = 0
             written[name] = {"section": name, "todos": todos}
         elif event.type == pevents.PAPER_REFERENCES_PROPOSED and event.data.get("job_id") == job_id:
             proposals += [
-                {"id": p.get("id"), "description": p.get("description"), "candidates": len(p.get("candidates") or [])}
+                {
+                    "id": p.get("id"),
+                    "description": p.get("description"),
+                    "candidates": len(p.get("candidates") or []),
+                }
                 for p in event.data.get("proposals") or []
                 if isinstance(p, dict)
             ]

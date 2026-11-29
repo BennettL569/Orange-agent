@@ -3,13 +3,10 @@ gates and status marks (docs/dev/WRITING.md §8)."""
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
 
 
 def _create(api: Any, ws_id: str, **fields: Any) -> dict[str, Any]:
@@ -165,7 +162,7 @@ def test_no_tex_engine(api: Any, err: Any, ws_id: str, monkeypatch: pytest.Monke
     assert body["details"]["tried"] == "texlive, docker, tectonic"
 
 
-@pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+@pytest.mark.needs_tex
 def test_build_and_download(api: Any, ws_id: str, ow: Any) -> None:
     paper = _create(api, ws_id, authors=[{"name": "Ada Lovelace"}])
     (Path(ow.workspace.root) / paper["dir"] / "outline.md").write_text("# Outline\n- one\n", encoding="utf-8")

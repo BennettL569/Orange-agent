@@ -5,7 +5,6 @@ evidence checks, the submittable rules and a stopped job."""
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +22,7 @@ from orange_core.workspace import Workspace
 
 from .test_writing_job import _job, _paper_dir, _setup
 
-HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
-needs_tex = pytest.mark.skipif(not HAS_TEX, reason="needs latexmk and pdflatex")
+needs_tex = pytest.mark.needs_tex  # skipped without TeX Live, a failure with ORANGE_REQUIRE_TEX=1
 
 
 async def _written(ws: Workspace, tmp_path: Path, **kw: Any) -> tuple[Any, str]:
@@ -551,27 +549,20 @@ async def test_a_section_the_authors_edit_during_the_revision_keeps_their_text(w
 
 @needs_tex
 async def test_the_review_job_under_double_execution_does_what_it_does_once(tmp_path: Path, orange_home: Path) -> None:
-    """Every step of the review job runs twice (a crash after its side effects, before its checkpoint):
-    the job ends the same, revises the same sections with the same answers, and writes every event once.
-    The build steps run once here: a build executed again rewrites ``build/main.pdf`` (new timestamps)
-    while the recorded build keeps the first PDF's SHA-256 — an open issue of the build step, not of the
-    review stage."""
+    """Every step of the review job runs twice (a crash after its side effects, before its checkpoint),
+    the build steps included: the job ends the same, revises the same sections with the same answers,
+    and writes every event once. A build executed again rebuilds ``build/main.pdf`` byte for byte (the
+    build is reproducible), so the recorded build still describes it and round 2 reads that PDF."""
     from collections import Counter
 
     from orange_core.explore.testing import DoubleExecJobContext
     from orange_core.workspace import init_workspace
 
-    class DoubleButBuilds(DoubleExecJobContext):
-        async def step(self, name: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
-            if name.endswith(":build"):
-                return await AutoAnswerJobContext.step(self, name, fn, *args, **kwargs)
-            return await super().step(name, fn, *args, **kwargs)
-
     def events(ws: Workspace, job_id: str) -> list[tuple[str, str | None]]:
         return [(e.type, e.idem) for e in ws.events.iter_events() if job_id in (e.idem or "")]
 
     outcomes = []
-    for name, ctx_cls in (("single", AutoAnswerJobContext), ("double", DoubleButBuilds)):
+    for name, ctx_cls in (("single", AutoAnswerJobContext), ("double", DoubleExecJobContext)):
         ws = init_workspace(tmp_path / name, name=name, git=False, strict_reducers=True)
         try:
             services, pid = await _written(ws, tmp_path / f"runs-{name}")
@@ -591,6 +582,8 @@ async def test_the_review_job_under_double_execution_does_what_it_does_once(tmp_
     assert len(r2) == len(set(r2)) == len(r1)
     again = [e for e in e2 if e[0] == "budget.charged" and (e[1] or "").endswith("#attempt1")]
     assert Counter(e1) == Counter(e for e in e2 if e not in again)  # every other event is written once
+    built = [key for kind, key in e2 if kind == "paper.built"]  # the build after the revision ran twice …
+    assert built and all(":rev" not in (key or "") for key in built), built  # … and is recorded once
 
 
 def _routed(workspace: Workspace, roles: dict[str, str], *, fallbacks: dict[str, list[str]] | None = None,

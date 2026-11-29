@@ -152,7 +152,7 @@ def test_inputs_and_figures_stay_inside_the_paper(tmp_path: Path) -> None:
     assert got == [
         ("sections/deeper.tex", 1, "forbidden_command", None),  # \immediate, found through two \inputs
         ("sections/deeper.tex", 1, "forbidden_command", None),  # \write
-        ("sections/main.tex", 2, "path_outside_paper", "sections/link"),  # a link out of the paper
+        ("sections/main.tex", 2, "file_link", "sections/link.tex"),  # a link (out of the paper): refused
         ("sections/main.tex", 3, "unsafe_path", "absolute"),
         ("sections/main.tex", 4, "input_without_braces", None),
         ("sections/main.tex", 5, "path_outside_paper", "build/x"),
@@ -164,6 +164,30 @@ def test_inputs_and_figures_stay_inside_the_paper(tmp_path: Path) -> None:
     ]
     assert report.files == ["sections/main.tex", "sections/nested.tex", "sections/deeper.tex"]
     assert set(report.graphics) == {"figures/ok.pdf"}
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="no symlinks")
+def test_a_section_or_input_linked_inside_the_paper_is_refused(tmp_path: Path) -> None:
+    """A section file, or a file it inputs, that is a link to another file *of the paper* is refused
+    (``file_link``) — as the writing job, the reviser and the section view refuse it (``papers.file_link``):
+    nothing of the linked file is read. A linked folder that stays inside the paper is followed, as there."""
+    paper = _paper(tmp_path)
+    (paper / "notes.tex").write_text("Text of the notes.\n", encoding="utf-8")
+    os.symlink("../notes.tex", paper / "sections" / "intro.tex")
+    os.symlink("../notes.tex", paper / "sections" / "extra.tex")
+    (paper / "chapters").mkdir()
+    (paper / "chapters" / "c.tex").write_text("Chapter.\n", encoding="utf-8")
+    os.symlink("../chapters", paper / "sections" / "more", target_is_directory=True)
+    (paper / "sections" / "main.tex").write_text("Main.\n\\input{sections/extra}\n\\input{sections/more/c}\n",
+                                                 encoding="utf-8")  # fmt: skip
+    report = sanitize_paper(paper, ["sections/intro.tex", "sections/main.tex"])
+    got = [(f.file, f.line, f.code, f.token, f.detail) for f in report.findings]
+    assert got == [
+        ("sections/intro.tex", 1, "file_link", None, "sections/intro.tex"),
+        ("sections/main.tex", 2, "file_link", "\\input", "sections/extra.tex"),
+    ]
+    assert report.files == ["sections/main.tex", "chapters/c.tex"]
+    assert not any("Text of the notes" in text for text in report.texts.values())
 
 
 def test_figures_from_results(tmp_path: Path) -> None:

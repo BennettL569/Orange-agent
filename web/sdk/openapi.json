@@ -2508,6 +2508,7 @@
           "papers"
         ],
         "summary": "Paper Pdf",
+        "description": "The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response\nwould open the file again, after a build may have replaced it).",
         "operationId": "paper_pdf_api_workspaces__ws__papers__pid__pdf_get",
         "parameters": [
           {

@@ -1144,6 +1144,8 @@ export interface PaperDetail extends Paper {
     [key: string]: unknown;
   };
   toml_error?: { code: string; message?: string; details?: Record<string, unknown> };
+  /** `ai-use.jsonl` is a link (`papers.file_link`): it is not read, and `ai_use_entries` is 0. */
+  ai_use_error?: { code: string; message?: string; details?: Record<string, unknown> };
   files: Record<string, boolean>;
   actions: PaperUserAction[];
   /** For a submittable paper: the gates it fails now (the sources changed since it was marked). */

@@ -18,16 +18,25 @@ Every body file is read once, by the sanitizer; the citation gate, the number ch
 fingerprint and ``build/`` use exactly the texts that were checked, and figures are read once too
 (provenance hash, fingerprint and the copy in ``build/`` see the same bytes). After the compile the
 recorder check (:mod:`~orange_core.papers.recorder`) fails the build — and deletes ``build/`` — when
-TeX read or wrote outside ``build/`` and the TeX trees.
+TeX, BibTeX / biber or xdvipdfmx read or wrote outside ``build/`` and the TeX trees, when a record
+is missing or cannot be checked, and when the check itself fails.
+
+Builds are reproducible: the same sources give a byte-identical PDF (a durable job may run a build
+step twice). ``main.tex`` sets a fixed trailer ``/ID`` derived from the fingerprint and its own text
+(:func:`render_main`; pdfTeX ``\\pdftrailerid``, LuaTeX ``\\pdfvariable trailerid``, XeTeX the
+``pdf:trailerid`` special of xdvipdfmx on the first page), and TeX runs with ``SOURCE_DATE_EPOCH`` =
+:attr:`Prepared.source_date_epoch` (the paper's creation time) and ``FORCE_SOURCE_DATE=1``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -59,6 +68,7 @@ from orange_core.papers.values import (
 
 __all__ = [
     "BUILD_DIR",
+    "DEFAULT_SOURCE_DATE_EPOCH",
     "MAIN_FILE",
     "BuildIssue",
     "BuildResult",
@@ -66,6 +76,7 @@ __all__ = [
     "body_files",
     "compile_build",
     "materialize",
+    "pdf_id_tex",
     "prepare",
     "refused",
     "render_main",
@@ -81,6 +92,8 @@ MAIN_HEADER = (
     "% Do not edit: it is rewritten before every build. Edit paper.toml and sections/ instead,\n"
     "% or make your own template (docs/dev/WRITING.md §5).\n"
 )
+#: ``SOURCE_DATE_EPOCH`` of a paper without a recorded creation time (1980-01-01T00:00:00Z).
+DEFAULT_SOURCE_DATE_EPOCH = 315_532_800
 
 Stage = Literal["prepare", "sanitize", "citations", "figures", "compile", "done"]
 
@@ -151,6 +164,8 @@ class Prepared:
     stage: Stage = "done"
     sources_sha256: str = ""
     missing_sections: list[str] = field(default_factory=list)
+    source_date_epoch: int = DEFAULT_SOURCE_DATE_EPOCH
+    """The fixed time TeX uses (``SOURCE_DATE_EPOCH``): the PDF's dates and ``\\today``."""
 
     @property
     def ok(self) -> bool:
@@ -163,12 +178,13 @@ def _sha(data: bytes) -> str:
 
 def body_files(paper_dir: Path, toml: PaperToml) -> tuple[list[str], list[str]]:
     """``(present, missing)`` section files (paper-relative): the listed sections and appendix, or
-    every ``sections/*.tex`` when paper.toml lists none."""
+    every ``sections/*.tex`` when paper.toml lists none. A section file that is a link is present —
+    the sanitizer refuses it (``file_link``) — never followed to decide whether it exists."""
     names = [*toml.sections, *toml.appendix]
     if not names:
         folder = paper_dir / "sections"
         present = (
-            sorted(f"sections/{p.name}" for p in folder.glob("*.tex") if p.is_file())
+            sorted(f"sections/{p.name}" for p in folder.glob("*.tex") if p.is_symlink() or p.is_file())
             if folder.is_dir()
             else []
         )
@@ -177,7 +193,8 @@ def body_files(paper_dir: Path, toml: PaperToml) -> tuple[list[str], list[str]]:
     missing: list[str] = []
     for name in names:
         rel = f"sections/{name}.tex"
-        (present if (paper_dir / rel).is_file() else missing).append(rel)
+        path = paper_dir / rel
+        (present if path.is_symlink() or path.is_file() else missing).append(rel)
     return present, missing
 
 
@@ -213,6 +230,24 @@ def _bib_print(bib: BibConfig, has_citations: bool) -> str:
     return f"\\bibliographystyle{{{bib.style}}}\n\\bibliography{{{BIB_FILE.removesuffix('.bib')}}}\n"
 
 
+def pdf_id_tex(pdf_id: str) -> str:
+    """The preamble lines that give the PDF the trailer ``/ID`` ``pdf_id`` (32 hex digits) in every
+    engine: pdfTeX ``\\pdftrailerid`` (it writes the MD5 of the string), LuaTeX ``\\pdfvariable
+    trailerid``, XeTeX the ``pdf:trailerid`` special of xdvipdfmx, which must be on the first page."""
+    if not re.fullmatch(r"[0-9a-f]{32}", pdf_id):
+        raise ValueError(f"not a PDF file identifier: {pdf_id!r}")
+    pair = f"[<{pdf_id}> <{pdf_id}>]"
+    return (
+        "\\ifdefined\\XeTeXrevision\n"
+        f"  \\ifdefined\\AddToHook\\AddToHook{{shipout/firstpage}}{{\\special{{pdf:trailerid {pair}}}}}\\fi\n"
+        "\\else\\ifdefined\\pdfvariable\n"
+        f"  \\pdfvariable trailerid{{{pair}}}\n"
+        "\\else\\ifdefined\\pdftrailerid\n"
+        f"  \\pdftrailerid{{{pdf_id}}}\n"
+        "\\fi\\fi\\fi\n"
+    )
+
+
 def render_main(
     template_text: str,
     *,
@@ -223,8 +258,14 @@ def render_main(
     has_citations: bool,
     disclosure: aiuse.Disclosure,
     present: Iterable[str],
+    pdf_id_seed: str = "",
 ) -> str:
-    """``main.tex`` from the template's marker text (pure)."""
+    """``main.tex`` from the template's marker text (pure).
+
+    The preamble fixes the PDF's trailer ``/ID`` (:func:`pdf_id_tex`), which TeX would otherwise
+    derive from the clock: the first 32 hex digits of the SHA-256 of ``pdf_id_seed`` (the sources'
+    fingerprint: ``main.tex`` names the section files, it does not contain them) and of the rest of
+    this ``main.tex``. Identical sources give the same ``/ID``; changed sources give another one."""
     lang = toml.paper_language
     have = set(present)
 
@@ -279,10 +320,21 @@ def render_main(
         "@@ORANGE_BODY@@": body.rstrip("\n"),
         "@@ORANGE_BACKMATTER@@": "".join(back).rstrip("\n"),
     }
-    text = template_text
-    for marker, value in replacements.items():
-        text = text.replace(marker, value)
-    return text
+
+    def fill() -> str:
+        text = template_text
+        for marker, value in replacements.items():
+            text = text.replace(marker, value)
+        return text
+
+    pdf_id = hashlib.sha256(f"orange-pdf-id\0{pdf_id_seed}\0{fill()}".encode()).hexdigest()[:32]
+    replacements["@@ORANGE_PREAMBLE@@"] = (
+        "% --- Orange ---\n"
+        "% a fixed PDF /ID and SOURCE_DATE_EPOCH: the same sources give the same PDF\n"
+        + pdf_id_tex(pdf_id)
+        + preamble.removeprefix("% --- Orange ---\n")
+    ).rstrip("\n")
+    return fill()
 
 
 def _fingerprint(parts: Iterable[tuple[str, bytes]]) -> str:
@@ -307,8 +359,10 @@ def prepare(
     figures_dir: Path | None,
     figure_inputs: FigureInputs,
     engine: TexEngine | None = None,
+    source_date_epoch: int | None = None,
 ) -> Prepared:
-    """Everything a build needs, in memory (see the module docstring)."""
+    """Everything a build needs, in memory (see the module docstring). ``source_date_epoch``: the
+    fixed time of the build (``SOURCE_DATE_EPOCH``; default :data:`DEFAULT_SOURCE_DATE_EPOCH`)."""
     lang = toml.paper_language
 
     def ws_rel(rel: str | None) -> str | None:
@@ -348,6 +402,7 @@ def prepare(
         disclosure=disclosure,
         sources=sources,
         missing_sections=missing,
+        source_date_epoch=DEFAULT_SOURCE_DATE_EPOCH if source_date_epoch is None else source_date_epoch,
     )
     issues = prepared.issues
     for rel in missing:
@@ -456,6 +511,28 @@ def prepare(
         )
         prepared.stage = "prepare"
         template_text = ""
+    # the fingerprint covers the inputs, not the engine's bibliography choice; it seeds the PDF's
+    # trailer /ID in main.tex (main.tex itself is derived from these inputs)
+    parts: list[tuple[str, bytes]] = []
+    try:
+        parts.append(("paper.toml", (paper_dir / "paper.toml").read_bytes()))
+    except OSError:
+        pass
+    parts += [(f"src:{rel}", text.encode("utf-8")) for rel, text in sources.items()]
+    for written, real in sanitize.graphics.items():
+        if written in figure_data:
+            parts.append((f"fig:{written}", figure_data[written]))
+        try:
+            prov = provenance_path(real)
+            if prov is not None:
+                parts.append((f"prov:{written}", prov.read_bytes()))
+        except OSError:
+            continue
+    for name in (VALUES_FILE, BIB_FILE, aiuse.DISCLOSURE_FILE):
+        parts.append((f"gen:{name}", gen[name].encode("utf-8")))
+    parts.append(("template", f"{template.id}@{template.spec.version}:{template.layer}".encode()))
+    parts.append(("template-main", template_text.encode("utf-8")))
+    prepared.sources_sha256 = _fingerprint(parts)
     if template_text:
         tex_files = [
             template.spec.main,
@@ -483,28 +560,8 @@ def prepare(
             has_citations=has_citations,
             disclosure=disclosure,
             present=present,
+            pdf_id_seed=prepared.sources_sha256,
         )
-    # the fingerprint covers the inputs, not the engine's bibliography choice
-    parts: list[tuple[str, bytes]] = []
-    try:
-        parts.append(("paper.toml", (paper_dir / "paper.toml").read_bytes()))
-    except OSError:
-        pass
-    parts += [(f"src:{rel}", text.encode("utf-8")) for rel, text in sources.items()]
-    for written, real in sanitize.graphics.items():
-        if written in figure_data:
-            parts.append((f"fig:{written}", figure_data[written]))
-        try:
-            prov = provenance_path(real)
-            if prov is not None:
-                parts.append((f"prov:{written}", prov.read_bytes()))
-        except OSError:
-            continue
-    for name in (VALUES_FILE, BIB_FILE, aiuse.DISCLOSURE_FILE):
-        parts.append((f"gen:{name}", gen[name].encode("utf-8")))
-    parts.append(("template", f"{template.id}@{template.spec.version}:{template.layer}".encode()))
-    parts.append(("template-main", template_text.encode("utf-8")))
-    prepared.sources_sha256 = _fingerprint(parts)
     return prepared
 
 
@@ -577,28 +634,82 @@ def _base_result(prepared: Prepared, engine: TexEngine) -> BuildResult:
     )
 
 
+_log = logging.getLogger(__name__)
+#: Build-issue code of each kind of recorder violation (``docs/dev/WRITING.md`` §6).
+RECORDER_CODES = {
+    "read": "read_outside_build",
+    "write": "write_outside_build",
+    "missing": "recorder_missing",
+    "invalid": "recorder_invalid",
+    "special": "special_refused",
+}
+#: Files Orange itself writes into ``build/`` while TeX runs (not TeX's output).
+_RUN_FILES = frozenset({"orange-build.out", "orange-build.err"})
+
+
+def _files(folder: Path) -> set[str]:
+    """Every file below ``folder`` (relative paths; links are not followed)."""
+    out: set[str] = set()
+    for root, dirs, names in os.walk(folder):
+        rel = os.path.relpath(root, folder)
+        out.update(
+            os.path.normpath(os.path.join(rel, n))
+            for n in [*names, *(d for d in dirs if os.path.islink(os.path.join(root, d)))]
+        )
+    return out
+
+
 def _recorded_violations(
-    prepared: Prepared, engine: TexEngine, build: Path, record_dir: Path
+    prepared: Prepared, engine: TexEngine, build: Path, record_dir: Path, before: set[str]
 ) -> list[recorder.Violation]:
-    records = sorted(record_dir.glob("*.fls"))
+    """The recorder check of a build: the records of its TeX passes (``pass-NNN.fls``, and the last
+    ``main.fls``) and of its BibTeX / biber passes (``bib-NNN.fls``, refusals ``bib-NNN.refused``). A
+    TeX pass that left no record is ``missing`` when TeX produced anything in ``build/`` (files that
+    were not there before the run); without any output nothing could hold what was read."""
+    found: list[recorder.Violation] = []
+    starts = sorted(p.name.removesuffix(".start") for p in record_dir.glob("pass-*.start"))
+    records = sorted(record_dir.glob("pass-*.fls"))
+    produced = _files(build) - before - _RUN_FILES
+    if produced:
+        have = {p.name.removesuffix(".fls") for p in records}
+        if not starts:
+            found.append(recorder.Violation("missing", "main.fls"))
+        found += [recorder.Violation("missing", f"{name}.fls") for name in starts if name not in have]
     final = build / "main.fls"
-    if final.is_file():
+    if final.is_file() and not final.is_symlink():
         records.append(final)
-    if not records:
-        # no recorder file at all: acceptable only when TeX produced nothing
-        return [recorder.Violation("missing", "main.fls")] if (build / "main.pdf").exists() else []
-    return recorder.check_records(
-        records, build_dir=build, paper_dir=prepared.paper_dir, trees=recorder.tex_trees(engine)
-    )
+    elif final.is_symlink():
+        found.append(recorder.Violation("invalid", "main.fls: link"))
+    for refused in sorted(record_dir.glob("bib-*.refused")):
+        found += recorder.refusals(refused, build_dir=build)
+    program_records = sorted(record_dir.glob("bib-*.fls"))
+    if records or program_records:
+        found += recorder.check_records(
+            records,
+            build_dir=build,
+            paper_dir=prepared.paper_dir,
+            trees=recorder.tex_trees(engine),
+            program_records=program_records,
+        )
+    return list(dict.fromkeys(found))
+
+
+def _check_failed(exc: BaseException) -> list[recorder.Violation]:
+    """An error inside the recorder check: the build is refused, never accepted unchecked."""
+    _log.error("the recorder check failed: %s", type(exc).__name__, exc_info=exc)
+    return [recorder.Violation("invalid", f"check failed ({type(exc).__name__})")]
 
 
 def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout_s: float) -> BuildResult:
     """Run TeX in ``build`` and turn its logs into a :class:`BuildResult`.
 
     An engine without a read barrier (Tectonic: no recorder file, no container) is refused
-    (``inputs_unverified``). When the recorder files show a read or write outside ``build/`` and the
-    TeX trees, the build fails with only those violations — no log messages, which could quote what
-    was read — and ``build/`` is deleted."""
+    (``inputs_unverified``). When the recorder check finds anything (:data:`RECORDER_CODES`: a read
+    or write outside ``build/`` and the TeX trees, a refused XDV special, a missing or unreadable
+    record — also when the check itself fails), the build fails with only those violations (at most
+    20) — no log messages, which could quote what was read — and ``build/`` is deleted; so it is when
+    the run is interrupted before the check. A Docker build is confined by its container and not
+    checked."""
     spec = prepared.template.spec
     if engine.read_barrier is None:
         result = _base_result(prepared, engine)
@@ -610,6 +721,21 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
     record_dir = (
         Path(tempfile.mkdtemp(prefix="orange-tex-record-")) if engine.read_barrier == "recorder" else None
     )
+    before = _files(build)
+
+    def check_xdv(data: bytes) -> Sequence[recorder.Violation]:
+        """Before xdvipdfmx runs: the TeX passes so far (a ``dvipdfmx.cfg`` TeX wrote is a refused write)
+        and the XDV file."""
+        assert record_dir is not None
+        try:
+            return _recorded_violations(prepared, engine, build, record_dir, before) + recorder.check_xdv(
+                data, build_dir=build, paper_dir=prepared.paper_dir, trees=recorder.tex_trees(engine)
+            )
+        except Exception as exc:  # the check fails closed
+            return _check_failed(exc)
+
+    checked = False
+    violations: list[recorder.Violation] = []
     try:
         outcome = run_build(
             engine,
@@ -618,20 +744,31 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
             bib_backend=bib_backend,
             timeout_s=timeout_s,
             record_dir=record_dir,
+            source_date_epoch=prepared.source_date_epoch,
+            check_xdv=check_xdv if record_dir is not None else None,
         )
-        violations = _recorded_violations(prepared, engine, build, record_dir) if record_dir else []
+        if record_dir is not None:
+            try:
+                refused = [v for v in outcome.refused if isinstance(v, recorder.Violation)]
+                violations = list(
+                    dict.fromkeys(refused + _recorded_violations(prepared, engine, build, record_dir, before))
+                )
+            except Exception as exc:  # the check fails closed
+                violations = _check_failed(exc)
+        checked = True
     finally:
         if record_dir is not None:
             shutil.rmtree(record_dir, ignore_errors=True)
+        if not checked:  # an error (or an interrupt) before the check: nothing unchecked stays
+            shutil.rmtree(build, ignore_errors=True)
     if violations:
         shutil.rmtree(build, ignore_errors=True)  # the PDF, .aux, .toc and the log may hold what was read
         result = _base_result(prepared, engine)
         result.timed_out = outcome.timed_out
         result.duration_ms = int(outcome.duration_s * 1000)
-        codes = {"read": "read_outside_build", "write": "write_outside_build", "missing": "recorder_missing"}
         for v in violations[:20]:
             result.errors.append(
-                BuildIssue(severity="error", stage="compile", code=codes[v.kind], detail=v.path)
+                BuildIssue(severity="error", stage="compile", code=RECORDER_CODES[v.kind], detail=v.path)
             )
         return result
     rel = prepared.rel_dir

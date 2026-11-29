@@ -220,6 +220,19 @@ All notable changes to Orange are listed here. The format follows
 - `evals/diagnose_novelty.py`: where is the source paper of each novelty item, and why is it missed
   (raw scratch recordings outside the repository); novelty-prior reports `recall_at_10_expanded` under
   `--runtime real`; a no-leakage test of the novelty runners.
+- **CI job `tex (ubuntu-latest)`** (`.github/workflows/ci.yml`, `docs/dev/CI.md` §2): the real TeX
+  compiles, which until now ran only on the development Mac (the `python` job installs no TeX and
+  skips them). It installs a minimal TeX Live from Ubuntu's archive (24.04: TeX Live 2023; `latexmk`,
+  LaTeX base / recommended / extra, `lmodern`, XeTeX, LuaTeX, `texlive-lang-chinese` for ctex and the
+  Fandol fonts, `texlive-bibtex-extra` for `gbt7714`; nothing cached), checks that every program and
+  template file is there, runs only the tests that compile and then `evals/run.py provenance --runtime
+  demo --offline`, whose papers must all be built and read from their PDFs. Tests that compile are
+  marked `@pytest.mark.needs_tex` (skipped without TeX) or `@pytest.mark.uses_tex` (also run without
+  it) — `orange_core.testing_tex`, loaded by the root `conftest.py`; all 57 cases that start TeX in the
+  fast suite are marked. With `ORANGE_REQUIRE_TEX=1` (that job) a TeX test cannot pass by not running:
+  missing programs fail it, any other skip of it is a failure, and a test module skipped as a whole is
+  a collection error. The job has not run on GitHub yet (nothing pushed), and it was not tried in an
+  Ubuntu container (Docker not running on the development Mac).
 
 ### Changed
 
@@ -270,6 +283,71 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **The recorder check missed what XeLaTeX's converter, BibTeX and biber read, and could fail open**
+  (`docs/dev/WRITING.md` §6; a conformance check of the recorder rules against the code). With the
+  sanitizer bypassed, a `\special{pdf:fstream …}` made xdvipdfmx — which latexmk and XeTeX ran
+  without a recorder — embed any file in the PDF of a XeLaTeX paper (the Chinese template), and a
+  `\bibdata{/abs/path}` in the `.aux` made BibTeX copy that file into `main.bbl`; both builds were
+  accepted. XeTeX now writes an XDV file (`latexmk -xdv`, `xelatex -no-pdf`) that Orange converts
+  itself, on standard input (the same PDF XeTeX writes, byte for byte), only after the recorder check
+  of the passes so far and an XDV check: an allowlist of specials (`pdf:fstream`, `pdf:mapline`,
+  `dvipdfmx:config D`, `ps:` … are `special_refused`), pictures and font files inside the build folder
+  or the TeX installation, and the page structure xdvipdfmx reads. Every pass — BibTeX and biber too,
+  also under latexmk (`$bibtex` / `$biber`) — runs through Orange's wrapper, which refuses `\bibdata`,
+  `\bibstyle` and `\@input` names that could lead outside, remote or globbed biber data sources, an
+  unsafe `.bcf` and a `biber.conf` in the build folder before the program runs, and records the files
+  it will read; `.conf` joins the files a document may not write. Folders are compared by identity
+  instead of spelling, so a workspace opened in another letter case on a case-insensitive disk no
+  longer fails every build, and a TeX tree spelled differently (or through `/System/Volumes/Data`) is
+  still dropped when it is the home folder, a parent of it or holds the paper. The check fails closed:
+  an empty, unreadable or malformed record (no absolute `PWD` of the build folder, no `main.tex`, a line
+  that is not `PWD` / `INPUT` / `OUTPUT`, NUL bytes) is the new `recorder_invalid`; a TeX pass without
+  its record, or no record while TeX produced a log or `.aux` (not only a PDF), is `recorder_missing`;
+  an error inside the check is `recorder_invalid` and deletes `build/` (it used to escape, leaving the
+  unchecked log to be served as the previous build's), as does an interrupted run. `GET …/pdf`
+  refuses a successful build that recorded no PDF hash and serves the very bytes it hashed (the file
+  was opened again), and the self-check reads the PDF the same way. Messages en + zh-CN; the writing
+  job's fix loop never hands the new codes to a model. WRITING.md now lists every font folder,
+  `/dev/null` and the drop rules as the code applies them. New tests in `test_tex_recorder.py` cover
+  each rule (each fails when its rule is undone).
+- **TeX tests that only passed on TeX Live 2026**: the two recorder-check tests made TeX read a file
+  by absolute path under `openin_any=p`, which only TeX Live 2026 ignores; TeX Live 2023 (Ubuntu
+  24.04) refuses such a name (its `texmf.cnf`), so they would fail there (not yet run on TeX Live
+  2023). They now run TeX with `openin_any=a`, so every TeX Live reads the file and the check has to
+  stop it; a new case checks the installed TeX as it is (read and stopped, or refused). The LuaLaTeX
+  test now needs `luaotfload-tool` as well: Debian's `texlive-latex-base` links `lualatex` without
+  luaotfload, where the test would fail instead of skipping.
+- **Generated files could be written through a link** (`docs/dev/WRITING.md` part 1 §1, part 3 §4):
+  the review job wrote `reviews/round-<N>/*` and both the writing and the review job wrote
+  `reports/<job>.md` with a writer that followed linked folders, so a `reviews/`, `round-<N>/` or
+  `reports/` that was a link (a cloned repository keeps them) put Orange's files outside the workspace;
+  the AI-use ledger was appended to through a link (`open(…, "a")`), figure provenance and an external
+  review's `.gitignore` were written through one, and its file modes were set on a link's target. They
+  now all go through `papers/files.py` (`mkstemp` + `os.replace`, `fsync`-ed as before; the ledger with
+  `O_NOFOLLOW`): `reviews/`, `round-<N>/` and `reports/` are folders Orange makes, so a link there is
+  refused wherever it points (`papers.file_link`), and a writing or review job with one — or with a
+  linked `ai-use.jsonl` — is refused before it exists. The review rounds were read through a linked
+  `reviews/` (`list_rounds`, `read_round`, the `response` / `revised` flags, the record of an
+  interrupted revision): a linked `reviews/` now has no rounds, a linked round file is not read.
+  User-visible: such a paper shows no self-check rounds, its ledger view and build answer "… is a link".
+- **The build accepted a section file linked to another file of the paper** while the writing job, the
+  reviser and the section view refuse every link: the sanitizer now refuses a section or `\input` file
+  that is a link — new build issue `file_link` (`papers.source.file_link`), a dangling link included —
+  and reads every TeX source through `papers/files.py`, so the build and the writing job accept the
+  same files. A link out of the paper, `path_outside_paper` before, is now reported as `file_link`.
+- **A build step that ran twice left a PDF that was no longer served** (`docs/dev/WRITING.md` §6):
+  steps of durable jobs run at least once, and a re-executed build step rebuilt `build/main.pdf` with
+  new timestamps and a new trailer `/ID` while `paper.built` kept the first PDF's SHA-256, so
+  `GET …/pdf` answered "has no built PDF" and a self-check job failed in its next round. Builds are
+  now **reproducible**: `main.tex` sets a fixed `/ID` from the sources' fingerprint (pdfTeX
+  `\pdftrailerid`, LuaTeX `\pdfvariable trailerid`, XeTeX the xdvipdfmx `pdf:trailerid` special), and
+  TeX runs with `SOURCE_DATE_EPOCH` = the paper's creation time and `FORCE_SOURCE_DATE=1` (TeX Live
+  and Docker), so the same sources give a byte-identical PDF (verified with pdfLaTeX and XeLaTeX, the
+  English and the Chinese template; LuaLaTeX at the engine level). User-visible: the PDF's creation date and
+  `\today` are the paper's creation date. When a re-executed build still differs (changed sources,
+  another TeX), it is recorded too, under `<key>:rev<revision>`, so the last build always describes
+  `build/` and its PDF is served; the build is now recorded while the build lock is held. The review
+  job's double-execution test runs its build steps twice as well.
 - **Hidden text reached the reviewers** (second review of the review stage; `docs/dev/WRITING.md`
   part 3 §2): `extract_visible_text` did not fail closed in five ways, each rendering identically to the
   page without the text. (1) pypdf looked a form's resources up through a non-standard `/Parent` and

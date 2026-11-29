@@ -66,6 +66,7 @@ def _files(ws: Workspace, pid: str) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.uses_tex
 async def test_replay_reproduces_steps_and_result_without_side_effects(
     workspace: Workspace, tmp_path: Path
 ) -> None:
@@ -85,6 +86,7 @@ async def test_replay_reproduces_steps_and_result_without_side_effects(
     assert _files(workspace, params.paper_id) == files  # no file written
 
 
+@pytest.mark.uses_tex
 async def test_replay_detects_divergence(workspace: Workspace, tmp_path: Path) -> None:
     services, params = _prepare(workspace, tmp_path / "runs")
     recording = RecordingJobContext(services, params.job_id, answer=_confirm)
@@ -98,6 +100,7 @@ def _events(ws: Workspace) -> list[tuple[str, str | None, str | None]]:
     return [(e.type, "<ws>" if e.subject == ws.id else e.subject, e.idem) for e in ws.events.iter_events()]
 
 
+@pytest.mark.uses_tex
 async def test_double_execution_writes_every_event_once(tmp_path: Path, orange_home: Path) -> None:
     single = init_workspace(tmp_path / "single", name="single", git=False, strict_reducers=True)
     double = init_workspace(tmp_path / "double", name="double", git=False, strict_reducers=True)
@@ -134,6 +137,7 @@ async def test_double_execution_writes_every_event_once(tmp_path: Path, orange_h
         double.close()
 
 
+@pytest.mark.uses_tex
 async def test_step_results_are_json_round_trippable(workspace: Workspace, tmp_path: Path) -> None:
     services, params = _prepare(workspace, tmp_path / "runs")
     recording = RecordingJobContext(services, params.job_id, answer=_confirm)

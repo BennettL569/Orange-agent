@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orange_core.clock import utcnow
 from orange_core.experiments.model import LedgerEntry, RunSummary
+from orange_core.papers import files as paper_files
 
 __all__ = [
     "FigureFinding",
@@ -181,7 +182,8 @@ def write_provenance(
     """Record that ``image`` was produced by ``script`` from the given ledger entries and runs (the
     figure path of plan §5.11: figures come from code over the ledger). Returns the provenance file;
     raises :class:`~orange_core.papers.errors.FigureInputsInvalid` when the ledger link is missing,
-    unknown or void."""
+    unknown or void, :class:`~orange_core.papers.errors.PaperFileLink` when the provenance file is a link
+    (it is written atomically and never through a link)."""
     if not script.strip():
         from orange_core.papers.errors import GeneratedFigureForbidden
 
@@ -206,11 +208,8 @@ def write_provenance(
         note=note,
     )
     path = image.with_name(image.name + ".provenance.json")
-    path.write_text(
-        json.dumps(
-            record.model_dump(mode="json", exclude_none=True), ensure_ascii=False, indent=2, sort_keys=True
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    data = record.model_dump(mode="json", exclude_none=True)
+    text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+    # atomically, never through a link (papers.file_link: a planted link is not overwritten)
+    paper_files.write_text(image.parent, path, text + "\n")
     return path
