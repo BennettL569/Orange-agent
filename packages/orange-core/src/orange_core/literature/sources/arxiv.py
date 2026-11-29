@@ -22,6 +22,7 @@ from orange_core.literature.sources.base import SourceSearch
 __all__ = [
     "ARXIV_API",
     "ArxivSource",
+    "any_terms_search_query",
     "build_search_query",
     "parse_atom",
     "title_search_query",
@@ -35,6 +36,8 @@ NS = {
     "os": "http://a9.com/-/spec/opensearch/1.1/",
 }
 MAX_TERMS = 6
+#: Terms of an any-term search (:meth:`ArxivSource.search_any`).
+MAX_ANY_TERMS = 12
 #: Title words used by :func:`title_terms_query` (privacy-reduced title lookups).
 MAX_TITLE_TERMS = 8
 _UNSAFE_XML = re.compile(r"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
@@ -105,6 +108,13 @@ def build_search_query(query: str, *, max_terms: int = MAX_TERMS) -> str:
     terms = [t for t in (_QUERY_CHARS.sub(" ", w).strip() for w in query.split()) if t]
     terms = list(dict.fromkeys(terms))[:max_terms]
     return " AND ".join(f'all:"{t}"' for t in terms)
+
+
+def any_terms_search_query(terms: Sequence[str], *, max_terms: int = MAX_ANY_TERMS) -> str:
+    """``search_query`` matching any of the terms: ``all:"t1" OR all:"t2" …`` (at most ``max_terms``)."""
+    words = [w for w in (_QUERY_CHARS.sub(" ", t).strip() for t in terms) if w]
+    words = list(dict.fromkeys(words))[:max_terms]
+    return " OR ".join(f'all:"{w}"' for w in words)
 
 
 def title_search_query(title: str) -> str:
@@ -194,6 +204,29 @@ class ArxivSource:
             query=f"search_query={search_query}",
             total=total,
             from_cache=cached,
+        )
+
+    async def search_any(
+        self, terms: Sequence[str], *, limit: int = 20, year_from: int | None = None
+    ) -> SourceSearch:
+        """Works containing any of ``terms`` (``all:"t1" OR all:"t2" …``), by arXiv relevance."""
+        search_query = any_terms_search_query(terms)
+        if not search_query:
+            raise InvalidQuery("empty arXiv query", details={"source": self.name})
+        works, total, cached = await self._query(
+            {
+                "search_query": search_query,
+                "start": 0,
+                "max_results": max(1, min(int(limit), 200)),
+                "sortBy": "relevance",
+                "sortOrder": "descending",
+            },
+            ids=False,
+        )
+        if year_from is not None:
+            works = [w for w in works if w.year is None or w.year >= year_from]
+        return SourceSearch(
+            source=self.name, works=works, query=f"search_query={search_query}", total=total, from_cache=cached
         )
 
     async def search_title(

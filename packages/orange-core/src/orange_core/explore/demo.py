@@ -422,6 +422,13 @@ def _complete(call: AgentCall[Any]) -> Any:
     }
 
 
+def _search_terms(call: AgentCall[Any]) -> dict[str, Any]:
+    card = _section(call.instructions, "idea_card")
+    title = _words(_field(card, "Title"), 4)
+    method = _words(_field(card, "Method"), 4)
+    return {"queries": [q for q in (title, method) if q]}
+
+
 def _scope_match(call: AgentCall[Any]) -> dict[str, Any]:
     return {
         "fit": 4,
@@ -455,6 +462,7 @@ _HANDLERS: dict[str, Callable[[AgentCall[Any]], Any]] = {
     "explorer.data": lambda c: _explore(c, "data"),
     "explorer.complete_card": _complete,
     "novelty_critic.screen": _screen,
+    "literature_scout.search_terms": _search_terms,
     "judge.score_v1": lambda c: _score(c, 1),
     "judge.score_v2": lambda c: _score(c, 2),
     "judge.score_v3": lambda c: _score(c, 3),

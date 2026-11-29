@@ -2,10 +2,11 @@
 
 The evals feed the LLM steps exactly what the verify pipeline feeds them (same card / works text,
 same novelty anchors, same constraints, same sanitising of the critic's output) and retrieve literature
-with the verify pipeline's own queries (:func:`verify_queries`). Those helpers are public in
-:mod:`orange_core.explore.pipelines` (``card_text``, ``works_text``, ``work_summary``, ``n_anchors``,
-``common_settings``, ``verify_queries``; the former private names are kept there as aliases). If one
-disappears, the local copy below keeps the evals running and ``uses_fallback`` tells the report.
+with the verify pipeline's own lookup (:func:`verify_literature`: its queries, any-term query, citation
+expansion and local re-ranking). Those helpers are public in :mod:`orange_core.explore.pipelines`
+(``card_text``, ``works_text``, ``work_summary``, ``n_anchors``, ``common_settings``, ``verify_queries``,
+``verify_literature``; the former private names are kept there as aliases). If one disappears, the
+local copy below keeps the evals running and ``uses_fallback`` tells the report.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from orange_core.explore import pipelines as _p
-from orange_core.literature import build_queries
+from orange_core.literature import build_queries, cheap_novelty_candidates
 from orange_core.points.scoring import ANCHORS
 from orange_core.shared_types import Dimension
 
@@ -28,6 +29,7 @@ __all__ = [
     "n_anchors",
     "sanitize_screen",
     "uses_fallback",
+    "verify_literature",
     "verify_queries",
     "work_summary",
     "works_text",
@@ -131,6 +133,16 @@ def verify_queries(card: dict[str, Any]) -> list[str]:
             method=card.get("method"),
             claimed_delta=card.get("claimed_delta"),
         ).queries
+    )
+
+
+async def verify_literature(service: Any, card: dict[str, Any], *, limit: int, per_query: int) -> Any:
+    """The verify pipeline's literature lookup of a card (``NoveltyCandidates``)."""
+    fn = _get("verify_literature")
+    if fn is not None:
+        return await fn(service, card, limit=limit, per_query=per_query)
+    return await cheap_novelty_candidates(
+        service, verify_queries(card), per_query=per_query, limit=limit, metered_searches=METERED_SEARCHES
     )
 
 

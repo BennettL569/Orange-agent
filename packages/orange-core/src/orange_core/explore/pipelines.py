@@ -58,6 +58,7 @@ from orange_core.explore.schemas import (
     NoveltyScreen,
     ReasoningVerdict,
     ScanSynthesis,
+    SearchTerms,
 )
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
@@ -70,6 +71,8 @@ from orange_core.literature import (
     count_literature_calls,
     query_signature,
 )
+from orange_core.literature.keywords import extract_keywords, normalize_query
+from orange_core.literature.queries import NoveltyCandidates, any_query
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
     ANCHORS,
@@ -102,13 +105,18 @@ __all__ = [
     "card_text",
     "common_settings",
     "dedupe_cards",
+    "expansion_queries",
     "explore_pipeline",
+    "idea_fields",
     "n_anchors",
+    "novelty_lookup",
     "report_stopped_job",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
+    "search_terms_call",
     "ucb_score",
+    "verify_literature",
     "verify_pipeline",
     "verify_queries",
     "work_summary",
@@ -162,8 +170,10 @@ SCAN_WORKS = 20
 CARD_WORKS = 10
 VERIFY_WORKS = 15
 #: Works each source returns per query of a card / verification literature lookup (a request costs the
-#: same for 5 or 10 results; OpenAlex returns ``METERED_DEPTH`` times as many for its few searches).
-CARD_PER_QUERY = 10
+#: same for 5 or 20 results; OpenAlex, metered, returns 30 for its few keyword searches). The local
+#: re-ranking reads the whole pool, so a deeper list adds candidates, not noise at the top
+#: (2026-11-28: 10 → 20; docs/dev/NOVELTY-RETRIEVAL.md).
+CARD_PER_QUERY = 20
 #: Keyword queries :func:`verify_queries` adds from the card itself (``build_queries``).
 VERIFY_QUERIES = 6
 #: Searches per literature lookup (verification, explore card, domain scan) sent to credit-metered
@@ -454,11 +464,117 @@ def verify_queries(card: dict[str, Any]) -> list[str]:
     return out
 
 
+#: Card fields the local re-ranking reads (on this machine only: the full text never leaves it).
+IDEA_FIELDS = ("title", "problem", "hypothesis", "method", "claimed_delta")
+
+
+def idea_fields(card: dict[str, Any]) -> dict[str, str]:
+    """The card text the local re-ranking compares retrieved works with (:data:`IDEA_FIELDS`)."""
+    return {name: str(card.get(name) or "") for name in IDEA_FIELDS if card.get(name)}
+
+
+async def novelty_lookup(
+    literature: Any,
+    card: dict[str, Any],
+    queries: list[str],
+    *,
+    limit: int,
+    per_query: int = CARD_PER_QUERY,
+) -> NoveltyCandidates:
+    """The novelty literature lookup of one card (an explore card's screen, a point's quick
+    verification): one any-term query of the card's strongest terms (only words ``queries`` send
+    anyway, :func:`~orange_core.literature.queries.any_query`), then ``queries``, then the citation-graph
+    neighbours of the first hits (OpenAlex ids only), all fused; the pool is re-ranked on this machine
+    against the card (:func:`idea_fields`). OpenAlex receives the first :data:`METERED_SEARCHES`
+    searches, the any-term query first. Only with ``[literature] external_search = "full"`` (never the
+    default) OpenAlex also gets one semantic search of the card's title, problem and method (10 more
+    credits)."""
+    wide = any_query(
+        queries,
+        title=card.get("title"),
+        keywords=[str(q) for q in list(card.get("queries") or [])],
+        problem=card.get("problem"),
+        method=card.get("method"),
+        claimed_delta=card.get("claimed_delta"),
+    )
+    return await cheap_novelty_candidates(
+        literature,
+        queries,
+        per_query=per_query,
+        limit=limit,
+        metered_searches=METERED_SEARCHES,
+        any_queries=[wide] if wide else [],
+        idea=idea_fields(card),
+        citations=True,
+        semantic_text=_semantic_text(literature, card),
+    )
+
+
+def _semantic_text(literature: Any, card: dict[str, Any]) -> str | None:
+    """The card text of the semantic search — only in ``external_search = "full"`` mode."""
+    settings = getattr(literature, "settings", None)
+    if getattr(settings, "external_search", None) != "full":
+        return None
+    text = "\n".join(str(card.get(f) or "") for f in ("title", "problem", "method") if card.get(f))
+    return text[:2000] or None
+
+
+#: Keyword queries a literature-scout expansion adds at most, and terms per query.
+EXPANSION_QUERIES = 4
+EXPANSION_TERMS = 5
+
+
+def search_terms_call(
+    s: ExploreServices, card: dict[str, Any], *, stage: str = "verify", **attribution: Any
+) -> AgentCall[Any]:
+    """The ``literature_scout.search_terms`` call for a card, as the verify pipeline's step
+    ``<tag>:terms`` makes it (the evals use this to measure the expansion)."""
+    return s.make_call(
+        "literature_scout",
+        "literature_scout.search_terms",
+        {"card": card_text(card)},
+        SearchTerms,
+        attribution=s.attribution("literature_scout", stage=stage, **attribution),
+    )
+
+
+def expansion_queries(output: dict[str, Any] | None) -> list[str]:
+    """The keyword queries of a ``SearchTerms`` output, each reduced to at most
+    :data:`EXPANSION_TERMS` keywords (:func:`~orange_core.literature.keywords.extract_keywords`: stop
+    words, filler and punctuation dropped), duplicates and empty ones removed, at most
+    :data:`EXPANSION_QUERIES`. Only these keywords leave the machine (and in ``keywords_only`` mode the
+    literature service reduces them once more)."""
+    out: list[str] = []
+    for raw in list((output or {}).get("queries") or [])[: EXPANSION_QUERIES * 2]:
+        words = extract_keywords(normalize_query(str(raw), max_chars=200), max_terms=EXPANSION_TERMS)
+        query = " ".join(words)
+        if query and query not in out:
+            out.append(query)
+    return out[:EXPANSION_QUERIES]
+
+
+async def verify_literature(
+    literature: Any, card: dict[str, Any], *, limit: int = VERIFY_WORKS, per_query: int = CARD_PER_QUERY
+) -> NoveltyCandidates:
+    """The literature lookup of a point's quick verification (step ``<tag>:lit``):
+    :func:`novelty_lookup` with :func:`verify_queries`. The evals (novelty-prior / novelty-fresh) call
+    this too, so they measure exactly this retrieval."""
+    return await novelty_lookup(literature, card, verify_queries(card), limit=limit, per_query=per_query)
+
+
 # Former module-private names (kept for older callers; the public names are the contract).
 _work_summary = work_summary
 _works_text = works_text
 _card_text = card_text
 _n_anchors = n_anchors
+
+
+def _lookup_card(card: dict[str, Any]) -> dict[str, Any]:
+    """The JSON-serialisable card part a novelty lookup step reads (its text and its own queries:
+    an explorer card's ``search_queries``, a point's ``queries``)."""
+    out: dict[str, Any] = {name: str(card.get(name) or "") for name in IDEA_FIELDS}
+    out["queries"] = [str(q) for q in list(card.get("queries") or card.get("search_queries") or [])[:4]]
+    return out
 
 
 def _work_ref(work: dict[str, Any], differences: dict[str, str] | None = None) -> dict[str, Any]:
@@ -706,11 +822,24 @@ def _explore_settings(
     }
 
 
+def _routed(s: ExploreServices, role: str) -> bool:
+    """``role`` has a model in the routing table (no error)."""
+    try:
+        return s.route(role).primary is not None
+    except OrangeError:
+        return False
+
+
 def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
     """Settings every pipeline reads at its start (step ``*:settings``): depth, locale, currency,
-    venue targets, save threshold and the MVE ``constraints`` text."""
+    venue targets, save threshold, the MVE ``constraints`` text, and ``query_expansion`` (``[literature]
+    query_expansion`` and a routed ``literature_scout``: a quick verification of a point without search
+    queries asks that model for some first, step ``<tag>:terms``). Runs recorded before a key existed
+    replay their recorded settings, so a new key never changes the step sequence of an older run."""
     cfg = s.workspace.config
     return {
+        "query_expansion": bool(getattr(cfg.literature, "query_expansion", True))
+        and _routed(s, "literature_scout"),
         "depth": str(getattr(depth, "value", depth) or cfg.points.verify_depth),
         "locale": cfg.locale.agent_language,
         "currency": cfg.budget.currency,
@@ -808,13 +937,22 @@ async def _record_literature_use(
 
 
 async def _card_literature(
-    s: ExploreServices, queries: list[str], limit: int, usage: dict[str, Any] | None = None
+    s: ExploreServices,
+    queries: list[str],
+    limit: int,
+    card: dict[str, Any] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Step body of a card's / point's novelty lookup (:func:`novelty_lookup`; ``card=None``: the
+    queries alone, as before)."""
     with count_literature_calls() as calls:
         try:
-            found = await cheap_novelty_candidates(
-                s.literature, queries, per_query=CARD_PER_QUERY, limit=limit, metered_searches=METERED_SEARCHES
-            )
+            if card is None:
+                found = await cheap_novelty_candidates(
+                    s.literature, queries, per_query=CARD_PER_QUERY, limit=limit, metered_searches=METERED_SEARCHES
+                )
+            else:
+                found = await novelty_lookup(s.literature, card, queries, limit=limit)
         except LiteratureError as exc:
             result: dict[str, Any] = {"works": [], "outgoing": [], "errors": {"*": exc.code}}
         else:
@@ -823,6 +961,7 @@ async def _card_literature(
                 "outgoing": list(found.outgoing_queries),
                 "queries": list(found.sent.values()),
                 "errors": dict(found.errors),
+                "citation_lookups": list(found.citation_lookups),
             }
     await _record_literature_use(s, calls, usage)
     return result
@@ -1162,6 +1301,12 @@ def _finish_point(s: ExploreServices, pid: str, payload: dict[str, Any]) -> dict
             pid, {"validation": validation}, actor=Actor.agent("verifier"), idem=f"{idem}:plan"
         )
     p = s.points.get(pid)
+    if payload.get("search_queries") and not p.provenance.search_queries:
+        # the literature scout's keyword queries become the point's own (shown with the point, reused
+        # by a later verification instead of a new expansion)
+        prov = {**p.provenance.model_dump(mode="json"), "search_queries": list(payload["search_queries"])}
+        s.points.update_fields(pid, {"provenance": prov}, actor=Actor.agent("literature_scout"), idem=f"{idem}:queries")
+        p = s.points.get(pid)
     if p.status is PointStatus.VERIFYING:
         s.points.finish_verification(
             pid,
@@ -1804,6 +1949,33 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     s = run.s
     job = run.job_id if run.has_job else None
     depth = st["depth"]
+    expanded: list[str] = []
+    if st.get("query_expansion") and not snap["queries"]:
+        # a point without search queries (added by the user): the literature scout proposes some in
+        # the field's vocabulary; only those keywords leave the machine (plan §5.8). Optional: a
+        # routing change since the settings step only skips it (a budget stop still stops the job).
+        try:
+            terms = await run.llm(
+                f"{tag}:terms",
+                run.spec(
+                    f"{tag}:terms",
+                    "literature_scout",
+                    "literature_scout.search_terms",
+                    {"card": card_text(snap)},
+                    SearchTerms,
+                    "verify",
+                    point_id=pid,
+                ),
+            )
+        except BudgetExceeded:
+            raise
+        except OrangeError as exc:
+            terms = {"error": {"code": exc.code, "message": str(exc)}}
+        expanded = expansion_queries(terms.get("output"))
+        if expanded:
+            snap = {**snap, "queries": expanded}
+        elif terms.get("error"):
+            log.info("search-term expansion of %s failed: %s", pid, terms["error"].get("code"))
     queries = verify_queries(snap)
     lit = await run.step(
         f"{tag}:lit",
@@ -1811,6 +1983,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         s,
         queries,
         VERIFY_WORKS,
+        _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", "verify", pid),
     )
     works = lit["works"]
@@ -2075,6 +2248,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
             "verdicts": verdicts,
             "upgrade": upgrade,
             "reason": ",".join(reasons),
+            "search_queries": expanded,
             "idem": run.idem(tag, "finish"),
         },
     )
@@ -2203,6 +2377,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                 s,
                 list(entry["card"]["search_queries"]),
                 CARD_WORKS,
+                _lookup_card(entry["card"]),
                 usage=_literature_usage(run, f"{tag}:lit:{i}", "screen"),
             )
             for i, entry in enumerate(kept)

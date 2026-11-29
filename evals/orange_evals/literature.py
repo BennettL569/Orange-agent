@@ -120,8 +120,14 @@ def open_literature(
     scratch: Path,
     privacy: Privacy = "keywords_only",
     fixtures_dir: Path | None = None,
+    sanitize: bool = True,
+    sources: list[str] | None = None,
 ) -> EvalLiterature:
-    """Build the literature service of one eval set (see the module docstring)."""
+    """Build the literature service of one eval set (see the module docstring).
+
+    ``sanitize=False`` records responses with their abstracts (scratch fixtures of the novelty
+    diagnosis only, never a committed fixture); ``sources`` restricts the enabled services (default:
+    all of them)."""
     store: FixtureStore | None = None
     transport: ReplayTransport | RecordingTransport | None = None
     path = fixture_path(set_name, privacy, fixtures_dir)
@@ -137,11 +143,11 @@ def open_literature(
         sleep, retries = _no_sleep, 0
     elif mode == "record":
         store = FixtureStore.load(path)  # re-recording updates / extends the existing file
-        transport = RecordingTransport(store)
+        transport = RecordingTransport(store, sanitize=sanitize)
         limiters, sleep, retries = None, None, 3
     elif mode == "record-missing":
         store = FixtureStore.load(path)
-        transport = RecordMissingTransport(store)
+        transport = RecordMissingTransport(store, sanitize=sanitize)
         limiters, sleep, retries = None, None, 3
     else:
         limiters, sleep, retries = None, None, 3
@@ -156,7 +162,9 @@ def open_literature(
         max_retries=retries,
         usage_store=OpenAlexUsageStore(scratch / "openalex_usage.json"),
     )
-    service = LiteratureService(http, LiteratureSettings(sources=list(SERVICES), external_search=privacy))
+    service = LiteratureService(
+        http, LiteratureSettings(sources=list(sources or SERVICES), external_search=privacy)
+    )
     return EvalLiterature(
         service=service,
         mode=mode,

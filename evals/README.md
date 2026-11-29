@@ -124,7 +124,14 @@ never a stale cache. LLM calls and cost per set come from the scratch workspaces
 
 Fixtures are sanitised before they are written: Crossref `abstract` and `reference`, OpenAlex
 `abstract_inverted_index` and arXiv `<summary>` are removed, HTML pages (bot walls) are reduced to a
-marker. The citation gate and the retrieval ranking do not read these fields. An exchange written
+marker. The citation gate does not read these fields. **The novelty lookup's local re-ranking does**
+(BM25 of title + abstract against the whole card, `orange_core.literature.rerank`): without abstracts
+it leaves the retrieval order as it is, so an offline (replay) novelty run measures the retrieval
+*without* the re-ranking, and its citation-graph lookups start from other seeds. The offline recall@10
+is therefore not the live one; `docs/dev/NOVELTY-RETRIEVAL.md` reports both. (A recording run sees the
+sanitised bodies too, so `--record` measures the offline number. The live number comes from a live
+run, or from a raw scratch recording outside the repository: `evals/diagnose_novelty.py`, and
+`FixtureStore.sanitized` turns such a recording into a committable fixture.) An exchange written
 by hand instead of recorded must carry `"synthetic": true` (the replay counts the synthetic
 exchanges it serves; `tests/test_httpfixtures.py` lists them and fails for the committed fixtures,
 which are all recordings).
@@ -135,10 +142,12 @@ under-stated and `false_refutation_rate` looks better than it is. The report add
 run; measure the critic with live literature (`--runtime real` without `--offline`).
 
 OpenAlex budget: keyless use is 1000 credits/day per IP and a search costs 10 credits (any
-`per_page`). Every literature lookup of the pipelines (a point's verification, an explore card, the
-domain scan) sends OpenAlex only its first 2 searches (`METERED_SEARCHES`, deeper result lists
-instead); a full recording of citation-fake costs ~130 credits,
-novelty-prior ~200, novelty-fresh ~100. arXiv is the slow part (one request per 3 s): novelty-prior took
+`per_page`), a list / filter call 1, a singleton lookup 0. Every literature lookup of the pipelines (a
+point's verification, an explore card, the domain scan) sends OpenAlex only its first 2 searches
+(`METERED_SEARCHES`, deeper result lists instead; the any-term query is the first); a novelty lookup
+adds its citation-graph lookups (up to 5 free singletons and 3 list calls: ≤ 3 credits), so ≤ 23
+credits per lookup (33 with `external_search = "full"`: one semantic search more). A full recording of
+citation-fake costs ~130 credits, novelty-prior ~230, novelty-fresh ~115. arXiv is the slow part (one request per 3 s): novelty-prior took
 about 10 minutes on 2026-11-28 once dblp keyword search was switched off (before: ~40 minutes, because
 every dblp keyword search timed out after ~2 min of retries). Pause between recordings: arXiv answers
 429 for a while after a burst of requests, and a recording keeps that 429.
@@ -174,15 +183,19 @@ information.
   by the run (`source_error`, `offline`, retraction status unknown) or by a DOI that another
   registration agency holds (`unverifiable_registry`: CNKI, JaLC, mEDRA … — Orange cannot read their
   records) is *inconclusive* — not a detection for fakes, a false reject for real references.
-* **novelty-prior** — each idea is treated like a user-added point: queries =
-  `orange_core.explore.pipelines.verify_queries(card)` (short, diverse keyword queries of title,
-  problem, method and claimed delta), retrieval = `cheap_novelty_candidates(per_query=CARD_PER_QUERY,
-  limit=15)` (the verify pipeline's parameters: 10 works per query and source, OpenAlex for the first 2
-  searches with 3× deeper lists, a broadened retry for a source that found nothing, reciprocal rank
-  fusion with k = 60, every source's first answers first). Found = the
-  source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the first 10. Then
-  `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline).
-* **novelty-fresh** — the same retrieval with a larger pool (10 per query, 30 merged), then a
+* **novelty-prior** — each idea is treated like a user-added point; the lookup is the verify
+  pipeline's own, `orange_core.explore.pipelines.verify_literature(card, limit=15)`: the short, diverse
+  keyword queries of `verify_queries(card)` (title, problem, method, claimed delta), one any-term query
+  of the strongest of those keywords (sent first), 20 works per query and source (OpenAlex: the first 2
+  searches, 30 works; the any-term query 50 everywhere), a broadened retry for a source that found nothing, reciprocal rank fusion
+  (k = 60, every source's first answers first), the OpenAlex citation-graph neighbours of the first 5
+  hits (by id), and the local BM25 ordering against the whole card (only for records with an abstract,
+  i.e. live). Found = the source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the
+  first 10. The item's gold fields never reach the lookup (`tests/test_no_leakage.py`). Then
+  `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline). With
+  `--runtime real` and a routed `literature_scout`, `recall_at_10_expanded` (information) repeats the
+  lookup after the pipeline's search-term expansion of user-added points.
+* **novelty-fresh** — the same retrieval with a larger pool (20 per query, 30 merged), then a
   publication-date cutoff: works first published on/after the item's `published` date and the
   source itself are dropped. Dates come from the year, the arXiv id's month, the OpenAlex
   `publication_date` (`YYYY-01-01` means year only) and, for works still undated, the Crossref record

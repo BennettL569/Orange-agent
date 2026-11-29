@@ -373,6 +373,13 @@ class CrossrefSource:
             from_cache=resp.from_cache,
         )
 
+    async def search_any(
+        self, terms: Sequence[str], *, limit: int = 20, year_from: int | None = None
+    ) -> SourceSearch:
+        """Crossref's ``query`` is a relevance search over any of its words already: the same request
+        as :meth:`search` of the joined terms."""
+        return await self.search(" ".join(t for t in terms if t.strip()), limit=limit, year_from=year_from)
+
     @staticmethod
     def bibliographic_text(
         title: str, *, authors: Sequence[str | Author] | None = None, year: int | None = None

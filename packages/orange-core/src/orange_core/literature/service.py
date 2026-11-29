@@ -19,10 +19,12 @@ come back are still checked locally against the full claimed title (the title ru
 
 Keyword exposure of a novelty lookup (the explore pipeline's quick verification,
 :func:`~orange_core.literature.queries.build_queries`): up to six short queries of the idea's most
-specific terms — title, problem, method **and claimed delta** — plus the explorer's own queries and
-broadened retries (subsets of queries already sent), i.e. some 20 distinct keywords per idea, each
-service receiving the same keywords. A DOI that neither Crossref nor OpenAlex knows is also sent to
-``doi.org`` (registration agency lookup, generic user agent, no contact address).
+specific terms — title, problem, method **and claimed delta** — plus the explorer's own queries (or the
+literature scout's keyword queries for a point without any), broadened retries (subsets of queries
+already sent) and one any-term query of terms those queries contain, i.e. some 20 distinct keywords per
+idea, each service receiving the same keywords; then the identifiers of the first hits for the citation
+graph (:meth:`LiteratureService.citation_neighbours`). A DOI that neither Crossref nor OpenAlex knows is
+also sent to ``doi.org`` (registration agency lookup, generic user agent, no contact address).
 
 The exact outgoing query is part of every :class:`SearchResults` (``outgoing_query`` and the per-source
 ``requests``) and every :class:`VerificationResult` (``lookups``) for the provenance log — including
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
@@ -48,6 +51,7 @@ from orange_core.config import AppConfig, LiteratureSection, load_app_config
 from orange_core.errors import OrangeError
 from orange_core.i18n import t
 from orange_core.literature.errors import (
+    CreditsExhausted,
     InvalidIdentifier,
     InvalidQuery,
     LiteratureError,
@@ -92,10 +96,12 @@ if TYPE_CHECKING:
     from orange_core.workspace import Workspace
 
 __all__ = [
+    "CitationNeighbours",
     "IssueCode",
     "LiteratureConfig",
     "LiteratureService",
     "LiteratureSettings",
+    "NeighbourList",
     "SearchResults",
     "SourceQuery",
     "VerificationIssue",
@@ -229,6 +235,9 @@ class SearchResults(BaseModel):
     """The text actually sent to the services after privacy reduction."""
     privacy_mode: ExternalSearch
     semantic: bool = False
+    match: Literal["all", "any"] = "all"
+    """``all``: every keyword required (the services' default); ``any``: works with any of them, the
+    service's relevance order first."""
     works: list[Work] = Field(default_factory=list)
     requests: list[SourceQuery] = Field(default_factory=list)
     ranks: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -254,6 +263,7 @@ class SearchResults(BaseModel):
             "outgoing_query": self.outgoing_query,
             "privacy_mode": self.privacy_mode,
             "semantic": self.semantic,
+            "match": self.match,
             "requests": [r.model_dump(mode="json") for r in self.requests],
             "results": [w.key for w in self.works],
             "searched_at": self.searched_at.isoformat(),
@@ -624,9 +634,14 @@ class LiteratureService:
         year_from: int | None = None,
         semantic: bool = False,
         per_source_limit: int | Mapping[str, int] | None = None,
+        match: Literal["all", "any"] = "all",
     ) -> SearchResults:
         """Search the :attr:`keyword_sources` (or the named ``sources``) concurrently and merge
         duplicates (DOI, arXiv id, then normalised title + year).
+
+        ``match="any"``: works containing any of the (privacy-reduced) keywords, by each service's
+        relevance order — sent only to the connectors that offer ``search_any`` (OpenAlex, arXiv,
+        Crossref; not dblp). The same keywords leave the machine as for ``match="all"``.
 
         A failing source is recorded in ``requests[].error``; if every source fails (other than
         offline cache misses) :class:`SourceUnavailable` is raised. ``semantic=True`` uses OpenAlex
@@ -651,6 +666,8 @@ class LiteratureService:
         names = [n for n in dict.fromkeys(wanted) if n in self.enabled_sources]
         if semantic:
             names = [n for n in names if n == "openalex"]
+        elif match == "any":
+            names = [n for n in names if callable(getattr(self._sources[n], "search_any", None))]
         if not names:
             raise InvalidQuery("no enabled literature source for this search", details={"sources": wanted})
 
@@ -663,6 +680,7 @@ class LiteratureService:
                         limit=_source_limit(per_source_limit, n, limit),
                         year_from=year_from,
                         semantic=semantic,
+                        match=match,
                     )
                     for n in names
                 ),
@@ -707,18 +725,29 @@ class LiteratureService:
             outgoing_query=outgoing,
             privacy_mode=mode,
             semantic=semantic,
+            match="all" if semantic else match,
             works=works,
             requests=requests,
             ranks={w.key: ranks[w.key] for w in works if w.key in ranks},
         )
 
     async def _search_one(
-        self, name: str, text: str, *, limit: int, year_from: int | None, semantic: bool
+        self,
+        name: str,
+        text: str,
+        *,
+        limit: int,
+        year_from: int | None,
+        semantic: bool,
+        match: Literal["all", "any"] = "all",
     ) -> SourceSearch:
         src = self._sources[name]
         if semantic:
             assert isinstance(src, OpenAlexSource)
             return await src.semantic_search(text, limit=limit, year_from=year_from)
+        if match == "any":
+            result: SourceSearch = await src.search_any(text.split(), limit=limit, year_from=year_from)  # type: ignore[attr-defined]
+            return result
         return await src.search(text, limit=limit, year_from=year_from)
 
     @staticmethod
@@ -744,6 +773,85 @@ class LiteratureService:
             merged.append((min(ranks[i] for i in group), -len(work.sources_seen), order, work, per_source))
         merged.sort(key=lambda x: (x[0], x[1], x[2]))
         return [m[3] for m in merged], {m[3].key: m[4] for m in merged}
+
+    # --- citation graph ---------------------------------------------------------------------
+    async def citation_neighbours(
+        self,
+        seeds: Sequence[Work],
+        *,
+        max_seeds: int = 5,
+        min_shared: int = 2,
+        max_referenced: int = 50,
+        co_citing_pairs: int = 2,
+        per_list: int = 25,
+    ) -> CitationNeighbours:
+        """Works next to ``seeds`` in OpenAlex's citation graph — only public identifiers are sent.
+
+        * the references of the first ``max_seeds`` seeds (free singleton lookups by ``W`` id, DOI or
+          arXiv id), and the records of the works at least ``min_shared`` of them cite (one list call,
+          1 credit; at most ``max_referenced``, most shared first): earlier work the seeds build on;
+        * for the first ``co_citing_pairs`` pairs of the first three seeds, the works that cite both
+          (``cites:A,cites:B``, one list call each, most cited first): later work on the same topic.
+
+        Nothing is sent when OpenAlex is not enabled; in ``external_search = "off"`` mode only the
+        cache answers. A failing lookup is recorded in ``requests`` and skipped (a credit shortage stops
+        the list calls)."""
+        out = CitationNeighbours()
+        src = self.source("openalex")
+        if not isinstance(src, OpenAlexSource) or not seeds:
+            return out
+        with self._scope():
+            resolved: list[tuple[Work, str, list[str]]] = []
+            for work in list(seeds)[: max(0, max_seeds)]:
+                lookup = _graph_id(work)
+                if lookup is None:
+                    continue
+                scheme, value = lookup
+                sent = f"references:{scheme.value}:{value}"
+                try:
+                    own, refs = await src.references(scheme, value)
+                except LiteratureError as exc:
+                    _trace(out.requests, "openalex", sent, error=exc.code)
+                    continue
+                _trace(out.requests, "openalex", sent, count=len(refs))
+                if own:
+                    resolved.append((work, own, refs))
+            seed_ids = {own for _, own, _ in resolved}
+            shared: Counter[str] = Counter()
+            for _, _, refs in resolved:
+                shared.update(set(refs) - seed_ids)
+            common = [w for w, n in shared.most_common() if n >= max(1, min_shared)][: max(0, max_referenced)]
+            exhausted = False
+            if common:
+                listed = await self._neighbour_list(
+                    out, "co_referenced", [w.key for w, _, _ in resolved], src.works_by_ids(common)
+                )
+                exhausted = listed is False
+            firsts = resolved[:3]
+            pairs = [(a, b) for i, a in enumerate(firsts) for b in firsts[i + 1 :]][: max(0, co_citing_pairs)]
+            for a, b in pairs:
+                if exhausted:
+                    break
+                listed = await self._neighbour_list(
+                    out, "co_citing", [a[0].key, b[0].key], src.citing_all([a[1], b[1]], limit=per_list)
+                )
+                exhausted = listed is False
+        return out
+
+    @staticmethod
+    async def _neighbour_list(out: CitationNeighbours, kind: str, seeds: list[str], request: Any) -> bool | None:
+        """Await one list request into ``out``; ``False`` when OpenAlex credits ran out (stop)."""
+        try:
+            res: SourceSearch = await request
+        except CreditsExhausted as exc:
+            _trace(out.requests, "openalex", kind, error=exc.code)
+            return False
+        except LiteratureError as exc:
+            _trace(out.requests, "openalex", kind, error=exc.code)
+            return None
+        _trace(out.requests, "openalex", res.query, count=len(res.works))
+        out.lists.append(NeighbourList(kind=kind, seeds=seeds, works=res.works))  # type: ignore[arg-type]
+        return True
 
     # --- lookups ------------------------------------------------------------------------------
     async def get(self, key: str, *, enrich: bool = False) -> Work | None:
@@ -1215,6 +1323,25 @@ class LiteratureService:
         return work, issues
 
 
+class NeighbourList(BaseModel):
+    """Works next to some retrieved works in the citation graph (OpenAlex)."""
+
+    kind: Literal["co_referenced", "co_citing"]
+    """``co_referenced``: cited by several of the seeds (most shared first); ``co_citing``: citing
+    every seed of the list (most cited first)."""
+    seeds: list[str] = Field(default_factory=list)
+    """Keys of the seed works."""
+    works: list[Work] = Field(default_factory=list)
+
+
+class CitationNeighbours(BaseModel):
+    """Result of :meth:`LiteratureService.citation_neighbours`."""
+
+    lists: list[NeighbourList] = Field(default_factory=list)
+    requests: list[SourceQuery] = Field(default_factory=list)
+    """Every lookup, as sent (identifiers only)."""
+
+
 def _trace(
     trace: list[SourceQuery] | None,
     source: str,
@@ -1225,6 +1352,19 @@ def _trace(
 ) -> None:
     if trace is not None:
         trace.append(SourceQuery(source=source, query=query, count=count, error=error))
+
+
+def _graph_id(work: Work) -> tuple[KeyScheme, str] | None:
+    """The identifier a citation lookup of ``work`` sends: its OpenAlex id, else its DOI, else its arXiv
+    id."""
+    ids = work.ids
+    if ids.openalex:
+        return KeyScheme.OPENALEX, ids.openalex
+    if ids.doi:
+        return KeyScheme.DOI, ids.doi
+    if ids.arxiv:
+        return KeyScheme.ARXIV, ids.arxiv
+    return None
 
 
 def _source_limit(per_source: int | Mapping[str, int] | None, name: str, default: int) -> int:

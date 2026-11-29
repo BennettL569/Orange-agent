@@ -53,6 +53,14 @@ All notable changes to Orange are listed here. The format follows
   Chinese path with a space), times download → `orange init`, runs a demo session and measures the
   installed size (`packaging/measure_install.py`). `.github/workflows/install-test.yml` runs it monthly
   on Ubuntu 24.04, macOS arm64 and Windows + WSL2, plus an informational `--mirror cn` job.
+- `literature_scout.search_terms`: before the quick verification of a point without search queries
+  (one you added), the `literature_scout` model suggests 2–4 keyword queries in the field's vocabulary;
+  only the keywords reach the literature services, and they are kept as the point's search queries.
+  `[literature] query_expansion` (default `true`)
+  switches it off; it is skipped when the role has no model. Older runs replay without the new step.
+- `evals/diagnose_novelty.py`: where is the source paper of each novelty item, and why is it missed
+  (raw scratch recordings outside the repository); novelty-prior reports `recall_at_10_expanded` under
+  `--runtime real`; a no-leakage test of the novelty runners.
 
 ### Changed
 
@@ -64,6 +72,13 @@ All notable changes to Orange are listed here. The format follows
   `self_hosted`. Loopback addresses (`localhost`, `127.0.0.1`, `::1`, e.g. an `ssh -L` tunnel) are
   still local. The refusal (`models.local_only`) now names the fix: `orange provider self-hosted ID`.
 - Run artifacts (`experiments/*/runs/*/artifacts/`) are git-ignored.
+- **Novelty literature lookup** (explore card screen and quick verification; M0 P0-1 ①,
+  `docs/dev/NOVELTY-RETRIEVAL.md`): besides the short all-terms keyword queries, one any-term query of
+  the card's strongest keywords (only words the other queries send anyway), 20 instead of 10 works per
+  query and source, the OpenAlex citation-graph neighbours of the first hits (works the best hits
+  cite in common, works citing two of them; only public ids are sent, ≤ 3 credits), and a local BM25
+  ordering of the whole pool against the full card on this machine. Privacy defaults are unchanged;
+  with `external_search = "full"` OpenAlex also gets one semantic search of the card.
 
 ### Fixed
 

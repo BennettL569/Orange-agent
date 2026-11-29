@@ -15,7 +15,12 @@ from urllib.parse import quote
 from orange_core.clock import utcnow
 from orange_core.literature.errors import InvalidQuery
 from orange_core.literature.http import HttpResponse, LiteratureHttp
-from orange_core.literature.identifiers import KeyScheme, arxiv_doi, normalize_arxiv_id
+from orange_core.literature.identifiers import (
+    KeyScheme,
+    arxiv_doi,
+    normalize_arxiv_id,
+    normalize_openalex_id,
+)
 from orange_core.literature.model import Author, Work, WorkIds, WorkType, reconstruct_abstract
 from orange_core.literature.sources.base import SourceSearch
 
@@ -23,6 +28,7 @@ __all__ = [
     "OPENALEX_BASE",
     "SEMANTIC_FILTERS",
     "OpenAlexSource",
+    "any_terms_query",
     "work_from_openalex",
 ]
 
@@ -33,6 +39,10 @@ SELECT_FIELDS = (
 )
 SEARCH_COST = 10
 LIST_COST = 1
+#: Fields of a citation lookup (:meth:`OpenAlexSource.references`): ids only, no abstract.
+REFERENCE_FIELDS = "id,doi,ids,referenced_works"
+#: OpenAlex accepts at most this many values in one ``|`` (OR) filter.
+MAX_OR_VALUES = 100
 #: The only filters accepted together with ``search.semantic`` (others give HTTP 400).
 SEMANTIC_FILTERS = frozenset(
     {
@@ -169,6 +179,17 @@ def work_from_openalex(record: Mapping[str, Any], *, retrieved_at: datetime | No
     )
 
 
+def any_terms_query(terms: Sequence[str]) -> str:
+    """``t1 OR t2 OR "t-3"`` (OpenAlex boolean search: upper-case operators, quoted phrases)."""
+    out: list[str] = []
+    for raw in terms:
+        term = raw.replace('"', " ").strip()
+        if not term or term.upper() in ("AND", "OR", "NOT"):
+            continue
+        out.append(f'"{term}"' if not term.isalnum() else term)
+    return " OR ".join(dict.fromkeys(out))
+
+
 def _filter_string(filters: Mapping[str, str | int | bool] | None, year_from: int | None) -> str | None:
     parts = []
     for key, value in (filters or {}).items():
@@ -242,6 +263,17 @@ class OpenAlexSource:
             total=meta.get("count") if isinstance(meta, dict) else None,
             from_cache=resp.from_cache,
         )
+
+    async def search_any(
+        self, terms: Sequence[str], *, limit: int = 20, year_from: int | None = None
+    ) -> SourceSearch:
+        """Works containing any of ``terms`` in title or abstract, by OpenAlex relevance (BM25: works
+        sharing more, and rarer, terms first). One boolean ``OR`` query (10 credits, like any search);
+        a hyphenated term is sent as a phrase."""
+        query = any_terms_query(terms)
+        if not query:
+            raise InvalidQuery("empty OpenAlex query", details={"source": self.name})
+        return await self.search(query, limit=limit, year_from=year_from)
 
     async def _search_request(
         self, param: str, query: str, limit: int, filt: str | None, sort: str | None
@@ -333,6 +365,87 @@ class OpenAlexSource:
             return None
         data = resp.json_body(self.name)
         return work_from_openalex(data, retrieved_at=resp.fetched_at) if isinstance(data, dict) else None
+
+    # --- citation graph (identifiers only; plan §5.8: public ids may leave the machine) ----------
+    async def references(self, scheme: KeyScheme, value: str) -> tuple[str | None, list[str]]:
+        """``(OpenAlex id, ids of the works it cites)`` of one work — a free singleton lookup by DOI,
+        arXiv id or ``W`` id (``(None, [])`` when OpenAlex does not know it)."""
+        if scheme is KeyScheme.DOI:
+            path = "doi:" + quote(value, safe="/:;()._-")
+        elif scheme is KeyScheme.ARXIV:
+            path = "doi:" + quote(arxiv_doi(value), safe="/:;()._-")
+        elif scheme is KeyScheme.OPENALEX:
+            path = value
+        else:
+            return None, []
+        resp = await self.http.request(
+            self.name,
+            f"{self.base_url}/works/{path}",
+            params={"select": REFERENCE_FIELDS},
+            headers=self._headers(),
+        )
+        if resp.status in (400, 404):
+            return None, []
+        data = resp.json_body(self.name)
+        if not isinstance(data, dict):
+            return None, []
+        own = normalize_openalex_id(data.get("id"))
+        cited = [w for w in (normalize_openalex_id(r) for r in data.get("referenced_works") or []) if w]
+        return own, list(dict.fromkeys(cited))
+
+    async def works_by_ids(self, ids: Sequence[str], *, limit: int = MAX_OR_VALUES) -> SourceSearch:
+        """The records of OpenAlex ``W`` ids (one list call, 1 credit; at most :data:`MAX_OR_VALUES`),
+        in the order of ``ids``."""
+        wanted = [w for w in dict.fromkeys(normalize_openalex_id(i) for i in ids) if w][
+            : max(1, min(int(limit), MAX_OR_VALUES))
+        ]
+        if not wanted:
+            raise InvalidQuery("no OpenAlex work ids", details={"source": self.name})
+        filt = "openalex:" + "|".join(wanted)
+        resp = await self._list_request(filt, len(wanted), sort=None)
+        works = self._works(resp.json_body(self.name), resp)
+        order = {w: i for i, w in enumerate(wanted)}
+        works.sort(key=lambda w: order.get(w.ids.openalex or "", len(order)))
+        return SourceSearch(source=self.name, works=works, query=f"filter={filt}", from_cache=resp.from_cache)
+
+    async def citing_all(self, ids: Sequence[str], *, limit: int = 25) -> SourceSearch:
+        """Works that cite **every** one of ``ids`` (``cites:W1,cites:W2``), most cited first — one list
+        call, 1 credit."""
+        wanted = [w for w in dict.fromkeys(normalize_openalex_id(i) for i in ids) if w]
+        if not wanted:
+            raise InvalidQuery("no OpenAlex work ids", details={"source": self.name})
+        filt = ",".join(f"cites:{w}" for w in wanted)
+        resp = await self._list_request(filt, limit, sort="cited_by_count:desc")
+        works = self._works(resp.json_body(self.name), resp)
+        return SourceSearch(
+            source=self.name,
+            works=works,
+            query=f"filter={filt}&sort=cited_by_count:desc",
+            from_cache=resp.from_cache,
+        )
+
+    async def _list_request(self, filt: str, limit: int, *, sort: str | None) -> HttpResponse:
+        params: dict[str, Any] = {
+            "filter": filt,
+            "per_page": max(1, min(int(limit), 100)),
+            "select": SELECT_FIELDS,
+        }
+        if sort:
+            params["sort"] = sort
+        resp = await self.http.request(
+            self.name,
+            f"{self.base_url}/works",
+            params=params,
+            headers=self._headers(),
+            expected_credits=LIST_COST,
+        )
+        if resp.status == 400:
+            body = resp.json_or_none() or {}
+            raise InvalidQuery(
+                f"OpenAlex rejected the list request: {body.get('message') or resp.text[:200]}",
+                details={"source": self.name},
+            )
+        return resp
 
     async def get_many_by_doi(self, dois: Sequence[str] | Iterable[str]) -> list[Work]:
         """Batch lookup (1 credit per 100 DOIs, a list call) — cheaper than many singletons only in

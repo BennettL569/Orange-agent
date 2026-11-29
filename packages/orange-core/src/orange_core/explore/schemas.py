@@ -25,6 +25,7 @@ __all__ = [
     "NoveltyScreen",
     "ReasoningVerdict",
     "ScanSynthesis",
+    "SearchTerms",
     "SubDirectionOut",
     "WorkDifferences",
 ]
@@ -178,6 +179,23 @@ class CompletedCard(_Out):
         return _short_list(v, 120)
 
     @field_validator("search_queries")
+    @classmethod
+    def _q(cls, v: list[str]) -> list[str]:
+        return _short_list(v, 120)
+
+
+# --------------------------------------------------------------------------------------------
+# literature scout
+# --------------------------------------------------------------------------------------------
+
+
+class SearchTerms(_Out):
+    """``literature_scout.search_terms``: keyword queries in the vocabulary the closest published work
+    would use (only these keywords — reduced again by the privacy rules — reach the literature services)."""
+
+    queries: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("queries")
     @classmethod
     def _q(cls, v: list[str]) -> list[str]:
         return _short_list(v, 120)

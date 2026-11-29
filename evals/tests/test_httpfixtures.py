@@ -188,3 +188,27 @@ def test_committed_fixtures_are_recordings(path: Path) -> None:
     assert store.synthetic_keys == [], (
         f"{path.name}: synthetic exchanges (re-record the set): {store.synthetic_keys}"
     )
+
+
+async def test_raw_scratch_recordings_keep_abstracts_and_sanitise_into_a_fixture(tmp_path: Path) -> None:
+    """``sanitize=False`` (novelty diagnosis, scratch only) keeps what a live run sees; its sanitised copy
+    is exactly what a normal recording would have stored."""
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"ok": True, "abstract": "copyrighted text", "q": request.url.params.get("q")}
+        )
+
+    raw = FixtureStore(path=tmp_path / "raw.jsonl")
+    normal = FixtureStore(path=tmp_path / "normal.jsonl")
+    for store, sanitize in ((raw, False), (normal, True)):
+        rec = RecordingTransport(store, inner=httpx.MockTransport(upstream), sanitize=sanitize)
+        async with httpx.AsyncClient(transport=rec) as client:
+            r = await client.get("https://api.example.org/works", params={"q": "neural"})
+        assert ("abstract" in r.json()) is (not sanitize)
+    copy = raw.sanitized(tmp_path / "fixture.jsonl", note="sanitised copy of a raw recording")
+    key = next(iter(normal.exchanges))
+    assert copy.exchanges[key].content == normal.exchanges[key].content
+    assert b"copyrighted" not in copy.exchanges[key].content and not copy.exchanges[key].synthetic
+    assert copy.header["note"] == "sanitised copy of a raw recording"
+    assert raw.sanitized(tmp_path / "none.jsonl", keys=["GET https://other"]).exchanges == {}

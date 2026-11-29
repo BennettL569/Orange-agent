@@ -26,7 +26,12 @@ class SourceSearch(BaseModel):
 
 @runtime_checkable
 class LiteratureSource(Protocol):
-    """A connector. ``search`` receives text that already passed the privacy reduction."""
+    """A connector. ``search`` receives text that already passed the privacy reduction.
+
+    A connector may also offer ``search_any(terms, *, limit, year_from) -> SourceSearch``: works that
+    contain *any* of the terms, best match first (the service's own relevance order). Connectors
+    without it are left out of any-term searches (:meth:`LiteratureService.search` ``match="any"``).
+    """
 
     name: str
     schemes: frozenset[KeyScheme]
