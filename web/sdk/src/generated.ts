@@ -401,6 +401,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/budget/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Budget Report
+         * @description Cost baseline (plan P1-4): per point / verification / stage P50 and P90, target check.
+         */
+        get: operations["get_budget_report_api_workspaces__ws__budget_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/budget/raise": {
         parameters: {
             query?: never;
@@ -418,6 +438,134 @@ export interface paths {
          *     ``budget.no_limit`` for a scope without a limit (``details.scope``).
          */
         post: operations["raise_budget_api_workspaces__ws__budget_raise_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/experiments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Experiments */
+        get: operations["list_experiments_api_workspaces__ws__experiments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_workspaces__ws__runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/runs/{rid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_workspaces__ws__runs__rid__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/runs:import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Run
+         * @description Import a folder of results computed elsewhere (see the module docstring).
+         */
+        post: operations["import_run_api_workspaces__ws__runs_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/runs/{rid}/mark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Run */
+        post: operations["mark_run_api_workspaces__ws__runs__rid__mark_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers:pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Pack
+         * @description Export a writing package (see the module docstring).
+         */
+        post: operations["create_pack_api_workspaces__ws__papers_pack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/papers/packs/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Pack
+         * @description A zip writing package of ``papers/packs/`` (404 ``papers.pack_not_found`` otherwise).
+         */
+        get: operations["download_pack_api_workspaces__ws__papers_packs__name__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -540,6 +688,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/{provider_id}/self_hosted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Provider Self Hosted
+         * @description Set or clear "I run this model server myself" (422 ``models.self_hosted_invalid`` when the
+         *     provider has no own ``base_url``, is Gemini or points to a cloud vendor).
+         */
+        put: operations["set_provider_self_hosted_api_providers__provider_id__self_hosted_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{provider_id}": {
         parameters: {
             query?: never;
@@ -615,6 +784,89 @@ export interface paths {
          * @description One lightweight request to the API with the stored settings (10 s timeout).
          */
         post: operations["test_api_api_apis__api_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/compute/backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Backends
+         * @description ``local`` plus the configured compute servers; never contains a secret (there are none).
+         */
+        get: operations["get_backends_api_compute_backends_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/compute/backends/{backend_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Backend
+         * @description Create or replace ``[compute.backends.<backend_id>]`` in ``config.toml``.
+         */
+        put: operations["put_backend_api_compute_backends__backend_id__put"];
+        post?: never;
+        /** Delete Backend */
+        delete: operations["delete_backend_api_compute_backends__backend_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/compute/backends/{backend_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Backend
+         * @description Connection check (``ssh -o BatchMode=yes …`` for SSH servers). Bounded by
+         *     ``ConnectTimeout`` per connection (server + jump hops) plus 20 s for the probe: 30 s with the
+         *     defaults, at most ``orange_core.compute.ssh.MAX_CHECK_SECONDS`` (620 s).
+         */
+        post: operations["test_backend_api_compute_backends__backend_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/compute/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Default Backend
+         * @description Set the project's ``[executors] default`` (``local`` or a configured server id).
+         */
+        put: operations["put_default_backend_api_workspaces__ws__compute_default_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -935,6 +1187,12 @@ export interface components {
              * @default false
              */
             replace?: boolean;
+            /**
+             * Self Hosted
+             * @description I run this model server myself (lab or cloud machine): local_models_only accepts it
+             * @default false
+             */
+            self_hosted?: boolean;
         };
         /** AddSkillRequest */
         AddSkillRequest: {
@@ -992,6 +1250,11 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** DefaultBackendRequest */
+        DefaultBackendRequest: {
+            /** Backend */
+            backend: string;
+        };
         /** EnableRequest */
         EnableRequest: {
             /** Enabled */
@@ -1001,6 +1264,63 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** ImportRunRequest */
+        ImportRunRequest: {
+            /**
+             * Path
+             * @description Folder with run.json / metrics.jsonl / stdout.log / artifacts
+             */
+            path: string;
+            /**
+             * Experiment
+             * @description Add to this experiment (E0001)
+             */
+            experiment?: string | null;
+            /**
+             * Title
+             * @description Title of a new experiment
+             */
+            title?: string | null;
+            /**
+             * Point
+             * @description Research point (P0007)
+             */
+            point?: string | null;
+            /**
+             * Backend
+             * @description Where it ran: local or a server id
+             */
+            backend?: string | null;
+            /** Labels */
+            labels?: {
+                [key: string]: string;
+            };
+            /** Mark */
+            mark?: ("for_paper" | "none") | null;
+            /** Mark Reason */
+            mark_reason?: string | null;
+            /**
+             * Allow Duplicate
+             * @description Import even if the same files were already imported as another run
+             * @default false
+             */
+            allow_duplicate?: boolean;
+        };
+        /** MarkRunRequest */
+        MarkRunRequest: {
+            /**
+             * Mark
+             * @description for_paper | void | none
+             */
+            mark: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
         };
         /** OpenWorkspaceRequest */
         OpenWorkspaceRequest: {
@@ -1019,6 +1339,30 @@ export interface components {
             name?: string | null;
             /** Locale */
             locale?: ("en" | "zh-CN") | null;
+        };
+        /** PackRequest */
+        PackRequest: {
+            /**
+             * Points
+             * @description Research points (P0007 …)
+             */
+            points: string[];
+            /**
+             * Venue
+             * @description Venue or tier profile id
+             */
+            venue?: string | null;
+            /**
+             * Out
+             * @description Absolute destination (folder or file); default papers/packs/
+             */
+            out?: string | null;
+            /**
+             * Zip
+             * @description Write one .zip file instead of a folder
+             * @default false
+             */
+            zip?: boolean;
         };
         /** PatchPointRequest */
         PatchPointRequest: {
@@ -1129,6 +1473,40 @@ export interface components {
             /** Enabled */
             enabled?: boolean | null;
         };
+        /**
+         * SaveBackendRequest
+         * @description No password / key field on purpose: unknown fields (``password`` …) are refused (422).
+         */
+        SaveBackendRequest: {
+            /**
+             * Kind
+             * @default ssh
+             */
+            kind?: string;
+            /** Host */
+            host?: string | null;
+            /** User */
+            user?: string | null;
+            /** Port */
+            port?: number | null;
+            /** Identity File */
+            identity_file?: string | null;
+            /** Jump Host */
+            jump_host?: string | null;
+            /** Remote Workdir */
+            remote_workdir?: string | null;
+            /** Connect Timeout S */
+            connect_timeout_s?: number | null;
+            /** Label */
+            label?: string | null;
+            /** Notes */
+            notes?: string | null;
+            /**
+             * Replace
+             * @default true
+             */
+            replace?: boolean;
+        };
         /** SelectSubdirectionsRequest */
         SelectSubdirectionsRequest: {
             /**
@@ -1138,6 +1516,11 @@ export interface components {
             selected: string[];
             /** Revision */
             revision: number;
+        };
+        /** SelfHostedRequest */
+        SelfHostedRequest: {
+            /** Self Hosted */
+            self_hosted: boolean;
         };
         /** SessionRequest */
         SessionRequest: {
@@ -2069,6 +2452,45 @@ export interface operations {
             };
         };
     };
+    get_budget_report_api_workspaces__ws__budget_report_get: {
+        parameters: {
+            query?: {
+                /** @description Only this job (J0001) */
+                job?: string | null;
+                /** @description Only calls on or after this UTC date */
+                since?: string | null;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     raise_budget_api_workspaces__ws__budget_raise_post: {
         parameters: {
             query?: never;
@@ -2094,6 +2516,263 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_experiments_api_workspaces__ws__experiments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_workspaces__ws__runs_get: {
+        parameters: {
+            query?: {
+                /** @description Only runs of this experiment (E0001) */
+                experiment?: string | null;
+                /** @description Only runs of this research point (P0007) */
+                point?: string | null;
+                mark?: ("for_paper" | "void" | "none") | null;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_workspaces__ws__runs__rid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_run_api_workspaces__ws__runs_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_run_api_workspaces__ws__runs__rid__mark_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_pack_api_workspaces__ws__papers_pack_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PackRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_pack_api_workspaces__ws__papers_packs__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -2393,6 +3072,43 @@ export interface operations {
             };
         };
     };
+    set_provider_self_hosted_api_providers__provider_id__self_hosted_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelfHostedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     remove_provider_api_providers__provider_id__delete: {
         parameters: {
             query?: never;
@@ -2522,6 +3238,177 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_backends_api_compute_backends_get: {
+        parameters: {
+            query?: {
+                /** @description Mark this project's default backend */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_backend_api_compute_backends__backend_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveBackendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_backend_api_compute_backends__backend_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_backend_api_compute_backends__backend_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_default_backend_api_workspaces__ws__compute_default_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultBackendRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

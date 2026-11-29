@@ -59,11 +59,13 @@ __all__ = [
     "SyncResult",
     "ViewHeader",
     "WrittenViews",
+    "conclusion_text",
     "has_unsynced_edits",
     "parse_point_md",
     "remove_views",
     "render_views",
     "slugify",
+    "status_text",
     "subscribe_views",
     "sync_from_markdown",
     "views_dir",
@@ -258,6 +260,16 @@ def _conclusion_line(r: _R, point: ResearchPoint) -> str | None:
     if c.note:
         text = r("points.view.with_note", text=text, note=c.note)
     return text
+
+
+def status_text(point: ResearchPoint, locale: str) -> str:
+    """Localized status of ``point`` (verified points name their evidence type)."""
+    return _R(locale).status(point)
+
+
+def conclusion_text(point: ResearchPoint, locale: str) -> str | None:
+    """Localized one-line conclusion (verdict, reason, next step), ``None`` when there is none."""
+    return _conclusion_line(_R(locale), point)
 
 
 def _render_point_md(r: _R, point: ResearchPoint) -> str:

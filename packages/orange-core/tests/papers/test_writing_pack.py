@@ -1,0 +1,401 @@
+"""Writing package export (plan M1a node 2): contents, determinism, exclusion rules, destinations, i18n."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_core.config import VenueTarget, patch_config
+from orange_core.events import Actor
+from orange_core.experiments import ExperimentService
+from orange_core.i18n import t
+from orange_core.literature import Library, Work, WorkIds
+from orange_core.literature.model import Author
+from orange_core.literature.service import VerificationMethod, VerificationRecord
+from orange_core.papers import (
+    PACK_FORMAT,
+    PACK_VERSION,
+    PackDestinationExists,
+    PackDestinationInvalid,
+    PackManifest,
+    PackNoPoints,
+    PackNotFound,
+    PackTooManyPoints,
+    build_writing_pack,
+    export_writing_pack,
+    find_pack,
+    packs_dir,
+    resolve_destination,
+)
+from orange_core.points import PointNotFound, PointService, PointStatus
+from orange_core.points.states import Action
+from orange_core.questions import QuestionService
+from orange_core.shared_types import EvidenceType
+from orange_core.venues.errors import VenueNotFound
+from orange_core.workspace import Workspace
+
+T0 = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+T1 = datetime(2026, 11, 29, 8, 30, 0, tzinfo=UTC)
+PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
+VENUE = "tier/ccf-b-ai-ml-conf"
+
+
+def panel(value: float, rationale: str = "solid") -> dict[str, Any]:
+    return {
+        "value": value,
+        "evidence": ["doi:10.1000/close"],
+        "judges": [{"model": m, "family": f, "value": value, "rationale": f"{rationale} ({f})"} for m, f in PANEL],
+    }
+
+
+GOOD = {d: panel(4) for d in ("N", "S", "F", "V", "C")}
+
+RUN_JSON = {
+    "seed": 3,
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "started_at": "2026-11-27T10:00:00Z",
+    "ended_at": "2026-11-27T11:00:00Z",
+    "exit_code": 0,
+}
+
+
+def _record(key: str, *, verified: bool = True) -> VerificationRecord:
+    return VerificationRecord(
+        verified=verified,
+        exists=True,
+        method=VerificationMethod.DOI,
+        work_key=key,
+        checked_at=datetime(2026, 11, 20, tzinfo=UTC),
+    )
+
+
+def _work(doi: str, title: str, *, retracted: bool | None = None) -> Work:
+    return Work(
+        ids=WorkIds(doi=doi),
+        title=title,
+        authors=[Author(family="Lovelace", given="Ada")],
+        year=2024,
+        venue="Journal of Tests",
+        retracted=retracted,
+    )
+
+
+def _run_folder(root: Path, name: str) -> Path:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps(RUN_JSON), encoding="utf-8")
+    (folder / "metrics.json").write_text(json.dumps({"acc": 0.81, "loss": 0.2}), encoding="utf-8")
+    (folder / f"{name}.txt").write_text(name, encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def project(workspace: Workspace, tmp_path: Path) -> dict[str, Any]:
+    """Two points (one verified with reasoning, one only queued), a library with a verified, a
+    retracted and an unverified entry, two runs (one void), an open question and a target."""
+    cfg = patch_config(workspace.config, {"points": {"verify_mode": "manual"}})
+    cfg.venues.targets = [VenueTarget(id=VENUE)]
+    workspace.save_config(cfg)
+    svc = PointService(workspace)
+    p = svc.create_candidate(
+        title="Graph transfer for molecules",
+        problem="Molecule property prediction lacks labels.",
+        hypothesis="Pretraining on citation graphs transfers to molecules.",
+        motivation="Cheap labels.",
+        method="GIN with contrastive pretraining",
+        claimed_delta="First transfer from citation graphs to molecules.",
+        validation={"kind": "reasoning", "upgrade_experiment": "3-seed run on a QM9 subset"},
+        resources={"datasets": ["QM9"], "compute": "1 GPU-hour"},
+        risks=["negative transfer"],
+        closest_work=[
+            {"key": "doi:10.1000/close", "title": "Close work", "year": 2024, "verified": True},
+            {"key": "doi:10.1000/missing", "title": "Not in the library", "year": 2023, "verified": True},
+        ],
+        scores=GOOD,
+        provenance={"models": ["deepseek:deepseek-v3.2"], "prompts": ["judge.score_v1@1#abc"]},
+    )
+    svc.transition(p.id, Action.ENQUEUE)
+    svc.transition(p.id, Action.START_VERIFY)
+    svc.finish_verification(
+        p.id,
+        PointStatus.VERIFIED,
+        evidence_type=EvidenceType.REASONING,
+        reasoning_reviews=[
+            {"model": "openai:gpt-5", "family": "openai", "passed": True, "rationale": "argument holds"},
+            {"model": "deepseek:v3", "family": "deepseek", "passed": True, "rationale": "ok"},
+        ],
+        verdicts=[
+            {"target_id": VENUE, "level": "borderline", "gaps": ["3-seed ablation"], "confidence": "medium"}
+        ],
+    )
+    q = svc.add_user_point("Sparse attention for long documents", hypothesis="It is faster.", method="Top-k")
+
+    lib = Library.for_workspace(workspace)
+    lib.add(_work("10.1000/close", "Close work"), verification=_record("doi:10.1000/close"))
+    lib.add(_work("10.1000/retracted", "Retracted work", retracted=True), verification=_record("doi:10.1000/retracted"))
+    lib.add(_work("10.1000/maybe", "Unverified work"))
+
+    exp = ExperimentService(workspace)
+    good = exp.import_run(_run_folder(tmp_path / "runs", "r1"), title="Transfer sweep", point_id=p.id)
+    bad = exp.import_run(
+        _run_folder(tmp_path / "runs", "r2"), experiment_id=good.experiment.id, point_id=p.id
+    )
+    exp.mark_run(bad.run.id, "void", reason="leaked test split")
+
+    questions = QuestionService(workspace)
+    question = questions.ask(
+        "Which molecule benchmark should the paper use?",
+        "The card names none.",
+        category="dataset",
+        point_id=p.id,
+        asked_by="explorer",
+        actor=Actor.agent("explorer"),
+    )
+    # a third-party PDF in the workspace must never end up in a package
+    (workspace.paths.references_pdf / "close.pdf").write_bytes(b"%PDF-1.7 third-party")
+    return {
+        "verified": svc.get(p.id),
+        "queued": svc.get(q.id),
+        "good_run": good.run.id,
+        "void_run": bad.run.id,
+        "question": question.id,
+    }
+
+
+def files_of(pack: Any) -> dict[str, bytes]:
+    return pack.all_files()
+
+
+def test_contents_and_manifest(workspace: Workspace, project: dict[str, Any]) -> None:
+    pid, qid = project["verified"].id, project["queued"].id
+    pack = build_writing_pack(workspace, [pid, qid], now=T0)
+    files = files_of(pack)
+    assert set(files) == {
+        "manifest.json",
+        "README.md",
+        "outline.md",
+        f"points/{pid}/card.md",
+        f"points/{pid}/card.json",
+        f"points/{qid}/card.md",
+        f"points/{qid}/card.json",
+        "references/references.json",
+        "references/references.bib",
+        "references/excluded.json",
+        "evidence/runs.json",
+        f"evidence/{project['good_run']}/run.json",
+        f"evidence/{project['good_run']}/ledger.jsonl",
+        "venue/requirements.md",
+        "venue/profile.json",
+    }
+    manifest = PackManifest.model_validate_json(files["manifest.json"])
+    assert manifest.format == PACK_FORMAT and manifest.version == PACK_VERSION
+    assert manifest.created_at == T0 and manifest.workspace_id == workspace.id
+    assert [(p.id, p.revision, p.verified) for p in manifest.points] == [
+        (pid, project["verified"].revision, True),
+        (qid, project["queued"].revision, False),
+    ]
+    assert manifest.venue is not None and manifest.venue.id == VENUE and manifest.venue.source == "target"
+    assert manifest.skill is not None and manifest.skill.name == "paper-drafting" and manifest.skill.version
+    assert manifest.paper_type == "empirical"  # a linked run makes it empirical
+    # every other file is listed with its SHA-256
+    listed = {f.path: f for f in manifest.files}
+    assert set(listed) == set(files) - {"manifest.json"}
+    for path, info in listed.items():
+        assert info.sha256 == hashlib.sha256(files[path]).hexdigest() and info.bytes == len(files[path])
+    assert [w.code for w in manifest.warnings if w.point_id == qid] == ["point_not_verified"]
+
+    card = json.loads(files[f"points/{pid}/card.json"])
+    assert card["hypothesis"].startswith("Pretraining") and card["verified"] is True
+    assert card["scores"]["N"]["judges"][0]["rationale"] == "solid (openai)"
+    assert card["venue_fit"][0]["gaps"] == ["3-seed ablation"]
+    assert [r["passed"] for r in card["reasoning_reviews"]] == [True, True]
+    assert card["open_questions"][0]["id"] == project["question"]
+    assert card["runs"] == [project["good_run"]] and card["references"] == ["lovelace2024close"]
+    assert card["resources"]["datasets"] == ["QM9"]
+    md = files[f"points/{pid}/card.md"].decode()
+    for text in (
+        "Molecule property prediction lacks labels.",
+        "First transfer from citation graphs to molecules.",
+        "solid (openai)",
+        "3-seed ablation",
+        "argument holds",
+        "negative transfer",
+        "QM9",
+        "Which molecule benchmark",
+        project["good_run"],
+        "[@lovelace2024close]",
+    ):
+        assert text in md, text
+    assert "not acceptance probabilities" in md
+
+    readme = files["README.md"].decode()
+    assert "# Writing package: 2 research points" in readme
+    assert "Verified (reasoning)" in readme and f"| {qid} |" in readme and "⚠" in readme
+    assert "Which molecule benchmark" in readme
+    assert project["queued"].status is PointStatus.UNVERIFIED  # manual verify mode
+    assert t("papers.warning.point_not_verified", "en", point_id=qid, detail="Unverified") in readme
+    outline = files["outline.md"].decode()
+    assert "## Experiments" in outline and "paper-drafting skill (version 1)" in outline
+    assert "[@lovelace2024close]" in outline and "negative transfer" in outline
+    venue = files["venue/requirements.md"].decode()
+    assert venue.startswith("# Requirements of ") and "## AI-use policy" in venue
+    profile = json.loads(files["venue/profile.json"])
+    assert profile["id"] == VENUE and "weights" not in profile and "field_provenance" not in profile
+
+
+def test_reference_and_run_exclusion(workspace: Workspace, project: dict[str, Any]) -> None:
+    pack = build_writing_pack(workspace, [project["verified"].id], now=T0)
+    files = files_of(pack)
+    refs = json.loads(files["references/references.json"])
+    assert [r["id"] for r in refs] == ["lovelace2024close"]
+    record = refs[0]["custom"]["orange"]["verification"]
+    assert record["verified"] is True and record["work_key"] == "doi:10.1000/close"
+    bib = files["references/references.bib"].decode()
+    assert "lovelace2024close" in bib and "retracted" not in bib.lower().split("%")[-1]
+    assert "Retracted work" not in bib and "Unverified work" not in bib
+    excluded = {(e.get("citekey"), e.get("key"), e["reason"]) for e in json.loads(files["references/excluded.json"])}
+    assert ("lovelace2024retracted", "doi:10.1000/retracted", "retracted") in excluded
+    assert ("lovelace2024unverified", "doi:10.1000/maybe", "unverified") in excluded
+    assert (None, "doi:10.1000/missing", "not_in_library") in excluded
+    manifest = pack.manifest
+    assert manifest.references.included == ["lovelace2024close"]
+    assert manifest.runs.included == [project["good_run"]]
+    assert [(r.id, r.reason) for r in manifest.runs.excluded] == [(project["void_run"], "void")]
+    runs = json.loads(files["evidence/runs.json"])
+    assert [r["id"] for r in runs["included"]] == [project["good_run"]]
+    assert runs["excluded"] == [{"id": project["void_run"], "point_id": project["verified"].id, "reason": "void"}]
+    assert not any(project["void_run"] in path for path in files)
+    ledger = [json.loads(line) for line in files[f"evidence/{project['good_run']}/ledger.jsonl"].splitlines()]
+    assert {e["name"]: e["value"] for e in ledger} == {"acc": 0.81, "loss": 0.2}
+    stored = ExperimentService(workspace).run_dir(project["good_run"]) / "run.json"
+    assert files[f"evidence/{project['good_run']}/run.json"] == stored.read_bytes()
+    # never third-party PDFs, full texts or run artifacts
+    assert not any(p.endswith(".pdf") or "artifacts" in p or "r1.txt" in p for p in files)
+
+
+def test_same_inputs_give_the_same_files(workspace: Workspace, project: dict[str, Any], tmp_path: Path) -> None:
+    ids = [project["verified"].id, project["queued"].id]
+    a = files_of(build_writing_pack(workspace, ids, now=T0))
+    b = files_of(build_writing_pack(workspace, ids, now=T1))
+    assert set(a) == set(b)
+    assert {k for k in a if a[k] != b[k]} == {"manifest.json"}
+    ma, mb = json.loads(a["manifest.json"]), json.loads(b["manifest.json"])
+    assert ma.pop("created_at") != mb.pop("created_at")
+    assert ma == mb
+    # zips: identical bytes for identical content (fixed member times), one top folder
+    pack = build_writing_pack(workspace, ids, now=T0)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _, first = export_writing_pack(workspace, ids, out=tmp_path / "a" / "pack.zip", as_zip=True, now=T0)
+    _, second = export_writing_pack(workspace, ids, out=tmp_path / "b" / "pack.zip", as_zip=True, now=T0)
+    assert first.path.read_bytes() == second.path.read_bytes()
+    names = zipfile.ZipFile(io.BytesIO(first.path.read_bytes())).namelist()
+    assert all(n.startswith("pack/") for n in names) and "pack/manifest.json" in names
+    assert len(names) == len(pack.all_files())
+
+
+def test_unknown_points_are_refused_and_limits(workspace: Workspace, project: dict[str, Any]) -> None:
+    with pytest.raises(PointNotFound) as info:
+        build_writing_pack(workspace, [project["verified"].id, "P0099"])
+    assert info.value.code == "point.not_found" and info.value.details == {"point_id": "P0099"}
+    with pytest.raises(PackNoPoints):
+        build_writing_pack(workspace, [])
+    with pytest.raises(PackTooManyPoints):
+        build_writing_pack(workspace, [f"P{i:04d}" for i in range(1, 30)])
+    with pytest.raises(VenueNotFound):
+        build_writing_pack(workspace, [project["verified"].id], venue="tier/no-such-profile")
+    # ids are normalised and de-duplicated
+    pack = build_writing_pack(workspace, ["p1", "1", "P0001"], now=T0)
+    assert [p.id for p in pack.manifest.points] == ["P0001"]
+
+
+def test_venue_choice(workspace: Workspace, project: dict[str, Any]) -> None:
+    pid = project["verified"].id
+    chosen = build_writing_pack(workspace, [pid], venue="venue/iclr", now=T0)
+    assert chosen.manifest.venue is not None and chosen.manifest.venue.id == "venue/iclr"
+    assert chosen.manifest.venue.source == "option"
+    assert "9 pages" in chosen.files["venue/requirements.md"].decode()
+    cfg = workspace.config.model_copy(deep=True)
+    cfg.venues.targets = []
+    workspace.save_config(cfg)
+    none = build_writing_pack(workspace, [pid], now=T0)
+    assert none.manifest.venue is None and "venue/requirements.md" not in none.files
+    assert "no_venue" in [w.code for w in none.manifest.warnings]
+    assert "## AI-use disclosure" in none.files["outline.md"].decode()
+
+
+def test_theoretical_paper_type(workspace: Workspace) -> None:
+    svc = PointService(workspace)
+    p = svc.add_user_point("A bound for sparse attention", hypothesis="The error is O(1/k).", method="Proof")
+    pack = build_writing_pack(workspace, [p.id], now=T0)
+    assert pack.manifest.paper_type == "theoretical"
+    outline = pack.files["outline.md"].decode()
+    assert "## Analysis and argument" in outline and "## Experiments" not in outline
+    assert "no_references" in [w.code for w in pack.manifest.warnings]
+
+
+def test_chinese_agent_language(workspace: Workspace, project: dict[str, Any]) -> None:
+    workspace.save_config(patch_config(workspace.config, {"locale": {"agent_language": "zh-CN"}}))
+    pack = build_writing_pack(workspace, [project["verified"].id], now=T0)
+    readme = pack.files["README.md"].decode()
+    assert readme.startswith("# 写作包：Graph transfer for molecules")
+    assert "## 如实说明" in readme and "## 怎么用" in readme
+    assert "## 证据要求" in pack.files["venue/requirements.md"].decode()
+    assert "## 实验" in pack.files["outline.md"].decode()
+    assert "## 批评意见" in pack.files[f"points/{project['verified'].id}/card.md"].decode()
+    assert pack.manifest.language == "zh-CN"
+
+
+def test_destinations(workspace: Workspace, project: dict[str, Any], tmp_path: Path) -> None:
+    pid = project["verified"].id
+    pack, result = export_writing_pack(workspace, [pid], now=T0)
+    assert result.path.parent == packs_dir(workspace).resolve() and result.path.is_dir()
+    assert result.path.name == f"writing-pack-{pid}-20261128-120000"
+    assert (result.path / "manifest.json").read_bytes() == pack.manifest_bytes()
+    assert "papers/packs/" in workspace.paths.gitignore.read_text(encoding="utf-8")
+    with pytest.raises(PackDestinationExists):
+        export_writing_pack(workspace, [pid], now=T0)
+    # a zip in papers/packs can be found for download; other names cannot
+    _, zipped = export_writing_pack(workspace, [pid], as_zip=True, now=T0)
+    assert find_pack(workspace, zipped.path.name) == zipped.path
+    for bad in ("../x.zip", result.path.name, "writing-pack-x.txt", "other.zip"):
+        with pytest.raises(PackNotFound):
+            find_pack(workspace, bad)
+    # an existing folder receives the package inside it
+    target = tmp_path / "exports"
+    target.mkdir()
+    _, inside = export_writing_pack(workspace, [pid], out=target, now=T0)
+    assert inside.path.parent == target.resolve()
+    with pytest.raises(PackDestinationInvalid) as info:
+        resolve_destination(workspace, "relative/dir", "writing-pack-x", as_zip=False)
+    assert info.value.details["reason"] == "not_absolute"
+    with pytest.raises(PackDestinationInvalid) as info:
+        resolve_destination(workspace, tmp_path / "missing" / "x", "writing-pack-x", as_zip=False)
+    assert info.value.details["reason"] == "parent_missing"
+    with pytest.raises(PackDestinationInvalid) as info:
+        resolve_destination(workspace, workspace.paths.dot_orange, "writing-pack-x", as_zip=False)
+    assert info.value.details["reason"] == "internal"
+    with pytest.raises(PackDestinationInvalid):
+        resolve_destination(workspace, workspace.paths.cache_dir / "x.zip", "writing-pack-x", as_zip=True)
+    # nothing temporary is left next to the results
+    assert not [p for p in target.iterdir() if p.name.startswith(".")]
+
+
+def test_error_messages_are_localized() -> None:
+    for code, args in (
+        ("papers.no_points", {}),
+        ("papers.too_many_points", {"max": 20}),
+        ("papers.destination_invalid", {"reason": "internal", "path": "/x"}),
+        ("papers.destination_exists", {"path": "/x"}),
+        ("papers.write_failed", {"reason": "no_space", "path": "/x"}),
+        ("papers.pack_not_found", {"name": "x.zip"}),
+    ):
+        for locale in ("en", "zh-CN"):
+            text = t(f"errors.{code}", locale, **args)
+            assert text != f"errors.{code}" and "{" not in text

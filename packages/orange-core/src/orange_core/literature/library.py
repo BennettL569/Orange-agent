@@ -423,9 +423,9 @@ def _verbatim(value: str) -> str:
     return value.replace("\\", "%5C").replace("{", "%7B").replace("}", "%7D")
 
 
-def render_bibtex(items: Iterable[dict[str, Any]]) -> str:
+def render_bibtex(items: Iterable[dict[str, Any]], *, header: str = BIB_HEADER) -> str:
     """The full ``library.bib`` text (header + one entry per CSL item; unverified ones are marked)."""
-    chunks = [BIB_HEADER]
+    chunks = [header]
     for item in items:
         entry_type, fields = _bib_fields(item)
         meta = _orange(item)

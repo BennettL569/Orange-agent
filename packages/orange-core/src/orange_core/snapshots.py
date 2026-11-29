@@ -7,7 +7,9 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 * a job ended (``job.state_changed`` to ``completed`` / ``failed`` / ``cancelled``);
 * the research direction was set (``direction.set``);
 * the user changed a research point (any ``point.*`` event with a user actor: ``point sync``,
-  edits, selection, archiving …).
+  edits, selection, archiving …);
+* a run was imported or marked (``run.imported``, ``run.marked``: the ledger and ``run.json``
+  change with them).
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
@@ -125,6 +127,10 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             reasons.append("research direction set")
         elif event.type.startswith("point.") and event.actor.kind == "user" and event.subject:
             reasons.append(f"{event.subject} changed")
+        elif event.type == "run.imported" and event.subject:
+            reasons.append(f"run {event.subject} imported")
+        elif event.type == "run.marked" and event.subject:
+            reasons.append(f"run {event.subject} marked {data.get('mark')}")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

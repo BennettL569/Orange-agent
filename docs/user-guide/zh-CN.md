@@ -18,8 +18,9 @@
 - [11. Web 看板](#11-web-看板)
 - [12. 设置](#12-设置)
 - [13. 知识库与 Skill](#13-知识库与-skill)
-- [14. 维护](#14-维护)
-- [15. 常见问题](#15-常见问题)
+- [14. 计算服务器与实验结果](#14-计算服务器与实验结果)
+- [15. 维护](#15-维护)
+- [16. 常见问题](#16-常见问题)
 
 ## 1. 安装与检查
 
@@ -199,6 +200,45 @@ orange model routing
 
 `orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
 “备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错。
+
+### 4.4 你自己的模型服务器（实验室或云上的机器）
+
+你自己运行的模型服务器，比如实验室 GPU 服务器或自己租的云主机上的 vLLM、Ollama、LM Studio、SGLang，
+和其他服务商一样添加，填上地址并加 `--self-hosted`：
+
+```sh
+orange provider add lab --kind local --base-url http://gpu-box:8000/v1 --self-hosted
+# vLLM 启动时用了 --api-key？在提示时粘贴这个 key（会存进钥匙串），或者之后再设置：
+orange provider key lab --key-stdin
+orange provider test lab
+orange model set explorer lab:Qwen/Qwen3-32B          # 填服务器上报的模型名
+```
+
+- 这个标记的意思是“这台服务器是我自己在运行的”。只有加了标记的服务器，才会在设置了
+  `privacy.local_models_only = true` 的项目里被当作本地模型；`orange provider list` 和 Web 设置页里
+  “数据去向”那一列会显示“你的服务器 gpu-box”。
+- 没加标记的网络服务器（比如学校共享的模型接口）不会被当作本地模型，因为那是别人的机器。之后可以用
+  `orange provider self-hosted lab` 加上标记，用 `orange provider self-hosted lab --off` 取消（Web 设置页
+  “模型服务商”里也有按钮；用 vLLM、Ollama、LM Studio 预设添加、填了实验室地址的服务商也有这个按钮）。
+  云厂商的地址不能加这个标记。
+- 标记只对你标记时的那个地址有效。之后如果改了这个服务商的 `base_url`，它会重新被当作网络上的服务器，
+  直到你再标记一次；`orange provider list` 和设置页会提示这一点。只允许本地模型的项目拒绝使用你服务器上的
+  模型时，错误信息里会给出解决的命令。
+- 通过公网用明文 `http://` 访问的地址不能加这个标记，因为提示词会不加密地传输。请改用 `https`、服务器在
+  VPN 或实验室网络里的地址，或者下面的 SSH 隧道。（在实验室网络里用 `http://gpu-box:8000` 或
+  `http://10.x.x.x` 没有问题。）
+- **服务器没有对外开放端口时，推荐用 SSH 隧道。** 在一个保持打开的终端里运行：
+
+  ```sh
+  ssh -N -L 8000:localhost:8000 alice@gpu-box      # 需要跳板机时加 -J alice@bastion
+  orange provider add lab --kind local --base-url http://127.0.0.1:8000/v1
+  ```
+
+  这时地址在这台电脑上，不加标记也算本地模型。Orange 看不到隧道的另一头连到哪里，所以只对你自己运行的
+  服务器使用隧道。
+- 手动编辑 `~/.orange/config.toml` 时，要同时写上 `self_hosted = true` 和 `self_hosted_host = "gpu-box"`
+  （也就是 `base_url` 里的主机名）；只写前一个不算数。
+- key 不会通过明文 `http` 发往公网地址；走公网时请用 `https`（或者隧道）。
 
 ## 5. 文献 API 与目标期刊
 
@@ -394,7 +434,8 @@ orange config set --app locale.ui_locale zh-CN
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `venues.save_threshold` | `borderline` 或 `meets` |
 | `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容 |
-| `privacy.local_models_only` | `true` 时这个项目只允许本地模型 |
+| `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
+| `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。
@@ -408,7 +449,99 @@ orange skill add ./my-skill             # 一个含 SKILL.md 的文件夹
 orange skill list                       # 按层级列出：内置、用户、项目
 ```
 
-## 14. 维护
+## 14. 计算服务器与实验结果
+
+Orange 现在还不会自己运行实验（这个功能在计划中）。它已经能做的是：记住你用来计算的服务器，检查能不能连上，
+并把你在那里算好的结果连同来源信息导入项目，写进证据账本（`results/ledger.jsonl`），以后论文里的数字都从这个
+账本引用。
+
+### 14.1 连接计算服务器
+
+```sh
+orange compute add gpu-box --host gpu-box.lab.example.edu --user alice \
+    --identity-file ~/.ssh/id_ed25519 --label "实验室 A100"
+# 需要经过跳板机：          --jump alice@bastion.example.edu
+# 端口不是 22：             --port 2222
+# --host 也可以填 ~/.ssh/config 里的别名
+orange compute test gpu-box       # 用 ssh 连接，显示系统、Python、CPU、内存和 GPU
+orange compute list
+orange compute default gpu-box    # 本项目的实验使用 gpu-box（[executors] default）
+orange compute remove gpu-box
+```
+
+- Orange 从不保存密码或私钥。它使用你的 SSH agent、你的 `~/.ssh/config`，或者你给出**路径**的密钥文件。
+  如果在终端里运行 `ssh alice@gpu-box` 会要求输入密码，请先把密钥加载到 agent 里（`ssh-add ~/.ssh/id_ed25519`）。
+- Orange 不会替你接受陌生的主机密钥。第一次请先在终端里手动连接一次（`ssh alice@gpu-box.lab.example.edu`），
+  确认指纹后回答 `yes`，再运行 `orange compute test`。测试结果里会给出要输入的完整命令。
+- 常见的测试结果：“还不在你的 SSH 已知主机列表里”（先手动连接一次）、“拒绝登录”（检查密钥或 agent）、
+  “没有及时响应”（检查 VPN、端口、跳板机）、“找不到主机名”（检查拼写、VPN）。如果提示主机密钥**变了**，
+  修改 `~/.ssh/known_hosts` 之前请先问一下服务器管理员。
+- 设置了跳板机（`--jump`）时，跳板机也按同样的方式检查：不会弹出提示，连接超时也一样。连跳板机用的密钥来自
+  你的 agent 或 `~/.ssh/config`。请先手动用 `ssh -J alice@bastion alice@gpu-box` 连接一次，让两台机器的
+  主机密钥都记录下来。测试最多花费每台机器一个连接超时（默认 10 秒），再加 20 秒。
+- Web 设置页的**计算服务器**里有同样的列表（添加、测试、删除）。
+- 服务器是整台电脑共用的设置（`~/.orange/config.toml` 里的 `[compute.backends.<id>]`），项目只记录自己用哪一台。
+
+### 14.2 导入结果
+
+照常在服务器上运行实验，把这次运行的文件夹拷回来（`scp -r`、`rsync -a`），然后：
+
+```sh
+orange run import ~/Downloads/run-42 --title "LoRA 秩扫描" --point P0007 --backend gpu-box
+orange run import ~/Downloads/run-43 --experiment E0001 --label rank=16   # 加到同一个实验里
+orange run list
+orange run show R0001
+orange run mark R0001 for_paper
+orange run mark R0002 void --reason "测试集混进了训练数据"
+```
+
+文件夹里可以有：
+
+| 文件 | 内容 |
+|---|---|
+| `run.json` | 来源信息：`git_commit`、`git_dirty`（以及 `git_dirty_sha256`）、`contract_sha256`、`config_sha256`、`env_lock`（`{path, sha256}`）、`data_manifest_sha256`、`seeds`（或 `seed`）、`hardware`、`started_at`、`ended_at`、`exit_code`、`cost`、`argv`、`labels`；其他键原样保留 |
+| `metrics.jsonl` | 每行一个 JSON 对象：`{"name": "bleu", "value": 31.5, "split": "test", "seed": 7, "step": 200}` 或 `{"step": 200, "loss": 0.31, "acc": 0.92}` |
+| `metrics.json` | 最终值：`{"acc": 0.93}` 或 `{"acc": {"value": 0.93, "split": "test"}}` |
+| `stdout.log`、`stderr.log`、`cmd.sh` | 日志和命令行 |
+| `artifacts/…` 以及其他文件 | 放到 `artifacts/` 下 |
+
+在训练脚本末尾生成 `run.json` 的一个小函数（`seed` 和 `started` 是你自己的变量；时间可以是 ISO 字符串，
+也可以是 Unix 秒数）：
+
+```python
+import json, platform, subprocess, sys, time
+
+def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+    json.dump({"git_commit": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain")),
+               "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
+               "exit_code": exit_code,
+               "hardware": {"hostname": platform.node(), "os": platform.platform()}},
+              open("run.json", "w"))
+```
+
+- 文件夹会被复制到 `experiments/E0001-<标题>/runs/R0001/`，原来的文件夹不会被改动。指标值写进
+  `results/ledger.jsonl`：每个指标（以及每个数据划分、每个随机种子）一条，优先用 `metrics.json` 里的最终值，
+  没有就用最后一次记录的值。账本只由 Orange 追加，不要手动编辑。
+- 缺少来源信息时照样可以导入，但这次运行会被标记为**不完整**；`orange run show` 会列出缺了哪些。来源信息完整，
+  数字才能复现。
+- 你的 `run.json` 会原样保留在 Orange 自己的记录旁边，文件名是 `run.source.json`。如果两个文件会变成同一个
+  名字（比如 `x.txt` 和 `artifacts/x.txt`），两个都会保留：后一个放进 `artifacts/_renamed/`，导入时会告诉你。
+- `metrics.jsonl` / `metrics.json` 里没有写 `seed` 的值，如果 `run.json` 里只有一个随机种子（`"seed": 3`），
+  就用这个种子。
+- 同样的文件只导入一次。如果你又导入了同一个文件夹（比如复制大文件夹时命令被中断了，或者文件夹拷了两份），
+  Orange 会告诉你哪次运行已经包含了这些文件；确实需要第二份时用 `--allow-duplicate`。作废的运行，它的文件可以
+  再导入。
+- 请等运行结束后再导入：如果某个文件在复制过程中发生了变化（比如还在写的日志），Orange 什么都不导入，并请你
+  稍后再试。
+- `for_paper`（论文用）标出论文应该使用的运行。`void`（作废）必须写原因，而且不能撤销：作废的运行永远不能被引用。
+  如果它其实有效，请重新导入为一次新的运行。
+- 安全措施：文件夹里有指向外面的链接时，Orange 拒绝导入；`.git` 文件夹会被跳过；大小有上限（10 000 个文件、
+  4 GB）。读不了的文件会让导入停下并给出文件名；磁盘满了也会干净地停下。产物文件（模型检查点等大文件）不进项目的
+  git 历史；`run.json` 记录了每个文件的大小和 SHA-256。
+- Web 端在研究点页面上显示它的运行记录（只读）。
+
+## 15. 维护
 
 ```sh
 orange doctor                # 体检
@@ -419,7 +552,7 @@ orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码�
 orange self update           # 显示升级方法；Orange 不会自动更新
 ```
 
-## 15. 常见问题
+## 16. 常见问题
 
 **设置了 `ORANGE_RUNTIME=demo` 却没有进入演示模式。** 演示模式在服务启动时决定。先 `orange server stop`，再在同一个
 终端里运行命令。`orange doctor` 的 “服务器” 一行会显示 `runtime: demo`。

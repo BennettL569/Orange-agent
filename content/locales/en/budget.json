@@ -34,5 +34,9 @@
   "budget.event.charged": "{role} used {model}",
   "budget.event.limit_set": "Budget set to {amount, number} {currency}",
   "budget.event.limit_cleared": "Budget limit removed",
-  "budget.event.raised": "Budget increased by {amount, number} {currency}"
+  "budget.event.raised": "Budget increased by {amount, number} {currency}",
+  "budget.report.note.no_data": "Nothing was spent in this range yet.",
+  "budget.report.note.unknown_prices": "Some calls have no known price and count as 0: costs are too low.",
+  "budget.report.note.estimated_prices": "Some prices are estimated from the model catalog (the provider reported none).",
+  "budget.report.note.no_literature_counts": "Literature requests were not counted for these calls (older Orange version): literature figures are missing."
 }

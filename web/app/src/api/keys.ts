@@ -17,10 +17,15 @@ export const qk = {
   direction: (ws: WorkspaceId) => ['ws', ws, 'direction'] as const,
   config: (ws: WorkspaceId) => ['ws', ws, 'config'] as const,
   budget: (ws: WorkspaceId) => ['ws', ws, 'budget'] as const,
+  /** Under `budget`, so every `budget.*` event refreshes the cost baseline too. */
+  budgetReport: (ws: WorkspaceId) => ['ws', ws, 'budget', 'report'] as const,
+  runs: (ws: WorkspaceId) => ['ws', ws, 'runs'] as const,
+  runList: (ws: WorkspaceId, point?: string) => ['ws', ws, 'runs', 'list', point ?? 'all'] as const,
   venues: (ws: WorkspaceId, locale?: string) => (locale ? (['ws', ws, 'venues', locale] as const) : (['ws', ws, 'venues'] as const)),
   appConfig: () => ['app-config'] as const,
   routing: (ws?: WorkspaceId) => ['routing', ws ?? 'app'] as const,
   models: () => ['models'] as const,
   providers: () => ['providers'] as const,
   apis: () => ['apis'] as const,
+  compute: (ws?: WorkspaceId) => ['compute', ws ?? 'app'] as const,
 };

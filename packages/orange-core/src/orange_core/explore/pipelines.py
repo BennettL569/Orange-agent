@@ -32,6 +32,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 from rapidfuzz import fuzz
 
+from orange_core.budget.events import LiteratureUseData
 from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
@@ -61,7 +62,14 @@ from orange_core.explore.schemas import (
 from orange_core.explore.services import ExploreServices
 from orange_core.i18n import t
 from orange_core.jobs import JobCancelled, JobContext, JobPaused, JobState
-from orange_core.literature import LiteratureError, build_queries, cheap_novelty_candidates, query_signature
+from orange_core.literature import (
+    LiteratureCalls,
+    LiteratureError,
+    build_queries,
+    cheap_novelty_candidates,
+    count_literature_calls,
+    query_signature,
+)
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
     ANCHORS,
@@ -773,22 +781,56 @@ async def _kb_snippets(s: ExploreServices, text: str) -> str:
     return "\n".join(lines) or "none"
 
 
-async def _card_literature(s: ExploreServices, queries: list[str], limit: int) -> dict[str, Any]:
+def _literature_usage(run: _Run, name: str, stage: str, point_id: str | None = None) -> dict[str, Any]:
+    """Attribution of a literature lookup step (its counts become one ``budget.literature_used``)."""
+    return {"job_id": run.job_id, "point_id": point_id, "stage": stage, "idem": run.idem(name)}
+
+
+async def _record_literature_use(
+    s: ExploreServices, calls: LiteratureCalls, usage: dict[str, Any] | None
+) -> None:
+    """Write the requests counted by a lookup step (one event; nothing when nothing was counted).
+
+    A failure is only logged: counting must never fail the lookup it counts."""
+    if usage is None or calls.empty:
+        return
+    data = LiteratureUseData(
+        job_id=usage.get("job_id"), point_id=usage.get("point_id"), stage=usage.get("stage"), **calls.as_json()
+    )
+    idem = f"budget.literature_used:{usage['idem']}" if usage.get("idem") else None
     try:
-        found = await cheap_novelty_candidates(
-            s.literature, queries, per_query=CARD_PER_QUERY, limit=limit, metered_searches=METERED_SEARCHES
-        )
-    except LiteratureError as exc:
-        return {"works": [], "outgoing": [], "errors": {"*": exc.code}}
-    return {
-        "works": [work_summary(w) for w in found.works],
-        "outgoing": list(found.outgoing_queries),
-        "queries": list(found.sent.values()),
-        "errors": dict(found.errors),
-    }
+        if s.workspace.in_transaction:
+            s.budget.record_literature_use(data, idem=idem)
+        else:
+            await asyncio.to_thread(s.budget.record_literature_use, data, idem=idem)
+    except Exception as exc:
+        log.warning("cannot record the literature requests of %s: %s", usage.get("idem"), exc)
 
 
-async def _scan_literature(s: ExploreServices, text: str, year_from: int) -> dict[str, Any]:
+async def _card_literature(
+    s: ExploreServices, queries: list[str], limit: int, usage: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    with count_literature_calls() as calls:
+        try:
+            found = await cheap_novelty_candidates(
+                s.literature, queries, per_query=CARD_PER_QUERY, limit=limit, metered_searches=METERED_SEARCHES
+            )
+        except LiteratureError as exc:
+            result: dict[str, Any] = {"works": [], "outgoing": [], "errors": {"*": exc.code}}
+        else:
+            result = {
+                "works": [work_summary(w) for w in found.works],
+                "outgoing": list(found.outgoing_queries),
+                "queries": list(found.sent.values()),
+                "errors": dict(found.errors),
+            }
+    await _record_literature_use(s, calls, usage)
+    return result
+
+
+async def _scan_literature(
+    s: ExploreServices, text: str, year_from: int, usage: dict[str, Any] | None = None
+) -> dict[str, Any]:
     first = next((line.strip() for line in text.splitlines() if line.strip()), text)
     queries = build_queries(title=first[:300], problem=text[:2000], max_queries=3).queries
     sources = ["openalex"] if "openalex" in s.literature.enabled_sources else None
@@ -797,15 +839,17 @@ async def _scan_literature(s: ExploreServices, text: str, year_from: int) -> dic
     collected: dict[str, Any] = {}
     outgoing: list[str] = []
     errors: dict[str, str] = {}
-    for query in queries:
-        try:
-            res = await s.literature.search(query, limit=25, sources=sources, year_from=year_from)
-        except LiteratureError as exc:
-            errors[query] = exc.code
-            continue
-        outgoing.append(res.outgoing_query)
-        for w in res.works:
-            collected.setdefault(w.key, w)
+    with count_literature_calls() as calls:
+        for query in queries:
+            try:
+                res = await s.literature.search(query, limit=25, sources=sources, year_from=year_from)
+            except LiteratureError as exc:
+                errors[query] = exc.code
+                continue
+            outgoing.append(res.outgoing_query)
+            for w in res.works:
+                collected.setdefault(w.key, w)
+    await _record_literature_use(s, calls, usage)
     works = list(collected.values())
     top_cited = sorted(works, key=lambda w: (-(w.cited_by or 0), w.key))[: SCAN_WORKS * 3 // 4]
     newest = sorted(works, key=lambda w: (-(w.year or 0), w.key))
@@ -1526,7 +1570,14 @@ async def _scan(run: _Run, text: str, sha: str, name: str) -> dict[str, Any]:
     s = run.s
     now = await run.ctx.now()
     await run.progress(name, "scanning", agents=[run.agent("direction_clarifier", "scanning")])
-    lit = await run.step(f"{name}:literature", _scan_literature, s, text, now.year - 3)
+    lit = await run.step(
+        f"{name}:literature",
+        _scan_literature,
+        s,
+        text,
+        now.year - 3,
+        usage=_literature_usage(run, f"{name}:literature", "scan"),
+    )
     works = lit["works"]
     allowed = {w["key"] for w in works}
     targets = ", ".join(t["id"] for t in run.acc.settings.get("targets", [])) or "none given"
@@ -1753,7 +1804,14 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     job = run.job_id if run.has_job else None
     depth = st["depth"]
     queries = verify_queries(snap)
-    lit = await run.step(f"{tag}:lit", _card_literature, s, queries, VERIFY_WORKS)
+    lit = await run.step(
+        f"{tag}:lit",
+        _card_literature,
+        s,
+        queries,
+        VERIFY_WORKS,
+        usage=_literature_usage(run, f"{tag}:lit", "verify", pid),
+    )
     works = lit["works"]
     allowed = {w["key"] for w in works}
     by_key = {w["key"]: w for w in works}
@@ -2138,7 +2196,14 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     )
     lits = await _gather(
         [
-            run.step(f"{tag}:lit:{i}", _card_literature, s, list(entry["card"]["search_queries"]), CARD_WORKS)
+            run.step(
+                f"{tag}:lit:{i}",
+                _card_literature,
+                s,
+                list(entry["card"]["search_queries"]),
+                CARD_WORKS,
+                usage=_literature_usage(run, f"{tag}:lit:{i}", "screen"),
+            )
             for i, entry in enumerate(kept)
         ]
     )

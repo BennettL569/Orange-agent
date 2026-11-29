@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from orange_core.config import AppConfig, LiteratureSection, ModelsSection
 from orange_core.literature import LiteratureHttp, LiteratureService, Work, WorkIds
-from orange_core.literature.http import SERVICES
+from orange_core.literature.http import SERVICES, record_literature_call
 from orange_core.literature.sources.base import SourceSearch
 from orange_core.literature.testing import CorpusSource, FakeLiteratureService
 from orange_core.runtime_api import AgentCall, NeedsInput, QuestionCategory
@@ -562,6 +562,7 @@ class _DemoCorpusSource(CorpusSource):
 
     async def search(self, query: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:
         self.queries.append(query)
+        record_literature_call(self.name)  # stands in for one request to the real service
         terms = [t for t in query.casefold().split() if len(t) > 2]
         visible = self._visible()
         scored = []

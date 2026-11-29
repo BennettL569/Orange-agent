@@ -114,5 +114,12 @@
   "models.catalog.price_note": "Prices are USD per million tokens. Prices of providers billed in CNY are converted estimates.",
   "models.catalog.deprecated": "Deprecated",
   "models.panel.members": "{count, plural, one {# model} other {# models}} from {families, plural, one {# family} other {# families}}",
-  "models.source.demo": "Demo mode (scripted models)"
+  "models.source.demo": "Demo mode (scripted models)",
+  "models.locality.this_machine": "This computer",
+  "models.locality.own_server": "Your server {host}",
+  "models.locality.network_unflagged": "Server on the network (not marked as yours)",
+  "models.locality.remote": "Cloud",
+  "models.self_hosted_issue.stale": "Marked as your server for a different address, so it now counts as a server on the network. Mark it again if this address is yours.",
+  "models.self_hosted_issue.vendor_host": "Marked as your server, but the address belongs to a cloud vendor, so it counts as cloud.",
+  "models.self_hosted_issue.plain_http_public": "Marked as your server, but it is reached over plain http across the internet, so it does not count as yours. Use https, a VPN address or an SSH tunnel."
 }

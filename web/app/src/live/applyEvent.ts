@@ -108,6 +108,11 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
     case 'direction':
       invalidate(qk.direction(ws));
       break;
+    case 'experiment':
+    case 'run':
+      // Imported runs and their marks (point detail page lists the runs of a point).
+      invalidate(qk.runs(ws));
+      break;
     case 'config':
       // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].
       invalidate(qk.config(ws));

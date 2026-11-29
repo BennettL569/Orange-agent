@@ -17,7 +17,12 @@ import type {
   ApiInfo,
   AppConfig,
   AppConfigPatch,
+  BudgetReport,
+  BudgetReportQuery,
   BudgetSummary,
+  ComputeBackend,
+  ComputeBackendsResponse,
+  ComputeCheckReport,
   ConfigPatch,
   ConnectionTestResult,
   Direction,
@@ -30,6 +35,8 @@ import type {
   ModelRouting,
   OpenWorkspaceRequest,
   OrphanedJob,
+  PackRequest,
+  PackResult,
   PointAction,
   PointActionRequest,
   PointListQuery,
@@ -41,7 +48,10 @@ import type {
   Question,
   QuestionStatus,
   ResearchPoint,
+  RunListQuery,
+  RunSummary,
   SaveApiRequest,
+  SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
   StartJobRequest,
@@ -324,6 +334,15 @@ export function createClient(options: ClientOptions = {}) {
     getVenues: (id: WorkspaceId, locale?: string) =>
       request<VenuesResponse>('GET', `${ws(id)}/venues`, { query: { locale } }),
     getBudget: (id: WorkspaceId) => request<BudgetSummary>('GET', `${ws(id)}/budget`),
+    /** Cost baseline: P50 / P90 per point, verification and stage, and the verification target check. */
+    getBudgetReport: (id: WorkspaceId, query: BudgetReportQuery = {}) =>
+      request<BudgetReport>('GET', `${ws(id)}/budget/report`, { query: { job: query.job, since: query.since } }),
+
+    // -- writing packages (orange paper pack) --------------------------------------------------
+    /** Export a writing package; without `out` it goes to the workspace's `papers/packs/`. */
+    exportPack: (id: WorkspaceId, body: PackRequest) => request<PackResult>('POST', `${ws(id)}/papers:pack`, { body }),
+    /** Download URL of a zip package in `papers/packs/` (same-origin; the session cookie authenticates). */
+    packDownloadUrl: (id: WorkspaceId, name: string) => buildUrl(baseUrl, `${ws(id)}/papers/packs/${seg(name)}`),
 
     // -- models, providers, APIs ---------------------------------------------------------------
     listModels: async () => unwrapList(await request<ListResponse<ModelInfo>>('GET', '/models')),
@@ -338,9 +357,31 @@ export function createClient(options: ClientOptions = {}) {
       request<ProviderInfo>('PUT', `/providers/${seg(pid)}/key`, { body }),
     testProvider: (pid: string) =>
       request<ConnectionTestResult>('POST', `/providers/${seg(pid)}/test`, { body: {} }),
+    /** Set or clear "I run this model server myself" (needs the provider's own base_url). */
+    setProviderSelfHosted: (pid: string, selfHosted: boolean) =>
+      request<ProviderInfo>('PUT', `/providers/${seg(pid)}/self_hosted`, { body: { self_hosted: selfHosted } }),
     listApis: async () => unwrapList(await request<ListResponse<ApiInfo>>('GET', '/apis')),
     saveApi: (body: SaveApiRequest) => request<ApiInfo>('POST', '/apis', { body }),
     testApi: (aid: string) => request<ConnectionTestResult>('POST', `/apis/${seg(aid)}/test`, { body: {} }),
+
+    // -- compute servers (orange compute …) -----------------------------------------------------
+    /** `local` first, then the configured servers; with `workspace` the project default is marked. */
+    listComputeBackends: (workspace?: WorkspaceId) =>
+      request<ComputeBackendsResponse>('GET', '/compute/backends', { query: { workspace } }),
+    saveComputeBackend: (id: string, body: SaveComputeBackendRequest) =>
+      request<ComputeBackend>('PUT', `/compute/backends/${seg(id)}`, { body }),
+    removeComputeBackend: (id: string) => request<void>('DELETE', `/compute/backends/${seg(id)}`),
+    /** SSH / local connection check (30 s with the defaults: connect timeout per machine incl. jump hosts + 20 s; at most 620 s); failures are `ok: false`, not errors. */
+    testComputeBackend: (id: string) =>
+      request<ComputeCheckReport>('POST', `/compute/backends/${seg(id)}/test`, { body: {} }),
+
+    // -- runs (imported results; orange run …) --------------------------------------------------
+    listRuns: async (id: WorkspaceId, query: RunListQuery = {}) =>
+      unwrapList(
+        await request<ListResponse<RunSummary>>('GET', `${ws(id)}/runs`, {
+          query: { experiment: query.experiment, point: query.point, mark: query.mark },
+        }),
+      ),
 
     // -- URLs for non-JSON transports (SSE: see sse.ts) ----------------------------------------
     /** AG-UI endpoint for `@ag-ui/client` `HttpAgent`. */

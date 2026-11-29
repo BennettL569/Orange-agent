@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/writing-pack-manifest.schema.json",
+  "$comment": "Generated from orange_core.papers.manifest.PackManifest by scripts/export_schemas.py (version 1). Do not edit by hand.",
+  "$defs": {
+    "ExcludedReference": {
+      "additionalProperties": true,
+      "properties": {
+        "citekey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citekey"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "retracted",
+            "unverified",
+            "not_in_library"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "points": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Points",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "ExcludedReference",
+      "type": "object"
+    },
+    "ExcludedRun": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "reason": {
+          "const": "void",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "title": "ExcludedRun",
+      "type": "object"
+    },
+    "PackFile": {
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "bytes"
+      ],
+      "title": "PackFile",
+      "type": "object"
+    },
+    "PackPoint": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "evidence_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Type"
+        },
+        "verified": {
+          "title": "Verified",
+          "type": "boolean"
+        },
+        "dir": {
+          "title": "Dir",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "title",
+        "status",
+        "verified",
+        "dir"
+      ],
+      "title": "PackPoint",
+      "type": "object"
+    },
+    "PackReferences": {
+      "additionalProperties": true,
+      "properties": {
+        "included": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Included",
+          "type": "array"
+        },
+        "excluded": {
+          "items": {
+            "$ref": "#/$defs/ExcludedReference"
+          },
+          "title": "Excluded",
+          "type": "array"
+        }
+      },
+      "title": "PackReferences",
+      "type": "object"
+    },
+    "PackRuns": {
+      "additionalProperties": true,
+      "properties": {
+        "included": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Included",
+          "type": "array"
+        },
+        "excluded": {
+          "items": {
+            "$ref": "#/$defs/ExcludedRun"
+          },
+          "title": "Excluded",
+          "type": "array"
+        }
+      },
+      "title": "PackRuns",
+      "type": "object"
+    },
+    "PackSkill": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PackSkill",
+      "type": "object"
+    },
+    "PackVenue": {
+      "additionalProperties": true,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "profile_version": {
+          "title": "Profile Version",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "option",
+            "points",
+            "target"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "profile_version",
+        "kind",
+        "name",
+        "source"
+      ],
+      "title": "PackVenue",
+      "type": "object"
+    },
+    "PackWarning": {
+      "additionalProperties": true,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "PackWarning",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "format": {
+      "const": "orange-writing-pack",
+      "default": "orange-writing-pack",
+      "title": "Format",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "orange_version": {
+      "title": "Orange Version",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "workspace_id": {
+      "title": "Workspace Id",
+      "type": "string"
+    },
+    "language": {
+      "title": "Language",
+      "type": "string"
+    },
+    "paper_language": {
+      "title": "Paper Language",
+      "type": "string"
+    },
+    "paper_type": {
+      "enum": [
+        "empirical",
+        "theoretical"
+      ],
+      "title": "Paper Type",
+      "type": "string"
+    },
+    "points": {
+      "items": {
+        "$ref": "#/$defs/PackPoint"
+      },
+      "title": "Points",
+      "type": "array"
+    },
+    "venue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackVenue"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "references": {
+      "$ref": "#/$defs/PackReferences"
+    },
+    "runs": {
+      "$ref": "#/$defs/PackRuns"
+    },
+    "skill": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PackSkill"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "warnings": {
+      "items": {
+        "$ref": "#/$defs/PackWarning"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/PackFile"
+      },
+      "title": "Files",
+      "type": "array"
+    }
+  },
+  "required": [
+    "orange_version",
+    "created_at",
+    "workspace_id",
+    "language",
+    "paper_language",
+    "paper_type",
+    "points"
+  ],
+  "title": "Orange writing package manifest.json",
+  "type": "object"
+}

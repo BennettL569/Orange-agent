@@ -16,6 +16,7 @@ exact snapshot id.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import tomllib
 import uuid
@@ -24,17 +25,28 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from orange_core.clock import utcnow
 from orange_core.errors import ConflictError, NotFoundError, OrangeError
+from orange_core.hosts import (
+    HostValueError,
+    validate_identity_file,
+    validate_jump_host,
+    validate_remote_path,
+    validate_ssh_host,
+    validate_ssh_user,
+)
 from orange_core.runtime_api import ModelRef
 
 __all__ = [
+    "BACKEND_ID_RE",
     "SUPPORTED_SCHEMA_VERSION",
     "ApiConfig",
     "AppConfig",
     "BudgetSection",
+    "ComputeBackendConfig",
+    "ComputeSection",
     "ConfigConflict",
     "ConfigError",
     "ConfigNotFound",
@@ -209,6 +221,9 @@ class BudgetSection(_Section):
     """Default budget of one autonomous exploration window."""
     per_point_verify: float = Field(10.0, ge=0)
     """Default budget for verifying one point."""
+    verify_cost_target: float = Field(5.0, ge=0)
+    """Target for the median (P50) cost of verifying one point, checked by ``orange budget report``
+    (plan M0 P1-4 cost baseline). A target, not a limit: nothing is stopped when it is exceeded."""
     contract_approval_over: float = Field(20.0, ge=0)
     """Experiment contracts estimated above this cost need explicit approval."""
 
@@ -280,11 +295,19 @@ class GitSection(_Section):
     """Hide git concepts in the web UI (snapshots are still taken)."""
 
 
+#: Compute backend ids (``[compute.backends.<id>]``, ``[executors] default``): like provider ids.
+BACKEND_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
 class ExecutorsSection(_Section):
     """``[executors]`` (plan §5.10)."""
 
     default: str = "local"
-    """Executor id used for experiments: ``local`` (v0.1); ``docker``/``ssh`` planned."""
+    """Compute backend for this project's experiments: ``local`` (this computer) or the id of a server
+    defined in the app config under ``[compute.backends.<id>]``. Orange does not run experiments
+    automatically yet; the backend is recorded with imported runs and used once execution exists.
+    Any value written by an older version still loads (``orange compute default`` only writes ids
+    of configured servers); an id that names no server simply matches none."""
 
 
 class ProjectConfig(_Section):
@@ -340,6 +363,28 @@ class ProviderConfig(_Section):
     """Disabled providers are never routed to."""
     preset: str | None = None
     """Built-in preset this provider was created from (``content/catalog``), if any."""
+    self_hosted: bool = False
+    """Set by the user: "I run this model server myself" (a vLLM / Ollama / LM Studio server in the
+    lab or on a cloud machine I control). Only then does ``[privacy] local_models_only`` accept a
+    ``base_url`` that is not on this computer; the data-flow display shows "your server <host>".
+    Requires a ``base_url``."""
+    self_hosted_host: str | None = None
+    """Host the ``self_hosted`` flag was given for (written together with it by ``orange provider
+    self-hosted`` / the settings page). The flag counts only while ``base_url`` still points to this
+    host: a ``base_url`` changed later (``PATCH /config``, a hand edit) is a server on the network
+    again until the user confirms it. Hand-written configs set both keys."""
+
+    @field_validator("self_hosted_host")
+    @classmethod
+    def _host_lower(cls, v: str | None) -> str | None:
+        text = (v or "").strip().strip("[]").lower()
+        return text or None
+
+    @model_validator(mode="after")
+    def _self_hosted_needs_url(self) -> ProviderConfig:
+        if self.self_hosted and not (self.base_url or "").strip():
+            raise ValueError("self_hosted needs a base_url (the address of your server)")
+        return self
 
 
 class ApiConfig(_Section):
@@ -355,6 +400,103 @@ class ApiConfig(_Section):
     """Override of the default endpoint."""
     enabled: bool = True
     """Disabled APIs are never called."""
+
+
+class ComputeBackendConfig(_Section):
+    """``[compute.backends.<id>]`` — a machine that runs computations: a GPU server, a lab
+    workstation, a cloud VM (plan §5.10, D7). Machine-level, like providers.
+
+    Orange never stores passwords or private keys here: SSH authentication uses your SSH agent, your
+    ``~/.ssh/config`` or the key file named by ``identity_file`` (only its path is stored).
+    Plugin kinds may add their own keys (kept as extra keys).
+    """
+
+    kind: str = "ssh"
+    """Backend kind: ``ssh`` (built in) or a kind provided by a plugin (entry point group
+    ``orange.compute_backends``). The built-in ``local`` backend (this computer) needs no entry."""
+    host: str | None = None
+    """Host name, IP address or ``~/.ssh/config`` alias of the server (``ssh`` kind: required)."""
+    user: str | None = None
+    """Remote user name; empty = the user from ``~/.ssh/config`` or your local user name."""
+    port: int | None = Field(None, ge=1, le=65535)
+    """SSH port; empty = 22 or the port from ``~/.ssh/config``."""
+    identity_file: str | None = None
+    """Path of the private key file to use (``ssh -i``). Only the path is stored, never the key."""
+    jump_host: str | None = None
+    """Bastion host(s) to go through (``ssh -J``): ``[user@]host[:port]``, several separated by commas."""
+    remote_workdir: str | None = None
+    """Directory on the server where Orange will place runs once remote execution exists."""
+    connect_timeout_s: int = Field(10, ge=1, le=120)
+    """Seconds to wait for the connection (``ssh -o ConnectTimeout``)."""
+    label: str | None = None
+    """Display name."""
+    notes: str | None = None
+    """Free-form notes (e.g. GPU type, who to ask for access)."""
+
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: str) -> str:
+        if not re.match(r"^[a-z][a-z0-9_-]{0,31}$", v):
+            raise ValueError(f"kind must be lower-case letters, digits, '-', '_', got {v!r}")
+        return v
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str | None) -> str | None:
+        return _host_value(v, validate_ssh_host)
+
+    @field_validator("user")
+    @classmethod
+    def _user(cls, v: str | None) -> str | None:
+        return _host_value(v, validate_ssh_user)
+
+    @field_validator("jump_host")
+    @classmethod
+    def _jump(cls, v: str | None) -> str | None:
+        return _host_value(v, validate_jump_host)
+
+    @field_validator("identity_file")
+    @classmethod
+    def _identity(cls, v: str | None) -> str | None:
+        return _host_value(v, validate_identity_file)
+
+    @field_validator("remote_workdir")
+    @classmethod
+    def _workdir(cls, v: str | None) -> str | None:
+        return _host_value(v, validate_remote_path)
+
+    @model_validator(mode="after")
+    def _ssh_needs_host(self) -> ComputeBackendConfig:
+        if self.kind == "ssh" and not self.host:
+            raise ValueError("an ssh backend needs a host")
+        if self.kind == "local":
+            raise ValueError("'local' is built in (this computer) and cannot be defined in config.toml")
+        return self
+
+
+def _host_value(value: str | None, check: Any) -> str | None:
+    if value is None:
+        return None
+    try:
+        return check(value)
+    except HostValueError as exc:
+        raise ValueError(str(exc)) from None
+
+
+class ComputeSection(_Section):
+    """``[compute]`` — servers that run computations (plan §5.10). Experiments are not run
+    automatically yet; results computed elsewhere are imported with ``orange run import``."""
+
+    backends: dict[str, ComputeBackendConfig] = Field(default_factory=dict)
+    """Backend id → server definition. Ids: lower-case letters, digits, ``-``, ``_``; not ``local``."""
+
+    @field_validator("backends")
+    @classmethod
+    def _ids(cls, v: dict[str, ComputeBackendConfig]) -> dict[str, ComputeBackendConfig]:
+        for backend_id in v:
+            if not BACKEND_ID_RE.match(backend_id) or backend_id == "local":
+                raise ValueError(f"invalid compute backend id {backend_id!r}")
+        return v
 
 
 class ServerSection(_Section):
@@ -384,6 +526,8 @@ class AppConfig(_Section):
     """Provider id → provider configuration."""
     apis: dict[str, ApiConfig] = Field(default_factory=dict)
     """API id → non-model API configuration."""
+    compute: ComputeSection = Field(default_factory=ComputeSection)
+    """Compute servers (GPU servers, lab machines) that can run experiments."""
     server: ServerSection = Field(default_factory=ServerSection)
     """Local API server (``orange serve``)."""
     telemetry: TelemetrySection = Field(default_factory=TelemetrySection)

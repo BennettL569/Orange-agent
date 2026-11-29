@@ -28,7 +28,7 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import project, research, settings, venues
+from orange_cli.commands import compute, papers, project, research, settings, venues
 from orange_cli.state import (
     AppState,
     CliError,
@@ -202,6 +202,7 @@ app.add_typer(research.point_app, name="point")
 app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
 app.add_typer(venues.venue_app, name="venue")
+app.add_typer(papers.paper_app, name="paper")
 # --- settings ----------------------------------------------------------------------------------
 app.add_typer(settings.model_app, name="model")
 app.add_typer(settings.provider_app, name="provider")
@@ -209,6 +210,9 @@ app.add_typer(settings.api_app, name="api")
 app.add_typer(settings.kb_app, name="kb")
 app.add_typer(settings.skill_app, name="skill")
 app.add_typer(settings.budget_app, name="budget")
+# --- compute & runs ----------------------------------------------------------------------------
+app.add_typer(compute.compute_app, name="compute")
+app.add_typer(compute.run_app, name="run")
 
 
 def main() -> None:  # pragma: no cover - console entry point

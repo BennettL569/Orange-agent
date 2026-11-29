@@ -114,5 +114,12 @@
   "models.catalog.price_note": "价格单位为每百万 token 美元；以人民币计费的厂商价格为换算后的估计值。",
   "models.catalog.deprecated": "已弃用",
   "models.panel.members": "{count} 个模型，来自 {families} 个家族",
-  "models.source.demo": "演示模式（脚本模型）"
+  "models.source.demo": "演示模式（脚本模型）",
+  "models.locality.this_machine": "这台电脑",
+  "models.locality.own_server": "你的服务器 {host}",
+  "models.locality.network_unflagged": "网络上的服务器（没有标记为你的）",
+  "models.locality.remote": "云端",
+  "models.self_hosted_issue.stale": "标记为你的服务器时用的是另一个地址，所以现在按网络上的服务器处理。如果这个地址也是你的，请重新标记。",
+  "models.self_hosted_issue.vendor_host": "虽然标记为你的服务器，但这个地址属于云厂商，所以按云端处理。",
+  "models.self_hosted_issue.plain_http_public": "虽然标记为你的服务器，但访问它要经过互联网，而且用的是明文 http，所以不算你自己的服务器。请改用 https、VPN 地址或 SSH 隧道。"
 }

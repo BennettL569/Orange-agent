@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict
 from orange_core.budget.events import (
     EVENT_CHARGED,
     EVENT_LIMIT_SET,
+    EVENT_LITERATURE_USED,
     EVENT_RAISED,
     PROJECT_KEY,
     BudgetScope,
@@ -41,6 +42,8 @@ from orange_core.budget.events import (
     Charge,
     ChargeData,
     LimitState,
+    LiteratureUse,
+    LiteratureUseData,
 )
 from orange_core.errors import BudgetExceeded, ValidationFailed
 from orange_core.events import Actor, Event, NewEvent
@@ -380,7 +383,39 @@ class BudgetService:
         )
         return self.workspace.commit(event)[0]
 
+    def record_literature_use(
+        self, data: LiteratureUseData, *, actor: Actor | None = None, idem: str | None = None
+    ) -> Event | None:
+        """Commit one ``budget.literature_used`` event; nothing is written when nothing was counted."""
+        if not any(v > 0 for v in data.requests.values()) and not any(v > 0 for v in data.cache_hits.values()):
+            return None
+        event = NewEvent(
+            type=EVENT_LITERATURE_USED,
+            actor=actor or Actor.system("literature"),
+            subject=data.job_id or data.point_id,
+            data=data.model_dump(mode="json", exclude_none=True),
+            idem=idem,
+        )
+        written = self.workspace.commit(event)
+        return written[0] if written else None
+
     # --- reports -----------------------------------------------------------------------------------
+    def literature_uses(
+        self, *, job_id: str | None = None, point_id: str | None = None
+    ) -> list[LiteratureUse]:
+        """``budget.literature_used`` entries (oldest first), optionally filtered."""
+        with self._state() as state:
+            return [
+                u
+                for u in state.literature
+                if (job_id is None or u.job_id == job_id) and (point_id is None or u.point_id == point_id)
+            ]
+
+    def point_jobs(self) -> dict[str, str]:
+        """Point id → the job that created it (points created outside a job are absent)."""
+        with self._state() as state:
+            return dict(state.point_jobs)
+
     def charges(self, *, job_id: str | None = None, point_id: str | None = None) -> list[Charge]:
         """Ledger entries (oldest first), optionally filtered."""
         with self._state() as state:

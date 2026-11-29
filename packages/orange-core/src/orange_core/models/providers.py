@@ -53,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orange_core.config import AppConfig, ProviderConfig
 from orange_core.errors import OrangeError, ValidationFailed
+from orange_core.hosts import host_of_url
 from orange_core.models.errors import (
     InvalidProviderId,
     ProviderBaseUrlInvalid,
@@ -62,16 +63,22 @@ from orange_core.models.errors import (
     ProviderKeyMissing,
     ProviderNotConfigured,
     ProviderNotFound,
+    SelfHostedInvalid,
 )
 from orange_core.models.presets import (
     DataPolicy,
     DataPolicyBasis,
+    Locality,
     ProviderPreset,
+    SelfHostedIssue,
     get_preset,
     is_private_host,
     load_presets,
     protocol_for_kind,
     provider_is_local,
+    provider_locality,
+    self_hosted_issue,
+    self_hosted_refusal,
 )
 from orange_core.runtime_api import ApiProtocol, ResolvedProvider
 from orange_core.secrets import InvalidKeyRef, SecretStore, SecretsUnavailable, env_var_name
@@ -83,6 +90,7 @@ __all__ = [
     "ProviderResolverImpl",
     "ProviderStatus",
     "RegionUnavailable",
+    "check_self_hosted",
     "is_local_provider",
     "referencing_roles",
     "validate_base_url",
@@ -122,6 +130,19 @@ class ProviderStatus(BaseModel):
     configured: bool
     """True when ``[providers.<id>]`` exists (False for implicit / available presets)."""
     local: bool = False
+    """Inference stays on this computer or on the user's own server (``local_models_only`` accepts it)."""
+    locality: Locality = "remote"
+    """``this_machine`` / ``own_server`` (flagged ``self_hosted``) / ``remote`` (data-flow display)."""
+    self_hosted: bool = False
+    """The user's flag: "I run this model server myself"."""
+    self_hosted_issue: SelfHostedIssue | None = None
+    """Why a flagged provider does not count as the user's own server: ``stale`` (``base_url`` now
+    points elsewhere than the host the flag was given for), ``vendor_host``, ``plain_http_public``."""
+    can_self_host: bool = False
+    """The flag could be set now (configured, own ``base_url``, not this computer, not a vendor host,
+    not Gemini, not plain http to a public address): settings pages offer "Mark as my server"."""
+    server_host: str | None = None
+    """Host of the user's own server (``locality = own_server``), for "your server <host>"."""
     keyless: bool = False
     key_ref: str | None = None
     key_present: bool = False
@@ -153,11 +174,35 @@ def validate_base_url(url: str, *, allow_http: bool) -> str:
 def is_local_provider(
     provider_id: str, app: AppConfig, presets: Mapping[str, ProviderPreset] | None = None
 ) -> bool:
-    """True if inference stays on this machine / the private network — the same rule as
-    :meth:`ModelCatalog.is_local <orange_core.models.catalog.ModelCatalog.is_local>`
+    """True if inference stays on this computer or on the user's own (``self_hosted``) server — the
+    same rule as :meth:`ModelCatalog.is_local <orange_core.models.catalog.ModelCatalog.is_local>`
     (:func:`~orange_core.models.presets.provider_is_local`)."""
     table = presets if presets is not None else load_presets()
     return provider_is_local(provider_id, app.providers, table)
+
+
+def check_self_hosted(
+    provider_id: str, kind: str, base_url: str | None, presets: Mapping[str, ProviderPreset]
+) -> str:
+    """The host to record in ``self_hosted_host``, or :class:`~orange_core.models.errors.SelfHostedInvalid`
+    unless ``self_hosted`` makes sense: the provider needs its own ``base_url``, must speak an API a
+    self-run server offers (not Gemini), must not point to a cloud vendor's host and must not send
+    prompts over plain ``http`` across the internet
+    (:func:`~orange_core.models.presets.self_hosted_refusal`)."""
+    refusal = self_hosted_refusal(kind, base_url, presets)
+    if refusal is not None:
+        reason, host = refusal
+        details: dict[str, Any] = {"provider": provider_id, "reason": reason}
+        if host:
+            details["host"] = host
+        messages = {
+            "no_base_url": "a self-hosted model server needs its base_url",
+            "kind": "Gemini cannot be self-hosted",
+            "vendor_host": f"{host} is a cloud vendor, not your own server",
+            "plain_http_public": f"{host} would be reached over plain http across the internet",
+        }
+        raise SelfHostedInvalid(messages.get(reason, reason), details=details)
+    return host_of_url(base_url) or ""  # never empty here: no host is refused above
 
 
 def referencing_roles(app: AppConfig, provider_id: str) -> list[str]:
@@ -355,7 +400,14 @@ class ProviderResolverImpl:
             ready = False
             problem = problem or exc.code
         label = cfg.label or (preset.label_for(locale) if preset else provider_id)
-        local = self.is_local(provider_id)
+        locality = provider_locality(provider_id, app.providers, self._presets)
+        local = locality != "remote"
+        can_self_host = (
+            configured
+            and bool(cfg.base_url)
+            and locality != "this_machine"
+            and self_hosted_refusal(cfg.kind, cfg.base_url, self._presets) is None
+        )
         return ProviderStatus(
             id=provider_id,
             label=label,
@@ -369,6 +421,11 @@ class ProviderResolverImpl:
             enabled=cfg.enabled,
             configured=configured,
             local=local,
+            locality=locality,
+            self_hosted=cfg.self_hosted,
+            self_hosted_issue=self_hosted_issue(cfg, self._presets) if locality != "this_machine" else None,
+            can_self_host=can_self_host,
+            server_host=urlparse(cfg.base_url).hostname if locality == "own_server" and cfg.base_url else None,
             keyless=keyless,
             key_ref=key_ref,
             key_present=key_source is not None,
@@ -428,10 +485,12 @@ class ProviderResolverImpl:
         enabled: bool = True,
         headers: Mapping[str, str] | None = None,
         replace: bool = False,
+        self_hosted: bool = False,
     ) -> AppConfig:
         """Add (or with ``replace`` overwrite) ``[providers.<id>]``; store ``api_key`` in the secret store.
 
-        ``provider_id`` defaults to the preset id. Returns the new app config (not saved).
+        ``provider_id`` defaults to the preset id. ``self_hosted`` marks a model server the user runs
+        (checked by :func:`check_self_hosted`). Returns the new app config (not saved).
         """
         pid = provider_id or preset
         if not pid or not PROVIDER_ID_RE.match(pid):
@@ -476,6 +535,7 @@ class ProviderResolverImpl:
             raise ProviderBaseUrlMissing(
                 f"provider {pid!r} needs a base_url (no preset)", details={"provider": pid}
             )
+        self_hosted_host = check_self_hosted(pid, kind, base_url, self._presets) if self_hosted else None
         if api_key is not None and not api_key.strip():
             raise ValidationFailed("the API key is empty", details={"provider": pid, "field": "api_key"})
         ref = key_ref or (pid if (api_key or not keyless) else None)
@@ -496,6 +556,8 @@ class ProviderResolverImpl:
                 label=label,
                 enabled=enabled,
                 preset=preset_obj.id if preset_obj else None,
+                self_hosted=self_hosted,
+                self_hosted_host=self_hosted_host,
                 **extra,
             )
         except ValueError as exc:
@@ -531,6 +593,19 @@ class ProviderResolverImpl:
             if cfg is None:
                 raise ProviderNotFound(f"unknown provider {provider_id!r}", details={"provider": provider_id})
             providers = {**self._app.providers, provider_id: cfg.model_copy(update={"enabled": enabled})}
+            self._app = self._app.model_copy(update={"providers": providers})
+            return self._app
+
+    def set_self_hosted(self, provider_id: str, self_hosted: bool) -> AppConfig:
+        """Set or clear the user's "I run this server myself" flag of a configured provider. Setting
+        it records the current host (``self_hosted_host``): the flag holds only for that host."""
+        with self._lock:
+            cfg = self._app.providers.get(provider_id)
+            if cfg is None:
+                raise ProviderNotFound(f"unknown provider {provider_id!r}", details={"provider": provider_id})
+            host = check_self_hosted(provider_id, cfg.kind, cfg.base_url, self._presets) if self_hosted else None
+            updated = cfg.model_copy(update={"self_hosted": self_hosted, "self_hosted_host": host})
+            providers = {**self._app.providers, provider_id: updated}
             self._app = self._app.model_copy(update={"providers": providers})
             return self._app
 

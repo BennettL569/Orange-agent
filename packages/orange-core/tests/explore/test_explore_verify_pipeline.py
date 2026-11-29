@@ -121,3 +121,28 @@ async def test_scan_without_direction_is_blocked(workspace: Workspace) -> None:
     res = await scan_pipeline(AutoAnswerJobContext(s, job.id), s, ScanParams(job_id=job.id))
     assert res.outcome == "blocked" and res.reason == "direction_missing"
     assert s.jobs.get(job.id).state is JobState.FAILED
+
+
+async def test_standard_depth_still_falls_back_to_reasoning(workspace: Workspace) -> None:
+    """No experiment executor exists (docs/dev/COMPUTE.md): ``standard`` depth verifies by reasoning
+    and records ``mve_fallback_reasoning``; ``quick`` does not add the reason."""
+    s = _services(workspace)
+    s.direction.set_text("Multi-hop question answering", expected_revision=0, actor=Actor.user())
+    reasons: dict[str, str] = {}
+    for depth in ("standard", "quick"):
+        point = s.points.add_user_point(
+            f"Self-consistency voting ({depth})",
+            hypothesis="Voting over 5 samples improves exact match by 2 points on HotpotQA.",
+            method="Sample 5 chains, majority-vote the answer, compare with greedy decoding.",
+            dataset="HotpotQA",
+        )
+        job = s.jobs.create("verify", {"ids": [point.id]}, actor=Actor.user())
+        result = await verify_pipeline(
+            AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[point.id], depth=depth)
+        )
+        assert result.outcome == "done"
+        done = s.points.get(point.id)
+        assert done.evidence_type is not None and done.evidence_type.value == "reasoning"
+        reasons[depth] = " ".join(str(h.reason or "") for h in done.history)
+    assert "mve_fallback_reasoning" in reasons["standard"]
+    assert "mve_fallback_reasoning" not in reasons["quick"]

@@ -14,9 +14,12 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   → inbox*, Model Registry + three-level model routing, read-only web board, `uv tool install`.
 * Selected **node 2** items where cheap: Web pages (board, point detail, inbox, explore panel,
   settings), full en / zh-CN catalogs, tier venue profiles, explore report.
-* Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): MVE experiment runner
-  beyond a local-subprocess `RunSpec` skeleton, writing/LaTeX, review, Docker/SSH executors,
-  Elo tournament, Zotero, Word channel.
+* Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
+  (MVE runner, sandbox, Docker/SSH execution), writing/LaTeX, review, Elo tournament, Zotero, Word
+  channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
+  provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
+  `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model
+  servers as providers.
 
 ## 1. Packages and dependency rules
 
@@ -109,7 +112,7 @@ their own repository (`orange init --no-git`) are skipped; git problems are only
   `expected_revision`; mismatch raises `ConflictError` (HTTP 409).
 * Slice owners: `workspace.*`, `config.*` → foundation; `point.*` → points; `question.*`,
   `assumption.*` → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
-  `report.*` → explore; `venue.*` → venues; `kb.*` → kb.
+  `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments.
 
 ## 5. AgentRuntime contract (`orange_core/runtime_api.py`)
 
@@ -226,6 +229,11 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
+| PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
+| GET `/compute/backends`, PUT/DELETE `/compute/backends/{id}`, POST `…/test` | compute servers (`[compute.backends.<id>]`, never a password or key); the test is an SSH connection check (`docs/dev/COMPUTE.md`) |
+| PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |
+| GET `/workspaces/{ws}/experiments`, GET `…/runs`, GET `…/runs/{rid}` | experiments, run summaries (`?experiment=&point=&mark=`), run detail with `run.json` and ledger entries |
+| POST `/workspaces/{ws}/runs:import`, POST `…/runs/{rid}/mark` | import a results folder (absolute local path, validated; the same files twice → 409 `run.already_imported` unless `allow_duplicate`) / mark `for_paper` / `void` (final) / `none` |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
 | GET `/doctor` | health checks |
 

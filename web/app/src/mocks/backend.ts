@@ -20,6 +20,7 @@ import {
   type PointActionRequest,
   type PointStatus,
   type PointSummary,
+  type ProviderInfo,
   type ProviderKind,
   type ResearchPoint,
   type VenueLevel,
@@ -93,6 +94,10 @@ function createState() {
     routing: clone(fx.routing),
     apis: clone(fx.apis),
     appConfig: clone(fx.appConfig),
+    compute: clone(fx.computeBackends),
+    runs: clone(fx.runs),
+    budgetReport: clone(fx.budgetReport),
+    packs: [] as string[],
     archivedFrom: new Map<string, PointStatus>(),
   };
 }
@@ -466,7 +471,22 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return error(409, 'models.provider_exists', `provider ${b.id} already exists`, { provider: b.id });
       }
       // The key itself is deliberately not stored anywhere in the mock either.
-      const p = { id: b.id, label: b.label ?? b.id, kind: b.kind, base_url: b.base_url ?? null, configured: true, key_present: Boolean(b.api_key), enabled: true, region: b.region ?? null };
+      const loopback = b.base_url ? ['localhost', '127.0.0.1', '[::1]'].includes(new URL(b.base_url).hostname) : false;
+      const thisMachine = b.kind === 'local' && (!b.base_url || loopback);
+      const p: ProviderInfo = {
+        id: b.id,
+        label: b.label ?? b.id,
+        kind: b.kind,
+        base_url: b.base_url ?? null,
+        configured: true,
+        key_present: Boolean(b.api_key),
+        enabled: true,
+        region: b.region ?? null,
+        locality: thisMachine ? 'this_machine' : 'remote',
+        local: thisMachine,
+        // the server's rule, simplified: an own address that is not this computer (and not Gemini)
+        can_self_host: Boolean(b.base_url) && b.kind !== 'gemini' && !thisMachine,
+      };
       state.providers.push(p);
       return json(p, 201);
     }
@@ -492,6 +512,67 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(next);
     }
     if ((m = path.match(/^\/apis\/([^/]+)\/test$/)) && method === 'POST') return json({ ok: true, latency_ms: 180 });
+    if ((m = path.match(/^\/providers\/([^/]+)\/self_hosted$/)) && method === 'PUT') {
+      const p = state.providers.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: decodeURIComponent(m[1]!) });
+      const on = Boolean((body as { self_hosted?: boolean }).self_hosted);
+      const host = p.base_url ? new URL(p.base_url).hostname : null;
+      if (on && !p.can_self_host) {
+        return error(422, 'models.self_hosted_invalid', 'cannot be marked as your own server', { provider: p.id, reason: 'vendor_host', host });
+      }
+      Object.assign(p, { self_hosted: on, self_hosted_issue: null, locality: on ? 'own_server' : 'remote', server_host: on ? host : null, local: on });
+      return json(p);
+    }
+
+    // -- compute servers (no password / key fields; execution is planned) -------------------------
+    if (path === '/compute/backends' && method === 'GET') {
+      return json({ items: state.compute, kinds: [{ kind: 'local', builtin: true, available: true }, { kind: 'ssh', builtin: true, available: true }] });
+    }
+    if ((m = path.match(/^\/compute\/backends\/([^/]+)$/)) && method === 'PUT') {
+      const id = decodeURIComponent(m[1]!);
+      const b = body as Record<string, unknown> & { replace?: boolean };
+      if (id === 'local') return error(422, 'compute.builtin_backend', '“local” is built in.', { backend: id });
+      if (!b.host) return error(422, 'compute.invalid_backend', 'an ssh backend needs a host', { backend: id, field: 'host' });
+      if (state.compute.some((x) => x.id === id) && b.replace === false) {
+        return error(409, 'compute.backend_exists', `a compute server named ${id} already exists`, { backend: id });
+      }
+      const next = {
+        id,
+        kind: 'ssh',
+        label: (b.label as string) ?? null,
+        host: b.host as string,
+        user: (b.user as string) ?? null,
+        port: (b.port as number) ?? null,
+        identity_file: (b.identity_file as string) ?? null,
+        jump_host: (b.jump_host as string) ?? null,
+        remote_workdir: (b.remote_workdir as string) ?? null,
+        builtin: false,
+        configured: true,
+        execution: 'planned' as const,
+        is_default: false,
+      };
+      state.compute = [...state.compute.filter((x) => x.id !== id), next];
+      return json(next);
+    }
+    if ((m = path.match(/^\/compute\/backends\/([^/]+)$/)) && method === 'DELETE') {
+      const id = decodeURIComponent(m[1]!);
+      if (id === 'local') return error(422, 'compute.builtin_backend', '“local” is built in.', { backend: id });
+      state.compute = state.compute.filter((x) => x.id !== id);
+      return new Response(null, { status: 204 });
+    }
+    if ((m = path.match(/^\/compute\/backends\/([^/]+)\/test$/)) && method === 'POST') {
+      const id = decodeURIComponent(m[1]!);
+      const b = state.compute.find((x) => x.id === id);
+      if (!b) return error(404, 'compute.backend_not_found', 'There is no such compute server.', { backend: id });
+      if (b.builtin) {
+        return json({ backend_id: id, kind: 'local', ok: true, reachable: true, latency_ms: 3, os: 'Darwin', arch: 'arm64', python: '3.12.7', cpus: 12, memory_gb: 36, gpus: [{ name: 'Apple M3 Pro GPU', vendor: 'apple', memory_mb: null }], warnings: [], details: {} });
+      }
+      if (b.host?.startsWith('new-')) {
+        const target = b.user ? `${b.user}@${b.host}` : b.host;
+        return json({ backend_id: id, kind: 'ssh', ok: false, reachable: false, code: 'compute.ssh_host_key_unknown', details: { backend: id, host: b.host, target, ssh_command: `ssh ${target}` } });
+      }
+      return json({ backend_id: id, kind: 'ssh', ok: true, reachable: true, latency_ms: 85, os: 'Linux', arch: 'x86_64', python: '3.11.9', cpus: 64, memory_gb: 503.5, gpus: [{ name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }, { name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }], warnings: [], details: {} });
+    }
 
     if (!path.startsWith(ws)) {
       if (path.startsWith('/workspaces/')) return error(404, 'workspace.not_found', 'No Orange workspace was found there.');
@@ -540,8 +621,50 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       emit('direction.subdirections_selected', null, { selected: b.selected }, WEB_USER);
       return json(state.direction);
     }
+    if (sub === '/runs' && method === 'GET') {
+      const point = query.get('point');
+      const mark = query.get('mark');
+      const experiment = query.get('experiment');
+      return json({
+        items: state.runs.filter((r) => (!point || r.point_id === point) && (!mark || r.mark === mark) && (!experiment || r.experiment_id === experiment)),
+      });
+    }
     if (sub === '/venues' && method === 'GET') return json(state.venues);
     if (sub === '/budget' && method === 'GET') return json(state.budget);
+    if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);
+    if (sub === '/papers:pack' && method === 'POST') {
+      const b = body as { points: string[]; zip?: boolean };
+      const unknown = b.points.find((id) => !state.points.some((p) => p.id === id));
+      if (unknown) return error(404, 'point.not_found', `research point ${unknown} does not exist`, { point_id: unknown });
+      const name = `writing-pack-${b.points.join('-')}-20261128-120000${b.zip ? '.zip' : ''}`;
+      state.packs.push(name);
+      const warnings = b.points
+        .map((id) => state.points.find((p) => p.id === id)!)
+        .filter((p) => !['verified', 'selected', 'in_progress', 'completed'].includes(p.status))
+        .map((p) => ({ code: 'point_not_verified', point_id: p.id, detail: p.status }));
+      return json(
+        {
+          name,
+          path: `/Users/demo/projects/neural-operators/papers/packs/${name}`,
+          relative_path: `papers/packs/${name}`,
+          zip: Boolean(b.zip),
+          files: 12,
+          bytes: 24576,
+          in_workspace: true,
+          download: b.zip ? `/api${ws}/papers/packs/${name}` : undefined,
+          manifest: {
+            format: 'orange-writing-pack',
+            version: 1,
+            points: b.points.map((id) => ({ id, revision: 1, verified: !warnings.some((w) => w.point_id === id) })),
+            venue: { id: 'tier/ccf-a-ai-ml-conf', name: 'CCF-A AI/ML conferences' },
+            references: { included: ['li2021fourier', 'lu2021learning'], excluded: [] },
+            runs: { included: state.runs.filter((r) => b.points.includes(r.point_id ?? '') && r.mark !== 'void').map((r) => r.id), excluded: [] },
+          },
+          warnings,
+        },
+        201,
+      );
+    }
 
     if (sub === '/points' && method === 'GET') {
       const archived = query.get('archived') === 'true';

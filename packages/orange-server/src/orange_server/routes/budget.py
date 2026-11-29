@@ -1,10 +1,18 @@
-"""``GET /workspaces/{ws}/budget`` (+ ``POST …/budget/raise``)."""
+"""``GET /workspaces/{ws}/budget`` (+ ``POST …/budget/raise``, ``GET …/budget/report``).
+
+``GET …/budget/report?job=&since=`` is the cost baseline of plan M0 P1-4
+(:func:`orange_core.budget.report.build_report`): P50 / P90 of tokens, cost and literature requests
+per point, per verification and per stage, and the check of the median verification cost against
+``[budget] verify_cost_target``. ``since`` is a UTC date (``YYYY-MM-DD``).
+"""
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Query
+from orange_core.budget.report import build_report
 from orange_core.errors import ConflictError
 from pydantic import BaseModel, Field
 
@@ -78,6 +86,16 @@ class RaiseRequest(BaseModel):
 @router.get("/workspaces/{ws}/budget")
 def get_budget(ow: WorkspaceDep) -> dict[str, Any]:
     return budget_summary(ow)
+
+
+@router.get("/workspaces/{ws}/budget/report")
+def get_budget_report(
+    ow: WorkspaceDep,
+    job: Annotated[str | None, Query(max_length=16, description="Only this job (J0001)")] = None,
+    since: Annotated[date | None, Query(description="Only calls on or after this UTC date")] = None,
+) -> dict[str, Any]:
+    """Cost baseline (plan P1-4): per point / verification / stage P50 and P90, target check."""
+    return build_report(ow.budget, job_id=job or None, since=since).model_dump(mode="json")
 
 
 def _job_or_none(ow: OpenWorkspace, job_id: str) -> Any:

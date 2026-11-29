@@ -34,6 +34,7 @@ __all__ = [
     "RoleUnset",
     "RoleWithoutModel",
     "RoutingError",
+    "SelfHostedInvalid",
 ]
 
 
@@ -145,3 +146,10 @@ class ProviderExists(ConflictError):
 
 class ProviderNotFound(NotFoundError):
     code = "models.provider_not_found"
+
+
+class SelfHostedInvalid(ValidationFailed):
+    """A provider cannot be flagged ``self_hosted`` (``details.reason``: ``no_base_url`` / ``kind`` /
+    ``vendor_host``)."""
+
+    code = "models.self_hosted_invalid"

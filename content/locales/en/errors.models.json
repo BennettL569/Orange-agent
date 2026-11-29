@@ -9,7 +9,7 @@
   "errors.models.panel_too_small": "The panel “{panel}” has {size, plural, one {# model} other {# models}}; it needs at least {min_size}.",
   "errors.models.panel_single_family": "The panel “{panel}” uses {family_count, plural, =0 {no known model family} one {only # model family} other {# model families}}; it needs at least {min_families}.",
   "errors.models.same_family": "“{role}” must not use the same model family ({family}) as “{other_role}”. Choose a model from another family.",
-  "errors.models.local_only": "This project allows only local models, but “{role}” is set to {model}.",
+  "errors.models.local_only": "This project allows only local models, but “{role}” is set to {model}.{hint, select, self_hosted { If “{provider}” is a model server you run yourself, mark it as yours with “orange provider self-hosted {provider}” (in the web app: Settings → Model providers).} other {}}",
   "errors.models.provider_not_configured": "The model provider “{provider}” is not set up. Add it with: {command}",
   "errors.models.provider_disabled": "The model provider “{provider}” is turned off.",
   "errors.models.key_missing": "No API key is stored for “{provider}”. Add the key in the settings, or set the environment variable {env}.",
@@ -20,5 +20,6 @@
   "errors.models.provider_exists": "A provider named “{provider}” already exists.",
   "errors.models.provider_not_found": "There is no provider named “{provider}”.",
   "errors.models.invalid_base_url": "“{base_url}” is not a usable API address. Use an https address (plain http only for local servers).",
-  "errors.models.region_unavailable": "The provider “{provider}” has no endpoint for the region “{region}”."
+  "errors.models.region_unavailable": "The provider “{provider}” has no endpoint for the region “{region}”.",
+  "errors.models.self_hosted_invalid": "{reason, select, no_base_url {“{provider}” can only be marked as your own server when it has an address (base_url).} kind {Gemini cannot be self-hosted, so “{provider}” cannot be marked as your own server.} vendor_host {{host} belongs to a cloud vendor, so “{provider}” cannot be marked as your own server.} plain_http_public {{host} would be reached over plain http across the internet, so your prompts would travel unencrypted. Use https, an address on your VPN, or an SSH tunnel (base_url http://127.0.0.1:…), then mark “{provider}” as your own server.} other {“{provider}” cannot be marked as your own server.}}"
 }

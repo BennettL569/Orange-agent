@@ -1,0 +1,74 @@
+"""``scripts/cost_baseline.py`` (plan M0 P1-4) with the demo runtime: an exploration on a scratch
+workspace, the report under the results folder, and the stop rules."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "cost_baseline.py"
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("cost_baseline", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["cost_baseline"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def script() -> ModuleType:
+    return _load()
+
+
+def test_demo_run_writes_the_report(script: ModuleType, tmp_path: Path) -> None:
+    out = asyncio.run(
+        script.run_baseline(
+            runtime="demo",
+            points=5,
+            directions=["Retrieval-augmented generation", "Surrogate models for finite-element simulation"],
+            rounds=1,
+            max_jobs=3,
+            out_dir=tmp_path,
+        )
+    )
+    run_dir = out["dir"]
+    assert run_dir.parent == tmp_path and run_dir.name.startswith("cost-baseline-")
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert run["runtime"]["kind"] == "demo" and run["points"] >= 5 and run["stopped"] == "points_reached"
+    assert report["version"] == 1 and report["totals"]["calls"] > 0
+    assert report["per_point"]["units"] == run["points"]
+    assert report["per_verification"]["units"] >= 1
+    assert report["per_verification"]["cost"]["p50"] is not None
+    assert report["target"]["status"] == "pass"  # demo prices are tiny
+    assert report["totals"]["literature"]["openalex"] > 0
+    assert {"verify", "screen", "scan"} <= {s["stage"] for s in report["stages"]}
+    md = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "# Cost baseline (demo runtime)" in md and "per_verification" in md and "only check the tooling" in md
+
+
+def test_stops_when_no_new_points(script: ModuleType, tmp_path: Path) -> None:
+    out = asyncio.run(
+        script.run_baseline(
+            runtime="demo", points=500, directions=["Graph transfer"], rounds=1, max_jobs=6, out_dir=tmp_path
+        )
+    )
+    run = out["run"]
+    assert run["stopped"] == "no_new_points" and len(run["jobs"]) < 6
+    assert run["jobs"][-1]["points_added"] == []
+
+
+def test_main_exit_codes(script: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert script.main(["--points", "2", "--rounds", "1", "--max-jobs", "1", "--out", str(tmp_path)]) == 0
+    assert len(list(tmp_path.glob("cost-baseline-*/report.json"))) == 1
+    # no provider configured in the isolated ORANGE_HOME: the real runtime is unavailable
+    assert script.main(["--runtime", "real", "--out", str(tmp_path / "real")]) == 2

@@ -1,0 +1,8 @@
+{
+  "errors.papers.no_points": "Name at least one research point for the writing package.",
+  "errors.papers.too_many_points": "A writing package takes at most {max} research points.",
+  "errors.papers.destination_invalid": "This destination cannot be used ({reason, select, not_absolute {give an absolute path} parent_missing {its folder does not exist} internal {it is inside Orange's internal folders} other {{reason}}}).",
+  "errors.papers.destination_exists": "{path} already exists. Orange does not overwrite it: choose another path or remove it first.",
+  "errors.papers.write_failed": "The writing package could not be written ({reason, select, no_space {the disk is full} other {the folder is not writable}}). Nothing was left behind.",
+  "errors.papers.pack_not_found": "There is no writing package named {name}."
+}

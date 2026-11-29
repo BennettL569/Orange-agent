@@ -32,6 +32,10 @@
 * **OpenAlex credit accounting** from the ``x-ratelimit-*`` headers, persisted per UTC day and account
   (``anonymous`` / ``key``) in ``~/.orange/cache/openalex_usage.json``; requests whose expected cost
   exceeds the known remaining credits are refused locally (:class:`CreditsExhausted`).
+* **Call counting** for cost reports (plan P1-4): inside :func:`count_literature_calls` every request
+  sent over the network (each retry included) and every cache hit is counted per service in a
+  :class:`LiteratureCalls`. Nothing is logged or stored here; the explore pipelines turn the counts of
+  one lookup step into a single ``budget.literature_used`` event.
 """
 
 from __future__ import annotations
@@ -85,11 +89,14 @@ __all__ = [
     "OpenAlexUsageStore",
     "RateLimiter",
     "RateLimiterRegistry",
+    "LiteratureCalls",
     "cache_key",
+    "count_literature_calls",
     "default_cache_dir",
     "global_rate_limiters",
     "offline_scope",
     "parse_retry_after",
+    "record_literature_call",
     "user_agent",
 ]
 
@@ -153,6 +160,69 @@ def offline_scope(enabled: bool = True) -> Iterator[None]:
         yield
     finally:
         _FORCE_OFFLINE.reset(token)
+
+
+# ============================================================================================
+# call counting
+# ============================================================================================
+
+
+@dataclass
+class LiteratureCalls:
+    """Literature requests counted inside one :func:`count_literature_calls` block.
+
+    ``requests`` = requests sent over the network per service (every retry counts: each one uses the
+    service's rate limit or credits); ``cache_hits`` = answers served from the HTTP cache (free).
+    Offline connectors over a fixed corpus (demo mode, tests) count their lookups as ``requests``.
+    """
+
+    requests: dict[str, int] = field(default_factory=dict)
+    cache_hits: dict[str, int] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def add(self, service: str, *, cached: bool = False) -> None:
+        with self._lock:
+            table = self.cache_hits if cached else self.requests
+            table[service] = table.get(service, 0) + 1
+
+    @property
+    def total_requests(self) -> int:
+        return sum(self.requests.values())
+
+    @property
+    def empty(self) -> bool:
+        return not self.requests and not self.cache_hits
+
+    def as_json(self) -> dict[str, dict[str, int]]:
+        """``{"requests": {service: n}, "cache_hits": {service: n}}`` with sorted keys."""
+        with self._lock:
+            return {
+                "requests": dict(sorted(self.requests.items())),
+                "cache_hits": dict(sorted(self.cache_hits.items())),
+            }
+
+
+_METERS: ContextVar[tuple[LiteratureCalls, ...]] = ContextVar("orange_literature_meters", default=())
+
+
+@contextmanager
+def count_literature_calls() -> Iterator[LiteratureCalls]:
+    """Count the literature requests made inside the block (and in tasks started from it).
+
+    Blocks nest: a request is counted by every active block. The counter is a plain object, so
+    concurrent tasks started inside the block (``asyncio.gather``) add to the same counts."""
+    meter = LiteratureCalls()
+    token = _METERS.set((*_METERS.get(), meter))
+    try:
+        yield meter
+    finally:
+        _METERS.reset(token)
+
+
+def record_literature_call(service: str, *, cached: bool = False) -> None:
+    """Count one request (or cache hit) of ``service`` in every active :func:`count_literature_calls`."""
+    for meter in _METERS.get():
+        meter.add(service, cached=cached)
 
 
 # ============================================================================================
@@ -746,6 +816,7 @@ class LiteratureHttp:
             hit = self.cache.get(key, allow_stale=offline, max_age=max_age)
             if hit is not None:
                 log.debug("literature cache hit: %s", shown)
+                record_literature_call(service, cached=True)
                 return hit
         if offline:
             raise OfflineCacheMiss(
@@ -805,6 +876,7 @@ class LiteratureHttp:
         extra: dict[str, Any] = {"timeout": request_timeout} if request_timeout is not None else {}
         while True:
             await limiter.acquire(self._sleep)
+            record_literature_call(service)
             try:
                 log.debug("literature request %s %s", method, shown)
                 resp = await self.client.request(method, url, params=params, headers=headers, **extra)

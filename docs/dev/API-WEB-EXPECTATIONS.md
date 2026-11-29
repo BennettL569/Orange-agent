@@ -23,6 +23,9 @@ The server must match this exactly (it extends docs/dev/ARCHITECTURE.md §7). Th
 | `GET /models`, `GET/PUT /models/routing` | PUT `{scope, workspace?, roles: {role: model\|null}}` |
 | `GET/POST /providers`, **`PUT /providers/{id}/key`**, `POST /providers/{id}/test` | key upsert `{api_key}` → ProviderInfo with `key_present: true`; works for presets; key never echoed |
 | `GET/POST /apis`, `POST /apis/{id}/test` | `{id, kind, api_key?, mailto?}` |
+| `POST /providers` `{…, self_hosted?}`, `PUT /providers/{id}/self_hosted` | ProviderInfo also carries `locality` (`this_machine` / `own_server` / `remote`), `self_hosted`, `self_hosted_issue` (`stale` / `vendor_host` / `plain_http_public`: a flag that does not count), `can_self_host` (show the "Mark as my server" button; also for preset-based providers), `server_host` (Settings → providers shows "Your server <host>") |
+| `GET /compute/backends?workspace=`, `PUT/DELETE /compute/backends/{id}`, `POST /compute/backends/{id}/test` | Settings → Compute servers: `{items: [ComputeBackend], kinds, default?}`; PUT `{kind, host, user?, port?, identity_file?, jump_host?, remote_workdir?, label?, notes?, replace}` (no password field; unknown fields → 422); test → CheckReport `{ok, latency_ms, os, arch, python, cpus, memory_gb, gpus, code?, details, warnings}` (failures are `ok: false`, rendered with `errors.<code>` + `details`) |
+| `GET …/runs?point=` | point detail → Runs (read-only): `{items: [RunSummary]}` with `mark`, `provenance`, `missing_provenance`, `metrics`, `citable` (see docs/dev/COMPUTE.md) |
 | `GET …/events?since=` | named frames `id: <seq>` / `event: <type>`. Seq must be contiguous: any gap makes the UI refetch everything. Please also send the type inside the data (or unnamed frames) so new types aren't silently dropped |
 | `POST …/chat` (AG-UI) | must return HTTP 401 when the session expires; approvals as interrupts with ids `int-<toolCallId>` and payload `{approved, reason?}` |
 

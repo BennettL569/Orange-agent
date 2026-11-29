@@ -11,12 +11,14 @@ import type {
   JobKind,
   JobState,
   OrangeClient,
+  PackRequest,
   PointAction,
   PointActionRequest,
   PutRoutingRequest,
   QuestionStatus,
   ResearchPoint,
   SaveApiRequest,
+  SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
   StartJobRequest,
   WorkspaceId,
@@ -86,6 +88,18 @@ export const useBudget = (ws: WorkspaceId) => {
   return useQuery({ queryKey: qk.budget(ws), queryFn: () => client.getBudget(ws) });
 };
 
+/** Cost baseline of the whole project (`orange budget report`). */
+export const useBudgetReport = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.budgetReport(ws), queryFn: () => client.getBudgetReport(ws) });
+};
+
+/** Export a writing package to the workspace's `papers/packs/` (`orange paper pack`). */
+export const useExportPack = (ws: WorkspaceId) => {
+  const client = useClient();
+  return useMutation({ mutationFn: (body: PackRequest) => client.exportPack(ws, body) });
+};
+
 /** Venue / tier profiles + configured targets; profile names in the current UI language. */
 export const useVenues = (ws: WorkspaceId) => {
   const client = useClient();
@@ -117,6 +131,18 @@ export const useProviders = () => {
 export const useApis = () => {
   const client = useClient();
   return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis() });
+};
+
+/** Compute servers; with `ws` the project's default backend is marked. */
+export const useComputeBackends = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.compute(ws), queryFn: () => client.listComputeBackends(ws || undefined) });
+};
+
+/** Runs (imported results) of a workspace, optionally of one research point. Read-only in the web UI. */
+export const useRuns = (ws: WorkspaceId, point?: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.runList(ws, point), queryFn: () => client.listRuns(ws, { point }) });
 };
 
 // -- mutations ----------------------------------------------------------------------------------
@@ -325,6 +351,41 @@ export const useSaveApi = () => {
     mutationFn: (v: { body: Omit<SaveApiRequest, 'api_key'>; key?: OneTimeSecret }) =>
       client.saveApi({ ...v.body, api_key: v.key?.take() }),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.apis() }),
+  });
+};
+
+export const useSaveComputeBackend = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; body: SaveComputeBackendRequest }) => client.saveComputeBackend(v.id, v.body),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['compute'] }),
+  });
+};
+
+export const useRemoveComputeBackend = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => client.removeComputeBackend(id),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['compute'] }),
+  });
+};
+
+export const useTestComputeBackend = () => {
+  const client = useClient();
+  return useMutation({ mutationFn: (id: string) => client.testComputeBackend(id) });
+};
+
+export const useSetProviderSelfHosted = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; selfHosted: boolean }) => client.setProviderSelfHosted(v.id, v.selfHosted),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+    },
   });
 };
 

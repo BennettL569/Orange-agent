@@ -31,7 +31,14 @@ from orange_core.literature.errors import (
     SourceUnavailable,
     VerificationMismatch,
 )
-from orange_core.literature.http import LiteratureHttp, OpenAlexDayUsage, RateLimiterRegistry, offline_scope
+from orange_core.literature.http import (
+    LiteratureCalls,
+    LiteratureHttp,
+    OpenAlexDayUsage,
+    RateLimiterRegistry,
+    count_literature_calls,
+    offline_scope,
+)
 from orange_core.literature.identifiers import (
     KeyScheme,
     canonical_key,
@@ -90,6 +97,7 @@ __all__ = [
     "LibraryInvalid",
     "LiteratureConfig",
     "LiteratureError",
+    "LiteratureCalls",
     "LiteratureHttp",
     "LiteratureService",
     "LiteratureSettings",
@@ -118,6 +126,7 @@ __all__ = [
     "build_queries",
     "canonical_key",
     "cheap_novelty_candidates",
+    "count_literature_calls",
     "check_candidate",
     "citekey_base",
     "extract_keywords",

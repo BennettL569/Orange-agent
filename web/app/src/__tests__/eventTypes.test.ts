@@ -20,6 +20,7 @@ const REGISTRIES = [
   'explore/events.py',
   'venues/events.py',
   'kb/events.py',
+  'experiments/events.py',
 ];
 
 /** Event types declared by core: module constants in the registries plus the foundation reducers. */

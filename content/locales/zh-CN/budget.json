@@ -34,5 +34,9 @@
   "budget.event.charged": "{role} 调用了 {model}",
   "budget.event.limit_set": "预算设为 {amount, number} {currency}",
   "budget.event.limit_cleared": "已取消预算上限",
-  "budget.event.raised": "预算追加 {amount, number} {currency}"
+  "budget.event.raised": "预算追加 {amount, number} {currency}",
+  "budget.report.note.no_data": "这个范围内还没有任何花费。",
+  "budget.report.note.unknown_prices": "有些调用的价格未知，按 0 计入，所以费用偏低。",
+  "budget.report.note.estimated_prices": "有些价格是按模型目录估算的（服务商没有返回价格）。",
+  "budget.report.note.no_literature_counts": "这些调用没有统计文献请求次数（来自旧版 Orange），文献相关的数字缺失。"
 }

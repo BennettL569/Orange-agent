@@ -204,17 +204,61 @@ def test_local_only_project(catalog: ModelCatalog) -> None:
     p = project_cfg(local_only=True, roles={"explorer": DS})
     with pytest.raises(LocalOnlyViolation) as exc:
         resolve_role("explorer", app=app_cfg(), project=p, catalog=catalog)
-    assert exc.value.details == {"role": "explorer", "model": DS}
+    assert exc.value.details == {"role": "explorer", "model": DS, "provider": "deepseek", "hint": "none"}
     p2 = project_cfg(
         local_only=True, roles={"explorer": LOCAL_QWEN}, fallbacks={"explorer": [DS, LOCAL_LLAMA]}
     )
     plan = resolve_role("explorer", app=app_cfg(), project=p2, catalog=catalog)
     assert [m.ref for m in plan.fallbacks] == [LOCAL_LLAMA]
     assert [w.code for w in plan.warnings] == ["models.warning.local_only_dropped"]
-    # custom kind=local provider counts as local
-    a = AppConfig(providers={"lab": ProviderConfig(kind="local", base_url="http://10.1.2.3:8000/v1")})
+    # a model server on the network is accepted only when the user flagged it as their own
     p3 = project_cfg(local_only=True, roles={"explorer": "lab:qwen3-32b"})
+    unflagged = AppConfig(providers={"lab": ProviderConfig(kind="local", base_url="http://10.1.2.3:8000/v1")})
+    with pytest.raises(LocalOnlyViolation) as exc:
+        resolve_role("explorer", app=unflagged, project=p3, catalog=catalog)
+    # the refusal says how to mark the server as the user's own
+    assert exc.value.details["hint"] == "self_hosted" and exc.value.details["provider"] == "lab"
+    a = AppConfig(
+        providers={
+            "lab": ProviderConfig(
+                kind="local", base_url="http://10.1.2.3:8000/v1", self_hosted=True, self_hosted_host="10.1.2.3"
+            )
+        }
+    )
     assert resolve_role("explorer", app=a, project=p3, catalog=catalog).primary.ref == "lab:qwen3-32b"  # type: ignore[union-attr]
+    # … also a cloud VM the user runs, reached over https with an OpenAI-compatible API
+    vm = AppConfig(
+        providers={
+            "vm": ProviderConfig(
+                kind="openai-compatible",
+                base_url="https://llm.my-lab.org/v1",
+                self_hosted=True,
+                self_hosted_host="llm.my-lab.org",
+            )
+        }
+    )
+    p4 = project_cfg(local_only=True, roles={"explorer": "vm:qwen3-32b"})
+    assert resolve_role("explorer", app=vm, project=p4, catalog=catalog).primary.ref == "vm:qwen3-32b"  # type: ignore[union-attr]
+    # repointed to a third-party cloud API (PATCH /config, a hand edit): refused, no self-hosted hint
+    # for a plain-http public address either
+    groq = vm.model_copy(
+        update={
+            "providers": {
+                "vm": vm.providers["vm"].model_copy(update={"base_url": "https://api.groq.com/openai/v1"})
+            }
+        }
+    )
+    with pytest.raises(LocalOnlyViolation) as exc:
+        resolve_role("explorer", app=groq, project=p4, catalog=catalog)
+    assert exc.value.details["hint"] == "self_hosted"  # groq is not a preset: the user may confirm it
+    public = AppConfig(providers={"vm": ProviderConfig(kind="local", base_url="http://8.8.8.8:8000/v1")})
+    with pytest.raises(LocalOnlyViolation) as exc:
+        resolve_role("explorer", app=public, project=p4, catalog=catalog)
+    assert exc.value.details["hint"] == "none"
+    # a loopback URL (e.g. an `ssh -L` tunnel) is this computer
+    tunnel = AppConfig(providers={"t": ProviderConfig(kind="local", base_url="http://127.0.0.1:8000/v1")})
+    p5 = project_cfg(local_only=True, roles={"explorer": "t:qwen3-32b"})
+    assert resolve_role("explorer", app=tunnel, project=p5, catalog=catalog).primary.ref == "t:qwen3-32b"  # type: ignore[union-attr]
 
 
 # --- panels ---------------------------------------------------------------------------------------------

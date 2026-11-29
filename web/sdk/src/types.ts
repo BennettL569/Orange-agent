@@ -603,6 +603,8 @@ export interface ProjectConfig {
     project_limit: number | null;
     explore_window: number;
     per_point_verify: number;
+    /** Target for the median cost of verifying one point (cost baseline, plan P1-4). */
+    verify_cost_target?: number;
     contract_approval_over: number;
   };
   points?: { verify_mode: 'auto' | 'manual'; verify_depth: ExploreDepth; ask_policy: 'balanced' | 'strict' };
@@ -668,6 +670,16 @@ export interface RoleRouting {
 
 export type ProviderKind = 'openai-compatible' | 'anthropic-compatible' | 'gemini' | 'local';
 
+/** Where a provider's inference happens (data-flow display; `[privacy] local_models_only` accepts the first two). */
+export type ProviderLocality = 'this_machine' | 'own_server' | 'remote';
+
+/**
+ * Why a provider flagged `self_hosted` does not count as the user's own server: `stale` (its address
+ * changed since it was marked), `vendor_host` (a cloud vendor's address), `plain_http_public`
+ * (plain http across the internet).
+ */
+export type SelfHostedIssue = 'stale' | 'vendor_host' | 'plain_http_public';
+
 export interface ProviderInfo {
   id: string;
   label: string;
@@ -680,6 +692,17 @@ export interface ProviderInfo {
   enabled: boolean;
   region: 'cn' | 'intl' | null;
   preset?: string | null;
+  /** Inference stays on this computer or on the user's own (self-hosted) server. */
+  local?: boolean;
+  locality?: ProviderLocality;
+  /** The user's flag "I run this model server myself". */
+  self_hosted?: boolean;
+  /** Set when the flag is on but does not count (see `SelfHostedIssue`). */
+  self_hosted_issue?: SelfHostedIssue | null;
+  /** The flag can be set now (server-side rule: own address, not this computer, not a vendor, not public http). */
+  can_self_host?: boolean;
+  /** Host of the user's own server ("your server <host>"), when `locality = own_server`. */
+  server_host?: string | null;
 }
 
 export interface ModelRouting {
@@ -722,6 +745,226 @@ export interface AddProviderRequest {
   region?: 'cn' | 'intl';
   /** Sent once; stored in the OS keyring by the server; never echoed back. */
   api_key?: string;
+  /** "I run this model server myself" (lab or cloud machine). */
+  self_hosted?: boolean;
+}
+
+// -- compute servers (GET/PUT/DELETE /compute/backends, POST …/test) ----------------------------
+
+/** A compute server (`[compute.backends.<id>]`) or `local` (this computer). Never carries a secret. */
+export interface ComputeBackend {
+  id: string;
+  /** `local` | `ssh` | a plugin kind. */
+  kind: string;
+  label?: string | null;
+  host?: string | null;
+  user?: string | null;
+  port?: number | null;
+  identity_file?: string | null;
+  jump_host?: string | null;
+  remote_workdir?: string | null;
+  connect_timeout_s?: number | null;
+  notes?: string | null;
+  builtin: boolean;
+  configured: boolean;
+  kind_available?: boolean;
+  /** `planned`: Orange does not run experiments there yet (results are imported). */
+  execution: 'planned' | 'available';
+  /** The project's `[executors] default` (only when listed with a workspace). */
+  is_default: boolean;
+}
+
+export interface ComputeBackendsResponse {
+  items: ComputeBackend[];
+  kinds?: { kind: string; builtin: boolean; available: boolean; source?: string | null; error?: string | null }[];
+  default?: string;
+}
+
+/** Body of PUT /compute/backends/{id}. There is deliberately no password or key field. */
+export interface SaveComputeBackendRequest {
+  kind?: string;
+  host?: string | null;
+  user?: string | null;
+  port?: number | null;
+  identity_file?: string | null;
+  jump_host?: string | null;
+  remote_workdir?: string | null;
+  label?: string | null;
+  notes?: string | null;
+  replace?: boolean;
+}
+
+export interface GpuInfo {
+  name: string;
+  vendor?: string;
+  memory_mb?: number | null;
+}
+
+/** Result of POST /compute/backends/{id}/test (connection problems are `ok: false` + `code`). */
+export interface ComputeCheckReport {
+  backend_id: string;
+  kind: string;
+  ok: boolean;
+  reachable: boolean;
+  latency_ms?: number | null;
+  os?: string | null;
+  arch?: string | null;
+  python?: string | null;
+  cpus?: number | null;
+  memory_gb?: number | null;
+  gpus?: GpuInfo[];
+  /** Message key `errors.<code>`, formatted with `details`. */
+  code?: string | null;
+  message?: string | null;
+  details?: Record<string, unknown>;
+  /** `compute.warning.<key>`. */
+  warnings?: string[];
+}
+
+// -- experiments and runs (GET …/experiments, …/runs) ------------------------------------------
+
+export type RunMark = 'none' | 'for_paper' | 'void';
+
+export interface RunSummary {
+  id: string;
+  experiment_id: string;
+  point_id?: string | null;
+  dir: string;
+  origin: 'import' | 'executor';
+  status: string;
+  exit_code?: number | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  backend_id?: string | null;
+  backend_host?: string | null;
+  /** `partial`: some provenance fields are missing (`missing_provenance`). */
+  provenance: 'complete' | 'partial';
+  missing_provenance: string[];
+  seeds: Record<string, number>;
+  labels: Record<string, string>;
+  metrics: Record<string, number>;
+  ledger_count: number;
+  /** Fingerprint of the imported files (a second import of the same files is refused unless allowed). */
+  content_sha256?: string | null;
+  mark: RunMark;
+  mark_reason?: string | null;
+  imported_at?: string | null;
+  revision: number;
+  /** False for void runs: their numbers can never be cited. */
+  citable: boolean;
+}
+
+export interface RunListQuery {
+  experiment?: string;
+  point?: string;
+  mark?: RunMark;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cost baseline (GET /workspaces/{ws}/budget/report, plan M0 P1-4)
+// ---------------------------------------------------------------------------------------------
+
+/** P50 / P90 (linear interpolation between ranks), mean, max and total over the units of a group. */
+export interface Distribution {
+  n: number;
+  p50: number | null;
+  p90: number | null;
+  mean: number | null;
+  max: number | null;
+  total: number;
+}
+
+export interface UnitMetrics {
+  units: number;
+  tokens: Distribution;
+  /** In the report's display currency. */
+  cost: Distribution;
+  calls: Distribution;
+  literature: Distribution;
+  literature_by_source: Record<string, Distribution>;
+}
+
+export interface StageCost {
+  stage: string;
+  verification: boolean;
+  metrics: UnitMetrics;
+}
+
+export interface BudgetReport {
+  version: number;
+  generated_at: Timestamp;
+  currency: 'CNY' | 'USD';
+  usd_to_cny: number;
+  job: string | null;
+  since: string | null;
+  totals: {
+    calls: number;
+    cost: number;
+    unknown_cost_calls: number;
+    unshared_cost: number;
+    literature: Record<string, number>;
+    cache_hits: Record<string, number>;
+    jobs: number;
+    points: number;
+    [key: string]: unknown;
+  };
+  per_point: UnitMetrics;
+  /** Plus an equal share of the exploration that created the point. */
+  per_point_all_in: UnitMetrics;
+  per_verification: UnitMetrics;
+  stages: StageCost[];
+  points: { point_id: string; cost: number; all_in: number; verifications: number; [key: string]: unknown }[];
+  target: { target: number; currency: string; p50: number | null; verifications: number; status: 'pass' | 'fail' | 'no_data' };
+  sources: string[];
+  /** Codes, `budget.report.note.<code>`. */
+  notes: string[];
+}
+
+export interface BudgetReportQuery {
+  job?: string;
+  /** UTC date `YYYY-MM-DD`. */
+  since?: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Writing packages (POST /workspaces/{ws}/papers:pack, plan M1a node 2)
+// ---------------------------------------------------------------------------------------------
+
+export interface PackRequest {
+  points: string[];
+  venue?: string | null;
+  /** Absolute destination on the server's machine (default `papers/packs/` in the workspace). */
+  out?: string | null;
+  zip?: boolean;
+}
+
+/** `papers.warning.<code>` (args `point_id`, `detail`). */
+export interface PackWarning {
+  code: string;
+  point_id?: string | null;
+  detail?: string | null;
+}
+
+export interface PackResult {
+  name: string;
+  path: string;
+  relative_path?: string;
+  zip: boolean;
+  files: number;
+  bytes: number;
+  in_workspace: boolean;
+  /** API path of a zip in `papers/packs/` (download link). */
+  download?: string;
+  manifest: {
+    format: string;
+    version: number;
+    points: { id: string; revision: number; verified: boolean }[];
+    venue?: { id: string; name: string } | null;
+    references: { included: string[]; excluded: unknown[] };
+    runs: { included: string[]; excluded: unknown[] };
+    [key: string]: unknown;
+  };
+  warnings: PackWarning[];
 }
 
 export interface ConnectionTestResult {
@@ -819,6 +1062,7 @@ export const KNOWN_EVENT_TYPES = [
   'budget.charged',
   'budget.limit_set',
   'budget.raised',
+  'budget.literature_used',
   // explore: direction, jobs, findings memory, reports
   'direction.set',
   'direction.analyzed',
@@ -840,6 +1084,10 @@ export const KNOWN_EVENT_TYPES = [
   'kb.pack_added',
   'kb.files_added',
   'kb.indexed',
+  // experiments and runs
+  'experiment.created',
+  'run.imported',
+  'run.marked',
 ] as const;
 
 /** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */

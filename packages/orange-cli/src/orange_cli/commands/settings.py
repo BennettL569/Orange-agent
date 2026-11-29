@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -202,6 +203,20 @@ def model_routing(ctx: typer.Context) -> None:
 # ============================================================================================
 
 
+def _where(p: dict[str, Any]) -> Text:
+    """Data-flow column: this computer / your server <host> / the vendor's region."""
+    locality = p.get("locality")
+    if locality == "this_machine":
+        return Text(msg("models.locality.this_machine"), style="green")
+    if locality == "own_server":
+        return Text(msg("models.locality.own_server", host=render.s(p.get("server_host"))), style="green")
+    if (p.get("kind") == "local" and p.get("base_url")) or p.get("can_self_host"):
+        return Text(msg("models.locality.network_unflagged"), style="yellow")
+    if p.get("region"):
+        return render.cell(label(f"models.region.{p.get('region')}", render.s(p.get("region"))))
+    return Text("—")
+
+
 def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
     table = _table(
         (msg("cli.col.id"), {}),
@@ -224,13 +239,16 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
                 or label(f"models.provider.{p.get('preset') or p.get('id')}", render.s(p.get("id")))
             ),
             render.cell(label(f"models.kind.{p.get('kind')}", render.s(p.get("kind")))),
-            render.cell(label(f"models.region.{p.get('region')}", render.s(p.get("region"))))
-            if p.get("region")
-            else "—",
+            _where(p),
             key,
             _yes_no(p.get("enabled", True)),
         )
     state.print(table)
+    for p in items:  # a self-hosted flag that does not count, and why
+        issue = p.get("self_hosted_issue")
+        if isinstance(issue, str) and issue:
+            note = label(f"models.self_hosted_issue.{issue}", issue)
+            state.text(f"{render.s(p.get('id'))}: {note}", style="yellow")
 
 
 @provider_app.command("list", cls=LocalizedCommand)
@@ -257,6 +275,7 @@ def provider_add(
     region: Annotated[Region | None, typer.Option("--region")] = None,
     name: Annotated[str | None, typer.Option("--label")] = None,
     key_stdin: Annotated[bool, typer.Option("--key-stdin")] = False,
+    self_hosted: Annotated[bool, typer.Option("--self-hosted")] = False,
 ) -> None:
     state = get_state(ctx)
     keyless = False
@@ -283,12 +302,34 @@ def provider_add(
         region=region.value if region else None,
         label=name,
         api_key=api_key,
+        self_hosted=self_hosted,
     )
 
     def show() -> None:
         state.text(msg("cli.provider.added", id=provider_id), style="green")
+        if info.get("locality") == "own_server":
+            state.text(msg("cli.provider.own_server", host=render.s(info.get("server_host"))), style="dim")
         if not info.get("key_present") and not keyless:
             state.text(msg("cli.provider.key_hint", id=provider_id), style="dim")
+
+    state.result(info, show)
+
+
+@provider_app.command("self-hosted", cls=LocalizedCommand)
+@cli_command
+def provider_self_hosted(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    off: Annotated[bool, typer.Option("--off")] = False,
+) -> None:
+    state = get_state(ctx)
+    info = state.client().set_provider_self_hosted(provider_id, not off)
+
+    def show() -> None:
+        if off:
+            state.text(msg("cli.provider.self_hosted_off", id=provider_id), style="green")
+        else:
+            state.text(msg("cli.provider.own_server", host=render.s(info.get("server_host"))), style="green")
 
     state.result(info, show)
 
@@ -642,6 +683,144 @@ def budget_show(
     state = get_state(ctx)
     budget = state.ws_call(state.client().budget, by.value)
     state.result(budget, lambda: _render_budget(state, budget, by.value))
+
+
+def _report_money(value: Any, currency: str) -> str:
+    v = render.num(value)
+    if v is None:
+        return "—"
+    if 0 < abs(v) < 0.01:
+        return f"{v:.4f} {currency}"
+    return render.money(v, currency)
+
+
+def _dist_cells(dist: Any, fmt: Any) -> list[str]:
+    d = dist if isinstance(dist, dict) else {}
+    return [fmt(d.get("p50")), fmt(d.get("p90")), fmt(d.get("total"))]
+
+
+def _count(value: Any) -> str:
+    v = render.num(value)
+    if v is None:
+        return "—"
+    return str(int(v)) if float(v).is_integer() else f"{v:.1f}"
+
+
+def _render_report(state: AppState, report: dict[str, Any]) -> None:
+    currency = str(report.get("currency") or "CNY")
+    totals = report.get("totals") if isinstance(report.get("totals"), dict) else {}
+    state.print(Text(msg("cli.budget.report.title"), style="bold underline"))
+    scope = []
+    if report.get("job"):
+        scope.append(msg("cli.budget.report.scope_job", id=render.s(report.get("job"))))
+    if report.get("since"):
+        scope.append(msg("cli.budget.report.scope_since", date=render.s(report.get("since"))))
+    state.text(
+        msg(
+            "cli.budget.report.summary",
+            points=int(totals.get("points") or 0),
+            jobs=int(totals.get("jobs") or 0),
+            calls=int(totals.get("calls") or 0),
+            cost=_report_money(totals.get("cost"), currency),
+        )
+        + (msg("cli.budget.report.scope", items=msg("points.view.list_separator").join(scope)) if scope else "")
+    )
+    target = report.get("target") if isinstance(report.get("target"), dict) else {}
+    status = str(target.get("status") or "no_data")
+    style = {"pass": "green", "fail": "bold red"}.get(status, "dim")
+    state.text(
+        msg(
+            f"cli.budget.report.target_{status}",
+            p50=_report_money(target.get("p50"), currency),
+            target=_report_money(target.get("target"), currency),
+            count=int(target.get("verifications") or 0),
+        ),
+        style=style,
+    )
+    sources = [str(x) for x in report.get("sources") or [] if isinstance(x, str)]
+    table = _table(
+        (msg("cli.budget.report.col.group"), {}),
+        (msg("cli.budget.report.col.metric"), {}),
+        (msg("cli.budget.report.col.units"), {"justify": "right"}),
+        ("P50", {"justify": "right"}),
+        ("P90", {"justify": "right"}),
+        (msg("cli.budget.report.col.total"), {"justify": "right"}),
+    )
+    for group in ("per_point", "per_point_all_in", "per_verification"):
+        metrics = report.get(group) if isinstance(report.get(group), dict) else {}
+        units = str(int(metrics.get("units") or 0))
+        rows: list[tuple[str, Any, Any]] = [
+            (msg("cli.budget.report.metric.cost"), metrics.get("cost"), lambda v: _report_money(v, currency)),
+            (msg("cli.budget.report.metric.tokens"), metrics.get("tokens"), _count),
+            (msg("cli.budget.report.metric.literature"), metrics.get("literature"), _count),
+        ]
+        by_source = metrics.get("literature_by_source") if isinstance(metrics.get("literature_by_source"), dict) else {}
+        for source in sources:
+            rows.append(
+                (
+                    msg("cli.budget.report.metric.source", source=label(f"literature.source.{source}", source)),
+                    by_source.get(source),
+                    _count,
+                )
+            )
+        for i, (metric, dist, fmt) in enumerate(rows):
+            table.add_row(
+                Text(msg(f"cli.budget.report.group.{group}") if i == 0 else ""),
+                Text(metric),
+                Text(units if i == 0 else ""),
+                *(Text(c) for c in _dist_cells(dist, fmt)),
+            )
+    state.print(table)
+    stages = [row for row in report.get("stages") or [] if isinstance(row, dict)]
+    if stages:
+        state.print(Text(""))
+        state.print(Text(msg("budget.by.stage"), style="bold underline"))
+        st = _table(
+            (msg("cli.budget.report.col.stage"), {}),
+            (msg("cli.budget.report.col.units"), {"justify": "right"}),
+            (msg("cli.budget.report.col.cost_p50"), {"justify": "right"}),
+            (msg("cli.budget.report.col.cost_p90"), {"justify": "right"}),
+            (msg("cli.budget.report.col.tokens_p50"), {"justify": "right"}),
+            (msg("cli.budget.report.col.literature_p50"), {"justify": "right"}),
+        )
+        for row in stages:
+            m = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+            cost = m.get("cost") if isinstance(m.get("cost"), dict) else {}
+            tokens = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
+            lit = m.get("literature") if isinstance(m.get("literature"), dict) else {}
+            st.add_row(
+                render.cell(_key_label("stage", str(row.get("stage") or ""))),
+                Text(str(int(m.get("units") or 0))),
+                Text(_report_money(cost.get("p50"), currency)),
+                Text(_report_money(cost.get("p90"), currency)),
+                Text(_count(tokens.get("p50"))),
+                Text(_count(lit.get("p50"))),
+            )
+        state.print(st)
+    for note in report.get("notes") or []:
+        if isinstance(note, str):
+            state.text(label(f"budget.report.note.{note}", note), style="dim")
+    state.text(msg("cli.budget.report.method_note"), style="dim")
+
+
+@budget_app.command("report", cls=LocalizedCommand)
+@cli_command
+def budget_report(
+    ctx: typer.Context,
+    job: Annotated[str | None, typer.Option("--job", "-j")] = None,
+    since: Annotated[str | None, typer.Option("--since", metavar="YYYY-MM-DD")] = None,
+) -> None:
+    state = get_state(ctx)
+    job_id = normalize_id(job, "J") if job else None
+    if since is not None:
+        try:
+            since = date.fromisoformat(since.strip()).isoformat()
+        except ValueError:
+            raise CliError(
+                "cli.budget.invalid_since", f"{since!r} is not a date (YYYY-MM-DD)", details={"value": since}
+            ) from None
+    report = state.ws_call(state.client().budget_report, job=job_id, since=since)
+    state.result(report, lambda: _render_report(state, report))
 
 
 @budget_app.command("raise", cls=LocalizedCommand)

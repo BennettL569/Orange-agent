@@ -19,8 +19,9 @@ models and explore a real direction. Every command can be copied as is, and any 
 - [11. The web board](#11-the-web-board)
 - [12. Settings](#12-settings)
 - [13. Knowledge packs and skills](#13-knowledge-packs-and-skills)
-- [14. Maintenance](#14-maintenance)
-- [15. FAQ](#15-faq)
+- [14. Compute servers and experiment results](#14-compute-servers-and-experiment-results)
+- [15. Maintenance](#15-maintenance)
+- [16. FAQ](#16-faq)
 
 ## 1. Install and check
 
@@ -211,6 +212,49 @@ orange model routing
 `orange model routing` lists the model each role actually uses and where the setting comes from.
 The judge row shows the first member, with the others in the "Fallbacks" column. An invalid setup
 (too few members or families, a wrong model id) is reported here.
+
+### 4.4 Your own model server (lab or cloud machine)
+
+A model server you run yourself — vLLM, Ollama, LM Studio or SGLang on a GPU server in the lab or on
+a cloud machine you rent — is added like any other provider, with its address and the flag
+`--self-hosted`:
+
+```sh
+orange provider add lab --kind local --base-url http://gpu-box:8000/v1 --self-hosted
+# vLLM started with --api-key? Paste that key when asked (it goes to the keyring), or later:
+orange provider key lab --key-stdin
+orange provider test lab
+orange model set explorer lab:Qwen/Qwen3-32B          # the model name the server reports
+```
+
+- The flag says "I run this server myself". Only flagged servers count as local for a project with
+  `privacy.local_models_only = true`; `orange provider list` and the web settings then show
+  "Your server gpu-box" in the column that says where prompts go.
+- A server on the network that you did **not** flag (for example a shared endpoint of your
+  university) is not treated as local: it is somebody else's machine. Set or clear the flag later
+  with `orange provider self-hosted lab` / `orange provider self-hosted lab --off` (or the button in
+  Settings → Model providers; it is also offered for providers you added from the vLLM, Ollama or
+  LM Studio presets with a lab address). Cloud vendor addresses cannot be flagged.
+- The flag belongs to the address you flagged. If you later change the provider's `base_url`, it
+  counts as a server on the network again until you mark it once more; `orange provider list` and
+  the settings page say so. If a project that allows only local models refuses a model on your
+  server, the message names the command that fixes it.
+- Plain `http://` to a public internet address cannot be flagged: your prompts would travel
+  unencrypted. Use `https`, the server's address on your VPN or lab network, or the SSH tunnel
+  below. (`http://gpu-box:8000` or `http://10.x.x.x` on the lab network is fine.)
+- **Recommended when the server is not exposed:** an SSH tunnel. In a terminal that stays open:
+
+  ```sh
+  ssh -N -L 8000:localhost:8000 alice@gpu-box      # add -J alice@bastion if you need a jump host
+  orange provider add lab --kind local --base-url http://127.0.0.1:8000/v1
+  ```
+
+  The address is then on this computer, so it counts as local without the flag. Orange cannot see
+  where a tunnel leads: only tunnel to servers you run.
+- Editing `~/.orange/config.toml` by hand: write both `self_hosted = true` and
+  `self_hosted_host = "gpu-box"` (the host of `base_url`); the flag alone does not count.
+- Keys never travel over plain `http` to a public address; on the internet use `https` (or the
+  tunnel).
 
 ## 5. Literature APIs and target venues
 
@@ -454,7 +498,8 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `venues.save_threshold` | `borderline` or `meets` |
 | `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services |
-| `privacy.local_models_only` | `true` allows only local models in this project |
+| `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |
+| `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
 
 You can also edit `orange.toml` directly; it is the authoritative project configuration.
@@ -468,7 +513,110 @@ orange skill add ./my-skill             # a folder with SKILL.md
 orange skill list                       # by layer: built-in, user, project
 ```
 
-## 14. Maintenance
+## 14. Compute servers and experiment results
+
+Orange does not run experiments by itself yet (that is planned). What it already does: it knows the
+servers you compute on, checks that it can reach them, and imports the results you computed there
+into the project, with their provenance, into the evidence ledger (`results/ledger.jsonl`) that
+papers will cite from.
+
+### 14.1 Connecting a compute server
+
+```sh
+orange compute add gpu-box --host gpu-box.lab.example.edu --user alice \
+    --identity-file ~/.ssh/id_ed25519 --label "Lab A100"
+# through a bastion:        --jump alice@bastion.example.edu
+# another port:             --port 2222
+# an alias from ~/.ssh/config works as --host too
+orange compute test gpu-box       # connects with ssh and shows OS, Python, CPUs, memory, GPUs
+orange compute list
+orange compute default gpu-box    # this project's experiments use gpu-box ([executors] default)
+orange compute remove gpu-box
+```
+
+- Orange never stores a password or a private key. It uses your SSH agent, your `~/.ssh/config`,
+  or the key file whose **path** you give. If `ssh alice@gpu-box` asks for a password in a
+  terminal, load the key into your agent first (`ssh-add ~/.ssh/id_ed25519`).
+- Orange does not accept unknown host keys for you. The first time, connect once by hand
+  (`ssh alice@gpu-box.lab.example.edu`), check the fingerprint, answer `yes`, then run
+  `orange compute test` again. The test message shows the exact command to type.
+- Common test results: "not in your list of known SSH hosts" (connect once by hand), "refused the
+  login" (key or agent), "did not answer in time" (VPN, port, jump host), "could not be found"
+  (spelling, VPN). If the host key *changed*, ask the server's administrator before you touch
+  `~/.ssh/known_hosts`.
+- With a jump host (`--jump`), the bastion is checked the same way: no prompts, the same connect
+  timeout. Keys for the bastion come from your agent or `~/.ssh/config`. Connect once by hand with
+  `ssh -J alice@bastion alice@gpu-box` so both host keys are known. The test then takes at most the
+  connect timeout (default 10 s) per machine plus 20 s.
+- The web settings page has the same list under **Compute servers** (add, test, remove).
+- Servers are machine-wide (`~/.orange/config.toml`, `[compute.backends.<id>]`); the project only
+  names the one it uses.
+
+### 14.2 Importing results
+
+Run the experiment on the server as you usually do, copy the run's folder back (`scp -r`,
+`rsync -a`), then:
+
+```sh
+orange run import ~/Downloads/run-42 --title "LoRA rank sweep" --point P0007 --backend gpu-box
+orange run import ~/Downloads/run-43 --experiment E0001 --label rank=16   # add to the same experiment
+orange run list
+orange run show R0001
+orange run mark R0001 for_paper
+orange run mark R0002 void --reason "test split leaked into training"
+```
+
+What the folder may contain:
+
+| File | Content |
+|---|---|
+| `run.json` | provenance: `git_commit`, `git_dirty` (+ `git_dirty_sha256`), `contract_sha256`, `config_sha256`, `env_lock` (`{path, sha256}`), `data_manifest_sha256`, `seeds` (or `seed`), `hardware`, `started_at`, `ended_at`, `exit_code`, `cost`, `argv`, `labels`; other keys are kept as they are |
+| `metrics.jsonl` | one JSON object per line: `{"name": "bleu", "value": 31.5, "split": "test", "seed": 7, "step": 200}` or `{"step": 200, "loss": 0.31, "acc": 0.92}` |
+| `metrics.json` | final values: `{"acc": 0.93}` or `{"acc": {"value": 0.93, "split": "test"}}` |
+| `stdout.log`, `stderr.log`, `cmd.sh` | logs and the command line |
+| `artifacts/…` and anything else | stored under `artifacts/` |
+
+A small helper for the end of a training script (`seed` and `started` are your own variables;
+times may be ISO strings or Unix seconds):
+
+```python
+import json, platform, subprocess, sys, time
+
+def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+    json.dump({"git_commit": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain")),
+               "seed": seed, "argv": sys.argv, "started_at": started, "ended_at": time.time(),
+               "exit_code": exit_code,
+               "hardware": {"hostname": platform.node(), "os": platform.platform()}},
+              open("run.json", "w"))
+```
+
+- The folder is copied into `experiments/E0001-<title>/runs/R0001/`; your original is not changed.
+  The metric values go to `results/ledger.jsonl`: one entry per metric (and split / seed), the
+  final value from `metrics.json`, otherwise the last value logged. The ledger is only ever
+  appended to by Orange; do not edit it by hand.
+- If provenance fields are missing, the import still works and the run is marked **partial**;
+  `orange run show` lists what is missing. Complete provenance is what makes a number reproducible.
+- Your `run.json` is kept unchanged next to Orange's own record, as `run.source.json`. Two files that
+  would get the same name (`x.txt` and `artifacts/x.txt`) are both kept: the second goes to
+  `artifacts/_renamed/`, and the import says so.
+- A value in `metrics.jsonl` / `metrics.json` without its own `seed` gets the run's seed when
+  `run.json` has exactly one (`"seed": 3`).
+- The same files are imported only once. If you import a folder again (for example because the
+  command was interrupted while copying a large folder, or you copied the folder twice), Orange
+  says which run already holds them; `--allow-duplicate` imports a second copy anyway. The files of
+  a void run may be imported again.
+- Import a run only after it has finished: if a file changes while Orange copies it (a log that is
+  still being written), nothing is imported and Orange asks you to try again later.
+- `for_paper` marks the runs a paper should use. `void` needs a reason and cannot be undone: a void
+  run can never be cited. If it was valid after all, import it again as a new run.
+- Safety: Orange refuses a folder with a link that points outside it, skips `.git` folders, and
+  limits size (10 000 files, 4 GB). Unreadable files stop the import with their name; a full disk
+  stops it cleanly. Artifacts (checkpoints and other large files) are kept out of the project's git
+  history; `run.json` records the size and SHA-256 of every file.
+- The web shows the runs of a research point on its page (read-only).
+
+## 15. Maintenance
 
 ```sh
 orange doctor                # health check
@@ -479,7 +627,7 @@ orange export -o ~/backup/   # zip without caches, PDFs and experiment code
 orange self update           # shows how to upgrade; Orange never updates itself
 ```
 
-## 15. FAQ
+## 16. FAQ
 
 **`ORANGE_RUNTIME=demo` is set but demo mode is off.** The mode is decided when the server starts.
 Run `orange server stop`, then run the command again in the same terminal. In `orange doctor`, the

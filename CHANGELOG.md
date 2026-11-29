@@ -4,6 +4,43 @@ All notable changes to Orange are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semantic versioning
 (0.x: anything may still change). Plan references (§, M1a …) point to `docs/Orange-规划-v0.3.md`.
 
+## [Unreleased]
+
+### Added
+
+- **Compute servers** (D7, §5.10; `docs/dev/COMPUTE.md`): `orange compute list|add|remove|test|default`
+  and Settings → Compute servers. SSH servers are defined machine-wide in `[compute.backends.<id>]`;
+  the connection test runs the system `ssh` (argv list, clean environment, no controlling terminal,
+  no password or key stored; `BatchMode=yes` and `ConnectTimeout` also on every jump hop, which
+  Orange builds as a ProxyCommand chain because `ssh -J` starts the hop without them) and reports
+  OS, Python, CPUs, memory and GPUs, with a distinct message and hint for unknown / changed host
+  keys, refused logins, timeouts and DNS failures. `local` describes this computer (Apple GPU,
+  `nvidia-smi`). Backend plugins: entry-point group `orange.compute_backends`. Orange does **not**
+  run experiments yet; the interfaces (`RunSpec`, `ComputeBackend`) are fixed. `RunSpec` names
+  read-only data of the workspace (`data/`) in `workspace_inputs`.
+- **Run import and evidence ledger** (§5.1, §5.10): `orange run import|list|show|mark` copies a
+  folder of results computed elsewhere (`run.json`, `metrics.jsonl`, `metrics.json`, logs,
+  artifacts) into `experiments/E<NNNN>-<slug>/runs/R<NNNN>/`, writes the authoritative `run.json`
+  with provenance (`partial` when fields are missing) and appends the metric values to
+  `results/ledger.jsonl`. Runs can be marked `for_paper` or `void` (final, never citable). The
+  imported `run.json` is kept as `run.source.json`; importing the same files twice is refused
+  (`run.already_imported`, `--allow-duplicate` overrides); files that change while they are copied
+  abort the import. JSON Schemas in `schemas/compute/`. The point page lists its runs.
+- **Self-hosted model servers** (§5.9, §5.18): `orange provider add … --self-hosted`,
+  `orange provider self-hosted ID [--off]`, a checkbox / button in the web settings. Providers report
+  `locality` (`this_machine`, `own_server`, `remote`); the settings show "Your server <host>". The
+  flag is bound to the host it was given for (`self_hosted_host`): a changed `base_url` counts as a
+  server on the network again until confirmed. Plain `http` to a public address is never "your
+  server".
+
+### Changed
+
+- `[privacy] local_models_only` no longer treats a `kind = "local"` provider on a private-network
+  address (`10.x`, `192.168.x`, `gpu-box`, `*.local`) as local unless the user marked it
+  `self_hosted`. Loopback addresses (`localhost`, `127.0.0.1`, `::1`, e.g. an `ssh -L` tunnel) are
+  still local. The refusal (`models.local_only`) now names the fix: `orange provider self-hosted ID`.
+- Run artifacts (`experiments/*/runs/*/artifacts/`) are git-ignored.
+
 ## [0.1.0] — 2026-11-27
 
 First build: the M0 technical validations, M1a node 1 (the research-point engine, driven from the

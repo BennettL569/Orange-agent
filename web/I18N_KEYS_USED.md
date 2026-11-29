@@ -55,6 +55,26 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `models.region.<region>` | cn, intl, local | ✓ | Provider region |
 | `models.status.<status>` | key_present, key_missing, disabled | ✓ | Provider / API key badges |
 
+## Compute and runs (`compute.*`, owner: compute / experiments)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `compute.kind.<kind>` | local, ssh | ✓ | Settings → Compute servers (kind column; `local` = "This computer") |
+| `compute.warning.<key>` | probe_incomplete, python3_missing, no_remote_workdir | ✓ | Connection-test warnings |
+| `compute.run_status.<status>` | succeeded, failed, cancelled, unknown | ✓ | Point detail → Runs |
+| `compute.mark.<mark>` | for_paper, void, none | ✓ | Run mark badges |
+| `compute.provenance.<value>`, `compute.provenance.field.<field>` | complete, partial; the 11 provenance fields | ✓ | Provenance badge and its tooltip (missing fields) |
+| `models.locality.<locality>` | this_machine, own_server (`{host}`), network_unflagged | ✓ | Settings → providers, "where prompts go" column |
+| `errors.compute.*` | ssh_host_key_unknown, ssh_auth_failed, … (formatted with the check's `details`) | ✓ | Failed connection tests |
+
+## Writing packages and the cost baseline (`papers.*`, `budget.*`, `literature.*`)
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `papers.warning.<code>` | point_not_verified, point_stale, point_needs_input, no_venue, venue_data_outdated, no_references, run_provenance_partial | ✓ | Warnings after “Export writing package” on point detail (args `point_id`, `detail`; a status in `detail` is shown as `points.status.<status>`) |
+| `budget.report.note.<code>` | no_data, unknown_prices, estimated_prices, no_literature_counts | ✓ | Notes under the cost baseline (Settings → Budget) |
+| `literature.source.<service>` | openalex, crossref, arxiv, dblp | ✓ | Literature requests per source in the cost baseline |
+
 ## Jobs and direction (owner: explore)
 
 `job.progress` carries stable keys (contract b): `progress.phase` and `progress.agents[].activity_key` (+ `args`).

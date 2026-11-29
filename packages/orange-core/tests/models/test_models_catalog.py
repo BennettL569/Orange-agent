@@ -104,10 +104,20 @@ def test_models_listing(catalog: ModelCatalog) -> None:
 def test_is_local(catalog: ModelCatalog) -> None:
     assert catalog.is_local("ollama") and catalog.is_local("vllm") and catalog.is_local("lmstudio")
     assert not catalog.is_local("deepseek")
+    # a server on the network is the user's own only when they say so (self_hosted)
     cat = catalog.with_providers(
         {"gpu-box": ProviderConfig(kind="local", base_url="http://10.0.0.2:8000/v1")}
     )
-    assert cat.is_local("gpu-box")
+    assert not cat.is_local("gpu-box")
+    flagged = ProviderConfig(
+        kind="local", base_url="http://10.0.0.2:8000/v1", self_hosted=True, self_hosted_host="10.0.0.2"
+    )
+    cat = catalog.with_providers({"gpu-box": flagged})
+    assert cat.is_local("gpu-box") and not cat.could_be_self_hosted("gpu-box")
+    # the flag holds for the host it was given for only
+    moved = flagged.model_copy(update={"base_url": "http://10.0.0.3:8000/v1"})
+    cat = catalog.with_providers({"gpu-box": moved})
+    assert not cat.is_local("gpu-box") and cat.could_be_self_hosted("gpu-box")
 
 
 # --- overrides ----------------------------------------------------------------------------------------
@@ -483,11 +493,25 @@ _LOCALITY_CASES: list[tuple[str, ProviderConfig | None, bool]] = [
     ("ollama", ProviderConfig(kind="openai-compatible", preset="ollama"), False),
     # … nor is a local runtime pointed at a public host
     ("ollama", ProviderConfig(kind="local", preset="ollama", base_url="https://ollama.com/v1"), False),
-    ("lab", ProviderConfig(kind="local", base_url="http://10.0.0.5:8000/v1"), True),
-    ("lab", ProviderConfig(kind="local", base_url="http://gpu-box:8000/v1"), True),
-    ("lab", ProviderConfig(kind="local", base_url="http://gpu.local:8000/v1"), True),
-    ("lab", ProviderConfig(kind="local", base_url="http://host.docker.internal:11434/v1"), True),
+    # a private-network address alone is not "local": the server may be somebody else's …
+    ("lab", ProviderConfig(kind="local", base_url="http://10.0.0.5:8000/v1"), False),
+    ("lab", ProviderConfig(kind="local", base_url="http://gpu-box:8000/v1"), False),
+    ("lab", ProviderConfig(kind="local", base_url="http://gpu.local:8000/v1"), False),
+    ("lab", ProviderConfig(kind="local", base_url="http://host.docker.internal:11434/v1"), False),
+    # … until the user flags it as their own server (for its host; any host that is not a vendor's)
+    ("lab", ProviderConfig(kind="local", base_url="http://10.0.0.5:8000/v1", self_hosted=True, self_hosted_host="10.0.0.5"), True),
+    ("lab", ProviderConfig(kind="local", base_url="http://gpu-box:8000/v1", self_hosted=True, self_hosted_host="GPU-box"), True),
+    ("lab", ProviderConfig(kind="openai-compatible", base_url="https://vm.example.org/v1", self_hosted=True, self_hosted_host="vm.example.org"), True),
+    ("ds", ProviderConfig(kind="openai-compatible", base_url="https://api.deepseek.com", self_hosted=True, self_hosted_host="api.deepseek.com"), False),
+    # a flag without its host (hand-written) or given for another host does not count
+    ("lab", ProviderConfig(kind="local", base_url="http://gpu-box:8000/v1", self_hosted=True), False),
+    ("lab", ProviderConfig(kind="openai-compatible", base_url="https://api.groq.com/openai/v1", self_hosted=True, self_hosted_host="gpu-box"), False),
+    # plain http across the internet is never "your server": prompts would travel unencrypted
+    ("lab", ProviderConfig(kind="local", base_url="http://8.8.8.8:8000/v1", self_hosted=True, self_hosted_host="8.8.8.8"), False),
+    ("lab", ProviderConfig(kind="local", base_url="https://8.8.8.8:8000/v1", self_hosted=True, self_hosted_host="8.8.8.8"), True),
     ("lab", ProviderConfig(kind="local", base_url="http://[::1]:8000/v1"), True),
+    ("lab", ProviderConfig(kind="local", base_url="http://127.0.0.1:8000/v1"), True),
+    ("lab", ProviderConfig(kind="local", base_url="http://localhost:8000/v1"), True),
     ("lab", ProviderConfig(kind="local", base_url="https://gpu.example.com/v1"), False),
     ("lab", ProviderConfig(kind="local", base_url="http://8.8.8.8/v1"), False),
     ("ds", ProviderConfig(kind="openai-compatible", preset="deepseek"), False),

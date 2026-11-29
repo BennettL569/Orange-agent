@@ -9,7 +9,7 @@
   "errors.models.panel_too_small": "评审团“{panel}”只有 {size} 个模型，至少需要 {min_size} 个。",
   "errors.models.panel_single_family": "评审团“{panel}”只用了 {family_count} 个已知的模型家族，至少需要 {min_families} 个。",
   "errors.models.same_family": "“{role}”不能和“{other_role}”使用同一个模型家族（{family}），请换一个其他家族的模型。",
-  "errors.models.local_only": "本项目只允许使用本地模型，但“{role}”设置的是 {model}。",
+  "errors.models.local_only": "本项目只允许使用本地模型，但“{role}”设置的是 {model}。{hint, select, self_hosted {如果“{provider}”是你自己运行的模型服务器，请用“orange provider self-hosted {provider}”把它标记为你的（网页端：设置 → 模型服务商）。} other {}}",
   "errors.models.provider_not_configured": "模型 Provider“{provider}”尚未配置。请用以下命令添加：{command}",
   "errors.models.provider_disabled": "模型 Provider“{provider}”已停用。",
   "errors.models.key_missing": "“{provider}”没有保存 API key。请在设置中添加，或者设置环境变量 {env}。",
@@ -20,5 +20,6 @@
   "errors.models.provider_exists": "名为“{provider}”的 Provider 已经存在。",
   "errors.models.provider_not_found": "没有名为“{provider}”的 Provider。",
   "errors.models.invalid_base_url": "“{base_url}”不是可用的 API 地址。请使用 https 地址（只有本地服务器可以用 http）。",
-  "errors.models.region_unavailable": "Provider“{provider}”没有“{region}”区域的接入地址。"
+  "errors.models.region_unavailable": "Provider“{provider}”没有“{region}”区域的接入地址。",
+  "errors.models.self_hosted_invalid": "{reason, select, no_base_url {“{provider}”要先填写地址（base_url），才能标记为你自己的服务器。} kind {Gemini 不能自建，所以“{provider}”不能标记为你自己的服务器。} vendor_host {{host} 属于云厂商，所以“{provider}”不能标记为你自己的服务器。} plain_http_public {访问 {host} 要经过互联网，而且用的是明文 http，提示词会不加密地传输。请改用 https、VPN 内的地址或 SSH 隧道（base_url 填 http://127.0.0.1:…），然后再把“{provider}”标记为你自己的服务器。} other {“{provider}”不能标记为你自己的服务器。}}"
 }

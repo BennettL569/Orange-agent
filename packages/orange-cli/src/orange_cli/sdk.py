@@ -66,7 +66,9 @@ __all__ = [
     "ACTIVE_JOB_STATES",
     "API_VERSION",
     "CLIENT_ID",
+    "COMPUTE_TEST_TIMEOUT",
     "DEFAULT_START_TIMEOUT",
+    "IMPORT_TIMEOUT",
     "TERMINAL_JOB_STATES",
     "UDS_BASE_URL",
     "OrangeApiError",
@@ -96,6 +98,14 @@ CLIENT_ID = "cli"
 #: Base URL used over the unix socket (the host part is ignored by the transport).
 UDS_BASE_URL = "http://orange"
 DEFAULT_START_TIMEOUT = 15.0
+#: ``POST /compute/backends/{id}/test`` runs ``ssh`` for up to
+#: ``orange_core.compute.ssh.MAX_CHECK_SECONDS`` (620 s: five connections at the largest
+#: ``connect_timeout_s`` plus the probe); the client waits a little longer so it sees the server's
+#: answer (e.g. ``compute.ssh_timeout`` with its hint) instead of timing out itself.
+COMPUTE_TEST_TIMEOUT = 660.0
+#: ``POST …/runs:import`` copies and hashes up to 4 GiB before it answers: no read timeout (the
+#: server bounds the work by its import limits); connecting still times out after 5 s.
+IMPORT_TIMEOUT = httpx.Timeout(None, connect=5.0)
 SERVER_MODULE = "orange_server"
 #: Held by a running server for its whole life (``orange_server.lifecycle.lock_path``).
 SERVER_LOCK_NAME = "server.lock"
@@ -556,9 +566,16 @@ class OrangeClient:
         json_body: Any = None,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        timeout: httpx.Timeout | float | None = None,
     ) -> Any:
-        """Send ``method /api<path>``; returns parsed JSON, text (non-JSON bodies) or ``None`` (204)."""
+        """Send ``method /api<path>``; returns parsed JSON, text (non-JSON bodies) or ``None`` (204).
+
+        ``timeout`` replaces the client's timeout for this request (``None`` = the client's)."""
         kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            kwargs["timeout"] = timeout if isinstance(timeout, httpx.Timeout) else httpx.Timeout(
+                timeout, connect=min(5.0, timeout)
+            )
         if json_body is not None:
             kwargs["json"] = json_body
         cleaned = _clean_params(params)
@@ -584,8 +601,8 @@ class OrangeClient:
     def _get(self, path: str, **params: Any) -> Any:
         return self.request("GET", path, params=params)
 
-    def _post(self, path: str, body: Any = None) -> Any:
-        return self.request("POST", path, json_body={} if body is None else body)
+    def _post(self, path: str, body: Any = None, *, timeout: httpx.Timeout | float | None = None) -> Any:
+        return self.request("POST", path, json_body={} if body is None else body, timeout=timeout)
 
     # --- meta & auth -------------------------------------------------------------------------
     def version(self) -> dict[str, Any]:
@@ -783,6 +800,11 @@ class OrangeClient:
         """``{currency, limit, spent, by_role, by_stage, by_point, ...}``; ``by`` asks for one breakdown."""
         return self._get(f"/workspaces/{_seg(ws)}/budget", by=by)
 
+    def budget_report(self, ws: str, *, job: str | None = None, since: str | None = None) -> dict[str, Any]:
+        """``GET /budget/report?job=&since=``: cost baseline (P50 / P90 per point, verification and
+        stage, the verification target check)."""
+        return self._get(f"/workspaces/{_seg(ws)}/budget/report", job=job, since=since)
+
     def raise_budget(self, ws: str, amount: float, *, job_id: str | None = None) -> dict[str, Any]:
         """``POST /budget/raise {amount, scope: project|job, scope_id?}`` (amount in project currency)."""
         body = _drop_none({"amount": amount, "scope": "job" if job_id else "project", "scope_id": job_id})
@@ -819,6 +841,7 @@ class OrangeClient:
         region: str | None = None,
         label: str | None = None,
         api_key: str | None = None,
+        self_hosted: bool | None = None,
     ) -> dict[str, Any]:
         """The key is sent once and stored in the keyring by the server; it is never echoed."""
         body = _drop_none(
@@ -830,9 +853,16 @@ class OrangeClient:
                 "region": region,
                 "label": label,
                 "api_key": api_key,
+                "self_hosted": self_hosted or None,
             }
         )
         return self._post("/providers", body)
+
+    def set_provider_self_hosted(self, provider_id: str, self_hosted: bool) -> dict[str, Any]:
+        """``PUT /providers/{id}/self_hosted`` — "I run this model server myself"."""
+        return self.request(
+            "PUT", f"/providers/{_seg(provider_id)}/self_hosted", json_body={"self_hosted": self_hosted}
+        )
 
     def set_provider_key(self, provider_id: str, api_key: str) -> dict[str, Any]:
         return self.request("PUT", f"/providers/{_seg(provider_id)}/key", json_body={"api_key": api_key})
@@ -859,6 +889,99 @@ class OrangeClient:
 
     def test_api(self, api_id: str) -> dict[str, Any]:
         return self._post(f"/apis/{_seg(api_id)}/test")
+
+    # --- compute servers -----------------------------------------------------------------------
+    def list_compute_backends(self, workspace: str | None = None) -> dict[str, Any]:
+        """``GET /compute/backends`` → ``{items, kinds, default?}`` (``default`` with ``workspace``)."""
+        body = self._get("/compute/backends", workspace=workspace)
+        return body if isinstance(body, dict) else {"items": unwrap_items(body)}
+
+    def save_compute_backend(self, backend_id: str, fields: dict[str, Any], *, replace: bool = True) -> dict[str, Any]:
+        """``PUT /compute/backends/{id}`` (``replace=False`` → 409 ``compute.backend_exists``)."""
+        body = {**_drop_none(fields), "replace": replace}
+        return self.request("PUT", f"/compute/backends/{_seg(backend_id)}", json_body=body)
+
+    def remove_compute_backend(self, backend_id: str) -> None:
+        self.request("DELETE", f"/compute/backends/{_seg(backend_id)}")
+
+    def test_compute_backend(self, backend_id: str) -> dict[str, Any]:
+        """Connection check; problems come back as ``{ok: false, code, details}``, not as errors.
+        Waits up to :data:`COMPUTE_TEST_TIMEOUT` (the server's worst case is below it)."""
+        return self._post(f"/compute/backends/{_seg(backend_id)}/test", timeout=COMPUTE_TEST_TIMEOUT)
+
+    def set_default_compute_backend(self, ws: str, backend_id: str) -> dict[str, Any]:
+        return self.request("PUT", f"/workspaces/{_seg(ws)}/compute/default", json_body={"backend": backend_id})
+
+    # --- experiments & runs ----------------------------------------------------------------------
+    def list_experiments(self, ws: str) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/experiments"))
+
+    def list_runs(
+        self, ws: str, *, experiment: str | None = None, point: str | None = None, mark: str | None = None
+    ) -> list[dict[str, Any]]:
+        return unwrap_items(
+            self._get(f"/workspaces/{_seg(ws)}/runs", experiment=experiment, point=point, mark=mark)
+        )
+
+    def get_run(self, ws: str, rid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/runs/{_seg(rid)}")
+
+    def import_run(
+        self,
+        ws: str,
+        path: str | Path,
+        *,
+        experiment: str | None = None,
+        title: str | None = None,
+        point: str | None = None,
+        backend: str | None = None,
+        labels: dict[str, str] | None = None,
+        mark: str | None = None,
+        mark_reason: str | None = None,
+        allow_duplicate: bool = False,
+    ) -> dict[str, Any]:
+        """``POST …/runs:import`` with an absolute local folder → ``{run, experiment, warnings, …}``.
+
+        No read timeout (:data:`IMPORT_TIMEOUT`): the server answers once everything is copied. A
+        folder whose files were already imported is refused (409 ``run.already_imported`` naming the
+        run) unless ``allow_duplicate``."""
+        body = _drop_none(
+            {
+                "path": str(path),
+                "experiment": experiment,
+                "title": title,
+                "point": point,
+                "backend": backend,
+                "labels": labels or None,
+                "mark": mark,
+                "mark_reason": mark_reason,
+                "allow_duplicate": allow_duplicate or None,
+            }
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/runs:import", body, timeout=IMPORT_TIMEOUT)
+
+    def export_pack(
+        self,
+        ws: str,
+        points: list[str],
+        *,
+        venue: str | None = None,
+        out: str | Path | None = None,
+        zip_file: bool = False,
+    ) -> dict[str, Any]:
+        """``POST …/papers:pack {points, venue?, out?, zip?}`` → ``{name, path, zip, files, bytes,
+        manifest, warnings, …}``. ``out`` must be an absolute path on this machine (default: the
+        workspace's ``papers/packs/``)."""
+        body = _drop_none(
+            {"points": list(points), "venue": venue, "out": str(out) if out is not None else None, "zip": zip_file}
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/papers:pack", body, timeout=IMPORT_TIMEOUT)
+
+    def mark_run(
+        self, ws: str, rid: str, mark: str, *, reason: str | None = None, revision: int | None = None
+    ) -> dict[str, Any]:
+        body = _drop_none({"mark": mark, "reason": reason, "revision": revision})
+        return self._post(f"/workspaces/{_seg(ws)}/runs/{_seg(rid)}/mark", body)
 
     # --- knowledge & skills --------------------------------------------------------------------
     def list_kb(self, workspace: str | None = None) -> list[dict[str, Any]]:

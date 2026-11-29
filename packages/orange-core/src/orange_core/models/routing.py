@@ -227,6 +227,18 @@ def _local_only(project: ProjectConfig | None) -> bool:
     return bool(project is not None and project.privacy.local_models_only)
 
 
+def _local_only_details(cat: ModelCatalog, role: str, ref: ModelRef) -> dict[str, Any]:
+    """Details of :class:`LocalOnlyViolation`. ``hint = "self_hosted"`` when the provider is a
+    server on the network that could be marked as the user's own (``orange provider self-hosted``):
+    a ``kind = "local"`` provider on a LAN address is no longer local unless flagged."""
+    return {
+        "role": role,
+        "model": ref.ref,
+        "provider": ref.provider,
+        "hint": "self_hosted" if cat.could_be_self_hosted(ref.provider) else "none",
+    }
+
+
 def _pin(catalog: ModelCatalog, ref: ModelRef, warnings: list[RouteWarning]) -> ModelRef:
     result = catalog.pin(ref)
     if result.pinning is Pinning.UNKNOWN and catalog.is_local(ref.provider):
@@ -304,7 +316,7 @@ def resolve_role(
         if not cat.is_local(primary.provider):
             raise LocalOnlyViolation(
                 f"project allows only local models, but role {role!r} is routed to {primary.ref}",
-                details={"role": role, "model": primary.ref},
+                details=_local_only_details(cat, role, primary),
             )
         kept = []
         for ref in fallbacks:
@@ -428,11 +440,12 @@ def plan_panel(
         if ref not in members:
             members.append(ref)
     if _local_only(project):
-        remote = [m.ref for m in members if not cat.is_local(m.provider)]
-        if remote:
+        remote_refs = [m for m in members if not cat.is_local(m.provider)]
+        if remote_refs:
+            remote = [m.ref for m in remote_refs]
             raise LocalOnlyViolation(
                 f"project allows only local models, but panel {name!r} contains {', '.join(remote)}",
-                details={"role": name, "model": remote[0], "models": remote},
+                details={**_local_only_details(cat, name, remote_refs[0]), "models": remote},
             )
     if len(members) < min_size:
         raise PanelTooSmall(

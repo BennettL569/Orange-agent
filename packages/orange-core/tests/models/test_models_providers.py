@@ -225,11 +225,15 @@ def test_custom_providers_without_preset(secret_store: SecretStore) -> None:
 def test_is_local(secret_store: SecretStore) -> None:
     app = AppConfig(
         providers={
-            "lab": ProviderConfig(kind="local", base_url="http://10.0.0.5:8000/v1"),
+            "lab": ProviderConfig(
+                kind="local", base_url="http://10.0.0.5:8000/v1", self_hosted=True, self_hosted_host="10.0.0.5"
+            ),
+            "shared": ProviderConfig(kind="local", base_url="http://10.0.0.6:8000/v1"),
             "ds": ProviderConfig(kind="openai-compatible", preset="deepseek"),
             "my-ollama": ProviderConfig(kind="local", preset="ollama"),
         }
     )
+    assert not is_local_provider("shared", app)  # on the network but not flagged as the user's own
     assert (
         is_local_provider("lab", app)
         and is_local_provider("my-ollama", app)
@@ -584,3 +588,54 @@ def test_key_ref_rule_matches_the_secret_store() -> None:
     from orange_core.models.providers import KEY_REF_RE
 
     assert KEY_REF_RE.pattern == secrets._KEY_REF_RE.pattern  # drift check against the store's rule
+
+
+# --- self-hosted model servers ----------------------------------------------------------------------------
+
+
+def test_self_hosted_flag_is_bound_to_its_host(secret_store: SecretStore) -> None:
+    from orange_core.models.errors import SelfHostedInvalid
+
+    r = resolver(secret_store)
+    app = r.add_provider("lab", kind="local", base_url="http://GPU-box:8000/v1", self_hosted=True)
+    assert app.providers["lab"].self_hosted_host == "gpu-box"
+    status = r.status("lab")
+    assert status.locality == "own_server" and status.server_host == "gpu-box"
+    assert status.self_hosted_issue is None and status.can_self_host
+    # repointed through PATCH /config or a hand edit: a server on the network again, with the reason
+    moved = app.providers["lab"].model_copy(update={"base_url": "https://api.groq.com/openai/v1"})
+    r.reload(app.model_copy(update={"providers": {"lab": moved}}))
+    status = r.status("lab")
+    assert status.locality == "remote" and not status.local and status.self_hosted_issue == "stale"
+    assert status.server_host is None and status.can_self_host  # it may be confirmed again
+    app = r.set_self_hosted("lab", True)
+    assert app.providers["lab"].self_hosted_host == "api.groq.com" and r.status("lab").locality == "own_server"
+    app = r.set_self_hosted("lab", False)
+    assert app.providers["lab"].self_hosted_host is None and not app.providers["lab"].self_hosted
+    # plain http across the internet is refused; https or a private address is fine
+    r.add_provider("pub", kind="local", base_url="http://8.8.8.8:8000/v1")
+    with pytest.raises(SelfHostedInvalid) as exc:
+        r.set_self_hosted("pub", True)
+    assert exc.value.details == {"provider": "pub", "reason": "plain_http_public", "host": "8.8.8.8"}
+    assert not r.status("pub").can_self_host
+    with pytest.raises(SelfHostedInvalid):
+        r.add_provider("pub2", kind="local", base_url="http://8.8.4.4:8000/v1", self_hosted=True)
+    # a hand-edited flag for a public plain-http URL is reported, never counted
+    hand = ProviderConfig(
+        kind="local", base_url="http://8.8.8.8:8000/v1", self_hosted=True, self_hosted_host="8.8.8.8"
+    )
+    r.reload(r.app_config.model_copy(update={"providers": {**r.app_config.providers, "pub": hand}}))
+    status = r.status("pub")
+    assert status.locality == "remote" and status.self_hosted_issue == "plain_http_public"
+
+
+def test_preset_based_lab_server_can_be_marked(secret_store: SecretStore) -> None:
+    r = resolver(secret_store)
+    r.add_provider(preset="vllm", base_url="http://gpu-box:8000/v1")
+    status = r.status("vllm")
+    assert status.preset == "vllm" and status.locality == "remote" and status.can_self_host
+    assert r.status("ollama").can_self_host is False  # this computer: nothing to mark
+    r.add_provider(preset="deepseek", api_key=KEY)
+    assert r.status("deepseek").can_self_host is False  # the vendor's own URL
+    r.set_self_hosted("vllm", True)
+    assert r.status("vllm").locality == "own_server"

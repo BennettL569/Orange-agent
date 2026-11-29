@@ -13,8 +13,12 @@ Alternative wire protocols: ``alt_base_urls`` lists a vendor's endpoints for *an
 with a different ``kind`` uses those URLs, or must set its own ``base_url`` — it never gets the
 preset's URL for the other protocol.
 
-Locality: :func:`provider_is_local` is the single rule for "inference stays on this machine / the
-private network" (privacy ``local_models_only``, zero price, data-flow panel).
+Locality: :func:`provider_locality` is the single rule for where inference happens (privacy
+``local_models_only``, zero price, data-flow display): ``this_machine`` (a local runtime on this
+computer), ``own_server`` (a model server the user flagged ``self_hosted`` for its current host -
+their lab or cloud machine) or ``remote`` (everything else, including unflagged servers on the
+private network). :func:`provider_is_local` is true for the first two. :func:`self_hosted_issue`
+says why a flagged provider is not (or no longer) ``own_server``.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from orange_core.config import ProviderConfig
+from orange_core.hosts import host_of_url, is_loopback_host
 from orange_core.models.errors import CatalogInvalid, PresetUnknown
 from orange_core.runtime_api import ApiProtocol
 
@@ -40,21 +45,29 @@ __all__ = [
     "BaseUrlCheck",
     "DataPolicy",
     "DataPolicyBasis",
+    "Locality",
     "ProviderKind",
     "ProviderPreset",
     "Region",
+    "SelfHostedIssue",
     "TrainingUse",
     "get_preset",
     "is_private_host",
     "load_presets",
     "protocol_for_kind",
     "provider_is_local",
+    "provider_locality",
+    "self_hosted_issue",
+    "self_hosted_refusal",
+    "vendor_hosts",
 ]
 
 PRESETS_FILE = "providers.yaml"
 
 ProviderKind = Literal["openai-compatible", "anthropic-compatible", "gemini", "local"]
 Region = Literal["cn", "intl", "local"]
+Locality = Literal["this_machine", "own_server", "remote"]
+SelfHostedIssue = Literal["stale", "vendor_host", "plain_http_public"]
 
 _KIND_PROTOCOL: dict[str, ApiProtocol] = {
     "openai-compatible": ApiProtocol.OPENAI_CHAT,
@@ -250,28 +263,102 @@ def is_private_host(host: str) -> bool:
     return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
+def vendor_hosts(presets: Mapping[str, ProviderPreset]) -> frozenset[str]:
+    """Host names of the cloud presets (never the user's own server, whatever the flag says)."""
+    hosts: set[str] = set()
+    for preset in presets.values():
+        if preset.local:
+            continue
+        hosts.update(h.lower() for h in preset.all_hosts())
+        for kind in preset.alt_base_urls:
+            hosts.update(h.lower() for h in preset.all_hosts(kind))
+    return frozenset(hosts)
+
+
+def _plain_http_public(url: str | None, host: str) -> bool:
+    """Plain ``http`` to a host that is not on this computer or the private network: prompts would
+    cross the internet unencrypted."""
+    scheme = urlparse((url or "").strip()).scheme.lower()
+    return scheme == "http" and not is_private_host(host)
+
+
+def self_hosted_refusal(
+    kind: str, base_url: str | None, presets: Mapping[str, ProviderPreset]
+) -> tuple[str, str | None] | None:
+    """``(reason, host)`` when a provider cannot be marked ``self_hosted``, ``None`` when it can:
+    ``no_base_url``, ``kind`` (Gemini), ``vendor_host`` (a cloud preset's host) or
+    ``plain_http_public`` (``http://`` to a public address: use https, a VPN address or an SSH
+    tunnel)."""
+    host = host_of_url(base_url)
+    if not host:
+        return ("no_base_url", None)
+    if kind == "gemini":
+        return ("kind", host)
+    if host in vendor_hosts(presets):
+        return ("vendor_host", host)
+    if _plain_http_public(base_url, host):
+        return ("plain_http_public", host)
+    return None
+
+
+def self_hosted_issue(cfg: ProviderConfig, presets: Mapping[str, ProviderPreset]) -> SelfHostedIssue | None:
+    """Why a provider flagged ``self_hosted`` is not treated as the user's own server (``None``: it
+    is, or it is not flagged):
+
+    * ``stale``: ``base_url`` no longer points to the host the flag was given for
+      (``self_hosted_host``), or the flag was written without it;
+    * ``vendor_host``: ``base_url`` is a cloud vendor's host;
+    * ``plain_http_public``: plain ``http`` to a public address (prompts would travel unencrypted).
+    """
+    if not cfg.self_hosted:
+        return None
+    host = host_of_url(cfg.base_url)
+    if not host or cfg.self_hosted_host != host:
+        return "stale"
+    if host in vendor_hosts(presets):
+        return "vendor_host"
+    if _plain_http_public(cfg.base_url, host):
+        return "plain_http_public"
+    return None
+
+
+def provider_locality(
+    provider_id: str,
+    providers: Mapping[str, ProviderConfig],
+    presets: Mapping[str, ProviderPreset],
+) -> Locality:
+    """Where a provider's inference happens - the one locality rule (catalog, routing, resolver).
+
+    * ``this_machine``: ``kind = "local"`` and no ``base_url`` or a loopback one (``localhost``,
+      ``127.0.0.1``, ``::1``); an unconfigured id that names a local preset (Ollama, vLLM, LM Studio);
+    * ``own_server``: the user set ``self_hosted = true`` for the host ``base_url`` still points to
+      (``self_hosted_host``), that host is not a known cloud vendor host, and the connection is
+      encrypted or stays on the private network (``https://``, or ``http://`` to a private / LAN
+      host) - ``http://gpu-box:8000/v1``, ``https://llm.my-lab.org/v1``;
+    * ``remote``: everything else (:func:`self_hosted_issue` says why a flagged one is). A
+      private-network address alone does **not** make a server the user's own (a shared university
+      endpoint is somebody else's), so it is ``remote`` until the user flags it.
+    """
+    cfg = providers.get(provider_id)
+    if cfg is None:
+        preset = presets.get(provider_id)
+        return "this_machine" if preset is not None and preset.local else "remote"
+    host = host_of_url(cfg.base_url)
+    if cfg.kind == "local" and (not cfg.base_url or is_loopback_host(host)):
+        return "this_machine"
+    if cfg.self_hosted and self_hosted_issue(cfg, presets) is None:
+        return "own_server"
+    return "remote"
+
+
 def provider_is_local(
     provider_id: str,
     providers: Mapping[str, ProviderConfig],
     presets: Mapping[str, ProviderPreset],
 ) -> bool:
-    """The one locality rule (used by the catalog, routing and the provider resolver).
-
-    * a configured provider is local iff ``kind = "local"`` **and** its own ``base_url`` (if any)
-      points to this machine or the private network (:func:`is_private_host`) — a local preset whose
-      ``kind`` was changed, or that points to a cloud host, is *not* local;
-    * an unconfigured id is local iff it names a local preset (Ollama, vLLM, LM Studio).
-    """
-    cfg = providers.get(provider_id)
-    if cfg is None:
-        preset = presets.get(provider_id)
-        return bool(preset is not None and preset.local)
-    if cfg.kind != "local":
-        return False
-    if cfg.base_url:
-        host = urlparse(cfg.base_url.strip()).hostname
-        return bool(host) and is_private_host(host or "")
-    return True
+    """True when inference stays on this computer or on the user's own server
+    (:func:`provider_locality` is ``this_machine`` or ``own_server``)."""
+    return provider_locality(provider_id, providers, presets) != "remote"
 
 
 class _PresetFile(BaseModel):

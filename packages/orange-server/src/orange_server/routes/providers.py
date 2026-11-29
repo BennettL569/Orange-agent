@@ -1,4 +1,10 @@
-"""Model providers (plan §5.9): list / add / set key / test connection.
+"""Model providers (plan §5.9): list / add / set key / self-hosted flag / test connection.
+
+A model server the user runs (vLLM, Ollama, LM Studio on a lab or cloud machine) is a provider with
+its own ``base_url`` and ``self_hosted: true``; only then does ``[privacy] local_models_only`` accept
+it when the address is not this computer, and the status says ``locality: own_server`` with the
+``server_host`` ("your server <host>"). Servers that are not exposed are best reached through an SSH
+tunnel (``ssh -N -L 8000:localhost:8000 user@gpu-box`` → ``http://127.0.0.1:8000/v1``).
 
 API keys are written to the secret store only (OS keyring), never to config files, responses or logs;
 responses only say ``key_present``. ``PUT /providers/{id}/key`` also works for built-in presets that
@@ -51,6 +57,10 @@ class AddProviderRequest(BaseModel):
     api_key: str | None = Field(default=None, max_length=8_192, repr=False)
     enabled: bool = True
     replace: bool = False
+    self_hosted: bool = Field(
+        default=False,
+        description="I run this model server myself (lab or cloud machine): local_models_only accepts it",
+    )
 
 
 class SetKeyRequest(BaseModel):
@@ -59,6 +69,10 @@ class SetKeyRequest(BaseModel):
 
 class EnableRequest(BaseModel):
     enabled: bool
+
+
+class SelfHostedRequest(BaseModel):
+    self_hosted: bool
 
 
 def provider_json(status: Any) -> dict[str, Any]:
@@ -96,6 +110,7 @@ def add_provider(state: StateDep, body: Annotated[AddProviderRequest, Body()]) -
             label=body.label,
             enabled=body.enabled,
             replace=body.replace,
+            self_hosted=body.self_hosted,
         )
     )
     return _status(state, body.id)
@@ -123,6 +138,17 @@ def set_provider_enabled(
 ) -> dict[str, Any]:
     resolver = state.provider_resolver
     state.edit_app_config(lambda _current: resolver.set_enabled(provider_id, body.enabled))
+    return _status(state, provider_id)
+
+
+@router.put("/providers/{provider_id}/self_hosted")
+def set_provider_self_hosted(
+    state: StateDep, provider_id: str, body: Annotated[SelfHostedRequest, Body()]
+) -> dict[str, Any]:
+    """Set or clear "I run this model server myself" (422 ``models.self_hosted_invalid`` when the
+    provider has no own ``base_url``, is Gemini or points to a cloud vendor)."""
+    resolver = state.provider_resolver
+    state.edit_app_config(lambda _current: resolver.set_self_hosted(provider_id, body.self_hosted))
     return _status(state, provider_id)
 
 

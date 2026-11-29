@@ -1,0 +1,8 @@
+{
+  "errors.papers.no_points": "请至少指定一个研究点来生成写作包。",
+  "errors.papers.too_many_points": "一个写作包最多包含 {max} 个研究点。",
+  "errors.papers.destination_invalid": "不能使用这个目标位置（{reason, select, not_absolute {请给出绝对路径} parent_missing {所在的文件夹不存在} internal {它位于 Orange 的内部文件夹中} other {{reason}}}）。",
+  "errors.papers.destination_exists": "{path} 已经存在。Orange 不会覆盖它，请换一个路径，或先把它删掉。",
+  "errors.papers.write_failed": "写作包没能写出（{reason, select, no_space {磁盘已满} other {文件夹不可写}}），没有留下不完整的文件。",
+  "errors.papers.pack_not_found": "没有名为 {name} 的写作包。"
+}

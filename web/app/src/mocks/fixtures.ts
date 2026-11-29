@@ -7,6 +7,7 @@ import type {
   ApiInfo,
   AppConfig,
   BudgetSummary,
+  ComputeBackend,
   Direction,
   Job,
   ModelInfo,
@@ -15,8 +16,11 @@ import type {
   ProviderInfo,
   Question,
   ResearchPoint,
+  RunSummary,
   VenuesResponse,
   WorkspaceRef,
+  BudgetReport,
+  Distribution,
 } from '@orange/sdk';
 
 export const WS_ID = '6f1c2a4e-3b7d-4c1a-9e2f-0a8b7c6d5e4f';
@@ -588,11 +592,60 @@ export const budget: BudgetSummary = {
   by_point: { P0001: 9.2, P0006: 48.6, P0004: 6.8 },
 };
 
+const dist = (p50: number | null, p90: number | null, total: number, n: number): Distribution => ({
+  n,
+  p50,
+  p90,
+  mean: n ? total / n : null,
+  max: p90,
+  total,
+});
+
+/** `GET …/budget/report` (cost baseline, plan P1-4). */
+export const budgetReport: BudgetReport = {
+  version: 1,
+  generated_at: '2026-11-28T12:00:00Z',
+  currency: 'CNY',
+  usd_to_cny: 7.2,
+  job: null,
+  since: null,
+  totals: { calls: 214, cost: 63.75, unknown_cost_calls: 0, unshared_cost: 8.1, literature: { openalex: 46, crossref: 61, arxiv: 58 }, cache_hits: { openalex: 9 }, jobs: 4, points: 23 },
+  per_point: {
+    units: 23,
+    tokens: dist(14200, 30100, 380000, 23),
+    cost: dist(1.9, 3.8, 46.2, 23),
+    calls: dist(7, 9, 160, 23),
+    literature: dist(6, 9, 140, 23),
+    literature_by_source: { openalex: dist(2, 2, 40, 23) },
+  },
+  per_point_all_in: {
+    units: 23,
+    tokens: dist(18100, 34000, 470000, 23),
+    cost: dist(2.6, 4.5, 55.6, 23),
+    calls: dist(7, 9, 160, 23),
+    literature: dist(7.4, 10.2, 165, 23),
+    literature_by_source: { openalex: dist(2.3, 2.4, 46, 23) },
+  },
+  per_verification: {
+    units: 12,
+    tokens: dist(16000, 29000, 200000, 12),
+    cost: dist(3.1, 4.6, 38.4, 12),
+    calls: dist(8, 9, 98, 12),
+    literature: dist(9, 9, 108, 12),
+    literature_by_source: { openalex: dist(2, 2, 24, 12) },
+  },
+  stages: [],
+  points: [],
+  target: { target: 5, currency: 'CNY', p50: 3.1, verifications: 12, status: 'pass' },
+  sources: ['arxiv', 'crossref', 'openalex'],
+  notes: [],
+};
+
 export const config: ProjectConfig = {
   schema_version: 1,
   project: { workspace_id: WS_ID, name: 'Neural operators for structural mechanics', created_at: '2026-11-20T09:00:00Z' },
   locale: { ui_locale: 'en', agent_language: 'en', paper_language: 'en' },
-  budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, contract_approval_over: 20 },
+  budget: { currency: 'CNY', usd_to_cny: 7.2, project_limit: 200, explore_window: 50, per_point_verify: 10, verify_cost_target: 5, contract_approval_over: 20 },
   points: { verify_mode: 'auto', verify_depth: 'standard', ask_policy: 'balanced' },
   explore: { max_rounds: 10, max_hours: 8, top_k: 3 },
   venues: {
@@ -630,10 +683,10 @@ export const appConfig: AppConfig = {
 };
 
 export const providers: ProviderInfo[] = [
-  { id: 'deepseek', label: 'DeepSeek', kind: 'openai-compatible', base_url: 'https://api.deepseek.com', configured: true, key_present: true, enabled: true, region: 'cn', preset: 'deepseek' },
+  { id: 'deepseek', label: 'DeepSeek', kind: 'openai-compatible', base_url: 'https://api.deepseek.com', configured: true, key_present: true, enabled: true, region: 'cn', preset: 'deepseek', locality: 'remote' },
   { id: 'anthropic', label: 'Anthropic', kind: 'anthropic-compatible', base_url: 'https://api.anthropic.com', configured: true, key_present: true, enabled: true, region: 'intl', preset: 'anthropic' },
   { id: 'qwen', label: 'Qwen (DashScope)', kind: 'openai-compatible', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', configured: true, key_present: false, enabled: true, region: 'cn', preset: 'dashscope' },
-  { id: 'local', label: 'Local (Ollama)', kind: 'local', base_url: 'http://127.0.0.1:11434/v1', configured: true, key_present: false, enabled: true, region: null },
+  { id: 'local', label: 'Local (Ollama)', kind: 'local', base_url: 'http://127.0.0.1:11434/v1', configured: true, key_present: false, enabled: true, region: null, local: true, locality: 'this_machine' },
 ];
 
 export const models: ModelInfo[] = [
@@ -663,4 +716,76 @@ export const routing: ModelRouting = {
 export const apis: ApiInfo[] = [
   { id: 'openalex', kind: 'openalex', label: 'OpenAlex', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true, usage_today: 312, daily_limit: 100000 },
   { id: 'crossref', kind: 'crossref', label: 'Crossref', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true },
+];
+
+/** `GET /compute/backends`: this computer + one SSH GPU server (execution is planned, not built). */
+export const computeBackends: ComputeBackend[] = [
+  { id: 'local', kind: 'local', builtin: true, configured: false, execution: 'planned', is_default: true },
+  {
+    id: 'gpu-box',
+    kind: 'ssh',
+    label: 'Lab A100',
+    host: 'gpu-box.lab.example.edu',
+    user: 'alice',
+    port: 22,
+    jump_host: null,
+    identity_file: '~/.ssh/id_ed25519',
+    remote_workdir: '/scratch/alice/orange',
+    builtin: false,
+    configured: true,
+    execution: 'planned',
+    is_default: false,
+  },
+];
+
+/** Runs imported from the GPU server (`GET …/runs`), one of them for P0001's paper. */
+export const runs: RunSummary[] = [
+  {
+    id: 'R0002',
+    experiment_id: 'E0001',
+    point_id: 'P0001',
+    dir: 'experiments/E0001-fno-surrogate/runs/R0002',
+    origin: 'import',
+    status: 'succeeded',
+    exit_code: 0,
+    started_at: '2026-11-26T08:00:00Z',
+    ended_at: '2026-11-26T11:20:00Z',
+    backend_id: 'gpu-box',
+    backend_host: 'gpu-box.lab.example.edu',
+    provenance: 'complete',
+    missing_provenance: [],
+    seeds: { seed: 2 },
+    labels: {},
+    metrics: { rel_l2: 0.0123, speedup: 412.5 },
+    ledger_count: 2,
+    mark: 'for_paper',
+    mark_reason: null,
+    imported_at: '2026-11-26T12:00:00Z',
+    revision: 1,
+    citable: true,
+  },
+  {
+    id: 'R0001',
+    experiment_id: 'E0001',
+    point_id: 'P0001',
+    dir: 'experiments/E0001-fno-surrogate/runs/R0001',
+    origin: 'import',
+    status: 'failed',
+    exit_code: 1,
+    started_at: null,
+    ended_at: null,
+    backend_id: null,
+    backend_host: null,
+    provenance: 'partial',
+    missing_provenance: ['contract_sha256', 'git_commit', 'seeds'],
+    seeds: {},
+    labels: {},
+    metrics: { rel_l2: 0.31 },
+    ledger_count: 1,
+    mark: 'void',
+    mark_reason: 'wrong boundary conditions',
+    imported_at: '2026-11-25T18:00:00Z',
+    revision: 1,
+    citable: false,
+  },
 ];

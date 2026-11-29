@@ -30,6 +30,21 @@ Event types (all owned by this module)
 ``budget.raised``
     ``data = {"scope", "id", "amount": float > 0, "currency"?}``. Adds to the current limit
     ("追加预算").
+``budget.literature_used``
+    Literature requests of one lookup step of a job (plan P1-4: literature calls per point and job).
+    ``subject`` = job id, else point id. ``data`` = :class:`LiteratureUseData`::
+
+        {"job_id", "point_id", "stage", "requests": {"openalex": 2, "crossref": 2, ...},
+         "cache_hits": {"openalex": 1}}
+
+    ``requests`` counts requests sent over the network per service (retries included; an offline
+    corpus counts its lookups), ``cache_hits`` answers served from the HTTP cache. One event per
+    lookup step (a verification, an explore card, a domain scan), written only when something was
+    counted, so the log grows by about one line per verified point.
+
+The slice also remembers which job created each point (``point_jobs``): ``point.created`` events
+written by a job carry the job's idempotency key ``<job_id>:a<attempt>:…`` (ARCHITECTURE.md §6). Cost
+reports use it to share a job's unattributed spend (idea generation, screening) among its points.
 
 A missing / ``null`` ``currency`` means the workspace's ``[budget] currency`` at query time.
 
@@ -40,6 +55,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -52,6 +68,7 @@ from orange_core.events import EntityRow, Event, register_slice
 __all__ = [
     "EVENT_CHARGED",
     "EVENT_LIMIT_SET",
+    "EVENT_LITERATURE_USED",
     "EVENT_RAISED",
     "PROJECT_KEY",
     "BudgetScope",
@@ -60,6 +77,8 @@ __all__ = [
     "ChargeData",
     "LimitSetData",
     "LimitState",
+    "LiteratureUse",
+    "LiteratureUseData",
     "RaisedData",
     "Totals",
 ]
@@ -69,6 +88,7 @@ log = logging.getLogger(__name__)
 EVENT_CHARGED = "budget.charged"
 EVENT_LIMIT_SET = "budget.limit_set"
 EVENT_RAISED = "budget.raised"
+EVENT_LITERATURE_USED = "budget.literature_used"
 
 #: Internal id of the (single) project scope.
 PROJECT_KEY = ""
@@ -129,6 +149,20 @@ class RaisedData(BaseModel):
     """``None`` = the configured ``[budget] currency`` (the brief's ``{scope, id, amount}`` shape)."""
 
 
+class LiteratureUseData(BaseModel):
+    """``data`` of ``budget.literature_used``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    job_id: str | None = None
+    point_id: str | None = None
+    stage: str | None = None
+    requests: dict[str, int] = Field(default_factory=dict)
+    """Requests sent over the network per service (retries included)."""
+    cache_hits: dict[str, int] = Field(default_factory=dict)
+    """Answers served from the HTTP cache per service."""
+
+
 # ============================================================================================
 # state
 # ============================================================================================
@@ -152,6 +186,19 @@ class Charge:
     output_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
+
+
+@dataclass(slots=True)
+class LiteratureUse:
+    """Compact ``budget.literature_used`` entry kept in memory for reports."""
+
+    seq: int
+    day: str
+    job_id: str | None
+    point_id: str | None
+    stage: str | None
+    requests: dict[str, int]
+    cache_hits: dict[str, int]
 
 
 @dataclass(slots=True)
@@ -200,6 +247,10 @@ class BudgetState:
     """State of the ``budget`` slice (``workspace.state.budget``)."""
 
     charges: list[Charge] = field(default_factory=list)
+    literature: list[LiteratureUse] = field(default_factory=list)
+    """``budget.literature_used`` entries, oldest first."""
+    point_jobs: dict[str, str] = field(default_factory=dict)
+    """Point id → id of the job that created it (points created outside a job are absent)."""
     project: Totals = field(default_factory=Totals)
     jobs: dict[str, Totals] = field(default_factory=dict)
     points: dict[str, Totals] = field(default_factory=dict)
@@ -260,6 +311,44 @@ def _on_charged(state: BudgetState, event: Event) -> None:
         state.jobs.setdefault(charge.job_id, Totals()).add(charge)
     if charge.point_id:
         state.points.setdefault(charge.point_id, Totals()).add(charge)
+
+
+_SERVICE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+#: ``<job_id>:a<attempt>:`` at the start of an idempotency key written by a job (ARCHITECTURE.md §6).
+_JOB_IDEM_RE = re.compile(r"^(J\d+):a\d+:")
+
+
+def _counts(value: Any) -> dict[str, int]:
+    """``{service: count}`` with sane service names and positive integer counts (others dropped)."""
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, count in value.items():
+        n = _int(count)
+        if isinstance(key, str) and _SERVICE_RE.match(key) and n > 0:
+            out[key] = n
+    return dict(sorted(out.items()))
+
+
+def _on_literature_used(state: BudgetState, event: Event) -> None:
+    data = event.data
+    use = LiteratureUse(
+        seq=event.seq,
+        day=event.ts.date().isoformat(),
+        job_id=_str(data.get("job_id")),
+        point_id=_str(data.get("point_id")),
+        stage=_str(data.get("stage")),
+        requests=_counts(data.get("requests")),
+        cache_hits=_counts(data.get("cache_hits")),
+    )
+    if use.requests or use.cache_hits:
+        state.literature.append(use)
+
+
+def _on_point_created(state: BudgetState, event: Event) -> None:
+    match = _JOB_IDEM_RE.match(event.idem or "")
+    if match and event.subject:
+        state.point_jobs[event.subject] = match.group(1)
 
 
 def _limit_key(scope: str, scope_id: str) -> tuple[str, str]:
@@ -334,6 +423,12 @@ def _rows(state: BudgetState) -> Iterator[EntityRow]:
 register_slice(
     "budget",
     initial=BudgetState,
-    reducers={EVENT_CHARGED: _on_charged, EVENT_LIMIT_SET: _on_limit_set, EVENT_RAISED: _on_raised},
+    reducers={
+        EVENT_CHARGED: _on_charged,
+        EVENT_LIMIT_SET: _on_limit_set,
+        EVENT_RAISED: _on_raised,
+        EVENT_LITERATURE_USED: _on_literature_used,
+        "point.created": _on_point_created,
+    },
     entity_rows=_rows,
 )

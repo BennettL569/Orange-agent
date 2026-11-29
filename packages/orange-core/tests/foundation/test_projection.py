@@ -263,6 +263,7 @@ def test_slice_modules_list():
         "orange_core.explore.events",
         "orange_core.venues.events",
         "orange_core.kb.events",
+        "orange_core.experiments.events",
     ]
 
 

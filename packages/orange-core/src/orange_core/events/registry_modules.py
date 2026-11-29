@@ -23,6 +23,7 @@ SLICE_MODULES: list[str] = [
     "orange_core.explore.events",
     "orange_core.venues.events",
     "orange_core.kb.events",
+    "orange_core.experiments.events",
 ]
 
 

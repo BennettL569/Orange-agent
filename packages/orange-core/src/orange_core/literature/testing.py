@@ -24,7 +24,13 @@ from pathlib import Path
 
 from orange_core.config import LiteratureSection
 from orange_core.literature.errors import LiteratureError
-from orange_core.literature.http import SERVICES, LiteratureHttp, OpenAlexUsageStore, RateLimiterRegistry
+from orange_core.literature.http import (
+    SERVICES,
+    LiteratureHttp,
+    OpenAlexUsageStore,
+    RateLimiterRegistry,
+    record_literature_call,
+)
 from orange_core.literature.identifiers import KeyScheme
 from orange_core.literature.matching import CandidateCheck, check_candidate, title_similarity
 from orange_core.literature.model import Author, RetractionNotice, RetractionStatus, Work
@@ -103,7 +109,9 @@ def _seen_by(work: Work) -> list[str]:
 class CorpusSource:
     """A connector over a list of works: it knows the works whose ``sources_seen`` names it (works
     without a known source count as OpenAlex). Search keeps works whose title / abstract / topics
-    contain at least half of the query words; ``error`` makes every call raise."""
+    contain at least half of the query words; ``error`` makes every call raise. Each lookup counts as
+    one request of the source in :func:`~orange_core.literature.http.count_literature_calls` (it stands
+    in for a network source)."""
 
     def __init__(self, name: str, works: list[Work], *, error: LiteratureError | None = None) -> None:
         self.name = name
@@ -117,6 +125,7 @@ class CorpusSource:
 
     async def search(self, query: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:
         self.queries.append(query)
+        record_literature_call(self.name)
         if self.error is not None:
             raise self.error
         terms = query.casefold().split()
@@ -132,6 +141,7 @@ class CorpusSource:
 
     async def get(self, scheme: KeyScheme, value: str) -> Work | None:
         self.queries.append(f"{scheme.value}:{value}")
+        record_literature_call(self.name)
         if self.error is not None:
             raise self.error
         alias = f"{scheme.value}:{value}"

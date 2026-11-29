@@ -78,7 +78,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from orange_core.config import AppConfig, ProviderConfig
 from orange_core.models.errors import CatalogInvalid
 from orange_core.models.families import family_from_model_id, lineage
-from orange_core.models.presets import ProviderPreset, load_presets, provider_is_local
+from orange_core.models.presets import (
+    ProviderPreset,
+    load_presets,
+    provider_is_local,
+    provider_locality,
+    self_hosted_refusal,
+)
 from orange_core.runtime_api import ApiProtocol, ModelRef, Usage
 
 __all__ = [
@@ -449,9 +455,20 @@ class ModelCatalog:
         return None
 
     def is_local(self, provider: str) -> bool:
-        """True if inference stays on this machine / the private network
+        """True if inference stays on this computer or on the user's own (``self_hosted``) server
         (:func:`~orange_core.models.presets.provider_is_local`, the rule shared with the resolver)."""
         return provider_is_local(provider, self._providers, self._presets)
+
+    def could_be_self_hosted(self, provider: str) -> bool:
+        """True for a configured provider with its own ``base_url`` that is not on this computer but
+        could be marked as the user's own server (``orange provider self-hosted <id>``): the hint a
+        ``local_models_only`` refusal gives."""
+        cfg = self._providers.get(provider)
+        if cfg is None or not cfg.base_url:
+            return False
+        if provider_locality(provider, self._providers, self._presets) != "remote":
+            return False
+        return self_hosted_refusal(cfg.kind, cfg.base_url, self._presets) is None
 
     def _region(self, provider: str) -> str | None:
         cfg = self._providers.get(provider)

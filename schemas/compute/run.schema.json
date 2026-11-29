@@ -1,0 +1,984 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/compute/run.schema.json",
+  "$comment": "Generated from orange_core.compute.record.RunRecord by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "BackendRef": {
+      "additionalProperties": false,
+      "description": "Where the run executed.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Compute backend id (``local``, an ``[compute.backends]`` id) when known.",
+          "title": "Id"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        }
+      },
+      "title": "BackendRef",
+      "type": "object"
+    },
+    "EnvLock": {
+      "additionalProperties": false,
+      "description": "The environment lock file a run uses (plan §5.10: ``env/uv.lock`` or ``pixi.lock``).",
+      "properties": {
+        "path": {
+          "description": "Lock file, relative to the experiment directory (e.g. ``env/uv.lock``).",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the lock file's bytes.",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "uv",
+                "pixi",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lock format; derived from the file name when omitted.",
+          "title": "Kind"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "EnvLock",
+      "type": "object"
+    },
+    "FileEntry": {
+      "additionalProperties": false,
+      "description": "A file stored in the run directory (relative path, size, SHA-256).",
+      "properties": {
+        "path": {
+          "maxLength": 4096,
+          "title": "Path",
+          "type": "string"
+        },
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "title": "FileEntry",
+      "type": "object"
+    },
+    "GpuInfo": {
+      "additionalProperties": false,
+      "description": "One accelerator.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "title": "Name",
+          "type": "string"
+        },
+        "vendor": {
+          "default": "other",
+          "enum": [
+            "nvidia",
+            "apple",
+            "amd",
+            "intel",
+            "other"
+          ],
+          "title": "Vendor",
+          "type": "string"
+        },
+        "memory_mb": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Device memory (Apple GPUs share the system memory: ``None``).",
+          "title": "Memory Mb"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "GpuInfo",
+      "type": "object"
+    },
+    "Hardware": {
+      "additionalProperties": false,
+      "description": "Machine a run executed on (or that a backend check found).",
+      "properties": {
+        "hostname": {
+          "anyOf": [
+            {
+              "maxLength": 253,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hostname"
+        },
+        "os": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Kernel / OS name and release, e.g. ``Linux 6.8.0`` or ``Darwin 25.1.0``.",
+          "title": "Os"
+        },
+        "arch": {
+          "anyOf": [
+            {
+              "maxLength": 50,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arch"
+        },
+        "cpu": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cpu"
+        },
+        "cpus": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cpus"
+        },
+        "memory_gb": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory Gb"
+        },
+        "gpus": {
+          "items": {
+            "$ref": "#/$defs/GpuInfo"
+          },
+          "maxItems": 64,
+          "title": "Gpus",
+          "type": "array"
+        },
+        "driver": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GPU driver version (e.g. NVIDIA ``550.54.15``).",
+          "title": "Driver"
+        },
+        "cuda": {
+          "anyOf": [
+            {
+              "maxLength": 50,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cuda"
+        },
+        "python": {
+          "anyOf": [
+            {
+              "maxLength": 50,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Python"
+        }
+      },
+      "title": "Hardware",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Hashes and facts that make a run reproducible (plan §5.10). ``None`` = not recorded.",
+      "properties": {
+        "contract_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the experiment's ``contract.yaml`` the run followed.",
+          "title": "Contract Sha256"
+        },
+        "git_commit": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Commit of the experiment code (``code/`` repository).",
+          "title": "Git Commit"
+        },
+        "git_dirty": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the working tree had uncommitted changes (``False`` = clean).",
+          "title": "Git Dirty"
+        },
+        "git_dirty_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of ``git diff HEAD`` when ``git_dirty`` is true.",
+          "title": "Git Dirty Sha256"
+        },
+        "config_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the run's configuration file(s).",
+          "title": "Config Sha256"
+        },
+        "env_lock_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the environment lock (``env/uv.lock`` / ``pixi.lock``).",
+          "title": "Env Lock Sha256"
+        },
+        "env_lock_path": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Env Lock Path"
+        },
+        "data_manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the workspace's ``data/MANIFEST.sha256`` (``data/`` is at the workspace root).",
+          "title": "Data Manifest Sha256"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Random seeds by name (``{\"seed\": 1}``, ``{\"torch\": 1, \"numpy\": 1}``).",
+          "title": "Seeds"
+        },
+        "hardware": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hardware"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "trace_id": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Orange trace id (runs started by Orange only).",
+          "title": "Trace Id"
+        }
+      },
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Resources": {
+      "additionalProperties": false,
+      "description": "What the run needs from the machine.",
+      "properties": {
+        "cpus": {
+          "anyOf": [
+            {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cpus"
+        },
+        "memory_gb": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 65536,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory Gb"
+        },
+        "gpus": {
+          "default": 0,
+          "maximum": 1024,
+          "minimum": 0,
+          "title": "Gpus",
+          "type": "integer"
+        },
+        "gpu_type": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free text matched against the backend's GPU names, e.g. ``A100`` or ``Apple``.",
+          "title": "Gpu Type"
+        }
+      },
+      "title": "Resources",
+      "type": "object"
+    },
+    "RunBudget": {
+      "additionalProperties": false,
+      "description": "Spending limits of one run (enforced by the executor once it exists).",
+      "properties": {
+        "max_cost": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Cost"
+        },
+        "currency": {
+          "default": "CNY",
+          "enum": [
+            "CNY",
+            "USD"
+          ],
+          "title": "Currency",
+          "type": "string"
+        },
+        "max_gpu_hours": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Gpu Hours"
+        }
+      },
+      "title": "RunBudget",
+      "type": "object"
+    },
+    "RunCost": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "maxLength": 8,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currency"
+        },
+        "gpu_hours": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpu Hours"
+        }
+      },
+      "title": "RunCost",
+      "type": "object"
+    },
+    "RunSource": {
+      "additionalProperties": false,
+      "description": "How the record came to Orange.",
+      "properties": {
+        "kind": {
+          "default": "import",
+          "enum": [
+            "import",
+            "executor"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "imported_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Imported At"
+        },
+        "original_name": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the imported folder (not its full path).",
+          "title": "Original Name"
+        },
+        "run_json_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the ``run.json`` that came with the import, stored unchanged as\n``run.source.json`` in the run directory (unknown keys are also kept in ``extra``).",
+          "title": "Run Json Sha256"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fingerprint of the imported files (sorted path, size, SHA-256): a second import of the same\nfiles is refused unless the user allows it.",
+          "title": "Content Sha256"
+        }
+      },
+      "title": "RunSource",
+      "type": "object"
+    },
+    "RunSpec": {
+      "additionalProperties": false,
+      "description": "One run of an experiment, independent of where it runs (plan D7: fixed in M1).",
+      "properties": {
+        "schema_version": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "argv": {
+          "description": "Program and arguments, e.g. ``[\"uv\", \"run\", \"python\", \"train.py\"]``; never a shell string.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "title": "Argv",
+          "type": "array"
+        },
+        "cwd": {
+          "default": ".",
+          "description": "Working directory, relative to the experiment directory.",
+          "title": "Cwd",
+          "type": "string"
+        },
+        "env_lock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvLock"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Environment lock (``uv.lock`` / ``pixi.lock``) with its hash."
+        },
+        "inputs": {
+          "description": "Read-only inputs (files or directories), relative to the experiment directory.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "workspace_inputs": {
+          "description": "Read-only inputs relative to the workspace root, e.g. ``data/processed`` (plan §5.1).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "title": "Workspace Inputs",
+          "type": "array"
+        },
+        "outputs": {
+          "description": "The only places the run may write, relative to the experiment directory.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "title": "Outputs",
+          "type": "array"
+        },
+        "network_allowlist": {
+          "description": "Host names the run may reach (empty = no network).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "title": "Network Allowlist",
+          "type": "array"
+        },
+        "resources": {
+          "$ref": "#/$defs/Resources"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "maximum": 2592000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Wall-clock limit in seconds.",
+          "title": "Timeout S"
+        },
+        "budget": {
+          "$ref": "#/$defs/RunBudget"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Free-form tags (``seed``, ``config``, ``point``), shown in run lists.",
+          "maxProperties": 64,
+          "title": "Labels",
+          "type": "object"
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "title": "RunSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``run.json`` (schema version :data:`RUN_RECORD_VERSION`).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "run_id": {
+      "description": "Display id, ``R0003``.",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "experiment_id": {
+      "description": "Display id, ``E0012``.",
+      "title": "Experiment Id",
+      "type": "string"
+    },
+    "point_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Research point the run belongs to, if any (``P0007``).",
+      "title": "Point Id"
+    },
+    "origin": {
+      "default": "import",
+      "enum": [
+        "import",
+        "executor"
+      ],
+      "title": "Origin",
+      "type": "string"
+    },
+    "status": {
+      "default": "unknown",
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled",
+        "unknown"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "spec": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The run spec, when the run was described by one."
+    },
+    "command": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "argv as it was run, when known and there is no spec.",
+      "title": "Command"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "ended_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ended At"
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Exit Code"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunCost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "backend": {
+      "$ref": "#/$defs/BackendRef"
+    },
+    "metrics_summary": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "description": "Final (or last logged) value per metric name.",
+      "title": "Metrics Summary",
+      "type": "object"
+    },
+    "labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Labels",
+      "type": "object"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "maxLength": 20000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notes"
+    },
+    "files": {
+      "description": "Every file stored in the run directory except ``run.json`` itself (``run.source.json``, the\nimported original, included).",
+      "items": {
+        "$ref": "#/$defs/FileEntry"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "source": {
+      "$ref": "#/$defs/RunSource"
+    },
+    "provenance_status": {
+      "default": "partial",
+      "enum": [
+        "complete",
+        "partial"
+      ],
+      "title": "Provenance Status",
+      "type": "string"
+    },
+    "missing_provenance": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Missing Provenance",
+      "type": "array"
+    },
+    "extra": {
+      "additionalProperties": true,
+      "description": "Keys of an imported ``run.json`` that Orange does not know (kept, never interpreted).",
+      "title": "Extra",
+      "type": "object"
+    }
+  },
+  "required": [
+    "run_id",
+    "experiment_id"
+  ],
+  "title": "Orange run.json",
+  "type": "object"
+}

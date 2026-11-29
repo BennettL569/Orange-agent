@@ -84,12 +84,14 @@ from orange_core.ids import format_display_id
 from orange_core.paths import WorkspacePaths, home_paths
 
 __all__ = [
+    "ARTIFACTS_GITIGNORE_LINE",
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
     "WorkspaceExists",
     "WorkspaceNotFound",
     "detect_storage_warnings",
+    "ensure_gitignore_line",
     "init_workspace",
     "list_registered_workspaces",
     "open_workspace",
@@ -148,6 +150,10 @@ The instructions for AI agents working in this project live in [ORANGE.md](ORANG
 Read that file first. (This file is an alias kept for tools that look for AGENTS.md.)
 """
 
+#: Run artifacts (checkpoints, large outputs) stay out of the workspace's git history; ``run.json``
+#: lists every artifact with its size and SHA-256, so they can still be verified.
+ARTIFACTS_GITIGNORE_LINE = "experiments/*/runs/*/artifacts/"
+
 GITIGNORE_LINES = [
     "# Orange workspace (written by `orange init`)",
     ".orange-cache/",
@@ -155,6 +161,7 @@ GITIGNORE_LINES = [
     "references/pdf/",
     "references/parsed/",
     "experiments/*/code/",
+    ARTIFACTS_GITIGNORE_LINE,
     ".DS_Store",
 ]
 
@@ -170,6 +177,20 @@ def _write_gitignore(path: Path) -> None:
             path.write_text(existing + sep + "\n".join(missing) + "\n", encoding="utf-8")
     else:
         path.write_text("\n".join(GITIGNORE_LINES) + "\n", encoding="utf-8")
+
+
+def ensure_gitignore_line(path: Path, line: str) -> bool:
+    """Append ``line`` to ``.gitignore`` (created if missing) unless it is already there.
+
+    Unlike ``_write_gitignore`` only this one line is added, so other default lines the user removed
+    stay removed. Returns True when the file was changed.
+    """
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    if line.strip() in {x.strip() for x in existing.splitlines()}:
+        return False
+    sep = "" if existing.endswith("\n") or not existing else "\n"
+    path.write_text(existing + sep + line + "\n", encoding="utf-8")
+    return True
 
 
 def _clean_env() -> dict[str, str]:

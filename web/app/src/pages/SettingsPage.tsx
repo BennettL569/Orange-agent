@@ -4,6 +4,8 @@ import {
   TARGET_PRIORITIES,
   type ApiInfo,
   type AppConfig,
+  type ComputeBackend,
+  type ComputeCheckReport,
   type ConnectionTestResult,
   type ModelInfo,
   type ProjectConfig,
@@ -21,16 +23,22 @@ import {
   useApis,
   useAppConfig,
   useBudget,
+  useBudgetReport,
+  useComputeBackends,
   useConfig,
   useModels,
   usePatchAppConfig,
   usePatchConfig,
   useProviders,
   usePutRouting,
+  useRemoveComputeBackend,
   useRouting,
   useSaveApi,
+  useSaveComputeBackend,
   useSetProviderKey,
+  useSetProviderSelfHosted,
   useTestApi,
+  useTestComputeBackend,
   useTestProvider,
   useVenues,
 } from '../api/hooks';
@@ -46,7 +54,7 @@ export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'budget', 'routing', 'providers', 'apis', 'app'] as const;
+  const sections = ['language', 'venues', 'budget', 'routing', 'providers', 'apis', 'compute', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -64,6 +72,7 @@ export function SettingsPage() {
         <RoutingSettings ws={ws} />
         <ProviderSettings />
         <ApiSettings />
+        <ComputeSettings ws={ws} />
         <AppSettings />
       </div>
     </>
@@ -402,7 +411,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
 
 // -- budget -----------------------------------------------------------------------------------------
 
-type BudgetForm = Record<'project_limit' | 'explore_window' | 'per_point_verify' | 'contract_approval_over', string> & {
+type BudgetForm = Record<'project_limit' | 'explore_window' | 'per_point_verify' | 'verify_cost_target' | 'contract_approval_over', string> & {
   currency: 'CNY' | 'USD';
 };
 
@@ -423,6 +432,7 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
         project_limit: b.project_limit === null ? '' : String(b.project_limit),
         explore_window: String(b.explore_window),
         per_point_verify: String(b.per_point_verify),
+        verify_cost_target: String(b.verify_cost_target ?? 5),
         contract_approval_over: String(b.contract_approval_over),
       });
     }
@@ -445,6 +455,7 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
           project_limit: form.project_limit.trim() === '' ? null : Number(form.project_limit),
           explore_window: Number(form.explore_window),
           per_point_verify: Number(form.per_point_verify),
+          verify_cost_target: Number(form.verify_cost_target),
           contract_approval_over: Number(form.contract_approval_over),
         },
       },
@@ -489,13 +500,90 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
           {num('project_limit', t('web.settings.budget.project_limit_hint'))}
           {num('explore_window')}
           {num('per_point_verify')}
+          {num('verify_cost_target', t('web.settings.budget.verify_cost_target_hint'))}
           {num('contract_approval_over')}
         </div>
         <button type="submit" className="btn btn-primary" disabled={patch.isPending}>
           {t('common.save')}
         </button>
       </form>
+      <CostBaseline ws={ws} />
     </Section>
+  );
+}
+
+/**
+ * Cost baseline (`GET …/budget/report`, `orange budget report`): P50 / P90 per point, per point
+ * including its share of the exploration, and per verification, plus the check of the median
+ * verification cost against `[budget] verify_cost_target`.
+ */
+function CostBaseline({ ws }: { ws: WorkspaceId }) {
+  const { t, label, formatMoney, formatNumber } = useT();
+  const report = useBudgetReport(ws);
+  if (report.isPending) return <Loading />;
+  if (report.isError) return <ErrorState error={report.error} onRetry={() => void report.refetch()} />;
+  const r = report.data;
+  const money = (v: number | null | undefined) => (v === null || v === undefined ? '—' : formatMoney(v, r.currency));
+  const count = (v: number | null | undefined) => (v === null || v === undefined ? '—' : formatNumber(v, { maximumFractionDigits: 1 }));
+  const target = r.target;
+  const tone = target.status === 'pass' ? 'success' : target.status === 'fail' ? 'danger' : 'neutral';
+  const groups = ['per_point', 'per_point_all_in', 'per_verification'] as const;
+  return (
+    <div className="mt-6 border-t border-stone-200 pt-4 dark:border-stone-700" data-testid="cost-baseline">
+      <h3 className="mb-1 text-sm font-semibold">{t('web.settings.budget.baseline.title')}</h3>
+      <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES[tone]}`} data-testid="cost-target">
+        {t(`web.settings.budget.baseline.target_${target.status}`, {
+          p50: money(target.p50),
+          target: money(target.target),
+          count: target.verifications,
+        })}
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm tabular-nums">
+          <caption className="sr-only">{t('web.settings.budget.baseline.title')}</caption>
+          <thead>
+            <tr className="muted text-left text-xs">
+              <th scope="col" className="py-1 pr-3 font-normal">{t('web.settings.budget.baseline.col.per')}</th>
+              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.count')}</th>
+              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.cost', { q: 'P50' })}</th>
+              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.cost', { q: 'P90' })}</th>
+              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.tokens', { q: 'P50' })}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('web.settings.budget.baseline.col.literature', { q: 'P50' })}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map((g) => {
+              const m = r[g];
+              return (
+                <tr key={g} className="border-t border-stone-100 dark:border-stone-800">
+                  <th scope="row" className="py-1 pr-3 text-left font-normal">{t(`web.settings.budget.baseline.group.${g}`)}</th>
+                  <td className="py-1 pr-3 text-right">{m.units}</td>
+                  <td className="py-1 pr-3 text-right">{money(m.cost.p50)}</td>
+                  <td className="py-1 pr-3 text-right">{money(m.cost.p90)}</td>
+                  <td className="py-1 pr-3 text-right">{count(m.tokens.p50)}</td>
+                  <td className="py-1 text-right">{count(m.literature.p50)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {r.sources.length > 0 && (
+        <p className="muted mt-2 text-xs">
+          {t('web.settings.budget.baseline.sources', {
+            list: r.sources
+              .map((src) => `${label(`literature.source.${src}`)} ${r.totals.literature[src] ?? 0}`)
+              .join(' · '),
+          })}
+        </p>
+      )}
+      {r.notes.map((note) => (
+        <p key={note} className="muted mt-1 text-xs">
+          {label(`budget.report.note.${note}`)}
+        </p>
+      ))}
+      <p className="muted mt-2 text-xs">{t('web.settings.budget.baseline.hint')}</p>
+    </div>
   );
 }
 
@@ -710,7 +798,9 @@ function ProviderSettings() {
                     <div className="muted font-mono text-xs font-normal">{p.base_url ?? p.id}</div>
                   </th>
                   <td className="text-xs">{label(`models.kind.${p.kind}`)}</td>
-                  <td className="text-xs">{label(`models.region.${p.region ?? (p.kind === 'local' ? 'local' : 'intl')}`)}</td>
+                  <td className="text-xs">
+                    <ProviderWhere provider={p} />
+                  </td>
                   <td>
                     <span className="flex flex-wrap gap-1">
                       {!p.enabled && <Badge>{label('models.status.disabled')}</Badge>}
@@ -733,6 +823,7 @@ function ProviderSettings() {
                         >
                           {t('web.settings.test.button')}
                         </button>
+                        {selfHostedAction(p) && <SelfHostedToggle provider={p} action={selfHostedAction(p)!} />}
                         {p.kind !== 'local' && (
                           <button
                             type="button"
@@ -757,6 +848,63 @@ function ProviderSettings() {
       )}
       <AddProviderDialog open={adding} onClose={() => setAdding(false)} />
     </Section>
+  );
+}
+
+/**
+ * Data-flow column: where prompts go. A server on the network counts as the user's own only when they
+ * marked it so (`self_hosted`) for its current address; only then does a "local models only" project
+ * accept it. A flag that does not count (`self_hosted_issue`) is explained below the place.
+ */
+function ProviderWhere({ provider: p }: { provider: ProviderInfo }) {
+  const { t, label } = useT();
+  let where;
+  if (p.locality === 'this_machine') where = label('models.locality.this_machine');
+  else if (p.locality === 'own_server') where = t('models.locality.own_server', { host: p.server_host ?? '' });
+  else if ((p.kind === 'local' && p.base_url) || p.can_self_host) where = label('models.locality.network_unflagged');
+  else where = label(`models.region.${p.region ?? (p.kind === 'local' ? 'local' : 'intl')}`);
+  return (
+    <>
+      {where}
+      {p.self_hosted_issue && <div className="mt-0.5 text-amber-700 dark:text-amber-300">{label(`models.self_hosted_issue.${p.self_hosted_issue}`)}</div>}
+    </>
+  );
+}
+
+/**
+ * What the self-hosted button does for a provider, from the server's rule (`can_self_host`): turn the
+ * flag off while it counts, turn it on (or confirm it again for a changed address) when it may be set,
+ * and offer to clear a flag that can never count (a vendor address, public plain http).
+ */
+function selfHostedAction(p: ProviderInfo): 'on' | 'off' | null {
+  if (!p.configured) return null;
+  if (p.locality === 'own_server') return 'off';
+  if (p.can_self_host) return 'on';
+  if (p.self_hosted) return 'off';
+  return null;
+}
+
+function SelfHostedToggle({ provider, action }: { provider: ProviderInfo; action: 'on' | 'off' }) {
+  const { t } = useT();
+  const set = useSetProviderSelfHosted();
+  const toast = useToast();
+  const errorText = useErrorText();
+  return (
+    <button
+      type="button"
+      className="btn btn-sm"
+      aria-pressed={provider.locality === 'own_server'}
+      disabled={set.isPending}
+      title={t('web.settings.providers.self_hosted_hint')}
+      onClick={() =>
+        set.mutate(
+          { id: provider.id, selfHosted: action === 'on' },
+          { onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) },
+        )
+      }
+    >
+      {t(action === 'off' ? 'web.settings.providers.self_hosted_off' : 'web.settings.providers.self_hosted_on')}
+    </button>
   );
 }
 
@@ -819,7 +967,15 @@ function ProviderKeyForm({ provider, onDone }: { provider: ProviderInfo; onDone:
   );
 }
 
-const EMPTY_PROVIDER = { id: '', label: '', kind: 'openai-compatible' as ProviderKind, base_url: '', region: 'intl' as 'cn' | 'intl', api_key: '' };
+const EMPTY_PROVIDER = {
+  id: '',
+  label: '',
+  kind: 'openai-compatible' as ProviderKind,
+  base_url: '',
+  region: 'intl' as 'cn' | 'intl',
+  api_key: '',
+  self_hosted: false,
+};
 
 /**
  * The key lives only in this component's state until it is POSTed once (then the field is cleared);
@@ -850,6 +1006,7 @@ function AddProviderDialog({ open, onClose }: { open: boolean; onClose: () => vo
           kind: form.kind,
           base_url: form.base_url.trim() || undefined,
           region: form.region,
+          self_hosted: form.self_hosted || undefined,
         },
         key: key.present ? key : undefined,
       },
@@ -905,6 +1062,22 @@ function AddProviderDialog({ open, onClose }: { open: boolean; onClose: () => vo
         <Field label={t('web.settings.providers.base_url')} htmlFor="pv-url">
           <input id="pv-url" type="url" className="input font-mono" placeholder="https://api.example.com/v1" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
         </Field>
+        <div className="mb-3">
+          <label className="flex items-start gap-2 text-sm" htmlFor="pv-self-hosted">
+            <input
+              id="pv-self-hosted"
+              type="checkbox"
+              className="mt-1"
+              checked={form.self_hosted}
+              aria-describedby="pv-self-hosted-hint"
+              onChange={(e) => setForm({ ...form, self_hosted: e.target.checked })}
+            />
+            <span>{t('web.settings.providers.self_hosted')}</span>
+          </label>
+          <p id="pv-self-hosted-hint" className="muted mt-1 text-xs">
+            {t('web.settings.providers.self_hosted_hint')}
+          </p>
+        </div>
         <Field label={t('web.settings.providers.api_key')} htmlFor="pv-key" hint={t('web.settings.providers.api_key_hint')}>
           <input
             id="pv-key"
@@ -1058,6 +1231,263 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
         </form>
       )}
     </div>
+  );
+}
+
+// -- compute servers ---------------------------------------------------------------------------------
+
+const EMPTY_BACKEND = { id: '', label: '', host: '', user: '', port: '', identity_file: '', jump_host: '', remote_workdir: '', notes: '' };
+
+function backendTarget(b: ComputeBackend): string {
+  const host = b.host ?? '';
+  const withUser = b.user ? `${b.user}@${host}` : host;
+  return b.port && b.port !== 22 ? `${withUser}:${b.port}` : withUser;
+}
+
+/** `errors.<code>` of a failed check, formatted with the report's details (hint text included). */
+function useCheckText(): (r: ComputeCheckReport) => string {
+  const { tryT } = useT();
+  return (r) => {
+    const values: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(r.details ?? {})) if (typeof v === 'string' || typeof v === 'number') values[k] = v;
+    return (r.code ? tryT(`errors.${r.code}`, values) : null) ?? r.message ?? r.code ?? '';
+  };
+}
+
+function CheckResult({ report }: { report: ComputeCheckReport | undefined }) {
+  const { t, label, formatNumber } = useT();
+  const checkText = useCheckText();
+  if (!report) return null;
+  if (!report.ok) {
+    return (
+      <p role="status" className="mt-1 max-w-prose text-xs text-red-700 dark:text-red-300">
+        {checkText(report)}
+      </p>
+    );
+  }
+  const gpus = report.gpus ?? [];
+  const names = [...new Set(gpus.map((g) => g.name))];
+  const gpuText = gpus.length === 0 ? t('web.settings.compute.no_gpu') : names.map((n) => `${gpus.filter((g) => g.name === n).length} × ${n}`).join(', ');
+  return (
+    <div role="status" className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
+      <p>{t('web.settings.test.ok', { ms: report.latency_ms ?? 0 })}</p>
+      <p className="muted">
+        {t('web.settings.compute.facts', {
+          os: [report.os, report.arch].filter(Boolean).join(' ') || '—',
+          python: report.python ?? '—',
+          cpus: report.cpus ?? '—',
+          memory: typeof report.memory_gb === 'number' ? formatNumber(report.memory_gb) : '—',
+          gpus: gpuText,
+        })}
+      </p>
+      {(report.warnings ?? []).map((w) => (
+        <p key={w} className="text-amber-700 dark:text-amber-300">
+          {label(`compute.warning.${w}`)}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function ComputeSettings({ ws }: { ws: WorkspaceId }) {
+  const { t, label } = useT();
+  const backends = useComputeBackends(ws);
+  const test = useTestComputeBackend();
+  const remove = useRemoveComputeBackend();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const [results, setResults] = useState<Record<string, ComputeCheckReport>>({});
+  const [adding, setAdding] = useState(false);
+
+  const runTest = (id: string) =>
+    test.mutate(id, {
+      onSuccess: (r) => setResults((prev) => ({ ...prev, [id]: r })),
+      onError: (err) => setResults((prev) => ({ ...prev, [id]: { backend_id: id, kind: '', ok: false, reachable: false, message: errorText(err) } })),
+    });
+
+  const items = backends.data?.items ?? [];
+  return (
+    <Section
+      id="settings-compute"
+      title={t('web.settings.compute.title')}
+      actions={
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)}>
+          {t('web.settings.compute.add')}
+        </button>
+      }
+    >
+      <p className="muted mb-1 text-sm">{t('web.settings.compute.intro')}</p>
+      <p className="muted mb-3 text-sm">{t('web.settings.compute.planned')}</p>
+      {backends.isPending ? (
+        <Loading />
+      ) : backends.isError ? (
+        <ErrorState error={backends.error} onRetry={() => void backends.refetch()} />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table min-w-[640px]">
+            <thead>
+              <tr>
+                <th scope="col">{t('web.settings.compute.name')}</th>
+                <th scope="col">{t('web.settings.compute.kind')}</th>
+                <th scope="col">{t('web.settings.providers.test')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((b) => {
+                const name = b.builtin ? label('compute.kind.local') : b.label || b.id;
+                return (
+                  <tr key={b.id}>
+                    <th scope="row" className="font-medium">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {name}
+                        {b.is_default && <Badge tone="info">{t('web.settings.compute.default')}</Badge>}
+                      </span>
+                      <div className="muted font-mono text-xs font-normal">{b.builtin ? b.id : `${b.id} · ${backendTarget(b)}`}</div>
+                      {b.jump_host && <div className="muted font-mono text-xs font-normal">{t('web.settings.compute.via', { jump: b.jump_host })}</div>}
+                    </th>
+                    <td className="text-xs">{label(`compute.kind.${b.kind}`)}</td>
+                    <td>
+                      <div className="flex flex-col items-start gap-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => runTest(b.id)}
+                            disabled={test.isPending && test.variables === b.id}
+                            aria-label={t('web.settings.test.aria', { name })}
+                          >
+                            {t('web.settings.test.button')}
+                          </button>
+                          {!b.builtin && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={remove.isPending}
+                              aria-label={t('web.settings.compute.remove_aria', { name })}
+                              onClick={() => {
+                                if (!window.confirm(t('web.settings.compute.remove_confirm', { name }))) return;
+                                remove.mutate(b.id, {
+                                  onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.compute.removed', { name }) }),
+                                  onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+                                });
+                              }}
+                            >
+                              {t('web.settings.compute.remove')}
+                            </button>
+                          )}
+                        </div>
+                        <CheckResult report={results[b.id]} />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <AddBackendDialog open={adding} onClose={() => setAdding(false)} />
+    </Section>
+  );
+}
+
+/** PUT /compute/backends/{id} with `replace: false`. No password or key field exists on purpose. */
+function AddBackendDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useT();
+  const save = useSaveComputeBackend();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const [form, setForm] = useState(EMPTY_BACKEND);
+  const set = (key: keyof typeof EMPTY_BACKEND) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
+
+  const close = () => {
+    setForm(EMPTY_BACKEND);
+    save.reset();
+    onClose();
+  };
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const text = (v: string) => v.trim() || undefined;
+    save.mutate(
+      {
+        id: form.id.trim(),
+        body: {
+          kind: 'ssh',
+          host: form.host.trim(),
+          user: text(form.user),
+          port: form.port.trim() ? Number(form.port) : undefined,
+          identity_file: text(form.identity_file),
+          jump_host: text(form.jump_host),
+          remote_workdir: text(form.remote_workdir),
+          label: text(form.label),
+          notes: text(form.notes),
+          replace: false,
+        },
+      },
+      {
+        onSuccess: (b) => {
+          toast.push({ kind: 'success', message: t('web.settings.compute.added', { name: b.label || b.id }) });
+          close();
+        },
+      },
+    );
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={close}
+      title={t('web.settings.compute.add_title')}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={close}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form="add-backend" className="btn btn-primary" disabled={save.isPending || !form.id.trim() || !form.host.trim()}>
+            {t('web.settings.compute.add_submit')}
+          </button>
+        </>
+      }
+    >
+      <form id="add-backend" onSubmit={submit} autoComplete="off">
+        <p className="muted mb-3 text-sm">{t('web.settings.compute.auth_note')}</p>
+        <div className="grid gap-x-3 sm:grid-cols-2">
+          <Field label={t('web.settings.providers.id')} htmlFor="cb-id" hint={t('web.settings.compute.id_hint')}>
+            <input id="cb-id" className="input font-mono" value={form.id} pattern="[a-z0-9][a-z0-9_-]*" onChange={set('id')} required />
+          </Field>
+          <Field label={t('web.settings.providers.label')} htmlFor="cb-label">
+            <input id="cb-label" className="input" value={form.label} onChange={set('label')} />
+          </Field>
+          <Field label={t('web.settings.compute.host')} htmlFor="cb-host" hint={t('web.settings.compute.host_hint')}>
+            <input id="cb-host" className="input font-mono" value={form.host} spellCheck={false} onChange={set('host')} required />
+          </Field>
+          <Field label={t('web.settings.compute.user')} htmlFor="cb-user">
+            <input id="cb-user" className="input font-mono" value={form.user} spellCheck={false} onChange={set('user')} />
+          </Field>
+          <Field label={t('web.settings.compute.port')} htmlFor="cb-port">
+            <input id="cb-port" type="number" min={1} max={65535} className="input font-mono" value={form.port} onChange={set('port')} placeholder="22" />
+          </Field>
+          <Field label={t('web.settings.compute.jump_host')} htmlFor="cb-jump" hint={t('web.settings.compute.jump_host_hint')}>
+            <input id="cb-jump" className="input font-mono" value={form.jump_host} spellCheck={false} onChange={set('jump_host')} />
+          </Field>
+        </div>
+        <Field label={t('web.settings.compute.identity_file')} htmlFor="cb-key" hint={t('web.settings.compute.identity_file_hint')}>
+          <input id="cb-key" className="input font-mono" value={form.identity_file} spellCheck={false} placeholder="~/.ssh/id_ed25519" onChange={set('identity_file')} />
+        </Field>
+        <Field label={t('web.settings.compute.remote_workdir')} htmlFor="cb-workdir" hint={t('web.settings.compute.remote_workdir_hint')}>
+          <input id="cb-workdir" className="input font-mono" value={form.remote_workdir} spellCheck={false} onChange={set('remote_workdir')} />
+        </Field>
+        <Field label={t('web.settings.compute.notes')} htmlFor="cb-notes">
+          <input id="cb-notes" className="input" value={form.notes} onChange={set('notes')} />
+        </Field>
+        {save.isError && (
+          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+            {errorText(save.error)}
+          </p>
+        )}
+      </form>
+    </Dialog>
   );
 }
 

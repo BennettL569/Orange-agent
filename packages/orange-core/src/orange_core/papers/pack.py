@@ -1,0 +1,791 @@
+"""Writing package export (plan M1a node 2: "the writing stage first only exports a writing package").
+
+A writing package is a self-contained, versioned folder (or zip) with everything a writer — a person
+now, the M1b writing pipeline later — needs to draft a paper from one or more research points,
+and nothing it must not use::
+
+    manifest.json                   format, version, Orange version, created_at, points + revisions,
+                                    venue, what was left out and why, SHA-256 of every other file
+    README.md                       what is inside, how to use it, honesty notes (agent language)
+    outline.md                      section skeleton from the paper-drafting skill for the paper type
+    points/<id>/card.md, card.json  the research-point card (text, scores with rationale, conclusion,
+                                    venue verdicts and gaps, critique, verification reviews,
+                                    open questions and assumptions, linked runs and references)
+    references/references.json      CSL-JSON subset of references/library.json: verified entries only,
+                                    retracted ones never; each item keeps its verification record
+    references/references.bib       BibTeX of the same entries
+    references/excluded.json        retracted / unverified library entries, and works the points
+                                    name that are not in the library yet
+    evidence/runs.json              runs linked to the points (included, and void ones left out)
+    evidence/<run>/run.json         the run's run.json, byte for byte
+    evidence/<run>/ledger.jsonl     the run's entries of results/ledger.jsonl
+    venue/requirements.md, profile.json   target summary: scope, format / length, review criteria,
+                                    evidence bar, AI-use policy
+
+Never included (plan §5.1): third-party PDFs, extracted full texts, run artifacts, logs.
+
+Rules: unknown points are refused (``point.not_found``); points that did not pass verification are
+packed with a ``point_not_verified`` warning. The venue is ``venue`` if given (any profile id, else
+``venues.not_found``), otherwise the primary target the points share, otherwise the project's primary
+target. Building is pure (it reads the workspace state, the library, the ledger and the profiles);
+writing never overwrites anything: a folder is assembled under a temporary name and renamed, a zip is
+written to a temporary file and renamed. The default destination is ``papers/packs/`` in the
+workspace, which is git-ignored (packages are derived data).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from orange_core import __version__ as ORANGE_VERSION
+from orange_core.clock import utcnow
+from orange_core.errors import PermissionDenied
+from orange_core.experiments.model import RunMark
+from orange_core.experiments.service import ExperimentService
+from orange_core.i18n import normalize_locale
+from orange_core.ids import format_display_id
+from orange_core.literature.identifiers import make_key, parse_identifier, parse_key
+from orange_core.literature.library import Library, LibraryEntry, render_bibtex
+from orange_core.papers.errors import (
+    PackDestinationExists,
+    PackDestinationInvalid,
+    PackNoPoints,
+    PackNotFound,
+    PackTooManyPoints,
+    PackWriteFailed,
+)
+from orange_core.papers.manifest import (
+    PACK_FORMAT,
+    PACK_VERSION,
+    ExcludedReference,
+    ExcludedRun,
+    PackFile,
+    PackManifest,
+    PackPoint,
+    PackReferences,
+    PackRuns,
+    PackSkill,
+    PackVenue,
+    PackWarning,
+)
+from orange_core.papers.render import (
+    CardContext,
+    PointNotes,
+    render_card,
+    render_outline,
+    render_readme,
+    render_venue,
+)
+from orange_core.points.model import ResearchPoint, ValidationKind
+from orange_core.points.service import PointNotFound
+from orange_core.points.states import PointStatus
+from orange_core.questions.service import QuestionService
+from orange_core.shared_types import EvidenceType
+from orange_core.venues.errors import VenueNotFound
+from orange_core.venues.loader import VenueRegistry
+from orange_core.venues.schema import VenueProfile
+
+if TYPE_CHECKING:
+    from orange_core.workspace import Workspace
+
+__all__ = [
+    "MAX_POINTS",
+    "PACKS_GITIGNORE_LINE",
+    "VERIFIED_STATUSES",
+    "PackWriteResult",
+    "WritingPack",
+    "build_writing_pack",
+    "default_pack_name",
+    "export_writing_pack",
+    "find_pack",
+    "packs_dir",
+    "resolve_destination",
+    "write_pack",
+]
+
+log = logging.getLogger(__name__)
+
+MAX_POINTS = 20
+#: Statuses of points that passed verification.
+VERIFIED_STATUSES: frozenset[PointStatus] = frozenset(
+    {PointStatus.VERIFIED, PointStatus.SELECTED, PointStatus.IN_PROGRESS, PointStatus.COMPLETED}
+)
+SKILL_NAME = "paper-drafting"
+MANIFEST_FILE = "manifest.json"
+PACKS_GITIGNORE_LINE = "papers/packs/"
+#: Fixed time stamp of zip members: the archive bytes depend on the content only (plus the manifest).
+_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
+_PACK_NAME_RE = re.compile(r"^writing-pack-[A-Za-z0-9][A-Za-z0-9_-]{0,120}(\.zip)?$")
+
+
+@dataclass
+class WritingPack:
+    """A built package: ``files`` (path → bytes, without the manifest) and its ``manifest``."""
+
+    name: str
+    manifest: PackManifest
+    files: dict[str, bytes]
+
+    def manifest_bytes(self) -> bytes:
+        return _json_bytes(self.manifest.model_dump(mode="json", exclude_none=True))
+
+    def all_files(self) -> dict[str, bytes]:
+        """Every file, ``manifest.json`` included, sorted by path."""
+        out = dict(sorted(self.files.items()))
+        out[MANIFEST_FILE] = self.manifest_bytes()
+        return dict(sorted(out.items()))
+
+
+@dataclass
+class PackWriteResult:
+    path: Path
+    zip: bool
+    files: int
+    bytes: int
+
+
+# ============================================================================================
+# helpers
+# ============================================================================================
+
+
+def _json_bytes(data: Any) -> bytes:
+    return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _text_bytes(text: str) -> bytes:
+    return text.encode("utf-8")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _catalog_locale(language: str) -> str:
+    """Catalog locale of a BCP-47 language (``zh-Hans`` → ``zh-CN``; languages without a catalog
+    fall back to English through :func:`orange_core.i18n.t`)."""
+    return normalize_locale(language)
+
+
+def _work_keys(point: ResearchPoint) -> dict[str, str]:
+    """Canonical work keys a point names → the title it gives them (closest work, refutation,
+    score evidence, papers the user gave)."""
+    keys: dict[str, str] = {}
+
+    def add(raw: str, title: str = "") -> None:
+        key = _canonical(raw)
+        if key and key not in keys:
+            keys[key] = title
+
+    for work in point.closest_work:
+        add(work.key, work.title)
+    if point.refuted_by is not None:
+        add(point.refuted_by.key, point.refuted_by.title)
+    for score in point.scores.values():
+        for item in score.evidence:
+            for match in _KEY_RE.findall(item):
+                add(match)
+    if point.user_inputs is not None:
+        for paper in point.user_inputs.papers:
+            parsed = parse_identifier(paper)
+            if parsed is not None:
+                try:
+                    add(make_key(parsed[0], parsed[1]))
+                except Exception:
+                    continue
+    return keys
+
+
+def _canonical(raw: str) -> str | None:
+    """``scheme:value`` in canonical form (``doi:10.1/X`` → ``doi:10.1/x``); ``None`` if not a key."""
+    try:
+        scheme, value = parse_key(raw)
+    except Exception:
+        return None
+    return f"{scheme.value}:{value}"
+
+
+def _entry_keys(entry: LibraryEntry) -> set[str]:
+    """Canonical keys an entry is known by (its key, DOI, arXiv id …)."""
+    keys: set[str] = set()
+    if entry.key:
+        key = _canonical(entry.key)
+        if key:
+            keys.add(key)
+    work = entry.to_work()
+    if work is not None:
+        for alias in work.aliases():
+            key = _canonical(alias)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def default_pack_name(point_ids: Sequence[str], now: datetime) -> str:
+    """``writing-pack-P0007-P0012-20261128-120000`` (at most three ids, then ``-and-<n>-more``)."""
+    ids = list(point_ids)
+    head = "-".join(ids[:3])
+    if len(ids) > 3:
+        head += f"-and-{len(ids) - 3}-more"
+    return f"writing-pack-{head}-{now.strftime('%Y%m%d-%H%M%S')}"
+
+
+def packs_dir(ws: Workspace) -> Path:
+    """``papers/packs/`` of the workspace (default destination; git-ignored)."""
+    return ws.paths.papers / "packs"
+
+
+_POINT_ID_RE = re.compile(r"^[Pp]?0*(\d+)$")
+
+
+def _normalize_ids(point_ids: Iterable[str]) -> list[str]:
+    """``7`` / ``p7`` / ``P0007`` → ``P0007`` (order kept, duplicates removed; other text unchanged)."""
+    out: list[str] = []
+    for raw in point_ids:
+        text = str(raw).strip()
+        match = _POINT_ID_RE.match(text)
+        pid = format_display_id("P", int(match.group(1))) if match and int(match.group(1)) > 0 else text
+        if pid and pid not in out:
+            out.append(pid)
+    return out
+
+
+# ============================================================================================
+# building
+# ============================================================================================
+
+
+def _pick_venue(
+    ws: Workspace, registry: VenueRegistry, points: Sequence[ResearchPoint], venue: str | None
+) -> tuple[VenueProfile | None, str | None]:
+    if venue:
+        if not registry.has(venue):
+            raise VenueNotFound(f"no venue or tier profile {venue!r}", details={"venue": venue, "id": venue})
+        return registry.get(venue), "option"
+    primaries = {p.primary_venue for p in points if p.primary_venue}
+    if len(primaries) == 1:
+        ref = next(iter(primaries))
+        if registry.has(ref):
+            return registry.get(ref), "points"
+    for target in ws.config.venues.targets:
+        if target.priority == "primary" and registry.has(target.id):
+            return registry.get(target.id), "target"
+    return None, None
+
+
+def _paper_type(points: Sequence[ResearchPoint], runs: Mapping[str, Sequence[str]]) -> str:
+    for p in points:
+        if p.evidence_type is EvidenceType.EXPERIMENT or p.validation.kind is ValidationKind.EXPERIMENT:
+            return "empirical"
+        if runs.get(p.id):
+            return "empirical"
+    return "theoretical"
+
+
+def _skill_info() -> PackSkill:
+    from orange_core.skills.loader import builtin_skills_dir, parse_skill_md
+
+    root = builtin_skills_dir()
+    if root is None or not (root / SKILL_NAME / "SKILL.md").is_file():
+        return PackSkill(name=SKILL_NAME)
+    version: str | None = None
+    try:
+        version = parse_skill_md(root / SKILL_NAME).skill_version
+    except Exception as exc:  # a broken skill never blocks an export
+        log.warning("cannot read the %s skill: %s", SKILL_NAME, exc)
+    digest: str | None = None
+    try:
+        sums = json.loads((root / "SHA256SUMS.json").read_text(encoding="utf-8"))
+        digest = (sums.get("skills") or {}).get(SKILL_NAME)
+    except (OSError, ValueError):
+        digest = None
+    return PackSkill(name=SKILL_NAME, version=version, sha256=digest)
+
+
+def _profile_json(profile: VenueProfile) -> dict[str, Any]:
+    """The part of a profile a writer needs (no weights, exemplars or field provenance)."""
+    keep = (
+        "id",
+        "kind",
+        "profile_version",
+        "name",
+        "venue_type",
+        "discipline",
+        "systems",
+        "scope",
+        "article_types",
+        "contribution_types",
+        "length",
+        "template",
+        "languages",
+        "review_criteria",
+        "evidence_bar",
+        "ai_policy",
+        "warnings",
+        "disclaimer",
+    )
+    data = profile.model_dump(mode="json", exclude_none=True)
+    return {k: data[k] for k in keep if k in data}
+
+
+def _point_card_json(
+    point: ResearchPoint, notes: PointNotes, verified: bool, locale: str
+) -> dict[str, Any]:
+    from orange_core.points.views import conclusion_text
+
+    data = point.model_dump(mode="json", exclude_none=True)
+    keep = (
+        "id",
+        "revision",
+        "slug",
+        "origin",
+        "title",
+        "problem",
+        "hypothesis",
+        "motivation",
+        "method",
+        "claimed_delta",
+        "validation",
+        "resources",
+        "risks",
+        "closest_work",
+        "scores",
+        "rigor",
+        "rubric_version",
+        "venue_fit",
+        "primary_venue",
+        "evidence_type",
+        "reasoning_reviews",
+        "refuted_by",
+        "ethics_block",
+        "conclusion",
+        "status",
+        "stage",
+        "user_inputs",
+        "updated_at",
+    )
+    out: dict[str, Any] = {k: data[k] for k in keep if k in data}
+    out["verified"] = verified
+    out["flags"] = {
+        "stale": point.flags.stale,
+        "stale_reasons": list(point.flags.stale_reasons),
+        "needs_input": point.flags.needs_input,
+    }
+    out["conclusion_text"] = conclusion_text(point, locale)
+    out["provenance"] = {"models": list(point.provenance.models), "prompts": list(point.provenance.prompts)}
+    out["open_questions"] = [
+        {"id": q.id, "text": q.text, "category": q.category.value, "blocking": q.blocking, "why": q.why}
+        for q in notes.questions
+    ]
+    out["assumptions"] = [
+        {"id": a.id, "text": a.text, "category": a.category.value, "basis": a.basis.model_dump(mode="json")}
+        for a in notes.assumptions
+    ]
+    out["runs"] = list(notes.runs)
+    out["references"] = list(notes.references)
+    out["uncitable_works"] = list(notes.uncitable)
+    return out
+
+
+def build_writing_pack(
+    ws: Workspace,
+    point_ids: Iterable[str],
+    *,
+    venue: str | None = None,
+    venues: VenueRegistry | None = None,
+    now: datetime | None = None,
+) -> WritingPack:
+    """Build the package of ``point_ids`` in memory (see the module docstring)."""
+    ids = _normalize_ids(point_ids)
+    if not ids:
+        raise PackNoPoints("a writing package needs at least one research point", details={})
+    if len(ids) > MAX_POINTS:
+        raise PackTooManyPoints(
+            f"a writing package takes at most {MAX_POINTS} research points",
+            details={"max": MAX_POINTS, "count": len(ids)},
+        )
+    state = ws.state.points
+    points: list[ResearchPoint] = []
+    for pid in ids:
+        point = state.get(pid)
+        if point is None:
+            raise PointNotFound(f"research point {pid} does not exist", details={"point_id": pid})
+        points.append(point.model_copy(deep=True))
+    now = now or utcnow()
+    language = ws.config.locale.agent_language
+    locale = _catalog_locale(language)
+    registry = venues or VenueRegistry.for_workspace(ws)
+    profile, venue_source = _pick_venue(ws, registry, points, venue)
+
+    warnings: list[PackWarning] = []
+    verified = {p.id: p.status in VERIFIED_STATUSES for p in points}
+    for p in points:
+        if not verified[p.id]:
+            warnings.append(PackWarning(code="point_not_verified", point_id=p.id, detail=p.status.value))
+        if p.flags.stale:
+            warnings.append(PackWarning(code="point_stale", point_id=p.id))
+        if p.flags.needs_input:
+            warnings.append(PackWarning(code="point_needs_input", point_id=p.id))
+
+    # --- questions and assumptions
+    questions = QuestionService(ws)
+    notes: dict[str, PointNotes] = {p.id: PointNotes() for p in points}
+    for p in points:
+        open_q = questions.list("open", point_id=p.id)
+        notes[p.id].questions = sorted(open_q, key=lambda q: (not q.blocking, q.id))
+        notes[p.id].assumptions = list(questions.list_assumptions(point_id=p.id))
+
+    files: dict[str, bytes] = {}
+
+    # --- evidence: linked runs, void ones left out
+    experiments = ExperimentService(ws)
+    included_runs: list[str] = []
+    excluded_runs: list[ExcludedRun] = []
+    runs_index: list[dict[str, Any]] = []
+    runs_by_point: dict[str, list[str]] = {p.id: [] for p in points}
+    for p in points:
+        for run in sorted(experiments.list_runs(point_id=p.id), key=lambda r: r.id):
+            if run.mark is RunMark.VOID:
+                excluded_runs.append(ExcludedRun(id=run.id, point_id=p.id, reason="void"))
+                continue
+            record_path = experiments.run_dir(run.id) / "run.json"
+            try:
+                record = record_path.read_bytes()
+            except OSError as exc:
+                log.warning("run %s: cannot read run.json: %s", run.id, exc)
+                record = None
+            ledger = [e.model_dump(mode="json", exclude_none=True) for e in experiments.ledger(run_id=run.id)]
+            if record is not None:
+                files[f"evidence/{run.id}/run.json"] = record
+            files[f"evidence/{run.id}/ledger.jsonl"] = "".join(
+                json.dumps(e, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n" for e in ledger
+            ).encode("utf-8")
+            included_runs.append(run.id)
+            runs_by_point[p.id].append(run.id)
+            notes[p.id].runs.append(run.id)
+            runs_index.append(
+                {
+                    "id": run.id,
+                    "point_id": p.id,
+                    "experiment_id": run.experiment_id,
+                    "mark": run.mark.value,
+                    "status": run.status,
+                    "provenance": run.provenance,
+                    "missing_provenance": list(run.missing_provenance),
+                    "metrics": dict(sorted(run.metrics.items())),
+                    "ledger_entries": len(ledger),
+                    "run_json": record is not None,
+                }
+            )
+            if run.provenance != "complete":
+                warnings.append(PackWarning(code="run_provenance_partial", point_id=p.id, detail=run.id))
+    files["evidence/runs.json"] = _json_bytes(
+        {
+            "included": runs_index,
+            "excluded": [e.model_dump(mode="json", exclude_none=True) for e in excluded_runs],
+        }
+    )
+
+    # --- references: verified and not retracted only
+    library = Library.for_workspace(ws)
+    entries = library.list()
+    wanted: dict[str, dict[str, Any]] = {}
+    for p in points:
+        for key, title in _work_keys(p).items():
+            slot = wanted.setdefault(key, {"title": title, "points": []})
+            slot["title"] = slot["title"] or title
+            if p.id not in slot["points"]:
+                slot["points"].append(p.id)
+    found: set[str] = set()
+    included_items: list[dict[str, Any]] = []
+    excluded_refs: list[ExcludedReference] = []
+    point_refs: dict[str, list[str]] = {p.id: [] for p in points}
+    point_uncitable: dict[str, list[str]] = {p.id: [] for p in points}
+    for entry in sorted(entries, key=lambda e: e.citekey.casefold()):
+        keys = _entry_keys(entry)
+        linked = sorted({pid for k in keys & set(wanted) for pid in wanted[k]["points"]})
+        found |= keys & set(wanted)
+        if entry.retracted is True or not entry.verified:
+            reason = "retracted" if entry.retracted is True else "unverified"
+            excluded_refs.append(
+                ExcludedReference(citekey=entry.citekey, key=entry.key, title=entry.title, reason=reason, points=linked)
+            )
+            for pid in linked:
+                point_uncitable[pid].append(entry.citekey)
+            continue
+        included_items.append(entry.csl)
+        for pid in linked:
+            point_refs[pid].append(entry.citekey)
+    for key in sorted(set(wanted) - found):
+        slot = wanted[key]
+        excluded_refs.append(
+            ExcludedReference(key=key, title=slot["title"], reason="not_in_library", points=list(slot["points"]))
+        )
+        for pid in slot["points"]:
+            point_uncitable[pid].append(key)
+    for p in points:
+        notes[p.id].references = point_refs[p.id]
+        notes[p.id].uncitable = point_uncitable[p.id]
+    if not included_items:
+        warnings.append(PackWarning(code="no_references"))
+    files["references/references.json"] = _json_bytes(included_items)
+    files["references/references.bib"] = _text_bytes(
+        render_bibtex(included_items, header=_BIB_HEADER) if included_items else _BIB_HEADER
+    )
+    files["references/excluded.json"] = _json_bytes(
+        [e.model_dump(mode="json", exclude_none=True) for e in excluded_refs]
+    )
+
+    # --- venue
+    pack_venue: PackVenue | None = None
+    if profile is None:
+        warnings.append(PackWarning(code="no_venue"))
+    else:
+        outdated = sorted(registry.expired(now.date()).get(profile.id, []))
+        if outdated:
+            warnings.append(PackWarning(code="venue_data_outdated", detail=", ".join(outdated)))
+        files["venue/requirements.md"] = _text_bytes(render_venue(profile, locale=locale, outdated=outdated))
+        files["venue/profile.json"] = _json_bytes(_profile_json(profile))
+        pack_venue = PackVenue(
+            id=profile.id,
+            profile_version=profile.profile_version,
+            kind=profile.kind.value,
+            name=profile.name.zh if locale.startswith("zh") and profile.name.zh else profile.name.en,
+            source=venue_source or "option",
+        )
+
+    # --- cards
+    venue_id = profile.id if profile is not None else None
+    for p in points:
+        base = f"points/{p.id}"
+        files[f"{base}/card.md"] = _text_bytes(render_card(p, notes[p.id], CardContext(locale=locale, venue_id=venue_id)))
+        files[f"{base}/card.json"] = _json_bytes(_point_card_json(p, notes[p.id], verified[p.id], locale))
+
+    paper_type = _paper_type(points, runs_by_point)
+    skill = _skill_info()
+    files["outline.md"] = _text_bytes(
+        render_outline(
+            locale=locale,
+            points=points,
+            paper_type=paper_type,
+            venue=profile,
+            references=[str(item["id"]) for item in included_items],
+            runs=runs_by_point,
+            skill_version=skill.version,
+        )
+    )
+    files["README.md"] = _text_bytes(
+        render_readme(
+            locale=locale,
+            points=points,
+            notes=notes,
+            verified=verified,
+            warnings=[w.model_dump(mode="json") for w in warnings],
+            venue_name=f"{pack_venue.name} ({pack_venue.id})" if pack_venue else None,
+            references=len(included_items),
+            excluded_references=len(excluded_refs),
+            runs=len(included_runs),
+            excluded_runs=len(excluded_runs),
+            orange_version=ORANGE_VERSION,
+            pack_format=PACK_FORMAT,
+            pack_version=PACK_VERSION,
+            paper_type=paper_type,
+        )
+    )
+
+    files = dict(sorted(files.items()))
+    manifest = PackManifest(
+        orange_version=ORANGE_VERSION,
+        created_at=now,
+        workspace_id=ws.id,
+        language=language,
+        paper_language=ws.config.locale.paper_language,
+        paper_type=paper_type,  # type: ignore[arg-type]
+        points=[
+            PackPoint(
+                id=p.id,
+                revision=p.revision,
+                title=p.title,
+                status=p.status.value,
+                evidence_type=p.evidence_type.value if p.evidence_type else None,
+                verified=verified[p.id],
+                dir=f"points/{p.id}",
+            )
+            for p in points
+        ],
+        venue=pack_venue,
+        references=PackReferences(included=[str(i["id"]) for i in included_items], excluded=excluded_refs),
+        runs=PackRuns(included=included_runs, excluded=excluded_runs),
+        skill=skill,
+        warnings=warnings,
+        files=[PackFile(path=path, sha256=_sha256(data), bytes=len(data)) for path, data in files.items()],
+    )
+    return WritingPack(name=default_pack_name(ids, now), manifest=manifest, files=files)
+
+
+_BIB_HEADER = (
+    "% references.bib - part of an Orange writing package (verified, not retracted entries of\n"
+    "% references/library.json). Cite only these keys; regenerate the package instead of editing.\n"
+)
+
+
+# ============================================================================================
+# writing
+# ============================================================================================
+
+
+def _internal_dirs(ws: Workspace) -> list[Path]:
+    return [ws.paths.dot_orange.resolve(), ws.paths.cache_dir.resolve(), (ws.root / ".git").resolve()]
+
+
+def resolve_destination(ws: Workspace, out: str | os.PathLike[str] | None, name: str, *, as_zip: bool) -> Path:
+    """Where the package goes: ``papers/packs/<name>[.zip]`` by default; ``out`` must be absolute
+    (``~`` allowed). An existing folder ``out`` receives ``<name>[.zip]`` inside it. Refused: a
+    destination inside the workspace's ``.orange``, ``.orange-cache`` or ``.git``, a missing parent
+    folder, and anything that already exists."""
+    file_name = f"{name}.zip" if as_zip else name
+    if out is None or str(out) == "":
+        directory = packs_dir(ws)
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / file_name
+    else:
+        raw = Path(os.path.expanduser(str(out)))
+        if not raw.is_absolute():
+            raise PackDestinationInvalid(
+                "the destination must be an absolute path", details={"path": str(out), "reason": "not_absolute"}
+            )
+        dest = raw / file_name if raw.is_dir() else raw
+    parent = dest.parent
+    if not parent.is_dir():
+        raise PackDestinationInvalid(
+            f"the folder {parent} does not exist", details={"path": str(dest), "reason": "parent_missing"}
+        )
+    real_parent = parent.resolve()
+    for internal in _internal_dirs(ws):
+        if real_parent == internal or internal in real_parent.parents:
+            raise PackDestinationInvalid(
+                "a writing package cannot go into Orange's internal folders",
+                details={"path": str(dest), "reason": "internal"},
+            )
+    dest = real_parent / dest.name
+    if dest.exists() or dest.is_symlink():
+        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+    return dest
+
+
+def _zip_bytes(pack: WritingPack, top: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, data in pack.all_files().items():
+            info = zipfile.ZipInfo(f"{top}/{path}", date_time=_ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, data)
+    return buf.getvalue()
+
+
+def write_pack(pack: WritingPack, dest: Path, *, as_zip: bool) -> PackWriteResult:
+    """Write ``pack`` to ``dest`` (folder, or zip with one top folder named after the destination).
+
+    Never overwrites: the result appears under its final name only when complete."""
+    if dest.exists() or dest.is_symlink():
+        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+    all_files = pack.all_files()
+    total = sum(len(b) for b in all_files.values())
+    try:
+        if as_zip:
+            top = dest.name[:-4] if dest.name.endswith(".zip") else dest.name
+            data = _zip_bytes(pack, top)
+            fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp, 0o644)
+                _rename_new(Path(tmp), dest)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+        else:
+            tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent))
+            try:
+                for path, data in all_files.items():
+                    target = tmp_dir / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                os.chmod(tmp_dir, 0o755)
+                _rename_new(tmp_dir, dest)
+            except BaseException:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise
+    except (PackDestinationExists, PermissionDenied):
+        raise
+    except OSError as exc:
+        raise PackWriteFailed(
+            f"cannot write the writing package to {dest}: {exc.strerror or exc}",
+            details={"path": str(dest), "reason": "no_space" if exc.errno == 28 else "write_failed"},
+        ) from exc
+    return PackWriteResult(path=dest, zip=as_zip, files=len(all_files), bytes=total)
+
+
+def _rename_new(src: Path, dest: Path) -> None:
+    """Rename ``src`` to ``dest`` unless ``dest`` appeared meanwhile (never replaces it)."""
+    if dest.exists() or dest.is_symlink():
+        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+    os.rename(src, dest)
+
+
+def export_writing_pack(
+    ws: Workspace,
+    point_ids: Iterable[str],
+    *,
+    venue: str | None = None,
+    out: str | os.PathLike[str] | None = None,
+    as_zip: bool = False,
+    venues: VenueRegistry | None = None,
+    now: datetime | None = None,
+) -> tuple[WritingPack, PackWriteResult]:
+    """Build and write a package; the default destination is ``papers/packs/`` (git-ignored)."""
+    pack = build_writing_pack(ws, point_ids, venue=venue, venues=venues, now=now)
+    dest = resolve_destination(ws, out, pack.name, as_zip=as_zip)
+    if out is None:
+        _ensure_ignored(ws)
+    return pack, write_pack(pack, dest, as_zip=as_zip)
+
+
+def _ensure_ignored(ws: Workspace) -> None:
+    from orange_core.workspace import ensure_gitignore_line
+
+    try:
+        ensure_gitignore_line(ws.paths.gitignore, PACKS_GITIGNORE_LINE)
+    except OSError as exc:
+        log.warning("cannot add %s to .gitignore: %s", PACKS_GITIGNORE_LINE, exc)
+
+
+def find_pack(ws: Workspace, name: str) -> Path:
+    """A zip package in ``papers/packs/`` by file name (download); refuses other names and links."""
+    if not _PACK_NAME_RE.match(name) or not name.endswith(".zip"):
+        raise PackNotFound(f"no writing package {name!r}", details={"name": name})
+    root = packs_dir(ws)
+    path = root / name
+    if path.is_symlink() or not path.is_file():
+        raise PackNotFound(f"no writing package {name!r}", details={"name": name})
+    real = path.resolve()
+    if real.parent != root.resolve():
+        raise PackNotFound(f"no writing package {name!r}", details={"name": name})
+    return real

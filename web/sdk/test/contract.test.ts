@@ -66,6 +66,8 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   getJobReport: (c) => c.getJobReport('w1', 'J0001'),
   getVenues: (c) => c.getVenues('w1', 'en'),
   getBudget: (c) => c.getBudget('w1'),
+  getBudgetReport: (c) => c.getBudgetReport('w1', { job: 'J0001', since: '2026-11-01' }),
+  exportPack: (c) => c.exportPack('w1', { points: ['P0001'], zip: true }),
   listModels: (c) => c.listModels(),
   getRouting: (c) => c.getRouting('w1'),
   putRouting: (c) => c.putRouting({ scope: 'app', roles: {} }),
@@ -76,6 +78,12 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   listApis: (c) => c.listApis(),
   saveApi: (c) => c.saveApi({ id: 'openalex', kind: 'openalex' }),
   testApi: (c) => c.testApi('openalex'),
+  setProviderSelfHosted: (c) => c.setProviderSelfHosted('p', true),
+  listComputeBackends: (c) => c.listComputeBackends('w1'),
+  saveComputeBackend: (c) => c.saveComputeBackend('gpu', { host: 'gpu-box', replace: false }),
+  removeComputeBackend: (c) => c.removeComputeBackend('gpu'),
+  testComputeBackend: (c) => c.testComputeBackend('gpu'),
+  listRuns: (c) => c.listRuns('w1', { point: 'P0001' }),
 };
 
 describe('client endpoints vs openapi.json', () => {
@@ -88,7 +96,7 @@ describe('client endpoints vs openapi.json', () => {
 
   it('covers every client method', () => {
     const methods = Object.entries(client)
-      .filter(([name, v]) => typeof v === 'function' && name !== 'request' && name !== 'chatUrl')
+      .filter(([name, v]) => typeof v === 'function' && !['request', 'chatUrl', 'packDownloadUrl'].includes(name))
       .map(([name]) => name)
       .sort();
     expect(Object.keys(CALLS).sort()).toEqual(methods);
@@ -103,6 +111,8 @@ describe('client endpoints vs openapi.json', () => {
     expect(missing).toEqual([]);
     // chat (AG-UI) is called by @ag-ui/client with this URL
     expect(findOperation('POST', client.chatUrl('w1'))).not.toBeNull();
+    // writing-package downloads are plain links
+    expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
     // SSE stream (sse.ts)
     expect(findOperation('GET', '/api/workspaces/w1/events')).not.toBeNull();
   });

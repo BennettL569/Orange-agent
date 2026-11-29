@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import {
   DIFFERENCE_AXES,
@@ -5,11 +6,13 @@ import {
   SCORE_DIMENSIONS,
   type DimensionScore,
   type EventActor,
+  type PackResult,
+  type PackWarning,
   type ResearchPoint,
   type ScoreDimension,
   type WorkspaceId,
 } from '@orange/sdk';
-import { usePoint, useVenues } from '../api/hooks';
+import { useExportPack, usePoint, useRuns, useVenues } from '../api/hooks';
 import {
   ConclusionLine,
   ConfidenceText,
@@ -23,9 +26,10 @@ import {
   StatusBadge,
 } from '../components/domain';
 import { PointActions } from '../components/PointActions';
-import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES } from '../components/ui';
+import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
+import { useClient } from '../services';
 import { rigorSummary } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
 import { useMoney } from '../lib/useMoney';
@@ -94,6 +98,8 @@ export function PointDetailPage() {
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
           <ValidationPlan point={p} />
+          <Runs ws={ws} pointId={p.id} />
+          <WritingPack ws={ws} point={p} />
           <History point={p} />
         </div>
       </div>
@@ -539,6 +545,132 @@ function ValidationPlan({ point: p }: { point: ResearchPoint }) {
           ))}
         {rows.every(([, val]) => !val) && <p className="muted">{t('web.point.validation.none')}</p>}
       </dl>
+    </Section>
+  );
+}
+
+const VERIFIED_STATUSES = new Set(['verified', 'selected', 'in_progress', 'completed']);
+
+/** Localized writing-package warning (`papers.warning.<code>`; a status code in `detail` is labelled). */
+export function packWarningText(tr: Translator, w: PackWarning): string {
+  const detail = w.detail ?? '';
+  const shown = w.code === 'point_not_verified' && detail ? tr.label(`points.status.${detail}`) : detail;
+  return tr.tryT(`papers.warning.${w.code}`, { point_id: w.point_id ?? '', detail: shown }) ?? w.code;
+}
+
+/**
+ * Export a writing package of this point (`POST …/papers:pack`, zip into the workspace's
+ * `papers/packs/`): cards, verified references only, linked runs (void ones left out), the target's
+ * requirements and an outline skeleton. Shows where it was written, a download link and the warnings.
+ */
+function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
+  const tr = useT();
+  const { t } = tr;
+  const client = useClient();
+  const errorText = useErrorText();
+  const exportPack = useExportPack(ws);
+  const [result, setResult] = useState<PackResult | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const verified = VERIFIED_STATUSES.has(p.status);
+  const run = () => {
+    setFailure(null);
+    exportPack.mutate(
+      { points: [p.id], zip: true },
+      { onSuccess: (res) => setResult(res), onError: (err) => setFailure(errorText(err)) },
+    );
+  };
+  return (
+    <Section title={t('web.point.section.writing_pack')}>
+      <p className="text-sm leading-relaxed">{t('web.point.pack.intro')}</p>
+      {!verified && (
+        <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`} data-testid="pack-unverified">
+          {t('web.point.pack.unverified')}
+        </p>
+      )}
+      <button type="button" className="btn btn-sm mt-3" onClick={run} disabled={exportPack.isPending} aria-busy={exportPack.isPending}>
+        {t('web.point.pack.export')}
+      </button>
+      {failure && (
+        <p role="alert" className={`mt-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
+          {failure}
+        </p>
+      )}
+      {result && (
+        <div className="mt-3 grid gap-2 text-sm" role="status" data-testid="pack-result">
+          <p>
+            {t('web.point.pack.written', { path: result.relative_path ?? result.path })}{' '}
+            {result.zip && result.in_workspace && (
+              <a href={client.packDownloadUrl(ws, result.name)} download={result.name}>
+                {t('web.point.pack.download')}
+              </a>
+            )}
+          </p>
+          <p className="muted text-xs">
+            {t('web.point.pack.contents', {
+              references: result.manifest.references.included.length,
+              runs: result.manifest.runs.included.length,
+            })}
+          </p>
+          {result.warnings.length > 0 && (
+            <ul className="grid gap-1 text-xs" aria-label={t('web.point.pack.warnings')}>
+              {result.warnings.map((w, i) => (
+                <li key={`${w.code}-${i}`} className={`rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>
+                  {packWarningText(tr, w)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <p className="muted mt-3 text-xs">{t('web.point.pack.cli_hint', { id: p.id })}</p>
+    </Section>
+  );
+}
+
+/**
+ * Runs imported for this point (read-only; `orange run import` / `orange run mark` change them).
+ * Void runs are struck through: their numbers can never be cited.
+ */
+function Runs({ ws, pointId }: { ws: WorkspaceId; pointId: string }) {
+  const { t, label, formatNumber } = useT();
+  const runs = useRuns(ws, pointId);
+  return (
+    <Section title={t('web.point.section.runs')}>
+      {runs.isPending ? (
+        <Loading />
+      ) : runs.isError ? (
+        <ErrorState error={runs.error} onRetry={() => void runs.refetch()} />
+      ) : runs.data.length === 0 ? (
+        <EmptyState>{t('web.point.runs.none')}</EmptyState>
+      ) : (
+        <ul className="grid gap-3 text-sm" aria-label={t('web.point.section.runs')}>
+          {runs.data.map((r) => {
+            const metrics = Object.entries(r.metrics).slice(0, 3);
+            return (
+              <li key={r.id} className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-700" data-testid={`run-${r.id}`}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`font-mono ${r.citable ? '' : 'line-through'}`}>{r.id}</span>
+                  <span className="muted font-mono text-xs">{r.experiment_id}</span>
+                  <Badge tone={r.status === 'succeeded' ? 'success' : r.status === 'failed' ? 'danger' : 'neutral'}>{label(`compute.run_status.${r.status}`)}</Badge>
+                  {r.mark === 'for_paper' && <Badge tone="accent">{label('compute.mark.for_paper')}</Badge>}
+                  {r.mark === 'void' && <Badge tone="danger">{label('compute.mark.void')}</Badge>}
+                  <Badge tone={r.provenance === 'complete' ? 'success' : 'warning'} title={r.provenance === 'partial' ? r.missing_provenance.map((f) => label(`compute.provenance.field.${f}`)).join(', ') : undefined}>
+                    {t('web.point.runs.provenance', { value: label(`compute.provenance.${r.provenance}`) })}
+                  </Badge>
+                </div>
+                {metrics.length > 0 && (
+                  <p className="mt-1 font-mono text-xs">
+                    {metrics.map(([k, v]) => `${k} = ${formatNumber(v, { maximumSignificantDigits: 4 })}`).join(' · ')}
+                  </p>
+                )}
+                {r.backend_host && <p className="muted mt-1 text-xs">{t('web.point.runs.computed_on', { host: r.backend_host })}</p>}
+                {r.mark === 'void' && r.mark_reason && <p className="muted mt-1 text-xs">{t('web.point.runs.void_reason', { reason: r.mark_reason })}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="muted mt-3 text-xs">{t('web.point.runs.import_hint', { id: pointId })}</p>
     </Section>
   );
 }
