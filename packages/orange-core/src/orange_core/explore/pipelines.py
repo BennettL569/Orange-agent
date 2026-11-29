@@ -500,6 +500,8 @@ class LlmSpec:
     idem: str
     job_id: str | None = None
     point_id: str | None = None
+    card: str | None = None
+    """Card of the round (``r1:3``) for calls made before the card is a point (cost reports)."""
     allow_needs_input: bool = False
     model_override: str | None = None
 
@@ -519,7 +521,9 @@ def _result_payload(s: ExploreServices, result: AgentResult[Any]) -> dict[str, A
 async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
     """Run one structured call through the metered runtime. Runtime failures are retried once and
     then returned as ``{"error": {...}}`` (the pipeline decides); budget and routing errors raise."""
-    attribution = s.attribution(spec.role, stage=spec.stage, job_id=spec.job_id, point_id=spec.point_id)
+    attribution = s.attribution(
+        spec.role, stage=spec.stage, job_id=spec.job_id, point_id=spec.point_id, card=spec.card
+    )
     last: RuntimeFailure | None = None
     for attempt in range(LLM_ATTEMPTS):
         call: AgentCall[Any] = s.make_call(
@@ -781,9 +785,11 @@ async def _kb_snippets(s: ExploreServices, text: str) -> str:
     return "\n".join(lines) or "none"
 
 
-def _literature_usage(run: _Run, name: str, stage: str, point_id: str | None = None) -> dict[str, Any]:
+def _literature_usage(
+    run: _Run, name: str, stage: str, point_id: str | None = None, card: str | None = None
+) -> dict[str, Any]:
     """Attribution of a literature lookup step (its counts become one ``budget.literature_used``)."""
-    return {"job_id": run.job_id, "point_id": point_id, "stage": stage, "idem": run.idem(name)}
+    return {"job_id": run.job_id, "point_id": point_id, "stage": stage, "card": card, "idem": run.idem(name)}
 
 
 async def _record_literature_use(
@@ -795,7 +801,11 @@ async def _record_literature_use(
     if usage is None or calls.empty:
         return
     data = LiteratureUseData(
-        job_id=usage.get("job_id"), point_id=usage.get("point_id"), stage=usage.get("stage"), **calls.as_json()
+        job_id=usage.get("job_id"),
+        point_id=usage.get("point_id"),
+        stage=usage.get("stage"),
+        card=usage.get("card"),
+        **calls.as_json(),
     )
     idem = f"budget.literature_used:{usage['idem']}" if usage.get("idem") else None
     try:
@@ -2203,7 +2213,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                 s,
                 list(entry["card"]["search_queries"]),
                 CARD_WORKS,
-                usage=_literature_usage(run, f"{tag}:lit:{i}", "screen"),
+                usage=_literature_usage(run, f"{tag}:lit:{i}", "screen", card=f"{tag}:{i}"),
             )
             for i, entry in enumerate(kept)
         ]
@@ -2228,6 +2238,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                     },
                     NoveltyScreen,
                     "screen",
+                    card=f"{tag}:{i}",
                     model_override=critic,
                 ),
             )
@@ -2284,6 +2295,7 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
                         },
                         JudgeScores,
                         "score",
+                        card=f"{tag}:{i}",
                         model_override=member["model"],
                     ),
                 )

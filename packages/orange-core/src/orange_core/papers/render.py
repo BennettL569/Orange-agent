@@ -42,6 +42,10 @@ class PointNotes:
     """Citekeys of included references the point names."""
     uncitable: list[str] = field(default_factory=list)
     """Works the point names that may not be cited (retracted, unverified, not in the library)."""
+    retraction_unknown: list[str] = field(default_factory=list)
+    """Citekeys of :attr:`references` whose retraction status is unknown."""
+    concerns: list[str] = field(default_factory=list)
+    """Citekeys of :attr:`references` with an expression of concern."""
 
 
 @dataclass
@@ -166,6 +170,12 @@ def render_card(point: ResearchPoint, notes: PointNotes, ctx: CardContext) -> st
             r.sep().join(f"[@{k}]" for k in notes.references) or r("points.view.none"),
         )
     )
+    if notes.retraction_unknown:
+        out.append(
+            r.meta(r("papers.card.label.retraction_unknown"), r.sep().join(f"[@{k}]" for k in notes.retraction_unknown))
+        )
+    if notes.concerns:
+        out.append(r.meta(r("papers.card.label.concern"), r.sep().join(f"[@{k}]" for k in notes.concerns)))
     if notes.uncitable:
         out.append(r.meta(r("papers.card.label.uncitable"), r.sep().join(f"`{k}`" for k in notes.uncitable)))
     prov = point.provenance
@@ -499,7 +509,7 @@ def render_outline(
     for p in points:
         if _clean(p.method):
             method.append(f"- {r('papers.outline.from_point', point=p.id, text=_cell(_clean(p.method)))}")
-    section("method", "3, 4", method + [f"- {todo}"])
+    section("method", "3, 4", [*method, f"- {todo}"])
     if paper_type == "empirical":
         section(
             "experiments",
@@ -521,7 +531,7 @@ def render_outline(
             + [f"- {todo}"],
         )
     risks = [f"- {r('papers.outline.from_point', point=p.id, text=_cell(risk))}" for p in points for risk in p.risks]
-    section("conclusion", "9", [f"- {r('papers.outline.conclusion.limits')}"] + risks + [f"- {todo}"])
+    section("conclusion", "9", [f"- {r('papers.outline.conclusion.limits')}", *risks, f"- {todo}"])
     disclosure = [f"- {r('papers.outline.disclosure.rule')}"]
     if venue is not None and venue.ai_policy is not None:
         disclosure.append(f"- {r('papers.outline.disclosure.policy', policy=_cell(venue.ai_policy.summary))}")

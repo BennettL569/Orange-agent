@@ -777,26 +777,63 @@ def _render_report(state: AppState, report: dict[str, Any]) -> None:
         state.print(Text(msg("budget.by.stage"), style="bold underline"))
         st = _table(
             (msg("cli.budget.report.col.stage"), {}),
+            (msg("cli.budget.report.col.unit"), {}),
             (msg("cli.budget.report.col.units"), {"justify": "right"}),
             (msg("cli.budget.report.col.cost_p50"), {"justify": "right"}),
             (msg("cli.budget.report.col.cost_p90"), {"justify": "right"}),
             (msg("cli.budget.report.col.tokens_p50"), {"justify": "right"}),
+            (msg("cli.budget.report.col.tokens_p90"), {"justify": "right"}),
             (msg("cli.budget.report.col.literature_p50"), {"justify": "right"}),
+            (msg("cli.budget.report.col.literature_p90"), {"justify": "right"}),
         )
+        by_source_rows: list[tuple[str, str, dict[str, Any]]] = []
         for row in stages:
             m = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
             cost = m.get("cost") if isinstance(m.get("cost"), dict) else {}
             tokens = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
             lit = m.get("literature") if isinstance(m.get("literature"), dict) else {}
+            stage_label = _key_label("stage", str(row.get("stage") or ""))
+            unit = str(row.get("unit") or "")
+            unit_label = label(f"cli.budget.report.unit.{unit}", unit or "—")
             st.add_row(
-                render.cell(_key_label("stage", str(row.get("stage") or ""))),
+                render.cell(stage_label),
+                render.cell(unit_label),
                 Text(str(int(m.get("units") or 0))),
                 Text(_report_money(cost.get("p50"), currency)),
                 Text(_report_money(cost.get("p90"), currency)),
                 Text(_count(tokens.get("p50"))),
+                Text(_count(tokens.get("p90"))),
                 Text(_count(lit.get("p50"))),
+                Text(_count(lit.get("p90"))),
             )
+            by_source = m.get("literature_by_source") if isinstance(m.get("literature_by_source"), dict) else {}
+            for source in sources:
+                dist = by_source.get(source)
+                if isinstance(dist, dict) and (render.num(dist.get("total")) or 0) > 0:
+                    row_label = (
+                        msg("cli.budget.report.stage_unit", stage=stage_label, unit=unit_label) if unit else stage_label
+                    )
+                    by_source_rows.append((row_label, source, dist))
         state.print(st)
+        if by_source_rows:
+            state.print(Text(""))
+            state.print(Text(msg("cli.budget.report.literature_title"), style="bold underline"))
+            lt = _table(
+                (msg("cli.budget.report.col.stage"), {}),
+                (msg("cli.budget.report.col.source"), {}),
+                ("P50", {"justify": "right"}),
+                ("P90", {"justify": "right"}),
+                (msg("cli.budget.report.col.total"), {"justify": "right"}),
+            )
+            previous = None
+            for stage_label, source, dist in by_source_rows:
+                lt.add_row(
+                    render.cell(stage_label) if stage_label != previous else Text(""),
+                    Text(label(f"literature.source.{source}", source)),
+                    *(Text(c) for c in _dist_cells(dist, _count)),
+                )
+                previous = stage_label
+            state.print(lt)
     for note in report.get("notes") or []:
         if isinstance(note, str):
             state.text(label(f"budget.report.note.{note}", note), style="dim")

@@ -886,6 +886,8 @@ export interface UnitMetrics {
 
 export interface StageCost {
   stage: string;
+  /** One unit of the row: a point in one job, a card of an exploration round before it is a point, or a job. */
+  unit: 'point' | 'card' | 'job';
   verification: boolean;
   metrics: UnitMetrics;
 }
@@ -959,8 +961,14 @@ export interface PackResult {
     format: string;
     version: number;
     points: { id: string; revision: number; verified: boolean }[];
-    venue?: { id: string; name: string } | null;
-    references: { included: string[]; excluded: unknown[] };
+    venue?: { id: string; name: string; outdated?: string[] } | null;
+    references: {
+      included: string[];
+      excluded: unknown[];
+      /** Included citekeys whose retraction status is unknown / that carry an expression of concern. */
+      retraction_unknown?: string[];
+      concerns?: string[];
+    };
     runs: { included: string[]; excluded: unknown[] };
     [key: string]: unknown;
   };

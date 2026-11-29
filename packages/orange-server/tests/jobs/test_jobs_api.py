@@ -112,10 +112,21 @@ async def answer(server: Any, ws: str, qid: str, text: str, option_index: int | 
     assert r.status_code == 200, r.text
 
 
-async def workflows_of(ws: str, job_id: str) -> list[Any]:
-    return await DBOS.list_workflows_async(
-        workflow_id_prefix=f"{ws}:{job_id}:", load_input=False, load_output=True
-    )
+async def workflows_of(ws: str, job_id: str, *, limit_s: float = 10.0) -> list[Any]:
+    """The job's DBOS workflows once none of them is still running.
+
+    A pipeline writes the job's final state before it returns, and DBOS records the workflow's
+    status only after that, so a test that saw ``completed`` can still read ``PENDING`` for a
+    moment (seen under the load of the full suite)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit_s
+    while True:
+        runs = await DBOS.list_workflows_async(
+            workflow_id_prefix=f"{ws}:{job_id}:", load_input=False, load_output=True
+        )
+        if not any(w.status in ("PENDING", "ENQUEUED") for w in runs) or loop.time() >= deadline:
+            return runs
+        await asyncio.sleep(0.05)
 
 
 # --- tests ---------------------------------------------------------------------------------------

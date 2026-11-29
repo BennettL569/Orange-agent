@@ -15,8 +15,13 @@ from the budget slice (``budget.charged`` and ``budget.literature_used`` events)
 * **per verification** (``per_verification``): one unit per (point, job) — the verification stages
   (:data:`VERIFICATION_STAGES`) of one point in one job. ``target`` compares its P50 cost with
   ``[budget] verify_cost_target`` (default 5, in ``[budget] currency``);
-* **per stage** (``stages``): for each ledger stage, one unit per occurrence: one point in one job,
-  or one job for work that has no point.
+* **per stage** (``stages``): one row per ledger stage and kind of unit (``StageCost.unit``), so
+  work of different sizes never shares a distribution: ``point`` — one point in one job (work that
+  carries a point id, e.g. the verification's re-score); ``card`` — one card of an exploration round
+  before it is a point (the cheap screen and the judges' pre-scores carry ``card = r<round>:<index>``);
+  ``job`` — one job (work for no point and no card: idea generation, the domain scan, and pre-point
+  work logged before cards were recorded). The ``score`` stage thus has a ``point`` row (verification)
+  and a ``card`` row (pre-scores).
 
 Distributions (:class:`Distribution`) give ``n``, ``p50``, ``p90``, ``mean``, ``max`` and ``total``.
 Percentiles interpolate linearly between the closest ranks (the default of numpy and of R's type 7):
@@ -125,8 +130,11 @@ class UnitMetrics(BaseModel):
 class StageCost(BaseModel):
     stage: str
     """Ledger stage (``verify``, ``score`` …); ``unattributed`` for calls without one."""
+    unit: Literal["point", "card", "job"]
+    """What one unit of the row is: one point in one job, one card of an exploration round before it
+    is a point, or one job (see the module docstring)."""
     verification: bool
-    """Part of verifying a point (:data:`VERIFICATION_STAGES`)."""
+    """Part of verifying a point (:data:`VERIFICATION_STAGES`, ``point`` rows only)."""
     metrics: UnitMetrics
 
 
@@ -355,21 +363,24 @@ def build_report(
     for pid, _job in verifications:
         verify_count[pid] += 1
 
-    # --- stages: one unit per (point, job) or per job
-    stage_units: dict[str, dict[tuple[str, str], _Unit]] = defaultdict(lambda: defaultdict(_Unit))
+    # --- stages: one row per (stage, kind of unit); units are (point, job), (job, card) or job
+    stage_units: dict[tuple[str, str], dict[tuple[str, str], _Unit]] = defaultdict(lambda: defaultdict(_Unit))
     for c in charges:
-        stage_units[c.stage or NO_STAGE][(c.point_id or "", c.job_id or "")].add_charge(c)
+        kind, key = _stage_unit(c.point_id, c.card, c.job_id)
+        stage_units[(c.stage or NO_STAGE, kind)][key].add_charge(c)
     for u in uses:
-        stage_units[u.stage or NO_STAGE][(u.point_id or "", u.job_id or "")].add_use(u)
+        kind, key = _stage_unit(u.point_id, u.card, u.job_id)
+        stage_units[(u.stage or NO_STAGE, kind)][key].add_use(u)
     stages = [
         StageCost(
             stage=stage,
-            verification=stage in VERIFICATION_STAGES,
+            unit=kind,  # type: ignore[arg-type]
+            verification=stage in VERIFICATION_STAGES and kind == "point",
             metrics=_metrics(units.values(), source_list, to_money),
         )
-        for stage, units in stage_units.items()
+        for (stage, kind), units in stage_units.items()
     ]
-    stages.sort(key=lambda row: (-(row.metrics.cost.total), row.stage))
+    stages.sort(key=lambda row: (-(row.metrics.cost.total), row.stage, _UNIT_ORDER[row.unit]))
 
     point_rows = []
     for pid in sorted(points):
@@ -385,7 +396,7 @@ def build_report(
                 cost=to_money(unit.cost_usd),
                 share=to_money(share.cost_usd),
                 all_in=to_money(unit.cost_usd + share.cost_usd),
-                literature={s: int(round(n)) for s, n in sorted(unit.literature.items()) if n},
+                literature={s: round(n) for s, n in sorted(unit.literature.items()) if n},
                 literature_share=round(sum(share.literature.values()), 2),
                 verifications=verify_count.get(pid, 0),
             )
@@ -436,6 +447,18 @@ def build_report(
         sources=source_list,
         notes=notes,
     )
+
+
+_UNIT_ORDER = {"point": 0, "card": 1, "job": 2}
+
+
+def _stage_unit(point_id: str | None, card: str | None, job_id: str | None) -> tuple[str, tuple[str, str]]:
+    """Kind and key of the stage unit of one call or lookup (module docstring, "per stage")."""
+    if point_id:
+        return "point", (point_id, job_id or "")
+    if card:
+        return "card", (job_id or "", card)
+    return "job", (job_id or "", "")
 
 
 def _share_tokens(overhead: dict[str, _Unit], job: str | None, created: dict[str, list[str]]) -> float:

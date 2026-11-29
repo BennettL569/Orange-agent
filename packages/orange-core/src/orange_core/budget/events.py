@@ -8,8 +8,13 @@ Event types (all owned by this module)
 
         {"cost_usd": float | None, "cost_estimated": bool, "role", "model", "requested_model",
          "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
-         "point_id", "job_id", "stage", "trace_id", "requests", "input_tokens", "output_tokens",
-         "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?, "interrupted"?}
+         "point_id", "job_id", "stage", "card"?, "trace_id", "requests", "input_tokens",
+         "output_tokens", "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?,
+         "interrupted"?}
+
+    ``card`` (only when set) names the card of an exploration round a call works on before the card
+    is a point (``r<round>:<index>``: the cheap screen and the judges' pre-scores), so cost reports
+    can count that work per card instead of per job.
 
     ``attempt`` / ``interrupted`` appear only on entries for extra provider requests caused by a
     crash (:class:`~orange_core.budget.metered.MeteredRuntime`, "Executions"): ``attempt`` = the
@@ -40,8 +45,10 @@ Event types (all owned by this module)
     Literature requests of one lookup step of a job (plan P1-4: literature calls per point and job).
     ``subject`` = job id, else point id. ``data`` = :class:`LiteratureUseData`::
 
-        {"job_id", "point_id", "stage", "requests": {"openalex": 2, "crossref": 2, ...},
+        {"job_id", "point_id", "stage", "card"?, "requests": {"openalex": 2, "crossref": 2, ...},
          "cache_hits": {"openalex": 1}}
+
+    ``card`` as in ``budget.charged`` (the literature lookup of a card's cheap screen).
 
     ``requests`` counts requests sent over the network per service (retries included; an offline
     corpus counts its lookups), ``cache_hits`` answers served from the HTTP cache. One event per
@@ -126,6 +133,9 @@ class ChargeData(BaseModel):
     point_id: str | None = None
     job_id: str | None = None
     stage: str | None = None
+    card: str | None = None
+    """Card of an exploration round the call works on before it is a point (``r1:3``); see the
+    module docstring."""
     trace_id: str | None = None
     requests: int = 0
     input_tokens: int = 0
@@ -140,9 +150,11 @@ class ChargeData(BaseModel):
     """The execution never returned; its cost is an estimate (see the module docstring)."""
 
     def event_data(self) -> dict[str, Any]:
-        """``data`` of the ``budget.charged`` event: ``attempt`` / ``interrupted`` only when set, so
-        ordinary ledger lines keep their shape."""
+        """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` only
+        when set, so ordinary ledger lines keep their shape."""
         data = self.model_dump(mode="json")
+        if self.card is None:
+            data.pop("card", None)
         if not self.attempt:
             data.pop("attempt", None)
         if not self.interrupted:
@@ -178,6 +190,8 @@ class LiteratureUseData(BaseModel):
     job_id: str | None = None
     point_id: str | None = None
     stage: str | None = None
+    card: str | None = None
+    """Card of an exploration round (``r1:3``) for the lookup of a card's cheap screen."""
     requests: dict[str, int] = Field(default_factory=dict)
     """Requests sent over the network per service (retries included)."""
     cache_hits: dict[str, int] = Field(default_factory=dict)
@@ -207,6 +221,8 @@ class Charge:
     output_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
+    card: str | None = None
+    """Card of an exploration round (``r1:3``) for work done before the card is a point."""
 
 
 @dataclass(slots=True)
@@ -220,6 +236,7 @@ class LiteratureUse:
     stage: str | None
     requests: dict[str, int]
     cache_hits: dict[str, int]
+    card: str | None = None
 
 
 @dataclass(slots=True)
@@ -308,6 +325,12 @@ def _str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _card(value: Any) -> str | None:
+    """A card label (``r1:3``), at most 64 characters (others dropped)."""
+    text = _str(value)
+    return text if text is not None and len(text) <= 64 else None
+
+
 def _on_charged(state: BudgetState, event: Event) -> None:
     data = event.data
     charge = Charge(
@@ -325,6 +348,7 @@ def _on_charged(state: BudgetState, event: Event) -> None:
         output_tokens=_int(data.get("output_tokens")),
         cache_read_tokens=_int(data.get("cache_read_tokens")),
         cache_write_tokens=_int(data.get("cache_write_tokens")),
+        card=_card(data.get("card")),
     )
     state.charges.append(charge)
     state.project.add(charge)
@@ -361,6 +385,7 @@ def _on_literature_used(state: BudgetState, event: Event) -> None:
         stage=_str(data.get("stage")),
         requests=_counts(data.get("requests")),
         cache_hits=_counts(data.get("cache_hits")),
+        card=_card(data.get("card")),
     )
     if use.requests or use.cache_hits:
         state.literature.append(use)

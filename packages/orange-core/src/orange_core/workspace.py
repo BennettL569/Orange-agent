@@ -85,6 +85,7 @@ from orange_core.paths import WorkspacePaths, home_paths
 
 __all__ = [
     "ARTIFACTS_GITIGNORE_LINE",
+    "PACKS_GITIGNORE_LINE",
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
@@ -153,6 +154,9 @@ Read that file first. (This file is an alias kept for tools that look for AGENTS
 #: Run artifacts (checkpoints, large outputs) stay out of the workspace's git history; ``run.json``
 #: lists every artifact with its size and SHA-256, so they can still be verified.
 ARTIFACTS_GITIGNORE_LINE = "experiments/*/runs/*/artifacts/"
+#: Writing packages (``orange paper pack``) are derived from the workspace state and can always be
+#: exported again, so the default destination stays out of the history too.
+PACKS_GITIGNORE_LINE = "papers/packs/"
 
 GITIGNORE_LINES = [
     "# Orange workspace (written by `orange init`)",
@@ -162,6 +166,7 @@ GITIGNORE_LINES = [
     "references/parsed/",
     "experiments/*/code/",
     ARTIFACTS_GITIGNORE_LINE,
+    PACKS_GITIGNORE_LINE,
     ".DS_Store",
 ]
 

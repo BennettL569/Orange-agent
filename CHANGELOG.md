@@ -26,6 +26,32 @@ All notable changes to Orange are listed here. The format follows
   imported `run.json` is kept as `run.source.json`; importing the same files twice is refused
   (`run.already_imported`, `--allow-duplicate` overrides); files that change while they are copied
   abort the import. JSON Schemas in `schemas/compute/`. The point page lists its runs.
+- **Writing package** (plan M1a node 2, §5.11; `docs/dev/WRITING-PACK.md`): `orange paper pack P0007
+  [P0012 …] [--venue ID] [--out PATH] [--zip]`, `POST …/papers:pack`, an **Export writing package**
+  button on the point page, and tick boxes in the List view of Research points for several (at most 20).
+  The package holds `manifest.json` (format `orange-writing-pack` version 1, Orange version,
+  `created_at`, the points' revisions, SHA-256 of every file; JSON Schema in `schemas/papers/`), a
+  README in the agent language with honesty notes (verified / inconclusive / unverified claims, open
+  questions, warnings), the cards, `references.bib` + CSL-JSON with only verified library entries
+  not known to be retracted (each with its verification record; entries whose retraction status is
+  unknown or that carry an expression of concern are flagged; retracted, unverified and missing works
+  listed in `excluded.json`), the linked runs' `run.json` (only a regular file inside the workspace
+  that is a valid run record, never through a link) and ledger entries (void runs left out), the
+  target's requirements (scope, length, AI-use policy) and an outline skeleton from the paper-drafting
+  skill for the paper type. Never third-party PDFs or full texts. Unknown points are refused; points
+  that did not pass verification are packed with a warning. Local paths given with a point stay out.
+  Same state, same files (only `created_at` differs, plus the venue files once profile data expire);
+  nothing is ever overwritten; `papers/packs/` is git-ignored.
+- **Cost baseline** (M0 P1-4; `docs/dev/COST-BASELINE.md`): `orange budget report [--job J]
+  [--since DATE] [--json]`, `GET …/budget/report` and a compact table in Settings → Budget: P50 / P90
+  of tokens, cost and literature requests (per service) per point, per point including its share of
+  the exploration, per verification and per stage (rows per point, per card before it is a point, or
+  per job; screening and pre-score calls now carry the card), and the check of the median verification cost
+  against the new `[budget] verify_cost_target` (default 5 in the budget currency; a target, not a
+  limit). Literature requests (retries included, cache hits apart) are now counted per job and point:
+  one `budget.literature_used` event per lookup step. `scripts/cost_baseline.py` explores N points on
+  a scratch workspace (demo runtime by default, `--runtime real` with configured keys, capped by
+  `--max-cost`, 30 CNY by default for real runs) and writes the report to `evals/results/`.
 - **Self-hosted model servers** (§5.9, §5.18): `orange provider add … --self-hosted`,
   `orange provider self-hosted ID [--off]`, a checkbox / button in the web settings. Providers report
   `locality` (`this_machine`, `own_server`, `remote`); the settings show "Your server <host>". The
@@ -64,6 +90,7 @@ All notable changes to Orange are listed here. The format follows
   `self_hosted`. Loopback addresses (`localhost`, `127.0.0.1`, `::1`, e.g. an `ssh -L` tunnel) are
   still local. The refusal (`models.local_only`) now names the fix: `orange provider self-hosted ID`.
 - Run artifacts (`experiments/*/runs/*/artifacts/`) are git-ignored.
+- New workspaces also ignore `papers/packs/` (writing packages); the first export adds it to older ones.
 
 ### Fixed
 

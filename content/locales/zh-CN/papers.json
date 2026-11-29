@@ -51,7 +51,7 @@
   "papers.readme.file.manifest": "`manifest.json`：格式版本、各研究点及导出时的版本号、哪些内容没有收入及原因，以及每个文件的 SHA-256。",
   "papers.readme.file.outline": "`outline.md`：按 paper-drafting 技能为这类论文生成的大纲骨架。写任何章节之前，先确认大纲。",
   "papers.readme.file.cards": "`points/<id>/card.md` 和 `card.json`：每个研究点的问题、假设、方法、数据集、声称的贡献、评分及评委理由、结论、期刊结论与差距、批评意见、验证评审和待回答的问题。",
-  "papers.readme.file.references": "`references/references.json`（CSL-JSON）和 `references.bib`：只收项目文献库中已核验、未撤稿的条目，每条都带核验记录。草稿只能引用这些文献，写成 `[@citekey]`。",
+  "papers.readme.file.references": "`references/references.json`（CSL-JSON）和 `references.bib`：项目文献库中已核验、且没有撤稿记录的条目，每条都带核验记录。草稿只能引用这些文献，写成 `[@citekey]`。撤稿状态不明、或者有编辑部关注声明的条目会列在下面的提醒和 `manifest.json` 里，引用前请先核对。",
   "papers.readme.file.excluded": "`references/excluded.json`：不能引用的文献，包括已撤稿的、未核验的，以及还不在文献库里的。",
   "papers.readme.file.evidence": "`evidence/runs.json` 和 `evidence/<run>/`：与研究点关联的运行记录，含 `run.json` 和账本条目。作废的运行不收入。",
   "papers.readme.file.venue": "`venue/requirements.md` 和 `profile.json`：目标期刊的范围、篇幅、审稿标准、证据要求和 AI 使用政策。",
@@ -151,5 +151,10 @@
   "papers.venue.label.retrieved_at": "获取日期",
   "papers.venue.label.expires_at": "建议复核日期",
   "papers.venue.heading.warnings": "画像中的提醒",
-  "papers.outline.rule": "对应技能规则：第 {rule} 条"
+  "papers.outline.rule": "对应技能规则：第 {rule} 条",
+  "papers.warning.reference_retraction_unknown": "这些文献查不到是否已撤稿（没有 DOI，或者各个服务都不认识这个 DOI）：{detail}。引用前请到出版方网站核对。",
+  "papers.warning.reference_concern": "出版方对这些文献发布过编辑部关注声明：{detail}。引用时要谨慎，并在正文里说明。",
+  "papers.warning.run_json_unreadable": "运行记录 {detail}（{point_id}）的 run.json 没有放进来：文件不存在、是链接、不是普通文件、在工作空间之外，或者不是有效的运行记录。它的账本条目照常收入。",
+  "papers.card.label.retraction_unknown": "撤稿状态不明",
+  "papers.card.label.concern": "有编辑部关注声明"
 }

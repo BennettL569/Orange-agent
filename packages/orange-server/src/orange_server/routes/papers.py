@@ -7,7 +7,10 @@
   ``papers/packs/`` in the workspace (git-ignored). Unknown points → 404 ``point.not_found``; points
   that did not pass verification are packed with a ``point_not_verified`` warning. Nothing is ever
   overwritten (409 ``papers.destination_exists``). ``download`` is the API path of a zip in
-  ``papers/packs/`` (for the browser).
+  ``papers/packs/`` (for the browser). ``relative_path`` is the package's path in the workspace as
+  the user sees it (``papers/packs/<name>``), also when ``papers/`` or ``papers/packs/`` is a link to
+  a folder elsewhere (another disk): the package is then written through the link, ``in_workspace``
+  stays true and the download works, because that folder is the workspace's own packs folder.
 * ``GET …/papers/packs/{name}`` → a zip from ``papers/packs/`` as a download (name checked, no links,
   real-path containment).
 
@@ -45,8 +48,8 @@ def create_pack(ow: WorkspaceDep, body: Annotated[PackRequest, Body()]) -> dict[
     pack, result = export_writing_pack(
         ow.workspace, body.points, venue=body.venue or None, out=body.out, as_zip=body.zip, venues=ow.venues
     )
-    root = packs_dir(ow.workspace).resolve()
-    in_workspace = result.path.parent == root
+    packs = packs_dir(ow.workspace)
+    in_workspace = result.path.parent == packs.resolve()
     out: dict[str, Any] = {
         "name": result.path.name,
         "path": str(result.path),
@@ -58,7 +61,12 @@ def create_pack(ow: WorkspaceDep, body: Annotated[PackRequest, Body()]) -> dict[
         "warnings": [w.model_dump(mode="json", exclude_none=True) for w in pack.manifest.warnings],
     }
     if in_workspace:
-        out["relative_path"] = result.path.relative_to(ow.workspace.root.resolve()).as_posix()
+        # the logical path (``papers/packs/<name>``), not the resolved one: a linked packs folder
+        # resolves outside the workspace root
+        try:
+            out["relative_path"] = (packs.relative_to(ow.workspace.root) / result.path.name).as_posix()
+        except ValueError:
+            pass
         if result.zip:
             out["download"] = f"/api/workspaces/{ow.id}/papers/packs/{result.path.name}"
     return out

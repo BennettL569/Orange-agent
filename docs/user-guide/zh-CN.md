@@ -19,8 +19,9 @@
 - [12. 设置](#12-设置)
 - [13. 知识库与 Skill](#13-知识库与-skill)
 - [14. 计算服务器与实验结果](#14-计算服务器与实验结果)
-- [15. 维护](#15-维护)
-- [16. 常见问题](#16-常见问题)
+- [15. 写作包](#15-写作包)
+- [16. 维护](#16-维护)
+- [17. 常见问题](#17-常见问题)
 
 ## 1. 安装与检查
 
@@ -472,6 +473,32 @@ orange explore resume
 作业恢复后会把这一步重新调用一次，两次都会记账：没拿到结果的那次标为“估算”，金额按重做那次计算。账本因此和
 服务商的账单一致。多出来的这笔钱是崩溃造成的，不是重复记账。
 
+### 10.1 成本报告：一个研究点要花多少钱？
+
+```sh
+orange budget report                      # 整个项目
+orange budget report --job J0005          # 某一次探索或验证作业
+orange budget report --since 2026-11-01   # 只看这一天（UTC）及以后的调用
+orange budget report --json               # 全部数字，方便脚本处理
+```
+
+报告按研究点、按验证、按环节列出费用、token（输入加输出）和文献请求次数的中位数（P50）和第 90 百分位数
+（P90），文献请求还按服务（OpenAlex、Crossref、arXiv 等）分开列：
+
+- **每个研究点**：花在这个研究点本身上的钱，包括补全卡片、复查新颖性、评审团打分、推理验证和期刊适配。
+- **每个研究点（含分摊）**：再加上产生这个研究点的那次探索的平均分摊（想法生成和初筛发生在研究点出现之前）。
+- **每次验证**：验证一个研究点一次。
+- **按环节**：账本里每个环节、每种计数单位各一行，后面再按服务列出各环节的文献请求。“计数单位”一栏说明按什么计：
+  一个作业里的一个研究点；探索轮次中还没成为研究点的一张卡片（初筛和评审团的第一轮打分都发生在这时）；或者整个
+  作业（生成想法、领域扫描）。所以“评分”会有按卡片计的一行；验证时如果给研究点重新打分，还会另有按研究点计的一行。
+
+第一行把一次验证的费用中位数和 `budget.verify_cost_target`（默认 5，单位是 `budget.currency`）做对比。这是
+目标，不是上限：超过了也不会停下任何作业。可以用 `orange config set budget.verify_cost_target 3` 修改，也可以
+在 Web 设置的“预算”里修改，那里也用一张小表显示同样的数字。
+
+文献请求按作业和研究点计数：发给服务的每一次请求都算，重试也算；Orange 自己缓存里取到的结果不花钱，单独计数。
+作业以外的查询（对话页里的查询、`orange api test`）不算在报告里。这个版本之前跑过的探索没有文献计数（报告里会注明）。
+
 ## 11. Web 看板
 
 ```sh
@@ -479,9 +506,9 @@ orange web            # 打开浏览器（一次性登录链接）
 orange web --no-open  # 只打印链接
 ```
 
-Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情、收件箱、方向页、探索面板
-（启动、暂停、继续、取消、报告）、设置（模型路由、服务商与 key、文献 API、预算、目标期刊）、对话页（由
-`orchestrator` 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认）。
+Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情（可以导出写作包，见第
+15 节）、收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、设置（模型路由、服务商与 key、文献 API、
+预算、目标期刊）、对话页（由 `orchestrator` 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认）。
 
 登录链接只能用一次，而且很快就会过期；之后浏览器靠 HttpOnly cookie 保持登录。需要新链接时再运行一次 `orange web`。
 
@@ -506,6 +533,7 @@ orange config set --app locale.ui_locale zh-CN
 | `points.ask_policy` | `balanced` 或 `strict` |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | 探索限制 |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
+| `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
 | `venues.save_threshold` | `borderline` 或 `meets` |
 | `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容 |
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
@@ -616,7 +644,47 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
   git 历史；`run.json` 记录了每个文件的大小和 SHA-256。
 - Web 端在研究点页面上显示它的运行记录（只读）。
 
-## 15. 维护
+## 15. 写作包
+
+Orange 现在还不会自己写论文（这个功能在计划中）。研究点可以动笔时，先导出一个**写作包**：一个文件夹或一个
+zip，里面是写论文需要从 Orange 拿到的全部材料，不该放的东西一样也没有。你自己、合作者或写作工具都可以从它开始；
+以后的写作环节也会读取同样的写作包。
+
+```sh
+orange paper pack P0007                              # → papers/packs/writing-pack-P0007-<时间>/
+orange paper pack P0007 P0012 --venue venue/iclr     # 多个研究点，并指定目标期刊
+orange paper pack P0007 --zip --out ~/Desktop        # 打成一个 zip，放进已有的文件夹
+```
+
+不加 `--venue` 时，用这些研究点共同的主目标；没有的话用项目的主目标。包里有：
+
+| 文件 | 内容 |
+|---|---|
+| `README.md` | 包里有什么、怎么用，以及如实说明：哪些论点已验证，哪些结论不明或还没验证，未解决的问题和提醒。用 agent 写作语言（`locale.agent_language`）写成 |
+| `manifest.json` | 格式版本、Orange 版本、生成时间、各研究点及导出时的修订号、哪些内容没放进来以及原因、每个文件的 SHA-256 |
+| `outline.md` | 按论文类型（实证型；没有任何实验时为理论型）生成的大纲骨架，遵循内置的 paper-drafting skill；没填的地方保留明显的 TODO |
+| `points/P0007/card.md`、`card.json` | 研究点卡片：问题、假设、方法、数据集、声称的贡献、各项评分和评审理由、结论、期刊判断和短板、批评意见、验证评审、未解决的问题 |
+| `references/references.bib`、`references.json` | 只含项目文献库里已核验、且没有撤稿记录的文献，每条都带核验记录。查不到是否撤稿的文献（比如没有 DOI 的预印本），以及有编辑部关注声明的文献，也会收进来，但会在 README 的提醒、`manifest.json` 和卡片上标出来，引用前请先核对 |
+| `references/excluded.json` | 不能引用的文献：已撤稿、未核验，或者还不在文献库里 |
+| `evidence/` | 和这些研究点关联的运行记录（14.2）：各自的 `run.json` 和证据账本里的条目。作废的运行不放进来 |
+| `venue/requirements.md`、`profile.json` | 目标期刊的范围、篇幅或页数限制、评审标准、证据要求和 AI 使用政策 |
+
+- 不存在的研究点会被拒绝。没通过验证的研究点照样会放进包里，但会给出提醒；README 会要求把它的论点写成待检验
+  的假设。
+- 第三方 PDF 和抽取出来的全文永远不会放进写作包，运行产物和日志也不会。你添加研究点时给的本地文件路径（比如
+  “下载”文件夹里的某个 PDF）不会写进 `card.json`，DOI 和 arXiv 编号会保留。运行记录的 `run.json` 只有在它是
+  工作空间里的普通文件、而且是有效的运行记录时才会复制，绝不通过链接读取；否则不放进来并给出提醒，这条运行的账本
+  条目照常收入。
+- Orange 不会覆盖任何东西：目标位置已经存在时直接拒绝。`papers/packs/` 不进项目的 git 历史，因为写作包随时
+  可以重新导出。同一状态下导出两次，文件完全相同，只有 `manifest.json` 里的 `created_at` 不同。只有一个例外：
+  目标期刊画像里的某些信息过了有效期以后，再导出时 `README.md` 和 `venue/requirements.md` 会注明这一点，
+  `manifest.json` 也会列出这些字段（`venue.outdated`）。文件夹名或 zip 文件名里带有导出时间。
+- `--out` 要写运行 Orange 那台电脑上的绝对路径（可以用 `~`）；如果是已有的文件夹，写作包会放进这个文件夹里。
+  Orange 自己的文件夹（`.orange`、`.orange-cache`、`.git`）不能作为目标。
+- 在 Web 端，研究点详情页上有 **导出写作包** 按钮（打成 zip，并给出下载链接）。要把多个研究点放进同一个包，
+  在 **研究点** 页面切换到 **列表**，勾选这些研究点后一起导出（最多 20 个）。
+
+## 16. 维护
 
 ```sh
 orange doctor                # 体检
@@ -627,7 +695,7 @@ orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码�
 orange self update           # 显示升级命令（带上安装时记下的镜像设置）；Orange 不会自动更新
 ```
 
-## 16. 常见问题
+## 17. 常见问题
 
 **设置了 `ORANGE_RUNTIME=demo` 却没有进入演示模式。** 演示模式在服务启动时决定。先 `orange server stop`，再在同一个
 终端里运行命令。`orange doctor` 的 “服务器” 一行会显示 `runtime: demo`。

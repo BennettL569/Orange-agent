@@ -5,9 +5,14 @@ adding an optional field keeps ``version``; renaming, removing or changing the m
 of a file in the package raises it. ``schemas/papers/writing-pack-manifest.schema.json`` is generated
 from :class:`PackManifest` (``scripts/export_schemas.py``).
 
-``created_at`` is the only time stamp in the package: every other file is a function of the
-workspace state (same points, revisions, library, runs and profile give byte-identical files), and
-``files`` lists the SHA-256 of each of them.
+``created_at`` is the only time stamp in the package. Every other file is a function of the
+workspace state (points and their revisions, questions, library, runs, ledger, profile, skill,
+language) and of one date: the day of ``created_at`` decides which venue profile fields are past
+their expiry date (``venue.outdated``, warning ``venue_data_outdated``). The same state exported on
+days on the same side of every expiry date gives byte-identical files; once a field expires,
+``README.md``, ``venue/requirements.md`` and the manifest (``venue.outdated``, ``warnings``,
+``files``) change and nothing else. ``files`` lists the SHA-256 of every other file. The folder name
+and the zip's top folder carry the export time; the files inside do not.
 """
 
 from __future__ import annotations
@@ -68,6 +73,9 @@ class PackVenue(_Model):
     source: Literal["option", "points", "target"]
     """``option``: asked for; ``points``: the primary target of the points; ``target``: the
     project's primary target."""
+    outdated: list[str] = Field(default_factory=list)
+    """Profile fields past their expiry date on the day of ``created_at`` (sorted); they make
+    ``venue/requirements.md`` say so and add the ``venue_data_outdated`` warning."""
 
 
 class PackSkill(_Model):
@@ -89,8 +97,15 @@ class ExcludedReference(_Model):
 
 class PackReferences(_Model):
     included: list[str] = Field(default_factory=list)
-    """Citekeys in ``references/references.json`` (verified, not retracted)."""
+    """Citekeys in ``references/references.json`` (verified, not known to be retracted)."""
     excluded: list[ExcludedReference] = Field(default_factory=list)
+    retraction_unknown: list[str] = Field(default_factory=list)
+    """Included citekeys whose retraction status nobody could tell: no DOI (preprints, dblp-only
+    records), a DOI no service knows, or a check that was not possible (``retraction_unchecked``).
+    Warning ``reference_retraction_unknown``."""
+    concerns: list[str] = Field(default_factory=list)
+    """Included citekeys with an expression of concern from the publisher (``expression_of_concern``).
+    Warning ``reference_concern``."""
 
 
 class ExcludedRun(_Model):
@@ -107,8 +122,10 @@ class PackRuns(_Model):
 class PackWarning(_Model):
     code: str
     """``point_not_verified``, ``point_stale``, ``point_needs_input``, ``no_venue``,
-    ``venue_data_outdated``, ``no_references``, ``run_provenance_partial`` (messages
-    ``papers.warning.<code>``)."""
+    ``venue_data_outdated``, ``no_references``, ``reference_retraction_unknown``,
+    ``reference_concern``, ``run_provenance_partial``, ``run_json_unreadable`` (``run.json`` left
+    out: missing, a link, not a regular file, outside the workspace or not a valid run record;
+    ``evidence/runs.json`` gives the reason) (messages ``papers.warning.<code>``)."""
     point_id: str | None = None
     detail: str | None = None
 

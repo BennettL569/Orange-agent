@@ -181,6 +181,20 @@
           },
           "title": "Excluded",
           "type": "array"
+        },
+        "retraction_unknown": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Retraction Unknown",
+          "type": "array"
+        },
+        "concerns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Concerns",
+          "type": "array"
         }
       },
       "title": "PackReferences",
@@ -272,6 +286,13 @@
           ],
           "title": "Source",
           "type": "string"
+        },
+        "outdated": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outdated",
+          "type": "array"
         }
       },
       "required": [

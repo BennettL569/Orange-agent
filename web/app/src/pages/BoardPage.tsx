@@ -1,7 +1,7 @@
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { POINT_STATUSES, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
-import { useAddPoint, usePoints, useVenues } from '../api/hooks';
+import { POINT_STATUSES, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
+import { useAddPoint, useExportPack, usePoints, useVenues } from '../api/hooks';
 import {
   ConclusionBadge,
   EvidenceBadge,
@@ -14,8 +14,9 @@ import {
 } from '../components/domain';
 import { PointActions } from '../components/PointActions';
 import { useToast } from '../components/Toasts';
-import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, useErrorText } from '../components/ui';
+import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
+import { PACK_MAX_POINTS, PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
 import { BOARD_COLUMNS, filterPoints, sortPoints, type PointFilter, type SortKey } from '../lib/points';
 import { useMoney } from '../lib/useMoney';
@@ -248,85 +249,179 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const money = useMoney(ws);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   if (points.length === 0) return <EmptyState>{t('web.points.no_match')}</EmptyState>;
+  // only points that are shown count: a filter change never exports a hidden point
+  const chosen = points.filter((p) => selected.has(p.id));
+  const allChosen = chosen.length === points.length;
+  const toggle = (id: string, on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const toggleAll = (on: boolean) => setSelected(on ? new Set(points.map((p) => p.id)) : new Set());
   return (
-    <div className="card overflow-x-auto">
-      <table className="data-table min-w-[960px]">
-        <caption className="sr-only">{t('web.points.title')}</caption>
-        <thead>
-          <tr>
-            <th scope="col">{t('web.points.col.id')}</th>
-            <th scope="col">{t('web.points.col.title')}</th>
-            <th scope="col">{t('web.points.col.origin')}</th>
-            <th scope="col">{t('web.points.col.status')}</th>
-            <th scope="col">{t('web.points.col.conclusion')}</th>
-            <th scope="col" className="text-right">
-              {t('web.points.col.composite')}
-            </th>
-            <th scope="col">{t('web.points.col.top_target')}</th>
-            <th scope="col" className="text-right">
-              {t('web.points.col.cost')}
-            </th>
-            <th scope="col">{t('web.points.col.actions')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {points.map((p) => {
-            const top = p.best;
-            return (
-              <tr key={p.id} data-testid={`row-${p.id}`}>
-                <td className="font-mono text-xs whitespace-nowrap">
-                  {p.pinned && (
-                    <>
-                      <Pinned />{' '}
-                    </>
-                  )}
-                  {p.id}
-                </td>
-                <td className="max-w-sm">
-                  <Link to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`} className="font-medium">
-                    {p.title}
-                  </Link>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    <EvidenceBadge point={p} />
-                    <FlagBadges flags={p.flags} ws={ws} pointId={p.id} />
-                    {p.needs_human_review && <NeedsReviewBadge />}
-                  </div>
-                </td>
-                <td>
-                  <OriginBadge origin={p.origin} />
-                </td>
-                <td>
-                  <StatusBadge status={p.status} />
-                </td>
-                <td>{p.conclusion ? <ConclusionBadge value={p.conclusion} /> : <span className="muted">—</span>}</td>
-                <td className="text-right font-serif text-base tabular-nums">
-                  {formatScore(p.composite)}
-                  {p.legacy_scores && (
-                    <div className="font-sans">
-                      <LegacyBadge />
+    <>
+      <PackSelectionBar ws={ws} points={chosen} onClear={() => setSelected(new Set())} />
+      <div className="card overflow-x-auto">
+        <table className="data-table min-w-[960px]">
+          <caption className="sr-only">{t('web.points.title')}</caption>
+          <thead>
+            <tr>
+              <th scope="col" className="w-8">
+                <input
+                  type="checkbox"
+                  aria-label={t('web.points.pick.all')}
+                  checked={allChosen}
+                  ref={(el) => {
+                    if (el) el.indeterminate = chosen.length > 0 && !allChosen;
+                  }}
+                  onChange={(e) => toggleAll(e.target.checked)}
+                />
+              </th>
+              <th scope="col">{t('web.points.col.id')}</th>
+              <th scope="col">{t('web.points.col.title')}</th>
+              <th scope="col">{t('web.points.col.origin')}</th>
+              <th scope="col">{t('web.points.col.status')}</th>
+              <th scope="col">{t('web.points.col.conclusion')}</th>
+              <th scope="col" className="text-right">
+                {t('web.points.col.composite')}
+              </th>
+              <th scope="col">{t('web.points.col.top_target')}</th>
+              <th scope="col" className="text-right">
+                {t('web.points.col.cost')}
+              </th>
+              <th scope="col">{t('web.points.col.actions')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {points.map((p) => {
+              const top = p.best;
+              return (
+                <tr key={p.id} data-testid={`row-${p.id}`}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={t('web.points.pick.row', { id: p.id })}
+                      checked={selected.has(p.id)}
+                      onChange={(e) => toggle(p.id, e.target.checked)}
+                    />
+                  </td>
+                  <td className="font-mono text-xs whitespace-nowrap">
+                    {p.pinned && (
+                      <>
+                        <Pinned />{' '}
+                      </>
+                    )}
+                    {p.id}
+                  </td>
+                  <td className="max-w-sm">
+                    <Link to={`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`} className="font-medium">
+                      {p.title}
+                    </Link>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      <EvidenceBadge point={p} />
+                      <FlagBadges flags={p.flags} ws={ws} pointId={p.id} />
+                      {p.needs_human_review && <NeedsReviewBadge />}
                     </div>
-                  )}
-                </td>
-                <td>
-                  {top ? (
-                    <span className="inline-flex flex-wrap items-center gap-1">
-                      {venueName(top.target_id)} <LevelBadge level={top.level} />
-                    </span>
-                  ) : (
-                    <span className="muted">—</span>
-                  )}
-                </td>
-                <td className="text-right tabular-nums">{money.cost(p.cost_usd)}</td>
-                <td>
-                  <PointActions ws={ws} point={p} />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+                  </td>
+                  <td>
+                    <OriginBadge origin={p.origin} />
+                  </td>
+                  <td>
+                    <StatusBadge status={p.status} />
+                  </td>
+                  <td>{p.conclusion ? <ConclusionBadge value={p.conclusion} /> : <span className="muted">—</span>}</td>
+                  <td className="text-right font-serif text-base tabular-nums">
+                    {formatScore(p.composite)}
+                    {p.legacy_scores && (
+                      <div className="font-sans">
+                        <LegacyBadge />
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {top ? (
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        {venueName(top.target_id)} <LevelBadge level={top.level} />
+                      </span>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                  <td className="text-right tabular-nums">{money.cost(p.cost_usd)}</td>
+                  <td>
+                    <PointActions ws={ws} point={p} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Export the points ticked in the list as one writing package (`POST …/papers:pack`, a zip in the
+ * workspace's `papers/packs/`), in the order they are shown. Hidden while nothing is ticked and no
+ * result is shown.
+ */
+function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: PointRow[]; onClear: () => void }) {
+  const { t } = useT();
+  const errorText = useErrorText();
+  const exportPack = useExportPack(ws);
+  const [result, setResult] = useState<PackResult | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (points.length === 0 && !result && !failure) return null;
+  const tooMany = points.length > PACK_MAX_POINTS;
+  const unverified = points.filter((p) => !PACK_VERIFIED_STATUSES.has(p.status)).length;
+  const run = () => {
+    setFailure(null);
+    setResult(null);
+    exportPack.mutate(
+      { points: points.map((p) => p.id), zip: true },
+      { onSuccess: (res) => setResult(res), onError: (err) => setFailure(errorText(err)) },
+    );
+  };
+  const clear = () => {
+    setResult(null);
+    setFailure(null);
+    onClear();
+  };
+  return (
+    <section className="card mb-3 p-3" aria-label={t('web.point.section.writing_pack')} data-testid="pack-selection">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-medium">{t('web.points.pick.count', { count: points.length })}</span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={run}
+          disabled={points.length === 0 || tooMany || exportPack.isPending}
+          aria-busy={exportPack.isPending}
+        >
+          {t('web.point.pack.export')}
+        </button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={clear}>
+          {t('web.points.pick.clear')}
+        </button>
+      </div>
+      {tooMany && <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.points.pick.too_many', { max: PACK_MAX_POINTS })}</p>}
+      {unverified > 0 && !tooMany && (
+        <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`} data-testid="pack-selection-unverified">
+          {t('web.points.pick.unverified', { count: unverified })}
+        </p>
+      )}
+      {failure && (
+        <p role="alert" className={`mt-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
+          {failure}
+        </p>
+      )}
+      {result && <PackResultView ws={ws} result={result} />}
+    </section>
   );
 }
 

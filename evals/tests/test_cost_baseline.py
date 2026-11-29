@@ -72,3 +72,37 @@ def test_main_exit_codes(script: ModuleType, tmp_path: Path, monkeypatch: pytest
     assert len(list(tmp_path.glob("cost-baseline-*/report.json"))) == 1
     # no provider configured in the isolated ORANGE_HOME: the real runtime is unavailable
     assert script.main(["--runtime", "real", "--out", str(tmp_path / "real")]) == 2
+
+
+def test_cost_cap_stops_the_run(script: ModuleType, tmp_path: Path) -> None:
+    """``--max-cost`` is the scratch workspace's project budget: the exploration pauses when it is
+    spent and the run stops with ``budget_exhausted`` instead of exploring more directions."""
+    out = asyncio.run(
+        script.run_baseline(
+            runtime="demo",
+            points=50,
+            directions=["Retrieval-augmented generation", "Surrogate models for finite-element simulation"],
+            rounds=1,
+            max_jobs=4,
+            out_dir=tmp_path,
+            max_cost=0.05,
+        )
+    )
+    run, report = out["run"], out["report"]
+    assert run["stopped"] == "budget_exhausted" and run["max_cost"] == 0.05 and run["max_cost_currency"] == "CNY"
+    assert len(run["jobs"]) == 1 and run["jobs"][0]["outcome"] == "paused" and run["jobs"][0]["reason"] == "budget"
+    assert report.currency == "CNY" and report.totals.cost >= 0.05
+    saved = json.loads((out["dir"] / "run.json").read_text(encoding="utf-8"))
+    assert saved["max_cost"] == 0.05 and saved["stopped"] == "budget_exhausted"
+    md = (out["dir"] / "report.md").read_text(encoding="utf-8")
+    assert "cost cap: 0.05 CNY" in md and "stopped: budget_exhausted" in md and "| one unit is |" in md
+
+
+def test_default_cost_cap(script: ModuleType) -> None:
+    assert script.resolve_max_cost("real", None) == script.REAL_DEFAULT_MAX_COST == 30.0
+    assert script.resolve_max_cost("demo", None) is None
+    assert script.resolve_max_cost("demo", 2) == 2.0 and script.resolve_max_cost("real", 80) == 80.0
+    with pytest.raises(ValueError):
+        script.resolve_max_cost("real", 0)
+    with pytest.raises(SystemExit):
+        script.main(["--max-cost", "-1"])

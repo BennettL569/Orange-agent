@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,30 @@ def test_pack_errors(api: Any, err: Any, ws_id: str, ow: Any, tmp_path: Path) ->
     # mutations need the client header (CSRF control)
     plain = api.client.post(url, json={"points": [pid]}, headers=api.headers)
     assert plain.status_code == 403
+
+
+def test_pack_into_a_linked_papers_folder(api: Any, ws_id: str, ow: Any, tmp_path: Path) -> None:
+    """``papers/`` linked to a folder elsewhere (another disk): the package is written through the
+    link and the response carries the workspace path, not a 500."""
+    pid = _verified_point(ow)
+    papers = ow.workspace.paths.papers
+    elsewhere = tmp_path / "other-disk" / "papers"
+    elsewhere.parent.mkdir(parents=True)
+    if papers.exists():
+        shutil.move(str(papers), elsewhere)
+    else:
+        elsewhere.mkdir()
+    papers.symlink_to(elsewhere, target_is_directory=True)
+    url = f"/api/workspaces/{ws_id}/papers:pack"
+    res = api.post(url, {"points": [pid], "zip": True})
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["in_workspace"] and body["relative_path"] == f"papers/packs/{body['name']}"
+    assert Path(body["path"]).parent == (elsewhere / "packs").resolve() and Path(body["path"]).is_file()
+    got = api.get(body["download"])
+    assert got.status_code == 200 and zipfile.is_zipfile(io.BytesIO(got.content))
+    folder = api.post(url, {"points": [pid]}).json()
+    assert folder["relative_path"] == f"papers/packs/{folder['name']}" and "download" not in folder
 
 
 def test_budget_report(api: Any, err: Any, ws_id: str, ow: Any) -> None:

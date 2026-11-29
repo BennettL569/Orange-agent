@@ -49,6 +49,9 @@ class CallAttribution(BaseModel):
     point_id: str | None = None
     stage: str | None = None
     job_id: str | None = None
+    card: str | None = None
+    """Card of an exploration round (``r1:3``) for calls made before the card is a point (cheap
+    screen, pre-scores), so cost reports can count them per card (``budget.charged``)."""
 
 
 class QuestionCategory(StrEnum):

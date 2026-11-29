@@ -51,7 +51,7 @@
   "papers.readme.file.manifest": "`manifest.json`: format version, the points and the revisions they were taken at, what was left out and why, and the SHA-256 of every file.",
   "papers.readme.file.outline": "`outline.md`: an outline skeleton for this paper type, following the paper-drafting skill. Confirm it before writing any section.",
   "papers.readme.file.cards": "`points/<id>/card.md` and `card.json`: each research point with problem, hypothesis, method, datasets, claimed contribution, scores and the judges' reasons, conclusion, venue verdicts and gaps, critique, verification reviews and open questions.",
-  "papers.readme.file.references": "`references/references.json` (CSL-JSON) and `references.bib`: only the verified, not retracted entries of the project library, each with its verification record. A draft may cite only these, as `[@citekey]`.",
+  "papers.readme.file.references": "`references/references.json` (CSL-JSON) and `references.bib`: the verified entries of the project library that are not known to be retracted, each with its verification record. A draft may cite only these, as `[@citekey]`. Entries whose retraction status is unknown or that carry an expression of concern are listed in the warnings below and in `manifest.json`: check them before citing.",
   "papers.readme.file.excluded": "`references/excluded.json`: works that must not be cited: retracted, not verified, or not in the library yet.",
   "papers.readme.file.evidence": "`evidence/runs.json` and `evidence/<run>/`: the runs linked to the points, with their `run.json` and ledger entries. Void runs are left out.",
   "papers.readme.file.venue": "`venue/requirements.md` and `profile.json`: the target's scope, length, review criteria, evidence bar and AI-use policy.",
@@ -151,5 +151,10 @@
   "papers.venue.label.retrieved_at": "Retrieved",
   "papers.venue.label.expires_at": "Check again after",
   "papers.venue.heading.warnings": "Warnings of the profile",
-  "papers.outline.rule": "Skill rule: {rule}"
+  "papers.outline.rule": "Skill rule: {rule}",
+  "papers.warning.reference_retraction_unknown": "Nobody could tell whether these references were retracted (no DOI, or no service knows the DOI): {detail}. Check them on the publisher's site before citing.",
+  "papers.warning.reference_concern": "The publisher issued an expression of concern for these references: {detail}. Cite them with care and say so in the text.",
+  "papers.warning.run_json_unreadable": "The run.json of run {detail} ({point_id}) was left out: it is missing, a link, not a regular file, outside the workspace or not a valid run record. Its ledger entries are included.",
+  "papers.card.label.retraction_unknown": "Retraction status unknown",
+  "papers.card.label.concern": "Expression of concern"
 }

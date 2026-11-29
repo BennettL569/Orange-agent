@@ -374,6 +374,7 @@ class MeteredRuntime:
             point_id=att.point_id,
             job_id=att.job_id,
             stage=att.stage,
+            card=att.card,
             trace_id=result.trace_id,
             requests=usage.requests,
             input_tokens=usage.input_tokens,

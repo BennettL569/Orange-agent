@@ -19,7 +19,11 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
   provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
   `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model
-  servers as providers.
+  servers as providers. The writing stage only exports a versioned **writing package**
+  (`orange paper pack`, `orange_core.papers`, `docs/dev/WRITING-PACK.md`).
+* M0 P1-4 tooling: the cost baseline report (`orange budget report`, `scripts/cost_baseline.py`,
+  `docs/dev/COST-BASELINE.md`), with literature requests counted per job and point
+  (`budget.literature_used`).
 
 ## 1. Packages and dependency rules
 
@@ -230,6 +234,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
 | GET `/workspaces/{ws}/venues` | available profiles + configured targets |
 | GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
+| GET `/workspaces/{ws}/budget/report?job=&since=` | cost baseline (M0 P1-4): P50 / P90 of tokens, cost and literature requests (per service) per point, per point all in, per verification and per stage; median verification cost vs `[budget] verify_cost_target` (`docs/dev/COST-BASELINE.md`) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
 | GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
@@ -240,6 +245,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |
 | GET `/workspaces/{ws}/experiments`, GET `…/runs`, GET `…/runs/{rid}` | experiments, run summaries (`?experiment=&point=&mark=`), run detail with `run.json` and ledger entries |
 | POST `/workspaces/{ws}/runs:import`, POST `…/runs/{rid}/mark` | import a results folder (absolute local path, validated; the same files twice → 409 `run.already_imported` unless `allow_duplicate`) / mark `for_paper` / `void` (final) / `none` |
+| POST `/workspaces/{ws}/papers:pack`, GET `…/papers/packs/{name}` | export a writing package `{points, venue?, out?, zip?}` (unknown point → 404 `point.not_found`; never overwrites → 409 `papers.destination_exists`; default `papers/packs/`) / download a zip of `papers/packs/` (`docs/dev/WRITING-PACK.md`) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
 | GET `/doctor` | health checks |
 

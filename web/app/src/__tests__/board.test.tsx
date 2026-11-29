@@ -24,6 +24,7 @@ describe('research point board', () => {
     const row = await screen.findByTestId('row-P0001');
     const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
     expect(headers).toEqual([
+      '', // the "tick all" checkbox (writing package of several points)
       'ID',
       'Title',
       'Origin',

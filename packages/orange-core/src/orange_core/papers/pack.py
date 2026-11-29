@@ -12,12 +12,16 @@ and nothing it must not use::
                                     venue verdicts and gaps, critique, verification reviews,
                                     open questions and assumptions, linked runs and references)
     references/references.json      CSL-JSON subset of references/library.json: verified entries only,
-                                    retracted ones never; each item keeps its verification record
+                                    retracted ones never; each item keeps its verification record.
+                                    Entries whose retraction status is unknown, or that carry an
+                                    expression of concern, are included but flagged (manifest, cards,
+                                    warnings)
     references/references.bib       BibTeX of the same entries
     references/excluded.json        retracted / unverified library entries, and works the points
                                     name that are not in the library yet
     evidence/runs.json              runs linked to the points (included, and void ones left out)
-    evidence/<run>/run.json         the run's run.json, byte for byte
+    evidence/<run>/run.json         the run's run.json, byte for byte (only a regular file inside the
+                                    workspace that parses as a RunRecord; links are never followed)
     evidence/<run>/ledger.jsonl     the run's entries of results/ledger.jsonl
     venue/requirements.md, profile.json   target summary: scope, format / length, review criteria,
                                     evidence bar, AI-use policy
@@ -27,14 +31,16 @@ Never included (plan §5.1): third-party PDFs, extracted full texts, run artifac
 Rules: unknown points are refused (``point.not_found``); points that did not pass verification are
 packed with a ``point_not_verified`` warning. The venue is ``venue`` if given (any profile id, else
 ``venues.not_found``), otherwise the primary target the points share, otherwise the project's primary
-target. Building is pure (it reads the workspace state, the library, the ledger and the profiles);
-writing never overwrites anything: a folder is assembled under a temporary name and renamed, a zip is
+target. Building is pure (it reads the workspace state, the library, the ledger and the profiles;
+the export date only decides which venue data are past their expiry date); writing never
+overwrites anything: a folder is assembled under a temporary name and renamed, a zip is
 written to a temporary file and renamed. The default destination is ``papers/packs/`` in the
 workspace, which is git-ignored (packages are derived data).
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -42,23 +48,26 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from orange_core import __version__ as ORANGE_VERSION
 from orange_core.clock import utcnow
+from orange_core.compute.record import RunRecord
 from orange_core.errors import PermissionDenied
-from orange_core.experiments.model import RunMark
+from orange_core.experiments.model import RunMark, RunSummary
 from orange_core.experiments.service import ExperimentService
 from orange_core.i18n import normalize_locale
 from orange_core.ids import format_display_id
 from orange_core.literature.identifiers import make_key, parse_identifier, parse_key
 from orange_core.literature.library import Library, LibraryEntry, render_bibtex
+from orange_core.literature.service import IssueCode
 from orange_core.papers.errors import (
     PackDestinationExists,
     PackDestinationInvalid,
@@ -97,6 +106,7 @@ from orange_core.shared_types import EvidenceType
 from orange_core.venues.errors import VenueNotFound
 from orange_core.venues.loader import VenueRegistry
 from orange_core.venues.schema import VenueProfile
+from orange_core.workspace import PACKS_GITIGNORE_LINE
 
 if TYPE_CHECKING:
     from orange_core.workspace import Workspace
@@ -125,11 +135,12 @@ VERIFIED_STATUSES: frozenset[PointStatus] = frozenset(
 )
 SKILL_NAME = "paper-drafting"
 MANIFEST_FILE = "manifest.json"
-PACKS_GITIGNORE_LINE = "papers/packs/"
 #: Fixed time stamp of zip members: the archive bytes depend on the content only (plus the manifest).
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 _KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
 _PACK_NAME_RE = re.compile(r"^writing-pack-[A-Za-z0-9][A-Za-z0-9_-]{0,120}(\.zip)?$")
+#: Largest ``run.json`` copied into a package (a real one is a few KiB).
+MAX_RUN_JSON_BYTES = 4 * 1024 * 1024
 
 
 @dataclass
@@ -233,6 +244,81 @@ def _entry_keys(entry: LibraryEntry) -> set[str]:
             if key:
                 keys.add(key)
     return keys
+
+
+def _read_run_json(experiments: ExperimentService, run: RunSummary) -> tuple[bytes | None, str | None]:
+    """``(bytes, None)`` of the run's ``run.json``, or ``(None, reason)`` when it may not be copied.
+
+    The package is made to be shared, so it must never carry a file from outside the workspace (plan
+    §5.17 item 6): the run folder must resolve inside the workspace, ``run.json`` itself must be a
+    regular file opened without following a link (a collaborator can commit ``run.json`` as a link to
+    ``~/.ssh/…``), and its bytes must parse as a :class:`~orange_core.compute.record.RunRecord`.
+    Reasons: ``outside_workspace``, ``missing``, ``link``, ``not_a_file``, ``too_large``,
+    ``invalid``, ``unreadable``."""
+    try:
+        folder = experiments.run_dir(run.id)
+    except PermissionDenied:
+        return None, "outside_workspace"
+    path = folder / "run.json"
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and path.is_symlink():  # platforms without O_NOFOLLOW (Windows)
+        return None, "link"
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None, "link" if path.is_symlink() else "missing"
+    except OSError as exc:
+        if exc.errno == errno.ELOOP or path.is_symlink():
+            return None, "link"
+        return None, "unreadable"
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None, "not_a_file"
+            data = fh.read(MAX_RUN_JSON_BYTES + 1)
+    except OSError:
+        return None, "unreadable"
+    if len(data) > MAX_RUN_JSON_BYTES:
+        return None, "too_large"
+    try:
+        RunRecord.model_validate_json(data)
+    except ValueError:
+        return None, "invalid"
+    return data, None
+
+
+def _retraction_flags(entry: LibraryEntry) -> tuple[bool, bool]:
+    """``(retraction_unknown, concern)`` of a citable entry. Unknown: no service could say whether it
+    was retracted (no DOI, a DOI no service knows, or a check that was not possible); concern: the
+    publisher issued an expression of concern. Neither blocks the citation gate."""
+    codes = {issue.code for issue in (entry.verification.issues if entry.verification else [])}
+    unknown = entry.retracted is None or IssueCode.RETRACTION_UNCHECKED in codes
+    return unknown, IssueCode.EXPRESSION_OF_CONCERN in codes
+
+
+def _user_inputs_json(data: dict[str, Any]) -> dict[str, Any]:
+    """``user_inputs`` for ``card.json``: the papers the user gave are kept only as canonical work keys
+    (``doi:…``, ``arxiv:…``). Anything else — typically a local PDF path, which names the user's
+    account and folders — is left out and counted in ``papers_omitted``."""
+    out = dict(data)
+    keys: list[str] = []
+    omitted = 0
+    for paper in data.get("papers") or []:
+        parsed = parse_identifier(str(paper))
+        key: str | None = None
+        if parsed is not None:
+            try:
+                key = make_key(parsed[0], parsed[1])
+            except Exception:
+                key = None
+        if key is None:
+            omitted += 1
+        elif key not in keys:
+            keys.append(key)
+    out["papers"] = keys
+    if omitted:
+        out["papers_omitted"] = omitted
+    return out
 
 
 def default_pack_name(point_ids: Sequence[str], now: datetime) -> str:
@@ -379,6 +465,8 @@ def _point_card_json(
         "updated_at",
     )
     out: dict[str, Any] = {k: data[k] for k in keep if k in data}
+    if isinstance(out.get("user_inputs"), dict):
+        out["user_inputs"] = _user_inputs_json(out["user_inputs"])
     out["verified"] = verified
     out["flags"] = {
         "stale": point.flags.stale,
@@ -397,6 +485,8 @@ def _point_card_json(
     ]
     out["runs"] = list(notes.runs)
     out["references"] = list(notes.references)
+    out["references_retraction_unknown"] = list(notes.retraction_unknown)
+    out["references_concern"] = list(notes.concerns)
     out["uncitable_works"] = list(notes.uncitable)
     return out
 
@@ -462,12 +552,10 @@ def build_writing_pack(
             if run.mark is RunMark.VOID:
                 excluded_runs.append(ExcludedRun(id=run.id, point_id=p.id, reason="void"))
                 continue
-            record_path = experiments.run_dir(run.id) / "run.json"
-            try:
-                record = record_path.read_bytes()
-            except OSError as exc:
-                log.warning("run %s: cannot read run.json: %s", run.id, exc)
-                record = None
+            record, problem = _read_run_json(experiments, run)
+            if problem is not None:
+                log.warning("run %s: run.json left out of the writing package (%s)", run.id, problem)
+                warnings.append(PackWarning(code="run_json_unreadable", point_id=p.id, detail=run.id))
             ledger = [e.model_dump(mode="json", exclude_none=True) for e in experiments.ledger(run_id=run.id)]
             if record is not None:
                 files[f"evidence/{run.id}/run.json"] = record
@@ -489,6 +577,7 @@ def build_writing_pack(
                     "metrics": dict(sorted(run.metrics.items())),
                     "ledger_entries": len(ledger),
                     "run_json": record is not None,
+                    **({"run_json_problem": problem} if problem is not None else {}),
                 }
             )
             if run.provenance != "complete":
@@ -515,11 +604,13 @@ def build_writing_pack(
     excluded_refs: list[ExcludedReference] = []
     point_refs: dict[str, list[str]] = {p.id: [] for p in points}
     point_uncitable: dict[str, list[str]] = {p.id: [] for p in points}
+    retraction_unknown: list[str] = []
+    concerns: list[str] = []
     for entry in sorted(entries, key=lambda e: e.citekey.casefold()):
         keys = _entry_keys(entry)
         linked = sorted({pid for k in keys & set(wanted) for pid in wanted[k]["points"]})
         found |= keys & set(wanted)
-        if entry.retracted is True or not entry.verified:
+        if not entry.citable:
             reason = "retracted" if entry.retracted is True else "unverified"
             excluded_refs.append(
                 ExcludedReference(citekey=entry.citekey, key=entry.key, title=entry.title, reason=reason, points=linked)
@@ -528,8 +619,17 @@ def build_writing_pack(
                 point_uncitable[pid].append(entry.citekey)
             continue
         included_items.append(entry.csl)
+        unknown, concern = _retraction_flags(entry)
+        if unknown:
+            retraction_unknown.append(entry.citekey)
+        if concern:
+            concerns.append(entry.citekey)
         for pid in linked:
             point_refs[pid].append(entry.citekey)
+            if unknown:
+                notes[pid].retraction_unknown.append(entry.citekey)
+            if concern:
+                notes[pid].concerns.append(entry.citekey)
     for key in sorted(set(wanted) - found):
         slot = wanted[key]
         excluded_refs.append(
@@ -542,6 +642,10 @@ def build_writing_pack(
         notes[p.id].uncitable = point_uncitable[p.id]
     if not included_items:
         warnings.append(PackWarning(code="no_references"))
+    if retraction_unknown:
+        warnings.append(PackWarning(code="reference_retraction_unknown", detail=", ".join(retraction_unknown)))
+    if concerns:
+        warnings.append(PackWarning(code="reference_concern", detail=", ".join(concerns)))
     files["references/references.json"] = _json_bytes(included_items)
     files["references/references.bib"] = _text_bytes(
         render_bibtex(included_items, header=_BIB_HEADER) if included_items else _BIB_HEADER
@@ -566,6 +670,7 @@ def build_writing_pack(
             kind=profile.kind.value,
             name=profile.name.zh if locale.startswith("zh") and profile.name.zh else profile.name.en,
             source=venue_source or "option",
+            outdated=outdated,
         )
 
     # --- cards
@@ -628,7 +733,12 @@ def build_writing_pack(
             for p in points
         ],
         venue=pack_venue,
-        references=PackReferences(included=[str(i["id"]) for i in included_items], excluded=excluded_refs),
+        references=PackReferences(
+            included=[str(i["id"]) for i in included_items],
+            excluded=excluded_refs,
+            retraction_unknown=retraction_unknown,
+            concerns=concerns,
+        ),
         runs=PackRuns(included=included_runs, excluded=excluded_runs),
         skill=skill,
         warnings=warnings,
@@ -638,8 +748,9 @@ def build_writing_pack(
 
 
 _BIB_HEADER = (
-    "% references.bib - part of an Orange writing package (verified, not retracted entries of\n"
-    "% references/library.json). Cite only these keys; regenerate the package instead of editing.\n"
+    "% references.bib - part of an Orange writing package: the verified entries of\n"
+    "% references/library.json that are not known to be retracted (manifest.json lists those whose\n"
+    "% retraction status is unknown). Cite only these keys; regenerate the package instead of editing.\n"
 )
 
 

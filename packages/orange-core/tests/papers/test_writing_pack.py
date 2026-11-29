@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import shutil
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +19,12 @@ from orange_core.experiments import ExperimentService
 from orange_core.i18n import t
 from orange_core.literature import Library, Work, WorkIds
 from orange_core.literature.model import Author
-from orange_core.literature.service import VerificationMethod, VerificationRecord
+from orange_core.literature.service import (
+    IssueCode,
+    VerificationIssue,
+    VerificationMethod,
+    VerificationRecord,
+)
 from orange_core.papers import (
     PACK_FORMAT,
     PACK_VERSION,
@@ -65,19 +72,20 @@ RUN_JSON = {
 }
 
 
-def _record(key: str, *, verified: bool = True) -> VerificationRecord:
+def _record(key: str, *, verified: bool = True, issues: tuple[VerificationIssue, ...] = ()) -> VerificationRecord:
     return VerificationRecord(
         verified=verified,
         exists=True,
-        method=VerificationMethod.DOI,
+        method=VerificationMethod.ARXIV if key.startswith("arxiv:") else VerificationMethod.DOI,
         work_key=key,
+        issues=list(issues),
         checked_at=datetime(2026, 11, 20, tzinfo=UTC),
     )
 
 
-def _work(doi: str, title: str, *, retracted: bool | None = None) -> Work:
+def _work(doi: str | None, title: str, *, retracted: bool | None = None, arxiv: str | None = None) -> Work:
     return Work(
-        ids=WorkIds(doi=doi),
+        ids=WorkIds(doi=doi, arxiv=arxiv),
         title=title,
         authors=[Author(family="Lovelace", given="Ada")],
         year=2024,
@@ -137,7 +145,7 @@ def project(workspace: Workspace, tmp_path: Path) -> dict[str, Any]:
     q = svc.add_user_point("Sparse attention for long documents", hypothesis="It is faster.", method="Top-k")
 
     lib = Library.for_workspace(workspace)
-    lib.add(_work("10.1000/close", "Close work"), verification=_record("doi:10.1000/close"))
+    lib.add(_work("10.1000/close", "Close work", retracted=False), verification=_record("doi:10.1000/close"))
     lib.add(_work("10.1000/retracted", "Retracted work", retracted=True), verification=_record("doi:10.1000/retracted"))
     lib.add(_work("10.1000/maybe", "Unverified work"))
 
@@ -399,3 +407,149 @@ def test_error_messages_are_localized() -> None:
         for locale in ("en", "zh-CN"):
             text = t(f"errors.{code}", locale, **args)
             assert text != f"errors.{code}" and "{" not in text
+
+
+def _runs_index(files: dict[str, bytes]) -> dict[str, dict[str, Any]]:
+    return {r["id"]: r for r in json.loads(files["evidence/runs.json"])["included"]}
+
+
+def test_run_json_links_are_never_followed(workspace: Workspace, project: dict[str, Any], tmp_path: Path) -> None:
+    """Plan §5.17 item 6: a run.json committed as a link to a file outside the workspace (or a run
+    folder that is such a link) must not carry that file into a package meant to be shared."""
+    pid, run_id = project["verified"].id, project["good_run"]
+    secret = tmp_path / "outside" / "id_ed25519"
+    secret.parent.mkdir()
+    secret.write_bytes(b"TOP-SECRET-OUTSIDE-WORKSPACE")
+    record = ExperimentService(workspace).run_dir(run_id) / "run.json"
+    original = record.read_bytes()
+    record.unlink()
+    record.symlink_to(secret)
+
+    def check(problem: str) -> None:
+        pack = build_writing_pack(workspace, [pid], now=T0)
+        files = files_of(pack)
+        assert not any(b"TOP-SECRET" in data for data in files.values())
+        assert f"evidence/{run_id}/run.json" not in files
+        assert f"evidence/{run_id}/ledger.jsonl" in files  # the ledger entries are still evidence
+        entry = _runs_index(files)[run_id]
+        assert entry["run_json"] is False and entry["run_json_problem"] == problem
+        assert {"code": "run_json_unreadable", "point_id": pid, "detail": run_id} in [
+            w.model_dump(exclude_none=True) for w in pack.manifest.warnings
+        ]
+        assert t("papers.warning.run_json_unreadable", "en", point_id=pid, detail=run_id) in files["README.md"].decode()
+
+    check("link")
+    # a link to a file inside the workspace is refused too (only regular files are copied)
+    inside = workspace.root / "notes.json"
+    inside.write_bytes(original)
+    record.unlink()
+    record.symlink_to(inside)
+    check("link")
+    # a regular file that is not a run record (e.g. a pasted secret) is not copied either
+    record.unlink()
+    record.write_bytes(b"TOP-SECRET-OUTSIDE-WORKSPACE")
+    check("invalid")
+    # a run folder that links outside the workspace: no PermissionDenied, the run.json is left out
+    record.write_bytes(original)
+    folder = record.parent
+    moved = tmp_path / "outside" / "run-folder"
+    shutil.move(str(folder), moved)
+    (moved / "run.json").write_bytes(b"TOP-SECRET-OUTSIDE-WORKSPACE")
+    os.symlink(moved, folder, target_is_directory=True)
+    check("outside_workspace")
+    # a missing run.json
+    folder.unlink()
+    shutil.move(str(moved), folder)
+    (folder / "run.json").unlink()
+    check("missing")
+    # and a valid regular file is copied byte for byte again
+    (folder / "run.json").write_bytes(original)
+    files = files_of(build_writing_pack(workspace, [pid], now=T0))
+    assert files[f"evidence/{run_id}/run.json"] == original
+    assert "run_json_problem" not in _runs_index(files)[run_id]
+
+
+def test_retraction_unknown_and_concerns_are_flagged(workspace: Workspace, project: dict[str, Any]) -> None:
+    pid = project["verified"].id
+    lib = Library.for_workspace(workspace)
+    # the point names doi:10.1000/missing: in the library now, with an expression of concern
+    concern = VerificationIssue(code=IssueCode.EXPRESSION_OF_CONCERN, blocking=False, details={"notice": ""})
+    lib.add(
+        _work("10.1000/missing", "Concerning work", retracted=False),
+        verification=_record("doi:10.1000/missing", issues=(concern,)),
+    )
+    # a DOI no service knows (non-blocking retraction_unchecked) and a preprint without a DOI
+    unknown = VerificationIssue(
+        code=IssueCode.RETRACTION_UNCHECKED, blocking=False, details={"reason": "unknown", "code": ""}
+    )
+    lib.add(_work("10.1000/obscure", "Obscure work"), verification=_record("doi:10.1000/obscure", issues=(unknown,)))
+    lib.add(_work(None, "Preprint work", arxiv="2301.00001"), verification=_record("arxiv:2301.00001"))
+    pack = build_writing_pack(workspace, [pid], now=T0)
+    files = files_of(pack)
+    refs = pack.manifest.references
+    assert refs.included == ["lovelace2024close", "lovelace2024concerning", "lovelace2024obscure", "lovelace2024preprint"]
+    assert refs.retraction_unknown == ["lovelace2024obscure", "lovelace2024preprint"]
+    assert refs.concerns == ["lovelace2024concerning"]
+    codes = {w.code: w.detail for w in pack.manifest.warnings}
+    assert codes["reference_retraction_unknown"] == "lovelace2024obscure, lovelace2024preprint"
+    assert codes["reference_concern"] == "lovelace2024concerning"
+    card = json.loads(files[f"points/{pid}/card.json"])
+    assert card["references"] == ["lovelace2024close", "lovelace2024concerning"]
+    assert card["references_concern"] == ["lovelace2024concerning"] and card["references_retraction_unknown"] == []
+    md = files[f"points/{pid}/card.md"].decode()
+    assert "**Expression of concern:** [@lovelace2024concerning]" in md
+    readme = files["README.md"].decode()
+    assert "not known to be retracted" in readme and "lovelace2024obscure, lovelace2024preprint" in readme
+    bib = files["references/references.bib"].decode()
+    assert "not known to be retracted" in bib.split("@")[0]
+    # a checked, clean entry is not flagged
+    clean = build_writing_pack(workspace, [project["queued"].id], now=T0).manifest.references
+    assert "lovelace2024close" not in clean.retraction_unknown + clean.concerns
+    zh = patch_config(workspace.config, {"locale": {"agent_language": "zh-CN"}})
+    workspace.save_config(zh)
+    readme_zh = build_writing_pack(workspace, [pid], now=T0).files["README.md"].decode()
+    assert "没有撤稿记录" in readme_zh and "编辑部关注声明" in readme_zh
+
+
+def test_user_input_paths_stay_out_of_the_package(workspace: Workspace) -> None:
+    svc = PointService(workspace)
+    p = svc.add_user_point(
+        "Sparse attention for long documents",
+        papers=["/Users/alice/Downloads/smith2023.pdf", "10.1000/Close", "https://arxiv.org/abs/2301.00001v2"],
+    )
+    files = files_of(build_writing_pack(workspace, [p.id], now=T0))
+    inputs = json.loads(files[f"points/{p.id}/card.json"])["user_inputs"]
+    assert inputs["papers"] == ["doi:10.1000/close", "arxiv:2301.00001"] and inputs["papers_omitted"] == 1
+    assert not any(b"alice" in data or b"Downloads" in data for data in files.values())
+
+
+def test_export_date_only_changes_outdated_venue_data(workspace: Workspace, project: dict[str, Any]) -> None:
+    """The documented determinism contract: same state, export days on either side of a profile
+    field's expiry date → only README.md, venue/requirements.md and the manifest differ."""
+    ids = [project["verified"].id]
+    before = build_writing_pack(workspace, ids, now=T0)
+    after = build_writing_pack(workspace, ids, now=datetime(2028, 1, 1, 9, 0, tzinfo=UTC))
+    assert before.manifest.venue is not None and before.manifest.venue.outdated == []
+    assert after.manifest.venue is not None and after.manifest.venue.outdated == ["systems.ccf"]
+    a, b = files_of(before), files_of(after)
+    assert {k for k in a if a[k] != b[k]} == {"README.md", "venue/requirements.md", "manifest.json"}
+    assert ("venue_data_outdated", "systems.ccf") in [(w.code, w.detail) for w in after.manifest.warnings]
+
+
+def test_every_warning_is_localized() -> None:
+    codes = (
+        "point_not_verified",
+        "point_stale",
+        "point_needs_input",
+        "no_venue",
+        "venue_data_outdated",
+        "no_references",
+        "reference_retraction_unknown",
+        "reference_concern",
+        "run_provenance_partial",
+        "run_json_unreadable",
+    )
+    for code in codes:
+        for locale in ("en", "zh-CN"):
+            text = t(f"papers.warning.{code}", locale, point_id="P0001", detail="x")
+            assert text != f"papers.warning.{code}" and "{" not in text

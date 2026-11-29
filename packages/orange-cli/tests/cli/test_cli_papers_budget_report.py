@@ -49,8 +49,30 @@ REPORT = {
     "per_point_all_in": {"units": 21, "cost": {"p50": 2.9, "p90": 5.1, "total": 60.0}},
     "per_verification": {"units": 12, "cost": {"p50": 3.3, "p90": 4.9, "total": 40.0}},
     "stages": [
-        {"stage": "verify", "verification": True, "metrics": {"units": 12, "cost": {"p50": 1.2, "p90": 2.0}, "tokens": {"p50": 9000}, "literature": {"p50": 5}}},
-        {"stage": "explore", "verification": False, "metrics": {"units": 3, "cost": {"p50": 3.0, "p90": 4.0}, "tokens": {"p50": 20000}, "literature": {}}},
+        {
+            "stage": "verify",
+            "unit": "point",
+            "verification": True,
+            "metrics": {
+                "units": 12,
+                "cost": {"p50": 1.2, "p90": 2.0},
+                "tokens": {"p50": 9000, "p90": 12500},
+                "literature": {"p50": 5, "p90": 8},
+                "literature_by_source": {"openalex": {"n": 12, "p50": 3, "p90": 7, "total": 41}},
+            },
+        },
+        {
+            "stage": "score",
+            "unit": "card",
+            "verification": False,
+            "metrics": {
+                "units": 40,
+                "cost": {"p50": 0.2, "p90": 0.3},
+                "tokens": {"p50": 3000, "p90": 3500},
+                "literature": {},
+            },
+        },
+        {"stage": "explore", "unit": "job", "verification": False, "metrics": {"units": 3, "cost": {"p50": 3.0, "p90": 4.0}, "tokens": {"p50": 20000}, "literature": {}}},
     ],
     "points": [],
     "target": {"target": 5.0, "currency": "CNY", "p50": 3.3, "verifications": 12, "status": "pass"},
@@ -131,6 +153,26 @@ def test_budget_report(server: FakeServer, lang: str) -> None:
     assert t("cli.budget.report.group.per_verification", lang) in out and "P90" in out
     assert t("cli.budget.report.metric.source", lang, source="OpenAlex") in out
     assert t("cli.budget.stage.verify", lang) in out
+    # each stage row says what one unit is: pre-scores per card are not mixed with per-point scores
+    def row(stage: str) -> list[str]:
+        name = t(f"cli.budget.stage.{stage}", lang)
+        return next(line.strip()[len(name) :].split() for line in out.splitlines() if line.strip().startswith(name))
+
+    assert row("score")[:2] == [t("cli.budget.report.unit.card", lang), "40"]
+    assert row("explore")[:2] == [t("cli.budget.report.unit.job", lang), "3"]
+    assert t("cli.budget.report.col.tokens_p90", lang) in out and "12500" in out
+    # literature requests by stage and service: only stages that made requests
+    assert t("cli.budget.report.literature_title", lang) in out
+    lines = out.split(t("cli.budget.report.literature_title", lang), 1)[1].splitlines()
+    rows = [line.split() for line in lines if "OpenAlex" in line]
+    assert rows and rows[0][-4:] == ["OpenAlex", "3", "7", "41"]
+    stage_unit = t(
+        "cli.budget.report.stage_unit",
+        lang,
+        stage=t("cli.budget.stage.verify", lang),
+        unit=t("cli.budget.report.unit.point", lang),
+    )
+    assert stage_unit in " ".join(" ".join(lines).split())
     assert t("budget.report.note.estimated_prices", lang) in out
 
 

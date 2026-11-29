@@ -217,10 +217,21 @@ class ExploreServices:
         )
 
     def attribution(
-        self, role: str, *, stage: str, job_id: str | None = None, point_id: str | None = None
+        self,
+        role: str,
+        *,
+        stage: str,
+        job_id: str | None = None,
+        point_id: str | None = None,
+        card: str | None = None,
     ) -> CallAttribution:
         return CallAttribution(
-            role=role, workspace_id=self.workspace.id, point_id=point_id, stage=stage, job_id=job_id
+            role=role,
+            workspace_id=self.workspace.id,
+            point_id=point_id,
+            stage=stage,
+            job_id=job_id,
+            card=card,
         )
 
 

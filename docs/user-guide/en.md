@@ -20,8 +20,9 @@ models and explore a real direction. Every command can be copied as is, and any 
 - [12. Settings](#12-settings)
 - [13. Knowledge packs and skills](#13-knowledge-packs-and-skills)
 - [14. Compute servers and experiment results](#14-compute-servers-and-experiment-results)
-- [15. Maintenance](#15-maintenance)
-- [16. FAQ](#16-faq)
+- [15. Writing package](#15-writing-package)
+- [16. Maintenance](#16-maintenance)
+- [17. FAQ](#17-faq)
 
 ## 1. Install and check
 
@@ -541,6 +542,40 @@ recorded: the one whose answer was lost is marked as estimated, with the cost of
 The ledger then matches the provider's bill. The extra cost comes from the crash, not from double
 counting.
 
+### 10.1 Cost report: what does one research point cost?
+
+```sh
+orange budget report                      # the whole project
+orange budget report --job J0005          # one exploration or verification job
+orange budget report --since 2026-11-01   # only calls on or after this date (UTC)
+orange budget report --json               # every number, for scripts
+```
+
+For each research point, each verification and each stage the report shows the median (P50) and the
+90th percentile (P90) of the cost, the tokens (input + output) and the literature requests, also per
+service (OpenAlex, Crossref, arXiv …):
+
+- **Point**: what was spent on the point itself: completing the card, re-checking novelty, the judges,
+  reasoning verification, venue fit.
+- **Point, all in**: the same plus an equal share of the exploration that produced the point (ideas
+  and the cheap screening are made before a point exists).
+- **Verification**: one verification of one point.
+- **By stage**: one row per stage of the ledger and kind of unit, then the literature requests of
+  each stage per service. The "One unit is" column says what was counted: a point in one job, a card
+  of an exploration round before it became a point (the cheap screening and the judges' first scores
+  happen then), or a whole job (idea generation, the domain scan). Scoring therefore has a row per
+  card and, when a verification scores a point again, a separate row per point.
+
+The first line compares the median cost of a verification with `budget.verify_cost_target` (default
+5, in `budget.currency`). It is a target, not a limit: nothing stops when it is missed. Change it
+with `orange config set budget.verify_cost_target 3` or in the web settings (Budget), which show the
+same numbers in a compact table.
+
+Literature requests are counted for every job and every point: each request sent to a service,
+retries included. Answers from Orange's own cache cost nothing and are counted separately. Lookups
+outside a job (in the chat, or `orange api test`) are not part of the report. Workspaces that ran
+explorations before this version have no literature counts for those runs (the report says so).
+
 ## 11. The web board
 
 ```sh
@@ -551,7 +586,7 @@ orange web --no-open  # only prints the link
 The web UI and the CLI share the same data, and SSE keeps the page up to date. Pages:
 
 - overview and point board;
-- point detail;
+- point detail, with the **Export writing package** button (15);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report;
 - settings: model routing, providers and keys, literature APIs, budget, target venues;
@@ -582,6 +617,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `points.ask_policy` | `balanced` or `strict` |
 | `explore.max_rounds`, `explore.top_k`, `explore.idle_rounds_stop`, `explore.max_hours` | exploration limits |
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
+| `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
 | `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services |
 | `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |
@@ -703,7 +739,53 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
   history; `run.json` records the size and SHA-256 of every file.
 - The web shows the runs of a research point on its page (read-only).
 
-## 15. Maintenance
+## 15. Writing package
+
+Orange does not write papers yet (that is planned). When a research point is ready to be written up,
+export a **writing package**: a folder, or one zip, with everything a paper needs from Orange and
+nothing it must not contain. You, a co-author or a writing tool start from it; the writing step that
+comes later will read the same package.
+
+```sh
+orange paper pack P0007                              # → papers/packs/writing-pack-P0007-<time>/
+orange paper pack P0007 P0012 --venue venue/iclr     # several points, and a target of your choice
+orange paper pack P0007 --zip --out ~/Desktop        # one zip, into an existing folder
+```
+
+Without `--venue` the package uses the primary target the points share, else the project's primary
+target. Inside:
+
+| File | Content |
+|---|---|
+| `README.md` | what is inside and how to use it, and honest notes: which claims are verified, which are inconclusive or not verified, the open questions and the warnings. Written in the agent language (`locale.agent_language`) |
+| `manifest.json` | format version, Orange version, creation time, the points and the revisions they were taken at, what was left out and why, the SHA-256 of every file |
+| `outline.md` | an outline for the paper type (empirical, or theoretical when nothing is experimental), following the built-in paper-drafting skill; open items stay as visible TODOs |
+| `points/P0007/card.md`, `card.json` | the card: problem, hypothesis, method, datasets, claimed contribution, scores with the judges' reasons, conclusion, venue verdicts and gaps, critique, verification reviews, open questions |
+| `references/references.bib`, `references.json` | only verified entries of the project library that are not known to be retracted, each with its verification record. Entries whose retraction status nobody could tell (for example preprints without a DOI) or that carry an expression of concern are included but listed in the README's warnings, in `manifest.json` and on the cards: check them before citing |
+| `references/excluded.json` | works that must not be cited: retracted, not verified, or not in the library yet |
+| `evidence/` | the runs linked to the points (14.2): their `run.json` and their entries of the evidence ledger. Void runs are left out |
+| `venue/requirements.md`, `profile.json` | the target's scope, length or page limit, review criteria, evidence bar and AI-use policy |
+
+- A point that does not exist is refused. A point that has not passed verification is still packed,
+  with a warning; the README tells the writer to present its claims as open hypotheses.
+- Third-party PDFs and extracted full texts are never part of a package, and neither are run
+  artifacts or logs. Local file paths you gave with a point (for example a PDF in your Downloads
+  folder) are left out of `card.json`; DOIs and arXiv ids stay. A run's `run.json` is copied only when
+  it is a real file inside the workspace and a valid run record, never through a link; otherwise it is
+  left out with a warning and the run's ledger entries are still included.
+- Orange never overwrites anything: an existing destination is refused. `papers/packs/` stays out of
+  the project's git history, because a package can always be exported again. Exporting twice from
+  the same state gives identical files; only `created_at` in `manifest.json` changes. One exception:
+  once part of the target's profile passes its expiry date, a later export says so in `README.md`
+  and `venue/requirements.md` and lists the fields in `manifest.json` (`venue.outdated`). The folder
+  or zip name contains the export time.
+- `--out` is an absolute path (`~` works) on the computer where Orange runs; an existing folder
+  receives the package inside it. Orange's own folders (`.orange`, `.orange-cache`, `.git`) are refused.
+- In the web UI, the point page has an **Export writing package** button (a zip with a download
+  link). To pack several points, open **Research points**, switch to **List**, tick the points and
+  export them together (at most 20).
+
+## 16. Maintenance
 
 ```sh
 orange doctor                # health check
@@ -714,7 +796,7 @@ orange export -o ~/backup/   # zip without caches, PDFs and experiment code
 orange self update           # prints the upgrade command, with the installer's remembered mirrors; Orange never updates itself
 ```
 
-## 16. FAQ
+## 17. FAQ
 
 **`ORANGE_RUNTIME=demo` is set but demo mode is off.** The mode is decided when the server starts.
 Run `orange server stop`, then run the command again in the same terminal. In `orange doctor`, the

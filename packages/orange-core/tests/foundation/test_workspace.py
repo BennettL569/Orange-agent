@@ -49,7 +49,7 @@ def test_init_creates_layout_files_and_event(tmp_path, orange_home):
     assert "for the agents" in orange_md and "My project" in orange_md and "中文说明" in orange_md
     assert "ORANGE.md" in (root / "AGENTS.md").read_text()
     gitignore = (root / ".gitignore").read_text().splitlines()
-    for line in (".orange-cache/", "references/pdf/", "references/parsed/", "experiments/*/code/"):
+    for line in (".orange-cache/", "references/pdf/", "references/parsed/", "experiments/*/code/", "papers/packs/"):
         assert line in gitignore
     assert not (root / ".git").exists()
     events = ws.events.read_all()

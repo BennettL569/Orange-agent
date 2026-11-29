@@ -37,6 +37,51 @@ describe('writing package (point detail)', () => {
   });
 });
 
+describe('writing package (board list view)', () => {
+  it('exports the ticked points as one package, in the order shown, and warns about unverified ones', async () => {
+    const { user, backend } = renderApp(wsPath('/points?view=list&sort=id'));
+    await screen.findByTestId('row-P0001');
+    expect(screen.queryByTestId('pack-selection')).toBeNull(); // nothing ticked yet
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0007' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0001' }));
+    const bar = screen.getByRole('region', { name: 'Writing package' });
+    expect(bar.textContent).toContain('2 points ticked');
+    expect(within(bar).getByTestId('pack-selection-unverified').textContent).toContain('1 ticked point has not passed verification');
+    await user.click(within(bar).getByRole('button', { name: 'Export writing package' }));
+    const status = await within(bar).findByTestId('pack-result');
+    expect(status.textContent).toContain('Written to papers/packs/writing-pack-P0001-P0007-20261128-120000.zip.');
+    const warnings = within(bar).getByRole('list', { name: 'Warnings of the writing package' });
+    expect(warnings.textContent).toContain('P0007 has not passed verification (status: Inconclusive).');
+    const [req] = requestsTo(backend, 'POST', /^\/workspaces\/[^/]+\/papers:pack$/);
+    expect(req?.body).toEqual({ points: ['P0001', 'P0007'], zip: true });
+    await user.click(within(bar).getByRole('button', { name: 'Clear ticks' }));
+    expect(screen.queryByTestId('pack-selection')).toBeNull();
+    expect((screen.getByRole('checkbox', { name: 'Tick P0001' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('ticks all shown points and refuses more than a package takes', async () => {
+    const { user } = renderApp(wsPath('/points?view=list'));
+    await screen.findByTestId('row-P0001');
+    await user.click(screen.getByRole('checkbox', { name: 'Tick all points shown' }));
+    const bar = screen.getByRole('region', { name: 'Writing package' });
+    const rows = screen.getAllByRole('checkbox', { name: /^Tick P\d{4}$/ });
+    expect(rows.every((box) => (box as HTMLInputElement).checked)).toBe(true);
+    expect(bar.textContent).toContain(`${rows.length} points ticked`);
+    expect(rows.length).toBeLessThanOrEqual(20);
+    expect((within(bar).getByRole('button', { name: 'Export writing package' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows the Chinese texts', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    const { user } = renderApp(wsPath('/points?view=list'), { locale: 'zh-CN' });
+    await screen.findByTestId('row-P0001');
+    await user.click(screen.getByRole('checkbox', { name: '勾选 P0001' }));
+    const bar = screen.getByRole('region', { name: '写作包' });
+    expect(bar.textContent).toContain('已勾选 1 个研究点');
+    expect(within(bar).getByRole('button', { name: '导出写作包' })).toBeTruthy();
+  });
+});
+
 describe('cost baseline (settings → budget)', () => {
   it('shows the verification target check and the P50 / P90 table, and saves the target', async () => {
     const { user, backend } = renderApp(wsPath('/settings'));

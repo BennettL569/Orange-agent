@@ -7,7 +7,6 @@ import {
   type DimensionScore,
   type EventActor,
   type PackResult,
-  type PackWarning,
   type ResearchPoint,
   type ScoreDimension,
   type WorkspaceId,
@@ -26,10 +25,10 @@ import {
   StatusBadge,
 } from '../components/domain';
 import { PointActions } from '../components/PointActions';
+import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
-import { useClient } from '../services';
 import { rigorSummary } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
 import { useMoney } from '../lib/useMoney';
@@ -549,29 +548,18 @@ function ValidationPlan({ point: p }: { point: ResearchPoint }) {
   );
 }
 
-const VERIFIED_STATUSES = new Set(['verified', 'selected', 'in_progress', 'completed']);
-
-/** Localized writing-package warning (`papers.warning.<code>`; a status code in `detail` is labelled). */
-export function packWarningText(tr: Translator, w: PackWarning): string {
-  const detail = w.detail ?? '';
-  const shown = w.code === 'point_not_verified' && detail ? tr.label(`points.status.${detail}`) : detail;
-  return tr.tryT(`papers.warning.${w.code}`, { point_id: w.point_id ?? '', detail: shown }) ?? w.code;
-}
-
 /**
  * Export a writing package of this point (`POST …/papers:pack`, zip into the workspace's
  * `papers/packs/`): cards, verified references only, linked runs (void ones left out), the target's
  * requirements and an outline skeleton. Shows where it was written, a download link and the warnings.
  */
 function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
-  const tr = useT();
-  const { t } = tr;
-  const client = useClient();
+  const { t } = useT();
   const errorText = useErrorText();
   const exportPack = useExportPack(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const verified = VERIFIED_STATUSES.has(p.status);
+  const verified = PACK_VERIFIED_STATUSES.has(p.status);
   const run = () => {
     setFailure(null);
     exportPack.mutate(
@@ -595,33 +583,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
           {failure}
         </p>
       )}
-      {result && (
-        <div className="mt-3 grid gap-2 text-sm" role="status" data-testid="pack-result">
-          <p>
-            {t('web.point.pack.written', { path: result.relative_path ?? result.path })}{' '}
-            {result.zip && result.in_workspace && (
-              <a href={client.packDownloadUrl(ws, result.name)} download={result.name}>
-                {t('web.point.pack.download')}
-              </a>
-            )}
-          </p>
-          <p className="muted text-xs">
-            {t('web.point.pack.contents', {
-              references: result.manifest.references.included.length,
-              runs: result.manifest.runs.included.length,
-            })}
-          </p>
-          {result.warnings.length > 0 && (
-            <ul className="grid gap-1 text-xs" aria-label={t('web.point.pack.warnings')}>
-              {result.warnings.map((w, i) => (
-                <li key={`${w.code}-${i}`} className={`rounded border px-2 py-1 ${TONE_CLASSES.warning}`}>
-                  {packWarningText(tr, w)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {result && <PackResultView ws={ws} result={result} />}
       <p className="muted mt-3 text-xs">{t('web.point.pack.cli_hint', { id: p.id })}</p>
     </Section>
   );

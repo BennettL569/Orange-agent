@@ -71,7 +71,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 
 | Key pattern | Values | Present | Used for |
 |---|---|---|---|
-| `papers.warning.<code>` | point_not_verified, point_stale, point_needs_input, no_venue, venue_data_outdated, no_references, run_provenance_partial | ✓ | Warnings after “Export writing package” on point detail (args `point_id`, `detail`; a status in `detail` is shown as `points.status.<status>`) |
+| `papers.warning.<code>` | point_not_verified, point_stale, point_needs_input, no_venue, venue_data_outdated, no_references, run_provenance_partial | ✓ | Warnings after “Export writing package” on point detail and in the board's List view (args `point_id`, `detail`; a status in `detail` is shown as `points.status.<status>`) |
 | `budget.report.note.<code>` | no_data, unknown_prices, estimated_prices, no_literature_counts | ✓ | Notes under the cost baseline (Settings → Budget) |
 | `literature.source.<service>` | openalex, crossref, arxiv, dblp | ✓ | Literature requests per source in the cost baseline |
 
