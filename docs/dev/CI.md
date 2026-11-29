@@ -68,8 +68,9 @@ after one repo-wide `ruff format` commit.
 
     Warnings, not enforced: gates that fail on the base too, sets that error on the base too, new sets
     or gates, skipped sets, and every `baseline_not_compared` entry of the PR's `summary.json` (the
-    harness could not compare a set, because the gold-set version, the item sample or the literature
-    mode differs, or an LLM-judged metric got worse under the demo runtime). Without a baseline (base
+    harness could not compare a set, because the gold-set version, the item sample, the literature
+    mode or the replayed recording (`fixture_digest`; a PR that re-records fixtures) differs, or an
+    LLM-judged metric got worse under the demo runtime). Without a baseline (base
     has no harness, can't be installed, or produced no summary) nothing is enforced. The job summary
     always shows the PR's eval report and the decision, also when the job fails.
 
@@ -86,9 +87,11 @@ after one repo-wide `ruff format` commit.
     `evals-weekly.yml` (below), dispatched on the PR branch if needed, or the manual small-sample run
     in `evals/README.md`.
 
-    State on 2026-11-28 (`uv run python evals/run.py all --runtime demo --offline` on the working tree):
+    State on 2026-11-29 (`uv run python evals/run.py all --runtime demo --offline` on the working tree):
     `citation-fake` passes both gates (detection 1.0, false reject 0.0); `novelty-prior` `recall_at_10`
-    is 0.2 (gate 0.8), so the harness exits 1; `novelty-fresh`, `ask-or-not` and `score-stability` run
+    is 0.2 offline (gate 0.8; the offline replay has no abstracts, so the local ordering of the novelty
+    lookup cannot act — live it is 1.0 on the development set, `docs/dev/NOVELTY-RETRIEVAL.md`), so the
+    harness exits 1; `novelty-fresh`, `ask-or-not` and `score-stability` run
     with their gates as `info`; `provenance` is skipped until M1b. Once that state is on `main`, the
     recall failure is a warning on every gated PR, and the gate blocks only PRs that make a rule-based
     result worse.

@@ -212,3 +212,15 @@ async def test_raw_scratch_recordings_keep_abstracts_and_sanitise_into_a_fixture
     assert b"copyrighted" not in copy.exchanges[key].content and not copy.exchanges[key].synthetic
     assert copy.header["note"] == "sanitised copy of a raw recording"
     assert raw.sanitized(tmp_path / "none.jsonl", keys=["GET https://other"]).exchanges == {}
+
+
+def test_the_fixture_digest_follows_the_exchanges_not_the_header(tmp_path: Path) -> None:
+    a = FixtureStore(path=tmp_path / "a.jsonl", header={"note": "first"})
+    a.add(Exchange(key="GET https://api.example.org/works?q=x", status=200, content_type="application/json", content=b"{}"))
+    b = FixtureStore(path=tmp_path / "b.jsonl", header={"note": "another note", "amended": ["later"]})
+    b.add(Exchange(key="GET https://api.example.org/works?q=x", status=200, content_type="application/json", content=b"{}"))
+    assert a.digest() == b.digest() and len(a.digest()) == 16
+    b.add(Exchange(key="GET https://api.example.org/works?q=y", status=200, content_type="application/json", content=b"{}"))
+    assert a.digest() != b.digest()
+    a.save()
+    assert FixtureStore.load(a.path).digest() == a.digest()  # stable across save / load

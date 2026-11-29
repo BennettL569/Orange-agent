@@ -134,6 +134,47 @@ async def test_citation_neighbours_send_identifiers_only(tmp_path: Path) -> None
     assert any(q.query == "references:doi:10.1000/none" and q.count == 0 for q in res.requests)
 
 
+def test_the_co_referenced_request_does_not_depend_on_the_hash_seed(tmp_path: Path) -> None:
+    """Ties among the shared references keep their first appearance (never a set's order), so every
+    process sends the same list request — a cache hit live, a fixture hit offline."""
+    import os
+    import subprocess
+    import sys
+
+    script = (
+        "import asyncio, httpx, respx, sys\n"
+        "from pathlib import Path\n"
+        "from orange_core.config import LiteratureSection\n"
+        "from orange_core.literature.model import Work, WorkIds\n"
+        "from orange_core.literature.service import LiteratureService\n"
+        "from orange_core.literature.testing import make_test_http\n"
+        "refs = {'W1': ['W30', 'W20', 'W10', 'W40'], 'W2': ['W40', 'W10', 'W30', 'W20']}\n"
+        "def handler(request):\n"
+        "    wid = request.url.path.rsplit('/', 1)[1]\n"
+        "    if wid in refs:\n"
+        "        return httpx.Response(200, json={'id': 'https://openalex.org/' + wid, 'referenced_works':"
+        " ['https://openalex.org/' + r for r in refs[wid]]})\n"
+        "    if request.url.params.get('filter', '').startswith('openalex:'):\n"
+        "        print(request.url.params['filter'])\n"
+        "    return httpx.Response(200, json={'results': []})\n"
+        "async def main():\n"
+        "    with respx.mock:\n"
+        "        respx.route(host='api.openalex.org').mock(side_effect=handler)\n"
+        "        svc = LiteratureService(make_test_http(Path(sys.argv[1])), LiteratureSection(sources=['openalex']))\n"
+        "        await svc.citation_neighbours([Work(ids=WorkIds(openalex=w), title=w) for w in refs], co_citing_pairs=0)\n"
+        "asyncio.run(main())\n"
+    )
+    outputs = set()
+    for seed in ("1", "2", "3", "4"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        run = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path / seed)], capture_output=True, text=True, env=env, check=True
+        )
+        outputs.add(run.stdout.strip())
+    # all four are cited by both seeds: first appearance (W1's reference order) breaks the tie
+    assert outputs == {"openalex:W30|W20|W10|W40"}
+
+
 async def test_citation_neighbours_need_openalex(tmp_path: Path) -> None:
     svc = LiteratureService(make_test_http(tmp_path), LiteratureSection(sources=["crossref"]))
     res = await svc.citation_neighbours([Work(ids=WorkIds(openalex="W1"), title="x")])

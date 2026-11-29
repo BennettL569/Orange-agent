@@ -819,7 +819,9 @@ class LiteratureService:
             seed_ids = {own for _, own, _ in resolved}
             shared: Counter[str] = Counter()
             for _, _, refs in resolved:
-                shared.update(set(refs) - seed_ids)
+                # in reference order, never a set's: ties keep their first appearance, so the list call
+                # is the same request in every process (cacheable, replayable)
+                shared.update(r for r in dict.fromkeys(refs) if r not in seed_ids)
             common = [w for w, n in shared.most_common() if n >= max(1, min_shared)][: max(0, max_referenced)]
             exhausted = False
             if common:

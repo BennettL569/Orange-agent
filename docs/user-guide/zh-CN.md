@@ -250,7 +250,7 @@ orange model set --app venue_assessor      dashscope:qwen-max
 | `orchestrator` | Web 对话页的主 agent | 强推理模型 |
 | `direction_clarifier` | 澄清清单、领域扫描综述 | 强推理模型 |
 | `explorer` | 生成想法卡（三个视角并行） | 中档、便宜的模型 |
-| `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点想检索关键词（见第 8 节） | 长上下文、便宜的模型 |
+| `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点拟定检索关键词（见第 8 节） | 长上下文、便宜的模型 |
 | `novelty_critic` | 对照检索结果判断新颖性 | 最好和 explorer 不是同一家族 |
 | `judge` | 评审团打分、推理验证 | **至少 3 个模型、至少 2 个家族**（见下） |
 | `venue_assessor` | 对照目标期刊画像评估 | 强推理模型 |

@@ -194,12 +194,16 @@ async def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--privacy", default="keywords_only", choices=["keywords_only", "full"])
     ap.add_argument("--variants", default="baseline,current")
     ap.add_argument("--deep", action="store_true")
+    ap.add_argument("--only", default="", help="comma-separated item ids (default: every item)")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
     raw = args.raw_dir.resolve()
     if raw.is_relative_to(REPO.resolve()):
         ap.error("--raw-dir must lie outside the repository (raw recordings keep abstracts)")
     name, items = _items(args.items)
+    if args.only:
+        wanted = set(args.only.split(","))
+        items = [it for it in items if it["id"] in wanted]
     mode = "record-missing" if args.live else "replay"
     if args.live:
         _skip_transient_failures()

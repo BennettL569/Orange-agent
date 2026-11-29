@@ -182,3 +182,21 @@ def test_older_summaries_without_set_metadata_fall_back_to_run_level_fields() ->
         ]
     }
     assert [r["metric"] for r in compare_to_baseline(cur, old)["regressions"]] == ["detection_rate"]
+
+
+def test_replays_of_different_recordings_are_not_compared() -> None:
+    """An offline number measures its recording as much as the code: after a re-recording (or against
+    a summary that does not say which recording it replayed) the set is a warning, not a regression."""
+    base = {"sets": [_set("novelty-prior", {"recall_at_10": 0.3}, fixture_digest="aaaa")]}
+    same = {"sets": [_set("novelty-prior", {"recall_at_10": 0.2}, fixture_digest="aaaa")]}
+    assert [r["metric"] for r in compare_to_baseline(same, base)["regressions"]] == ["recall_at_10"]
+    rerecorded = {"sets": [_set("novelty-prior", {"recall_at_10": 0.2}, fixture_digest="bbbb")]}
+    out = compare_to_baseline(rerecorded, base)
+    assert out["regressions"] == []
+    assert set(out["not_compared"][0]["differs"]) == {"fixture_digest"}
+    older = {"sets": [_set("novelty-prior", {"recall_at_10": 0.3})]}
+    assert set(compare_to_baseline(rerecorded, older)["not_compared"][0]["differs"]) == {"fixture_digest"}
+    # live runs have no fixture: compared as before
+    live_a = {"sets": [_set("novelty-prior", {"recall_at_10": 0.9}, literature_mode="live")]}
+    live_b = {"sets": [_set("novelty-prior", {"recall_at_10": 0.8}, literature_mode="live")]}
+    assert [r["metric"] for r in compare_to_baseline(live_b, live_a)["regressions"]] == ["recall_at_10"]

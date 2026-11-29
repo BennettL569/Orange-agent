@@ -28,6 +28,7 @@ committable fixture.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from collections.abc import Iterable
@@ -185,6 +186,17 @@ class FixtureStore:
     @property
     def synthetic_keys(self) -> list[str]:
         return sorted(k for k, ex in self.exchanges.items() if ex.synthetic)
+
+    def digest(self) -> str:
+        """Content digest of the exchanges (key, status, content type, body; not the header): two
+        replays are comparable only when they replay the same recording (``gates.compare_to_baseline``)."""
+        h = hashlib.sha256()
+        for key in sorted(self.exchanges):
+            ex = self.exchanges[key]
+            h.update(f"{key}\n{ex.status}\n{ex.content_type}\n{int(ex.synthetic)}\n".encode())
+            h.update(ex.content)
+            h.update(b"\n")
+        return h.hexdigest()[:16]
 
     def save(self, *, header: dict[str, Any] | None = None) -> Path:
         head = {"record": "header", **(header or self.header)}

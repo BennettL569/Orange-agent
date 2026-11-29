@@ -56,8 +56,7 @@ All notable changes to Orange are listed here. The format follows
 - `literature_scout.search_terms`: before the quick verification of a point without search queries
   (one you added), the `literature_scout` model suggests 2–4 keyword queries in the field's vocabulary;
   only the keywords reach the literature services, and they are kept as the point's search queries.
-  `[literature] query_expansion` (default `true`)
-  switches it off; it is skipped when the role has no model. Older runs replay without the new step.
+  `[literature] query_expansion` (default `true`) switches it off; it is skipped when the role has no model. Older runs replay without the new step.
 - `evals/diagnose_novelty.py`: where is the source paper of each novelty item, and why is it missed
   (raw scratch recordings outside the repository); novelty-prior reports `recall_at_10_expanded` under
   `--runtime real`; a no-leakage test of the novelty runners.
@@ -78,7 +77,13 @@ All notable changes to Orange are listed here. The format follows
   query and source, the OpenAlex citation-graph neighbours of the first hits (works the best hits
   cite in common, works citing two of them; only public ids are sent, ≤ 3 credits), and a local BM25
   ordering of the whole pool against the full card on this machine. Privacy defaults are unchanged;
-  with `external_search = "full"` OpenAlex also gets one semantic search of the card.
+  with `external_search = "full"` OpenAlex also gets one semantic search of the card. Measured live on
+  2026-11-29 (`keywords_only`): novelty-prior recall@10 0.2 → 1.0 on the gold set and 0/5 → 4/5 on the
+  reviewer's cards — both development sets, not a held-out result; the offline gate (fixtures without
+  abstracts) measures the retrieval order only: 0.2. A lookup costs ≤ 23 OpenAlex credits instead of 20.
+- Evals: the novelty-prior and novelty-fresh fixtures were re-recorded with OpenAlex (2026-11-29);
+  `summary.json` names the replayed recording of each literature set (`fixture_digest`), and the
+  baseline comparison no longer compares replays of different recordings (`baseline_not_compared`).
 
 ### Fixed
 

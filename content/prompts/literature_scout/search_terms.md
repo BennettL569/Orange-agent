@@ -17,8 +17,8 @@ that gap.
   published work would contain. Use the field's established vocabulary:
   - the usual name of the method, model family, task, phenomenon or benchmark;
   - synonyms and near-synonyms that papers use for the idea's key concepts;
-  - an acronym together with its expansion in separate queries (for example `GRPO` and
-    `group relative policy optimization`);
+  - an acronym together with its expansion in separate queries (for example `FEM` and
+    `finite element method`);
   - the broader research area in its standard name.
   Each query should look at the idea from a different side. Prefer terms that are specific to this
   idea over generic research words ("model", "method", "improve", "novel").

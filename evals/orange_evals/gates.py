@@ -134,6 +134,10 @@ def _meta(summary: Mapping[str, Any], s: Mapping[str, Any]) -> dict[str, Any]:
         if lit == "record-missing":
             meta["literature_mode"] = "replay"  # mostly the recording; the rest was added to it
         meta["privacy"] = s.get("privacy", summary.get("privacy"))
+        if meta["literature_mode"] == "replay":
+            # a replay measures its recording as much as the code: a re-recorded fixture (or a summary
+            # that does not say which one it replayed) is not comparable
+            meta["fixture_digest"] = s.get("fixture_digest")
     return meta
 
 

@@ -62,6 +62,7 @@ async def test_a_user_point_without_queries_gets_search_terms_first(workspace: W
     assert queries and all(len(q.split()) <= pipelines.EXPANSION_TERMS for q in queries)
     assert "for" not in " ".join(queries).split()  # keywords: stop words are dropped
 
+
 async def test_no_expansion_for_points_that_have_queries(workspace: Workspace) -> None:
     _, ctx, runtime = await _verify(workspace, with_queries=True)
     assert _scout_calls(runtime) == [] and not any(n.endswith(":terms") for n in ctx.steps)

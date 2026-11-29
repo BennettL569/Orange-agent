@@ -102,6 +102,8 @@ class EvalLiterature:
         if self.store is not None:
             out["fixture"] = str(self.store.path)
             out["fixture_recorded"] = self.store.header.get("recorded")
+            if self.mode in ("replay", "record-missing"):
+                out["fixture_digest"] = self.store.digest()
         if isinstance(self.transport, RecordMissingTransport):
             out["recorded_missing"] = len(set(self.transport.recorded))
         if self.mode == "replay":
