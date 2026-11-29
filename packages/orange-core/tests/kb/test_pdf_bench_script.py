@@ -6,6 +6,7 @@ protocol. Everything is offline: PDFs are generated, the network is mocked.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import importlib.util
 import io
@@ -31,6 +32,12 @@ def bench() -> ModuleType:
     sys.modules["bench_pdf_parsers"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def bench_sandbox_available() -> bool:
+    import shutil
+
+    return shutil.which("sandbox-exec") is not None
 
 
 def _write(path: Path, text: str) -> Path:
@@ -91,6 +98,22 @@ def test_run_worker_parser_end_to_end(bench: ModuleType, tmp_path: Path) -> None
     assert json.loads((tmp_path / "out" / "run.json").read_text())["summary"]["parser"] == "pypdf"
 
 
+def test_install_size_counts_required_dependencies(bench: ModuleType) -> None:
+    """pdfminer.six needs cryptography (and cffi): the install size must include them; optional
+    extras are not part of an install."""
+    from importlib import metadata
+
+    closure = bench.dist_closure(["pytest"])
+    names = {n.lower() for n in closure}
+    required = {r.split(";")[0].split(">")[0].split("=")[0].split("<")[0].strip().lower()
+                for r in metadata.distribution("pytest").requires or () if "extra" not in r}
+    installed = {n for n in required if bench.dist_closure([n])}
+    assert closure[0].lower() == "pytest" and installed <= names
+    assert "hypothesis" not in names  # pytest's "dev" extra
+    assert bench._requirement_applies('extra == "dev"') is False and bench._requirement_applies("") is True
+    assert bench.dist_closure(["no-such-distribution-x"]) == []
+
+
 def test_run_worker_parser_reports_a_failed_startup(bench: ModuleType, tmp_path: Path) -> None:
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(bench.minimal_pdf("x"))
@@ -147,8 +170,43 @@ def test_network_sandbox_prefix_is_known_for_this_platform(bench: ModuleType) ->
     prefix = bench.network_sandbox_prefix()
     if sys.platform == "darwin":
         assert prefix[:2] == ["sandbox-exec", "-p"] and "deny network-outbound" in prefix[2]
+        assert "localhost" not in prefix[2] and "localhost" in bench.network_sandbox_prefix(allow_localhost=True)[2]
     else:
         assert prefix in ([], ["unshare", "-rn"])
+    env = bench.worker_env({}, offline=True, no_network=True)
+    assert env["NO_PROXY"] == env["no_proxy"] == "*"  # the macOS system proxy is never used in the sandbox
+    assert "NO_PROXY" not in bench.worker_env({}, offline=False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not bench_sandbox_available(), reason="macOS sandbox-exec only")
+def test_no_network_blocks_localhost_unless_allowed(bench: ModuleType, tmp_path: Path) -> None:
+    """A proxy on 127.0.0.1 would let a sandboxed parser reach the internet: localhost is blocked by
+    default, and only --allow-localhost opens it (for a model server behind an SSH tunnel)."""
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    port = server.getsockname()[1]
+    def serve() -> None:
+        with contextlib.suppress(OSError):  # the socket is closed at the end of the test
+            while True:
+                server.accept()[0].close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(bench.minimal_pdf("x"))
+    code = (f"import socket,sys,pathlib; socket.create_connection(('127.0.0.1', {port}), timeout=5).close(); "
+            "pathlib.Path(sys.argv[1]).write_text('connected')")
+    cfg = bench.ParserConfig(name="probe", command=f"{sys.executable} -I -c \"{code}\" {{out}}")
+    docs = [bench.Doc(id="d", pdf=pdf)]
+    blocked = bench.run_command_parser(cfg, docs, tmp_path / "a", doc_timeout=30, offline=True, no_network=True)
+    assert blocked["docs"]["d"]["ok"] is False and blocked["summary"]["localhost_allowed"] is False
+    allowed = bench.run_command_parser(cfg, docs, tmp_path / "b", doc_timeout=30, offline=True, no_network=True,
+                                       allow_localhost=True)
+    assert allowed["docs"]["d"]["ok"] is True and allowed["summary"]["localhost_allowed"] is True
+    server.close()
 
 
 # --- LaTeX reference --------------------------------------------------------------------------
@@ -187,18 +245,40 @@ def test_expand_macros_terminates_on_recursion(bench: ModuleType) -> None:
 @pytest.mark.parametrize(
     ("latex", "expected"),
     [
-        ("\\frac{\\partial u}{\\partial t} = \\nu \\nabla^2 u", "∂ u ∂ t = ν ∇ 2 u"),
-        ("\\mathrm{softmax}(x_i)", "softmax ( x i )"),
-        ("PE_{(pos,2i)} = sin(pos)", "PE ( pos , 2 i ) = sin ( pos )"),
+        ("\\frac{\\partial u}{\\partial t} = \\nu \\nabla^2 u", "∂u ∂t =ν∇2u"),
+        ("\\mathrm{softmax}(x_i)", "softmax(xi)"),
+        ("PE_{(pos,2i)} = sin(pos)", "PE(pos,2i)=sin(pos)"),
         ("\\text{3$\\times$3, 64}", "3 × 3, 64"),
-        ("\\left[ a \\\\[-.1em] b \\right]", "[ a b ]"),
-        ("\\begin{pmatrix} 1 & 0 \\end{pmatrix}", "( 1 0 )"),
-        ("\\sqrt{x} \\leq 0.5 \\label{eq:1}", "√ x ≤ 0.5"),
-        ("a = b \\nonumber \\\\ c \\addtocounter{equation}{1}\\tag{\\theequation}", "a = b c"),
+        ("\\left[ a \\\\[-.1em] b \\right]", "[a b]"),
+        ("\\begin{pmatrix} 1 & 0 \\end{pmatrix}", "(1 0)"),
+        ("\\sqrt{x} \\leq 0.5 \\label{eq:1}", "√x≤0.5"),
+        ("a = b \\nonumber \\\\ c \\addtocounter{equation}{1}\\tag{\\theequation}", "a=b c"),
+        # atoms print next to each other, as a PDF text layer gives them; spaces in math are ignored
+        ("p_\\theta(x_{t-1}|x_t) + D_{KL}", "pθ(xt-1|xt)+DKL"),
+        ("\\operatorname { l o g } p + \\mathbf { A d a p t e r }", "log p+Adapter"),
+        ("\\operatorname*{arg\\,max} \\quad y \\text{ where }\\,\\, y", "arg max y where y"),
+        ("D_{\\text{KL}} \\leq x\\text{if}y", "DKL≤xify"),  # \\text adds no space of its own, as in TeX
+        ("D _ { \\operatorname { K L } } + L _ { \\text { simple } } + \\sum_{i=1}^{N}", "DKL+Lsimple+∑i=1N"),
+        ("\\hat{x}_t \\mathcal{L}_\\mathrm{simple}", "xtLsimple"),
+        # the spaces \\text prints come from \\quad / \\, too, not only from blanks (VAE paper)
+        ("\\frac{1}{L} \\text{\\quad where \\quad} \\mathbf{z} \\sim p", "1 L where z∼p"),
+        ("\\text{where\\,\\,\\,} \\mathbf{z} = g", "where z=g"),
     ],
 )
 def test_latex_math_to_text(bench: ModuleType, latex: str, expected: str) -> None:
     assert bench.latex_math_to_text(latex) == expected
+
+
+def test_math_gives_the_same_tokens_as_a_text_layer(bench: ModuleType) -> None:
+    """A text extractor prints p_θ(x_t) as "pθ(xt)": the reference and a LaTeX-emitting parser must
+    give the same word tokens, or text precision would favour LaTeX output (and MinerU's spaced
+    "\\operatorname { l o g }" must still be the word "log")."""
+    text_layer = "the loss log pθ(xt−1|xt) uses DKL and ˆxt"
+    latex = "the loss $\\operatorname { l o g } p _ { \\theta } ( x _ { t - 1 } | x _ { t } )$ uses $D_{KL}$ and $\\hat{x}_t$"
+    assert bench.text_tokens(bench.prepare_output(latex)) == bench.text_tokens(bench.prepare_output(text_layer))
+    conv = bench.TexToText()
+    ref = conv.convert("the loss $\\log p_\\theta(x_{t-1}|x_t)$ uses $D_{KL}$ and $\\hat{x}_t$")
+    assert bench.text_tokens(ref) == bench.text_tokens(text_layer)
 
 
 def test_tex_to_text_keeps_text_and_drops_markup(bench: ModuleType) -> None:
@@ -218,7 +298,7 @@ def test_tex_to_text_keeps_text_and_drops_markup(bench: ModuleType) -> None:
         assert word in out, word
     for gone in ("key", "fig:a", "a.pdf", "drawn label", "linewidth", "\\"):
         assert gone not in out, gone
-    assert conv.display_math == ["E = mc 2"]
+    assert conv.display_math == ["E=mc2"]
 
 
 def test_tex_tables_are_collected(bench: ModuleType) -> None:
@@ -254,6 +334,44 @@ def test_latex_reference_from_a_source_folder(bench: ModuleType, tmp_path: Path)
     assert any("outside" in w for w in ref.warnings)
 
 
+def test_latex_reference_reads_a_revtex_bbl(bench: ModuleType, tmp_path: Path) -> None:
+    """REVTeX .bbl files print \\bibinfo{field}{value} through \\@secondoftwo: the field names
+    ("author", "journal", "year" …) are not text of the paper (they were 7 % of one reference)."""
+    src = tmp_path / "src"
+    _write(src / "main.tex", "\\documentclass{revtex4-1}\\begin{document}Body text.\\bibliography{refs}\\end{document}")
+    _write(src / "main.bbl", (
+        "\\begin{thebibliography}{1}\n\\makeatletter\n\\providecommand \\bibinfo  [0]{\\@secondoftwo}%\n"
+        "\\providecommand \\bibfield  [0]{\\@secondoftwo}%\n\\providecommand \\bibnamefont  [1]{#1}%\n"
+        "\\bibitem [{Behler(2007)}]{B07}\\bibfield {author} {\\bibinfo {author} {\\bibnamefont {Behler}}},\\ "
+        "\\bibinfo {journal} {Phys. Rev. Lett.}\\ \\textbf {\\bibinfo {volume} {98}} (\\bibinfo {year} {2007})\n"
+        "\\end{thebibliography}"))
+    tokens = bench.text_tokens(bench.latex_reference(src).text)
+    assert "behler" in tokens and "phys" in tokens and "rev" in tokens
+    for field in ("author", "journal", "volume", "year"):
+        assert field not in tokens, field
+
+
+def test_prose_recall_leaves_formulas_out(bench: ModuleType, tmp_path: Path) -> None:
+    """text_recall_prose measures the words outside formulas: a parser that drops every formula
+    loses recall, but not prose recall."""
+    src = tmp_path / "src"
+    _write(src / "main.tex", "\\documentclass{article}\\begin{document}The bound $\\log p_\\theta(x)$ holds"
+                             " for every model.\\end{document}")
+    ref = bench.latex_reference(src)
+    assert "pθ" in ref.text and "log" in ref.text and "pθ" not in ref.prose and "every model" in ref.prose
+    dropped = bench.score_document("The bound holds for every model.", ref, latex=False)
+    assert dropped["text_recall"] < 1.0 and dropped["text_recall_prose"] == 1.0
+    kept = bench.score_document("The bound log pθ(x) holds for every model.", ref, latex=False)
+    assert kept["text_recall"] == 1.0 and kept["text_recall_prose"] == 1.0
+
+
+def test_text_layer_delta_matches_the_source(bench: ModuleType) -> None:
+    """A text layer gives U+2206 INCREMENT for \\Delta (LoRA's ∆W); the source means U+0394."""
+    conv = bench.TexToText()
+    assert bench.text_tokens("the update ∆W is low-rank") == bench.text_tokens(conv.convert("the update $\\Delta W$ is low-rank"))
+    assert bench.canon_math("∆W = BA") == bench.canon_math(bench.latex_math_to_text("\\Delta W = B A"))
+
+
 def test_latex_reference_rejects_a_pdf_wrapper(bench: ModuleType, tmp_path: Path) -> None:
     _write(tmp_path / "arxiv.tex", "\\documentclass{article}\\usepackage{pdfpages}\\begin{document}"
                                    "\\includepdf[pages=1-last]{paper.pdf}\\end{document}")
@@ -287,8 +405,51 @@ def test_prepare_output_removes_markup_and_linearises_math(bench: ModuleType) ->
     out = bench.prepare_output(raw)
     assert "Title" in out and "#" not in out and "**" not in out and "base64" not in out
     assert "link" in out and "http" not in out and "---" not in out and "formula" not in out
-    assert "α i" in out and "a b" in out and "cid" not in out
+    assert "αi" in out and "a b" in out and "cid" not in out
     assert any(line.split() == ["c", "|", "3", "|"] for line in out.splitlines())
+
+
+def test_only_html_elements_count_as_markup(bench: ModuleType) -> None:
+    """A "<" ... ">" pair in extracted text (an inequality, a footnote) is text, not a tag."""
+    raw = ("stress < 0. Plastic deformation occurs when F > 0 holds.\n"
+           "<table><tr><td colspan=\"2\">cell</td></tr></table> x<y and z>w <span>kept</span>")
+    shown = bench.visible_text(raw)
+    assert "Plastic deformation occurs" in shown and "x<y and z>w" in shown
+    assert "<td" not in shown and "<span>" not in shown and "cell" in shown and "kept" in shown
+    wrapped = bench.visible_text("<html><body><table><tr><td>3.57</td></tr></table></body></html>")
+    assert bench.text_tokens(wrapped) == [] and "3.57" in wrapped  # a wrapped table leaves no "html" / "body" words
+
+
+def test_garbage_is_measured_on_rendered_math(bench: ModuleType) -> None:
+    """MinerU writes \\mathrm { A t t e n t i o n }: rendered, that is a word, not letter-spaced text."""
+    latex = "We use $\\mathrm { A t t e n t i o n } ( Q , K , V )$ here.\x0cPage two $$ \\mathrm { s o f t m a x } $$"
+    assert bench.garbage_ratio(bench.rendered_text(latex)) == 0.0
+    assert bench.score_document(latex, None)["garbage"] == 0.0
+    assert bench.score_document(latex, None)["pages_out"] == 2
+    assert bench.score_document("We use A t t e n t i o n here.", None)["garbage"] > 0.3
+
+
+def test_latex_segments_pair_from_left_to_right(bench: ModuleType) -> None:
+    """A long inline formula must not shift the pairing: the prose after it is text, not math."""
+    long = "$" + "x_{i} + " * 120 + "y$ We hope to answer how much of the subspace is spanned by the top $i$ vectors"
+    assert [body[:5] for _, _, body in bench.latex_segments(long)] == ["x_{i}", "i"]
+    assert "We hope to answer how much of the subspace" in bench.prepare_output(long)
+    text = "costs \\$5 and $a$, then $$\nE = mc^2\n$$ and $unclosed\n\nnext $b$; \\(c\\) \\[d\\] $$ open"
+    assert [body.strip() for _, _, body in bench.latex_segments(text)] == ["a", "E = mc^2", "b", "c", "d"]
+    # Docling writes empty formulas: "$$$$" must not shift the pairing either
+    docling = "$$x = 1$$\n\n$$$$\n\nwhere the estimator only depends on samples\n\n$$y = 2$$"
+    assert [body for _, _, body in bench.latex_segments(docling)] == ["x = 1", "", "y = 2"]
+    assert "where the estimator only depends on samples" in bench.prepare_output(docling)
+    # a row break right before the closer ("\\\\$$") is not an escaped dollar
+    rows = "$$a & = b \\\\$$\n\nSee section two for general strategies\n\n$$c$$ and \\$5"
+    assert [body for _, _, body in bench.latex_segments(rows)] == ["a & = b \\\\", "c"]
+
+
+def test_text_extractor_dollars_are_not_math(bench: ModuleType) -> None:
+    """A "$" in pypdf output is a glyph of the PDF: the words between two of them stay words."""
+    raw = "fees of $20 per month for the service in $ dollars"
+    assert bench.text_tokens(bench.prepare_output(raw, latex=False)) == bench.text_tokens(raw)
+    assert bench.text_tokens(bench.prepare_output(raw)) != bench.text_tokens(raw)  # read as LaTeX: glued
 
 
 def test_bag_scores(bench: ModuleType) -> None:
@@ -316,6 +477,21 @@ def test_math_scores_and_control(bench: ModuleType) -> None:
     missing = bench.math_scores([eq], bench.canon_math("completely unrelated words only"))
     assert missing["math_found"] == 0.0
     assert bench.math_scores(["x"], stream)["math_found"] is None  # shorter than 8 symbols: not counted
+
+
+def test_text_arguments_drop_spacing_commands(bench: ModuleType) -> None:
+    assert bench._plain_text_arg("where\\,\\,\\; y") == "where y"
+    assert bench._plain_text_arg("\\quad where \\quad", strip=False) == " where "
+
+
+def test_fold_text_removes_spacing_accent_glyphs(bench: ModuleType) -> None:
+    """A text layer gives "na¨ıve" / "Poincar´e" (accent and dotless i as glyphs of their own); NFKC
+    would turn the accent into a space and split the word, so the folded form must match the
+    reference's "naïve" / "Poincaré"."""
+    for layer, source in (("na¨ıve", "naïve"), ("Poincar´e", "Poincaré"), ("Schr¨odinger", "Schrödinger"),
+                          ("ˆx and ˜y", "x and y")):
+        assert bench.text_tokens(layer) == bench.text_tokens(source), layer
+    assert bench.fold_text("Na¨ıve") == "naive"
 
 
 def test_canon_math_unifies_symbols(bench: ModuleType) -> None:
@@ -466,6 +642,32 @@ def test_score_all_separates_documents_that_were_not_run(bench: ModuleType, tmp_
     assert "| 1/1 (1 not run) |" in md and "fail" not in md
 
 
+def test_results_keep_local_model_paths_out(bench: ModuleType) -> None:
+    summary = {"parser": "docling", "model_dirs": ["/Volumes/Disk/me/bench/docling/models"], "version": "2"}
+    shared = bench._shareable_run_summary(summary)
+    assert shared["model_dirs"] == ["docling/models"] and summary["model_dirs"][0].startswith("/Volumes")
+    # a worker that never got ready leaves the interpreter path in "python"
+    failed = bench._shareable_run_summary({"parser": "mineru-basic", "python": "/Volumes/Disk/me/env/.venv/bin/python"})
+    assert failed["python"] == ".venv/bin/python"
+    assert bench._shareable_run_summary({"python": "3.12.13"})["python"] == "3.12.13"
+
+
+def test_default_selection_leaves_the_slow_variants_out(bench: ModuleType, tmp_path: Path) -> None:
+    """docling-formula needs over a minute per page: a user's ten papers would take hours, so the
+    slow variants run only when named."""
+    for env in ("mineru", "docling"):
+        (tmp_path / env / ".venv").mkdir(parents=True)
+    args = bench.build_parser().parse_args(["run", "--input", "x", "--out", "y", "--tier1-root", str(tmp_path)])
+    names = [cfg.name for cfg in bench.build_configs(args)]
+    assert names == [*bench.TIER0_DEFAULT, "mineru-basic", "docling"]
+    assert {n for n, s in bench.PARSERS.items() if s.slow} == {"mineru-standard", "docling-formula"}
+    named = bench.build_parser().parse_args(["run", "--input", "x", "--out", "y", "--tier1-root", str(tmp_path),
+                                             "--parsers", "docling-formula"])
+    (cfg,) = bench.build_configs(named)
+    assert cfg.name == "docling-formula" and cfg.python == str(tmp_path / "docling" / ".venv" / "bin" / "python")
+    assert cfg.env["DOCLING_ARTIFACTS_PATH"] == str(tmp_path / "docling" / "models")
+
+
 def test_score_all_writes_metric_only_results_and_escaped_html(bench: ModuleType, tmp_path: Path) -> None:
     corpus = tmp_path / "corpus"
     src = corpus / "p1" / "src"
@@ -491,3 +693,25 @@ def test_score_all_writes_metric_only_results_and_escaped_html(bench: ModuleType
     page = (index.parent / "p1.html").read_text(encoding="utf-8")
     body = page.split("<body>", 1)[1]
     assert "<script" not in body and "a &lt; b &amp; c" in body
+
+
+def test_score_all_reports_the_chance_level_of_the_math_score(bench: ModuleType, tmp_path: Path) -> None:
+    """The control (another paper's output) gives the chance level of math_found and of math_score."""
+    corpus, runs = tmp_path / "corpus", tmp_path / "out" / "runs" / "pypdf"
+    equations = {"p1": "L(\\theta) = \\sum_{i=1}^{N} \\log p_\\theta(x_i)", "p2": "E = m c^2 + \\frac{a}{b} + \\gamma"}
+    outputs = {"p1": "We fit L(θ) = ∑ i=1 N log pθ(xi) to data.", "p2": "Energy E = mc2 + a b + γ holds."}
+    for name, eq in equations.items():
+        _write(corpus / name / "src" / "main.tex", "\\documentclass{article}\\begin{document}Some words about it."
+                                                   f"\\begin{{equation}}{eq}\\end{{equation}}\\end{{document}}")
+        (corpus / name / "paper.pdf").write_bytes(bench.minimal_pdf("x"))
+        _write(runs / f"{name}.txt", outputs[name])
+    (runs / "run.json").write_text(json.dumps({
+        "summary": {"parser": "pypdf", "peak_rss_bytes": 0},
+        "docs": {n: {"doc": n, "ok": True, "error": "", "seconds": 0.1} for n in equations},
+    }))
+    data = bench.score_all(tmp_path / "out", bench.discover_docs(corpus))
+    row = data["results"]["pypdf"]["p1"]
+    assert row["math_found"] == 1.0 and row["math_control"] == 0.0
+    assert row["math_control_score"] is not None and row["math_control_score"] < row["math_score"]
+    assert data["summary"]["pypdf"]["math_control_score"] is not None
+    assert "Control score" in bench.results_markdown(data)

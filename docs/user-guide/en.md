@@ -496,11 +496,16 @@ uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py 
     --input ~/papers --out ~/orange-bench/out-mine --tier1-root ~/orange-bench/env --offline --no-network
 ```
 
-`--no-network` runs the parsers in an operating-system sandbox without network access, which shows
-that they send neither your papers nor usage data anywhere. A parser on another machine (a GPU server,
-for example) can be plugged in with `--command NAME='program {pdf} {out}'`; the PDF then leaves your
-computer, so use it only on purpose. Method and our results on 10 arXiv papers:
-`docs/dev/PDF-PARSER-BENCH.md`.
+This runs MinerU's basic tier and Docling's default pipeline. The slower variants run only when you
+name them, for example `--parsers mineru-standard` (MinerU with its vision-language model, about 4 s
+per page) or `--parsers docling-formula --timeout 3600` (Docling with its formula model, over a minute
+per page on a laptop).
+
+`--no-network` runs the parsers in an operating-system sandbox without network access (connections to
+this computer are blocked too), which shows that they send neither your papers nor usage data
+anywhere. A parser on another machine (a GPU server, for example) can be plugged in with
+`--command NAME='program {pdf} {out}'`; the PDF then leaves your computer, so use it only on purpose,
+and without `--no-network`. Method and our results on 10 arXiv papers: `docs/dev/PDF-PARSER-BENCH.md`.
 
 ## 14. Maintenance
 

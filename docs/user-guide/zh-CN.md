@@ -432,9 +432,14 @@ uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py 
     --input ~/papers --out ~/orange-bench/out-mine --tier1-root ~/orange-bench/env --offline --no-network
 ```
 
-`--no-network` 让解析器在断网的系统沙箱里运行，可以确认它们不会把你的论文或使用数据发出去。解析器如果跑在
-另一台机器上（比如带 GPU 的服务器），可以用 `--command 名字='命令 {pdf} {out}'` 接入；这时 PDF 会离开本机，
-请只在你有意这样做时使用。方法和我们在 10 篇 arXiv 论文上的结果见 `docs/dev/PDF-PARSER-BENCH.md`。
+这样跑的是 MinerU 的 basic 档和 Docling 的默认流程。更慢的版本只有点名才会跑，比如
+`--parsers mineru-standard`（MinerU 加上视觉语言模型，每页约 4 秒），或者
+`--parsers docling-formula --timeout 3600`（Docling 加上公式模型，在笔记本上每页要一分钟以上）。
+
+`--no-network` 让解析器在断网的系统沙箱里运行（连本机的连接也会被挡住），可以确认它们不会把你的论文或使用数据发出去。
+解析器如果跑在另一台机器上（比如带 GPU 的服务器），可以用 `--command 名字='命令 {pdf} {out}'` 接入；这时 PDF
+会离开本机，请只在你有意这样做时使用，而且不要加 `--no-network`。方法和我们在 10 篇 arXiv 论文上的结果见
+`docs/dev/PDF-PARSER-BENCH.md`。
 
 ## 14. 维护
 

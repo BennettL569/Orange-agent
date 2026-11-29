@@ -27,7 +27,8 @@ Design
   the workspace lock). The child gets a clean environment (no Orange keys, telemetry switches off:
   ``HF_HUB_DISABLE_TELEMETRY``, ``DO_NOT_TRACK``, ``MINERU_TELEMETRY_DISABLED`` …). ``--no-network``
   additionally runs it in an OS sandbox without outbound network (macOS ``sandbox-exec``; Linux
-  ``unshare -rn``), which proves that a parser works offline and sends nothing.
+  ``unshare -rn``), which proves that a parser works offline and sends nothing. Localhost is blocked
+  too (a local proxy could forward traffic) unless ``--allow-localhost`` is given, and no proxy is used.
 * **Timing**: the worker times import + model initialisation + a warm-up on a generated one-page PDF
   (``startup_s``) separately from each document (``seconds``; s/page = sum of seconds / pages).
   **Peak memory** is the child's ``ru_maxrss`` from ``wait4`` (the largest process of the tree).
@@ -38,20 +39,32 @@ Design
 * **Reference** (LaTeX source): the main ``.tex`` file (the one with ``\\documentclass`` and
   ``\\begin{document}``, largest after expansion, or ``main`` in papers.toml) with ``\\input`` /
   ``\\include`` expanded (contained in the source folder), comments, ``\\iffalse`` blocks and drawing
-  environments removed, ``\\newcommand`` / ``\\def`` / ``\\DeclareMathOperator`` macros expanded, the
+  environments removed, ``\\newcommand`` / ``\\def`` / ``\\DeclareMathOperator`` macros expanded (and
+  the kernel helpers ``\\@firstoftwo`` / ``\\@secondoftwo`` … that REVTeX's ``\\bibinfo`` uses), the
   ``.bbl`` file put in place of ``\\bibliography``, then converted to plain text. Display equations and
   ``tabular`` cells are collected on the side. Labels, references and citation keys are dropped
   (their rendered numbers are not words).
-* **Normalisation** (both sides): Markdown / HTML markup removed, LaTeX math in parser output
-  (``$…$``, ``$$…$$``, ``\\(…\\)``, ``\\[…\\]``) linearised exactly like the reference math, line-end
+* **Math linearisation** (reference and LaTeX in parser output alike): symbols as Unicode, structure
+  dropped, atoms joined the way a PDF text layer prints them (TeX ignores spaces in math):
+  ``p_\\theta(x_t)`` -> ``pθ(xt)``, ``\\mathrm{l o g}`` -> ``log``; a gap only around function names,
+  fraction parts, cells, rows and explicit spaces (``\\text`` keeps the spaces it prints, ``\\quad``
+  included). So a LaTeX-emitting parser and a text extractor produce the same word tokens for the same
+  formula, as far as the extractor keeps a script next to its base.
+* **Normalisation** (both sides): Markdown / HTML markup removed (known HTML element names only), LaTeX
+  math in parser output (``$…$``, ``$$…$$``, ``\\(…\\)``, ``\\[…\\]``) linearised as above, line-end
   hyphens joined (when the joined word occurs elsewhere in the same output, or the second half starts
-  in lower case and is not itself a word of the output), NFKC, case folding, accents stripped.
+  in lower case and not both halves are words of the output), NFKC, case folding, accents stripped.
+  Glyph variants of a text layer are unified first: spacing accents (``na¨ıve``, ``Poincar´e``,
+  ``ˆx``) removed before NFKC (which would turn them into a space inside the word), dotless ``ı`` /
+  ``ȷ`` as ``i`` / ``j``, U+2206 INCREMENT (the glyph "Delta") as U+0394.
   **Tokens** are runs of two or more letters, and single CJK characters (numbers and single letters
   are left out: page, equation and citation numbers are not in the source).
 
 Metrics (per document; summaries are macro averages over documents)
 ------------------------------------------------------------------
 * ``text_recall`` / ``text_precision`` / ``text_f1``: bag-of-tokens overlap with the reference.
+  ``text_recall_prose``: recall of the reference without its formulas (about 4 % of the tokens of the
+  arXiv corpus come from math): text recovery apart from how a parser prints formulas.
 * ``reading_order``: tokens are cut into word trigrams; trigrams that occur exactly once in both texts
   are anchors; the score is the longest increasing subsequence of the anchors' output positions taken in
   reference order, divided by the number of anchors (1.0 = same order; ``None`` below 30 anchors).
@@ -59,8 +72,11 @@ Metrics (per document; summaries are macro averages over documents)
   canonicalisation: NFKC, symbol synonyms unified, whitespace / braces / ``^ _ &`` removed) is cut into
   chunks of ≤ 48 symbols, each scored with ``rapidfuzz.fuzz.partial_ratio`` against the whole output in
   the same canonical form; the equation's score is the chunk mean. ``math_found`` = share of equations
-  scoring ≥ 80. ``math_control`` is the same against another paper's output by the same parser (the
-  chance level of the metric).
+  scoring ≥ 80. ``math_control`` / ``math_control_score`` are the same against another paper's output by
+  the same parser (the chance level of the metric: about 0 for ``math_found``, 35–40 for the score).
+  The metric is structure-blind by design (a text layer has no sub- / superscripts): ``x^2``, ``x_2``
+  and ``x2`` are the same, so it measures which symbols survive in which order, not whether the
+  formula's structure does.
 * ``table_cells``: share of reference table cells (≥ 2 visible characters) found in the output
   (whitespace removed, numbers matched on digit boundaries). ``table_rows``: share of reference rows
   with ≥ 2 cells whose cells all appear, in order, on one output line (a Markdown / HTML table row is one
@@ -70,9 +86,11 @@ Metrics (per document; summaries are macro averages over documents)
   page numbers there, and the arXiv side stamp.
 * ``garbage``: share of visible characters that are ``(cid:N)`` glyph codes, U+FFFD, private-use or
   control characters, letter runs of ≥ 25 letters (missing spaces) or runs of ≥ 6 single letters
-  separated by spaces (letter-spaced text).
-* Speed (s/page), start-up, peak RSS, install size (marginal distribution size for tier 0; the whole
-  environment plus downloaded models for tier 1) and the license are reported per parser.
+  separated by spaces (letter-spaced text). Garbage and boilerplate are measured on the rendered text
+  (markup removed, LaTeX math linearised), not on Markdown / LaTeX source.
+* Speed (s/page), start-up, peak RSS, install size (tier 0: the files of the distribution and of the
+  distributions it requires; tier 1: the whole environment plus downloaded models) and the license
+  are reported per parser.
 
 Everything in ``--out`` (extracted text, references, HTML) contains paper content: never commit it.
 Commit only papers.toml, this script and the metric-only ``results.json`` / ``results.md``.
@@ -129,11 +147,12 @@ class ParserSpec:
     dist: str  # distribution whose version is reported
     license: str
     modules: tuple[str, ...]  # must be importable in the worker's interpreter
-    install_dists: tuple[str, ...] = ()  # marginal install size = their files; () = the whole env
+    install_dists: tuple[str, ...] = ()  # install size = their files + required deps; () = the whole env
     options: tuple[tuple[str, str], ...] = ()
     env_dir: str = ""  # sub-folder of --tier1-root holding this parser's environment
     output: str = "text"  # text | markdown
     note: str = ""
+    slow: bool = False  # left out of the default selection: run it with --parsers NAME
 
 
 PARSERS: dict[str, ParserSpec] = {
@@ -150,8 +169,7 @@ PARSERS: dict[str, ParserSpec] = {
             note="PDFium (Chromium's PDF engine) via ctypes; textpage.get_text_bounded()",
         ),
         ParserSpec(
-            "pdfminer", 0, "pdfminer", "pdfminer.six", "MIT", ("pdfminer",),
-            ("pdfminer.six", "charset-normalizer"),
+            "pdfminer", 0, "pdfminer", "pdfminer.six", "MIT", ("pdfminer",), ("pdfminer.six",),
             note="pure Python layout analysis; high_level.extract_text() (default LAParams)",
         ),
         ParserSpec(
@@ -171,6 +189,7 @@ PARSERS: dict[str, ParserSpec] = {
             "MinerU Open Source License (Apache-2.0 + extra terms)",
             ("mineru",), options=(("tier", "standard"),), env_dir="mineru", output="markdown",
             note="MinerU 4 SDK, tier standard (adds the MinerU2.5 VLM via llama.cpp), image analysis off",
+            slow=True,
         ),
         ParserSpec(
             "docling", 1, "docling", "docling", "MIT", ("docling",), env_dir="docling", output="markdown",
@@ -180,6 +199,7 @@ PARSERS: dict[str, ParserSpec] = {
             "docling-formula", 1, "docling", "docling", "MIT", ("docling",),
             options=(("formula", "1"),), env_dir="docling", output="markdown",
             note="Docling with the CodeFormula enrichment model (LaTeX for equations), OCR off",
+            slow=True,
         ),
     )
 }
@@ -381,6 +401,50 @@ def _dist_version(name: str) -> str:
         return ""
 
 
+def _requirement_applies(marker: str) -> bool | None:
+    """Whether a requirement's environment marker holds here (``None``: cannot tell without
+    ``packaging``, which the worker's interpreter need not have)."""
+    if not marker.strip():
+        return True
+    if re.search(r"\bextra\b", marker):
+        return False  # optional extras are not part of the install
+    try:
+        from packaging.markers import Marker
+    except ImportError:
+        return None
+    try:
+        return bool(Marker(marker).evaluate())
+    except Exception:
+        return None
+
+
+def dist_closure(names: Sequence[str]) -> list[str]:
+    """The given distributions and, recursively, the installed distributions they require
+    (``Requires-Dist`` without extras), in discovery order."""
+    from importlib import metadata
+
+    found: dict[str, str] = {}
+    queue = list(names)
+    while queue:
+        name = queue.pop(0)
+        key = re.sub(r"[-_.]+", "-", name).lower()
+        if key in found:
+            continue
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue  # not installed: a requirement whose marker does not hold here
+        found[key] = dist.metadata["Name"] or name
+        for requirement in dist.requires or ():
+            spec, _, marker = requirement.partition(";")
+            if _requirement_applies(marker) is False:
+                continue
+            m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", spec)
+            if m:
+                queue.append(m.group(1))
+    return list(found.values())
+
+
 def _dist_bytes(names: Sequence[str]) -> int:
     """Bytes of the installed files (RECORD) of the given distributions."""
     from importlib import metadata
@@ -423,8 +487,8 @@ def _install_info(spec: ParserSpec | None) -> dict[str, Any]:
     if spec is None:
         return {}
     if spec.install_dists:
-        return {"install_bytes": _dist_bytes(spec.install_dists), "install_scope": "distributions",
-                "install_dists": list(spec.install_dists)}
+        dists = dist_closure(spec.install_dists)
+        return {"install_bytes": _dist_bytes(dists), "install_scope": "distributions", "install_dists": dists}
     if spec.tier == 0:
         return {}
     env = Path(sys.prefix)
@@ -502,22 +566,30 @@ def _maxrss_bytes(ru_maxrss: int) -> int:
     return ru_maxrss if sys.platform == "darwin" else ru_maxrss * 1024
 
 
-def network_sandbox_prefix() -> list[str]:
-    """Command prefix that denies outbound network (localhost stays reachable); [] if unsupported."""
+def network_sandbox_prefix(*, allow_localhost: bool = False) -> list[str]:
+    """Command prefix that denies all outbound IP traffic; [] if unsupported.
+
+    Localhost is denied too unless ``allow_localhost``: a proxy on this computer (macOS system proxy
+    at 127.0.0.1, which Python's urllib / requests pick up on their own) would otherwise forward the
+    traffic. On Linux the new network namespace has a loopback of its own, so the host's proxy is
+    out of reach either way."""
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
-        profile = ('(version 1)(allow default)(deny network-outbound (remote ip))'
-                   '(allow network-outbound (remote ip "localhost:*"))')
+        profile = "(version 1)(allow default)(deny network-outbound (remote ip))"
+        if allow_localhost:
+            profile += '(allow network-outbound (remote ip "localhost:*"))'
         return ["sandbox-exec", "-p", profile]
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         return ["unshare", "-rn"]
     return []
 
 
-def worker_env(extra: dict[str, str], *, offline: bool) -> dict[str, str]:
+def worker_env(extra: dict[str, str], *, offline: bool, no_network: bool = False) -> dict[str, str]:
     env = {key: os.environ[key] for key in _ENV_KEEP if key in os.environ}
     env.update(TELEMETRY_OFF)
     if offline:
         env.update(OFFLINE_ENV)
+    if no_network:
+        env.update(NO_PROXY="*", no_proxy="*")  # never use the system proxy (it may live on localhost)
     env.update(extra)
     return env
 
@@ -602,7 +674,7 @@ def _wait(proc: subprocess.Popen[bytes], deadline: Callable[[], float]) -> tuple
 
 def run_worker_parser(
     cfg: ParserConfig, docs: list[Doc], run_dir: Path, *, doc_timeout: float, startup_timeout: float,
-    offline: bool, no_network: bool,
+    offline: bool, no_network: bool, allow_localhost: bool = False,
 ) -> dict[str, Any]:
     """Run an adapter parser over ``docs`` (restarting after a crash); returns the run summary."""
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -610,7 +682,7 @@ def run_worker_parser(
     attempts: list[dict[str, Any]] = []
     ready: dict[str, Any] = {}
     remaining = list(docs)
-    prefix = network_sandbox_prefix() if no_network else []
+    prefix = network_sandbox_prefix(allow_localhost=allow_localhost) if no_network else []
     if no_network and not prefix:
         raise SystemExit("--no-network: no network sandbox available on this system (sandbox-exec / unshare)")
     attempt = 0
@@ -626,7 +698,8 @@ def run_worker_parser(
             cmd += ["--adapter", cfg.spec.adapter, *(f"--option={k}={v}" for k, v in cfg.spec.options)]
         t_start = time.monotonic()
         with open(run_dir / "worker.log", "ab") as log:
-            proc = subprocess.Popen(cmd, env=worker_env(cfg.env, offline=offline), stdout=log, stderr=log,
+            proc = subprocess.Popen(cmd, env=worker_env(cfg.env, offline=offline, no_network=no_network),
+                                    stdout=log, stderr=log,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
             code, rss, timed_out = _wait(proc, _WorkerDeadline(events_path, startup_timeout, doc_timeout))
         wall = time.monotonic() - t_start
@@ -656,7 +729,8 @@ def run_worker_parser(
                 results[doc.id] = {"doc": doc.id, "ok": False, "error": f"worker exited with {code}"}
             break
     summary = {
-        "parser": cfg.name, "python": cfg.python, "network_sandbox": bool(prefix), "offline": offline,
+        "parser": cfg.name, "python": cfg.python, "network_sandbox": bool(prefix),
+        "localhost_allowed": bool(prefix) and allow_localhost, "offline": offline,
         "attempts": attempts, "peak_rss_bytes": max((a["peak_rss_bytes"] for a in attempts), default=0),
         "wall_s": round(sum(a["wall_s"] for a in attempts), 2), **ready,
     }
@@ -666,10 +740,13 @@ def run_worker_parser(
 
 def run_command_parser(
     cfg: ParserConfig, docs: list[Doc], run_dir: Path, *, doc_timeout: float, offline: bool, no_network: bool,
+    allow_localhost: bool = False,
 ) -> dict[str, Any]:
     """Run an external command once per document (``{pdf}`` / ``{out}`` placeholders, no shell)."""
     run_dir.mkdir(parents=True, exist_ok=True)
-    prefix = network_sandbox_prefix() if no_network else []
+    prefix = network_sandbox_prefix(allow_localhost=allow_localhost) if no_network else []
+    if no_network and not prefix:
+        raise SystemExit("--no-network: no network sandbox available on this system (sandbox-exec / unshare)")
     results: dict[str, dict[str, Any]] = {}
     peak = 0
     wall_total = 0.0
@@ -680,7 +757,8 @@ def run_command_parser(
             argv = [part.replace("{pdf}", str(doc.pdf)).replace("{out}", str(out))
                     for part in shlex.split(cfg.command)]
             t0 = time.monotonic()
-            proc = subprocess.Popen([*prefix, *argv], env=worker_env(cfg.env, offline=offline), stdout=log,
+            proc = subprocess.Popen([*prefix, *argv], env=worker_env(cfg.env, offline=offline, no_network=no_network),
+                                    stdout=log,
                                     stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
             code, rss, timed_out = _wait(proc, lambda t0=t0: t0 + doc_timeout)
             seconds = time.monotonic() - t0
@@ -690,7 +768,8 @@ def run_command_parser(
             error = "timeout" if timed_out else (f"exit {code}" if code else ("" if out.exists() else "no output"))
             results[doc.id] = {"doc": doc.id, "ok": not error, "error": error, "seconds": round(seconds, 4),
                                "pages_out": text.count("\x0c") + 1 if text else 0, "chars": len(text)}
-    summary = {"parser": cfg.name, "command": cfg.command, "network_sandbox": bool(prefix), "offline": offline,
+    summary = {"parser": cfg.name, "command": cfg.command, "network_sandbox": bool(prefix),
+               "localhost_allowed": bool(prefix) and allow_localhost, "offline": offline,
                "peak_rss_bytes": peak, "wall_s": round(wall_total, 2), "startup_s": None,
                "note": "external command: time and memory of the local process only"}
     (run_dir / "run.json").write_text(json.dumps({"summary": summary, "docs": results}, indent=1), encoding="utf-8")
@@ -1129,43 +1208,60 @@ _MATH_FUNCTIONS = frozenset(
     "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth log ln lg exp max min sup inf lim "
     "liminf limsup arg det dim ker deg gcd hom Pr mod bmod tr Tr diag sgn rank".split()
 )
-_MATH_TEXT_COMMANDS = frozenset(
-    "text textrm textit textbf textsf texttt textnormal textup mbox hbox operatorname operatornamewithlimits "
-    "mathrm".split()
-)
+#: text-mode commands: their argument is set as text, spaces included
+_MATH_TEXT_COMMANDS = frozenset("text textrm textit textbf textsf texttt textnormal textup mbox hbox".split())
+#: operator names: a word set apart from its neighbours like ``\log``
+_MATH_OPERATOR_COMMANDS = frozenset("operatorname operatornamewithlimits".split())
+#: math-mode font / accent commands: their argument is ordinary math (spaces in it are ignored)
 _MATH_FORMAT_COMMANDS = frozenset(
-    "mathbf mathit mathsf mathtt mathcal mathbb mathfrak mathscr mathnormal boldsymbol bm pmb symbf symcal "
-    "symbb symrm symit symsf mathbfit textbf hat widehat tilde widetilde bar overline underline vec dot ddot "
+    "mathrm mathbf mathit mathsf mathtt mathcal mathbb mathfrak mathscr mathnormal boldsymbol bm pmb symbf "
+    "symcal symbb symrm symit symsf mathbfit hat widehat tilde widetilde bar overline underline vec dot ddot "
     "dddot check breve acute grave mathring overrightarrow overleftarrow underbrace overbrace boxed "
     "ensuremath mathop mathbin mathrel mathord mathopen mathclose mathpunct displaystyle cancel bcancel "
     "xcancel smash".split()
 )
 _MATH_DROP_ARG = frozenset("label tag hspace vspace phantom hphantom vphantom color eqref ref".split())
+#: explicit spaces (``\,``, ``\quad`` …): a visible gap between atoms
+_MATH_SPACES = frozenset([",", ":", ";", ">", " ", "quad", "qquad", "enspace", "enskip", "thinspace", "medspace",
+                          "thickspace", "hfill"])
+#: commands that print nothing themselves (listed for the reader; any unknown command is treated so)
 _MATH_IGNORE = frozenset(
     "left right big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr middle textstyle scriptstyle "
-    "scriptscriptstyle limits nolimits quad qquad nonumber notag displaybreak allowbreak nobreak mathstrut "
+    "scriptscriptstyle limits nolimits nonumber notag displaybreak allowbreak nobreak mathstrut "
     "strut relax nolinebreak medskip smallskip bigskip noalign hline cline protect".split()
 )
 _MATRIX_DELIMS = {"pmatrix": ("(", ")"), "bmatrix": ("[", "]"), "Bmatrix": ("{", "}"), "vmatrix": ("|", "|"),
                   "Vmatrix": ("‖", "‖"), "cases": ("{", ""), "dcases": ("{", "")}
+_GAP = "\x00"  # internal: a visible gap between math atoms (becomes one space)
+_GAPS_RE = re.compile(r"[\s\x00]+")
 
 
-_MATH_LETTERS_RE = re.compile(r"[A-Za-z]+")
-_MATH_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-
-
-def _plain_text_arg(arg: str) -> str:
-    """Text of a ``\\text{…}`` argument; math nested in it (``\\text{3$\\times$3}``) is linearised."""
+def _plain_text_arg(arg: str, *, strip: bool = True) -> str:
+    """Text of a ``\\text{…}`` argument; math nested in it (``\\text{3$\\times$3}``) is linearised.
+    ``strip=False`` keeps one leading / trailing space where the argument prints one (``\\quad``,
+    ``\\,``, a space): that space separates the text from the math around it."""
     text = re.sub(r"\$([^$]*)\$", lambda m: " " + latex_math_to_text(m.group(1)) + " ", arg)
+    text = re.sub(r"\\[,;:! ]", " ", text)  # spacing commands
     text = re.sub(r"\\([A-Za-z@]+)\*?", lambda m: MATH_SYMBOLS.get(m.group(1), " "), text)
     text = re.sub(r"[{}$^_]", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", text)
+    return text.strip() if strip else text
 
 
 def latex_math_to_text(src: str) -> str:
-    """Linearise LaTeX math: symbols as Unicode, every variable letter a separate atom, words from
-    ``\\text`` / ``\\mathrm`` / ``\\operatorname`` and function names kept whole; structure dropped."""
-    atoms: list[str] = []
+    """Linearise LaTeX math the way its glyphs come out of a PDF text layer.
+
+    Symbols become Unicode and structure (braces, ``^``, ``_``) is dropped. TeX ignores spaces in
+    math, and atoms written next to each other print next to each other, so they are joined:
+    ``p_\\theta(x_t)`` gives ``pθ(xt)`` and ``\\mathrm{l o g}`` gives ``log``, as a text extractor
+    reads them. A gap separates function names (``\\log``, ``\\operatorname``), the two parts of a
+    fraction, alignment cells, rows and explicit spaces (``\\,``, ``\\quad``); ``\\text`` keeps the
+    spaces written inside it (``D_{\\text{KL}}`` -> ``DKL``, ``x \\text{ if } y`` -> ``x if y``)."""
+    return _GAPS_RE.sub(" ", _math_run(src)).strip()
+
+
+def _math_run(src: str) -> str:
+    parts: list[str] = []
     i, n = 0, len(src)
     while i < n:
         c = src[i]
@@ -1176,20 +1272,20 @@ def latex_math_to_text(src: str) -> str:
             base = name.rstrip("*") if len(name) > 1 else name
             i = m.end()
             if base in MATH_SYMBOLS:
-                atoms.append(MATH_SYMBOLS[base])
+                parts.append(MATH_SYMBOLS[base])
             elif base in _MATH_FUNCTIONS:
-                atoms.append(base)
-            elif base in _MATH_TEXT_COMMANDS:
+                parts.append(_GAP + base + _GAP)
+            elif base in _MATH_TEXT_COMMANDS:  # text mode: only the spaces it prints separate it
+                arg, i = _read_arg(src, i)  # "\text{\quad where \quad}" -> " where " (a gap each side)
+                parts.append(_plain_text_arg(arg, strip=False))
+            elif base in _MATH_OPERATOR_COMMANDS:
                 arg, i = _read_arg(src, i)
-                words = _plain_text_arg(arg)
-                if words:
-                    atoms.append(words)
+                parts.append(_GAP + _math_run(arg) + _GAP)
             elif base in _MATH_FORMAT_COMMANDS:
                 arg, i = _read_arg(src, i)
-                if len(arg) > 1 and arg.isalpha():
-                    atoms.append(arg)
-                else:
-                    atoms.append(latex_math_to_text(arg))
+                parts.append(_math_run(arg))
+            elif base in _MATH_SPACES:
+                parts.append(_GAP)
             elif base in _MATH_DROP_ARG:
                 _, i = _read_arg(src, i)
             elif base in _DROP_ARGS:  # \addtocounter{equation}{1} and friends are not math either
@@ -1198,9 +1294,7 @@ def latex_math_to_text(src: str) -> str:
                     _, i = _read_arg(src, i)
             elif base == "sqrt":
                 opt, i = _read_opt(src, i)
-                atoms.append("√")
-                if opt:
-                    atoms.append(latex_math_to_text(opt))
+                parts.append("√" + (_math_run(opt) if opt else ""))
             elif base in ("frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom", "stackrel", "overset",
                           "underset", "genfrac"):
                 if base == "genfrac":
@@ -1208,62 +1302,47 @@ def latex_math_to_text(src: str) -> str:
                         _, i = _read_arg(src, i)
                 first, i = _read_arg(src, i)
                 second, i = _read_arg(src, i)
-                atoms.append(latex_math_to_text(first))
-                atoms.append(latex_math_to_text(second))
+                parts.append(_GAP + _math_run(first) + _GAP + _math_run(second) + _GAP)
             elif base == "begin":
                 env, i = _read_arg(src, i)
-                env = env.strip()
-                env_base = env.rstrip("*")
+                env_base = env.strip().rstrip("*")
                 if env_base in ("array", "subarray", "tabular", "alignat", "alignedat"):
                     i = _skip_opts(src, i)
                     _, i = _read_arg(src, i)
                 elif env_base in ("aligned", "gathered", "split"):
                     i = _skip_opts(src, i)
-                if env_base in _MATRIX_DELIMS:
-                    atoms.append(_MATRIX_DELIMS[env_base][0])
+                parts.append(_GAP + _MATRIX_DELIMS.get(env_base, ("", ""))[0])
             elif base == "end":
                 env, i = _read_arg(src, i)
-                closing = _MATRIX_DELIMS.get(env.strip().rstrip("*"), ("", ""))[1]
-                if closing:
-                    atoms.append(closing)
+                parts.append(_MATRIX_DELIMS.get(env.strip().rstrip("*"), ("", ""))[1] + _GAP)
             elif base == "\\":  # row break; its optional spacing ("\\[2pt]") is not text
                 if i < n and src[i] == "*":
                     i += 1
                 _, i = _read_opt(src, i, spaces=False)
-            elif base == "{":
-                atoms.append("{")
-            elif base == "}":
-                atoms.append("}")
+                parts.append(_GAP)
+            elif base in ("{", "}", "%", "#", "&", "$", "_"):
+                parts.append(base)
             elif base == "|":
-                atoms.append("‖")
-            elif base in ("%", "#", "&", "$", "_"):
-                atoms.append(base)
-            elif base in ("not",):
-                atoms.append("¬")
-            # anything else (spacing, unknown macros) contributes nothing itself; its argument groups
-            # are processed as ordinary groups
-        elif c in "{}^_&~":
+                parts.append("‖")
+            elif base == "not":
+                parts.append("¬")
+            # anything else (_MATH_IGNORE, unknown macros) prints nothing itself; its argument groups
+            # are read as ordinary math
+        elif c in "&~":  # alignment cell, non-breaking space
+            parts.append(_GAP)
             i += 1
-        elif c.isspace():
+        elif c in "^_":  # a script prints right at its base, whatever it holds (x_{\\operatorname{KL}})
+            arg, i = _read_arg(src, i + 1)
+            parts.append(_math_run(arg).strip(_GAP + " "))
+        elif c in "{}" or c.isspace():
             i += 1
-        elif c.isdigit():
-            m2 = _MATH_NUMBER_RE.match(src, i)
-            assert m2 is not None
-            atoms.append(m2.group(0))
-            i = m2.end()
         elif c == "'":
-            atoms.append("′")
+            parts.append("′")
             i += 1
-        elif "a" <= c.lower() <= "z":
-            # letters written next to each other print as one run ("pos", "lrate", "sin" without \sin)
-            m3 = _MATH_LETTERS_RE.match(src, i)
-            assert m3 is not None
-            atoms.append(m3.group(0))
-            i = m3.end()
         else:
-            atoms.append(c)
+            parts.append(c)
             i += 1
-    return " ".join(a for a in atoms if a)
+    return "".join(parts)
 
 
 # --- text ---------------------------------------------------------------------------------------
@@ -1393,9 +1472,10 @@ class TexToText:
     """LaTeX body -> plain text; collects display-equation lines and tables on the side."""
 
     def __init__(self, theorems: dict[str, str] | None = None,
-                 envs: dict[str, tuple[int, str, str]] | None = None) -> None:
+                 envs: dict[str, tuple[int, str, str]] | None = None, *, math_text: bool = True) -> None:
         self.theorems = theorems or {}
         self.envs = envs or {}
+        self.math_text = math_text  # False: formulas contribute no text (the "prose" reference)
         self.display_math: list[str] = []
         self.tables: list[list[list[str]]] = []
         self._depth = 0
@@ -1473,7 +1553,7 @@ class TexToText:
     # -- pieces ----------------------------------------------------------------------------------
 
     def _math(self, src: str, out: list[str], *, display: bool) -> None:
-        out.append(" " + latex_math_to_text(src) + " ")
+        out.append(" " + (latex_math_to_text(src) if self.math_text else "") + " ")
         if display:
             for line in split_top(src, "\\\\"):
                 linear = latex_math_to_text(line)
@@ -1698,9 +1778,16 @@ class Reference:
     tables: list[list[list[str]]]
     main: str
     warnings: list[str]
+    prose: str = ""  # the text without formulas (for text_recall_prose)
 
 
 _FRONT_CMDS = ("title", "author", "affil", "affiliation", "address", "institute", "icmltitle")
+#: LaTeX kernel helpers that .bbl files build on: REVTeX defines ``\bibinfo`` and ``\bibfield`` as
+#: ``\@secondoftwo``, so ``\bibinfo{author}{J. Behler}`` prints "J. Behler", not "author J. Behler".
+_KERNEL_MACROS = {
+    "@firstofone": Macro(1, None, "#1"), "@firstoftwo": Macro(2, None, "#1"), "@secondoftwo": Macro(2, None, "#2"),
+    "@gobble": Macro(1, None, ""), "@gobbletwo": Macro(2, None, ""),
+}
 
 
 def latex_reference(src: Path, main_name: str = "") -> Reference:
@@ -1730,15 +1817,16 @@ def latex_reference(src: Path, main_name: str = "") -> Reference:
             j = _skip_opts(preamble, m.end())
             arg, _ = _read_arg(preamble, j)
             front.append(arg)
-    body = expand_macros("\n\n".join(front) + "\n\n" + body, macros)
+    body = expand_macros("\n\n".join(front) + "\n\n" + body, {**_KERNEL_MACROS, **macros})
     converter = TexToText(theorems, envs)
     plain = converter.convert(body)
     plain = re.sub(r"[ \t]+", " ", plain)
     plain = re.sub(r"\n\s*\n\s*(?:\n\s*)+", "\n\n", plain).strip()
     if "\\includepdf" in body and len(plain) < 2000:
         raise ValueError("the source only wraps a PDF (\\includepdf): no LaTeX text to compare with")
+    prose = re.sub(r"\s+", " ", TexToText(theorems, envs, math_text=False).convert(body)).strip()
     return Reference(text=plain, display_math=converter.display_math, tables=converter.tables,
-                     main=str(main.relative_to(src)), warnings=warnings)
+                     main=str(main.relative_to(src)), warnings=warnings, prose=prose)
 
 
 # ============================================================================================
@@ -1752,17 +1840,34 @@ _HYPHEN_RE = re.compile(r"([^\W\d_]+)(?:[-\u2010\u00ad][ \t]*\r?\n[ \t]*|\u0002\
 _CID_RE = re.compile(r"\(cid:\d+\)")
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()]*\))*\)")
-_HTML_TAG_RE = re.compile(r"<[^>]{0,400}>")
+# HTML elements parsers emit (MinerU: tables, spans, sub / sup). Only these are markup: a bare
+# "a < b … c > d" in extracted text is text.
+_HTML_TAGS = (
+    "a|abbr|article|b|big|blockquote|body|br|caption|center|cite|code|col|colgroup|dd|del|details|div|dl|dt|em|"
+    "figcaption|figure|font|footer|h[1-6]|head|header|hr|html|i|img|ins|kbd|li|main|mark|math|nav|ol|p|pre|q|s|"
+    "section|small|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|title|tr|tt|u|ul|var"
+)
+_HTML_TAG_RE = re.compile(rf"</?(?:{_HTML_TAGS})(?:\s[^<>]{{0,400}})?/?>", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-*:?\s*$", re.MULTILINE)
-_LATEX_SEGMENT_RE = re.compile(
-    r"\$\$(?P<a>.+?)\$\$|\\\[(?P<b>.+?)\\\]|\\\((?P<c>.+?)\\\)|(?<![\\$])\$(?P<d>[^$\n]{1,400}?)(?<!\\)\$",
-    re.DOTALL,
-)
+_MATH_OPEN_RE = re.compile(r"\$\$|\$|\\\(|\\\[")
+_MATH_CLOSERS = {"$$": "$$", "$": "$", "\\(": "\\)", "\\[": "\\]"}
+_INLINE_MATH_MAX, _DISPLAY_MATH_MAX = 4000, 20000
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
+
+
+#: Spacing accents a PDF text layer gives as glyphs of their own: ``na¨ıve``, ``Poincar´e``, ``ˆx``
+#: for ``\\hat{x}``. Removed before NFKC, which turns most of them into a space (U+00A8 -> " ̈"),
+#: and that space would split the word.
+_SPACING_ACCENTS_RE = re.compile("[\u00a8\u00af\u00b4\u00b8\u02b9-\u02ff]")
+#: dotless i / j: the base of an accented i / j in TeX fonts; U+2206 INCREMENT: what a text layer gives
+#: for ``\\Delta`` (the glyph name "Delta" maps to it), while the source means U+0394
+_GLYPH_VARIANTS = str.maketrans({"ı": "i", "ȷ": "j", "∆": "Δ"})
 
 
 def fold_text(text: str) -> str:
-    """NFKC, case folding and accents stripped."""
+    """NFKC, case folding and accents stripped, spacing accent glyphs included (see above)."""
+    text = _SPACING_ACCENTS_RE.sub("", text).translate(_GLYPH_VARIANTS)
     text = unicodedata.normalize("NFKC", text).casefold()
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
@@ -1792,7 +1897,7 @@ def _html_tables_to_lines(text: str) -> str:
 
 def visible_text(raw: str) -> str:
     """What a reader sees of a parser output: Markdown images (data URIs), HTML comments and tags
-    removed, entities decoded, line breaks normalised. Garbage and boilerplate are measured on it."""
+    removed, entities decoded, line breaks normalised."""
     text = raw.replace("\r\n", "\n").replace("\r", "\n")
     text = _MD_IMAGE_RE.sub(" ", text)
     text = _HTML_COMMENT_RE.sub(" ", text)
@@ -1801,16 +1906,73 @@ def visible_text(raw: str) -> str:
     return html.unescape(text)
 
 
-def prepare_output(raw: str) -> str:
-    """Parser output -> plain text comparable with the reference (markup removed, math linearised)."""
+def _escaped(text: str, index: int) -> bool:
+    """Whether ``text[index]`` is escaped by an odd number of backslashes (``\\$`` but not ``\\\\$``)."""
+    count = 0
+    while index - count - 1 >= 0 and text[index - count - 1] == "\\":
+        count += 1
+    return count % 2 == 1
+
+
+def latex_segments(text: str) -> list[tuple[int, int, str]]:
+    """``(start, end, body)`` of the LaTeX math in a Markdown output: ``$$…$$``, ``\\[…\\]``, ``$…$``,
+    ``\\(…\\)``. Delimiters pair from left to right, as a Markdown math renderer pairs them; inline
+    math does not span a blank line or a page; an opener without a closer is a literal character;
+    an empty formula is a segment (its closer must not open the next formula)."""
+    segments: list[tuple[int, int, str]] = []
+    i = 0
+    while (m := _MATH_OPEN_RE.search(text, i)) is not None:
+        opener, start, body_start = m.group(0), m.start(), m.end()
+        if opener.startswith("$") and _escaped(text, start):  # \$ is a dollar sign
+            i = body_start
+            continue
+        closer = _MATH_CLOSERS[opener]
+        inline = opener in ("$", "\\(")
+        limit = _INLINE_MATH_MAX if inline else _DISPLAY_MATH_MAX
+        k = body_start
+        while (k := text.find(closer, k)) != -1 and closer.startswith("$") and _escaped(text, k):
+            k += 1
+        body = text[body_start:k] if k != -1 else ""
+        if k == -1 or k - body_start > limit or "\x0c" in body or (inline and _BLANK_LINE_RE.search(body)):
+            i = body_start  # not math: the opener is a literal character
+            continue
+        # an empty formula ("$$$$", Docling) is a segment too: its closer must not open the next one
+        segments.append((start, k + len(closer), body))
+        i = k + len(closer)
+    return segments
+
+
+def _linearise_latex_segments(text: str) -> str:
+    """LaTeX math in a Markdown output -> its text (see :func:`latex_segments`)."""
+    out: list[str] = []
+    pos = 0
+    for start, end, body in latex_segments(text):
+        out += [text[pos:start], " ", latex_math_to_text(body), " "]
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def rendered_text(raw: str, *, latex: bool = True) -> str:
+    """:func:`visible_text`, with LaTeX math linearised page by page when the parser emits LaTeX
+    (``latex``): what the reader of a rendered Markdown output sees. Garbage and boilerplate are
+    measured on it, so that the source of a formula (``\\mathrm { A t t e n t i o n }``) does not count
+    as letter-spaced text."""
+    shown = visible_text(raw)
+    if not latex:
+        return shown
+    return "\x0c".join(_linearise_latex_segments(page) for page in shown.split("\x0c"))
+
+
+def prepare_output(raw: str, *, latex: bool = True) -> str:
+    """Parser output -> plain text comparable with the reference (markup removed, math linearised).
+
+    ``latex``: the parser emits Markdown with LaTeX math. A text extractor does not; a ``$`` in its
+    output is a glyph of the PDF and is left alone."""
     text = _CID_RE.sub(" ", visible_text(raw))
     text = _MD_LINK_RE.sub(r"\1", text)
-
-    def math(m: re.Match[str]) -> str:
-        body = next(g for g in m.groups() if g is not None)
-        return " " + latex_math_to_text(body) + " "
-
-    text = _LATEX_SEGMENT_RE.sub(math, text)
+    if latex:
+        text = _linearise_latex_segments(text)
     text = _MD_SEP_RE.sub(" ", text)
     text = re.sub(r"^\s{0,3}#{1,6}\s+", "", text, flags=re.MULTILINE)
     text = text.replace("**", " ").replace("__", " ")
@@ -1861,7 +2023,7 @@ _SYMBOL_SYNONYMS = str.maketrans({
     "−": "-", "–": "-", "—": "-", "‐": "-", "∗": "*", "⋅": "·", "•": "·", "∣": "|", "∥": "‖", "′": "'", "’": "'",
     "‘": "'", "“": '"', "”": '"', "⩽": "≤", "⩾": "≥", "≦": "≤", "≧": "≥", "〈": "⟨", "〉": "⟩", "⟶": "→",
     "⟹": "⇒", "⟺": "⇔", "ε": "ϵ", "ϕ": "φ", "ϑ": "θ", "ϱ": "ρ", "ϖ": "π", "ς": "σ", "∼": "~", "∶": ":",
-    "⊤": "T", "ℓ": "l", "ı": "i", "ȷ": "j",
+    "⊤": "T", "ℓ": "l", "ı": "i", "ȷ": "j", "∆": "Δ",
 })
 _MATH_DROP_CHARS = re.compile(r"[\s{}^_&$\\ˆ˜¯˙¨´`˘ˇ˚]")
 
@@ -2036,11 +2198,13 @@ def garbage_ratio(text: str) -> float:
     return min(1.0, junk / total)
 
 
-def score_document(raw: str, reference: Reference | None, control_stream: str | None = None) -> dict[str, Any]:
-    """All metrics of one parser output (raw text, pages separated by form feeds)."""
-    shown = visible_text(raw)
+def score_document(raw: str, reference: Reference | None, control_stream: str | None = None, *,
+                   latex: bool = True) -> dict[str, Any]:
+    """All metrics of one parser output (raw text, pages separated by form feeds; ``latex``: the
+    parser emits Markdown with LaTeX math)."""
+    shown = rendered_text(raw, latex=latex)
     pages = shown.split("\x0c") if raw else []
-    prepared = prepare_output(raw)
+    prepared = prepare_output(raw, latex=latex)
     metrics: dict[str, Any] = {
         "chars": _visible(shown), "pages_out": len(pages), "empty_pages": sum(1 for p in pages if _visible(p) < 20),
         "garbage": garbage_ratio(shown), "boilerplate": boilerplate_ratio(pages),
@@ -2051,10 +2215,13 @@ def score_document(raw: str, reference: Reference | None, control_stream: str | 
     recall, precision, f1 = bag_scores(ref_tokens, out_tokens)
     metrics.update(text_recall=recall, text_precision=precision, text_f1=f1,
                    reading_order=reading_order(ref_tokens, out_tokens))
+    if reference.prose:  # recall of the words outside formulas: text recovery apart from math handling
+        metrics["text_recall_prose"] = bag_scores(text_tokens(reference.prose), out_tokens)[0]
     stream = canon_math(prepared)
     metrics.update(math_scores(reference.display_math, stream))
     if control_stream is not None:
-        metrics["math_control"] = math_scores(reference.display_math, control_stream)["math_found"]
+        control = math_scores(reference.display_math, control_stream)
+        metrics.update(math_control=control["math_found"], math_control_score=control["math_score"])
     metrics.update(table_scores(reference.tables, prepared, raw))
     return metrics
 
@@ -2063,8 +2230,8 @@ def score_document(raw: str, reference: Reference | None, control_stream: str | 
 # scoring, aggregation and reports
 # ============================================================================================
 
-SUMMARY_KEYS = ("text_recall", "text_precision", "text_f1", "reading_order", "math_found", "math_score",
-                "math_control", "table_cells", "table_rows", "boilerplate", "garbage")
+SUMMARY_KEYS = ("text_recall", "text_recall_prose", "text_precision", "text_f1", "reading_order", "math_found", "math_score",
+                "math_control", "math_control_score", "table_cells", "table_rows", "boilerplate", "garbage")
 NOT_RUN = "not run"  # a document a parser was not asked to read (e.g. run with --limit)
 NOT_RUN_KEY = "not_run"
 
@@ -2110,6 +2277,8 @@ def score_all(out_dir: Path, docs: list[Doc]) -> dict[str, Any]:
             texts[d.id] = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
         # the control for a paper is this parser's output of the next paper it read successfully
         ok_ids = [d.id for d in docs if data["docs"].get(d.id, {}).get("ok")]
+        spec = PARSERS.get(parser)
+        latex = spec is None or spec.output == "markdown"  # an external command may well emit LaTeX
         for d in docs:
             info = data["docs"].get(d.id, {"ok": False, "error": NOT_RUN})
             row: dict[str, Any] = {"ok": bool(info.get("ok")), "error": info.get("error", ""),
@@ -2117,8 +2286,9 @@ def score_all(out_dir: Path, docs: list[Doc]) -> dict[str, Any]:
             if row["ok"]:
                 k = ok_ids.index(d.id)
                 other = ok_ids[(k + 1) % len(ok_ids)] if len(ok_ids) > 1 else None
-                control = canon_math(prepare_output(texts[other])) if other and references.get(d.id) else None
-                row.update(score_document(texts[d.id], references.get(d.id), control))
+                control = (canon_math(prepare_output(texts[other], latex=latex))
+                           if other and references.get(d.id) else None)
+                row.update(score_document(texts[d.id], references.get(d.id), control, latex=latex))
                 if d.pages and row["seconds"] is not None:
                     row["s_per_page"] = row["seconds"] / d.pages
             per_doc[d.id] = row
@@ -2166,8 +2336,20 @@ def score_all(out_dir: Path, docs: list[Doc]) -> dict[str, Any]:
         "machine": {"platform": platform.platform(), "machine": platform.machine(), "processor": _cpu_name(),
                     "memory_gb": _memory_gb(), "python": sys.version.split()[0]},
         "corpus": corpus, "summary": summary, "results": results,
-        "runs": {p: d["summary"] for p, d in run_data.items()},
+        "runs": {p: _shareable_run_summary(d["summary"]) for p, d in run_data.items()},
     }
+
+
+def _shareable_run_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    """A run summary for results.json: local model folders shortened to their last two path parts
+    (the results file may be shared, and absolute local paths say nothing about the parser)."""
+    out = dict(summary)
+    if out.get("model_dirs"):
+        out["model_dirs"] = ["/".join(Path(d).parts[-2:]) for d in out["model_dirs"]]
+    # "python" is the interpreter's version once the worker was ready, its path if it never was
+    if isinstance(out.get("python"), str) and ("/" in out["python"] or "\\" in out["python"]):
+        out["python"] = "/".join(Path(out["python"]).parts[-3:])
+    return out
 
 
 def _cpu_name() -> str:
@@ -2211,16 +2393,18 @@ def results_markdown(data: dict[str, Any]) -> str:
              f"({data['machine']['memory_gb']} GB, {data['machine']['platform']}).", ""]
     if has_ref:
         lines += [
-            "| Parser | Tier | Text F1 | Recall | Precision | Reading order | Math ≥80 | Math score | "
-            "Math control | Table cells | Table rows | Boilerplate % | Garbage % |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| Parser | Tier | Text F1 | Recall | Prose recall | Precision | Reading order | Math ≥80 | Math score | "
+            "Control ≥80 | Control score | Table cells | Table rows | Boilerplate % | Garbage % |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for p in order:
             s = summary[p]
             lines.append(
                 f"| {p} | {s['tier'] if s['tier'] is not None else 'ext'} | {_fmt(s['text_f1'])} | "
-                f"{_fmt(s['text_recall'])} | {_fmt(s['text_precision'])} | {_fmt(s['reading_order'])} | "
+                f"{_fmt(s['text_recall'])} | {_fmt(s['text_recall_prose'])} | {_fmt(s['text_precision'])} | "
+                f"{_fmt(s['reading_order'])} | "
                 f"{_fmt(s['math_found'])} | {_fmt(s['math_score'], 'f2')} | {_fmt(s['math_control'])} | "
+                f"{_fmt(s['math_control_score'], 'f2')} | "
                 f"{_fmt(s['table_cells'])} | {_fmt(s['table_rows'])} | {_fmt(s['boilerplate'], 'pct2')} | "
                 f"{_fmt(s['garbage'], 'pct2')} |"
             )
@@ -2496,8 +2680,8 @@ def build_configs(args: argparse.Namespace) -> list[ParserConfig]:
     tier1_root = Path(args.tier1_root).expanduser().resolve() if args.tier1_root else None
     if not names:
         names = list(TIER0_DEFAULT)
-        if tier1_root:
-            names += [s.name for s in PARSERS.values() if s.tier == 1 and s.name != "mineru-standard"
+        if tier1_root:  # the slow variants only when named (docling-formula: over a minute per page)
+            names += [s.name for s in PARSERS.values() if s.tier == 1 and not s.slow
                       and (tier1_root / s.env_dir / ".venv").is_dir()]
     names += [n for n in commands if n not in names]
     configs = []
@@ -2541,7 +2725,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if cfg.command:
             print(f"-> {cfg.name} (external command)")
             data = run_command_parser(cfg, docs, run_dir, doc_timeout=args.timeout, offline=args.offline,
-                                      no_network=args.no_network)
+                                      no_network=args.no_network, allow_localhost=args.allow_localhost)
         else:
             assert cfg.spec is not None
             if not python_has_modules(cfg.python, cfg.spec.modules):
@@ -2552,7 +2736,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"-> {cfg.name} ({cfg.python})")
             data = run_worker_parser(cfg, docs, run_dir, doc_timeout=args.timeout,
                                      startup_timeout=args.startup_timeout, offline=args.offline,
-                                     no_network=args.no_network)
+                                     no_network=args.no_network, allow_localhost=args.allow_localhost)
         ok = sum(1 for r in data["docs"].values() if r.get("ok"))
         s = data["summary"]
         print(f"   {ok}/{len(docs)} ok, {s['wall_s']} s wall, peak RSS {s['peak_rss_bytes'] / 2**20:.0f} MB"
@@ -2603,7 +2787,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
 def cmd_parsers(args: argparse.Namespace) -> int:
     for spec in PARSERS.values():
-        print(f"{spec.name:16} tier {spec.tier}  {spec.license}\n{'':16} {spec.note}")
+        print(f"{spec.name:16} tier {spec.tier}{'  (slow: only with --parsers)' if spec.slow else ''}  {spec.license}"
+              f"\n{'':16} {spec.note}")
     return 0
 
 
@@ -2643,7 +2828,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--papers", default=str(DEFAULT_PAPERS), help="paper metadata (group / title / main)")
         p.add_argument("--limit", type=int, default=0, help="only the first N documents")
         if name != "score":
-            p.add_argument("--parsers", help=f"comma-separated, default: {','.join(TIER0_DEFAULT)} + tier 1 found")
+            p.add_argument("--parsers", help=f"comma-separated, default: {','.join(TIER0_DEFAULT)} + the tier-1 "
+                           "parsers found under --tier1-root, except the slow ones (mineru-standard, docling-formula)")
             p.add_argument("--python", action="append", metavar="NAME=PYTHON", help="interpreter for a parser")
             p.add_argument("--command", action="append", metavar="NAME=TEMPLATE",
                            help="external parser command with {pdf} and {out}; it may run anywhere, even a server")
@@ -2653,7 +2839,10 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--startup-timeout", type=float, default=900.0, help="seconds for import + models")
             p.add_argument("--offline", action="store_true", help="HF_HUB_OFFLINE / local models only")
             p.add_argument("--no-network", action="store_true",
-                           help="run parsers in an OS sandbox without outbound network")
+                           help="run parsers in an OS sandbox without outbound network (localhost included)")
+            p.add_argument("--allow-localhost", action="store_true",
+                           help="with --no-network: still allow connections to this computer, e.g. to a model "
+                                "server reached through an SSH tunnel (a proxy on this computer could forward them)")
         p.set_defaults(func=func)
 
     pl = sub.add_parser("parsers", help="list the known parsers")
