@@ -172,11 +172,16 @@ jobs:
           ORANGE_REQUIRE_TEX: "1"
         run: uv run --frozen pytest -m "(needs_tex or uses_tex) and not live" -q -rs
 
+      # Runs even when the tests failed: its failures list names the numbers found in the PDFs.
       - name: Provenance eval (demo runtime, offline; every paper built and measured on its PDF)
+        if: ${{ !cancelled() }}
         run: |
           out="$RUNNER_TEMP/evals-provenance"
-          uv run --frozen python evals/run.py provenance --runtime demo --offline --out "$out"
+          rc=0  # the gate's exit code; the report is printed first
+          uv run --frozen python evals/run.py provenance --runtime demo --offline --out "$out" || rc=$?
           summary="$(find "$out" -name summary.json -print -quit)"
+          # The report's provenance part, with the items the system got wrong and the numbers found.
+          sed -n '/^## provenance/,$p' "$(dirname "$summary")/summary.md"
           python3 - "$summary" <<'PY'
           import json
           import sys
@@ -191,6 +196,7 @@ jobs:
               print(f"::error title=Provenance eval::not every paper was built with TeX and read from its PDF: {bad}")
               sys.exit(1)
           PY
+          exit "$rc"
 
   web:
     name: web

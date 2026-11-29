@@ -514,7 +514,7 @@ def test_check_records_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 def _tex_reads_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run TeX as every TeX Live since 2026 does, whatever ``openin_any`` says: it reads absolute and
-    ``..`` paths. Older ones (Ubuntu 24.04: TeX Live 2023) still refuse such names under
+    ``..`` paths. Older ones (TeX Live 2025 and before, e.g. the CI ``tex`` job's Ubuntu) still refuse such names under
     ``openin_any=p`` before reading; the recorder check must stop a read either way, so the tests of
     the check make every TeX read them (``openin_any=a``)."""
     import orange_core.papers.engine as engine_mod
@@ -890,10 +890,14 @@ def test_the_same_sources_build_the_same_pdf(
 
 
 @needs_luatex
-def test_lualatex_builds_the_same_pdf_too(tmp_path: Path) -> None:
+def test_lualatex_builds_the_same_pdf_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The LuaTeX branch of the fixed ``/ID`` (``\\pdfvariable trailerid``) and ``SOURCE_DATE_EPOCH``, at the
     engine (no built-in template uses LuaLaTeX; luaotfload's font cache lies outside ``build/``, which the
-    recorder check of a paper build refuses)."""
+    recorder check of a paper build refuses). luaotfload opens Unicode data files by absolute path
+    (``ScriptExtensions.txt``), which TeX Live before 2026 refuses under ``openin_any=p``: LuaLaTeX stops
+    at load time there (seen on the CI ``tex`` job, TeX Live 2025). The test is about reproducibility,
+    so it runs TeX as TeX Live 2026 does (:func:`_tex_reads_anywhere`)."""
+    _tex_reads_anywhere(monkeypatch)
     from orange_core.papers.build import pdf_id_tex
     from orange_core.papers.visible import extract_visible_text
 
