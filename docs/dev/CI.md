@@ -69,7 +69,9 @@ after one repo-wide `ruff format` commit.
     Warnings, not enforced: gates that fail on the base too, sets that error on the base too, new sets
     or gates, skipped sets, and every `baseline_not_compared` entry of the PR's `summary.json` (the
     harness could not compare a set, because the gold-set version, the item sample or the literature
-    mode differs, or an LLM-judged metric got worse under the demo runtime). Without a baseline (base
+    mode differs, because the PR's fixture header acknowledges that it replaces the base's recording
+    (`replaces`: digest → why; a re-recording without it is compared, `evals/README.md`), or an
+    LLM-judged metric got worse under the demo runtime). Without a baseline (base
     has no harness, can't be installed, or produced no summary) nothing is enforced. The job summary
     always shows the PR's eval report and the decision, also when the job fails.
 
@@ -86,12 +88,17 @@ after one repo-wide `ruff format` commit.
     `evals-weekly.yml` (below), dispatched on the PR branch if needed, or the manual small-sample run
     in `evals/README.md`.
 
-    State on 2026-11-28 (`uv run python evals/run.py all --runtime demo --offline` on the working tree):
+    State on 2026-11-29 (`uv run python evals/run.py all --runtime demo --offline` on the working tree):
     `citation-fake` passes both gates (detection 1.0, false reject 0.0); `novelty-prior` `recall_at_10`
-    is 0.2 (gate 0.8), so the harness exits 1; `novelty-fresh`, `ask-or-not` and `score-stability` run
-    with their gates as `info`; `provenance` is skipped until M1b. Once that state is on `main`, the
-    recall failure is a warning on every gated PR, and the gate blocks only PRs that make a rule-based
-    result worse.
+    is 0.2 offline (gate 0.8; the offline replay has no abstracts, so the local ordering of the novelty
+    lookup cannot act — live it is 1.0 on the development set, `docs/dev/NOVELTY-RETRIEVAL.md`), so the
+    harness exits 1; `novelty-fresh`, `ask-or-not` and `score-stability` run
+    with their gates as `info` (novelty-fresh's replay misses 6 OpenAlex list calls its fixture
+    declares as not recorded yet, `docs/dev/NOVELTY-RETRIEVAL.md` §4.4); `provenance` is skipped until
+    M1b. The PR that brings this state reports novelty-prior 0.3 → 0.2 as a regression (re-recorded
+    fixture, compared on purpose) and needs an explicit acceptance in its review. Once that state is
+    on `main`, the recall failure is a warning on every gated PR, and the gate blocks only PRs that
+    make a rule-based result worse.
 * **`workflows/evals-weekly.yml`**: the weekly full eval of §5.14 ("另外每周跑一次全量评测"),
   Saturdays 02:17 UTC (10:17 Beijing), plus manual dispatch (input `dry_run`: check configuration,
   keys and budget only). It runs `uv run --frozen python evals/run.py all --runtime real` against

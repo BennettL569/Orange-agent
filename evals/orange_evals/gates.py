@@ -134,14 +134,31 @@ def _meta(summary: Mapping[str, Any], s: Mapping[str, Any]) -> dict[str, Any]:
         if lit == "record-missing":
             meta["literature_mode"] = "replay"  # mostly the recording; the rest was added to it
         meta["privacy"] = s.get("privacy", summary.get("privacy"))
+        if meta["literature_mode"] == "replay":
+            # which recording a replay measured (see _differences: compared unless the new recording's
+            # header says it replaces the baseline's)
+            meta["fixture_digest"] = s.get("fixture_digest")
     return meta
 
 
-def _differences(cur: dict[str, Any], base: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _acknowledged(s: Mapping[str, Any]) -> dict[str, str]:
+    """Recording digest → reason, for the recordings a set's fixture says it replaces (the fixture
+    header's ``replaces``, copied into the set summary as ``fixture_replaces``)."""
+    value = s.get("fixture_replaces")
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, Mapping) else {}
+
+
+def _differences(
+    cur: dict[str, Any], base: dict[str, Any], acknowledged: Mapping[str, str] | None = None
+) -> dict[str, dict[str, Any]]:
     out = {}
     for key in cur:
-        if key == "items_digest" and not (cur[key] and base.get(key)):
-            continue  # an older summary without the digest: n_items is compared instead
+        if key in ("items_digest", "fixture_digest") and not (cur[key] and base.get(key)):
+            continue  # an older summary without the digest: compared on the other fields
+        if key == "fixture_digest" and base.get(key) not in (acknowledged or {}):
+            # a re-recording is compared like any other change (plan §5.14: worse than main blocks)
+            # unless the new fixture's header names the baseline's recording as the one it replaces
+            continue
         if cur.get(key) != base.get(key):
             out[key] = {"baseline": base.get(key), "current": cur.get(key)}
     return out
@@ -161,9 +178,11 @@ def compare_to_baseline(
     ``tolerance`` — the run fails when this list is not empty.
 
     ``not_compared`` (warnings, never a failure): sets whose numbers are not comparable — another
-    gold-set version, another item sample (``--limit``), another literature mode or privacy — and
-    LLM-dependent gates when either run used the DEMO runtime (scripted outputs: a change there is a
-    plumbing change, not a quality regression)."""
+    gold-set version, another item sample (``--limit``), another literature mode or privacy, a replay
+    of a re-recorded fixture **whose header acknowledges it** (``replaces``: the digest of the
+    baseline's recording → why; an unacknowledged re-recording, or a summary without a digest, is
+    compared) — and LLM-dependent gates when either run used the DEMO runtime (scripted outputs: a
+    change there is a plumbing change, not a quality regression)."""
     regressions: list[dict[str, Any]] = []
     not_compared: list[dict[str, Any]] = []
     cur_sets = {s["set"]: s for s in current.get("sets", [])}
@@ -172,9 +191,13 @@ def compare_to_baseline(
         base = base_sets.get(name)
         if base is None or cur.get("status") != "ok" or base.get("status") != "ok":
             continue
-        differs = _differences(_meta(current, cur), _meta(baseline, base))
+        acknowledged = _acknowledged(cur)
+        differs = _differences(_meta(current, cur), _meta(baseline, base), acknowledged)
         if differs:
-            not_compared.append({"set": name, "reason": "not comparable", "differs": differs})
+            entry: dict[str, Any] = {"set": name, "reason": "not comparable", "differs": differs}
+            if "fixture_digest" in differs:
+                entry["rerecorded"] = acknowledged[differs["fixture_digest"]["baseline"]]
+            not_compared.append(entry)
             continue
         rt_cur, rt_base = _runtime(current, cur), _runtime(baseline, base)
         demo = "demo" in (rt_cur, rt_base)

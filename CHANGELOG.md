@@ -79,6 +79,13 @@ All notable changes to Orange are listed here. The format follows
   Chinese path with a space), times download → `orange init`, runs a demo session and measures the
   installed size (`packaging/measure_install.py`). `.github/workflows/install-test.yml` runs it monthly
   on Ubuntu 24.04, macOS arm64 and Windows + WSL2, plus an informational `--mirror cn` job.
+- `literature_scout.search_terms`: before the quick verification of a point without search queries
+  (one you added), the `literature_scout` model suggests 2–4 keyword queries in the field's vocabulary;
+  only the keywords reach the literature services, and they are kept as the point's search queries.
+  `[literature] query_expansion` (default `true`) switches it off; it is skipped when the role has no model. Older runs replay without the new step.
+- `evals/diagnose_novelty.py`: where is the source paper of each novelty item, and why is it missed
+  (raw scratch recordings outside the repository); novelty-prior reports `recall_at_10_expanded` under
+  `--runtime real`; a no-leakage test of the novelty runners.
 
 ### Changed
 
@@ -91,8 +98,32 @@ All notable changes to Orange are listed here. The format follows
   still local. The refusal (`models.local_only`) now names the fix: `orange provider self-hosted ID`.
 - Run artifacts (`experiments/*/runs/*/artifacts/`) are git-ignored.
 - New workspaces also ignore `papers/packs/` (writing packages); the first export adds it to older ones.
+- **Novelty literature lookup** (explore card screen and quick verification; M0 P0-1 ①,
+  `docs/dev/NOVELTY-RETRIEVAL.md`): besides the short all-terms keyword queries, one any-term query of
+  the card's strongest keywords (only words the other queries send anyway), 20 instead of 10 works per
+  query and source, the OpenAlex citation-graph neighbours of the first hits (works the best hits
+  cite in common, works citing two of them; only public ids are sent, ≤ 3 credits), and a local BM25
+  ordering of the whole pool against the full card on this machine. Privacy defaults are unchanged;
+  with `external_search = "full"` OpenAlex also gets one semantic search of the card. Measured live on
+  2026-11-29 (`keywords_only`): novelty-prior recall@10 0.2 → 1.0 on the gold set and 0/5 → 4/5 on the
+  reviewer's cards — both development sets, not a held-out result; the offline gate (fixtures without
+  abstracts) measures the retrieval order only: 0.2. A lookup costs ≤ 23 OpenAlex credits instead of 20.
+- Evals: the novelty-prior and novelty-fresh fixtures were re-recorded with OpenAlex (2026-11-29);
+  `summary.json` names the replayed recording of each literature set (`fixture_digest`). A
+  re-recorded set is still compared with its baseline; only a fixture whose header names the
+  recording it replaces (`replaces`) is a warning instead. novelty-fresh's fixture declares 6 OpenAlex
+  list calls it could not record yet (`not_recorded`; credits), reported in a note.
 
 ### Fixed
+
+- **Novelty lookup** (review of the change above): an agent point's search queries no longer include
+  the lookup's own any-term query or, with `external_search = "full"`, the semantic search's card
+  text (later verifications re-sent them as keyword queries); a work whose record has no abstract
+  keeps its retrieval place when its title contains every key term of a query, instead of always
+  falling behind the works with an abstract.
+- Evals: novelty-fresh no longer expands the citation graph from the source paper or from works
+  published after the cutoff; `evals/run.py --record-missing` no longer lets the local OpenAlex credit
+  gate refuse requests the fixture holds, and never adds a 429 to a fixture.
 
 - **Budget ledger after a crash**: a model request in flight when the server died, and a call
   re-executed because its step was not recorded, were billed by the provider but missing from the

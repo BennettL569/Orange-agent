@@ -116,15 +116,28 @@ never a stale cache. LLM calls and cost per set come from the scratch workspaces
   finally failed live fails the same way offline.
 * **record-missing** (`--record-missing`) — the fixture answers what it already has; only the
   requests it lacks go live and are added (the header's `amended` list says when and how many).
-  For a runner that starts making a new lookup, without re-sending everything else.
+  For a runner that starts making a new lookup, without re-sending everything else. The local
+  OpenAlex credit gate does not apply (the fixture answers first; only OpenAlex's own 429 stops a live
+  request), and a 429 is never added: it stays a gap the next run fills.
 * **replay** (`--offline`) — no network; requests are answered from the fixture with zero retries.
   A request that is not in the fixture is a *fixture miss* (counted in the report; the source then
   fails like an unreachable service). The offline tests fail on any miss: if orange_core starts
-  sending different requests, re-record (or `--record-missing`).
+  sending different requests, re-record (or `--record-missing`). The one exception is a request the
+  fixture header declares it could not record (`"not_recorded": {"<key>": "<why>"}`, e.g. OpenAlex's
+  daily credits ran out): the replay misses it knowingly, the report adds a note, and the next
+  `--record-missing` run fetches it and removes the declaration. (2026-11-29: 6 OpenAlex list calls of
+  novelty-fresh, `docs/dev/NOVELTY-RETRIEVAL.md` §4.4.)
 
 Fixtures are sanitised before they are written: Crossref `abstract` and `reference`, OpenAlex
 `abstract_inverted_index` and arXiv `<summary>` are removed, HTML pages (bot walls) are reduced to a
-marker. The citation gate and the retrieval ranking do not read these fields. An exchange written
+marker. The citation gate does not read these fields. **The novelty lookup's local re-ranking does**
+(BM25 of title + abstract against the whole card, `orange_core.literature.rerank`): without abstracts
+it leaves the retrieval order as it is, so an offline (replay) novelty run measures the retrieval
+*without* the re-ranking, and its citation-graph lookups start from other seeds. The offline recall@10
+is therefore not the live one; `docs/dev/NOVELTY-RETRIEVAL.md` reports both. (A recording run sees the
+sanitised bodies too, so `--record` measures the offline number. The live number comes from a live
+run, or from a raw scratch recording outside the repository: `evals/diagnose_novelty.py`, and
+`FixtureStore.sanitized` turns such a recording into a committable fixture.) An exchange written
 by hand instead of recorded must carry `"synthetic": true` (the replay counts the synthetic
 exchanges it serves; `tests/test_httpfixtures.py` lists them and fails for the committed fixtures,
 which are all recordings).
@@ -135,10 +148,13 @@ under-stated and `false_refutation_rate` looks better than it is. The report add
 run; measure the critic with live literature (`--runtime real` without `--offline`).
 
 OpenAlex budget: keyless use is 1000 credits/day per IP and a search costs 10 credits (any
-`per_page`). Every literature lookup of the pipelines (a point's verification, an explore card, the
-domain scan) sends OpenAlex only its first 2 searches (`METERED_SEARCHES`, deeper result lists
-instead); a full recording of citation-fake costs ~130 credits,
-novelty-prior ~200, novelty-fresh ~100. arXiv is the slow part (one request per 3 s): novelty-prior took
+`per_page`), a list / filter call 1, a singleton lookup 0. Every literature lookup of the pipelines (a
+point's verification, an explore card, the domain scan) sends OpenAlex only its first 2 searches
+(`METERED_SEARCHES`, deeper result lists instead; the any-term query is the first); a novelty lookup
+adds its citation-graph lookups (up to 5 free singletons and 3 list calls: ≤ 3 credits), so ≤ 23
+credits per lookup (33 with `external_search = "full"`: one semantic search more). A full recording of
+citation-fake costs ~130 credits, novelty-prior ~260 (230 live, plus the citation lookups a sanitised
+replay starts from other seeds), novelty-fresh ~115 (measured 2026-11-29: 114). arXiv is the slow part (one request per 3 s): novelty-prior took
 about 10 minutes on 2026-11-28 once dblp keyword search was switched off (before: ~40 minutes, because
 every dblp keyword search timed out after ~2 min of retries). Pause between recordings: arXiv answers
 429 for a while after a burst of requests, and a recording keeps that 429.
@@ -174,17 +190,23 @@ information.
   by the run (`source_error`, `offline`, retraction status unknown) or by a DOI that another
   registration agency holds (`unverifiable_registry`: CNKI, JaLC, mEDRA … — Orange cannot read their
   records) is *inconclusive* — not a detection for fakes, a false reject for real references.
-* **novelty-prior** — each idea is treated like a user-added point: queries =
-  `orange_core.explore.pipelines.verify_queries(card)` (short, diverse keyword queries of title,
-  problem, method and claimed delta), retrieval = `cheap_novelty_candidates(per_query=CARD_PER_QUERY,
-  limit=15)` (the verify pipeline's parameters: 10 works per query and source, OpenAlex for the first 2
-  searches with 3× deeper lists, a broadened retry for a source that found nothing, reciprocal rank
-  fusion with k = 60, every source's first answers first). Found = the
-  source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the first 10. Then
-  `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline).
-* **novelty-fresh** — the same retrieval with a larger pool (10 per query, 30 merged), then a
+* **novelty-prior** — each idea is treated like a user-added point; the lookup is the verify
+  pipeline's own, `orange_core.explore.pipelines.verify_literature(card, limit=15)`: the short, diverse
+  keyword queries of `verify_queries(card)` (title, problem, method, claimed delta), one any-term query
+  of the strongest of those keywords (sent first), 20 works per query and source (OpenAlex: the first 2
+  searches, 30 works; the any-term query 50 everywhere), a broadened retry for a source that found nothing, reciprocal rank fusion
+  (k = 60, every source's first answers first), the OpenAlex citation-graph neighbours of the first 5
+  hits (by id), and the local BM25 ordering against the whole card (only for records with an abstract,
+  i.e. live). Found = the source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the
+  first 10. The item's gold fields never reach the lookup (`tests/test_no_leakage.py`). Then
+  `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline). With
+  `--runtime real` and a routed `literature_scout`, `recall_at_10_expanded` (information) repeats the
+  lookup after the pipeline's search-term expansion of user-added points.
+* **novelty-fresh** — the same retrieval with a larger pool (20 per query, 30 merged), then a
   publication-date cutoff: works first published on/after the item's `published` date and the
-  source itself are dropped. Dates come from the year, the arXiv id's month, the OpenAlex
+  source itself are dropped. The citation stage of the lookup expands only from works known to be
+  published before the cutoff, never from the source (`runners.novelty.FreshDating`): at the idea's
+  date neither existed, so their references and citing works must not shape the pool. Dates come from the year, the arXiv id's month, the OpenAlex
   `publication_date` (`YYYY-01-01` means year only) and, for works still undated, the Crossref record
   (`posted` / `published-online` / `-print` / `issued` dates; a DOI registered before the cutoff
   dates the work before it). A work that still cannot be placed is dropped and counted
@@ -345,6 +367,38 @@ set.
 The offline pytest gate (`tests/test_citation_fake_offline.py`) no longer lists known findings
 (`KNOWN_ORANGE_CORE_FINDINGS` is empty); the runner gate stays strict.
 
+### Third round: novelty retrieval (2026-11-28/29)
+
+Diagnosis, changes and every number: `docs/dev/NOVELTY-RETRIEVAL.md` (tool: `evals/diagnose_novelty.py`).
+With OpenAlex measured too (after the budget reset), the "not in any raw answer" reading above turned
+out to be half the story: of the 15 gold and reviewer items, 7 sources *were* retrieved by 0.1.0 and
+lost in the rank fusion, 3 sat deeper in an answer than the pipeline read, 2 were pure vocabulary gaps
+(no query can match) and 1 drowned in a generic query. The verify pipeline's lookup now adds one
+any-term query (only keywords the other queries send), deeper lists, the OpenAlex citation-graph
+neighbours of the first hits (ids only) and a local BM25 ordering of the pool against the whole card;
+for user-added points the `literature_scout` model proposes keyword queries first (`[literature]
+query_expansion`, real runtime; not measured: no provider configured here). Privacy defaults are
+unchanged.
+
+| novelty-prior `recall_at_10` (live, 2026-11-29) | 0.1.0 | now, `keywords_only` | now, `full` (comparison) |
+|---|---|---|---|
+| gold (10; development set) | 0.2 | **1.0** | 1.0 |
+| reviewer's cards (5; used for design choices) | 0/5 | **4/5** | 4/5 |
+| post-freeze cards (6; Crossref + arXiv only, no OpenAlex credits left) | 1/6 | 5/6 | – |
+| offline gate (sanitised fixtures, no abstracts) | 0.3 (fixtures without OpenAlex) | 0.2 | – |
+
+These are development numbers (the gold set shaped the query heuristics, the reviewer's cards chose
+between design variants) on paraphrases of well-cited papers, which is the easy case for the citation
+graph; a blind v1 is still needed. The offline gate measures the retrieval order only (the local
+ordering needs abstracts, which the fixtures do not carry), so it stays at 0.2 while live recall is
+1.0. novelty-fresh `false_refutation_rate` needs a real critic and was **not** measured (demo: 0.0,
+undated share 0.014).
+
+The fixtures `novelty-prior.keywords_only.jsonl` and `novelty-fresh.keywords_only.jsonl` were rebuilt
+on 2026-11-29 (with OpenAlex), and `summary.json` now names each replayed recording
+(`fixture_digest`). A re-recorded set is still compared with its baseline (below), so the PR of this
+change reports novelty-prior 0.3 → 0.2 offline as a regression, to be accepted in its review.
+
 ## Reports
 
 `evals/results/<UTC timestamp>/` (git-ignored):
@@ -442,8 +496,14 @@ Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI �
 * **What the harness compares** (`gates.compare_to_baseline`): a set is compared only when both
   runs used the same gold-set version, the same item sample (`items_digest`; `n_items` for older
   summaries) and, for the literature sets, the same literature mode and privacy; otherwise it is
-  listed under `baseline_not_compared` (a warning, never a failure). LLM-dependent gates are never
-  compared when either run used the demo runtime.
+  listed under `baseline_not_compared` (a warning, never a failure). **A re-recorded fixture is
+  compared like any other change** (every retrieval change needs new exchanges: skipping
+  re-recordings would exempt exactly the changes the gate is for), and so is a summary without a
+  `fixture_digest` (older harness). Only when the new fixture's header says which recording it
+  replaces — `"replaces": {"<fixture_digest of the baseline's recording>": "<why>"}`, written by hand
+  when re-recording — is the set a warning instead, naming the reason; a later amendment (another
+  digest) is compared again. Put the live numbers of such a change in the PR. LLM-dependent gates
+  are never compared when either run used the demo runtime.
 * **What this measures, and what not**: the rule-based gates (citation gate, retrieval recall@10)
   and the harness plumbing. **Under the demo runtime a prompt change is not evaluated** — the
   scripted outputs do not depend on prompt text, so the LLM metrics are plumbing checks; the PR's
@@ -451,7 +511,8 @@ Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI �
 * **Absolute state**: a non-`--quiet` run on GitHub Actions writes one `::error` annotation per
   failing absolute gate or erroring set (the PR run is not `--quiet`, the base run is, so each
   appears once). The job still passes when the base fails the same gate (plan: block only "worse
-  than main"); today that is novelty-prior `recall_at_10` (citation-fake passes since the 2026-11-28 fixes).
+  than main"); today that is novelty-prior `recall_at_10` offline (citation-fake passes since the
+  2026-11-28 fixes; novelty-prior's live recall is reported in `docs/dev/NOVELTY-RETRIEVAL.md`).
 
 ### Not automated yet (needs a provider key as a repository secret and the eval budget)
 

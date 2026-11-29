@@ -279,6 +279,11 @@ class LiteratureSection(_Section):
     dblp_keyword_search: bool = False
     """Also send keyword searches to dblp's SPARQL endpoint. Off by default: multi-term SPARQL filters
     time out server-side; exact-title lookups for citation checks always use dblp."""
+    query_expansion: bool = True
+    """Before the quick verification of a point that has no search queries (one you added), ask the
+    ``literature_scout`` model for keyword queries in the field's vocabulary. The model sees the card
+    (like every model Orange uses); only the keywords reach the literature services. Skipped when no
+    model is routed to ``literature_scout``."""
 
 
 class PrivacySection(_Section):

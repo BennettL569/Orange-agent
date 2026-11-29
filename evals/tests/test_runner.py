@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from orange_core.models.errors import ProviderKeyMissing
 from orange_evals import cli
+from orange_evals.datasets import load_set
+from orange_evals.httpfixtures import FixtureStore
 from orange_evals.literature import fixture_path
 from orange_evals.runners.base import RunContext
 from orange_evals.runtime import RuntimeUnavailable, make_env
@@ -128,9 +130,19 @@ def test_cli_offline_novelty_fresh_with_demo_critic(tmp_path: Path) -> None:
     assert nf["metrics"]["false_refutation_rate"] is not None
     assert {g["status"] for g in nf["gates"]} == {"info"}  # the critic is an LLM: demo never gates
     detail = json.loads((next(out.iterdir()) / "novelty-fresh.json").read_text(encoding="utf-8"))
-    assert detail["config"]["literature"]["fixture_misses"] == 0
+    lit = detail["config"]["literature"]
+    # complete, except requests the fixture header declares it could not record (they are reported)
+    assert lit["fixture_misses_undeclared"] == 0, lit.get("fixture_miss_keys")
+    store = FixtureStore.load(fixture_path("novelty-fresh"))
+    assert lit["fixture_misses_declared"] == len(store.header.get("not_recorded") or {})
+    if lit["fixture_misses_declared"]:
+        assert any("never recorded" in n for n in nf["notes"])
+    sources = {it.id: it.source_ids for it in load_set("novelty-fresh").items}
     for row in detail["items"]:
         assert row["dropped_source"] >= 0 and row["shown"] <= 15
+        # the citation stage never expanded from the source (works after the cutoff did not exist yet)
+        lookups = " ".join(row["citation_lookups"]).casefold()
+        assert row["citation_lookups"] and not any(i.split(":", 1)[1].casefold() in lookups for i in sources[row["id"]])
     assert code == 0
 
 

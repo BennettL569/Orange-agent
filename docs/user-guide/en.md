@@ -272,7 +272,7 @@ orange model set --app venue_assessor      dashscope:qwen-max
 | `orchestrator` | the main agent of the web chat page | strong reasoning model |
 | `direction_clarifier` | the checklist and the domain-scan synthesis | strong reasoning model |
 | `explorer` | writes idea cards (three perspectives in parallel) | mid-range, cheap model |
-| `literature_scout` | literature-related helper judgments | cheap long-context model |
+| `literature_scout` | literature helpers, e.g. search keywords for the points you add (see §8) | cheap long-context model |
 | `novelty_critic` | judges novelty against the retrieved works | preferably another family than the explorer |
 | `judge` | panel scoring and reasoning verification | **at least 3 models from at least 2 families** (below) |
 | `venue_assessor` | assesses points against target venue profiles | strong reasoning model |
@@ -490,6 +490,20 @@ orange point restore P0009
   Orange first completes the card. If key information is missing, it asks about this point only;
   other points carry on. Once you answer, Orange starts a verification of the point by itself when
   no exploration is running.
+- **How Orange looks for earlier work on a point.** It sends short keyword queries (never your sentences)
+  to OpenAlex, Crossref and arXiv: several queries of 4 key terms of the title, problem, method and
+  claimed delta, plus one query that accepts papers matching *any* of the 10 strongest of those
+  keywords. It then follows OpenAlex's citation links of the best hits (only the papers' public ids are
+  sent) and finally ranks everything on your computer against the whole card. A paper whose record
+  carries no abstract cannot be compared that way: if its title contains every keyword of one of the
+  queries it keeps its place, otherwise it comes after the papers with an abstract, so the novelty check
+  can miss it. Agent points also use
+  the explorer's own queries. For a point you added, the `literature_scout` model first suggests 2–4
+  keyword queries in the field's usual vocabulary (one cheap model call; the model sees the card like
+  every model Orange uses, the literature services only get the keywords); they are kept as the point's
+  search queries (provenance in `evidence.md`) and reused next time. Switch this off with
+  `orange config set literature.query_expansion false`; it is skipped when no model is set for
+  `literature_scout`.
 - A point with a conclusion (verified, below the bar, rejected) that is flagged "~ needs re-checking"
   (the direction changed, or you edited point.md and ran `point sync`) can be verified again with
   `orange point verify`; a conclusion nothing has invalidated is not re-verified.
@@ -619,7 +633,8 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
-| `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services |
+| `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services. With `full` the novelty check also sends OpenAlex the card's title, problem and method for a semantic search |
+| `literature.query_expansion` | `true` (default) / `false`: let `literature_scout` suggest search keywords for the points you add |
 | `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |

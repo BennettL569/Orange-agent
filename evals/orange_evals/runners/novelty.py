@@ -1,20 +1,30 @@
 """novelty-prior and novelty-fresh (plan §5.14; M0 P0-1 ①).
 
-Both sets treat each item like a research point the user added: the literature queries are the verify
-pipeline's own (:func:`orange_core.explore.pipelines.verify_queries`: short, diverse keyword queries
-of title, problem, method and claimed delta) and retrieved with :func:`cheap_novelty_candidates` with
-the pipeline's parameters (``CARD_PER_QUERY`` results per query and source, OpenAlex for the first 2
-searches, a broadened retry for a source that found nothing, rank fusion). Then the novelty critic (``novelty_critic.screen``) judges the idea against the
-retrieved works, and its output is sanitised like in the pipeline.
+Both sets treat each item like a research point the user added: the literature lookup is the verify
+pipeline's own (:func:`orange_core.explore.pipelines.verify_literature`: the short, diverse keyword
+queries of :func:`~orange_core.explore.pipelines.verify_queries` over title, problem, method and claimed
+delta, one any-term query of the strongest of those keywords, ``CARD_PER_QUERY`` results per query and
+source, OpenAlex for the first 2 searches, a broadened retry for a source that found nothing, rank
+fusion, the citation-graph neighbours of the first hits and a local re-ranking against the card). The
+eval sees only the idea card — never the source's title, identifiers or authors
+(``tests/test_no_leakage.py``). Then the novelty critic (``novelty_critic.screen``) judges the idea
+against the retrieved works, and its output is sanitised like in the pipeline.
 
 * **novelty-prior** — gated: ``recall_at_10`` (the source paper is among the first 10 merged works;
-  retrieval only, no LLM). Informational (P0-1 ①): ``critic_identified_rate`` (the critic names the
-  source as ``refuted_by``) and ``critic_closest_rate`` (the source is among the critic's closest works).
+  retrieval only, no LLM: the verify pipeline's lookup of a point whose search-term expansion is off or
+  failed). Informational (P0-1 ①): ``critic_identified_rate`` (the critic names the source as
+  ``refuted_by``) and ``critic_closest_rate`` (the source is among the critic's closest works); with
+  ``--runtime real`` and a routed ``literature_scout`` also ``recall_at_10_expanded``: the same lookup
+  after the pipeline's search-term expansion (``literature_scout.search_terms``, step ``<tag>:terms``),
+  i.e. what a quick verification of a user-added point retrieves. Not computed under the demo runtime
+  (scripted terms say nothing about retrieval).
 * **novelty-fresh** — gated: ``false_refutation_rate`` (the critic sets ``refuted_by``, i.e. N = 0,
   for an idea that was new at its publication date). Retrieval is cut off before the publication
-  date: works are retrieved with a larger budget (10 per query, 30 merged), every work published on
-  or after the cutoff — and the source itself — is dropped, and the first 15 remaining works are
-  shown to the critic (the size the verify pipeline uses). Publication dates come from the year, the
+  date: works are retrieved with a larger budget (the pipeline's depth per query, 30 merged), the
+  citation stage expands only from works known to be published before the cutoff (never from the
+  source: :meth:`FreshDating.may_seed`), every work published on or after the cutoff — and the source
+  itself — is dropped, and the first 15
+  remaining works are shown to the critic (the size the verify pipeline uses). Publication dates come from the year, the
   arXiv id (month), the OpenAlex record and the Crossref record (posted / published dates; a DOI
   registered before the cutoff dates the work before it). A work that still cannot be placed is
   dropped and counted: ``undated_share`` above :data:`MAX_UNDATED_SHARE` makes the set an error
@@ -39,7 +49,7 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import quote
 
-from orange_core.literature import Work, cheap_novelty_candidates, title_similarity
+from orange_core.literature import Work, title_similarity
 
 from orange_evals import adapters
 from orange_evals.datasets import Dataset, NoveltyFreshItem, NoveltyPriorItem
@@ -51,7 +61,9 @@ from orange_evals.runtime import RuntimeUnavailable, new_workspace, services_for
 K = 10
 #: The verify pipeline's depth per query and source (``pipelines.CARD_PER_QUERY``).
 PER_QUERY = adapters.CARD_PER_QUERY
-FRESH_PER_QUERY = 10
+#: novelty-fresh reads the verify pipeline's depth per query and a larger merged pool (the cutoff drops
+#: the works published later).
+FRESH_PER_QUERY = adapters.CARD_PER_QUERY
 FRESH_POOL = 30
 #: Share of the retrieved (non-source) works the cutoff could not date above which novelty-fresh is
 #: an error: dropping them hides earlier work and makes false refutations look rarer.
@@ -99,21 +111,29 @@ class _SearchSpy:
 
 
 async def retrieve(
-    lit: EvalLiterature, item: NoveltyPriorItem, *, per_query: int, limit: int
+    lit: EvalLiterature,
+    item: NoveltyPriorItem,
+    *,
+    per_query: int,
+    limit: int,
+    expanded: list[str] | None = None,
+    seed_filter: Any = None,
 ) -> dict[str, Any]:
-    queries = idea_queries(item)
+    """The verify pipeline's lookup for the item's card (``expanded``: the search-term expansion's
+    queries, which the pipeline puts where an explorer's queries go; ``seed_filter``: which works may
+    seed the citation stage — novelty-fresh's cutoff, :meth:`FreshDating.may_seed`)."""
+    card = item.idea.as_card()
+    if expanded:
+        card["queries"] = list(expanded)
+    queries = adapters.verify_queries(card)
     spy = _SearchSpy(lit.service)
     started = time.monotonic()
-    found = await cheap_novelty_candidates(
-        spy,  # type: ignore[arg-type]
-        queries,
-        per_query=per_query,
-        limit=limit,
-        metered_searches=adapters.METERED_SEARCHES,
-    )
+    found = await adapters.verify_literature(spy, card, limit=limit, per_query=per_query, seed_filter=seed_filter)
     return {
         "queries": queries,
         "outgoing": list(found.outgoing_queries),
+        "any_queries": list(getattr(found, "any_queries", [])),
+        "citation_lookups": list(getattr(found, "citation_lookups", [])),
         "errors": dict(found.errors),
         "source_errors": spy.source_errors,
         "retrieval_s": round(time.monotonic() - started, 1),
@@ -185,6 +205,45 @@ def _open_critic(ctx: RunContext, lit: EvalLiterature, set_name: str) -> tuple[C
         return None, str(exc)
 
 
+class Expander:
+    """The verify pipeline's search-term expansion (``literature_scout.search_terms``) — real runtime
+    only."""
+
+    def __init__(self, ctx: RunContext, lit: EvalLiterature, set_name: str) -> None:
+        env = ctx.env()
+        env.require(["literature_scout"])
+        self.ws = new_workspace(ctx.scratch / set_name / "ws-scout")
+        self.services = services_for(self.ws, env, lit.service)
+        self.calls = 0
+        self.errors = 0
+        self.usage = LedgerUsage()
+
+    def close(self) -> None:
+        self.usage.add(self.services)
+        self.ws.close()
+
+    async def expand(self, item: NoveltyPriorItem) -> list[str] | None:
+        from orange_core.explore import pipelines
+
+        self.calls += 1
+        try:
+            res = await self.services.runtime.run(pipelines.search_terms_call(self.services, item.idea.as_card(), stage="eval"))
+        except Exception:  # a failed call: no expanded lookup for the item
+            self.errors += 1
+            return None
+        out = res.output.model_dump(mode="json") if res.output is not None else None
+        return pipelines.expansion_queries(out)
+
+
+def _open_expander(ctx: RunContext, lit: EvalLiterature, set_name: str) -> Expander | None:
+    if ctx.runtime != "real":
+        return None
+    try:
+        return Expander(ctx, lit, set_name)
+    except RuntimeUnavailable:
+        return None
+
+
 # --------------------------------------------------------------------------------------------
 # novelty-prior
 # --------------------------------------------------------------------------------------------
@@ -203,12 +262,24 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
         fixtures_dir=ctx.fixtures_dir,
     )
     critic, critic_skip = _open_critic(ctx, lit, set_name)
+    expander = _open_expander(ctx, lit, set_name)
     rows: list[dict[str, Any]] = []
     try:
         for n, item in enumerate(items, start=1):
             got = await retrieve(lit, item, per_query=PER_QUERY, limit=adapters.VERIFY_WORKS)
             works: list[Work] = got["works"]
             rank = next((i for i, w in enumerate(works[:K], start=1) if is_source(w, item)), None)
+            expanded_rank: int | None = None
+            expanded_queries: list[str] | None = None
+            if expander is not None:
+                expanded_queries = await expander.expand(item)
+                if expanded_queries:
+                    more = await retrieve(
+                        lit, item, per_query=PER_QUERY, limit=adapters.VERIFY_WORKS, expanded=expanded_queries
+                    )
+                    expanded_rank = next(
+                        (i for i, w in enumerate(more["works"][:K], start=1) if is_source(w, item)), None
+                    )
             row: dict[str, Any] = {
                 "id": item.id,
                 "field": item.field,
@@ -216,11 +287,16 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
                 "rank": rank,
                 "found_at_10": rank is not None,
                 "queries_sent": got["outgoing"],
+                "any_queries": got["any_queries"],
+                "citation_lookups": got["citation_lookups"],
                 "query_errors": got["errors"],
                 "source_errors": got["source_errors"],
                 "retrieval_s": got["retrieval_s"],
                 "top10": [{"key": w.key, "title": w.title, "year": w.year} for w in works[:K]],
             }
+            if expander is not None:
+                row["expanded_queries"] = expanded_queries
+                row["expanded_rank"] = expanded_rank
             if critic is not None:
                 screen = await critic.screen(item, works)
                 row["screen"] = screen
@@ -239,6 +315,8 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
     finally:
         if critic is not None:
             critic.close()
+        if expander is not None:
+            expander.close()
         await lit.aclose()
 
     ranks = [r["rank"] for r in rows]
@@ -246,6 +324,10 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
     for field in ("cs_ai", "comp_sci_eng"):
         sub = [r["rank"] for r in rows if r["field"] == field]
         metrics[f"recall_at_10_{field}"] = recall_at_k(sub, K)
+    if expander is not None:
+        # an item whose expansion failed counts as not found
+        metrics["recall_at_10_expanded"] = recall_at_k([r.get("expanded_rank") for r in rows], K)
+        metrics["expansion_errors"] = expander.errors
     found = [r for r in ranks if r is not None]
     metrics["mean_rank_when_found"] = round(sum(found) / len(found), 3) if found else None
     metrics["items_with_query_errors"] = sum(1 for r in rows if r["query_errors"])
@@ -263,6 +345,15 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
         critic.apply(result)
         if ctx.runtime == "real" and lit.mode == "replay":
             result.notes.append(OFFLINE_CRITIC_NOTE)
+    if expander is not None:
+        # the expansion's LLM calls are part of the set's usage (they are not critic calls)
+        usage = critic.usage if critic is not None else LedgerUsage()
+        usage.calls += expander.usage.calls
+        usage.unknown_cost_calls += expander.usage.unknown_cost_calls
+        usage.estimated_cost_usd = round(usage.estimated_cost_usd + expander.usage.estimated_cost_usd, 8)
+        if expander.usage.cost_usd is not None:
+            usage.cost_usd = round((usage.cost_usd or 0.0) + expander.usage.cost_usd, 8)
+        usage.apply(result)
     result.items = rows
     result.metrics = metrics
     result.failures = [
@@ -281,6 +372,7 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
         {
             "literature": lit.describe(),
             "retrieval": {
+                "lookup": "orange_core.explore.pipelines.verify_literature(card)",
                 "queries": "orange_core.explore.pipelines.verify_queries(card)",
                 "metered_searches": adapters.METERED_SEARCHES,
                 "per_query": PER_QUERY,
@@ -292,6 +384,7 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
             "adapter_fallbacks": list(adapters.uses_fallback),
         }
     )
+    result.notes.extend(lit.notes())
     return finish(result, ctx, watch)
 
 
@@ -406,6 +499,32 @@ async def published_before(lit: EvalLiterature, work: Work, cutoff: date) -> boo
     return None
 
 
+class FreshDating:
+    """The publication-date cutoff of one novelty-fresh item, memoised per work (the seed filter and
+    the cutoff ask about the same works)."""
+
+    def __init__(self, lit: EvalLiterature, item: NoveltyFreshItem) -> None:
+        self.lit, self.item = lit, item
+        self._memo: dict[str, bool | None] = {}
+        self.seeds_offered = 0
+        self.seeds_refused = 0
+
+    async def before(self, work: Work) -> bool | None:
+        """:func:`published_before` the item's cutoff."""
+        if work.key not in self._memo:
+            self._memo[work.key] = await published_before(self.lit, work, self.item.published)
+        return self._memo[work.key]
+
+    async def may_seed(self, work: Work) -> bool:
+        """The citation stage expands only from works known to be published before the cutoff, never
+        from the source itself: at the idea's date neither the source nor later work existed, so their
+        reference lists and citing works must not shape the pool shown to the critic."""
+        self.seeds_offered += 1
+        ok = not is_source(work, self.item) and (await self.before(work)) is True
+        self.seeds_refused += not ok
+        return ok
+
+
 async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult:
     set_name = "novelty-fresh"
     watch = Stopwatch()
@@ -426,7 +545,10 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
     rows: list[dict[str, Any]] = []
     try:
         for n, item in enumerate(items, start=1):
-            got = await retrieve(lit, item, per_query=FRESH_PER_QUERY, limit=FRESH_POOL)
+            dating = FreshDating(lit, item)
+            got = await retrieve(
+                lit, item, per_query=FRESH_PER_QUERY, limit=FRESH_POOL, seed_filter=dating.may_seed
+            )
             kept: list[Work] = []
             dropped_after = dropped_source = 0
             undated: list[dict[str, Any]] = []
@@ -434,7 +556,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
                 if is_source(w, item):
                     dropped_source += 1
                     continue
-                before = await published_before(lit, w, item.published)
+                before = await dating.before(w)
                 if before is None:
                     undated.append({"key": w.key, "title": w.title, "year": w.year})
                 elif before:
@@ -453,6 +575,8 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
                 "source": item.source,
                 "cutoff": item.published.isoformat(),
                 "queries_sent": got["outgoing"],
+                "citation_lookups": got["citation_lookups"],
+                "citation_seeds_refused": dating.seeds_refused,
                 "query_errors": got["errors"],
                 "source_errors": got["source_errors"],
                 "retrieved": len(got["works"]),
@@ -514,12 +638,14 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
         {
             "literature": lit.describe(),
             "retrieval": {
+                "lookup": "orange_core.explore.pipelines.verify_literature(card)",
                 "queries": "orange_core.explore.pipelines.verify_queries(card)",
                 "metered_searches": adapters.METERED_SEARCHES,
                 "per_query": FRESH_PER_QUERY,
                 "pool": FRESH_POOL,
                 "shown": adapters.VERIFY_WORKS,
                 "cutoff": "strictly before the item's 'published' date",
+                "citation_seeds": "only works known to be published before the cutoff, never the source",
                 "dating": "year, arXiv id month, OpenAlex publication_date, Crossref posted/published "
                 "dates and DOI registration date",
                 "max_undated_share": MAX_UNDATED_SHARE,
@@ -529,6 +655,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
     )
     if ctx.runtime == "real" and lit.mode == "replay":
         result.notes.append(OFFLINE_CRITIC_NOTE)
+    result.notes.extend(lit.notes())
     result = finish(result, ctx, watch)
     if result.status == "ok" and undated_share is not None and undated_share > MAX_UNDATED_SHARE:
         result.status = "error"

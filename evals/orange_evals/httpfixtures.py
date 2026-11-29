@@ -17,13 +17,18 @@ The key is the method plus the URL with its query parameters sorted; secret / co
 (``api_key``, ``mailto``, ``email``) are never part of a key or a fixture. Response bodies are
 sanitised before they are written: abstracts (Crossref ``abstract``, OpenAlex
 ``abstract_inverted_index``, arXiv ``<summary>``) and Crossref reference lists are removed — the
-citation gate and the retrieval ranking do not read them, and the repository must not carry
-publisher abstracts (see ``evals/README.md``, provenance and licences).
+repository must not carry publisher abstracts (see ``evals/README.md``, provenance and licences). The
+citation gate does not read them; the novelty lookup's local re-ranking does, so an offline replay
+ranks without it (retrieval order) and its recall can differ from a live run's (``evals/README.md``).
+``sanitize=False`` keeps them, for scratch recordings outside the repository only (the novelty
+diagnosis, ``evals/diagnose_novelty.py``); :meth:`FixtureStore.sanitized` turns such a recording into a
+committable fixture.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from collections.abc import Iterable
@@ -182,6 +187,17 @@ class FixtureStore:
     def synthetic_keys(self) -> list[str]:
         return sorted(k for k, ex in self.exchanges.items() if ex.synthetic)
 
+    def digest(self) -> str:
+        """Content digest of the exchanges (key, status, content type, body; not the header): two
+        replays are comparable only when they replay the same recording (``gates.compare_to_baseline``)."""
+        h = hashlib.sha256()
+        for key in sorted(self.exchanges):
+            ex = self.exchanges[key]
+            h.update(f"{key}\n{ex.status}\n{ex.content_type}\n{int(ex.synthetic)}\n".encode())
+            h.update(ex.content)
+            h.update(b"\n")
+        return h.hexdigest()[:16]
+
     def save(self, *, header: dict[str, Any] | None = None) -> Path:
         head = {"record": "header", **(header or self.header)}
         head.setdefault("recorded", datetime.now(UTC).replace(microsecond=0).isoformat())
@@ -197,6 +213,21 @@ class FixtureStore:
     def merge(self, others: Iterable[Exchange]) -> None:
         for ex in others:
             self.add(ex)
+
+    def sanitized(self, path: Path, *, keys: Iterable[str] | None = None, note: str = "") -> FixtureStore:
+        """A copy of this store's exchanges (or of ``keys``) sanitised exactly like a recording
+        (:func:`sanitize_body`) — for turning a raw scratch recording (``sanitize=False``, kept outside
+        the repository) into a committable fixture. Every exchange stays a recorded one."""
+        wanted = set(self.exchanges) if keys is None else set(keys) & set(self.exchanges)
+        out = FixtureStore(path=path, header=dict(self.header))
+        if note:
+            out.header["note"] = note
+        for key in sorted(wanted):
+            ex = self.exchanges[key]
+            content = ex.content if ex.content_type == TRANSPORT_ERROR else sanitize_body(ex.content, ex.content_type)
+            out.add(Exchange(key=ex.key, status=ex.status, content_type=ex.content_type, content=content,
+                             synthetic=ex.synthetic))
+        return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -251,10 +282,16 @@ class RecordingTransport(httpx.AsyncBaseTransport):
     run with zero retries, so a request that finally failed live (429 after retries, a timeout) fails
     the same way offline. Transport failures are stored with :data:`TRANSPORT_ERROR`."""
 
-    def __init__(self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(
+        self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None, *, sanitize: bool = True
+    ) -> None:
         self.store = store
         self.inner = inner or httpx.AsyncHTTPTransport(retries=0)
         self.recorded: list[str] = []
+        self.sanitize = sanitize
+        """``False`` keeps abstracts — only for scratch recordings outside the repository (the novelty
+        diagnosis measures the live ranking, which reads abstracts); committed fixtures are always
+        sanitised (``tests/test_httpfixtures.py``)."""
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         key = request_key(request.method, request.url)
@@ -282,7 +319,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
                 + (b" anubis" if wall else b"")
                 + b"</html>"
             )
-        else:
+        elif self.sanitize:
             content = sanitize_body(content, ctype)
         self.store.add(Exchange(key=key, status=status, content_type=ctype, content=content))
         self.recorded.append(key)
@@ -303,17 +340,25 @@ class RecordMissingTransport(RecordingTransport):
 
     For a run that adds a few new requests (a new lookup in a runner, a changed query) without
     re-sending everything else, e.g. the dblp keyword searches that cost ~2 minutes each. The
-    recorded exchanges stay as they were; the new ones are listed in ``recorded``."""
+    recorded exchanges stay as they were; the new ones are listed in ``recorded``. A 429 (rate limit,
+    OpenAlex's daily credits) is passed on but **not added**: it is no answer, only a gap the next
+    ``--record-missing`` run fills (a full ``--record`` keeps it, so a replay fails the same way)."""
 
-    def __init__(self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None) -> None:
-        super().__init__(store, inner)
+    def __init__(
+        self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None, *, sanitize: bool = True
+    ) -> None:
+        super().__init__(store, inner, sanitize=sanitize)
         self.served: list[str] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         key = request_key(request.method, request.url)
         ex = self.store.exchanges.get(key)
         if ex is None or key in self.recorded:
-            return await super().handle_async_request(request)
+            response = await super().handle_async_request(request)
+            if response.status_code == 429 and ex is None:
+                self.store.exchanges.pop(key, None)
+                self.recorded = [k for k in self.recorded if k != key]
+            return response
         self.served.append(key)
         if ex.content_type == TRANSPORT_ERROR:
             raise httpx.ReadTimeout(

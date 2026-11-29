@@ -251,7 +251,7 @@ orange model set --app venue_assessor      dashscope:qwen-max
 | `orchestrator` | Web 对话页的主 agent | 强推理模型 |
 | `direction_clarifier` | 澄清清单、领域扫描综述 | 强推理模型 |
 | `explorer` | 生成想法卡（三个视角并行） | 中档、便宜的模型 |
-| `literature_scout` | 文献相关的辅助判断 | 长上下文、便宜的模型 |
+| `literature_scout` | 文献相关的辅助工作，例如为你添加的研究点拟定检索关键词（见第 8 节） | 长上下文、便宜的模型 |
 | `novelty_critic` | 对照检索结果判断新颖性 | 最好和 explorer 不是同一家族 |
 | `judge` | 评审团打分、推理验证 | **至少 3 个模型、至少 2 个家族**（见下） |
 | `venue_assessor` | 对照目标期刊画像评估 | 强推理模型 |
@@ -429,6 +429,15 @@ orange point restore P0009
 - 你添加的点：`points.verify_mode = "auto"`（默认）时立即进入验证队列，`manual` 时等你执行 `point verify`。
   假设或方法为空时，Orange 会先补全卡片；缺少关键信息时，只会就这个点提问，不会阻塞其他点。
   回答后，如果没有探索在运行，Orange 会自动为这个点开始一次验证。
+- **Orange 怎样查找已有工作。** 它只把简短的关键词查询发给 OpenAlex、Crossref 和 arXiv，不会发送你写的句子：
+  先从标题、问题、方法和声称的增量里挑关键词，组成几条各含 4 个词的查询；再加一条查询，只要论文含有其中最重要的
+  10 个关键词中的任意一个就会返回。然后沿着 OpenAlex 的引用关系查看排名靠前的论文引用了谁、又被谁引用
+  （只发送论文的公开编号）。最后在你的电脑上，用整张研究点卡片给所有结果重新排序。没有摘要的论文没法这样比较：
+  如果标题里包含某条查询的全部关键词，它保留原来的位置，否则排在有摘要的论文后面，新颖性检查可能会漏掉它。
+  agent 生成的点还会用探索者自己写的查询。你添加的点会先请 `literature_scout` 模型按领域里的常用说法给出 2–4 条关键词查询（一次便宜的模型调用；
+  模型能看到卡片，和 Orange 用到的其他模型一样，文献服务只收到这些关键词）。这些查询会记作该点的检索查询
+  （见 `evidence.md` 的来源部分），下次验证直接复用。不需要时可以用
+  `orange config set literature.query_expansion false` 关闭；没有给 `literature_scout` 指定模型时会自动跳过。
 - 已有结论（已验证、低于标准、已否决）的点被标记为“~ 需要重新检查”（方向变了，或者你改过 point.md 并 `point sync`）后，
   可以再用 `orange point verify` 重新验证；没有变化的结论不会重复验证。
 - agent 生成但没通过门槛的点会归档成“负面记忆”，附上原因，以后不会再被提出来。
@@ -535,7 +544,8 @@ orange config set --app locale.ui_locale zh-CN
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
 | `venues.save_threshold` | `borderline` 或 `meets` |
-| `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容 |
+| `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容。设为 `full` 时，新颖性检查还会把卡片的标题、问题和方法发给 OpenAlex 做语义检索 |
+| `literature.query_expansion` | `true`（默认）/ `false`：是否让 `literature_scout` 为你添加的研究点建议检索关键词 |
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
