@@ -1,7 +1,8 @@
 # Novelty-prior retrieval: diagnosis, changes and measurements (M0 P0-1 item 1)
 
-Status of 2026-11-29 (orange-core 0.1.0 + this change and its review fixes, section 7; measured
-2026-11-28/29). Plan references: §5.5 (novelty check),
+Status of 2026-11-29 (orange-core 0.1.0 + this change and its review fixes, section 7, and the abstract
+profiles that let the offline gate replay the live ranking, section 8; measured 2026-11-28/29). Plan
+references: §5.5 (novelty check),
 §5.8 (保密模式: only keywords leave the machine), §5.14 (eval gates), M0 P0-1 ① (10 published ideas →
 find ≥ 8 with the right paper).
 
@@ -41,8 +42,9 @@ by someone who has not seen the heuristics is still needed before recall@10 can 
   replay transports (`sanitize=False`); a 429, 5xx or timeout is not recorded, so a later run fetches
   it again. A replay of such a recording gives the live result exactly (checked: the numbers of
   section 4 reproduce offline from them with 0 fixture misses, except np-02 after the review fixes,
-  section 4.1). The committed fixtures are sanitised copies (`FixtureStore.sanitized`, section 4.4).
-  They are kept outside the repository (they hold publisher abstracts), in
+  section 4.1). The committed fixtures are sanitised copies (`FixtureStore.sanitized`, section 4.4;
+  since section 8 each abstract is replaced by its profile, so their replay is the live ranking too).
+  The raw recordings are kept outside the repository (they hold publisher abstracts), in
   `../Orange-agent-eval-recordings/novelty-2026-11-29/` next to the maintainer's checkout, with a
   `SHA256SUMS` file; anyone else can check the numbers only with a new live run (section 6):
 
@@ -139,7 +141,7 @@ explore card screen (`<tag>:lit:<i>`) and the novelty evals alike.
 | **Any-term query** (`queries.any_query`, sent first): the card's 10 strongest terms *among those the normal queries send*, as one `match="any"` search — OpenAlex `t1 OR t2 …` (boolean search), arXiv `all:"t1" OR …`, Crossref (always relevance-ranked); 50 works per source | 1, 2: a paper that words one term differently still shares most of them; the services' relevance order ranks it | no new keyword (`test_the_any_term_query_only_uses_words_the_normal_queries_send`) |
 | **Deeper lists**: 20 instead of 10 works per normal query and free source (`CARD_PER_QUERY`); OpenAlex keyword searches stay at 30 | 3 | nothing new (a request costs the same) |
 | **Citation graph** (`LiteratureService.citation_neighbours`): for the first 5 works of the (locally ordered) ranking, their references (free singleton lookups); the records of works ≥ 2 of them cite (1 list call, at most 50, most shared first); works citing both of two of the first three (`cites:A,cites:B`, 2 list calls, most cited first) | 1, 2, 5: the earlier work the best hits build on, and later work on the same topic | public work ids (`W…`, DOI, arXiv id) of retrieved works; ≤ 3 credits (`test_citation_neighbours_send_identifiers_only`) |
-| **Local ordering** (`literature.rerank`): Okapi BM25 (k1 1.2, b 0.75, not tuned) of each record's title (×2), abstract and topics against the whole card (title ×3, method and claimed delta ×2, problem and hypothesis ×1, adjacent-word phrases, generic research words ⅓, IDF from the pool); records with an abstract are ordered by it. A record without one keeps its retrieval place when its title contains every key term of one of the all-terms queries (`rerank.title_covers`, ≥ 3 terms: a precise title match); the others follow the readable records in retrieval order (section 7) | 4: the services saw ≤ 12 keywords, the card has ~200 words | nothing (on this machine) |
+| **Local ordering** (`literature.rerank`): Okapi BM25 (k1 1.2, b 0.75, not tuned) of each record's title (×2), abstract and topics against the whole card (title ×3, method and claimed delta ×2, problem and hypothesis ×1, adjacent-word phrases, generic research words ⅓, IDF from the pool); records with an abstract are ordered by it. The abstract is read only through its term profile (length, word count, term counts; section 8), so a fixture can store the profile instead of the text. A record without one keeps its retrieval place when its title contains every key term of one of the all-terms queries (`rerank.title_covers`, ≥ 3 terms: a precise title match); the others follow the readable records in retrieval order (section 7) | 4: the services saw ≤ 12 keywords, the card has ~200 words | nothing (on this machine) |
 | **First answers** only of all-terms lists keep their priority in the retrieval fusion; any-term, semantic and citation lists add candidates | retrieval order (used offline and for records without abstract) | – |
 | **Search-term expansion** (`literature_scout.search_terms`, verify step `<tag>:terms`): for a point without search queries, the literature-scout model proposes 2–4 keyword queries in the field's vocabulary (acronyms and their expansions, method and task names); each reduced to ≤ 5 keywords and used where an explorer's queries go, then kept as the point's `provenance.search_queries`. Demo stand-in in `explore/demo.py`; `[literature] query_expansion` (default on); skipped when the role has no model; decided in the `verify:settings` step, so older runs replay with their old step sequence | 1 (vocabulary): the model knows the field's terms | only the keywords (the model is a configured LLM provider and sees the card like every model call) |
 | **`external_search = "full"` only**: one OpenAlex semantic search of the card's title, problem and method (50 works, 10 credits) | option A, for comparison | the card text — only in that non-default mode |
@@ -179,12 +181,15 @@ fixes except hn-03 (33 → 34, `full` 52 → 54, Crossref + arXiv 25 → 28), wh
 abstract that keeps its place moved down by one or more. **np-02** is the one replay with misses: a
 work without an abstract that now keeps its place (rank 3) became a citation seed, and its reference
 lookup (free) and the co-referenced list call (1 credit) are not in the recording (no OpenAlex credits
-were left on 2026-11-29); its rank 2 is measured without that list. Per item (all services):
+were left on 2026-11-29); its rank 2 is measured without that list. (The free reference lookup was
+added to the committed fixture on 2026-11-29 at 05:33 UTC, section 8; with it the seed counts, so the
+complete lookup needs two list calls — the co-referenced list and one co-citing pair, 2 credits — which
+are declared there as not recorded.) Per item (all services):
 
 | item | any-term query (sent first) | rank now, keywords_only | found now by (rank in that list) | pool | rank now, Crossref + arXiv only | rank now, `full` |
 |---|---|---|---|---|---|---|
 | np-01 | `attention language subtractive cancel noise softmax decoder-only two-map split query` | 1 | arxiv 2 | 252 | 1 | 1 |
-| np-02 | `autoregressive image token maps generation predicts coarse diffusion multi-scale vector-quantized` | 2 | crossref any 46, arxiv 10 | 295 | 2 | 2 |
+| np-02 | `autoregressive image token maps generation predicts coarse diffusion multi-scale vector-quantized` | 2 | crossref any 46, arxiv 10 | 266 (2 lists missing) | 2 | 2 |
 | np-03 | `transformers layernorm tanh replacing learnable element-wise squashing layers input-output normalization` | 1 | openalex any 4, arxiv any 2, crossref 12, arxiv 1, arxiv 4 | 252 | 1 | 1 |
 | np-04 | `reasoning minimal fine-tuning decoding-time control length filter pool questions difficulty` | 1 | co-referenced 1 | 327 | – | 1 |
 | np-05 | `language masked diffusion scratch autoregression instruction pre-train mask predictor tokens` | 1 | openalex 2, arxiv 11 | 367 | 1 | 1 |
@@ -200,7 +205,8 @@ were left on 2026-11-29); its rank 2 is measured without that list. Per item (al
 | hn-05 | `crystal structures diffusion properties generative periodic steered target materials space` | 1 | openalex any 42 | 360 | – | 1 |
 
 `found now by`: the lists that contained the source (`co-referenced`: cited by ≥ 2 of the first
-five hits); `pool`: merged works before the cut to 15. Five of the 15 sources (np-04, np-06, np-09,
+five hits); `pool`: merged works before the cut to 15 (np-02: 295 before the review fixes, when its
+replay had no misses; the table said 295 until 2026-11-29 although the replay after the fixes gives 266). Five of the 15 sources (np-04, np-06, np-09,
 np-10, hn-01) were found **only** through the citation graph, and the local ordering then put them
 first.
 
@@ -273,12 +279,16 @@ answers them as unavailable, and the report says so in a note; an undeclared mis
 --record-missing` (6 credits), which also clears the declaration. The novelty-prior fixture is
 unchanged by the review fixes (its replay has 0 misses).
 
-| offline (`evals/run.py all --runtime demo --offline`) | main (2026-11-28 fixtures, no OpenAlex) | this change (2026-11-29 fixtures) |
-|---|---|---|
-| novelty-prior `recall_at_10` | 0.3 (3/10, `evals/README.md`) → fail | **0.2** (2/10: np-03 rank 1, np-08 rank 4) → fail |
-| novelty-fresh `false_refutation_rate` (demo critic, plumbing only) | 0.0 → info | 0.0 → info; undated share 0.014 (2 works; main 0.007) |
+**Superseded by section 8** (abstract profiles): the novelty-prior fixture was rebuilt from the raw
+recording with each abstract replaced by its profile, and its offline replay now gives the live ranking
+(recall@10 **1.0**, every rank as live). The table and the paragraph below describe the state before.
 
-The offline number is **not** the live one: without abstracts the local ordering cannot act, so a
+| offline (`evals/run.py all --runtime demo --offline`) | main (2026-11-28 fixtures, no OpenAlex) | review fixes (2026-11-29 fixtures, no profiles) | section 8 (abstract profiles) |
+|---|---|---|---|
+| novelty-prior `recall_at_10` | 0.3 (3/10, `evals/README.md`) → fail | 0.2 (2/10: np-03 rank 1, np-08 rank 4) → fail | **1.0** (10/10, the live ranks) → pass |
+| novelty-fresh `false_refutation_rate` (demo critic, plumbing only) | 0.0 → info | 0.0 → info; undated share 0.014 (2 works; main 0.007) | unchanged (fixture without profiles, section 8.4) |
+
+Before section 8 the offline number was **not** the live one: without abstracts the local ordering cannot act, so a
 replay measures the retrieval order (and expands the citation graph from other seeds). It is a
 regression check of the retrieval plumbing, not of recall. It went from 0.3 to 0.2 although live
 recall went from 0.2 to 1.0, because the old fixtures lacked OpenAlex: the 0.1.0 code on a recording
@@ -382,6 +392,16 @@ uv run python evals/diagnose_novelty.py novelty-prior --raw-dir /tmp/novelty-raw
 uv run python evals/run.py novelty-prior novelty-fresh --offline
 ```
 
+Abstract profiles (section 8): check that a sanitised copy of a raw recording replays its ranking, and
+rebuild a committed fixture from a raw recording (both without network):
+
+```bash
+uv run python evals/replay_equivalence.py novelty-prior --raw-dir $R/raw              # exit 0: identical
+uv run python evals/replay_equivalence.py novelty-prior --raw-dir $R/raw --no-profiles  # the old rules
+uv run python evals/rebuild_fixture.py novelty-prior --raw-dir $R/raw
+uv run python evals/rebuild_fixture.py citation-fake       # re-apply the current rules to a committed one
+```
+
 A live run of both variants with `--deep` costs about 43 OpenAlex credits per item (both variants'
 searches and the deep phase's lookups); plan recordings for after 00:00 UTC, when the keyless budget
 resets.
@@ -412,9 +432,11 @@ An independent review of this change found seven problems. What was done about e
    seed filter on the shared lookup (section 4.5). The false-refutation rate with a real critic is
    still not measured (no provider here), for either retrieval.
 5. **The offline gate does not reflect the new retrieval** (the fixtures carry no abstracts, so the
-   local ordering cannot act in a replay). Not solved in the fixtures: keeping arXiv `<summary>` text
-   (arXiv's metadata licence may allow it) is a maintainer decision, and a hashed term vector in place
-   of the abstract would put fixture-specific code into the ranking. Instead
+   local ordering cannot act in a replay). *Solved later the same day for novelty-prior by abstract
+   profiles (section 8), without fixture-specific code in the ranking: the ordering reads every abstract
+   through its profile, live as in a replay.* At the time: not solved in the fixtures: keeping arXiv
+   `<summary>` text (arXiv's metadata licence may allow it) is a maintainer decision, and a hashed term
+   vector in place of the abstract would put fixture-specific code into the ranking. Instead
    `tests/literature/test_novelty_lookup_end_to_end.py` runs the verify lookup offline through the
    real service and OpenAlex connector over an invented corpus with abstracts (licence-clean): the
    any-term query, the citation stage, the local ordering and a precise title match without abstract
@@ -435,3 +457,176 @@ novelty-fresh fixture ran its last three items without their OpenAlex searches a
 for seeds a replay never picks (pruned again). Fixed: under `--record-missing` the fixture answers
 first and only OpenAlex's own 429 stops a live request, and a 429 is never added to a fixture
 (`tests/test_httpfixtures.py`).
+
+## 8. Abstract profiles: the offline gate replays the live ranking (2026-11-29)
+
+Follow-up of review item 5 (section 7): the committed fixtures carried no abstracts, so the local BM25
+ordering, which does the work live, could not act in an offline replay (offline recall@10 0.2, live
+1.0 on the gold set), and the citation stage of a replay expanded from other seeds than the live run.
+
+### 8.1 What the ordering reads of an abstract
+
+BM25 (`literature.rerank.score_works`) needs of a work's abstract only its length in terms (unigrams
+plus adjacent pairs), how often each **card** term occurs in it (the card's unigrams and its own
+adjacent-word pairs), and whether it has at least `MIN_ABSTRACT_WORDS` (20) words.
+`orange_core.literature.terms.AbstractProfile` is exactly that, and the ordering now reads every abstract
+only through it (`Work.text_profile`): built on this machine from `Work.abstract` when the record has
+the text, or taken from `Work.abstract_profile` when the record carries a stored profile instead — which
+no literature service sends; Orange's sanitised fixtures do. **One code path**: connectors → `Work` →
+`score_works` / `has_abstract` / `merge_works` (the abstract, text or profile, of the first record by
+source priority that has one) for the pipeline and the evals alike. The tokeniser moved to `terms.py`
+(`text_terms`, `with_pairs`), and a score is the exactly rounded sum (`math.fsum`) of its terms'
+contributions, so the order in which a document's terms are stored cannot change it. The refactor
+changes no live ranking: the 56 item replays of the raw recordings below (15 863 ranked works) give the
+same complete ranking with the code before and after it (compared against a dump made before the
+change).
+
+### 8.2 What a fixture stores, and why not more
+
+In place of each abstract (OpenAlex `abstract_inverted_index` → `null`, Crossref `abstract` removed,
+arXiv `<summary>` emptied) the sanitiser (`evals/orange_evals/httpfixtures.py`, `ProfileSpec`) writes
+`orange_abstract_profile = {v, salt, words, length, counts}` (an `<orange:orange_abstract_profile>`
+element in an Atom entry), computed from the text exactly as the connector would read it:
+
+* `counts` keeps only the terms of the set's cards (`pipelines.idea_vocabulary`, the terms the
+  ordering of those cards can match; novelty-prior: 1 304 terms), each key the first 48 bits of a
+  BLAKE2b hash keyed with the fixture's salt (one random salt per fixture; the header holds it and the
+  hashed vocabulary, so a replay can tell whether a card is covered);
+* `words` and `length` are counts.
+
+So a fixture holds no abstract text, no word of an abstract that is not a card term (the cards are in
+the repository already), no word order, and no adjacent-word pair except the cards' own phrases. A
+reader who knows a card term can tell how often an abstract contains it — what the ordering needs —
+and nothing else of the abstract. The rebuilt novelty-prior fixture has 2 391 profiles with 28.5 keys on
+average (at most 110).
+
+The salt is public (it travels in the header), so the hashing does not hide a term from anyone who
+guesses it: what protects the abstracts is the restriction to card terms alone. That restriction is
+therefore enforced, not only followed (review of 2026-11-29): `tests/test_httpfixtures.py` checks that
+every profile key is in the header vocabulary **and** that the header vocabulary holds the hashes of the
+set's current card terms and nothing else, so a fixture built with a wider vocabulary (a dictionary
+would store the bag of words of every abstract) fails the suite (a negative test shows it does), and a
+`ProfileSpec` refuses to exist without a vocabulary. Re-sanitising a fixture (`evals/rebuild_fixture.py
+<set>`) drops the keys of terms the cards no longer have and, under a new salt, re-hashes the kept
+ones from the vocabulary (no text needed); it cannot add the counts of a term a card gained, so the
+header then names only the terms every profile keeps and the replay reports the rest as uncovered.
+An exchange recorded before its fixture had profiles carries `"no_abstract_profiles": true`, and the
+header's `incomplete` is derived from those marks (set while such an exchange is in the fixture,
+cleared when the last one is recorded again or pruned) instead of being written once and never cleared.
+
+Not adopted: **unigram counts of every word of the abstract** under a salted hash (the example the
+task gave). (1) They are not sufficient: the ordering also scores the card's phrases in the abstract,
+and dropping abstract pairs changes the live ranking — replaying the raw recordings that way gave gold
+7/10 and the reviewer's cards 3/5, but with 35 and 13 fixture misses (the citation stage expands from
+other seeds whose lookups were never recorded), so that ranker could not even be measured without new
+live recordings. (2) A replay must hash the card's terms, so the salt travels with the fixture; hashing
+a dictionary under it would recover the bag of words of every publisher abstract. Restricting the
+profile to the cards' terms removes both problems.
+
+**Contact data.** The 2026-11-29 fixtures held e-mail addresses in free-text affiliations — strings with
+an address: novelty-prior 137, novelty-fresh 51, citation-fake 44 (OpenAlex `raw_affiliation_strings`
+and `affiliations`, Crossref `author.affiliation`, and one Crossref author `name`). The sanitiser now
+drops free-text affiliations (no connector reads them; arXiv `<arxiv:affiliation>` too) and replaces any
+e-mail address left in a body with `[e-mail removed]`. `tests/test_httpfixtures.py` checks every
+committed fixture: no e-mail address anywhere, no affiliation field, no abstract text, every profile
+valid, under the fixture's salt and with keys only from its vocabulary, and the vocabulary covering the
+set's current cards.
+
+### 8.3 The replayed rankings equal the live rankings
+
+`evals/replay_equivalence.py` replays every item of a raw recording (abstracts kept: its replay is the
+live ranking) and of a copy sanitised like a committed fixture, through the verify pipeline's lookup
+(limit 1000: the whole merged pool), and compares the complete ranking and the sequence of requests.
+On every recorded run of 2026-11-28/29 (no network):
+
+| raw recording | sources | items | identical complete rankings | identical requests | works compared | recall@10 live / replay |
+|---|---|---|---|---|---|---|
+| gold, `keywords_only` | all | 10 | **10/10** | 10/10 | 2 971 | 10/10 / 10/10 |
+| gold, `full` | all | 10 | **10/10** | 10/10 | 3 348 | 10/10 / 10/10 |
+| gold, `keywords_only` | Crossref + arXiv | 10 | **10/10** | 10/10 | 2 158 | 6/10 / 6/10 |
+| reviewer's cards, `keywords_only` | all | 5 | **5/5** | 5/5 | 1 720 | 4/5 / 4/5 |
+| reviewer's cards, `full` | all | 5 | **5/5** | 5/5 | 1 897 | 4/5 / 4/5 |
+| reviewer's cards, `keywords_only` | Crossref + arXiv | 5 | **5/5** | 5/5 | 1 285 | 2/5 / 2/5 |
+| post-freeze cards, `keywords_only` | Crossref + arXiv | 6 | **6/6** | 6/6 | 1 510 | 5/6 / 5/6 |
+| novelty-fresh (diagnosis lookup, no cutoff) | Crossref + arXiv | 5 | **5/5** | 5/5 | 974 | – |
+| **total** | | **56** | **56/56** | 56/56 | 15 863 | |
+| gold, `keywords_only`, `--no-profiles` (the old rules) | all | 10 | 0/10 | 0/10 | 2 971 | 10/10 / 2/10 |
+| gold, `full`, `--no-profiles` | all | 10 | 0/10 | 0/10 | 3 348 | 10/10 / 2/10 |
+| reviewer's cards, `keywords_only`, `--no-profiles` | all | 5 | 0/5 | 0/5 | 1 720 | 4/5 / 0/5 |
+
+Misses of the raw recordings are the same on both sides (np-02's 2; 7 arXiv requests of the
+novelty-fresh recording, made before the review fixes changed its queries). `tests/test_replay_check.py`
+repeats the check on an invented corpus in the fast suite (identical with profiles, different without),
+and `tests/test_httpfixtures.py` checks per connector that a profile ranks exactly like its text.
+
+Checked again by the independent review of 2026-11-29 (all offline, with the code of this branch):
+
+* the table above, rerun: the same 56/56 and 0/10 rows, every source rank as in section 4.1;
+* **the committed fixture itself** (not a fresh sanitised copy) against the raw recording, gold
+  `keywords_only`: 10/10 identical complete rankings. np-02 is identical too although the two replays
+  miss different requests (the raw one: the free reference lookup of W7128428101 and the co-referenced
+  list; the committed one: the co-referenced list and the co-citing pair with W7128428101); the
+  co-citing pair the raw run sent instead returned 0 works (`meta.count` 0), so neither side's
+  missing lists changed anything measurable here, and neither is the complete live lookup of np-02;
+* **the code before and after the refactor of section 8.1**: the main branch's `orange_core` and
+  `orange_evals` (exported with `git archive`) and this branch's, on the 56 raw-recording replays:
+  56/56 identical complete rankings (15 863 works) and identical request sets — so the refactor
+  changed no live ranking, checked independently of the dump made before the change.
+
+### 8.4 Fixtures and offline numbers
+
+* **novelty-prior** — rebuilt from the raw recording (`evals/rebuild_fixture.py novelty-prior --raw-dir
+  …`: 484 raw exchanges, pruned to the 222 an offline run serves; 15.2 MB, 11.8 MB before). The free
+  reference lookup of np-02's third seed (W7128428101) was then recorded live with `evals/run.py
+  novelty-prior --record-missing` (2026-11-29 05:33 UTC; OpenAlex answered it, and answered the
+  1-credit co-referenced list call with 429, which is not recorded). With that seed resolved, the
+  complete lookup of np-02 needs two list calls (the co-referenced list and one co-citing pair with
+  that seed, 2 credits); both are declared `not_recorded`, and the co-citing list of the pair the raw
+  run used instead is no longer asked for (pruned: 222 exchanges, 221 of them from the raw recording).
+  Offline: recall@10 **1.0**, every rank equal to the live one, and the complete ranking of every item
+  equal to the replay of the raw recording (section 8.3). np-02's rank 2 is a rank without its
+  co-referenced list on both sides; the live run missed it too (and the free reference lookup that the
+  fixture now has), so its complete live lookup has never been measured.
+* **novelty-fresh** — **not** given profiles. Its OpenAlex searches and list calls were recorded
+  sanitised on 2026-11-29 (its raw recording holds only Crossref, arXiv and free OpenAlex singletons), so
+  their abstracts were never kept; only the Crossref / arXiv part could get profiles from the raw
+  recording. Tried: such a mixed fixture orders works neither like the live run nor like before, its
+  citation stage expands from other seeds, and its replay then misses 23 requests (12 free OpenAlex
+  singletons, 10 OpenAlex list calls, 1 Crossref lookup). So it was only re-sanitised for contact data
+  (154 exchanges, 6 declared misses as before; every item of its offline report identical), and its
+  report notes that this replay cannot order by abstracts. It needs a new recording after a credit
+  reset: `uv run python evals/run.py novelty-fresh --record` (about 115 credits) writes profiles at
+  recording time.
+* **citation-fake** — re-sanitised for contact data (no cards, so no profiles; 253 exchanges, every one
+  of the 95 items of its offline report identical).
+
+**OpenAlex credits** (task step 2): checked on 2026-11-29 at 05:10 and 05:30 UTC with a free singleton
+request (no contact address, no key): `x-ratelimit-remaining: 0` of 1 000, `x-ratelimit-reset: 67804`
+s, i.e. 00:00 UTC on 2026-11-30 — the day's credits had been used for the measurements of sections 4
+and 7. So no list call could be recorded: novelty-fresh's 6 and np-02's 2 stay declared. Checked once
+more by the review at 05:53 UTC (same request, no contact data): `x-ratelimit-remaining: 0`,
+`x-ratelimit-credits-used: 0`, `x-ratelimit-reset: 65183` s — still none. After the
+reset: `uv run python evals/run.py novelty-prior --record-missing` (2 credits) and
+`uv run python evals/run.py novelty-fresh --record` (about 115 credits; or `--record-missing`, 6
+credits, which profiles only the 6 new exchanges: every older one is marked `no_abstract_profiles`, so
+the report keeps saying that the profiles are incomplete). After a `--record`, prune the exchanges the
+new run no longer asks for with `uv run python evals/rebuild_fixture.py novelty-fresh`; the
+`incomplete` mark goes away once no unprofiled exchange is left.
+
+| offline (`evals/run.py all --runtime demo --offline`) | before (2026-11-29 fixtures, no profiles) | after (this section) |
+|---|---|---|
+| novelty-prior `recall_at_10` | 0.2 (2/10) → fail | **1.0** (10/10; ranks 1, 2, 1, 1, 1, 1, 2, 2, 1, 2 = live) → pass |
+| novelty-prior fixture misses | 0 | 2, both declared (np-02's list calls, no credits) |
+| novelty-fresh `false_refutation_rate` (demo critic) | 0.0 → info; 11 dropped after the cutoff, 2 undated (0.0138) | identical; 6 declared misses; note: no profiles |
+| citation-fake detection / false reject | 1.0 / 0.0 → pass | identical (all 95 items) |
+
+The regression comparison against the summary before this change (`--baseline`) finds no regression;
+in CI the comparison with main shows novelty-prior 0.2 → 1.0.
+
+What this does not change: the critic still sees no abstract offline (titles and venues), so offline
+LLM runs of the novelty sets stay unrepresentative (`OFFLINE_CRITIC_NOTE`); a profile is exact only for
+the cards it was built for (a changed card shows as `abstract_profile_uncovered_terms` > 0 in the
+report, with a note, and fails the fixture test); a change of the tokeniser must bump
+`terms.PROFILE_VERSION` (stored profiles of another version are ignored, so their works count as records
+without abstract until the fixture is rebuilt). No privacy default changed: profiles exist only in eval
+fixtures; the pipeline builds them from the text on this machine and never stores or sends one.

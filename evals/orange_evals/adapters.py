@@ -26,6 +26,7 @@ __all__ = [
     "VERIFY_WORKS",
     "card_text",
     "constraints_text",
+    "idea_vocabulary",
     "n_anchors",
     "sanitize_screen",
     "uses_fallback",
@@ -134,6 +135,16 @@ def verify_queries(card: dict[str, Any]) -> list[str]:
             claimed_delta=card.get("claimed_delta"),
         ).queries
     )
+
+
+def idea_vocabulary(card: dict[str, Any]) -> frozenset[str]:
+    """Every term the verify lookup's local ordering of ``card`` can match: what the abstract profiles of
+    a novelty fixture keep (``httpfixtures.ProfileSpec``). No local copy: without it a fixture cannot
+    be built that replays the ordering, so a missing helper fails loudly."""
+    fn = _get("idea_vocabulary")
+    if fn is None:
+        raise RuntimeError("orange_core.explore.pipelines.idea_vocabulary is missing")
+    return frozenset(fn(card))
 
 
 async def verify_literature(

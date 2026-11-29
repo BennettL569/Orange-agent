@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from orange_core.literature.terms import term_key
 from orange_evals.httpfixtures import (
+    CONTACT_KEYS,
+    EMAIL_REDACTED,
     TRANSPORT_ERROR,
     Exchange,
     FixtureMiss,
     FixtureStore,
+    ProfileSpec,
     RecordingTransport,
     RecordMissingTransport,
     ReplayTransport,
@@ -40,6 +46,272 @@ def test_sanitize_strips_abstracts_and_references() -> None:
         == b"<feed><entry><title>X</title><summary></summary></entry></feed>"
     )
     assert sanitize_body(b"not json", "application/json") == b"not json"
+
+
+# --- abstract profiles and contact data (invented records, not gold items) ------------------
+
+CARD = {
+    "title": "Kelp canopy mapping from synthetic aperture radar backscatter",
+    "method": "Train a segmentation network on Sentinel-1 backscatter with labels from cloud-free Landsat scenes.",
+}
+ABSTRACT = (
+    "We map floating kelp canopies from Sentinel-1 synthetic aperture radar backscatter. A segmentation "
+    "network trained with Landsat labels separates kelp from open water; the confidential phrase "
+    "zebrafish lighthouse never occurs in the card, and kelp canopy maps follow the seasons."
+)
+PRIVATE_WORDS = ("zebrafish", "lighthouse", "confidential", "seasons")
+
+
+def _inverted(text: str) -> dict[str, list[int]]:
+    index: dict[str, list[int]] = {}
+    for pos, word in enumerate(text.split()):
+        index.setdefault(word, []).append(pos)
+    return index
+
+
+def _spec() -> ProfileSpec:
+    from orange_core.explore.pipelines import idea_vocabulary
+
+    return ProfileSpec(salt="00112233445566778899aabbccddeeff", vocabulary=idea_vocabulary(CARD))
+
+
+def _openalex_body() -> bytes:
+    rec = {
+        "id": "https://openalex.org/W1",
+        "doi": "https://doi.org/10.5555/w1",
+        "title": "Mapping kelp with radar",
+        "publication_year": 2021,
+        "abstract_inverted_index": _inverted(ABSTRACT),
+        "authorships": [
+            {
+                "author": {"display_name": "Ada Example", "orcid": None},
+                "raw_affiliation_strings": ["Dept. of Kelp, 1 Shore Rd, ada@example.org"],
+                "affiliations": [{"raw_affiliation_string": "Dept. of Kelp, ada@example.org"}],
+            }
+        ],
+        "referenced_works": ["https://openalex.org/W2"],
+    }
+    return json.dumps({"meta": {"count": 1}, "results": [rec]}).encode()
+
+
+def _crossref_body() -> bytes:
+    msg = {
+        "DOI": "10.5555/c1",
+        "title": ["Mapping kelp with radar"],
+        "abstract": f"<jats:title>Abstract</jats:title><jats:p>{ABSTRACT}</jats:p>",
+        "author": [{"given": "Ada", "family": "Example", "affiliation": [{"name": "Kelp Lab, ada@example.org"}]}],
+        "reference": [{"key": "r1", "unstructured": "Someone 2020"}],
+        "issued": {"date-parts": [[2021]]},
+        "type": "journal-article",
+    }
+    return json.dumps({"status": "ok", "message": {"items": [msg]}}).encode()
+
+
+def _atom_body() -> bytes:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom" '
+        'xmlns:arxiv="http://arxiv.org/schemas/atom"><entry><id>http://arxiv.org/abs/2101.00001v1</id>'
+        "<published>2021-01-01T00:00:00Z</published><title>Mapping kelp with radar</title>"
+        f"<summary>{ABSTRACT}\n</summary><author><name>Ada Example</name>"
+        "<arxiv:affiliation>Kelp Lab, ada@example.org</arxiv:affiliation></author>"
+        "<arxiv:comment>contact ada@example.org</arxiv:comment></entry></feed>"
+    ).encode()
+
+
+def _parse(body: bytes, kind: str) -> Any:
+    from orange_core.literature.sources.arxiv import parse_atom
+    from orange_core.literature.sources.crossref import work_from_crossref
+    from orange_core.literature.sources.openalex import work_from_openalex
+
+    if kind == "openalex":
+        return work_from_openalex(json.loads(body)["results"][0])
+    if kind == "crossref":
+        return work_from_crossref(json.loads(body)["message"]["items"][0])
+    return parse_atom(body.decode())[0][0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "ctype", "make"),
+    [
+        ("openalex", "application/json", _openalex_body),
+        ("crossref", "application/json; charset=utf-8", _crossref_body),
+        ("arxiv", "application/atom+xml; charset=utf-8", _atom_body),
+    ],
+)
+def test_an_abstract_becomes_a_profile_that_ranks_like_the_text(kind: str, ctype: str, make: Any) -> None:
+    from orange_core.literature.rerank import has_abstract, idea_terms, score_works
+    from orange_core.literature.terms import AbstractProfile, term_key
+
+    raw = make()
+    clean = sanitize_body(raw, ctype, profiles=_spec())
+    text = clean.decode()
+    # no text of the abstract, no contact data
+    for word in (*PRIVATE_WORDS, "floating", "ada@example.org", "Shore Rd"):
+        assert word not in text, (kind, word)
+    live, replay = _parse(raw, kind), _parse(clean, kind)
+    assert live.abstract and replay.abstract is None and replay.abstract_profile is not None
+    profile = replay.abstract_profile
+    # the profile keeps only card terms, hashed: no private word, no pair outside the card
+    for word in ("zebrafish", "lighthouse", "zebrafish lighthouse", "season", "open water"):
+        assert term_key(profile.salt, word) not in profile.counts, word
+    assert all(len(k) == 12 for k in profile.counts)
+    # ... and exactly what the ordering reads of the text: length, word count, every card term's count
+    full = AbstractProfile.from_text(live.abstract)
+    assert (profile.words, profile.length) == (full.words, full.length)
+    for term in idea_terms(CARD):
+        assert profile.count(term) == full.count(term), term
+    assert profile.count("kelp") == 3 and profile.count("kelp canopy") == 2
+    assert has_abstract(replay) is has_abstract(live) is True
+    other = live.model_copy(update={"ids": live.ids.model_copy(update={"doi": "10.5555/other"}), "abstract": ABSTRACT[:120]})
+    assert score_works([live, other], CARD) == score_works([replay, other], CARD)
+
+
+def test_contact_data_is_removed_without_profiles_too() -> None:
+    out = json.loads(sanitize_body(_openalex_body(), "application/json"))
+    authorship = out["results"][0]["authorships"][0]
+    assert set(authorship) == {"author"} and authorship["author"]["display_name"] == "Ada Example"
+    assert "orange_abstract_profile" not in out["results"][0]  # no spec: abstracts are only dropped
+    crossref = json.loads(sanitize_body(_crossref_body(), "application/json"))["message"]["items"][0]
+    assert crossref["author"] == [{"given": "Ada", "family": "Example"}] and "reference" not in crossref
+    atom = sanitize_body(_atom_body(), "application/atom+xml").decode()
+    assert "affiliation" not in atom and "ada@example.org" not in atom and EMAIL_REDACTED in atom
+    assert "<summary></summary>" in atom and "orange_abstract_profile" not in atom
+    text = json.dumps({"title": "Contact: first.last@uni-x.example.edu or x@y.org"})
+    assert json.loads(sanitize_body(text.encode(), "application/json"))["title"] == (
+        f"Contact: {EMAIL_REDACTED} or {EMAIL_REDACTED}"
+    )
+
+
+def test_sanitising_is_idempotent_and_keeps_existing_profiles(tmp_path: Path) -> None:
+    once = sanitize_body(_openalex_body(), "application/json", profiles=_spec())
+    assert sanitize_body(once, "application/json", profiles=_spec()) == once
+    assert sanitize_body(once, "application/json") == once
+    atom = sanitize_body(_atom_body(), "application/atom+xml", profiles=_spec())
+    assert sanitize_body(atom, "application/atom+xml", profiles=_spec()) == atom
+
+
+def test_a_profile_of_another_version_or_without_salt_is_ignored() -> None:
+    from orange_core.literature.sources.openalex import work_from_openalex
+
+    rec = json.loads(sanitize_body(_openalex_body(), "application/json", profiles=_spec()))["results"][0]
+    assert work_from_openalex(rec).abstract_profile is not None
+    for broken in ({**rec["orange_abstract_profile"], "v": 99}, {**rec["orange_abstract_profile"], "salt": None},
+                   {**rec["orange_abstract_profile"], "counts": {"kelp": 3}}, "not a profile"):
+        assert work_from_openalex({**rec, "orange_abstract_profile": broken}).abstract_profile is None
+
+
+async def test_a_recording_with_profiles_names_them_in_the_header(tmp_path: Path) -> None:
+    spec = _spec()
+    store = FixtureStore(path=tmp_path / "fx.jsonl")
+    rec = RecordingTransport(
+        store,
+        inner=httpx.MockTransport(lambda r: httpx.Response(200, content=_openalex_body(),
+                                                           headers={"content-type": "application/json"})),
+        profiles=spec,
+    )
+    async with httpx.AsyncClient(transport=rec) as client:
+        live = (await client.get("https://api.openalex.org/works", params={"search": "kelp"})).json()
+    assert "orange_abstract_profile" in live["results"][0]  # the recording run sees what a replay sees
+    head = store.profile_header
+    assert head is not None and head["salt"] == spec.salt and "incomplete" not in head
+    assert store.uncovered_terms(spec.vocabulary) == []
+    assert store.uncovered_terms(["unseen term"]) == ["unseen term"]
+    assert FixtureStore(path=tmp_path / "none.jsonl").uncovered_terms(["kelp"]) == ["kelp"]
+    # a fixture that already held exchanges without profiles is marked incomplete
+    old = FixtureStore(path=tmp_path / "old.jsonl")
+    old.add(Exchange("GET https://x.org/a", 200, "application/json", b"{}"))
+    RecordingTransport(old, inner=httpx.MockTransport(lambda r: httpx.Response(200)), profiles=spec)
+    assert old.profile_header is not None and old.profile_header["incomplete"]
+    # the same salt is reused by the next recording of the fixture
+    assert store.profile_spec(spec.vocabulary).salt == spec.salt
+    assert FixtureStore(path=tmp_path / "new.jsonl").profile_spec(spec.vocabulary).salt != spec.salt
+
+
+def test_a_spec_needs_a_vocabulary() -> None:
+    """Without a vocabulary a profile would keep every word of the abstract (its bag of words)."""
+    with pytest.raises(TypeError):
+        ProfileSpec(salt="00112233445566778899aabbccddeeff", vocabulary=None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ProfileSpec(salt="00112233445566778899aabbccddeeff", vocabulary={"kelp"})  # type: ignore[arg-type]
+
+
+def _profiles_of(body: bytes, kind: str) -> list[dict[str, Any]]:
+    if kind == "json":
+        return [v for k, v in _walk(json.loads(body)) if k == "orange_abstract_profile"]
+    return [json.loads(m.group(1)) for m in _ATOM_PROFILE.finditer(body.decode())]
+
+
+@pytest.mark.parametrize(
+    ("kind", "ctype", "make"),
+    [("json", "application/json", _openalex_body), ("json", "application/json", _crossref_body),
+     ("atom", "application/atom+xml", _atom_body)],
+)
+def test_resanitising_keeps_only_the_specs_vocabulary_under_its_salt(kind: str, ctype: str, make: Any) -> None:
+    """A card that lost terms, or a new salt: stored profiles are filtered and re-keyed from the
+    vocabulary alone (no text needed), and still count every kept term exactly."""
+    from orange_core.literature.terms import AbstractProfile
+
+    full = _spec()
+    once = sanitize_body(make(), ctype, profiles=full)
+    (before,) = _profiles_of(once, kind)
+    small = ProfileSpec(salt=full.salt, vocabulary=frozenset({"kelp", "kelp canopy", "radar"}))
+    (filtered,) = _profiles_of(sanitize_body(once, ctype, profiles=small), kind)
+    assert set(filtered["counts"]) == small.keys & set(before["counts"]) and len(filtered["counts"]) == 3
+    assert {k: before["counts"][k] for k in filtered["counts"]} == filtered["counts"]
+    other = ProfileSpec(salt="ffeeddccbbaa99887766554433221100", vocabulary=full.vocabulary)
+    (moved,) = _profiles_of(sanitize_body(once, ctype, profiles=other), kind)
+    assert moved["salt"] == other.salt and set(moved["counts"]) <= other.keys
+    old, new = AbstractProfile.from_payload(before), AbstractProfile.from_payload(moved)
+    assert old is not None and new is not None
+    for term in full.vocabulary:
+        assert new.count(term) == old.count(term), term
+    assert (new.words, new.length) == (old.words, old.length)
+    # an invalid stored profile is removed, not carried over
+    broken = once.replace(b'"v":1', b'"v":7')
+    assert _profiles_of(sanitize_body(broken, ctype, profiles=full), kind) == []
+
+
+def test_a_sanitised_copy_names_only_the_terms_every_profile_keeps(tmp_path: Path) -> None:
+    """Re-sanitising a fixture for a card that gained a term cannot invent its counts: the header leaves
+    the new term out, so a replay reports it as uncovered."""
+    spec = _spec()
+    raw = FixtureStore(path=tmp_path / "raw.jsonl")
+    raw.add(Exchange("GET https://api.openalex.org/works?search=kelp", 200, "application/json", _openalex_body()))
+    fixture = raw.sanitized(tmp_path / "fx.jsonl", profiles=spec)
+    assert fixture.uncovered_terms(spec.vocabulary) == []  # built from the text: every term
+    grown = fixture.profile_spec(spec.vocabulary | {"seaweed"})
+    again = fixture.sanitized(tmp_path / "fx2.jsonl", profiles=grown)
+    assert again.uncovered_terms(grown.vocabulary) == ["seaweed"]
+    shrunk = fixture.profile_spec(frozenset({"kelp"}))
+    head = fixture.sanitized(tmp_path / "fx3.jsonl", profiles=shrunk).profile_header
+    assert head is not None and head["vocabulary"] == [term_key(spec.salt, "kelp")]
+
+
+async def test_incomplete_profiles_follow_the_exchanges_that_lack_them(tmp_path: Path) -> None:
+    """A fixture recorded before it had profiles is incomplete exactly while it holds such an exchange:
+    re-recording them clears it (the documented ``--record`` of a set), a save / load keeps the mark,
+    and the mark does not change the replayed bytes' digest."""
+    path = tmp_path / "old.jsonl"
+    old = FixtureStore(path=path)
+    key = request_key("GET", "https://api.openalex.org/works?search=kelp")
+    old.add(Exchange(key, 200, "application/json", sanitize_body(_openalex_body(), "application/json")))
+    old.add(Exchange("GET https://x.org/err", 0, TRANSPORT_ERROR, b"ConnectError"))
+    digest = old.digest()
+    upstream = httpx.MockTransport(
+        lambda r: httpx.Response(200, content=_openalex_body(), headers={"content-type": "application/json"})
+    )
+    rec = RecordingTransport(old, inner=upstream, profiles=_spec())
+    assert old.profile_header is not None and old.profile_header["incomplete"]
+    assert old.digest() == digest and not old.exchanges["GET https://x.org/err"].no_profiles
+    old.save()
+    loaded = FixtureStore.load(path)
+    assert loaded.exchanges[key].no_profiles and loaded.profile_header["incomplete"]  # type: ignore[index]
+    assert '"no_abstract_profiles": true' in path.read_text(encoding="utf-8")
+    async with httpx.AsyncClient(transport=rec) as client:
+        await client.get("https://api.openalex.org/works", params={"search": "kelp"})
+    assert not old.exchanges[key].no_profiles and "incomplete" not in (old.profile_header or {})
+    old.save()
+    assert "incomplete" not in json.loads(path.read_text(encoding="utf-8").splitlines()[0])["abstract_profiles"]
 
 
 async def test_record_then_replay_round_trip(tmp_path: Path) -> None:
@@ -187,26 +459,93 @@ def _walk(node: object) -> list[tuple[str, object]]:
     return found
 
 
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+_ATOM_PROFILE = re.compile(r"<orange:orange_abstract_profile[^>]*>(.*?)</orange:orange_abstract_profile>")
+
+
+def _check_profile(payload: Any, header: dict[str, Any], where: str) -> None:
+    """A stored profile is valid, hashed under the fixture's salt, and keeps only vocabulary terms."""
+    from orange_core.literature.terms import AbstractProfile
+
+    profile = AbstractProfile.from_payload(payload)
+    assert profile is not None, f"{where}: invalid abstract profile"
+    head = header.get("abstract_profiles") or {}
+    assert profile.salt == head.get("salt"), f"{where}: profile salt is not the fixture's"
+    assert set(profile.counts) <= set(head.get("vocabulary") or ()), f"{where}: a profile keeps a non-card term"
+    assert set(payload) == {"v", "salt", "words", "length", "counts"}, f"{where}: unexpected profile fields"
+
+
 @pytest.mark.parametrize("path", _FIXTURE_FILES, ids=[p.name for p in _FIXTURE_FILES])
 def test_recorded_fixtures_carry_no_abstracts_and_no_contact_data(path: Path) -> None:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    """Provenance rules (evals/README.md): no abstract text (only abstract profiles: salted hashes of card
+    terms, checked against the header's vocabulary), no reference lists, no affiliations, no e-mail
+    address anywhere, no contact or secret parameter in a request."""
+    text = path.read_text(encoding="utf-8")
+    assert not _EMAIL.search(text), f"{path.name}: e-mail address {_EMAIL.search(text).group(0)!r}"  # type: ignore[union-attr]
+    lines = text.splitlines()
     header = json.loads(lines[0])
     assert header["record"] == "header" and header["set"] and header["privacy"]
     for n, line in enumerate(lines[1:], start=2):
+        where = f"{path.name}:{n}"
         ex = json.loads(line)
-        assert ex["record"] == "exchange", f"{path.name}:{n}"
+        assert ex["record"] == "exchange", where
         key = ex["key"]
-        assert "mailto=" not in key and "api_key=" not in key and "email=" not in key, f"{path.name}:{n}"
+        assert "mailto=" not in key and "api_key=" not in key and "email=" not in key, where
         body = ex.get("body", "")
         if "json" in ex.get("content_type", ""):
             for k, v in _walk(json.loads(body)):
-                assert k not in ("abstract", "reference"), f"{path.name}:{n}: {k} kept"
+                assert k not in ("abstract", "reference"), f"{where}: {k} kept"
+                assert k not in CONTACT_KEYS, f"{where}: {k} (contact data) kept"
                 if k == "abstract_inverted_index":
-                    assert v is None, f"{path.name}:{n}: abstract_inverted_index kept"
+                    assert v is None, f"{where}: abstract_inverted_index kept"
+                if k == "orange_abstract_profile":
+                    _check_profile(v, header, where)
         elif "xml" in ex.get("content_type", ""):
             assert all(
                 s.split(">", 1)[1].startswith("</summary") for s in body.split("<summary")[1:] if ">" in s
-            ), f"{path.name}:{n}: arXiv <summary> kept"
+            ), f"{where}: arXiv <summary> kept"
+            assert "<arxiv:affiliation" not in body, f"{where}: arXiv affiliation kept"
+            for m in _ATOM_PROFILE.finditer(body):
+                _check_profile(json.loads(m.group(1).replace("&quot;", '"')), header, where)
+
+
+@pytest.mark.parametrize("path", _FIXTURE_FILES, ids=[p.name for p in _FIXTURE_FILES])
+def test_novelty_fixtures_keep_profiles_of_the_current_cards(path: Path) -> None:
+    """A fixture with abstract profiles covers every term of its set's cards (else its replay would not
+    order works like the live run), and keeps no other term."""
+    from orange_evals.literature import set_vocabulary
+
+    store = FixtureStore.load(path)
+    if store.profile_header is None:
+        return
+    vocabulary = set_vocabulary(str(store.header["set"]))
+    assert vocabulary, f"{path.name}: profiles in a set without idea cards"
+    _assert_card_terms_exactly(store, vocabulary, path.name)
+
+
+def _assert_card_terms_exactly(store: FixtureStore, vocabulary: frozenset[str], name: str) -> None:
+    head = store.profile_header
+    assert head is not None
+    assert store.uncovered_terms(vocabulary) == [], f"{name}: the cards changed; rebuild the fixture"
+    assert all(re.fullmatch(r"[0-9a-f]{12}", k) for k in head["vocabulary"])
+    # ... and nothing else: every profile key is in the header vocabulary (checked by the fixture test
+    # above), so a header vocabulary of card terms only means that no profile counts a word that is not a
+    # card term (a spec built from a dictionary would store the bag of words of every abstract)
+    cards = {term_key(head["salt"], t) for t in vocabulary}
+    extra = set(head["vocabulary"]) - cards
+    assert not extra, f"{name}: {len(extra)} profile key(s) of terms that are not card terms; rebuild"
+    assert not head.get("incomplete"), f"{name}: exchanges without profiles ({head.get('incomplete')})"
+
+
+def test_the_card_terms_check_refuses_a_fixture_built_from_a_dictionary(tmp_path: Path) -> None:
+    """The check above fails for a fixture whose profiles keep words beyond the cards."""
+    spec = _spec()
+    raw = FixtureStore(path=tmp_path / "raw.jsonl")
+    raw.add(Exchange("GET https://api.openalex.org/works?search=kelp", 200, "application/json", _openalex_body()))
+    _assert_card_terms_exactly(raw.sanitized(tmp_path / "ok.jsonl", profiles=spec), spec.vocabulary, "ok")
+    leaky = ProfileSpec(salt=spec.salt, vocabulary=spec.vocabulary | {"zebrafish", "lighthouse"})
+    with pytest.raises(AssertionError, match="not card terms"):
+        _assert_card_terms_exactly(raw.sanitized(tmp_path / "bad.jsonl", profiles=leaky), spec.vocabulary, "bad")
 
 
 @pytest.mark.parametrize("path", _FIXTURE_FILES, ids=[p.name for p in _FIXTURE_FILES])

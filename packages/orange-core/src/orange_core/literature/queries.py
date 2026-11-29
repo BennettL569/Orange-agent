@@ -526,11 +526,11 @@ async def cheap_novelty_candidates(
     works it accepts become seeds, the first ``citation_seeds`` of at most :data:`SEED_SCAN` ×
     ``citation_seeds`` works offered in ranking order. ``idea`` (the card's fields): the merged pool is then ordered on
     this machine by its match with the whole card (:func:`~orange_core.literature.rerank.permute_by_text`:
-    BM25 over title and abstract) — the searches only gather candidates, they saw a few keywords; a work
-    whose record has no abstract keeps its retrieval place when its title contains every key term of one
-    of ``query_set``'s queries (:func:`~orange_core.literature.rerank.title_covers`), the others follow
-    the readable works in retrieval order (so a replay of recorded fixtures, which carry no abstracts,
-    keeps the retrieval order). ``scores`` stay the retrieval scores. Citations are expanded from the
+    BM25 over title and abstract, the abstract read through its term profile, which a recorded eval
+    fixture stores in place of the text) — the searches only gather candidates, they saw a few keywords;
+    a work whose record has no abstract keeps its retrieval place when its title contains every key term
+    of one of ``query_set``'s queries (:func:`~orange_core.literature.rerank.title_covers`), the others
+    follow the readable works in retrieval order. ``scores`` stay the retrieval scores. Citations are expanded from the
     re-ranked order (``seed_filter``: only from works it accepts)."""
     queries = list(query_set.queries if isinstance(query_set, QuerySet) else query_set)
     per_query = max(1, int(per_query))

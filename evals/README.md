@@ -7,6 +7,9 @@ traffic that lets the literature-dependent sets run offline in CI.
 ```
 evals/
 ├─ run.py                     entry point (puts evals/ on sys.path, calls orange_evals.cli)
+├─ diagnose_novelty.py        novelty retrieval diagnosis (raw recordings outside the repository)
+├─ replay_equivalence.py      does a sanitised fixture replay the live ranking? (raw recordings)
+├─ rebuild_fixture.py         rebuild a committed fixture with the current sanitising rules
 ├─ orange_evals/
 │  ├─ datasets.py             gold-set format (JSONL header + items), loaders, item models
 │  ├─ metrics.py              recall@k, false refutation, citation gate, ask P/R, score std, unsourced numbers
@@ -16,6 +19,7 @@ evals/
 │  ├─ runtime.py              demo / real AgentRuntime, scratch workspaces
 │  ├─ adapters.py             the explore-pipeline helpers the evals reuse (one place)
 │  ├─ report.py               evals/results/<timestamp>/summary.{json,md} + <set>.json
+│  ├─ replay_check.py         raw recording vs. its sanitised copy, item by item
 │  └─ runners/                one runner per set
 ├─ datasets/<set>.v0.jsonl    the gold sets
 ├─ fixtures/http/<set>.<privacy>.jsonl   recorded API responses (offline replay; citation-fake,
@@ -26,7 +30,9 @@ evals/
 
 `uv run pytest evals/tests` (also part of the repository's `uv run pytest`) checks the loaders, the
 metrics, the gates and the baseline comparison, the record/replay transports, that the committed
-fixtures are recordings (no hand-written exchanges) and carry no abstracts or contact data, that
+fixtures are recordings (no hand-written exchanges) and carry no abstracts or contact data (only
+abstract profiles of card terms, checked against the fixture's vocabulary), that a sanitised copy of a
+recording replays its ranking (`tests/test_replay_check.py`), that
 the public pipeline helpers the evals reuse still exist (`tests/test_adapters.py`), the runner end
 to end (demo runtime, offline; and a runtime whose every call fails must give `error`, not `pass`),
 and runs the **offline citation-fake gate** with orange_core's `verify_reference`.
@@ -126,18 +132,38 @@ never a stale cache. LLM calls and cost per set come from the scratch workspaces
   fixture header declares it could not record (`"not_recorded": {"<key>": "<why>"}`, e.g. OpenAlex's
   daily credits ran out): the replay misses it knowingly, the report adds a note, and the next
   `--record-missing` run fetches it and removes the declaration. (2026-11-29: 6 OpenAlex list calls of
-  novelty-fresh, `docs/dev/NOVELTY-RETRIEVAL.md` §4.4.)
+  novelty-fresh and 2 of novelty-prior's np-02, `docs/dev/NOVELTY-RETRIEVAL.md` §4.4 and §8.4.)
 
-Fixtures are sanitised before they are written: Crossref `abstract` and `reference`, OpenAlex
-`abstract_inverted_index` and arXiv `<summary>` are removed, HTML pages (bot walls) are reduced to a
-marker. The citation gate does not read these fields. **The novelty lookup's local re-ranking does**
-(BM25 of title + abstract against the whole card, `orange_core.literature.rerank`): without abstracts
-it leaves the retrieval order as it is, so an offline (replay) novelty run measures the retrieval
-*without* the re-ranking, and its citation-graph lookups start from other seeds. The offline recall@10
-is therefore not the live one; `docs/dev/NOVELTY-RETRIEVAL.md` reports both. (A recording run sees the
-sanitised bodies too, so `--record` measures the offline number. The live number comes from a live
-run, or from a raw scratch recording outside the repository: `evals/diagnose_novelty.py`, and
-`FixtureStore.sanitized` turns such a recording into a committable fixture.) An exchange written
+Fixtures are sanitised before they are written (`orange_evals/httpfixtures.py`):
+
+* **Abstracts** (Crossref `abstract`, OpenAlex `abstract_inverted_index`, arXiv `<summary>`) and Crossref
+  `reference` lists are removed; HTML pages (bot walls) are reduced to a marker. The citation gate does
+  not read these fields. **The novelty lookup's local ordering does** (BM25 of title + abstract against
+  the whole card, `orange_core.literature.rerank`), so a recording of a novelty set puts each abstract's
+  **profile** in its place (`orange_abstract_profile`: word count, length in terms and the counts of the
+  set's card terms only, keys hashed with the fixture's salt; never the text, never a word or an
+  adjacent-word pair that is not a card term; `docs/dev/NOVELTY-RETRIEVAL.md` §8). That is all the
+  ordering reads of an abstract, live as in a replay, so a replay orders the works exactly like the live
+  run that recorded them and its citation stage expands from the same seeds (checked on every raw
+  recording of 2026-11-28/29: 56/56 identical rankings, `evals/replay_equivalence.py`). The header
+  holds the salt and the hashed card vocabulary; a replay reports card terms the profiles do not cover
+  (`abstract_profile_uncovered_terms`, a note), and a fixture without profiles (novelty-fresh today:
+  its OpenAlex searches and list calls were recorded, sanitised, before profiles existed) gets a note
+  that its replay cannot order by abstracts. The salt is public, so the restriction to card terms is
+  what protects the abstracts, and `tests/test_httpfixtures.py` enforces it: the header vocabulary
+  must be exactly the hashes of the set's current card terms and every profile key one of them.
+  Re-sanitising (`evals/rebuild_fixture.py <set>`) drops the keys of terms the cards lost and re-hashes
+  kept ones under a new salt; an exchange recorded before its fixture had profiles is marked
+  `"no_abstract_profiles": true`, and the header's `incomplete` follows those marks.
+* **Contact data**: free-text affiliations (OpenAlex `raw_affiliation_strings` / `affiliations`, Crossref
+  `affiliation`, arXiv `<arxiv:affiliation>`, which carry postal and e-mail addresses) are removed, and any
+  e-mail address left in a body becomes `[e-mail removed]`. No connector reads affiliations.
+
+A recording run sees the sanitised bodies too, so `--record` measures the offline number, which for a
+novelty set is now the live one. A raw scratch recording outside the repository
+(`evals/diagnose_novelty.py`) keeps the bodies as they came; `evals/rebuild_fixture.py <set> --raw-dir
+DIR` turns it into a committable fixture (and, without `--raw-dir`, re-applies the current rules to a
+committed one), pruned to what an offline run serves. An exchange written
 by hand instead of recorded must carry `"synthetic": true` (the replay counts the synthetic
 exchanges it serves; `tests/test_httpfixtures.py` lists them and fails for the committed fixtures,
 which are all recordings).
@@ -196,8 +222,8 @@ information.
   of the strongest of those keywords (sent first), 20 works per query and source (OpenAlex: the first 2
   searches, 30 works; the any-term query 50 everywhere), a broadened retry for a source that found nothing, reciprocal rank fusion
   (k = 60, every source's first answers first), the OpenAlex citation-graph neighbours of the first 5
-  hits (by id), and the local BM25 ordering against the whole card (only for records with an abstract,
-  i.e. live). Found = the source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the
+  hits (by id), and the local BM25 ordering against the whole card (records with an abstract — live
+  its text, in a replay its profile). Found = the source (any of `source_ids`, or title similarity ≥ 0.9 and year ± 1) among the
   first 10. The item's gold fields never reach the lookup (`tests/test_no_leakage.py`). Then
   `novelty_critic.screen` runs on the retrieved works (sanitised like in the pipeline). With
   `--runtime real` and a routed `literature_scout`, `recall_at_10_expanded` (information) repeats the
@@ -385,19 +411,27 @@ unchanged.
 | gold (10; development set) | 0.2 | **1.0** | 1.0 |
 | reviewer's cards (5; used for design choices) | 0/5 | **4/5** | 4/5 |
 | post-freeze cards (6; Crossref + arXiv only, no OpenAlex credits left) | 1/6 | 5/6 | – |
-| offline gate (sanitised fixtures, no abstracts) | 0.3 (fixtures without OpenAlex) | 0.2 | – |
+| offline gate (sanitised fixtures, no abstracts) | 0.3 (fixtures without OpenAlex) | 0.2; **1.0** with abstract profiles (below) | – |
 
 These are development numbers (the gold set shaped the query heuristics, the reviewer's cards chose
 between design variants) on paraphrases of well-cited papers, which is the easy case for the citation
-graph; a blind v1 is still needed. The offline gate measures the retrieval order only (the local
-ordering needs abstracts, which the fixtures do not carry), so it stays at 0.2 while live recall is
-1.0. novelty-fresh `false_refutation_rate` needs a real critic and was **not** measured (demo: 0.0,
+graph; a blind v1 is still needed. Until the abstract profiles below, the offline gate measured the
+retrieval order only (the local ordering needs abstracts, which the fixtures do not carry), so it
+stayed at 0.2 while live recall was 1.0. novelty-fresh `false_refutation_rate` needs a real critic and was **not** measured (demo: 0.0,
 undated share 0.014).
 
 The fixtures `novelty-prior.keywords_only.jsonl` and `novelty-fresh.keywords_only.jsonl` were rebuilt
 on 2026-11-29 (with OpenAlex), and `summary.json` now names each replayed recording
 (`fixture_digest`). A re-recorded set is still compared with its baseline (below), so the PR of this
 change reports novelty-prior 0.3 → 0.2 offline as a regression, to be accepted in its review.
+
+**Abstract profiles (2026-11-29, `docs/dev/NOVELTY-RETRIEVAL.md` §8).** The novelty-prior fixture was
+rebuilt from its raw recording with each abstract replaced by its profile over the set's card terms
+(and the contact data removed from every fixture). Its offline replay now gives the live ranking:
+recall@10 **1.0**, every source at its live rank, with 2 declared misses (np-02's two OpenAlex list
+calls; no credits left that day). novelty-fresh keeps a fixture without profiles until it is
+re-recorded (`evals/run.py novelty-fresh --record`, about 115 credits); its offline numbers are
+unchanged. citation-fake is unchanged except for the removed contact data (all 95 items identical).
 
 ## Reports
 

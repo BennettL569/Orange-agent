@@ -74,6 +74,7 @@ from orange_core.literature import (
 )
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.queries import NoveltyCandidates, any_query
+from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
     ANCHORS,
@@ -109,6 +110,7 @@ __all__ = [
     "expansion_queries",
     "explore_pipeline",
     "idea_fields",
+    "idea_vocabulary",
     "n_anchors",
     "novelty_lookup",
     "report_stopped_job",
@@ -472,6 +474,13 @@ IDEA_FIELDS = ("title", "problem", "hypothesis", "method", "claimed_delta")
 def idea_fields(card: dict[str, Any]) -> dict[str, str]:
     """The card text the local re-ranking compares retrieved works with (:data:`IDEA_FIELDS`)."""
     return {name: str(card.get(name) or "") for name in IDEA_FIELDS if card.get(name)}
+
+
+def idea_vocabulary(card: dict[str, Any]) -> frozenset[str]:
+    """Every term the local re-ranking of ``card`` can match in a work: what a stored abstract profile
+    must keep for that ordering to be exact (:mod:`orange_core.literature.terms`; the evals build their
+    fixtures' profiles from it)."""
+    return query_vocabulary(idea_fields(card))
 
 
 async def novelty_lookup(
