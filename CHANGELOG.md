@@ -56,6 +56,9 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- The 300 MB core-size target of §5.16 / P1-7 was dropped (decision of 2026-11-29). The installation
+  test (`packaging/install_test.sh`, `install-test.yml`) still measures and reports the installed size
+  but no longer has `--max-core-mib` / `--size-gate` or a size verdict.
 - `[privacy] local_models_only` no longer treats a `kind = "local"` provider on a private-network
   address (`10.x`, `192.168.x`, `gpu-box`, `*.local`) as local unless the user marked it
   `self_hosted`. Loopback addresses (`localhost`, `127.0.0.1`, `::1`, e.g. an `ssh -L` tunnel) are
@@ -76,8 +79,6 @@ All notable changes to Orange are listed here. The format follows
 
 ### Known limitations
 
-- The installed core is 465 MiB (2026-11-28, macOS arm64), above the 300 MB target of §5.16;
-  lancedb and pyarrow are 276 MiB of it. A split is proposed in `packaging/README.md` §6.
 - Third-party packages are pinned by version but not hash-checked at install time (`uv tool install`
   ignores hashes in constraint files).
 

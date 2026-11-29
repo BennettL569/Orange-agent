@@ -1,4 +1,4 @@
-"""Measure the disk size of an installed Orange (plan §5.16 "核心包 ≤ 300 MB", M0 P1-7).
+"""Measure the disk size of an installed Orange (plan §5.16, M0 P1-7; reported only, no size limit).
 
     python -I packaging/measure_install.py --tool-env DIR [--runtime DIR] [--python DIR] [--cache DIR]
                                           [--json FILE] [--top 15]
@@ -8,7 +8,7 @@ Definitions (also printed in the report):
 * **core** = the uv tool environment of ``orange-cli`` (Orange's five packages and every third-party
   package they pull in: server, CLI, web UI, model access, literature connectors) plus Orange's
   ``runtime/`` folder (the uv binary the installer downloaded and the release wheels it keeps). This
-  is what the 300 MB target of §5.16 is checked against.
+  is the size the installation test reports.
 * **python** = the Python interpreter the tool environment runs on, reported separately: uv shares one
   managed interpreter between all tools, and it is absent when a system Python was used.
 * **footprint** = core + python: what a fresh machine needs on disk for Orange.

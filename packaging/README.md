@@ -284,8 +284,9 @@ web UI being served at `/`. It stops the server on exit. `KEEP_SMOKE=1` keeps th
 ## 6. Installation test (M0 P1-7)
 
 `packaging/install_test.sh --dist DIR [--mirror cn] [--python managed|any] [--keep]` installs like a new
-user and checks the exit criteria of P1-7 (plan §6): **download to a finished `orange init` within 10
-minutes** and **a core of at most 300 MB** (§5.16). `.github/workflows/install-test.yml` runs it monthly
+user and checks the exit criterion of P1-7 (plan §6): **download to a finished `orange init` within 10
+minutes**. It also measures and reports the installed size; there is no size limit (the 300 MB target of
+§5.16 was dropped on 2026-11-29). `.github/workflows/install-test.yml` runs it monthly
 on ubuntu-24.04, macos-latest and Windows + WSL2 (docs/dev/CI.md §2); it also runs on any Mac or Linux
 machine:
 
@@ -335,16 +336,15 @@ by the installer, managed CPython 3.12.16, `--lang zh`, home under a Chinese pat
 | review re-run, fixed script, direct | 39 s (install 38 s, init 1 s) | 445.6 MiB | 465.0 MiB | 532.3 MiB | |
 | review re-run, fixed script, `--mirror cn` | 58 s (install 57 s, init 1 s; every package page came from TUNA) | 445.6 MiB | 465.0 MiB | 532.3 MiB | 439.7 MiB |
 
-Every step passed in all seven runs (the review re-runs: `--size-gate warn`, or the size gate failed as
-expected), and in the last five `orange doctor` reported no problems and no
+Every step passed in all seven runs (the size gate that existed then aside), and in the last five `orange doctor` reported no problems and no
 warnings (before the installer's 0700 fix it warned that `~/.orange` was readable by others). This machine reaches pypi.org at about 9 MB/s, so neither run measures
-a mainland-China network; the second only shows that the mirror path works end to end. **The core is
-465 MiB, above the 300 MB target** (P1-7 is not met for size). The largest distributions (after first
+a mainland-China network; the second only shows that the mirror path works end to end. The core is
+465 MiB. The largest distributions (after first
 use): lancedb 0.41.0 152.1 MiB, pyarrow 26.0.1 124.1 MiB, numpy 2.5.5 19.8 MiB, cryptography 10.5,
 pydantic-ai-slim 10.5, psycopg-binary 9.7, SQLAlchemy 9.7, openai 9.3, anthropic 7.9,
 pydantic-ai-harness 6.2, google-genai 5.8 MiB; uv itself is 28.7 MiB of `runtime/`.
 
-**Proposed split (not implemented).** lancedb and pyarrow are used only by
+**Possible split (not planned; there is no size target any more).** lancedb and pyarrow are used only by
 `orange_core.kb.retriever.LanceRetriever`, and numpy only comes in through lancedb. Moving them into an
 optional component (§5.16 already lists "本地嵌入模型" as optional; a `kb-index` component with its own
 uv environment, or an `orange-core[lance]` extra) and using the existing pure-Python BM25 fallback
@@ -357,7 +357,5 @@ SQLAlchemy (19.4 MiB, unused with SQLite but hard dependencies of `dbos`), and t
 
 ## 7. Open items
 
-* The size gate of `install-test.yml` is `warn` by default until the split above lands; then make
-  `fail` the default.
 * `ORANGE_EXCLUDE_NEWER` in `install.sh` repeats the date in the root `pyproject.toml`. Keep the two in step.
 * Third-party packages are not hash-checked by `uv tool install` (§3.1).

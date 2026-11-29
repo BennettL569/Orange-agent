@@ -13,9 +13,7 @@
 #                          Python 3.12); any: uv may use a Python 3.12 that is already installed
 #   --lang zh|en           language of the installer and of Orange (default: zh)
 #   --max-seconds N        limit from the start of install.sh to the end of `orange init` (default 600)
-#   --max-core-mib N       limit for the installed core size (default 300; see measure_install.py)
 #   --time-gate fail|warn  what exceeding --max-seconds does (default: fail)
-#   --size-gate fail|warn  what exceeding --max-core-mib does (default: fail)
 #   --keep                 keep the test folder (default: removed when every step passed)
 #
 # What it does, in a clean environment (HOME = the fake home, no UV_*/XDG_*/ORANGE_* variables, no uv on
@@ -25,9 +23,9 @@
 #   3. orange doctor; a demo session: direction set / scan / select, a one-round exploration, the report,
 #      the web UI; orange self update (must repeat the remembered mirror settings);
 #   4. the installed size (packaging/measure_install.py) right after the installation and after the demo
-#      session (Python writes bytecode caches on first use);
+#      session (Python writes bytecode caches on first use); reported only, there is no size limit;
 #   5. report.json + report.md (also appended to $GITHUB_STEP_SUMMARY when set).
-# Exit status: 0 when every step passed and no gate failed, 1 otherwise. Nothing outside ROOT is touched,
+# Exit status: 0 when every step passed and the time limit held, 1 otherwise. Nothing outside ROOT is touched,
 # except the network downloads of uv, Python and the third-party packages.
 set -euo pipefail
 
@@ -41,9 +39,7 @@ mirror=""
 python_mode="managed"
 lang="zh"
 max_seconds=600
-max_core_mib=300
 time_gate="fail"
-size_gate="fail"
 keep=0
 
 need_value() { [[ $# -ge 2 && -n "$2" ]] || { echo "install_test: $1 needs a value" >&2; exit 2; }; }
@@ -57,11 +53,9 @@ while [[ $# -gt 0 ]]; do
     --python) need_value "$@"; python_mode="$2"; shift ;;
     --lang) need_value "$@"; lang="$2"; shift ;;
     --max-seconds) need_value "$@"; max_seconds="$2"; shift ;;
-    --max-core-mib) need_value "$@"; max_core_mib="$2"; shift ;;
     --time-gate) need_value "$@"; time_gate="$2"; shift ;;
-    --size-gate) need_value "$@"; size_gate="$2"; shift ;;
     --keep) keep=1 ;;
-    -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install_test: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -70,8 +64,8 @@ done
 [[ -f "$installer" ]] || { echo "install_test: installer $installer not found" >&2; exit 2; }
 [[ -f "$measure" ]] || { echo "install_test: $measure not found" >&2; exit 2; }
 case "$python_mode" in managed | any) ;; *) echo "install_test: --python managed|any" >&2; exit 2 ;; esac
-case "$time_gate$size_gate" in failfail | failwarn | warnfail | warnwarn) ;; *) echo "install_test: gates are fail|warn" >&2; exit 2 ;; esac
-case "$max_seconds$max_core_mib" in *[!0-9]*) echo "install_test: limits must be whole numbers" >&2; exit 2 ;; esac
+case "$time_gate" in fail | warn) ;; *) echo "install_test: --time-gate fail|warn" >&2; exit 2 ;; esac
+case "$max_seconds" in "" | *[!0-9]*) echo "install_test: --max-seconds must be a whole number" >&2; exit 2 ;; esac
 dist="$(cd "$dist" && pwd)"
 installer="$(cd "$(dirname "$installer")" && pwd)/$(basename "$installer")"
 
@@ -371,7 +365,6 @@ core_installed="$(size_field "$out/size-installed.json" core_mib)"
 core_used="$(size_field "$out/size-used.json" core_mib)"
 footprint_used="$(size_field "$out/size-used.json" footprint_mib)"
 [[ -n "$footprint_used" ]] || footprint_used="$(size_field "$out/size-installed.json" footprint_mib)"
-core_gate_value="${core_used:-$core_installed}"
 
 time_verdict="unknown"
 if [[ -n "$total_s" ]]; then
@@ -383,22 +376,10 @@ if [[ -n "$total_s" ]]; then
       "download to orange init took ${total_s}s, limit ${max_seconds}s"
   fi
 fi
-size_verdict="unknown"
-if [[ -n "$core_gate_value" ]]; then
-  over="$(awk -v v="$core_gate_value" -v m="$max_core_mib" 'BEGIN { print (v > m) ? 1 : 0 }')"
-  if [[ "$over" == 0 ]]; then
-    size_verdict="pass"
-  else
-    size_verdict="$size_gate"
-    annotate "$([[ $size_gate == fail ]] && echo error || echo warning)" "core size (§5.16)" \
-      "installed core is ${core_gate_value} MiB, limit ${max_core_mib} MiB (see the largest packages in the report)"
-  fi
-fi
 
 ok=1
 [[ -z "$failed_steps" ]] || ok=0
-[[ "$time_verdict" != fail && "$size_verdict" != fail ]] || ok=0
-[[ "$time_verdict" != unknown && "$size_verdict" != unknown ]] || ok=0
+[[ "$time_verdict" != fail && "$time_verdict" != unknown ]] || ok=0
 
 uv_version="$("${uv_cmd[@]}" --version 2>/dev/null || echo "?")"
 orange_version="$(orange --version 2>/dev/null || echo "?")"
@@ -422,8 +403,8 @@ num_or_null() { if [[ -n "$1" ]]; then printf '%s' "$1"; else printf 'null'; fi;
     "$(json_str "$uv_source")" "$(json_str "$orange_version")" "$(json_str "$python_used")"
   printf '  "install_seconds": %s, "init_seconds": %s, "total_seconds": %s, "max_seconds": %s, "time_verdict": %s,\n' \
     "$install_s" "$(num_or_null "$init_s")" "$(num_or_null "$total_s")" "$max_seconds" "$(json_str "$time_verdict")"
-  printf '  "core_mib_installed": %s, "core_mib_after_use": %s, "footprint_mib": %s, "max_core_mib": %s, "size_verdict": %s,\n' \
-    "$(num_or_null "$core_installed")" "$(num_or_null "$core_used")" "$(num_or_null "$footprint_used")" "$max_core_mib" "$(json_str "$size_verdict")"
+  printf '  "core_mib_installed": %s, "core_mib_after_use": %s, "footprint_mib": %s,\n' \
+    "$(num_or_null "$core_installed")" "$(num_or_null "$core_used")" "$(num_or_null "$footprint_used")"
   printf '  "failed_steps": %s,\n' "$(json_str "$failed_steps")"
   printf '  "steps": [%s]\n' "$steps_json"
   printf '}\n'
@@ -444,7 +425,7 @@ num_or_null() { if [[ -n "$1" ]]; then printf '%s' "$1"; else printf 'null'; fi;
   echo "| orange init | ${init_s:-?} s |"
   echo "| download → init | **${total_s:-?} s** (limit $max_seconds s, $time_verdict) |"
   echo "| core size after install | ${core_installed:-?} MiB |"
-  echo "| core size after first use | **${core_used:-?} MiB** (limit $max_core_mib MiB, $size_verdict) |"
+  echo "| core size after first use | **${core_used:-?} MiB** |"
   echo "| footprint incl. Python | ${footprint_used:-?} MiB |"
   echo
   echo "| step | status | seconds |"

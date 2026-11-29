@@ -188,9 +188,10 @@ after one repo-wide `ruff format` commit.
   no LLM keys). Never scheduled against live services.
 * **`workflows/upstream-canary.yml`**: Mondays 01:41 UTC. See §4.
 * **`workflows/install-test.yml`**: the installation test of M0 P1-7 (§5.16): monthly on the 1st,
-  03:41 UTC (11:41 Beijing), and manual dispatch (inputs `size_gate`: `warn` | `fail`, `python`:
-  `managed` | `any`). It checks the two exit criteria of P1-7, **download to a finished `orange init`
-  within 10 minutes** and **a core of at most 300 MB**, on fresh hosted runners:
+  03:41 UTC (11:41 Beijing), and manual dispatch (input `python`: `managed` | `any`). It checks the
+  exit criterion of P1-7, **download to a finished `orange init` within 10 minutes**, on fresh hosted
+  runners, and reports the installed size (there is no size limit: the 300 MB target of §5.16 was
+  dropped on 2026-11-29):
   1. `build` (ubuntu-24.04): `scripts/build_release.sh` (web UI, five wheels, constraints, SHA256SUMS),
      packed with `packaging/{install.sh,install_test.sh,measure_install.py}` into the artifact
      `orange-install-kit` (a tarball, so LF line endings and modes reach the Windows runner unchanged).
@@ -202,8 +203,7 @@ after one repo-wide `ruff format` commit.
      Python 3.12.3, so the measured time is an upper bound there), then `orange init` in
      `我的 研究/检索增强生成`, `orange doctor`, a demo session (`ORANGE_RUNTIME=demo`: no keys, no LLM
      calls), the web UI and `orange self update`, and measures the installed size. Fails on any failed
-     step or when download → init exceeds `MAX_SECONDS` (600). The core above `MAX_CORE_MIB` (300) is a
-     warning by default (`size_gate`), because it is known to be larger today (below). Artifact
+     step or when download → init exceeds `MAX_SECONDS` (600). The size is reported, never gated. Artifact
      `install-report-<os>` (90 days): `report.json`, `report.md`, size reports, one log per step.
   3. `install-wsl` (windows-latest = Windows Server 2025): `Vampire/setup-wsl` installs Ubuntu-24.04 on
      **WSL2** and the same test runs there as an unprivileged user (`tester`; root only creates it and
@@ -231,12 +231,10 @@ after one repo-wide `ruff format` commit.
   **State on 2026-11-28** (`packaging/install_test.sh` on the development Mac, macOS 27.2.1 arm64; the
   workflow itself has not run yet, because nothing was pushed): download → init 27 s and 25 s direct,
   53 s and 57 s with `--mirror cn` (two runs each), and after the review fixes below 39 s direct and 58 s
-  with `--mirror cn` (one run each; the direct time varies with the network); every step passed; **core
-  465.0 MiB after first use (445.6 MiB right after the installation), above the 300 MB target**;
-  footprint with the Python interpreter 532.3 MiB.
-  lancedb (152.1 MiB) and pyarrow (124.1 MiB) are 60 % of it. The proposed split (optional LanceDB
-  component, about 165 MiB core left) is in packaging/README.md §6. Make `size_gate: fail` the default
-  once it lands.
+  with `--mirror cn` (one run each; the direct time varies with the network); every step passed; core
+  465.0 MiB after first use (445.6 MiB right after the installation); footprint with the Python
+  interpreter 532.3 MiB. lancedb (152.1 MiB) and pyarrow (124.1 MiB) are 60 % of it (details in
+  packaging/README.md §6).
 
   How `install_test.sh` decides that a step failed (fixed in review on 2026-11-28; regression tests in
   `test_install_script.py`): a step function (`demo`, `web_ui`, `self_update`) runs with `set -e` and

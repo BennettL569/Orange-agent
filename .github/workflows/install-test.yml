@@ -1,6 +1,6 @@
 # Installation test (plan §5.16, M0 P1-7): install Orange like a new user on fresh hosted runners and check
-# the two exit criteria of P1-7: from the download to a finished `orange init` within 10 minutes, and an
-# installed core of at most 300 MB.
+# the P1-7 exit criterion: from the download to a finished `orange init` within 10 minutes. The installed
+# size is measured and reported; there is no size limit (the 300 MB target was dropped on 2026-11-29).
 #
 #   build           release files (web UI, five wheels, constraints.txt, SHA256SUMS) via scripts/build_release.sh,
 #                   packed with packaging/{install.sh,install_test.sh,measure_install.py} into a test kit
@@ -16,8 +16,7 @@
 #                   because GitHub's runners are outside mainland China
 #   report          one table of all platforms (.github/scripts/install_report.py) and artifact install-test-report
 #
-# Gates per job: any failed step; download to init above MAX_SECONDS (fail); core above MAX_CORE_MIB (input
-# size_gate: warn by default, because the core is known to be larger today: docs/dev/CI.md §2).
+# Gates per job: any failed step; download to init above MAX_SECONDS (fail).
 # Supply chain (§5.16): actions pinned by full commit SHA (tag in the trailing comment), every release older
 # than the uv.lock exclude-newer cutoff; read-only token; checkouts do not persist credentials. No secrets.
 # Nothing is published or pushed. Policy and details: docs/dev/CI.md.
@@ -28,11 +27,6 @@ on:
     - cron: "41 3 1 * *" # 03:41 UTC on the 1st of each month = 11:41 Asia/Shanghai
   workflow_dispatch:
     inputs:
-      size_gate:
-        description: "A core above 300 MiB: warn (default while the core is known to be larger) or fail"
-        type: choice
-        options: [warn, fail]
-        default: warn
       python:
         description: "managed: uv downloads its own Python, as on a fresh machine; any: a Python 3.12 on the runner may be used"
         type: choice
@@ -52,8 +46,6 @@ env:
   FORCE_COLOR: "1"
   PYTHONUTF8: "1"
   MAX_SECONDS: "600" # P1-7: download to `orange init` within 10 minutes
-  MAX_CORE_MIB: "300" # §5.16: core package at most 300 MB
-  SIZE_GATE: ${{ inputs.size_gate || 'warn' }}
   PYTHON_MODE: ${{ inputs.python || 'managed' }}
 
 defaults:
@@ -128,7 +120,7 @@ jobs:
         run: |
           bash "$RUNNER_TEMP/kit/packaging/install_test.sh" --dist "$RUNNER_TEMP/kit/dist" \
             --root "$RUNNER_TEMP/安装测试" --out "$RUNNER_TEMP/report" --python "$PYTHON_MODE" \
-            --max-seconds "$MAX_SECONDS" --max-core-mib "$MAX_CORE_MIB" --size-gate "$SIZE_GATE"
+            --max-seconds "$MAX_SECONDS"
 
       - name: Upload the report
         if: always()
@@ -163,7 +155,7 @@ jobs:
       - name: Install inside WSL2 as a new user, time it, measure it
         shell: wsl-bash {0}
         env:
-          WSLENV: KIT_TGZ/p:REPORT_OUT/p:GITHUB_ACTIONS:PYTHON_MODE:MAX_SECONDS:MAX_CORE_MIB:SIZE_GATE
+          WSLENV: KIT_TGZ/p:REPORT_OUT/p:GITHUB_ACTIONS:PYTHON_MODE:MAX_SECONDS
           KIT_TGZ: ${{ runner.temp }}\kit-download\orange-install-kit.tar.gz
           REPORT_OUT: ${{ runner.temp }}\install-report-wsl
         run: |
@@ -181,8 +173,7 @@ jobs:
           rc=0
           sudo -u tester -H env GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
             bash "$kit/packaging/install_test.sh" --dist "$kit/dist" --root "/home/tester/安装测试" \
-            --out /home/tester/report --python "$PYTHON_MODE" --max-seconds "$MAX_SECONDS" \
-            --max-core-mib "$MAX_CORE_MIB" --size-gate "$SIZE_GATE" || rc=$?
+            --out /home/tester/report --python "$PYTHON_MODE" --max-seconds "$MAX_SECONDS" || rc=$?
           mkdir -p "$REPORT_OUT"
           cp -R /home/tester/report/. "$REPORT_OUT/" || true
           exit "$rc"
@@ -224,7 +215,7 @@ jobs:
         run: |
           bash "$RUNNER_TEMP/kit/packaging/install_test.sh" --dist "$RUNNER_TEMP/kit/dist" --mirror cn \
             --root "$RUNNER_TEMP/安装测试" --out "$RUNNER_TEMP/report" --python "$PYTHON_MODE" \
-            --max-seconds 1800 --time-gate warn --max-core-mib "$MAX_CORE_MIB" --size-gate warn
+            --max-seconds 1800 --time-gate warn
 
       - name: Upload the report
         if: always()

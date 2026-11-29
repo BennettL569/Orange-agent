@@ -7,8 +7,8 @@
 REPORTS_DIR holds one folder per job (the downloaded ``install-report-*`` artifacts), each with the
 ``report.json`` that ``packaging/install_test.sh`` wrote. The table lists, per platform: result, time
 from the start of the installer to the end of ``orange init`` (limit: P1-7, 10 minutes), the installed
-core size after first use (limit: §5.16, 300 MB) and the failed steps. A missing report (a job that
-died before writing one) is listed as such. Written to ``--out`` and to ``$GITHUB_STEP_SUMMARY`` when set.
+core size after first use (reported only; there is no size limit) and the failed steps. A missing
+report (a job that died before writing one) is listed as such. Written to ``--out`` and to ``$GITHUB_STEP_SUMMARY`` when set.
 
 The exit status is always 0: each job already failed or passed on its own gates; this is the overview.
 """
@@ -60,7 +60,6 @@ def render(rows: list[tuple[str, dict[str, Any] | None]]) -> str:
         time = _num(report.get("total_seconds"), "s")
         time += f" / {report.get('max_seconds', '?')} s ({report.get('time_verdict', '?')})"
         size = _num(report.get("core_mib_after_use"), "MiB")
-        size += f" / {report.get('max_core_mib', '?')} MiB ({report.get('size_verdict', '?')})"
         failed = report.get("failed_steps") or "—"
         lines.append(
             f"| {name} | {platform} | {report.get('mirror', '?')} | {result} | {time} | {size} | {failed} |"
@@ -113,8 +112,6 @@ def self_test() -> int:
                     "max_seconds": 600,
                     "time_verdict": "pass",
                     "core_mib_after_use": 471.2,
-                    "max_core_mib": 300,
-                    "size_verdict": "warn",
                     "failed_steps": "",
                 }
             ),
@@ -130,7 +127,7 @@ def self_test() -> int:
     checks = {
         "missing report listed": "| install-report-macos-latest | ? | ? | **no report**" in text,
         "time with verdict": "41 s / 600 s (pass)" in text,
-        "size with verdict": "471.2 MiB / 300 MiB (warn)" in text,
+        "size without a limit": "| 471.2 MiB |" in text and "MiB (" not in text,
         "failed result": "| **failed** |" in text,
         "wsl platform": "Ubuntu 24.04 x86_64 (WSL2)" in text,
         "unknown values": "? / ? s (?)" in text,
