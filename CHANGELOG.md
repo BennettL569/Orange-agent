@@ -32,6 +32,15 @@ All notable changes to Orange are listed here. The format follows
   flag is bound to the host it was given for (`self_hosted_host`): a changed `base_url` counts as a
   server on the network again until confirmed. Plain `http` to a public address is never "your
   server".
+- **M0 P0-2 crash drill** (§6): `scripts/m0_crash_drill.py` kills a real demo-mode server with
+  `kill -9` at 10 seeded-random moments (model calls, literature searches, a blocking question,
+  the verify job, report writing), restarts it each time and checks recovery time, duplicate events,
+  the blocking question and the budget ledger against the demo provider's bill. Results and how to
+  rerun: `docs/dev/M0-CRASH-DRILL.md`. Recovery counts only once DBOS has dispatched every live
+  workflow again (`recovery_attempts`), also for a job that waits for an answer; every kill must hit
+  its phase, and the ledger is reconciled with the bill per model call. Demo mode gained
+  `ORANGE_DEMO_LITERATURE_LATENCY_S` and `ORANGE_DEMO_TRACE` (a JSONL trace of the simulated
+  provider, with its bill).
 
 ### Changed
 
@@ -40,6 +49,14 @@ All notable changes to Orange are listed here. The format follows
   `self_hosted`. Loopback addresses (`localhost`, `127.0.0.1`, `::1`, e.g. an `ssh -L` tunnel) are
   still local. The refusal (`models.local_only`) now names the fix: `orange provider self-hosted ID`.
 - Run artifacts (`experiments/*/runs/*/artifacts/`) are git-ignored.
+
+### Fixed
+
+- **Budget ledger after a crash**: a model request in flight when the server died, and a call
+  re-executed because its step was not recorded, were billed by the provider but missing from the
+  ledger (the first drill run measured 7.3 % under the bill, with 8 kills). Every execution of a
+  durable call is now charged; one that never returned is charged as `interrupted` (estimated, with
+  the cost of the execution that followed). After the fix the drill measures 0.000 %.
 
 ## [0.1.0] — 2026-11-27
 

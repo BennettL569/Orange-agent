@@ -13,16 +13,28 @@ or network access. Everything an LLM would have written is clearly marked ``[DEM
   literature fixtures of the repository (``packages/orange-core/tests/fixtures/literature``), or a
   small embedded list of well-known papers when the fixtures are not available (installed wheel).
   It never touches the network.
+* :class:`DemoProvider` and :class:`DemoTrace` simulate the remote side for the M0 crash drill
+  (``scripts/m0_crash_drill.py``): latency per model call and per literature search, and an
+  append-only JSONL trace of every request. The ``llm`` request lines carry the usage and price of
+  each call, so the trace doubles as the demo provider's bill. Billing is conservative: a request is
+  billed when the provider receives it, also when its response never reaches Orange (the server
+  was killed meanwhile).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import itertools
 import json
 import logging
+import os
 import re
+import threading
+import time
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
@@ -31,13 +43,15 @@ from orange_core.literature import LiteratureHttp, LiteratureService, Work, Work
 from orange_core.literature.http import SERVICES, record_literature_call
 from orange_core.literature.sources.base import SourceSearch
 from orange_core.literature.testing import CorpusSource, FakeLiteratureService
-from orange_core.runtime_api import AgentCall, NeedsInput, QuestionCategory
+from orange_core.runtime_api import AgentCall, AgentResult, NeedsInput, QuestionCategory
 from orange_core.testing import FakeRuntime, FakeRuntimeError
 
 __all__ = [
     "DEMO_MODELS",
     "DEMO_PANEL",
     "DEMO_TAG",
+    "DemoProvider",
+    "DemoTrace",
     "build_demo_runtime",
     "demo_app_config",
     "demo_handler",
@@ -466,8 +480,119 @@ def demo_handler(call: AgentCall[Any]) -> BaseModel | NeedsInput | dict[str, Any
 
 def build_demo_runtime(*, usd_per_1k_tokens: float = 0.002) -> FakeRuntime:
     """A :class:`FakeRuntime` that answers every explore / verify / venue prompt offline (``[DEMO]``).
-    ``usd_per_1k_tokens`` gives the calls a small price so budget views show something."""
+    ``usd_per_1k_tokens`` gives the calls a small price so budget views show something (and the
+    crash drill has a non-zero bill to reconcile)."""
     return FakeRuntime(default=demo_handler, usd_per_1k_tokens=usd_per_1k_tokens)
+
+
+# ============================================================================================
+# simulated remote side (M0 crash drill)
+# ============================================================================================
+
+
+class DemoTrace:
+    """Append-only JSONL trace of the simulated provider and literature sources.
+
+    Every line is one JSON object with ``t`` (Unix time), ``pid`` (the writing process), ``kind``
+    (``llm`` | ``literature``), ``phase`` (``request`` | ``response`` | ``error``) and ``id`` (one id
+    per request). ``llm`` request lines also carry ``prompt``, ``role``, ``model``, ``job_id``,
+    ``point_id``, ``idem``, ``input_tokens``, ``output_tokens`` and ``cost_usd``: the bill.
+
+    Each line is written with one ``write`` and flushed at once, so a ``kill -9`` of the process
+    loses nothing that was recorded (the data is in the kernel). Use :meth:`shared` so all
+    workspaces of one process share one handle. The trace holds no prompt text, only prompt ids.
+    """
+
+    _shared: ClassVar[dict[str, DemoTrace]] = {}
+    _shared_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._file = self.path.open("a", encoding="utf-8")
+        self._ids = itertools.count(1)
+        self._pid = os.getpid()
+
+    @classmethod
+    def shared(cls, path: Path | str) -> DemoTrace:
+        """The process-wide trace writing to ``path`` (created on first use)."""
+        key = str(Path(path).expanduser().resolve())
+        with cls._shared_lock:
+            trace = cls._shared.get(key)
+            if trace is None or trace._file.closed:
+                trace = cls._shared[key] = cls(key)
+            return trace
+
+    def new_id(self, kind: str) -> str:
+        """A request id unique across restarts: ``<kind>-<pid>-<n>``."""
+        return f"{kind}-{self._pid}-{next(self._ids)}"
+
+    def record(self, **fields: Any) -> None:
+        line = json.dumps({"t": time.time(), "pid": self._pid, **fields}, ensure_ascii=False)
+        with self._lock:
+            self._file.write(line + "\n")
+            self._file.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            self._file.close()
+
+
+class DemoProvider:
+    """:class:`~orange_core.runtime_api.AgentRuntime` simulating a remote provider around the demo
+    :class:`FakeRuntime`: the answer is computed at once, the request is billed (a ``request`` line
+    in ``trace`` with usage and price), then the response takes ``latency_s`` to arrive (a
+    ``response`` line follows). A process killed during the latency loses the response but not the
+    bill, as with a real provider. With a trace, the result's ``trace_id`` is the request id, so
+    ledger entries (``budget.charged.trace_id``) can be matched to bill lines."""
+
+    def __init__(self, inner: Any, *, latency_s: float = 0.0, trace: DemoTrace | None = None) -> None:
+        self.inner = inner
+        self.latency_s = max(0.0, float(latency_s))
+        self.trace = trace
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            **self.inner.describe(),
+            "demo_latency_s": self.latency_s,
+            "demo_trace": self.trace is not None,
+        }
+
+    async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
+        trace = self.trace
+        rid = trace.new_id("llm") if trace is not None else None
+        try:
+            result: AgentResult[Any] = await self.inner.run(call)
+        except Exception as exc:
+            if trace is not None:
+                trace.record(
+                    kind="llm", phase="error", id=rid, prompt=call.prompt_ref, error=type(exc).__name__
+                )
+            raise
+        if trace is not None:
+            att = call.attribution
+            usage = result.usage
+            trace.record(
+                kind="llm",
+                phase="request",
+                id=rid,
+                prompt=call.prompt_ref.split("@", 1)[0],
+                role=call.role,
+                model=call.model.ref,
+                job_id=att.job_id,
+                point_id=att.point_id,
+                idem=call.metadata.get("idem"),
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cost_usd=usage.cost_usd,
+            )
+        if self.latency_s:
+            await asyncio.sleep(self.latency_s)
+        if trace is not None:
+            trace.record(kind="llm", phase="response", id=rid)
+            result = result.model_copy(update={"trace_id": rid})
+        return result
 
 
 # ============================================================================================
@@ -558,9 +683,27 @@ def demo_works() -> list[Work]:
 
 class _DemoCorpusSource(CorpusSource):
     """Like :class:`CorpusSource`, but ranks by any keyword overlap and, when nothing overlaps, returns
-    the newest works (so a demo flow always has something to compare against)."""
+    the newest works (so a demo flow always has something to compare against). ``latency_s`` delays
+    every search (simulated network); ``trace`` records it (:class:`DemoTrace`)."""
+
+    latency_s: float = 0.0
+    trace: DemoTrace | None = None
 
     async def search(self, query: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:
+        trace = self.trace
+        rid = trace.new_id("lit") if trace is not None else None
+        if trace is not None:
+            trace.record(kind="literature", phase="request", id=rid, source=self.name)
+        if self.latency_s:
+            await asyncio.sleep(self.latency_s)
+        result = self._search(query, limit=limit, year_from=year_from)
+        if trace is not None:
+            trace.record(
+                kind="literature", phase="response", id=rid, source=self.name, works=len(result.works)
+            )
+        return result
+
+    def _search(self, query: str, *, limit: int, year_from: int | None) -> SourceSearch:
         self.queries.append(query)
         record_literature_call(self.name)  # stands in for one request to the real service
         terms = [t for t in query.casefold().split() if len(t) > 2]
@@ -583,9 +726,12 @@ class _DemoCorpusSource(CorpusSource):
 
 
 class _DemoLiterature(FakeLiteratureService):
-    def __init__(self, works: list[Work]) -> None:
+    def __init__(self, works: list[Work], *, latency_s: float = 0.0, trace: DemoTrace | None = None) -> None:
         self.works = list(works)
         self.corpus_sources = {name: _DemoCorpusSource(name, self.works) for name in SERVICES}
+        for source in self.corpus_sources.values():
+            source.latency_s = max(0.0, float(latency_s))
+            source.trace = trace
         LiteratureService.__init__(
             self,
             LiteratureHttp(use_cache=False, offline=True),
@@ -594,6 +740,9 @@ class _DemoLiterature(FakeLiteratureService):
         )
 
 
-def demo_literature(works: list[Work] | None = None) -> LiteratureService:
-    """Offline literature service for DEMO mode (never touches the network)."""
-    return _DemoLiterature(works if works is not None else demo_works())
+def demo_literature(
+    works: list[Work] | None = None, *, latency_s: float = 0.0, trace: DemoTrace | None = None
+) -> LiteratureService:
+    """Offline literature service for DEMO mode (never touches the network). ``latency_s`` delays
+    each source search, ``trace`` records it (both for the M0 crash drill)."""
+    return _DemoLiterature(works if works is not None else demo_works(), latency_s=latency_s, trace=trace)

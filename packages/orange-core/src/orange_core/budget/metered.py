@@ -24,14 +24,34 @@ Idempotency: when ``call.metadata["idem"]`` is set, the ledger event's key is
 ``"budget.charged:<idem>:<role>:<requested model>"`` — its own namespace, so it never collides with
 a domain event the same durable step commits under the step's idem (``EventStore`` keys are global
 across event types), and calls of one step with different roles / models (a judge panel) are
-charged separately. A replayed step re-runs the call with the same metadata and is not charged
-twice. Several calls of one step with the *same* role and model must carry distinct idems (e.g.
-``f"{step_idem}#{i}"``).
+charged separately. Several calls of one step with the *same* role and model must carry distinct
+idems (e.g. ``f"{step_idem}#{i}"``).
+
+Executions (M0 P0-2, ``docs/dev/M0-CRASH-DRILL.md``): the ledger must match the provider's bill, and
+the provider bills every request it receives. A durable step whose result was recorded is never run
+again, so its call is charged once. A step that was *not* recorded (the process died during it) runs
+again on recovery and sends the request again, so every execution of a call with an idem is
+charged:
+
+* before calling the inner runtime, an in-flight marker for the key is written to
+  ``.orange-cache/budget-inflight/`` (outside the event log; one small file, removed once the call
+  is charged or has failed);
+* the first execution is charged under the key above; a later one (the key is already in the log)
+  under ``<key>#attempt<n>`` with ``attempt=n``;
+* executions that never returned (a marker without a charge: the process died during the call, or
+  after it but before the charge was committed) are charged when the next execution of the same
+  call returns, atomically with it: ``interrupted=true``, ``cost_estimated=true``, the cost and
+  usage of the execution that returned. This assumes the provider billed the interrupted request in
+  full; when the process died before the request left, it over-counts by one call (conservative).
+
+A marker left by a call that is never executed again (its job was cancelled) is never charged.
 
 The result is returned unchanged. A call that pushes a scope over its limit is **not** turned into
 an error after the fact (the answer was paid for); the *next* pre-check fails instead.
 
-Calls that raise inside the inner runtime are not charged: the contract gives no usage for them.
+Calls that raise inside the inner runtime are not charged: the contract gives no usage for them
+(their marker is removed). Cancellation (``asyncio.CancelledError``, e.g. a server shutdown) keeps the
+marker: the request may have been sent, and the recovered step charges it as interrupted.
 
 Blocking work (file lock, ``fsync``) runs in a worker thread so the event loop stays responsive,
 except when the calling thread already holds the workspace transaction (then it runs inline to
@@ -41,9 +61,14 @@ avoid self-deadlock). Safe to share between concurrent tasks and threads.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
+import os
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
@@ -62,7 +87,9 @@ __all__ = [
     "ESTIMATE_KEY",
     "IDEM_KEY",
     "IDEM_PREFIX",
+    "INFLIGHT_DIR",
     "MeteredRuntime",
+    "attempt_idem",
     "charge_idem",
     "default_catalog",
     "parse_estimate",
@@ -78,6 +105,9 @@ IDEM_KEY = "idem"
 ESTIMATE_KEY = "budget_estimate_usd"
 #: Namespace of ``budget.charged`` idempotency keys.
 IDEM_PREFIX = "budget.charged:"
+#: Folder (under the workspace's ``.orange-cache``) of the in-flight markers ("Executions"); the
+#: path is ``WorkspacePaths.budget_inflight``.
+INFLIGHT_DIR = "budget-inflight"
 
 
 def price_result(result: AgentResult[Any], catalog: ModelCatalog | None) -> tuple[float | None, bool]:
@@ -96,6 +126,56 @@ def charge_idem(call: AgentCall[Any]) -> str | None:
     if raw is None or raw == "":
         return None
     return f"{IDEM_PREFIX}{raw}:{call.role}:{call.model.ref}"
+
+
+def attempt_idem(key: str, attempt: int) -> str:
+    """Ledger key of execution ``attempt`` (0-based) of the call charged under ``key``."""
+    return key if attempt == 0 else f"{key}#attempt{attempt}"
+
+
+@dataclass
+class _Execution:
+    """Ledger bookkeeping of one execution of a call with an idem (module docstring)."""
+
+    key: str
+    attempt: int
+    interrupted: list[int] = field(default_factory=list)
+
+
+class _InFlight:
+    """In-flight markers: ``<cache>/budget-inflight/<sha256(key)[:40]>.json`` = ``{"key", "started"}``,
+    where ``started`` is the highest execution index that was started and not yet charged."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def _path(self, key: str) -> Path:
+        return self.root / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()[:40]}.json"
+
+    def started(self, key: str) -> int | None:
+        try:
+            data = json.loads(self._path(key).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            log.warning("ignoring an unreadable in-flight marker for %s: %s", key, exc)
+            return None
+        if not isinstance(data, dict) or data.get("key") != key or not isinstance(data.get("started"), int):
+            return None
+        return int(data["started"])
+
+    def mark(self, key: str, started: int) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self._path(key)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"key": key, "started": started}), encoding="utf-8")
+        os.replace(tmp, path)  # a kill leaves the old or the new marker, never half of one
+
+    def clear(self, key: str) -> None:
+        try:
+            self._path(key).unlink()
+        except FileNotFoundError:
+            pass
 
 
 def parse_estimate(value: Any) -> float:
@@ -169,6 +249,7 @@ class MeteredRuntime:
         elif app_config is not None:
             catalog = catalog.with_providers(app_config.providers)
         self.catalog: ModelCatalog | None = catalog
+        self._inflight = _InFlight(workspace.paths.budget_inflight)
 
     def describe(self) -> dict[str, Any]:
         return {**self.inner.describe(), "metered": True}
@@ -186,9 +267,77 @@ class MeteredRuntime:
             )
         estimate = parse_estimate(call.metadata.get(ESTIMATE_KEY))
         await self._offload(self.budget.check_call, call.attribution, estimate)
-        result = await self.inner.run(call)
-        await self._offload(self._charge, call, result)
+        key = charge_idem(call)
+        if key is None:
+            result = await self.inner.run(call)
+            await self._offload(self._charge, call, result)
+            return result
+        execution = await self._offload(self._begin, key)
+        try:
+            result = await self.inner.run(call)
+        except Exception:
+            # not charged (no usage); executions that were interrupted earlier stay pending
+            await self._offload(self._abandon, execution)
+            raise
+        await self._offload(self._settle, call, result, execution)
         return result
+
+    # --- executions (module docstring) -----------------------------------------------------------
+    def _begin(self, key: str) -> _Execution:
+        events = self.workspace.events
+        charged = 0
+        while events.get_by_idem(attempt_idem(key, charged)) is not None:
+            charged += 1
+        started = self._inflight.started(key)
+        execution = _Execution(key=key, attempt=charged)
+        if started is not None and started >= charged:
+            execution.interrupted = list(range(charged, started + 1))
+            execution.attempt = started + 1
+            log.warning(
+                "%d earlier execution(s) of %s never returned; they are charged as interrupted",
+                len(execution.interrupted),
+                key,
+            )
+        self._inflight.mark(key, execution.attempt)
+        return execution
+
+    def _abandon(self, execution: _Execution) -> None:
+        if execution.interrupted:
+            self._inflight.mark(execution.key, execution.interrupted[-1])
+        else:
+            self._inflight.clear(execution.key)
+
+    def _settle(self, call: AgentCall[Any], result: AgentResult[Any], execution: _Execution) -> None:
+        data = self.charge_data(call, result)
+        entries: list[tuple[ChargeData, str | None]] = [
+            (
+                data.model_copy(
+                    update={
+                        "attempt": n,
+                        "interrupted": True,
+                        "cost_estimated": True,
+                        "trace_id": None,
+                        "duration_s": None,
+                    }
+                ),
+                attempt_idem(execution.key, n),
+            )
+            for n in execution.interrupted
+        ]
+        entries.append(
+            (
+                data.model_copy(update={"attempt": execution.attempt}),
+                attempt_idem(execution.key, execution.attempt),
+            )
+        )
+        self.budget.record_charges(entries, actor=Actor.agent(call.role))
+        self._inflight.clear(execution.key)
+        if data.cost_usd is None:
+            log.warning(
+                "no price known for %s (runtime reported none, not in the catalog); "
+                "charged with unknown cost, budgets do not see it",
+                data.model,
+            )
 
     def _pin(self, ref: ModelRef) -> PinResult | None:
         if self.catalog is None:

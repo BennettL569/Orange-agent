@@ -1136,7 +1136,8 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
 
 class _IdemRuntime:
     """Gives every call an idempotency key ``<prefix>#<n>`` (calls made inside one step, e.g. the venue
-    assessor's judges), so a re-executed step is not charged twice."""
+    assessor's judges), so each call has its own ledger entry and a re-executed step's calls are
+    recognised as second executions (``orange_core.budget.metered``, "Executions")."""
 
     def __init__(self, inner: Any, prefix: str) -> None:
         self.inner = inner

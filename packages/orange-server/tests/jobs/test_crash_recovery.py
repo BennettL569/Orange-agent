@@ -15,9 +15,9 @@ After every restart DBOS recovers the workflow by itself. Checks:
 * the job completes in its first run (recovered three times, never restarted as a new attempt);
 * nothing was executed twice with new effects: the demo exploration is deterministic, so the crashed
   job's workspace must hold exactly the events a crash-free baseline exploration (same direction and
-  settings, run afterwards in a second workspace) produces - the same number of ``budget.charged``
-  (model calls), ``point.created``, ``question.created``, ``job.progress``... and the same candidate
-  titles;
+  settings, run afterwards in a second workspace) produces - the same number of model calls
+  (``budget.charged`` per charge key; a call interrupted by a kill also has an ``interrupted`` entry),
+  ``point.created``, ``question.created``, ``job.progress``... and the same candidate titles;
 * the recorded DBOS steps of the crashed run are the baseline's (same names, same order; ``DBOS.*``
   bookkeeping aside), and no named step is recorded twice;
 * every recovery (respawn of the process -> the job makes progress again) takes under 30 s.
@@ -198,8 +198,20 @@ def wait_final(server: ServerProcess, ws: str, jid: str) -> dict[str, Any]:
 
 
 def job_effects(events: list[dict[str, Any]]) -> Counter[str]:
-    """Event types written by the exploration (everything but the workspace's own setup)."""
-    return Counter(e["type"] for e in events if e["type"] != "workspace.initialized")
+    """Event types written by the exploration (everything but the workspace's own setup).
+
+    ``budget.charged`` counts model calls, one per charge key: a kill that lands during a call adds an
+    ``interrupted`` entry ``<key>#attempt<n>`` for the request the provider billed but whose answer was
+    lost (``orange_core.budget.metered``, "Executions"; checked by ``test_crash_drill.py``)."""
+    counts = Counter(
+        e["type"] for e in events if e["type"] not in ("workspace.initialized", "budget.charged")
+    )
+    calls = {
+        str(e.get("idem") or e["id"]).split("#attempt", 1)[0] for e in events if e["type"] == "budget.charged"
+    }
+    if calls:
+        counts["budget.charged"] = len(calls)
+    return counts
 
 
 def recorded_steps(home: Path, workflow_id: str) -> list[str]:

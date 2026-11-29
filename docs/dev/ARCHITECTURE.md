@@ -153,7 +153,10 @@ Rules (DBOS determinism, plan §D5):
   as `ctx.step(name, _llm_step, services, spec)` (metered runtime, one bounded retry inside the
   step); `orange_runtime.durable.run_call_step` / `run_call_durably` are the same pattern for
   other callers. DBOS checkpoints the call's JSON result. A finished call is never repeated on recovery (no double charge); an
-  interrupted one re-runs from scratch (steps are at-least-once). pydantic-ai's `DBOSAgent` is
+  interrupted one re-runs from scratch (steps are at-least-once). The provider bills both executions,
+  so `MeteredRuntime` charges both: the one that never returned as `interrupted` (estimated from the
+  next one), a re-execution under `<charge key>#attempt<n>` (`orange_core/budget/metered.py`,
+  "Executions"; measured by `docs/dev/M0-CRASH-DRILL.md`). pydantic-ai's `DBOSAgent` is
   deprecated, and its replacement `DBOSDurability` is deliberately **not** used for background
   pipelines, for three reasons. It would make every model request a step. Replays would need
   every agent registered before `DBOS.launch()`, which does not fit per-call agents built from the
@@ -189,7 +192,10 @@ the prompt id, demo model ids from distinct families (a valid judge panel), and 
 (repository fixtures, or a small embedded list in an installed wheel). Everything generated is
 tagged `[DEMO]`, nothing touches the network, and the chat route answers with a scripted stream.
 `ORANGE_DEMO_LATENCY_S` delays each demo call; the crash-recovery test uses it to kill the server
-mid-call.
+mid-call. `ORANGE_DEMO_LITERATURE_LATENCY_S` delays each demo literature search, and
+`ORANGE_DEMO_TRACE=<file>` makes the simulated provider append one JSON line per request and response
+(the model request lines carry usage and price: the demo provider's bill), which
+`scripts/m0_crash_drill.py` uses to aim its kills and reconcile the ledger.
 
 ## 7. REST + SSE API (server ↔ CLI/web)
 

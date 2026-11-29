@@ -1,6 +1,7 @@
 """DBOS determinism (ARCHITECTURE.md §6, EXPLORE-PIPELINE §6): replaying recorded step results
 reproduces the identical step sequence and final state with no side effects, and steps that run
-twice (at-least-once execution) write every event once."""
+twice (at-least-once execution) write every domain event once (their model calls are charged per
+execution, like the provider bills them)."""
 
 from __future__ import annotations
 
@@ -115,9 +116,18 @@ async def test_double_execution_writes_every_event_once(tmp_path: Path, orange_h
         assert results[0].summary["outcomes"] == results[2].summary["outcomes"]
         assert results[1].outcomes == results[3].outcomes
         a, b = _events(single), _events(double)
-        assert Counter(t for t, _, _ in a) == Counter(t for t, _, _ in b)
+        # every execution of a model call reached the provider, so it is charged (M0 P0-2: the ledger
+        # follows the provider bill): the second execution of each call under its own key ...
+        again = [e for e in b if e[0] == "budget.charged" and (e[2] or "").endswith("#attempt1")]
+        assert len(again) == Counter(t for t, _, _ in a)["budget.charged"] > 0
+        assert {e[2].removesuffix("#attempt1") for e in again} == {
+            i for t, _, i in a if t == "budget.charged"
+        }
+        # ... and every other event is written once
+        once = [e for e in b if e not in again]
+        assert Counter(t for t, _, _ in a) == Counter(t for t, _, _ in once)
         # concurrent steps (a judge panel) may commit in any order; the set of writes is identical
-        assert Counter(a) == Counter(b)
+        assert Counter(a) == Counter(once)
         idems = [i for _, _, i in b if i]
         assert len(idems) == len(set(idems))
     finally:
