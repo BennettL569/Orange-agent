@@ -56,17 +56,22 @@ after one repo-wide `ruff format` commit.
     2. TeX Live from the runner's Ubuntu archive, nothing cached (the packages as they are that day):
        `apt-get install --no-install-recommends latexmk texlive-latex-base texlive-latex-recommended
        texlive-latex-extra lmodern texlive-xetex texlive-luatex texlive-lang-chinese
-       texlive-bibtex-extra` (about 330 MB to download at most, from the noble package index). Why each:
+       texlive-bibtex-extra texlive-fonts-recommended unicode-data` (about 350 MB to download at most).
+       Why each:
        `lmodern` is what `article-en` loads and only a *Recommends* of `texlive-base`; `texlive-xetex`
        + `texlive-lang-chinese` (pulls `texlive-lang-cjk`: xeCJK) give ctex and the Fandol fonts of
        `article-zh-cn`; `texlive-bibtex-extra` holds `gbt7714`, the Chinese template's BibTeX fallback;
+       `texlive-fonts-recommended` holds ZapfDingbats (`pzdr.tfm`), which hyperref loads under XeTeX
+       (without it every XeLaTeX build stops in `mktextfm pzdr`); `unicode-data` holds
+       `ScriptExtensions.txt`, which luaotfload reads when it loads (without it `lualatex` stops with
+       "Failed to load luaotfload module multiscript"); both were found missing by the job's first run;
        `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
        `texlive-latex-base`) cannot run the LuaLaTeX test. Not installed: biber (the Chinese template
        then takes the `gbt7714` fallback, as on the development Mac, whose biber does not start), and
        poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf);
     3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex kpsewhich` are on `PATH`
        and `kpsewhich` finds the template files (`lmodern.sty`, `natbib.sty`, `ctexart.cls`, the Fandol
-       fonts, `gbt7714.sty` …); it prints the versions and the TeX trees the recorder check accepts;
+       fonts, `gbt7714.sty`, `pzdr.tfm`, `ScriptExtensions.txt` …); it prints the versions and the TeX trees the recorder check accepts;
     4. `luaotfload-tool --update`: the font name database is built here, not inside a test's 120 s
        timeout;
     5. `uv sync --all-packages --frozen`, then
@@ -80,7 +85,9 @@ after one repo-wide `ruff format` commit.
        `builds_without_tex`) and measured on its PDF (`printed_from_pdf` = `papers`). The harness
        already fails on the `unsourced_numbers` gate.
 
-    `ubuntu-latest` is Ubuntu 24.04 with TeX Live 2023 today; it differs from TeX Live 2026 in ways the
+    `ubuntu-latest` was Ubuntu 26.04 with TeX Live 2025 (Debian packaging) at the job's first run on
+    2026-11-29, not 24.04 with TeX Live 2023 as first assumed; the notes below were written for TeX Live
+    2023 and hold for 2025 where they concern `openin_any` and the Debian layout. It differs from TeX Live 2026 in ways the
     tests take into account: `openin_any=p` is still honoured (absolute and `..` names are refused
     before they are opened; the recorder tests run TeX with `openin_any=a`, WRITING.md §6), and the
     Debian tree layout (`/usr/share/texlive`, `/usr/share/texmf`, `/var/lib/texmf`, `/etc/texmf`,
@@ -88,7 +95,9 @@ after one repo-wide `ruff format` commit.
     rules (WRITING.md §6). When GitHub moves `ubuntu-latest` to a newer Ubuntu, the job gets that
     release's TeX Live; the packages keep their names.
 
-    **Not run yet.** Nothing has been pushed, so the job has not run on GitHub. On the development Mac
+    **First run (2026-11-29, run 46299723148): 8 of 65 failed**, all XeLaTeX and LuaLaTeX compiles, because
+    `texlive-fonts-recommended` and `unicode-data` were missing (see step 2); the pdfLaTeX compiles and the
+    recorder rules passed on the Debian layout. Before that, on the development Mac
     on 2026-11-29: its two check scripts (steps 3 and 6, taken from the YAML) and the test selection of
     step 5 passed against TeX Live 2026; the apt steps were not run, because Docker Desktop is installed
     there but its engine was not running, so no `ubuntu:24.04` container was available. To check the job

@@ -614,7 +614,7 @@ is not built (open item).
 The trees differ by installation. MacTeX (TeX Live 2026 on the development Mac): `/usr/local/texlive/2026`
 and its `texmf-dist`, `texmf-var`, `texmf-config`, `bin/universal-darwin` (`$TEXMFCNF` holds the
 binary folder: TeX records the `texmf.cnf` it read), `/usr/local/texlive/texmf-local`,
-`~/Library/texlive/2026/texmf-var`. Debian / Ubuntu (24.04: TeX Live 2023; the `tex` CI job): the
+`~/Library/texlive/2026/texmf-var`. Debian / Ubuntu (the `tex` CI job; 26.04 with TeX Live 2025 on 2026-11-29): the
 `texmf.cnf` of the noble packages sets `TEXMFROOT = /usr/share/texlive` (`texmf-dist` below it),
 `TEXMFDEBIAN = /usr/share/texmf` (Latin Modern), `TEXMFSYSVAR = /var/lib/texmf` (formats, font maps,
 `ls-R`), `TEXMFSYSCONFIG = /etc/texmf`, `TEXMFLOCAL = /usr/local/share/texmf`,

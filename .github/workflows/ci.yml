@@ -102,7 +102,7 @@ jobs:
 
   # Real TeX compiles (docs/dev/CI.md §2). The python job installs no TeX: there every needs_tex test
   # is skipped and every uses_tex test takes its branch without TeX. This job installs TeX Live from
-  # the runner's Ubuntu archive (ubuntu-latest = 24.04: TeX Live 2023, Debian layout) and runs exactly
+  # the runner's Ubuntu archive (ubuntu-latest = 26.04 on 2026-11-29: TeX Live 2025, Debian layout) and runs exactly
   # those tests with ORANGE_REQUIRE_TEX=1, under which a TeX test that does not run fails
   # (orange_core.testing_tex), then the provenance eval, whose papers must all be built and measured
   # on their PDFs.
@@ -128,7 +128,9 @@ jobs:
       # Not cached: the packages come from the archive as they are that day. --no-install-recommends
       # keeps it to what the templates and the tests load: lmodern (article-en) is only a Recommends of
       # texlive-base; texlive-luatex brings luaotfload, without which Debian's lualatex link cannot
-      # run; texlive-bibtex-extra holds gbt7714. No biber: the Chinese template takes the gbt7714
+      # run; texlive-bibtex-extra holds gbt7714; texlive-fonts-recommended holds ZapfDingbats (pzdr),
+      # which hyperref's XeTeX driver loads; unicode-data holds ScriptExtensions.txt, without which
+      # luaotfload stops at load time. No biber: the Chinese template takes the gbt7714
       # fallback, as on the development Mac (whose biber does not start). No poppler-utils: nothing
       # calls pdftotext (PDF text is read with pypdf).
       - name: Install TeX Live (apt, minimal)
@@ -137,7 +139,8 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern \
-            texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra
+            texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra \
+            texlive-fonts-recommended unicode-data
 
       - name: TeX is complete (no TeX test may skip)
         run: |
@@ -146,7 +149,8 @@ jobs:
             command -v "$prog" >/dev/null || { echo "::error title=TeX::$prog is not on PATH"; missing=1; }
           done
           for file in lmodern.sty natbib.sty plainnat.bst ctexart.cls ctex-fontset-fandol.def \
-              FandolSong-Regular.otf gbt7714.sty gbt7714-numerical.bst luaotfload.sty; do
+              FandolSong-Regular.otf gbt7714.sty gbt7714-numerical.bst luaotfload.sty pzdr.tfm \
+              ScriptExtensions.txt; do
             kpsewhich "$file" >/dev/null || { echo "::error title=TeX::kpsewhich does not find $file"; missing=1; }
           done
           if [[ "$missing" != 0 ]]; then exit 1; fi
