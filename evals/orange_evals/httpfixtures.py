@@ -47,10 +47,12 @@ import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import unescape as xml_unescape
 
 import httpx
 from orange_core.literature.model import clean_text, reconstruct_abstract
@@ -76,6 +78,7 @@ __all__ = [
     "RecordMissingTransport",
     "RecordingTransport",
     "ReplayTransport",
+    "may_carry_abstracts",
     "request_key",
     "sanitize_body",
 ]
@@ -109,15 +112,41 @@ class ProfileSpec:
     salt: str
     vocabulary: frozenset[str]
 
+    def __post_init__(self) -> None:
+        # a profile without a vocabulary would keep every word of the abstract (its bag of words)
+        if not isinstance(self.vocabulary, frozenset):
+            raise TypeError("ProfileSpec.vocabulary must be a frozenset of card terms")
+
     @classmethod
     def new(cls, vocabulary: Collection[str]) -> ProfileSpec:
         return cls(salt=new_salt(), vocabulary=frozenset(vocabulary))
+
+    @cached_property
+    def keys(self) -> frozenset[str]:
+        """The stored keys of :attr:`vocabulary` under :attr:`salt`."""
+        return frozenset(term_key(self.salt, t) for t in self.vocabulary)
 
     def profile(self, text: str | None) -> dict[str, Any] | None:
         """The stored profile of an abstract text as the connector would read it (``None`` for an
         empty one)."""
         prof = AbstractProfile.from_text(clean_text(text), salt=self.salt, vocabulary=self.vocabulary)
         return prof.to_payload() if prof is not None else None
+
+    def rekey(self, payload: Any) -> dict[str, Any] | None:
+        """A profile already stored in a body, as this spec stores it: keys of terms outside
+        :attr:`vocabulary` dropped (a card lost a term since the recording) and, for a profile under
+        another salt, every kept key re-hashed under :attr:`salt` (the vocabulary names the terms, so no
+        text is needed). ``None`` for a value that is not a valid profile."""
+        prof = AbstractProfile.from_payload(payload)
+        if prof is None or prof.salt is None:
+            return None
+        if prof.salt == self.salt:
+            keep = self.keys
+            counts = {k: n for k, n in prof.counts.items() if k in keep}
+        else:
+            moved = {term_key(prof.salt, t): term_key(self.salt, t) for t in self.vocabulary}
+            counts = {moved[k]: n for k, n in prof.counts.items() if k in moved}
+        return prof.model_copy(update={"salt": self.salt, "counts": dict(sorted(counts.items()))}).to_payload()
 
     def header(self) -> dict[str, Any]:
         """The fixture header's ``abstract_profiles`` entry: version, salt and the hashed vocabulary (a
@@ -136,6 +165,9 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\
 CONTACT_KEYS = frozenset({"raw_affiliation_strings", "affiliations", "affiliation"})
 _ATOM_SUMMARY = re.compile(r"(<summary[^>]*>).*?(</summary>)", re.DOTALL)
 _ATOM_AFFILIATION = re.compile(r"<arxiv:affiliation[^>]*>.*?</arxiv:affiliation>\s*", re.DOTALL)
+_ATOM_PROFILE = re.compile(
+    f"(<orange:{PROFILE_FIELD}[^>]*>)(.*?)(</orange:{PROFILE_FIELD}>)", re.DOTALL
+)
 _ATOM_NS = "{http://www.w3.org/2005/Atom}"
 _UNSAFE_XML = re.compile(r"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 
@@ -148,6 +180,7 @@ def _strip_json(node: Any, profiles: ProfileSpec | None) -> Any:
     if isinstance(node, dict):
         out: dict[str, Any] = {}
         profile: dict[str, Any] | None = None
+        stored: dict[str, Any] | None = None
         for k, v in node.items():
             if k == "abstract_inverted_index":  # OpenAlex work: the text the connector rebuilds
                 out[k] = None
@@ -156,12 +189,14 @@ def _strip_json(node: Any, profiles: ProfileSpec | None) -> Any:
             elif k == "abstract":  # Crossref message: the text the connector extracts
                 if profiles is not None and isinstance(v, str):
                     profile = profiles.profile(crossref_abstract_text(v))
+            elif k == PROFILE_FIELD:  # a fixture sanitised before: keep only this spec's vocabulary
+                stored = v if profiles is None else profiles.rekey(v)
             elif k == "reference" or k in CONTACT_KEYS:
                 continue
             else:
                 out[k] = _strip_json(v, profiles)
-        if profile is not None:
-            out[PROFILE_FIELD] = profile
+        if profile is not None or stored is not None:
+            out[PROFILE_FIELD] = profile if profile is not None else stored
         return out
     if isinstance(node, list):
         return [_strip_json(v, profiles) for v in node]
@@ -182,7 +217,28 @@ def _atom_summaries(text: str) -> list[str | None] | None:
     return [el.text or None for el in root.iter(f"{_ATOM_NS}summary")]
 
 
+def _atom_profile(payload: dict[str, Any]) -> str:
+    body = xml_escape(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    return f'<orange:{PROFILE_FIELD} xmlns:orange="{PROFILE_NAMESPACE}">{body}</orange:{PROFILE_FIELD}>'
+
+
+def _rekey_atom(text: str, profiles: ProfileSpec) -> str:
+    """The profile elements of a feed sanitised before, as ``profiles`` stores them
+    (:meth:`ProfileSpec.rekey`; an invalid one is removed)."""
+
+    def repl(m: re.Match[str]) -> str:
+        try:
+            payload = profiles.rekey(json.loads(xml_unescape(m.group(2))))
+        except ValueError:
+            payload = None
+        return _atom_profile(payload) if payload is not None else ""
+
+    return _ATOM_PROFILE.sub(repl, text)
+
+
 def _strip_atom(text: str, profiles: ProfileSpec | None) -> str:
+    if profiles is not None:
+        text = _rekey_atom(text, profiles)
     matches = list(_ATOM_SUMMARY.finditer(text))
     summaries = _atom_summaries(text) if profiles is not None else None
     if summaries is not None and len(summaries) != len(matches):
@@ -193,13 +249,16 @@ def _strip_atom(text: str, profiles: ProfileSpec | None) -> str:
         pieces += [text[last : m.start()], m.group(1), m.group(2)]
         payload = profiles.profile(summaries[i]) if profiles is not None and summaries is not None else None
         if payload is not None:
-            body = xml_escape(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-            pieces.append(
-                f'<orange:{PROFILE_FIELD} xmlns:orange="{PROFILE_NAMESPACE}">{body}</orange:{PROFILE_FIELD}>'
-            )
+            pieces.append(_atom_profile(payload))
         last = m.end()
     pieces.append(text[last:])
     return _redact(_ATOM_AFFILIATION.sub("", "".join(pieces)))
+
+
+def may_carry_abstracts(content_type: str) -> bool:
+    """A body of this type is one :func:`sanitize_body` takes abstracts from (JSON, Atom / XML)."""
+    ctype = content_type.lower()
+    return content_type != TRANSPORT_ERROR and any(t in ctype for t in ("json", "atom", "xml"))
 
 
 def sanitize_body(content: bytes, content_type: str, *, profiles: ProfileSpec | None = None) -> bytes:
@@ -236,6 +295,11 @@ class Exchange:
     content: bytes
     synthetic: bool = False
     """Written by hand, not recorded (see the module docstring)."""
+    no_profiles: bool = False
+    """Recorded before its fixture had abstract profiles (its abstracts were dropped, not profiled):
+    while a fixture holds such an exchange its profiles are incomplete
+    (:attr:`FixtureStore.profile_header`). Not part of :meth:`FixtureStore.digest` (a replay serves the
+    same bytes either way)."""
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -246,6 +310,8 @@ class Exchange:
         }
         if self.synthetic:
             out["synthetic"] = True
+        if self.no_profiles:
+            out["no_abstract_profiles"] = True
         try:
             out["body"] = self.content.decode("utf-8")
         except UnicodeDecodeError:
@@ -264,6 +330,7 @@ class Exchange:
             content_type=str(data.get("content_type") or ""),
             content=content,
             synthetic=bool(data.get("synthetic", False)),
+            no_profiles=bool(data.get("no_abstract_profiles", False)),
         )
 
 
@@ -314,6 +381,9 @@ class FixtureStore:
     def save(self, *, header: dict[str, Any] | None = None) -> Path:
         head = {"record": "header", **(header or self.header)}
         head.setdefault("recorded", datetime.now(UTC).replace(microsecond=0).isoformat())
+        profiles = self._profile_header(head)
+        if profiles is not None:
+            head["abstract_profiles"] = profiles  # ``incomplete`` as the exchanges now say
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -330,9 +400,27 @@ class FixtureStore:
     @property
     def profile_header(self) -> dict[str, Any] | None:
         """The header's ``abstract_profiles`` entry (:meth:`ProfileSpec.header`), if the fixture has
-        abstract profiles."""
-        value = self.header.get("abstract_profiles")
-        return value if isinstance(value, dict) and isinstance(value.get("salt"), str) else None
+        abstract profiles; its ``incomplete`` is set exactly while the fixture holds an exchange recorded
+        before it had profiles (:attr:`Exchange.no_profiles`)."""
+        return self._profile_header(self.header)
+
+    def _profile_header(self, header: dict[str, Any]) -> dict[str, Any] | None:
+        value = header.get("abstract_profiles")
+        if not isinstance(value, dict) or not isinstance(value.get("salt"), str):
+            return None
+        out = {k: v for k, v in value.items() if k != "incomplete"}
+        if any(ex.no_profiles for ex in self.exchanges.values()):
+            out["incomplete"] = INCOMPLETE_PROFILES
+        return out
+
+    def profile_coverage(self, spec: ProfileSpec) -> ProfileSpec:
+        """The terms of ``spec`` that every profile of this store keeps once its exchanges are sanitised
+        with ``spec`` (:meth:`sanitized`), as a spec under ``spec``'s salt: all of them for a store
+        without profiles (a raw recording: the profiles are built from the texts), else those its header
+        covers (stored profiles cannot gain terms; :meth:`ProfileSpec.rekey`)."""
+        if self.profile_header is None:
+            return spec
+        return ProfileSpec(salt=spec.salt, vocabulary=spec.vocabulary - set(self.uncovered_terms(spec.vocabulary)))
 
     def profile_spec(self, vocabulary: Collection[str]) -> ProfileSpec:
         """The spec new exchanges of this fixture are sanitised with: its own salt (a new one for a
@@ -365,14 +453,15 @@ class FixtureStore:
         (:func:`sanitize_body`; with ``profiles`` the abstracts become profiles and the header says so)
         — for turning a raw scratch recording (``sanitize=False``, kept outside the repository) into a
         committable fixture, or for applying the current rules to a committed one (sanitising is
-        idempotent, and the profiles already in a fixture are kept). Every exchange stays a recorded
-        one."""
+        idempotent; the profiles already in a fixture keep only ``profiles``' vocabulary, under its salt,
+        and the header names only the terms every profile keeps, :meth:`profile_coverage`). Every
+        exchange stays a recorded one."""
         wanted = set(self.exchanges) if keys is None else set(keys) & set(self.exchanges)
         out = FixtureStore(path=path, header=dict(self.header))
         if note:
             out.header["note"] = note
         if profiles is not None:
-            out.header["abstract_profiles"] = profiles.header()
+            out.header["abstract_profiles"] = self.profile_coverage(profiles).header()
         for key in sorted(wanted):
             ex = self.exchanges[key]
             content = (
@@ -381,7 +470,7 @@ class FixtureStore:
                 else sanitize_body(ex.content, ex.content_type, profiles=profiles)
             )
             out.add(Exchange(key=ex.key, status=ex.status, content_type=ex.content_type, content=content,
-                             synthetic=ex.synthetic))
+                             synthetic=ex.synthetic, no_profiles=ex.no_profiles))
         return out
 
 
@@ -474,10 +563,13 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         """Abstracts become profiles (:class:`ProfileSpec`; the novelty sets) instead of being dropped;
         the store's header names the spec."""
         if self.profiles is not None:
-            head = _merged_profile_header(store.profile_header, self.profiles)
-            if store.profile_header is None and store.exchanges:
-                head["incomplete"] = INCOMPLETE_PROFILES
-            store.header["abstract_profiles"] = head
+            old = store.profile_header
+            if old is None or old.get("v") != PROFILE_VERSION:
+                # their abstracts were dropped (or profiled by another tokeniser): until they are
+                # recorded again the fixture's profiles are incomplete (FixtureStore.profile_header)
+                for ex in store.exchanges.values():
+                    ex.no_profiles = may_carry_abstracts(ex.content_type)
+            store.header["abstract_profiles"] = _merged_profile_header(old, self.profiles)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         key = request_key(request.method, request.url)

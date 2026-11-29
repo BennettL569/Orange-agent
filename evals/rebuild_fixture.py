@@ -7,9 +7,11 @@
 With ``--raw-dir`` the fixture is rebuilt from the set's raw recording (``<set>.<privacy>.jsonl`` there,
 abstracts kept, outside the repository): sanitised like a recording (abstracts replaced by their
 profiles over the set's card terms, reference lists and contact data removed), plus the exchanges of
-the committed fixture that the raw recording lacks (``--keep-committed``). Without it the committed
-fixture itself is sanitised again (idempotent; profiles already in it are kept, abstracts are long
-gone, contact data is removed). Then the fixture is pruned to the exchanges an offline run of the set
+the committed fixture that the raw recording lacks (``--keep-committed``: re-hashed under the new salt,
+or marked ``no_abstract_profiles`` when the committed fixture had none). Without it the committed
+fixture itself is sanitised again (idempotent; the profiles already in it keep only the current card
+terms, and the header names only the terms every profile keeps; abstracts are long gone, contact data
+is removed). Then the fixture is pruned to the exchanges an offline run of the set
 serves (demo runtime: the literature requests do not depend on the LLM outputs of these sets), and the
 requests that run misses are listed; declare those that cannot be recorded yet in the header's
 ``not_recorded`` (``--declare-missing REASON``) or fetch them with ``evals/run.py <set>
@@ -89,14 +91,22 @@ async def main(argv: list[str] | None = None) -> int:
         spec = committed.profile_spec(vocabulary) if vocabulary and committed.profile_header else None
         what = "sanitised again with the current rules"
     rebuilt = source.sanitized(target, profiles=spec)
-    rebuilt.header = dict(committed.header)  # the committed file's history and declarations
-    if spec is not None:
-        rebuilt.header["abstract_profiles"] = spec.header()
+    # the committed file's history and declarations; the profile header as sanitized() computed it
+    # (only the terms every profile keeps: a committed fixture's profiles cannot gain new card terms)
+    profiles_head = rebuilt.header.get("abstract_profiles") if spec is not None else None
+    rebuilt.header = dict(committed.header)
+    if profiles_head is not None:
+        rebuilt.header["abstract_profiles"] = profiles_head
     if args.raw_dir is not None and args.keep_committed:
         extra = [k for k in committed.exchanges if k not in rebuilt.exchanges]
-        rebuilt.merge(committed.sanitized(target, keys=extra, profiles=spec).exchanges.values())
-        if extra and spec is not None:
-            rebuilt.header["abstract_profiles"]["incomplete"] = HF.INCOMPLETE_PROFILES
+        kept = committed.sanitized(target, keys=extra, profiles=spec)
+        if spec is not None and extra:
+            if committed.profile_header is None:
+                for ex in kept.exchanges.values():  # their abstracts were dropped, not profiled
+                    ex.no_profiles = HF.may_carry_abstracts(ex.content_type)
+            else:  # re-keyed under the new salt: they keep only the committed vocabulary's terms
+                rebuilt.header["abstract_profiles"] = committed.profile_coverage(spec).header()
+        rebuilt.merge(kept.exchanges.values())
         what += f", plus {len(extra)} committed exchanges the raw recording lacks"
     with tempfile.TemporaryDirectory(prefix="orange-rebuild-") as work:
         work_dir = Path(work)

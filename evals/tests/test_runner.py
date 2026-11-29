@@ -130,7 +130,8 @@ def test_cli_offline_novelty_prior_with_demo_critic(tmp_path: Path) -> None:
 def test_cli_offline_novelty_prior_replays_the_live_ranks(tmp_path: Path) -> None:
     """The committed fixture keeps abstract profiles, so the offline replay ranks each source where the
     live run of 2026-11-29 did (docs/dev/NOVELTY-RETRIEVAL.md §4.1 and §8; np-02 misses two declared
-    list calls, as its live measurement did)."""
+    list calls: its co-referenced list, which the live measurement lacked too, and a co-citing pair; the
+    complete rankings equal the raw recording's, §8.3)."""
     out = tmp_path / "results"
     cli.main(["novelty-prior", "--offline", "--out", str(out), "-q"])
     detail = json.loads((next(out.iterdir()) / "novelty-prior.json").read_text(encoding="utf-8"))

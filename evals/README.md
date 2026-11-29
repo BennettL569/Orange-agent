@@ -149,7 +149,12 @@ Fixtures are sanitised before they are written (`orange_evals/httpfixtures.py`):
   holds the salt and the hashed card vocabulary; a replay reports card terms the profiles do not cover
   (`abstract_profile_uncovered_terms`, a note), and a fixture without profiles (novelty-fresh today:
   its OpenAlex searches and list calls were recorded, sanitised, before profiles existed) gets a note
-  that its replay cannot order by abstracts.
+  that its replay cannot order by abstracts. The salt is public, so the restriction to card terms is
+  what protects the abstracts, and `tests/test_httpfixtures.py` enforces it: the header vocabulary
+  must be exactly the hashes of the set's current card terms and every profile key one of them.
+  Re-sanitising (`evals/rebuild_fixture.py <set>`) drops the keys of terms the cards lost and re-hashes
+  kept ones under a new salt; an exchange recorded before its fixture had profiles is marked
+  `"no_abstract_profiles": true`, and the header's `incomplete` follows those marks.
 * **Contact data**: free-text affiliations (OpenAlex `raw_affiliation_strings` / `affiliations`, Crossref
   `affiliation`, arXiv `<arxiv:affiliation>`, which carry postal and e-mail addresses) are removed, and any
   e-mail address left in a body becomes `[e-mail removed]`. No connector reads affiliations.

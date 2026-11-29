@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from orange_core.literature.terms import term_key
 from orange_evals.httpfixtures import (
     CONTACT_KEYS,
     EMAIL_REDACTED,
@@ -226,6 +227,93 @@ async def test_a_recording_with_profiles_names_them_in_the_header(tmp_path: Path
     assert FixtureStore(path=tmp_path / "new.jsonl").profile_spec(spec.vocabulary).salt != spec.salt
 
 
+def test_a_spec_needs_a_vocabulary() -> None:
+    """Without a vocabulary a profile would keep every word of the abstract (its bag of words)."""
+    with pytest.raises(TypeError):
+        ProfileSpec(salt="00112233445566778899aabbccddeeff", vocabulary=None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ProfileSpec(salt="00112233445566778899aabbccddeeff", vocabulary={"kelp"})  # type: ignore[arg-type]
+
+
+def _profiles_of(body: bytes, kind: str) -> list[dict[str, Any]]:
+    if kind == "json":
+        return [v for k, v in _walk(json.loads(body)) if k == "orange_abstract_profile"]
+    return [json.loads(m.group(1)) for m in _ATOM_PROFILE.finditer(body.decode())]
+
+
+@pytest.mark.parametrize(
+    ("kind", "ctype", "make"),
+    [("json", "application/json", _openalex_body), ("json", "application/json", _crossref_body),
+     ("atom", "application/atom+xml", _atom_body)],
+)
+def test_resanitising_keeps_only_the_specs_vocabulary_under_its_salt(kind: str, ctype: str, make: Any) -> None:
+    """A card that lost terms, or a new salt: stored profiles are filtered and re-keyed from the
+    vocabulary alone (no text needed), and still count every kept term exactly."""
+    from orange_core.literature.terms import AbstractProfile
+
+    full = _spec()
+    once = sanitize_body(make(), ctype, profiles=full)
+    (before,) = _profiles_of(once, kind)
+    small = ProfileSpec(salt=full.salt, vocabulary=frozenset({"kelp", "kelp canopy", "radar"}))
+    (filtered,) = _profiles_of(sanitize_body(once, ctype, profiles=small), kind)
+    assert set(filtered["counts"]) == small.keys & set(before["counts"]) and len(filtered["counts"]) == 3
+    assert {k: before["counts"][k] for k in filtered["counts"]} == filtered["counts"]
+    other = ProfileSpec(salt="ffeeddccbbaa99887766554433221100", vocabulary=full.vocabulary)
+    (moved,) = _profiles_of(sanitize_body(once, ctype, profiles=other), kind)
+    assert moved["salt"] == other.salt and set(moved["counts"]) <= other.keys
+    old, new = AbstractProfile.from_payload(before), AbstractProfile.from_payload(moved)
+    assert old is not None and new is not None
+    for term in full.vocabulary:
+        assert new.count(term) == old.count(term), term
+    assert (new.words, new.length) == (old.words, old.length)
+    # an invalid stored profile is removed, not carried over
+    broken = once.replace(b'"v":1', b'"v":7')
+    assert _profiles_of(sanitize_body(broken, ctype, profiles=full), kind) == []
+
+
+def test_a_sanitised_copy_names_only_the_terms_every_profile_keeps(tmp_path: Path) -> None:
+    """Re-sanitising a fixture for a card that gained a term cannot invent its counts: the header leaves
+    the new term out, so a replay reports it as uncovered."""
+    spec = _spec()
+    raw = FixtureStore(path=tmp_path / "raw.jsonl")
+    raw.add(Exchange("GET https://api.openalex.org/works?search=kelp", 200, "application/json", _openalex_body()))
+    fixture = raw.sanitized(tmp_path / "fx.jsonl", profiles=spec)
+    assert fixture.uncovered_terms(spec.vocabulary) == []  # built from the text: every term
+    grown = fixture.profile_spec(spec.vocabulary | {"seaweed"})
+    again = fixture.sanitized(tmp_path / "fx2.jsonl", profiles=grown)
+    assert again.uncovered_terms(grown.vocabulary) == ["seaweed"]
+    shrunk = fixture.profile_spec(frozenset({"kelp"}))
+    head = fixture.sanitized(tmp_path / "fx3.jsonl", profiles=shrunk).profile_header
+    assert head is not None and head["vocabulary"] == [term_key(spec.salt, "kelp")]
+
+
+async def test_incomplete_profiles_follow_the_exchanges_that_lack_them(tmp_path: Path) -> None:
+    """A fixture recorded before it had profiles is incomplete exactly while it holds such an exchange:
+    re-recording them clears it (the documented ``--record`` of a set), a save / load keeps the mark,
+    and the mark does not change the replayed bytes' digest."""
+    path = tmp_path / "old.jsonl"
+    old = FixtureStore(path=path)
+    key = request_key("GET", "https://api.openalex.org/works?search=kelp")
+    old.add(Exchange(key, 200, "application/json", sanitize_body(_openalex_body(), "application/json")))
+    old.add(Exchange("GET https://x.org/err", 0, TRANSPORT_ERROR, b"ConnectError"))
+    digest = old.digest()
+    upstream = httpx.MockTransport(
+        lambda r: httpx.Response(200, content=_openalex_body(), headers={"content-type": "application/json"})
+    )
+    rec = RecordingTransport(old, inner=upstream, profiles=_spec())
+    assert old.profile_header is not None and old.profile_header["incomplete"]
+    assert old.digest() == digest and not old.exchanges["GET https://x.org/err"].no_profiles
+    old.save()
+    loaded = FixtureStore.load(path)
+    assert loaded.exchanges[key].no_profiles and loaded.profile_header["incomplete"]  # type: ignore[index]
+    assert '"no_abstract_profiles": true' in path.read_text(encoding="utf-8")
+    async with httpx.AsyncClient(transport=rec) as client:
+        await client.get("https://api.openalex.org/works", params={"search": "kelp"})
+    assert not old.exchanges[key].no_profiles and "incomplete" not in (old.profile_header or {})
+    old.save()
+    assert "incomplete" not in json.loads(path.read_text(encoding="utf-8").splitlines()[0])["abstract_profiles"]
+
+
 async def test_record_then_replay_round_trip(tmp_path: Path) -> None:
     def upstream(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/missing":
@@ -424,17 +512,40 @@ def test_recorded_fixtures_carry_no_abstracts_and_no_contact_data(path: Path) ->
 @pytest.mark.parametrize("path", _FIXTURE_FILES, ids=[p.name for p in _FIXTURE_FILES])
 def test_novelty_fixtures_keep_profiles_of_the_current_cards(path: Path) -> None:
     """A fixture with abstract profiles covers every term of its set's cards (else its replay would not
-    order works like the live run); the header's vocabulary holds hashes only."""
+    order works like the live run), and keeps no other term."""
     from orange_evals.literature import set_vocabulary
 
     store = FixtureStore.load(path)
-    head = store.profile_header
-    if head is None:
+    if store.profile_header is None:
         return
     vocabulary = set_vocabulary(str(store.header["set"]))
     assert vocabulary, f"{path.name}: profiles in a set without idea cards"
-    assert store.uncovered_terms(vocabulary) == [], f"{path.name}: the cards changed; rebuild the fixture"
+    _assert_card_terms_exactly(store, vocabulary, path.name)
+
+
+def _assert_card_terms_exactly(store: FixtureStore, vocabulary: frozenset[str], name: str) -> None:
+    head = store.profile_header
+    assert head is not None
+    assert store.uncovered_terms(vocabulary) == [], f"{name}: the cards changed; rebuild the fixture"
     assert all(re.fullmatch(r"[0-9a-f]{12}", k) for k in head["vocabulary"])
+    # ... and nothing else: every profile key is in the header vocabulary (checked by the fixture test
+    # above), so a header vocabulary of card terms only means that no profile counts a word that is not a
+    # card term (a spec built from a dictionary would store the bag of words of every abstract)
+    cards = {term_key(head["salt"], t) for t in vocabulary}
+    extra = set(head["vocabulary"]) - cards
+    assert not extra, f"{name}: {len(extra)} profile key(s) of terms that are not card terms; rebuild"
+    assert not head.get("incomplete"), f"{name}: exchanges without profiles ({head.get('incomplete')})"
+
+
+def test_the_card_terms_check_refuses_a_fixture_built_from_a_dictionary(tmp_path: Path) -> None:
+    """The check above fails for a fixture whose profiles keep words beyond the cards."""
+    spec = _spec()
+    raw = FixtureStore(path=tmp_path / "raw.jsonl")
+    raw.add(Exchange("GET https://api.openalex.org/works?search=kelp", 200, "application/json", _openalex_body()))
+    _assert_card_terms_exactly(raw.sanitized(tmp_path / "ok.jsonl", profiles=spec), spec.vocabulary, "ok")
+    leaky = ProfileSpec(salt=spec.salt, vocabulary=spec.vocabulary | {"zebrafish", "lighthouse"})
+    with pytest.raises(AssertionError, match="not card terms"):
+        _assert_card_terms_exactly(raw.sanitized(tmp_path / "bad.jsonl", profiles=leaky), spec.vocabulary, "bad")
 
 
 @pytest.mark.parametrize("path", _FIXTURE_FILES, ids=[p.name for p in _FIXTURE_FILES])

@@ -189,7 +189,7 @@ are declared there as not recorded.) Per item (all services):
 | item | any-term query (sent first) | rank now, keywords_only | found now by (rank in that list) | pool | rank now, Crossref + arXiv only | rank now, `full` |
 |---|---|---|---|---|---|---|
 | np-01 | `attention language subtractive cancel noise softmax decoder-only two-map split query` | 1 | arxiv 2 | 252 | 1 | 1 |
-| np-02 | `autoregressive image token maps generation predicts coarse diffusion multi-scale vector-quantized` | 2 | crossref any 46, arxiv 10 | 295 | 2 | 2 |
+| np-02 | `autoregressive image token maps generation predicts coarse diffusion multi-scale vector-quantized` | 2 | crossref any 46, arxiv 10 | 266 (2 lists missing) | 2 | 2 |
 | np-03 | `transformers layernorm tanh replacing learnable element-wise squashing layers input-output normalization` | 1 | openalex any 4, arxiv any 2, crossref 12, arxiv 1, arxiv 4 | 252 | 1 | 1 |
 | np-04 | `reasoning minimal fine-tuning decoding-time control length filter pool questions difficulty` | 1 | co-referenced 1 | 327 | – | 1 |
 | np-05 | `language masked diffusion scratch autoregression instruction pre-train mask predictor tokens` | 1 | openalex 2, arxiv 11 | 367 | 1 | 1 |
@@ -205,7 +205,8 @@ are declared there as not recorded.) Per item (all services):
 | hn-05 | `crystal structures diffusion properties generative periodic steered target materials space` | 1 | openalex any 42 | 360 | – | 1 |
 
 `found now by`: the lists that contained the source (`co-referenced`: cited by ≥ 2 of the first
-five hits); `pool`: merged works before the cut to 15. Five of the 15 sources (np-04, np-06, np-09,
+five hits); `pool`: merged works before the cut to 15 (np-02: 295 before the review fixes, when its
+replay had no misses; the table said 295 until 2026-11-29 although the replay after the fixes gives 266). Five of the 15 sources (np-04, np-06, np-09,
 np-10, hn-01) were found **only** through the citation graph, and the local ordering then put them
 first.
 
@@ -499,6 +500,20 @@ reader who knows a card term can tell how often an abstract contains it — what
 and nothing else of the abstract. The rebuilt novelty-prior fixture has 2 391 profiles with 28.5 keys on
 average (at most 110).
 
+The salt is public (it travels in the header), so the hashing does not hide a term from anyone who
+guesses it: what protects the abstracts is the restriction to card terms alone. That restriction is
+therefore enforced, not only followed (review of 2026-11-29): `tests/test_httpfixtures.py` checks that
+every profile key is in the header vocabulary **and** that the header vocabulary holds the hashes of the
+set's current card terms and nothing else, so a fixture built with a wider vocabulary (a dictionary
+would store the bag of words of every abstract) fails the suite (a negative test shows it does), and a
+`ProfileSpec` refuses to exist without a vocabulary. Re-sanitising a fixture (`evals/rebuild_fixture.py
+<set>`) drops the keys of terms the cards no longer have and, under a new salt, re-hashes the kept
+ones from the vocabulary (no text needed); it cannot add the counts of a term a card gained, so the
+header then names only the terms every profile keeps and the replay reports the rest as uncovered.
+An exchange recorded before its fixture had profiles carries `"no_abstract_profiles": true`, and the
+header's `incomplete` is derived from those marks (set while such an exchange is in the fixture,
+cleared when the last one is recorded again or pruned) instead of being written once and never cleared.
+
 Not adopted: **unigram counts of every word of the abstract** under a salted hash (the example the
 task gave). (1) They are not sufficient: the ordering also scores the card's phrases in the abstract,
 and dropping abstract pairs changes the live ranking — replaying the raw recordings that way gave gold
@@ -544,6 +559,20 @@ novelty-fresh recording, made before the review fixes changed its queries). `tes
 repeats the check on an invented corpus in the fast suite (identical with profiles, different without),
 and `tests/test_httpfixtures.py` checks per connector that a profile ranks exactly like its text.
 
+Checked again by the independent review of 2026-11-29 (all offline, with the code of this branch):
+
+* the table above, rerun: the same 56/56 and 0/10 rows, every source rank as in section 4.1;
+* **the committed fixture itself** (not a fresh sanitised copy) against the raw recording, gold
+  `keywords_only`: 10/10 identical complete rankings. np-02 is identical too although the two replays
+  miss different requests (the raw one: the free reference lookup of W7128428101 and the co-referenced
+  list; the committed one: the co-referenced list and the co-citing pair with W7128428101); the
+  co-citing pair the raw run sent instead returned 0 works (`meta.count` 0), so neither side's
+  missing lists changed anything measurable here, and neither is the complete live lookup of np-02;
+* **the code before and after the refactor of section 8.1**: the main branch's `orange_core` and
+  `orange_evals` (exported with `git archive`) and this branch's, on the 56 raw-recording replays:
+  56/56 identical complete rankings (15 863 works) and identical request sets — so the refactor
+  changed no live ranking, checked independently of the dump made before the change.
+
 ### 8.4 Fixtures and offline numbers
 
 * **novelty-prior** — rebuilt from the raw recording (`evals/rebuild_fixture.py novelty-prior --raw-dir
@@ -554,8 +583,10 @@ and `tests/test_httpfixtures.py` checks per connector that a profile ranks exact
   complete lookup of np-02 needs two list calls (the co-referenced list and one co-citing pair with
   that seed, 2 credits); both are declared `not_recorded`, and the co-citing list of the pair the raw
   run used instead is no longer asked for (pruned: 222 exchanges, 221 of them from the raw recording).
-  Offline: recall@10 **1.0**, every rank equal to the live one (np-02 rank 2, measured live without the
-  same lists).
+  Offline: recall@10 **1.0**, every rank equal to the live one, and the complete ranking of every item
+  equal to the replay of the raw recording (section 8.3). np-02's rank 2 is a rank without its
+  co-referenced list on both sides; the live run missed it too (and the free reference lookup that the
+  fixture now has), so its complete live lookup has never been measured.
 * **novelty-fresh** — **not** given profiles. Its OpenAlex searches and list calls were recorded
   sanitised on 2026-11-29 (its raw recording holds only Crossref, arXiv and free OpenAlex singletons), so
   their abstracts were never kept; only the Crossref / arXiv part could get profiles from the raw
@@ -572,10 +603,15 @@ and `tests/test_httpfixtures.py` checks per connector that a profile ranks exact
 **OpenAlex credits** (task step 2): checked on 2026-11-29 at 05:10 and 05:30 UTC with a free singleton
 request (no contact address, no key): `x-ratelimit-remaining: 0` of 1 000, `x-ratelimit-reset: 67804`
 s, i.e. 00:00 UTC on 2026-11-30 — the day's credits had been used for the measurements of sections 4
-and 7. So no list call could be recorded: novelty-fresh's 6 and np-02's 2 stay declared. After the
+and 7. So no list call could be recorded: novelty-fresh's 6 and np-02's 2 stay declared. Checked once
+more by the review at 05:53 UTC (same request, no contact data): `x-ratelimit-remaining: 0`,
+`x-ratelimit-credits-used: 0`, `x-ratelimit-reset: 65183` s — still none. After the
 reset: `uv run python evals/run.py novelty-prior --record-missing` (2 credits) and
 `uv run python evals/run.py novelty-fresh --record` (about 115 credits; or `--record-missing`, 6
-credits, which leaves it without profiles).
+credits, which profiles only the 6 new exchanges: every older one is marked `no_abstract_profiles`, so
+the report keeps saying that the profiles are incomplete). After a `--record`, prune the exchanges the
+new run no longer asks for with `uv run python evals/rebuild_fixture.py novelty-fresh`; the
+`incomplete` mark goes away once no unprofiled exchange is left.
 
 | offline (`evals/run.py all --runtime demo --offline`) | before (2026-11-29 fixtures, no profiles) | after (this section) |
 |---|---|---|

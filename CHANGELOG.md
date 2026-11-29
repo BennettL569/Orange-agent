@@ -127,7 +127,12 @@ All notable changes to Orange are listed here. The format follows
   offline recall@10 0.2 → **1.0**, every source at its live rank; np-02's two OpenAlex list calls stay
   declared as not recorded (no credits left on 2026-11-29). novelty-fresh keeps a fixture without
   profiles until it is re-recorded (its OpenAlex part was recorded before profiles existed); its report
-  says so. No privacy default changed.
+  says so. No privacy default changed. Review fixes: the fixture tests now refuse a profile vocabulary
+  wider than the set's current card terms (the salt is public, so that restriction is what protects
+  the abstracts); re-sanitising a fixture drops the keys of terms a card lost and re-hashes kept ones
+  under a new salt, and its header names only the terms every profile keeps; the `incomplete` mark of
+  a fixture's profiles follows the exchanges recorded before it had profiles (`no_abstract_profiles`)
+  instead of never clearing.
 
 ### Fixed
 
