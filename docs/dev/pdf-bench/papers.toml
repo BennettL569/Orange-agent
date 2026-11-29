@@ -1,0 +1,71 @@
+# Papers of the M0 P2-10 PDF parser comparison (plan D8, docs/dev/PDF-PARSER-BENCH.md).
+#
+# Only the ids are committed. `uv run python scripts/bench_pdf_parsers.py fetch --dest <dir>`
+# downloads each PDF and its LaTeX source from export.arxiv.org (one request every 3 s) into
+# <dir>/<id>/paper.pdf and <dir>/<id>/src/. The LaTeX source is the reference text. Versions are
+# pinned so that the PDF and the source always belong to the same submission.
+#
+# group: "cs-ai" (CS / AI, including math-heavy ML) or "eng" (computational engineering / physics).
+
+schema_version = 1
+
+[[paper]]
+id = "1706.03762v7"
+group = "cs-ai"
+topic = "NLP, Transformer; results tables, light math"
+title = "Attention Is All You Need"
+
+[[paper]]
+id = "1512.03385v1"
+group = "cs-ai"
+topic = "computer vision; two-column CVPR layout, many tables"
+title = "Deep Residual Learning for Image Recognition"
+
+[[paper]]
+id = "1312.6114v11"
+group = "cs-ai"
+topic = "variational inference; math-heavy ML (derivations, appendix proofs)"
+title = "Auto-Encoding Variational Bayes"
+# (1412.6980, Adam, was the first choice: its arXiv "source" only wraps a PDF with \includepdf)
+
+[[paper]]
+id = "2006.11239v2"
+group = "cs-ai"
+topic = "generative models; math-heavy ML (diffusion, variational bound)"
+title = "Denoising Diffusion Probabilistic Models"
+
+[[paper]]
+id = "2106.09685v2"
+group = "cs-ai"
+topic = "LLM fine-tuning; many results tables"
+title = "LoRA: Low-Rank Adaptation of Large Language Models"
+
+[[paper]]
+id = "2003.02751v2"
+group = "eng"
+topic = "solid mechanics (PINNs, linear elasticity); Elsevier preprint layout"
+title = "A deep learning framework for solution and discovery in solid mechanics"
+
+[[paper]]
+id = "1908.10407v2"
+group = "eng"
+topic = "computational mechanics (energy method, hyperelasticity, fracture)"
+title = "An Energy Approach to the Solution of Partial Differential Equations in Computational Mechanics via Machine Learning"
+
+[[paper]]
+id = "2102.01010v1"
+group = "eng"
+topic = "CFD (learned solvers for Navier-Stokes); physics.flu-dyn"
+title = "Machine learning accelerated computational fluid dynamics"
+
+[[paper]]
+id = "1710.10324v3"
+group = "eng"
+topic = "materials (crystal property prediction); two-column APS / REVTeX layout"
+title = "Crystal Graph Convolutional Neural Networks for an Accurate and Interpretable Prediction of Material Properties"
+
+[[paper]]
+id = "1707.09571v2"
+group = "eng"
+topic = "materials / molecular dynamics; two-column APS / REVTeX layout"
+title = "Deep Potential Molecular Dynamics: a scalable model with the accuracy of quantum mechanics"

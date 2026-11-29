@@ -6,7 +6,8 @@ Loading
   :class:`~orange_core.kb.errors.KbIngestError`). Markdown YAML front matter is removed from the
   indexed text (its ``title`` is used as the document title) — but only when the block between the
   two leading ``---`` lines really is a YAML mapping; any other text there is kept and indexed.
-* PDFs go through ``pypdf`` (plan §D8 layer 0 — PyMuPDF is avoided because it is AGPL). Text is
+* PDFs go through ``pypdf`` (plan §D8 layer 0 — PyMuPDF is avoided because it is AGPL; pypdf was kept
+  over pypdfium2 and pdfminer.six by the M0 P2-10 comparison, docs/dev/PDF-PARSER-BENCH.md). Text is
   extracted page by page; hyphenated line breaks are joined and line breaks inside paragraphs are
   folded (no space between two CJK characters). Encrypted PDFs are tried with an empty password and
   otherwise rejected. **Any** exception pypdf raises on a malformed file becomes a

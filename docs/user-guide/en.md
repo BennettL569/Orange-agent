@@ -636,6 +636,45 @@ orange skill add ./my-skill             # a folder with SKILL.md
 orange skill list                       # by layer: built-in, user, project
 ```
 
+### 13.1 Compare PDF parsers on your own papers
+
+The knowledge base reads PDFs with a fast built-in parser (tier 0). To see how well it does on the
+papers of your field, or whether a heavier parser such as MinerU or Docling is worth installing, run
+the comparison script from an Orange source checkout (installed copies do not include it):
+
+```sh
+# a folder with your PDFs; --out receives the extracted full text: keep it on this machine, never commit or share it
+uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py bench \
+    --input ~/papers --out ~/orange-bench/out-mine
+# open ~/orange-bench/out-mine/html/index.html in a browser: one row per page, one column per parser
+```
+
+Without a reference the script reports speed (s/page), memory, the share of garbage characters and of
+page headers / footers, and builds the side-by-side page for you to judge by eye. If you have the LaTeX
+source of a paper, lay it out as `~/papers/<name>/paper.pdf` plus `~/papers/<name>/src/*.tex`: the
+source then serves as the reference, and you also get text recall and precision, reading order, and
+how well equations and tables survive.
+
+MinerU and Docling are large (about 2–3.5 GB each with their models). The script installs them in their own
+environments outside the repository and leaves Orange's dependencies alone:
+
+```sh
+uv run python scripts/bench_pdf_parsers.py setup --root ~/orange-bench/env mineru docling
+uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py bench \
+    --input ~/papers --out ~/orange-bench/out-mine --tier1-root ~/orange-bench/env --offline --no-network
+```
+
+This runs MinerU's basic tier and Docling's default pipeline. The slower variants run only when you
+name them, for example `--parsers mineru-standard` (MinerU with its vision-language model, about 4 s
+per page) or `--parsers docling-formula --timeout 3600` (Docling with its formula model, over a minute
+per page on a laptop).
+
+`--no-network` runs the parsers in an operating-system sandbox without network access (connections to
+this computer are blocked too), which shows that they send neither your papers nor usage data
+anywhere. A parser on another machine (a GPU server, for example) can be plugged in with
+`--command NAME='program {pdf} {out}'`; the PDF then leaves your computer, so use it only on purpose,
+and without `--no-network`. Method and our results on 10 arXiv papers: `docs/dev/PDF-PARSER-BENCH.md`.
+
 ## 14. Compute servers and experiment results
 
 Orange does not run experiments by itself yet (that is planned). What it already does: it knows the

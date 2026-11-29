@@ -552,6 +552,39 @@ orange skill add ./my-skill             # 一个含 SKILL.md 的文件夹
 orange skill list                       # 按层级列出：内置、用户、项目
 ```
 
+### 13.1 用自己的论文比较 PDF 解析器
+
+知识库导入 PDF 时用的是内置的快速解析（第 0 层）。想知道它对你领域的论文效果如何，或者想看看 MinerU、
+Docling 这类更重的解析器值不值得装，可以在 Orange 的源码目录里运行比较脚本（安装版里没有这个脚本）：
+
+```sh
+# 一个文件夹里放上你的 PDF；结果写到 --out，里面有提取出的全文，只留在本机，不要提交或分享
+uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py bench \
+    --input ~/papers --out ~/orange-bench/out-mine
+# 用浏览器打开 ~/orange-bench/out-mine/html/index.html：每页一行、每个解析器一列，逐页对照
+```
+
+没有参照文本时，脚本报告速度（秒/页）、内存、乱码比例和页眉页脚比例，再生成并排对照的网页，方便你用眼睛判断。
+如果你手上有论文的 LaTeX 源码，把文件放成 `~/papers/<名字>/paper.pdf` 和 `~/papers/<名字>/src/*.tex`，
+脚本就会以源码为参照，另外算出文本召回率和准确率、阅读顺序、公式和表格的还原程度。
+
+MinerU 和 Docling 体积大（各自连同模型约 2–3.5 GB），脚本会把它们装进仓库之外的独立环境，不会动 Orange 自己的依赖：
+
+```sh
+uv run python scripts/bench_pdf_parsers.py setup --root ~/orange-bench/env mineru docling
+uv run --with pypdfium2 --with pdfminer.six python scripts/bench_pdf_parsers.py bench \
+    --input ~/papers --out ~/orange-bench/out-mine --tier1-root ~/orange-bench/env --offline --no-network
+```
+
+这样跑的是 MinerU 的 basic 档和 Docling 的默认流程。更慢的版本只有点名才会跑，比如
+`--parsers mineru-standard`（MinerU 加上视觉语言模型，每页约 4 秒），或者
+`--parsers docling-formula --timeout 3600`（Docling 加上公式模型，在笔记本上每页要一分钟以上）。
+
+`--no-network` 让解析器在断网的系统沙箱里运行（连本机的连接也会被挡住），可以确认它们不会把你的论文或使用数据发出去。
+解析器如果跑在另一台机器上（比如带 GPU 的服务器），可以用 `--command 名字='命令 {pdf} {out}'` 接入；这时 PDF
+会离开本机，请只在你有意这样做时使用，而且不要加 `--no-network`。方法和我们在 10 篇 arXiv 论文上的结果见
+`docs/dev/PDF-PARSER-BENCH.md`。
+
 ## 14. 计算服务器与实验结果
 
 Orange 现在还不会自己运行实验（这个功能在计划中）。它已经能做的是：记住你用来计算的服务器，检查能不能连上，
