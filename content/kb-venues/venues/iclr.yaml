@@ -111,6 +111,9 @@ ai_policy:
     and may lead to desk rejection.
   url: https://iclr.cc/Conferences/2027/AIPolicyForAuthors
   disclosure_required: true
+  disclosure_placement:
+  - dedicated_section
+  - submission_form
   ai_text_allowed: true
   ai_authorship_allowed: null
   retrieved_at: '2026-11-27'

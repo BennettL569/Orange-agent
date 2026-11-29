@@ -8,6 +8,140 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Papers in the web UI** (§5.11, §5.12; `docs/dev/WRITING.md` part 4): a **Papers** page (status,
+  target, points, last build, self-check) and a page per paper with its status and timeline, the
+  writing / self-check job of the paper, the outline (confirm, ask for changes — the job's inbox question
+  is linked —, or edit `outline.md` before confirming), the sections as read-only LaTeX, the last build
+  with every error and warning at its file and line, the TeX log and the PDF download, lint-numbers and
+  the citation gate with locations, proposed references to accept or dismiss, the AI-use ledger and the
+  statement with its placement, the self-check rounds (always labelled "pre-submission self-check") with
+  their items, evidence and the revision's answers, accepting open blockers or waiving the self-check with
+  a reason, and the "ready to submit" checklist. **Start a paper** from the ticked points of the board's
+  list view, from a point page or from the Papers page creates the paper (authors are people only) and
+  starts the writing job. en + zh-CN; user guides 15.5. After a review of the pages: the untouched
+  outline template cannot be confirmed (also refused by the server and the CLI, `no_outline`), and the
+  outline box offers neither confirm nor edit while the writing job drafts it; a later writing run asks
+  which sections to rewrite (none ticked) instead of rewriting all of them; accepting open blockers sends
+  them as `items`, so it no longer also counts an older round as a self-check of the current text (a
+  separate step now); each round shows its own "pre-submission self-check" label, older rounds are
+  "superseded" instead of still open, and the revision's outcome per section (e.g. an unsafe revision
+  discarded), the reviser's notes and the items left to the authors are shown; cancel / archive are
+  disabled while a job of the paper runs (cancelling the paper did not stop the job); the job page of a
+  writing or self-check job shows sections written / round and open blockers and links to the paper;
+  Orange's status-change reasons (`sources_changed`, `aborted`) are shown in words; English counts use
+  plurals; an invalid `paper.toml` is shown in the UI language with the place of each problem.
+- **The writing job never overwrites an outline edit**: `propose_outline` takes the SHA-256 of the
+  `outline.md` the job read before its outliner call; an edit saved meanwhile (web or editor) is kept and
+  the outliner starts again from it. `GET …/build/log` no longer serves the partial log of a build that
+  is still running (`running: true`), and `GET …/outline` reports `scaffold` and, for a cancelled or
+  archived paper, whether its outline was confirmed before.
+- **Read-only paper views for clients**: `GET …/papers/{pid}/sections`, `GET …/papers/{pid}/sections/{name}`
+  (LaTeX source; names that are not sections, links and files outside the paper folder refused),
+  `GET …/papers/{pid}/ai-use` (ledger + the statement the next build typesets), `GET …/papers/{pid}/build/log`
+  (end of the TeX log of the last build), and `PUT …/papers/{pid}/outline {markdown, sha256}` (the user's
+  edit before confirming; a stale `sha256` is a 409 `conflict`). The projected paper now carries `history`
+  (its timeline, capped at 300 entries) and `last_build.issues` (the first 20 errors and 20 warnings of the
+  build, stored in `paper.built`).
+
+- **The review stage: pre-submission self-check** (§5.12, D11b, §5.17 item 7; `docs/dev/WRITING.md`
+  part 3): `orange paper review W1` (REST `POST …/papers/{pid}/review`) runs a durable job (`review`)
+  that builds the paper if needed, extracts the **visible** text of the PDF — hidden text is stripped
+  first and reported (render modes 3 and 7, white or near-white text and text in the colour of the box
+  behind it, transparent text, fonts under 2 pt, text outside the page or the clip, text covered by a
+  later box, layers that are off, zero-width and control characters) — and gives it to two new roles:
+  `methods_reviewer` (with the ledger entries and run provenance behind every `\ov` key, the hand-typed
+  `\orangeraw` numbers, the outline's claims and the rigor checklist) and `citation_reviewer` (each
+  cited work's metadata, verification and abstract). They return strict JSON items `{severity blocker |
+  major | minor, section, quote, issue, evidence, required_change}`; Orange checks every evidence
+  reference and every quote and lowers or drops what does not hold, and adds its own findings (hidden
+  text, citations still needed, unverified or retracted works, hand-typed numbers, partial run
+  provenance, an AI-use statement not visible in the PDF). Then the section writer revises each section
+  against its items through the writing gates, mapping every item to its change, and the paper is
+  reviewed again, at most `[review] max_rounds` rounds per job (default now 2, `--rounds`). Rounds are
+  in `papers/<ID>/reviews/round-<N>/` (`review.json` with schema, `review.md`, `visible-text.txt`,
+  `hidden-text.json`, `response.json` / `.md`); `orange paper reviews W1 [--round latest]`. Reviewers
+  never edit the paper; the roles must use a different model family than the section writer.
+- **Submittable needs the self-check**: new gates `review_missing`, `review_blockers` and
+  `review_outdated` — the latest round must have no open blocker and must have reviewed the current
+  sources, or the user accepts the remaining blockers (and the round for the current text) explicitly
+  with a reason (`orange paper accept-review W1 --reason "…" [--item K2]`, event `paper.review_accepted`);
+  before any round the same command waives the self-check. A round in which a reviewer's call failed
+  carries a `reviewer_failed` blocker and stops the job (it never counts as clean).
+- **Review hardening** (after a review of the stage): hidden text is decided per glyph (a visible string
+  can no longer carry an off-page or covered injection), fails closed (unscanned forms, deep form
+  nesting, unparsable streams, malformed operators), filters a form shared by several pages everywhere,
+  cuts paints by the clip and ignores paints in hidden layers, evaluates Indexed / Separation / DeviceN /
+  Lab colours, fills by their outline and images by their pixels, and treats what it cannot evaluate as
+  hidden; pages with stripped text keep their fonts' encodings. The authors' names, e-mail addresses,
+  ORCIDs and affiliations are removed from the text the reviewers get. Writing and review jobs exclude
+  each other per paper. An unsafe revision is discarded instead of replacing the reviewed section; a
+  section over 20 000 characters is not revised (nor rewritten by the writing job) instead of being cut;
+  the reviser's notes are kept (`response.json`, schema `review-response.schema.json`); a resumed job
+  does not revise a section twice; quotes of compounds hyphenated at a line end are found; Markdown
+  links and images in reviewer text are neutralised; external reviews run in the manuscript's language
+  and word hidden text as a possible manipulation attempt.
+- **Reviewing someone else's manuscript**: `orange paper review-external FILE.pdf` (REST
+  `POST …/papers:review-external`) shows the publishers' warning (IEEE, Springer Nature and others forbid
+  uploading manuscripts under review to non-compliant AI services) and refuses unless every reviewer role
+  runs on this computer or the user's own server, or the user confirms remote models for that one run;
+  remote fallbacks are dropped without confirmation; same hidden-text stripping; no literature search,
+  nothing written into the workspace, results only in a local folder (`~/.orange/reviews/external/<id>/`,
+  mode 0700, or `--out`).
+
+- **The writing job** (§5.11, §5.12 prerequisites, §5.13, §5.14, D10, D11c; `docs/dev/WRITING.md`
+  part 2): `orange paper write W1` (REST `POST …/papers/{pid}/write`) runs a durable job (`write`, on
+  DBOS like the explore pipelines: one model call per step, idempotency keys, pause / cancel / resume,
+  crash replay). The outliner proposes an outline and a claim list; every quantitative or comparative
+  claim must point at a ledger value, a figure or a verified reference, otherwise Orange weakens or
+  drops it. A **blocking** inbox question asks you to confirm the outline or say what to change
+  (`orange paper outline W1 --confirm | --revise "…"`, or edit `outline.md`, which is checked again);
+  no section is written before you confirm. Then one section per model call, checked by the same
+  sanitizer, citation gate and lint-numbers as the build: one repair, then a visible `\todo{}` instead
+  of an invalid citation or number (unsafe LaTeX replaces the whole section). Works a section still
+  needs are searched (keywords only by default), verified and **proposed** — `orange paper refs W1`,
+  `accept-ref`, `dismiss-ref` — never cited silently. The build runs with a bounded fix loop (the LaTeX
+  fixer may change only section files, through the same checks); the gates and an AI-use entry for the
+  outline and every section are recorded; `orange paper progress W1 --follow`, `orange paper report W1`.
+  Paper types without experiments need no ledger values. A venue that prohibits AI-generated text is
+  refused. New roles `outliner`, `section_writer`, `latex_fixer`; the reviewer must differ in family
+  from the section writer too. DEMO mode runs the whole flow offline and builds a PDF. Model text is
+  checked more strictly than the author's: no command that lets TeX compute or print a number
+  (`\the`, `\numexpr`, `\inteval`, `\setcounter`, `\char` …), no decimal behind a name or reference
+  word, no digits in `\todo{}` notes, list labels or column specifications, no non-ASCII digits, no
+  numbers glued together; whether a claim needs evidence is decided from its text, not the model's
+  label; the author's `\orangeraw` numbers survive a revision.
+- **Provenance eval** (§5.14): `evals/datasets/provenance.v0.jsonl` (8 papers, two with a hostile
+  section writer) written with the writing job; gate "result numbers without a source = 0", counted
+  on the printed text of each built PDF (independently of Orange's checks) plus lint-numbers, and
+  enforced under the demo runtime too (it is decided by deterministic checks).
+- **Paper projects, deterministic writing infrastructure** (§5.1, §5.10–§5.13, D10, D11c;
+  `docs/dev/WRITING.md`): `orange paper new|list|show|values|lint-numbers|cite-check|build|mark` and
+  `orange lint-numbers`, REST under `…/papers`. A paper is `papers/<ID>-<venue>/` (`paper.toml`,
+  `outline.md`, `sections/*.tex`; ids `W0001`, own prefixes allowed) with an event-sourced status
+  (draft → outline → drafting → built → reviewing / revising → submittable; cancelled, archived).
+  Authors are people: Orange and language models are refused. `orange-values.tex` prints ledger values
+  of for-paper runs (unmarked runs only when listed, void runs never) as `\ov{key}` with formatting
+  stored per key; an unknown key stops the build. `lint-numbers` reports every number not taken from
+  the ledger (also results typed in formulas: only integers 0–10 and integer sub- / superscripts are
+  exempt there). The citation gate allows only `[@citekey]` of verified, non-retracted library
+  entries (unknown retraction status: a warning), refuses `\cite`, writes `library.bib` with exactly
+  the cited entries (locators: a page or part only; every `\cite`-like command refused); `\todo{}`
+  and unresolved `[?]` / `??` in the last build block the submittable state, and a submittable paper
+  whose sources change goes back to revising. Built-in templates `article-en` (pdfLaTeX) and
+  `article-zh-cn` (XeLaTeX + ctex, GB/T 7714-2015 via biblatex-gb7714-2015, fallback gbt7714). Safe
+  build: a LaTeX sanitizer refuses file access, shell, Lua, catcode and name-building tricks in
+  section text (literal, allow-listed environments; `\string`, `\detokenize`, `\addcontentsline`,
+  `@` names; checks on the raw text, so `%` in `\verb` or `\url` hides nothing), then
+  `latexmk -norc` without shell escape, `openout_any=p`, a clean environment, time / file-size / CPU
+  limits, and a recorder check of every TeX pass: a read or write outside the build folder and the TeX
+  trees fails the build and deletes it (TeX Live 2026 made `openin_any` a no-op). TeX Live, else a
+  local TeX Live Docker image (never pulled); Tectonic is recognized but refused (no record of its
+  reads). AI-use ledger (`ai-use.jsonl`) and a disclosure statement in the paper's language placed
+  where the venue's `ai_policy` asks (new optional field `disclosure_placement`); with nothing
+  recorded Orange never claims that no tool was used: the authors write `[disclosure] statement` in
+  `paper.toml`, a `\todo` until then. Figures need a `.provenance.json` from code that names existing,
+  non-void ledger entries or runs; generated images are refused. No model writes paper text yet. JSON
+  Schemas in `schemas/papers/`.
 - **Compute servers** (D7, §5.10; `docs/dev/COMPUTE.md`): `orange compute list|add|remove|test|default`
   and Settings → Compute servers. SSH servers are defined machine-wide in `[compute.backends.<id>]`;
   the connection test runs the system `ssh` (argv list, clean environment, no controlling terminal,

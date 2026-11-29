@@ -1931,6 +1931,1642 @@
         }
       }
     },
+    "/api/workspaces/{ws}/papers": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "List Papers",
+        "operationId": "list_papers_api_workspaces__ws__papers_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Include archived papers",
+              "default": false,
+              "title": "All"
+            },
+            "description": "Include archived papers"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Papers Api Workspaces  Ws  Papers Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Create Paper",
+        "operationId": "create_paper_api_workspaces__ws__papers_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaperRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Paper Api Workspaces  Ws  Papers Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers:templates": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Templates",
+        "operationId": "paper_templates_api_workspaces__ws__papers_templates_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Templates Api Workspaces  Ws  Papers Templates Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Get Paper",
+        "operationId": "get_paper_api_workspaces__ws__papers__pid__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Paper Api Workspaces  Ws  Papers  Pid  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/values": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Values",
+        "operationId": "paper_values_api_workspaces__ws__papers__pid__values_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Values Api Workspaces  Ws  Papers  Pid  Values Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/lint-numbers": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Lint Numbers",
+        "operationId": "paper_lint_numbers_api_workspaces__ws__papers__pid__lint_numbers_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Lint Numbers Api Workspaces  Ws  Papers  Pid  Lint Numbers Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/cite-check": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Cite Check",
+        "operationId": "paper_cite_check_api_workspaces__ws__papers__pid__cite_check_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Cite Check Api Workspaces  Ws  Papers  Pid  Cite Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/build": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Build",
+        "description": "Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error.",
+        "operationId": "paper_build_api_workspaces__ws__papers__pid__build_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BuildRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Build Api Workspaces  Ws  Papers  Pid  Build Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/gates": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Gates",
+        "operationId": "paper_gates_api_workspaces__ws__papers__pid__gates_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Gates Api Workspaces  Ws  Papers  Pid  Gates Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/mark": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Mark Paper",
+        "operationId": "mark_paper_api_workspaces__ws__papers__pid__mark_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkPaperRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Mark Paper Api Workspaces  Ws  Papers  Pid  Mark Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/pdf": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Pdf",
+        "operationId": "paper_pdf_api_workspaces__ws__papers__pid__pdf_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/build/log": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Build Log",
+        "description": "The TeX log of the last build (its end; ``log: null`` when TeX did not run).",
+        "operationId": "paper_build_log_api_workspaces__ws__papers__pid__build_log_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Build Log Api Workspaces  Ws  Papers  Pid  Build Log Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/sections": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Sections",
+        "operationId": "paper_sections_api_workspaces__ws__papers__pid__sections_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Sections Api Workspaces  Ws  Papers  Pid  Sections Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/sections/{name}": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Section Source",
+        "description": "The LaTeX source of one section, read-only (the files are edited in the paper folder).",
+        "operationId": "paper_section_source_api_workspaces__ws__papers__pid__sections__name__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Section Source Api Workspaces  Ws  Papers  Pid  Sections  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/ai-use": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Ai Use",
+        "description": "The AI-use ledger and the statement the next build typesets (read-only).",
+        "operationId": "paper_ai_use_api_workspaces__ws__papers__pid__ai_use_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Ai Use Api Workspaces  Ws  Papers  Pid  Ai Use Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/write": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Start Writing",
+        "description": "Start the writing job of the paper (see the module docstring).",
+        "operationId": "start_writing_api_workspaces__ws__papers__pid__write_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WriteRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Writing Api Workspaces  Ws  Papers  Pid  Write Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/review": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Start Review",
+        "description": "Start the review job of the paper (see the module docstring).",
+        "operationId": "start_review_api_workspaces__ws__papers__pid__review_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReviewRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Review Api Workspaces  Ws  Papers  Pid  Review Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/reviews": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "List Reviews",
+        "operationId": "list_reviews_api_workspaces__ws__papers__pid__reviews_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Reviews Api Workspaces  Ws  Papers  Pid  Reviews Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/reviews/{round_no}": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Get Review",
+        "operationId": "get_review_api_workspaces__ws__papers__pid__reviews__round_no__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "round_no",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Round No"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Review Api Workspaces  Ws  Papers  Pid  Reviews  Round No  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/review/accept": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Accept Review",
+        "operationId": "accept_review_api_workspaces__ws__papers__pid__review_accept_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Accept Review Api Workspaces  Ws  Papers  Pid  Review Accept Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers:review-external": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Review External Manuscript",
+        "description": "Review someone else's manuscript on this machine (see the module docstring).",
+        "operationId": "review_external_manuscript_api_workspaces__ws__papers_review_external_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Review External Manuscript Api Workspaces  Ws  Papers Review External Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/outline": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Get Outline",
+        "operationId": "get_outline_api_workspaces__ws__papers__pid__outline_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Outline Api Workspaces  Ws  Papers  Pid  Outline Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Outline Action",
+        "description": "Confirm the outline or ask for changes (see the module docstring).",
+        "operationId": "outline_action_api_workspaces__ws__papers__pid__outline_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutlineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outline Action Api Workspaces  Ws  Papers  Pid  Outline Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Save Outline",
+        "description": "The user's edit of outline.md before confirming it (see the module docstring).",
+        "operationId": "save_outline_api_workspaces__ws__papers__pid__outline_put",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutlineSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Save Outline Api Workspaces  Ws  Papers  Pid  Outline Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/references": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "List Proposed References",
+        "operationId": "list_proposed_references_api_workspaces__ws__papers__pid__references_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Include accepted / dismissed",
+              "default": false,
+              "title": "All"
+            },
+            "description": "Include accepted / dismissed"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Proposed References Api Workspaces  Ws  Papers  Pid  References Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/references/{rid}/accept": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Accept Reference",
+        "operationId": "accept_reference_api_workspaces__ws__papers__pid__references__rid__accept_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AcceptRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Accept Reference Api Workspaces  Ws  Papers  Pid  References  Rid  Accept Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/papers/{pid}/references/{rid}/dismiss": {
+      "post": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Dismiss Reference",
+        "operationId": "dismiss_reference_api_workspaces__ws__papers__pid__references__rid__dismiss_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dismiss Reference Api Workspaces  Ws  Papers  Pid  References  Rid  Dismiss Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/events": {
       "get": {
         "tags": [
@@ -3741,6 +5377,54 @@
   },
   "components": {
     "schemas": {
+      "AcceptRequest": {
+        "properties": {
+          "candidate": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Candidate",
+            "description": "1-based candidate of the proposal",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "title": "AcceptRequest"
+      },
+      "AcceptReviewRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the remaining blockers are accepted"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 12,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items",
+            "description": "Blocker ids (default: every open blocker)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "AcceptReviewRequest"
+      },
       "AddPackRequest": {
         "properties": {
           "path": {
@@ -4058,6 +5742,62 @@
         "type": "object",
         "title": "AnswerRequest"
       },
+      "AuthorBody": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "affiliation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affiliation"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 254
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "orcid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orcid"
+          },
+          "corresponding": {
+            "type": "boolean",
+            "title": "Corresponding",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AuthorBody"
+      },
       "BatchVerifyRequest": {
         "properties": {
           "ids": {
@@ -4092,6 +5832,30 @@
         ],
         "title": "BatchVerifyRequest"
       },
+      "BuildRequest": {
+        "properties": {
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "texlive",
+              "docker",
+              "tectonic"
+            ],
+            "title": "Engine",
+            "default": "auto"
+          },
+          "timeout_s": {
+            "type": "integer",
+            "maximum": 1800.0,
+            "minimum": 10.0,
+            "title": "Timeout S",
+            "default": 180
+          }
+        },
+        "type": "object",
+        "title": "BuildRequest"
+      },
       "CodeResponse": {
         "properties": {
           "code": {
@@ -4114,6 +5878,122 @@
           "url"
         ],
         "title": "CodeResponse"
+      },
+      "CreatePaperRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "empirical",
+              "survey",
+              "theory",
+              "position"
+            ],
+            "title": "Type",
+            "default": "empirical"
+          },
+          "paper_language": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paper Language"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template"
+          },
+          "points": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Points"
+          },
+          "experiments": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Experiments"
+          },
+          "runs": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Runs"
+          },
+          "authors": {
+            "items": {
+              "$ref": "#/components/schemas/AuthorBody"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Authors"
+          },
+          "keywords": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Keywords"
+          },
+          "prefix": {
+            "type": "string",
+            "maxLength": 3,
+            "minLength": 1,
+            "title": "Prefix",
+            "default": "W"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "CreatePaperRequest"
       },
       "DefaultBackendRequest": {
         "properties": {
@@ -4142,6 +6022,42 @@
           "enabled"
         ],
         "title": "EnableRequest"
+      },
+      "ExternalReviewRequest": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "description": "Absolute path of the manuscript PDF on this machine"
+          },
+          "out": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out",
+            "description": "Absolute results folder (new or empty)"
+          },
+          "confirm_remote": {
+            "type": "boolean",
+            "title": "Confirm Remote",
+            "description": "Use remote reviewer models for this run (the user confirmed the warning)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "ExternalReviewRequest"
       },
       "HTTPValidationError": {
         "properties": {
@@ -4265,6 +6181,46 @@
         ],
         "title": "ImportRunRequest"
       },
+      "MarkPaperRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Action"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "MarkPaperRequest"
+      },
       "MarkRunRequest": {
         "properties": {
           "mark": {
@@ -4354,6 +6310,53 @@
           "path"
         ],
         "title": "OpenWorkspaceRequest"
+      },
+      "OutlineRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "revise"
+            ],
+            "title": "Action"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "description": "What to change (revise)",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "OutlineRequest"
+      },
+      "OutlineSaveRequest": {
+        "properties": {
+          "markdown": {
+            "type": "string",
+            "maxLength": 200000,
+            "title": "Markdown",
+            "description": "The new text of outline.md"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256",
+            "description": "SHA-256 of the text the edit was based on"
+          }
+        },
+        "type": "object",
+        "required": [
+          "markdown",
+          "sha256"
+        ],
+        "title": "OutlineSaveRequest"
       },
       "PackRequest": {
         "properties": {
@@ -4652,6 +6655,63 @@
           "amount"
         ],
         "title": "RaiseRequest"
+      },
+      "ReviewRequest": {
+        "properties": {
+          "rounds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rounds",
+            "description": "Review rounds (default paper.toml)"
+          },
+          "revise": {
+            "type": "boolean",
+            "title": "Revise",
+            "description": "Revise the sections between the rounds",
+            "default": true
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "texlive",
+              "docker",
+              "tectonic"
+            ],
+            "title": "Engine",
+            "default": "auto"
+          },
+          "timeout_s": {
+            "type": "integer",
+            "maximum": 1800.0,
+            "minimum": 10.0,
+            "title": "Timeout S",
+            "default": 180
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          }
+        },
+        "type": "object",
+        "title": "ReviewRequest"
       },
       "SaveApiRequest": {
         "properties": {
@@ -5027,6 +7087,61 @@
           "core_version"
         ],
         "title": "VersionInfo"
+      },
+      "WriteRequest": {
+        "properties": {
+          "sections": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 40,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 60
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sections",
+            "description": "Sections to (re)write; default every section"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "texlive",
+              "docker",
+              "tectonic"
+            ],
+            "title": "Engine",
+            "default": "auto"
+          },
+          "timeout_s": {
+            "type": "integer",
+            "maximum": 1800.0,
+            "minimum": 10.0,
+            "title": "Timeout S",
+            "default": 180
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          }
+        },
+        "type": "object",
+        "title": "WriteRequest"
       }
     }
   }

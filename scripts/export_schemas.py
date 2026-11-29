@@ -11,6 +11,17 @@ drift from the code (``packages/orange-core/tests/compute/test_schemas.py`` runs
 * ``schemas/compute/ledger-entry.schema.json``  — one line of ``results/ledger.jsonl``
 * ``schemas/papers/writing-pack-manifest.schema.json`` — ``manifest.json`` of a writing package
   (:class:`orange_core.papers.PackManifest`)
+* ``schemas/papers/paper-toml.schema.json``      — ``paper.toml`` of a paper project
+  (:class:`orange_core.papers.PaperToml`, ``docs/dev/WRITING.md``)
+* ``schemas/papers/ai-use-entry.schema.json``    — one line of ``papers/<ID>/ai-use.jsonl``
+* ``schemas/papers/figure-provenance.schema.json`` — ``<figure>.provenance.json``
+* ``schemas/papers/review-round.schema.json``     — ``papers/<ID>/reviews/round-<N>/review.json`` of the
+  pre-submission self-check (:class:`orange_core.papers.review_schemas.ReviewRound`)
+* ``schemas/papers/review-response.schema.json`` — ``response.json`` of a revised round (every item mapped
+  to its change; :class:`orange_core.papers.review_schemas.ReviewResponse`)
+* ``schemas/papers/methods-review.schema.json``, ``citation-review.schema.json``, ``section-revision.schema.json``
+  — the strict JSON the reviewers and the reviser return (``MethodsReviewDraft``, ``CitationReviewDraft``,
+  ``SectionRevision``)
 
 ``$id`` URIs use the placeholder host ``orange.local`` (identifiers, not URLs that resolve), like
 ``schemas/third_party/``.
@@ -31,7 +42,18 @@ SCHEMAS = REPO_ROOT / "schemas"
 def _targets() -> list[tuple[str, Any, str, str]]:
     from orange_core.compute import RUN_RECORD_VERSION, RUN_SPEC_VERSION, RunRecord, RunSpec
     from orange_core.experiments import LEDGER_VERSION, LedgerEntry
-    from orange_core.papers import PACK_VERSION, PackManifest
+    from orange_core.papers import PACK_VERSION, PackManifest, PaperToml
+    from orange_core.papers.aiuse import AiUseEntry
+    from orange_core.papers.figures import FigureProvenance
+    from orange_core.papers.model import PAPER_TOML_VERSION
+    from orange_core.papers.review_schemas import (
+        REVIEW_FILE_VERSION,
+        CitationReviewDraft,
+        MethodsReviewDraft,
+        ReviewResponse,
+        ReviewRound,
+        SectionRevision,
+    )
 
     return [
         ("compute/run.schema.json", RunRecord, "Orange run.json", f"schema_version {RUN_RECORD_VERSION}"),
@@ -47,6 +69,50 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             PackManifest,
             "Orange writing package manifest.json",
             f"version {PACK_VERSION}",
+        ),
+        ("papers/paper-toml.schema.json", PaperToml, "Orange paper.toml", f"schema_version {PAPER_TOML_VERSION}"),
+        (
+            "papers/ai-use-entry.schema.json",
+            AiUseEntry,
+            "Orange papers/<ID>/ai-use.jsonl entry (one JSON object per line)",
+            "schema_version 1",
+        ),
+        (
+            "papers/figure-provenance.schema.json",
+            FigureProvenance,
+            "Orange figure provenance (<figure>.provenance.json)",
+            "schema_version 1",
+        ),
+        (
+            "papers/review-round.schema.json",
+            ReviewRound,
+            "Orange review round (papers/<ID>/reviews/round-<N>/review.json, a pre-submission self-check)",
+            f"schema_version {REVIEW_FILE_VERSION}",
+        ),
+        (
+            "papers/review-response.schema.json",
+            ReviewResponse,
+            "Orange response to a review round (papers/<ID>/reviews/round-<N>/response.json, a pre-submission "
+            "self-check)",
+            f"schema_version {REVIEW_FILE_VERSION}",
+        ),
+        (
+            "papers/methods-review.schema.json",
+            MethodsReviewDraft,
+            "Orange methods / statistics reviewer output (strict JSON, prompt methods_reviewer.review)",
+            "prompt version 1",
+        ),
+        (
+            "papers/citation-review.schema.json",
+            CitationReviewDraft,
+            "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
+            "prompt version 1",
+        ),
+        (
+            "papers/section-revision.schema.json",
+            SectionRevision,
+            "Orange section revision after a review round (strict JSON, prompt section_writer.revise)",
+            "prompt version 1",
         ),
     ]
 

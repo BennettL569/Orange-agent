@@ -267,6 +267,20 @@ class JobService:
                         f"exploration {active[0].id} is still {active[0].state.value}",
                         details={"job_id": active[0].id, "state": active[0].state.value},
                     )
+            if job_kind in (JobKind.WRITE, JobKind.REVIEW):
+                # one writing or review job per paper: two would write the same section files, race the
+                # paper's status and (writing) ask the same question
+                from orange_core.papers.errors import ReviewAlreadyRunning, WritingAlreadyRunning
+
+                paper = str((params or {}).get("paper_id") or "")
+                for job in [*self.running(JobKind.WRITE), *self.running(JobKind.REVIEW)]:
+                    if str(job.params.get("paper_id") or "") != paper:
+                        continue
+                    error = WritingAlreadyRunning if job.kind is JobKind.WRITE else ReviewAlreadyRunning
+                    raise error(
+                        f"{job.kind.value} job {job.id} of paper {paper} is still {job.state.value}",
+                        details={"job_id": job.id, "paper": paper, "state": job.state.value},
+                    )
             job_id = self.ws.allocate_display_id(JOB_PREFIX)
             self.ws.commit(
                 NewEvent(

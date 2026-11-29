@@ -198,10 +198,12 @@ def make_demo_services(
     from orange_core.explore.demo import build_demo_runtime, demo_app_config, demo_literature
     from orange_core.explore.services import build_services
 
-    return build_services(
+    services = build_services(
         workspace,
         runtime=runtime if runtime is not None else build_demo_runtime(),
         app_config=demo_app_config(),
         literature=literature if literature is not None else demo_literature(),
         kb=kb,
     )
+    services.demo = True
+    return services

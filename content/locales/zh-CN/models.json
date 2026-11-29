@@ -28,7 +28,13 @@
   "models.role.citation_verifier.name": "引用核验",
   "models.role.citation_verifier.description": "对照真实文献记录核验每条引用，主要通过工具调用完成。",
   "models.role.reviewer.name": "审稿",
-  "models.role.reviewer.description": "审阅论文；必须与写作者使用不同的模型家族。",
+  "models.role.reviewer.description": "审阅论文；必须与“写作”和“章节写作”这两个角色使用不同的模型家族。",
+  "models.role.outliner.name": "大纲撰写",
+  "models.role.outliner.description": "为论文拟定大纲和论断清单；每条定量或比较性论断都必须指向证据账本、图或已核验的文献。",
+  "models.role.section_writer.name": "章节写作",
+  "models.role.section_writer.description": "用 LaTeX 撰写论文的一节。只引用已核验的文献，结果只写成账本里的值；每一节在保存前都要经过 Orange 的检查。",
+  "models.role.latex_fixer.name": "LaTeX 修错",
+  "models.role.latex_fixer.description": "编译失败后修正论文章节文件里的错误，不改其他文件。",
   "models.role.embedder.name": "嵌入模型",
   "models.role.embedder.description": "把文本转换为向量供知识库使用；与对话模型分开配置，建议使用本地小模型。",
   "models.role.reranker.name": "重排模型",
@@ -121,5 +127,9 @@
   "models.locality.remote": "云端",
   "models.self_hosted_issue.stale": "标记为你的服务器时用的是另一个地址，所以现在按网络上的服务器处理。如果这个地址也是你的，请重新标记。",
   "models.self_hosted_issue.vendor_host": "虽然标记为你的服务器，但这个地址属于云厂商，所以按云端处理。",
-  "models.self_hosted_issue.plain_http_public": "虽然标记为你的服务器，但访问它要经过互联网，而且用的是明文 http，所以不算你自己的服务器。请改用 https、VPN 地址或 SSH 隧道。"
+  "models.self_hosted_issue.plain_http_public": "虽然标记为你的服务器，但访问它要经过互联网，而且用的是明文 http，所以不算你自己的服务器。请改用 https、VPN 地址或 SSH 隧道。",
+  "models.role.methods_reviewer.name": "方法审稿",
+  "models.role.methods_reviewer.description": "投稿前自查方法与统计：把每个数字和证据账本核对，检查统计结论、基线是否公平、有无数据泄漏和指标替换。只读；必须与“写作”和“章节写作”使用不同的模型家族。",
+  "models.role.citation_reviewer.name": "引用审稿",
+  "models.role.citation_reviewer.description": "投稿前自查引用：对照被引文献的元数据和摘要检查每处引用的用法，标出未核验、已撤稿或缺失的文献。只读；必须与“写作”和“章节写作”使用不同的模型家族。"
 }

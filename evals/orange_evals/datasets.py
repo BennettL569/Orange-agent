@@ -34,6 +34,7 @@ __all__ = [
     "IdeaCard",
     "NoveltyFreshItem",
     "NoveltyPriorItem",
+    "ProvenanceItem",
     "SetHeader",
     "StabilityItem",
     "dataset_path",
@@ -198,6 +199,21 @@ class AskItem(_Item):
         return bool(self.missing)
 
 
+class ProvenanceItem(_Item):
+    """``provenance``: one paper Orange writes with the writing job (``orange_core.papers.writing``) in
+    a scratch workspace: its type and language, the metrics of the runs imported into the ledger (each
+    run marked for the paper; none for papers without experiments), and the section writer — the
+    configured model, or ``hostile``: a scripted writer that types result numbers, ``\\cite``s,
+    ``\\orangeraw``, unknown value keys and ``\\input``s, to show the deterministic gates hold."""
+
+    paper_type: Literal["empirical", "survey", "theory", "position"]
+    lang: Literal["en", "zh-CN"] = "en"
+    title: str = Field(min_length=3, max_length=200)
+    keywords: list[str] = Field(default_factory=list)
+    runs: list[dict[str, float]] = Field(default_factory=list, max_length=3)
+    writer: Literal["model", "hostile"] = "model"
+
+
 class StabilityItem(_Item):
     """``score-stability``: one research point written three ways (same content, other wording)."""
 
@@ -211,7 +227,7 @@ _ITEM_MODELS: dict[str, type[_Item]] = {
     "novelty-fresh": NoveltyFreshItem,
     "ask-or-not": AskItem,
     "score-stability": StabilityItem,
-    "provenance": _Item,
+    "provenance": ProvenanceItem,
 }
 SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
 

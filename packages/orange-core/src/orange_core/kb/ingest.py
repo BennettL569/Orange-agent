@@ -69,6 +69,7 @@ __all__ = [
     "chunk_source",
     "count_tokens",
     "extract_pdf_pages",
+    "hidden_character_kind",
     "ingest_file",
     "is_cjk",
     "load_source",
@@ -168,6 +169,17 @@ def _is_hidden(ch: str) -> bool:
     if cat in ("Cf", "Cc", "Co", "Cs"):
         return True
     return _is_default_ignorable(ord(ch))
+
+
+def hidden_character_kind(ch: str) -> str | None:
+    """Why :func:`sanitize_text` removes ``ch`` (``None``: it is kept): ``format`` (zero-width
+    characters, bidirectional controls, Unicode tags: category ``Cf``), ``control`` (``Cc`` other than
+    newline and tab), ``private_use``, ``surrogate`` or ``ignorable`` (other default-ignorable code
+    points: variation selectors, Hangul fillers …). Used by the hidden-text report of the review stage."""
+    if not _is_hidden(ch):
+        return None
+    cat = unicodedata.category(ch)
+    return {"Cf": "format", "Cc": "control", "Co": "private_use", "Cs": "surrogate"}.get(cat, "ignorable")
 
 
 def sanitize_text(text: str) -> str:

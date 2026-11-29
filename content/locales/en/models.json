@@ -28,7 +28,13 @@
   "models.role.citation_verifier.name": "Citation verifier",
   "models.role.citation_verifier.description": "Checks every citation against real literature records, mostly through tool calls.",
   "models.role.reviewer.name": "Reviewer",
-  "models.role.reviewer.description": "Reviews the paper. Must use a different model family from the writer.",
+  "models.role.reviewer.description": "Reviews the paper. Must use a different model family from the writer and the section writer.",
+  "models.role.outliner.name": "Outliner",
+  "models.role.outliner.description": "Proposes a paper's outline and its claim list; every quantitative or comparative claim must point at the ledger, a figure or a verified reference.",
+  "models.role.section_writer.name": "Section writer",
+  "models.role.section_writer.description": "Writes one section of a paper as LaTeX. Cites only verified references and writes results only as ledger values; Orange checks every section before it is saved.",
+  "models.role.latex_fixer.name": "LaTeX fixer",
+  "models.role.latex_fixer.description": "Fixes compile errors in a paper's section files (and nothing else) after a failed build.",
   "models.role.embedder.name": "Embedder",
   "models.role.embedder.description": "Turns text into vectors for the knowledge base. Configured separately from chat models; a small local model is recommended.",
   "models.role.reranker.name": "Reranker",
@@ -121,5 +127,9 @@
   "models.locality.remote": "Cloud",
   "models.self_hosted_issue.stale": "Marked as your server for a different address, so it now counts as a server on the network. Mark it again if this address is yours.",
   "models.self_hosted_issue.vendor_host": "Marked as your server, but the address belongs to a cloud vendor, so it counts as cloud.",
-  "models.self_hosted_issue.plain_http_public": "Marked as your server, but it is reached over plain http across the internet, so it does not count as yours. Use https, a VPN address or an SSH tunnel."
+  "models.self_hosted_issue.plain_http_public": "Marked as your server, but it is reached over plain http across the internet, so it does not count as yours. Use https, a VPN address or an SSH tunnel.",
+  "models.role.methods_reviewer.name": "Methods reviewer",
+  "models.role.methods_reviewer.description": "Pre-submission self-check of methods and statistics: checks every number against the evidence ledger, statistical claims, baselines, leakage and metric swaps. Reads only; must use a different model family from the writer and the section writer.",
+  "models.role.citation_reviewer.name": "Citation reviewer",
+  "models.role.citation_reviewer.description": "Pre-submission self-check of the citations: checks each citation's use against the cited work's metadata and abstract, and flags unverified, retracted or missing references. Reads only; must use a different model family from the writer and the section writer."
 }

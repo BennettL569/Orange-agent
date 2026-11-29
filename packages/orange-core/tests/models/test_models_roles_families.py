@@ -12,7 +12,8 @@ from orange_core.models.roles import ROLES, Permission, Tier, base_role, get_rol
 PLAN_ROLES = (
     "orchestrator", "direction_clarifier", "explorer", "literature_scout", "novelty_critic", "judge",
     "venue_assessor", "experiment_designer", "experiment_engineer", "run_monitor", "data_analyst",
-    "writer", "typesetter", "citation_verifier", "reviewer", "embedder", "reranker",
+    "writer", "typesetter", "citation_verifier", "reviewer", "outliner", "section_writer", "latex_fixer",
+    "methods_reviewer", "citation_reviewer", "embedder", "reranker",
 )  # fmt: skip
 
 EXPECTED_TIERS = {
@@ -31,6 +32,11 @@ EXPECTED_TIERS = {
     "typesetter": Tier.CHEAP_LONG_CONTEXT,
     "citation_verifier": Tier.CHEAP_LONG_CONTEXT,
     "reviewer": Tier.STRONG_REASONING,
+    "outliner": Tier.STRONG_REASONING,
+    "section_writer": Tier.WRITING,
+    "latex_fixer": Tier.CODING,
+    "methods_reviewer": Tier.STRONG_REASONING,
+    "citation_reviewer": Tier.STRONG_REASONING,
     "embedder": Tier.LOCAL_SMALL,
     "reranker": Tier.LOCAL_SMALL,
 }
@@ -70,7 +76,9 @@ def test_special_rules() -> None:
         and ROLES["judge"].panel_min_size == 3
         and ROLES["judge"].panel_min_families == 2
     )
-    assert ROLES["reviewer"].must_differ_from == ("writer",)
+    assert ROLES["reviewer"].must_differ_from == ("writer", "section_writer")
+    for role in ("methods_reviewer", "citation_reviewer"):  # the review stage (docs/dev/WRITING.md part 3)
+        assert ROLES[role].must_differ_from == ("writer", "section_writer")
     assert ROLES["novelty_critic"].prefer_differ_from == ("explorer",)
     assert ROLES["explorer"].instances == 3
     assert not ROLES["run_monitor"].uses_llm

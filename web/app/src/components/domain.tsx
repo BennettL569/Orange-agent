@@ -5,6 +5,7 @@ import type {
   Confidence,
   EvidenceType,
   JobState,
+  PaperStatus,
   PointFlags,
   PointOrigin,
   PointStatus,
@@ -200,4 +201,23 @@ export const JOB_STATE_TONE: Record<JobState, Tone> = {
 export function JobStateBadge({ state }: { state: JobState }) {
   const { label } = useT();
   return <Badge tone={JOB_STATE_TONE[state]}>{label([`jobs.state.${state}`, `web.jobs.state.${state}`])}</Badge>;
+}
+
+export const PAPER_STATUS_TONE: Record<PaperStatus, Tone> = {
+  draft: 'neutral',
+  outline_pending: 'warning',
+  outline_confirmed: 'info',
+  drafting: 'progress',
+  built: 'teal',
+  reviewing: 'violet',
+  revising: 'progress',
+  submittable: 'success',
+  cancelled: 'neutral',
+  archived: 'neutral',
+};
+
+/** Paper status (`web.paper.status.<status>`: short labels; `papers.status.*` is the CLI's longer text). */
+export function PaperStatusBadge({ status }: { status: PaperStatus }) {
+  const { label } = useT();
+  return <Badge tone={PAPER_STATUS_TONE[status] ?? 'neutral'}>{label([`web.paper.status.${status}`, `papers.status.${status}`])}</Badge>;
 }

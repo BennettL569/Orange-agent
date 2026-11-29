@@ -1,0 +1,22 @@
+# Paper templates
+
+Templates for `orange paper new` / `orange paper build` (`docs/dev/WRITING.md` §5). They were
+written for Orange and are licensed under Apache-2.0 like the rest of this repository; no
+third-party conference or journal style files are bundled.
+
+| Id | Engine | Language | References |
+|---|---|---|---|
+| `article-en` | pdfLaTeX | English | natbib + BibTeX, `plainnat` (author–year) |
+| `article-zh-cn` | XeLaTeX + ctex | Simplified Chinese | GB/T 7714-2015 via `biblatex-gb7714-2015` (biber); fallbacks: `gbt7714` (BibTeX), then `unsrtnat` (numeric, not GB/T 7714) |
+
+A template is a folder `<id>/` with `template.toml` and a `main.tex` that contains Orange's
+markers (`@@ORANGE_HEADER@@`, `@@ORANGE_PREAMBLE@@`, `@@ORANGE_TITLE@@`, `@@ORANGE_AUTHORS@@`,
+`@@ORANGE_ABSTRACT@@`, `@@ORANGE_KEYWORDS@@`, `@@ORANGE_BODY@@`, `@@ORANGE_BACKMATTER@@`). Your own
+templates (for example with a venue's official class file) go into `~/.orange/templates/<id>/` or,
+for one project, `.orange/templates/<id>/`; a project template wins over a user template, which wins
+over a built-in one.
+
+`template.toml` may list `environments = ["acks", "lstlisting"]`: body environments your template's
+class or packages define. Section text may use them besides the usual ones (`figure`, `table`,
+`tabular`, `itemize`, `equation`, `align`, theorem-like names …); any other environment is refused by
+the build's source check.

@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/review-response.schema.json",
+  "$comment": "Generated from orange_core.papers.review_schemas.ReviewResponse by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "SectionResponse": {
+      "description": "What the revision of one section did (``response.json``).",
+      "properties": {
+        "section": {
+          "title": "Section",
+          "type": "string"
+        },
+        "heading": {
+          "default": "",
+          "title": "Heading",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "revised",
+            "unchanged",
+            "failed",
+            "rejected",
+            "too_long"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "responses": {
+          "items": {
+            "$ref": "#/$defs/SettledResponse"
+          },
+          "title": "Responses",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "neutralized": {
+          "default": 0,
+          "title": "Neutralized",
+          "type": "integer"
+        },
+        "todos": {
+          "default": 0,
+          "title": "Todos",
+          "type": "integer"
+        },
+        "raw_removed": {
+          "default": 0,
+          "title": "Raw Removed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "section",
+        "status"
+      ],
+      "title": "SectionResponse",
+      "type": "object"
+    },
+    "SettledResponse": {
+      "description": "One item of a revised section, as Orange recorded it (``settle_responses``).",
+      "properties": {
+        "item_id": {
+          "title": "Item Id",
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "changed",
+            "declined",
+            "not_addressed"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "change": {
+          "default": "",
+          "title": "Change",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "action"
+      ],
+      "title": "SettledResponse",
+      "type": "object"
+    }
+  },
+  "description": "``papers/<ID>/reviews/round-<N>/response.json`` (schema ``schemas/papers/review-response.schema.json``):\nevery item of the round mapped to the change made for it.",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "kind": {
+      "const": "pre_submission_self_check",
+      "default": "pre_submission_self_check",
+      "title": "Kind",
+      "type": "string"
+    },
+    "paper_id": {
+      "title": "Paper Id",
+      "type": "string"
+    },
+    "round": {
+      "title": "Round",
+      "type": "integer"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/SectionResponse"
+      },
+      "title": "Sections",
+      "type": "array"
+    },
+    "unassigned": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Unassigned",
+      "type": "array"
+    }
+  },
+  "required": [
+    "paper_id",
+    "round"
+  ],
+  "title": "Orange response to a review round (papers/<ID>/reviews/round-<N>/response.json, a pre-submission self-check)",
+  "type": "object"
+}

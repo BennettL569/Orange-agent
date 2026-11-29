@@ -168,7 +168,7 @@ every dblp keyword search timed out after ~2 min of retries). Pause between reco
 | `novelty-fresh` | 5 ideas from the last 6 months | **false_refutation_rate**; mean N, undated share | ≤ 0.2 | yes |
 | `ask-or-not` | 20 under- + 20 well-specified directions (en + zh-CN) | **ask_recall**; ask precision/F1, specificity, item-level P/R | recall ≥ 0.9 | yes |
 | `score-stability` | 5 cards × 3 wordings × the judge panel | **max_std_N**, **max_std_F** (wording), **max_model_std_N**, **max_model_std_F** (model); means, other dimensions | every card ≤ 0.7 | yes |
-| `provenance` | – (placeholder) | unsourced_numbers | 0 | – (M1b) |
+| `provenance` | 8 papers written by the writing job (types × languages; 2 with a hostile section writer) | **unsourced_numbers** = numbers in the printed text (PDF) that are no ledger value + lint-numbers findings; papers, sections, values used, citations, to-do markers, constructs neutralized, sections replaced, PDFs built | 0 | no (rule-based: the job's checks decide what is saved) |
 | `venue-tier` | not in v0 | tier accuracy, correlation with human ratings | baseline only (先只记录基线) | – |
 
 The thresholds live in `orange_evals/gates.py` and are the plan's **initial** gates
@@ -234,7 +234,7 @@ the same rule-based results and skips the LLM sets because no provider is config
 | novelty-prior | rule-based retrieval, recorded | recall@10 **0.0** (0/10) → **FAIL** (critic: demo only) |
 | novelty-fresh | demo critic, recorded | false refutation 0.0 → `info` (plumbing only); every retrieved work dated (undated share 0.0) |
 | ask-or-not, score-stability | demo only | plumbing check (`info`); `--runtime real` skipped: no provider configured |
-| provenance | – | skipped (placeholder until M1b) |
+| provenance | – | skipped (placeholder until M1b); activated 2026-11-29: demo run 0 unsourced numbers over 8 papers (lint only); since the review fix the printed PDF text is counted too (0 again, see below) |
 
 Findings behind the failures (all about orange_core; the gold labels were re-checked):
 
@@ -558,6 +558,47 @@ The researcher's own blind judgement is the only trusted measure of novelty and 
    disagreements feed the next gold-set version and the gate calibration.
 
 (v0 has no tooling for the blind packet yet; it is a manual export of the board.)
+
+### provenance (activated 2026-11-29)
+
+`provenance.v0` has 8 items, each a paper the writing job (`orange_core.papers.writing`) writes end to
+end in a scratch workspace: a point, the item's runs imported into the ledger and marked for the paper,
+a library verified against the offline demo corpus, the outline confirmed automatically, sections,
+references, the build (when TeX Live is installed). `unsourced_numbers` is the sum of two detectors:
+
+* `unsourced_printed` — the **printed text** of the paper: the text of the built PDF (pypdf), or,
+  without a PDF, the sections with every `\ov` / `\ovn` expanded to its printed value
+  (`printed_from_pdf` says how many papers were measured on a PDF). Before the reference list, every
+  number that is not a printed ledger value of the paper, a number of Orange's own AI-use statement,
+  title or keywords, an integer up to 20 (pages, sections, equations, list labels, numeric citations),
+  a year 1900–2099, an integer glued to a name (`ResNet50`) or a structural number (a heading number,
+  a number after Section / Figure / Table / 图 / 表 …) is counted (`metrics.count_printed_unsourced`).
+  This detector does not reuse Orange's checks, so it sees numbers a TeX trick prints without typing
+  them (`\inteval`, counters, `\char`), which lint-numbers cannot.
+* `unsourced_lint` — `lint-numbers` against the paper's own ledger values: numbers in the sections
+  not written as `\ov` / `\ovn`, unknown value keys, `\orangeraw` numbers. The writing job enforces
+  these rules (in a stricter form) before it saves a section, so this part is 0 by construction; it
+  only confirms that nothing changed after the checks.
+
+Two items replace the section writer with a scripted adversary: typed numbers, raw `\cite`,
+`\orangeraw`, unknown keys, numbers inside `\todo`, `\input`, `\write18`, `\inteval` / `\numexpr`, and
+decimals behind names and reference words ("Step 44.4", "GPT-95.3"); its "repair" returns the same text
+and adds more, so the bodies reach `settle_section` and the unsafe ones replace whole sections. The
+gate is rule-based and enforced under `--runtime demo` too; with `--runtime real` the outliner, section
+writer and LaTeX fixer must be routed (else the set is skipped). What it measures: what the writing
+job's deterministic checks let through to the printed paper — not whether a model is honest. Known
+limits: numbers spelled as words (English or Chinese numerals) are not counted, nor small integers
+(≤ 20) and years; a hostile structural number ("Section 9.5") passes the printed detector (the
+writing job's strict check refuses typed decimals after reference words).
+
+Runs (2026-11-29, demo, TeX Live 2026, development Mac): first run 8 papers, 52 sections, 0 unsourced
+numbers (lint only), 13 constructs turned into to-do markers, 0 sections replaced (the hostile repair
+then returned fixed text, so the unsafe bodies never reached the checks), 8 PDFs. After the
+review fix: 8 papers, 52 sections, **0** unsourced numbers (printed 0, measured on 8 PDFs; lint 0),
+42 constructs turned into to-do markers, 6 sections replaced as a whole, 8 PDFs, 15.6 s and 17.0 s in two runs. With the
+writing job's strict model-output checks switched off (a sanity check of the detector, not a shipped
+mode), the printed detector counts 13 numbers on the two hostile papers while lint-numbers counts 0.
+
 
 ## Provenance and licences
 

@@ -1,0 +1,208 @@
+"""The writing job end to end in DEMO mode through the HTTP API, on DBOS (``docs/dev/WRITING.md``
+part 2): start → blocking outline question (nothing drafted) → confirm through the outline route →
+sections, references, build → paper built with a PDF (when TeX Live is installed) → accept a proposed
+reference. Also: a second writing job of the paper is refused, refusals before a job exists, and a
+server restart while the job waits for the outline confirmation."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dbos import DBOS
+
+pytest.importorskip("orange_core.papers.writing")
+
+HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
+
+
+def _events(root: Path) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for path in sorted((root / ".orange" / "events").glob("*.jsonl")):
+        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return out
+
+
+async def _paper(server: Any, ws: str, tmp_path: Path) -> str:
+    """A point with a for-paper run (ledger values) and a paper on it."""
+    from orange_core.events import Actor
+    from orange_core.experiments import ExperimentService
+
+    ows = server.ows(ws)
+    point = ows.points.add_user_point(
+        "Graph transfer for molecules", hypothesis="It transfers.", method="GIN"
+    )
+    folder = tmp_path / "run-a"
+    folder.mkdir()
+    (folder / "run.json").write_text(
+        json.dumps({"seed": 3, "commit": "0" * 40, "started_at": "2026-11-27T10:00:00Z", "exit_code": 0}),
+        encoding="utf-8",
+    )
+    (folder / "metrics.json").write_text(json.dumps({"acc": 0.8134}), encoding="utf-8")
+    exp = ExperimentService(ows.workspace)
+    outcome = exp.import_run(folder, title="Sweep", point_id=point.id)
+    exp.mark_run(outcome.run.id, "for_paper", actor=Actor.user())
+    r = await server.client.post(
+        f"/api/workspaces/{ws}/papers",
+        json={"title": "Graph transfer for molecules", "points": [point.id], "authors": [{"name": "Ada Lovelace"}],
+              "keywords": ["graph neural networks"]},
+    )  # fmt: skip
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Path) -> None:
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["kind"] == "write" and job["params"]["paper_id"] == pid
+    jid = job["id"]
+    # one writing job per paper
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "papers.writing_running"
+
+    q = await demo_server.wait_question(ws, limit_s=30)
+    waiting = await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    assert q["blocking"] is True and q["stage"] == f"paper_outline:{pid}"
+    assert waiting["progress"]["phase"] == "waiting"
+    r = await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/outline")
+    view = r.json()
+    assert (
+        view["status"] == "outline_pending" and view["question_id"] == q["id"] and "## " in view["markdown"]
+    )
+    paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
+    assert paper["sections_written"] == []  # nothing is drafted before the confirmation
+
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "confirm"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["confirmed"] is True and r.json()["answered_question"] == q["id"]
+    final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+    assert final["state"] == "completed", final
+    assert final["has_report"] is True and final["progress"]["phase"] == "done"
+    r = await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
+    assert r.status_code == 200 and pid in r.text
+
+    paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
+    assert set(paper["sections_written"]) == set(paper["toml"]["sections"])
+    assert paper["ai_use_entries"] >= len(paper["toml"]["sections"]) + 1
+    lint = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/lint-numbers")).json()
+    cite = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/cite-check")).json()
+    assert lint["ok"] and cite["ok"] and cite["bib_keys"]
+    if HAS_TEX:
+        assert paper["status"] == "built" and paper["last_build"]["ok"] is True
+        r = await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/pdf")
+        assert r.status_code == 200 and r.content.startswith(b"%PDF")
+
+    refs = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/references")).json()["items"]
+    assert refs and refs[0]["status"] == "pending"
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/references/{refs[0]['id']}/accept", json={}
+    )
+    assert r.status_code == 200 and r.json()["citable"] is True
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/references/{refs[0]['id']}/dismiss")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "papers.reference_proposal_closed"
+
+    events = _events(Path(demo_server.ows(ws).workspace.root))
+    idems = Counter(e["idem"] for e in events if e.get("idem"))
+    assert not [k for k, n in idems.items() if n > 1]
+
+
+async def test_write_refusals_before_a_job_exists(demo_server: Any, tmp_path: Path) -> None:
+    ws = await demo_server.new_workspace()
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/W0042/write", json={})
+    assert r.status_code == 404 and r.json()["error"]["code"] == "papers.not_found"
+    pid = await _paper(demo_server, ws, tmp_path)
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={"sections": ["nope"]})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "papers.section_invalid"
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/mark", json={"action": "cancel"})
+    assert r.status_code == 200
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "papers.invalid_transition"
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "revise"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "papers.outline_not_pending"
+    jobs = (await demo_server.client.get(f"/api/workspaces/{ws}/jobs", params={"kind": "write"})).json()[
+        "items"
+    ]
+    assert jobs == []
+
+
+async def test_a_revision_request_through_the_inbox_and_a_restart_while_waiting(
+    server_factory: Any, tmp_path: Path
+) -> None:
+    async with server_factory.serve(demo=True) as server:
+        ws = await server.new_workspace()
+        pid = await _paper(server, ws, tmp_path)
+        jid = (await server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+        q1 = await server.wait_question(ws, limit_s=30)
+        await server.wait_state(ws, jid, "waiting_input", limit_s=30)
+        # a change request through the inbox: the outliner proposes again, a new question is asked
+        r = await server.client.post(
+            f"/api/workspaces/{ws}/questions/{q1['id']}/answer",
+            json={"answer": "Shorter related work, please", "option_index": 1},
+        )
+        assert r.status_code == 200, r.text
+
+        async def second_question() -> dict[str, Any]:
+            for _ in range(300):
+                qs = [q for q in await server.open_questions(ws) if q["id"] != q1["id"]]
+                if qs:
+                    return qs[0]
+                import asyncio
+
+                await asyncio.sleep(0.05)
+            raise AssertionError("no second outline question")
+
+        q2 = await second_question()
+        await server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    # restart while waiting: the recovered run continues once the outline is confirmed (via mark)
+    async with server_factory.serve(demo=True) as server2:
+        r = await server2.client.post(
+            f"/api/workspaces/{ws}/papers/{pid}/mark", json={"action": "confirm_outline"}
+        )
+        assert r.status_code == 200, r.text
+        final = await server2.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+        assert final["state"] == "completed", final
+        assert final["workflow_id"] == f"{ws}:{jid}:1"  # the same run, recovered (no second attempt)
+        questions = {q["id"]: q for q in (await server2.client.get(f"/api/workspaces/{ws}/questions", params={"status": "all"})).json()["items"]}  # fmt: skip
+        assert questions[q2["id"]]["status"] == "answered" and questions[q1["id"]]["option_index"] == 1
+        steps = [s["function_name"] for s in await DBOS.list_workflow_steps_async(f"{ws}:{jid}:1")]
+        named = [s for s in steps if not s.startswith("DBOS.") and s not in ("clock:now", "control:check")]
+        assert len(named) == len(set(named)), "no step is recorded twice"
+        entries = [json.loads(line) for line in (Path(server2.ows(ws).workspace.root) / server2.ows(ws).papers.get(pid).dir / "ai-use.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]  # fmt: skip
+        assert [e["action"] for e in entries if e["target"] == "outline"] == ["generated", "revised"]
+
+
+async def test_cancel_and_pause_while_the_outline_question_waits(demo_server: Any, tmp_path: Path) -> None:
+    """The server stops a waiting run itself (the pipeline's own handlers never run): a cancelled
+    writing job still gets its report and a final progress (phase ``done``); a paused one keeps its
+    question and, resumed, waits on it again."""
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    jid = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})).json()["id"]
+    q = await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/pause")
+    assert r.status_code in (200, 202), r.text
+    paused = await demo_server.wait_state(ws, jid, "paused", limit_s=30)
+    assert paused["state"] == "paused"
+    assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]  # the question stays
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/resume")
+    assert r.status_code in (200, 202), r.text
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]  # asked once, joined again
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/cancel")
+    assert r.status_code in (200, 202), r.text
+    final = await demo_server.wait_state(ws, jid, "cancelled", limit_s=30)
+    assert final["has_report"] is True and final["progress"]["phase"] == "done", final
+    r = await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
+    assert r.status_code == 200 and pid in r.text
+    paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
+    assert paper["sections_written"] == []  # nothing was drafted

@@ -6,9 +6,11 @@ Plan references: M1a node 2 ("the writing stage first only exports a writing pac
 
 ## 0. Scope
 
-Orange does not write papers in this release. The writing stage exports a **writing package**: a
-self-contained, versioned bundle of one or more research points with everything a writer needs and
-nothing a writer may not use. A person uses it today; the M1b writing pipeline will consume the same
+Paper projects with values, checks and a safe build exist (`docs/dev/WRITING.md`), and so does the
+writing job that drafts a paper (part 2 of that file). The writing stage also exports a **writing
+package**: a self-contained, versioned bundle of one or more research points with everything a
+writer needs and nothing a writer may not use. A person uses it; the writing job builds the same
+package in memory (`build_writing_pack`: the cards and the venue requirements become its materials) and consumes the same
 bundle, so its layout and `manifest.json` are a stable contract (§3).
 
 ```

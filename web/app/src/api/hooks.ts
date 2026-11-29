@@ -2,26 +2,32 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
+  AcceptReviewRequest,
   AddPointRequest,
   AddProviderRequest,
   AnswerRequest,
   AppConfigPatch,
   ConfigPatch,
+  CreatePaperRequest,
   JobControl,
   JobKind,
   JobState,
+  MarkPaperRequest,
   OrangeClient,
+  OutlineActionRequest,
   PackRequest,
   PointAction,
   PointActionRequest,
   PutRoutingRequest,
   QuestionStatus,
   ResearchPoint,
+  ReviewPaperRequest,
   SaveApiRequest,
   SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
   StartJobRequest,
   WorkspaceId,
+  WritePaperRequest,
 } from '@orange/sdk';
 import type { OneTimeSecret } from '../lib/secret';
 import { useClient } from '../services';
@@ -143,6 +149,188 @@ export const useComputeBackends = (ws?: WorkspaceId) => {
 export const useRuns = (ws: WorkspaceId, point?: string) => {
   const client = useClient();
   return useQuery({ queryKey: qk.runList(ws, point), queryFn: () => client.listRuns(ws, { point }) });
+};
+
+// -- paper projects (docs/dev/WRITING.md) -------------------------------------------------------
+
+export const usePapers = (ws: WorkspaceId, all = false) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperList(ws, all), queryFn: () => client.listPapers(ws, all) });
+};
+
+export const usePaper = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paper(ws, pid), queryFn: () => client.getPaper(ws, pid) });
+};
+
+/** Failing gates of the submittable state (the server runs the checks; read-only). */
+export const usePaperGates = (ws: WorkspaceId, pid: string, enabled = true) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'gates'), queryFn: () => client.getPaperGates(ws, pid), enabled });
+};
+
+export const usePaperOutline = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'outline'), queryFn: () => client.getPaperOutline(ws, pid) });
+};
+
+export const usePaperSections = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'sections'), queryFn: () => client.listPaperSections(ws, pid) });
+};
+
+export const usePaperSection = (ws: WorkspaceId, pid: string, name: string, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.paperPart(ws, pid, 'section', name),
+    queryFn: () => client.getPaperSection(ws, pid, name),
+    enabled,
+  });
+};
+
+export const usePaperAiUse = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'ai-use'), queryFn: () => client.getPaperAiUse(ws, pid) });
+};
+
+export const usePaperBuildLog = (ws: WorkspaceId, pid: string, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'build-log'), queryFn: () => client.getPaperBuildLog(ws, pid), enabled });
+};
+
+export const useReferenceProposals = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'references'), queryFn: () => client.listReferenceProposals(ws, pid) });
+};
+
+export const usePaperReviews = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'reviews'), queryFn: () => client.listPaperReviews(ws, pid) });
+};
+
+export const usePaperReview = (ws: WorkspaceId, pid: string, round: number, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.paperPart(ws, pid, 'review', round), queryFn: () => client.getPaperReview(ws, pid, round), enabled });
+};
+
+/** After any paper mutation: the paper pages and the summary (jobs when one was started). */
+function usePaperSettled(ws: WorkspaceId) {
+  const qc = useQueryClient();
+  return (jobs = false) => {
+    void qc.invalidateQueries({ queryKey: qk.papers(ws) });
+    void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    if (jobs) void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+  };
+}
+
+export const useCreatePaper = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: CreatePaperRequest) => client.createPaper(ws, body),
+    onSuccess: (paper) => qc.setQueryData(qk.paper(ws, paper.id), paper),
+    onSettled: () => settled(),
+  });
+};
+
+export const useMarkPaper = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: MarkPaperRequest) => client.markPaper(ws, pid, body),
+    onSuccess: (paper) => qc.setQueryData(qk.paper(ws, paper.id), paper),
+    onSettled: () => settled(true),
+  });
+};
+
+export const useBuildPaper = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({ mutationFn: () => client.buildPaper(ws, pid), onSettled: () => settled() });
+};
+
+export const useLintPaper = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useMutation({ mutationFn: () => client.lintPaperNumbers(ws, pid) });
+};
+
+export const useCiteCheckPaper = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  return useMutation({ mutationFn: () => client.citeCheckPaper(ws, pid) });
+};
+
+export const useStartPaperWriting = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (v: { pid: string; body?: WritePaperRequest }) => client.startPaperWriting(ws, v.pid, v.body ?? {}),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => settled(true),
+  });
+};
+
+export const useStartPaperReview = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: ReviewPaperRequest) => client.startPaperReview(ws, pid, body),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => settled(true),
+  });
+};
+
+export const usePaperOutlineAction = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: OutlineActionRequest) => client.paperOutlineAction(ws, pid, body),
+    onSuccess: (view) => qc.setQueryData(qk.paperPart(ws, pid, 'outline'), view),
+    onSettled: () => {
+      settled(true);
+      void qc.invalidateQueries({ queryKey: qk.questions(ws) });
+    },
+  });
+};
+
+/** The user's own edit of outline.md before confirming it (`sha256` of the text it was based on). */
+export const useSavePaperOutline = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { markdown: string; sha256: string }) => client.savePaperOutline(ws, pid, body),
+    onSuccess: (view) => qc.setQueryData(qk.paperPart(ws, pid, 'outline'), view),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.papers(ws) }),
+  });
+};
+
+export const useReferenceDecision = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: async (v: { rid: string; accept: boolean; candidate?: number }): Promise<{ proposal: string; citekey?: string }> =>
+      v.accept ? client.acceptReference(ws, pid, v.rid, v.candidate ?? 1) : client.dismissReference(ws, pid, v.rid),
+    onSettled: () => settled(),
+  });
+};
+
+export const useAcceptPaperReview = (ws: WorkspaceId, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  const settled = usePaperSettled(ws);
+  return useMutation({
+    mutationFn: (body: AcceptReviewRequest) => client.acceptPaperReview(ws, pid, body),
+    onSuccess: (res) => {
+      const { gates, ...paper } = res;
+      qc.setQueryData(qk.paper(ws, pid), paper);
+      qc.setQueryData(qk.paperPart(ws, pid, 'gates'), gates);
+    },
+    onSettled: () => settled(),
+  });
 };
 
 // -- mutations ----------------------------------------------------------------------------------

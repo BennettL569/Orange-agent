@@ -15,12 +15,28 @@ disagree, this file wins for code; raise the conflict in the PR / report.
 * Selected **node 2** items where cheap: Web pages (board, point detail, inbox, explore panel,
   settings), full en / zh-CN catalogs, tier venue profiles, explore report.
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
-  (MVE runner, sandbox, Docker/SSH execution), writing/LaTeX, review, Elo tournament, Zotero, Word
-  channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
+  (MVE runner, sandbox, Docker/SSH execution), the M2 parts of writing and review (the reviewer panel
+  with a meta-review, D11b option C; full-text citation-support checking; the layout check of the PDF),
+  Elo tournament, Zotero, Word channel. What exists instead (`docs/dev/COMPUTE.md`): the fixed `RunSpec`, `run.json` with
   provenance, the `ComputeBackend` interface with `local` / `ssh` connection checks and plugins,
   `orange run import` of results computed elsewhere into the evidence ledger, and self-hosted model
-  servers as providers. The writing stage only exports a versioned **writing package**
-  (`orange paper pack`, `orange_core.papers`, `docs/dev/WRITING-PACK.md`).
+  servers as providers. The writing stage exports a versioned **writing package**
+  (`orange paper pack`, `orange_core.papers`, `docs/dev/WRITING-PACK.md`) and has the deterministic
+  writing infrastructure (`docs/dev/WRITING.md`): paper projects (`papers/<ID>-<venue>/paper.toml`,
+  slice `papers` and its state machine), `orange-values.tex` from the ledger, `orange lint-numbers`,
+  the citation gate, templates, the LaTeX sanitizer and the safe TeX build, the AI-use ledger with
+  the disclosure statement; and the durable **writing job** (`JobKind.WRITE`, `docs/dev/WRITING.md`
+  part 2): outline with claims grounding → blocking confirmation by the user → one section per call
+  through the deterministic gates (a visible `\todo{}` instead of an invalid citation or number) →
+  proposed (not cited) missing references → safe build with a bounded fix loop → gates and report;
+  and the **review stage** (`JobKind.REVIEW`, `docs/dev/WRITING.md` part 3): the PDF's visible text
+  with hidden text stripped → a methods / statistics reviewer (numbers against the ledger) and a
+  citation reviewer → items whose evidence and quotes Orange checks → revision through the writing gates
+  → review again (round cap), every round a pre-submission self-check that gates "submittable"; and
+  `orange paper review-external` for someone else's manuscript (local models, local folder only).
+  The web UI has a **Papers** page and a paper page over these routes (start a paper from points,
+  outline confirm / edit, sections, build and log, checks, proposed references, AI use, self-check
+  rounds, the submittable checklist, the timeline; `docs/dev/WRITING.md` part 4).
 * M0 P1-4 tooling: the cost baseline report (`orange budget report`, `scripts/cost_baseline.py`,
   `docs/dev/COST-BASELINE.md`), with literature requests counted per job and point
   (`budget.literature_used`).
@@ -116,7 +132,8 @@ their own repository (`orange init --no-git`) are skipped; git problems are only
   `expected_revision`; mismatch raises `ConflictError` (HTTP 409).
 * Slice owners: `workspace.*`, `config.*` → foundation; `point.*` → points; `question.*`,
   `assumption.*` → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
-  `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments.
+  `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments;
+  `paper.*` → papers.
 
 ## 5. AgentRuntime contract (`orange_core/runtime_api.py`)
 
@@ -139,7 +156,8 @@ module; it is the source of truth). Key rules:
 
 Long-running domain pipelines are written in orange-core (`orange_core.explore.pipelines`) as
 `async def pipeline(ctx: JobContext, services, params) -> result`. There are four job kinds
-(`JobKind`):
+(`JobKind`; the writing and review jobs live in `orange_core.papers.writing` / `.reviewing` and follow
+the same rules):
 
 | Kind | Pipeline | Started by |
 |---|---|---|
@@ -147,6 +165,8 @@ Long-running domain pipelines are written in orange-core (`orange_core.explore.p
 | `verify` | `verify_pipeline` | `POST …/points:verify`, point `verify` action |
 | `scan` | `scan_pipeline` | `POST …/direction/scan` |
 | `analyze` | `analyze_direction_pipeline` | `PUT …/direction` when the text changed |
+| `write` | `orange_core.papers.writing.write_pipeline` | `POST …/papers/{pid}/write` (one active per paper) |
+| `review` | `orange_core.papers.reviewing.review_pipeline` | `POST …/papers/{pid}/review` (one active per paper) |
 
 Rules (DBOS determinism, plan §D5):
 * Everything non-deterministic or side-effecting goes through `await ctx.step(name, fn, ...)`:
@@ -246,6 +266,11 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/experiments`, GET `…/runs`, GET `…/runs/{rid}` | experiments, run summaries (`?experiment=&point=&mark=`), run detail with `run.json` and ledger entries |
 | POST `/workspaces/{ws}/runs:import`, POST `…/runs/{rid}/mark` | import a results folder (absolute local path, validated; the same files twice → 409 `run.already_imported` unless `allow_duplicate`) / mark `for_paper` / `void` (final) / `none` |
 | POST `/workspaces/{ws}/papers:pack`, GET `…/papers/packs/{name}` | export a writing package `{points, venue?, out?, zip?}` (unknown point → 404 `point.not_found`; never overwrites → 409 `papers.destination_exists`; default `papers/packs/`) / download a zip of `papers/packs/` (`docs/dev/WRITING-PACK.md`) |
+| GET/POST `/workspaces/{ws}/papers`, GET `…/papers:templates`, GET `…/papers/{pid}` | paper projects: list (`?all=`) / create `{title, type?, paper_language?, venue?, template?, points?, experiments?, runs?, authors?, keywords?, prefix?}` (an AI author → 422 `papers.ai_author_forbidden`) / templates / detail (`docs/dev/WRITING.md`) |
+| POST `…/papers/{pid}/{values,lint-numbers,cite-check,build}`, GET `…/papers/{pid}/{gates,pdf}`, POST `…/papers/{pid}/mark` | regenerate `orange-values.tex`; number check; citation gate (+ `library.bib`); synchronous safe build `{engine?, timeout_s?}` (a failing build is `ok: false`, no TeX → 424 `papers.tex_not_found`); failing submittable gates; the PDF; status actions `{action, reason?, revision?}`. The paper carries `history` (its timeline) and `last_build.issues` (first errors / warnings with file and line) |
+| GET `…/papers/{pid}/build/log`, GET `…/papers/{pid}/sections`, GET `…/papers/{pid}/sections/{name}`, GET `…/papers/{pid}/ai-use` | read-only views for the web paper page: the end of `build/main.log` of the last build (`log: null` when TeX did not run); the section files; one section's LaTeX source (not a section of the paper, or a link → 422 `papers.section_invalid`); the AI-use ledger with the statement the next build typesets (`docs/dev/WRITING.md` §9) |
+| POST `…/papers/{pid}/write`, GET/POST/PUT `…/papers/{pid}/outline`, GET `…/papers/{pid}/references`, POST `…/papers/{pid}/references/{rid}/{accept,dismiss}` | start the `write` job `{sections?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.ai_text_prohibited`, `papers.writing_running`); the outline `{markdown, outline, status, question_id, sha256}` / confirm or revise it `{action, note?}` (answers the job's blocking question) / the user's own edit `{markdown, sha256}` before it is confirmed (stale `sha256` → 409 `conflict`, confirmed → 409 `papers.outline_not_pending`); proposed references (verified candidates) / accept one into the library `{candidate}` or dismiss it (`docs/dev/WRITING.md` part 2) |
+| POST `…/papers/{pid}/review`, GET `…/papers/{pid}/reviews`, GET `…/papers/{pid}/reviews/{round\|latest}`, POST `…/papers/{pid}/review/accept`, POST `…/papers:review-external` | start the `review` job `{rounds?, revise?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.review_running`); the pre-submission self-check rounds / one round with its Markdown and response; accept the latest round's open blockers or waive the self-check `{reason, items?}`; review someone else's manuscript `{path, out?, confirm_remote?}` (409 `papers.external_review_remote` unless every reviewer is local or the run is confirmed; results only under `~/.orange/reviews/external/` or `out`) (`docs/dev/WRITING.md` part 3) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
 | GET `/doctor` | health checks |
 

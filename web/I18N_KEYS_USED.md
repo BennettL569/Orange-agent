@@ -49,7 +49,7 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 
 | Key pattern | Values | Present | Used for |
 |---|---|---|---|
-| `models.role.<role>.name` | orchestrator, direction_clarifier, explorer, literature_scout, novelty_critic, judge, venue_assessor, experiment_designer, experiment_engineer, data_analyst, writer, typesetter, citation_verifier, reviewer, embedder, reranker, run_monitor | ✓ | Routing table, explore panel agents, budget by role, history actors (`common.actor.agent`). Explorer sub-roles use `web.role.explorer.{gap,transfer,data}`; other sub-roles render as “<role name> · <Sub>” |
+| `models.role.<role>.name` | orchestrator, direction_clarifier, explorer, literature_scout, novelty_critic, judge, venue_assessor, experiment_designer, experiment_engineer, data_analyst, writer, typesetter, citation_verifier, reviewer, outliner, section_writer, latex_fixer, methods_reviewer, citation_reviewer, embedder, reranker, run_monitor | ✓ | Routing table, explore panel agents, budget by role, history actors (`common.actor.agent`). Explorer sub-roles use `web.role.explorer.{gap,transfer,data}`; other sub-roles render as “<role name> · <Sub>” |
 | `models.source.<source>` | task, project, app, unset | ✓ | Routing source badge |
 | `models.kind.<kind>` | openai-compatible, anthropic-compatible, gemini, local | ✓ | Provider protocol column / add-provider select |
 | `models.region.<region>` | cn, intl, local | ✓ | Provider region |
@@ -75,6 +75,30 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `budget.report.note.<code>` | no_data, unknown_prices, estimated_prices, no_literature_counts | ✓ | Notes under the cost baseline (Settings → Budget) |
 | `literature.source.<service>` | openalex, crossref, arxiv, dblp | ✓ | Literature requests per source in the cost baseline |
 
+## Paper projects (`papers.*`, owner: papers; `docs/dev/WRITING.md` part 4)
+
+The web keeps its own short labels (`web.paper.status.<status>`, `web.paper.type.<type>`, `web.paper.action.<action>`,
+`web.paper.build.stage.<stage>`, `web.paper.history.<event>`, `web.paper.gates.<row>`, `web.paper.ai.*`); domain messages
+come from the shared catalog:
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `papers.language.<lang>` | en, zh-CN | ✓ | Paper language badge, "Start a paper" language select |
+| `papers.status.<status>` | draft … archived | ✓ | Fallback of `web.paper.status.<status>` (timeline) |
+| `papers.action.<action>` | confirm_outline, mark_submittable, reopen, cancel, resume, archive, restore | ✓ | Fallback of `web.paper.action.<action>` |
+| `papers.section.<name>` | abstract, introduction, related-work, method, experiments, conclusion, scope, background, taxonomy, discussion, preliminaries, main-results, proofs, position, alternative-views, call-to-action, acknowledgements | ✓ | Section names (sections box, review items, proposals, timeline); other names shown as they are |
+| `papers.engine.<engine>` | texlive, docker, tectonic | ✓ | Build box engine line |
+| `papers.source.<code>` (stage sanitize), `papers.cite.<code>` (stage citations), `papers.figure.<code>` (stage figures), `papers.build.<code>` (other stages) | build issue codes, args `token, detail, key, message, figure` | ✓ | Build errors and warnings (`last_build.issues`), as the CLI renders them |
+| `papers.lint.<code>`, `papers.lint.suggest_*` | unsourced_number (args `number, context`), unknown_value_key, invalid_value_key (`key`) | ✓ | "Check numbers" findings |
+| `papers.cite.<code>` | unknown_citekey, unverified_citekey, retracted_citekey, retraction_unknown, expression_of_concern, raw_cite_command, malformed_citation, todo (args `key, token`) | ✓ | "Check citations" findings |
+| `papers.gate.<gate>` | authors, lint_numbers, citations, todos, sources, disclosure_not_placed, disclosure_missing, build, build_outdated, undefined_citations, undefined_references, review_missing, review_blockers, review_outdated (arg `count`) | ✓ | "Ready to submit?" checklist (failing gates) |
+| `papers.review.kind.<kind>` | pre_submission_self_check | ✓ | The label of the self-check box and of every round (a self-check, never the venue's review) |
+| `papers.review.md.section_status.<status>`, `papers.review.md.notes`, `papers.review.md.unassigned` | revised, unchanged, failed, rejected, too_long; — ; arg `items` | ✓ | What the revision did to each section of a round, the reviser's notes, the items left to the authors |
+| `papers.status_reason.<code>` | sources_changed, aborted | ✓ | Timeline: reasons of status changes made by Orange (a user's reason is shown as written) |
+| `papers.review.md.severity.<s>`, `papers.review.md.origin.<o>`, `papers.review.md.action.<a>`, `papers.review.md.verdict.<v>`, `papers.review.md.downgraded.<reason>` | blocker/major/minor; methods/citations/check; changed/declined/not_addressed; pass/fail/unclear/not_applicable; quote_not_found/quote_only (arg `proposed`) | ✓ | Review items, the revision's answers, the rigor checklist |
+| `papers.review.check.<code>` and `.fix` | Orange's own findings (hidden_text, todo_left, unverified_citekey, …; args from the item) | ✓ | Items of origin `check` |
+| `points.rigor.<item>` | the rigor checklist items | ✓ | Rigor verdicts of a round |
+
 ## Jobs and direction (owner: explore)
 
 `job.progress` carries stable keys (contract b): `progress.phase` and `progress.agents[].activity_key` (+ `args`).
@@ -86,7 +110,7 @@ The free-text `activity` is only a fallback (no key, no message for the key, or 
 | `explore.activity.<activity_key>` (ICU, formatted with `args`) | starting, clarifying, scanning, waiting, exploring, screening, scoring, verifying_queue, reasoning, assessing, reporting | ✓ | "What each agent is doing"; falls back to the server's `activity` text |
 | `explore.checklist.<item>` → `web.direction.item.<item>` | domain, problem, method, data, metric, compute | ✓ | Direction clarification checklist |
 | `explore.level.<value>` | low, medium, high | ✓ | Sub-direction heat / competition / compute (free text shown as is) |
-| `jobs.kind.<kind>` → `web.jobs.kind.<kind>` | explore, verify, scan, analyze | ✗ (web fallback) | Job list, overview running jobs |
+| `jobs.kind.<kind>` → `web.jobs.kind.<kind>` | explore, verify, scan, analyze, write, review | ✗ (web fallback) | Job list, overview running jobs |
 | `jobs.state.<state>` → `web.jobs.state.<state>` | pending, running, waiting_input, paused, completed, failed, cancelled, orphaned | ✗ (web fallback) | Job state badge |
 | `errors.jobs.orphaned` → `web.explore.orphaned_hint` | — | ✓ | Explanation on orphaned jobs (which offer Resume and Cancel) |
 | `errors.<job.reason>` | e.g. jobs.step_failed | ✓ | Why a job failed (else the job's `error` text) |

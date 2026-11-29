@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/ai-use-entry.schema.json",
+  "$comment": "Generated from orange_core.papers.aiuse.AiUseEntry by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "target": {
+      "enum": [
+        "section",
+        "outline",
+        "code",
+        "figure"
+      ],
+      "title": "Target",
+      "type": "string"
+    },
+    "ref": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Ref",
+      "type": "string"
+    },
+    "model": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+    },
+    "prompt_id": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Prompt Id"
+    },
+    "prompt_version": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Prompt Version"
+    },
+    "date": {
+      "format": "date",
+      "title": "Date",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "generated",
+        "revised"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "script": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Script"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    }
+  },
+  "required": [
+    "id",
+    "target",
+    "ref",
+    "model",
+    "date",
+    "action"
+  ],
+  "title": "Orange papers/<ID>/ai-use.jsonl entry (one JSON object per line)",
+  "type": "object"
+}

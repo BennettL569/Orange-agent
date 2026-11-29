@@ -107,6 +107,9 @@ class ExploreServices:
     catalog: ModelCatalog | None = None
     kb: KnowledgeBase | None = None
     secrets: SecretStore | None = None
+    demo: bool = False
+    """DEMO mode (``ORANGE_RUNTIME=demo``, :mod:`orange_core.explore.demo`): the writing job seeds an
+    empty library with works verified against the offline demo corpus."""
     _profile_cache: dict[str, str] = field(default_factory=dict, repr=False)
 
     # --- settings -----------------------------------------------------------------------------
@@ -190,17 +193,19 @@ class ExploreServices:
         user_prompt: str | None = None,
         metadata: Mapping[str, Any] | None = None,
         temperature: float | None = None,
+        language: str | None = None,
     ) -> AgentCall[Any]:
         """Render ``prompt_id`` with ``vars``, route ``role`` and return the :class:`AgentCall`.
 
         The instructions are the rendered (English) prompt followed by the output-language
-        instruction for the workspace's ``agent_language``. ``model_override`` is the task-level
-        routing override (e.g. one judge of a panel).
+        instruction for the workspace's ``agent_language`` (or ``language``: the paper's
+        ``paper_language`` for text that goes into a paper, plan §5.13). ``model_override`` is the
+        task-level routing override (e.g. one judge of a panel).
         """
         rendered = self.prompts.render(prompt_id, **dict(vars))
         plan = self.route(role, model_override=model_override)
         model = plan.require_primary()
-        lang = self.agent_language
+        lang = language or self.agent_language
         return AgentCall[output_type](  # type: ignore[valid-type]
             role=role,
             prompt_ref=rendered.ref,

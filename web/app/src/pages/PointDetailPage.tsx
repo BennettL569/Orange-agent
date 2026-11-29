@@ -11,7 +11,7 @@ import {
   type ScoreDimension,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePoint, useRuns, useVenues } from '../api/hooks';
+import { useExportPack, usePapers, usePoint, useRuns, useVenues } from '../api/hooks';
 import {
   ConclusionLine,
   ConfidenceText,
@@ -24,6 +24,8 @@ import {
   OriginBadge,
   StatusBadge,
 } from '../components/domain';
+import { PaperStatusBadge } from '../components/domain';
+import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
 import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -98,6 +100,7 @@ export function PointDetailPage() {
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
           <ValidationPlan point={p} />
           <Runs ws={ws} pointId={p.id} />
+          <PointPapers ws={ws} point={p} />
           <WritingPack ws={ws} point={p} />
           <History point={p} />
         </div>
@@ -585,6 +588,42 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
       )}
       {result && <PackResultView ws={ws} result={result} />}
       <p className="muted mt-3 text-xs">{t('web.point.pack.cli_hint', { id: p.id })}</p>
+    </Section>
+  );
+}
+
+/**
+ * Papers that build on this point, and "Start a paper" (paper project + writing job, plan §5.11): the
+ * outline comes first and waits for the user's confirmation.
+ */
+function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
+  const { t } = useT();
+  const papers = usePapers(ws, true);
+  const [creating, setCreating] = useState(false);
+  const mine = (papers.data ?? []).filter((x) => x.points.includes(p.id));
+  const base = `/w/${encodeURIComponent(ws)}`;
+  return (
+    <Section title={t('web.point.section.papers')}>
+      {mine.length === 0 ? (
+        <p className="text-sm leading-relaxed">{t('web.point.papers.none')}</p>
+      ) : (
+        <ul className="grid gap-2 text-sm" aria-label={t('web.point.section.papers')}>
+          {mine.map((x) => (
+            <li key={x.id} className="flex flex-wrap items-center gap-2">
+              <span className="muted font-mono text-xs">{x.id}</span>
+              <Link to={`${base}/papers/${encodeURIComponent(x.id)}`}>{x.title}</Link>
+              <PaperStatusBadge status={x.status} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {!PACK_VERIFIED_STATUSES.has(p.status) && (
+        <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.papers.unverified')}</p>
+      )}
+      <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setCreating(true)}>
+        {t('web.point.papers.start')}
+      </button>
+      {creating && <NewPaperDialog ws={ws} points={[p.id]} defaultTitle={p.title} onClose={() => setCreating(false)} />}
     </Section>
   );
 }

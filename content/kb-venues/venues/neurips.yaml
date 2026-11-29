@@ -120,6 +120,8 @@ ai_policy:
     and references.
   url: https://neurips.cc/Conferences/2026/MainTrackHandbook
   disclosure_required: true
+  disclosure_placement:
+  - methods
   ai_text_allowed: null
   ai_authorship_allowed: false
   retrieved_at: '2026-11-27'

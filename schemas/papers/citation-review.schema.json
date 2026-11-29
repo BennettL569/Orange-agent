@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/citation-review.schema.json",
+  "$comment": "Generated from orange_core.papers.review_schemas.CitationReviewDraft by scripts/export_schemas.py (prompt version 1). Do not edit by hand.",
+  "$defs": {
+    "ReviewItemDraft": {
+      "properties": {
+        "id": {
+          "description": "Your id of the item: M1, M2 … (methods) or C1, C2 … (citations)",
+          "maxLength": 12,
+          "title": "Id",
+          "type": "string"
+        },
+        "severity": {
+          "description": "blocker: the paper must not be submitted like this; major: must be fixed; minor: should be",
+          "enum": [
+            "blocker",
+            "major",
+            "minor"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the section (as listed under <sections>), or null",
+          "title": "Section"
+        },
+        "quote": {
+          "default": "",
+          "description": "The exact words of the paper the item is about, copied from <text>",
+          "maxLength": 500,
+          "title": "Quote",
+          "type": "string"
+        },
+        "issue": {
+          "description": "What is wrong, in one to three sentences",
+          "maxLength": 1500,
+          "minLength": 1,
+          "title": "Issue",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "References that show it: ledger:<key>, run:<R0003>, cite:<citekey>, claim:<C1>, rigor:<item>, line:<n> or line:<n>-<m> (lines of <text>)",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "required_change": {
+          "description": "What the author must change",
+          "maxLength": 1500,
+          "minLength": 1,
+          "title": "Required Change",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "issue",
+        "required_change"
+      ],
+      "title": "ReviewItemDraft",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "summary": {
+      "default": "",
+      "description": "Your overall assessment, two to four sentences",
+      "maxLength": 1500,
+      "title": "Summary",
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/ReviewItemDraft"
+      },
+      "maxItems": 40,
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "title": "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
+  "type": "object"
+}

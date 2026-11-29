@@ -31,6 +31,8 @@ class JobKind(StrEnum):
     VERIFY = "verify"
     SCAN = "scan"
     ANALYZE = "analyze"  # clarification checklist of the direction (started by PUT /direction)
+    WRITE = "write"  # the writing pipeline of one paper (docs/dev/WRITING.md part 2)
+    REVIEW = "review"  # review → revise → re-review of one paper (docs/dev/WRITING.md part 3)
 
 
 class JobState(StrEnum):

@@ -86,6 +86,7 @@ from orange_core.paths import WorkspacePaths, home_paths
 __all__ = [
     "ARTIFACTS_GITIGNORE_LINE",
     "PACKS_GITIGNORE_LINE",
+    "PAPER_BUILD_GITIGNORE_LINE",
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
@@ -157,6 +158,8 @@ ARTIFACTS_GITIGNORE_LINE = "experiments/*/runs/*/artifacts/"
 #: Writing packages (``orange paper pack``) are derived from the workspace state and can always be
 #: exported again, so the default destination stays out of the history too.
 PACKS_GITIGNORE_LINE = "papers/packs/"
+#: Paper build folders (``papers/<ID>/build/``) are rebuilt from the sources at every build.
+PAPER_BUILD_GITIGNORE_LINE = "papers/*/build/"
 
 GITIGNORE_LINES = [
     "# Orange workspace (written by `orange init`)",
@@ -167,6 +170,7 @@ GITIGNORE_LINES = [
     "experiments/*/code/",
     ARTIFACTS_GITIGNORE_LINE,
     PACKS_GITIGNORE_LINE,
+    PAPER_BUILD_GITIGNORE_LINE,
     ".DS_Store",
 ]
 

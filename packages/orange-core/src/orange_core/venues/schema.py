@@ -41,6 +41,7 @@ __all__ = [
     "Apc",
     "ArticleType",
     "Discipline",
+    "DisclosurePlacement",
     "EvidenceBar",
     "Length",
     "LocalizedText",
@@ -332,12 +333,24 @@ class Apc(_Model):
     notes: str | None = None
 
 
+class DisclosurePlacement(StrEnum):
+    """Where a venue wants the AI-use statement (plan §5.11 "披露声明放到期刊要求的位置")."""
+
+    ACKNOWLEDGEMENTS = "acknowledgements"
+    METHODS = "methods"
+    DEDICATED_SECTION = "dedicated_section"  # its own section, before the references
+    SUBMISSION_FORM = "submission_form"
+    COVER_LETTER = "cover_letter"
+
+
 class AiPolicy(_Model):
     """Generative-AI policy of the venue / publisher. ``None`` flags mean "unknown"."""
 
     summary: str
     url: str | None = None
     disclosure_required: bool | None = None
+    disclosure_placement: list[DisclosurePlacement] = Field(default_factory=list)
+    """Where the statement goes (empty: unknown; Orange then uses a dedicated section)."""
     ai_text_allowed: bool | None = None  # False: AI-generated text is prohibited
     ai_authorship_allowed: bool | None = None
     retrieved_at: date | None = None

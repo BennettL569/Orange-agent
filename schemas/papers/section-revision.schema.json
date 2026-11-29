@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/section-revision.schema.json",
+  "$comment": "Generated from orange_core.papers.review_schemas.SectionRevision by scripts/export_schemas.py (prompt version 1). Do not edit by hand.",
+  "$defs": {
+    "ItemResponse": {
+      "properties": {
+        "item_id": {
+          "description": "The id of an item listed under <items>",
+          "maxLength": 12,
+          "title": "Item Id",
+          "type": "string"
+        },
+        "action": {
+          "description": "changed: the text was changed for it; declined: the item is not followed (say why)",
+          "enum": [
+            "changed",
+            "declined"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "change": {
+          "default": "",
+          "description": "What was changed (changed)",
+          "maxLength": 800,
+          "title": "Change",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Why not (declined)",
+          "maxLength": 800,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "action"
+      ],
+      "title": "ItemResponse",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "body": {
+      "description": "The complete revised LaTeX body of the section",
+      "maxLength": 60000,
+      "title": "Body",
+      "type": "string"
+    },
+    "responses": {
+      "items": {
+        "$ref": "#/$defs/ItemResponse"
+      },
+      "maxItems": 40,
+      "title": "Responses",
+      "type": "array"
+    },
+    "notes": {
+      "description": "What the authors must do themselves (run another seed, check a passage), one sentence each",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Notes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "body"
+  ],
+  "title": "Orange section revision after a review round (strict JSON, prompt section_writer.revise)",
+  "type": "object"
+}

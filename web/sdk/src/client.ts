@@ -11,32 +11,47 @@
  */
 
 import type {
+  AcceptReviewRequest,
   AddPointRequest,
   AddProviderRequest,
+  AiUseView,
   AnswerRequest,
   ApiInfo,
   AppConfig,
   AppConfigPatch,
+  BuildLog,
+  BuildResultResponse,
   BudgetReport,
   BudgetReportQuery,
   BudgetSummary,
   ComputeBackend,
   ComputeBackendsResponse,
   ComputeCheckReport,
+  CiteReport,
   ConfigPatch,
   ConnectionTestResult,
+  CreatePaperRequest,
   Direction,
   ErrorEnvelope,
   Job,
   JobControl,
   JobKind,
+  LintReport,
   ListResponse,
+  MarkPaperRequest,
   ModelInfo,
   ModelRouting,
   OpenWorkspaceRequest,
   OrphanedJob,
+  OutlineActionRequest,
+  OutlineView,
   PackRequest,
   PackResult,
+  Paper,
+  PaperDetail,
+  PaperGate,
+  PaperSection,
+  PaperSectionSource,
   PointAction,
   PointActionRequest,
   PointListQuery,
@@ -47,10 +62,15 @@ import type {
   PutRoutingRequest,
   Question,
   QuestionStatus,
+  ReferenceProposal,
   ResearchPoint,
+  ReviewPaperRequest,
+  ReviewRoundDetail,
+  ReviewRoundsResponse,
   RunListQuery,
   RunSummary,
   SaveApiRequest,
+  SaveOutlineRequest,
   SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
@@ -60,6 +80,7 @@ import type {
   WorkspaceId,
   WorkspaceRef,
   WorkspaceSummary,
+  WritePaperRequest,
 } from './types';
 import type { JsonResponse } from './contract';
 import { normalizePoint, toPointRow, type PointRow } from './normalize';
@@ -343,6 +364,78 @@ export function createClient(options: ClientOptions = {}) {
     exportPack: (id: WorkspaceId, body: PackRequest) => request<PackResult>('POST', `${ws(id)}/papers:pack`, { body }),
     /** Download URL of a zip package in `papers/packs/` (same-origin; the session cookie authenticates). */
     packDownloadUrl: (id: WorkspaceId, name: string) => buildUrl(baseUrl, `${ws(id)}/papers/packs/${seg(name)}`),
+
+    // -- paper projects (orange paper …, docs/dev/WRITING.md) -----------------------------------
+    /** Papers of the workspace; archived ones only with `all`. */
+    listPapers: async (id: WorkspaceId, all = false) =>
+      unwrapList(await request<ListResponse<Paper>>('GET', `${ws(id)}/papers`, { query: { all: all || undefined } })),
+    /** New paper project from research points (`orange paper new`); returns the detail. */
+    createPaper: (id: WorkspaceId, body: CreatePaperRequest) => request<PaperDetail>('POST', `${ws(id)}/papers`, { body }),
+    getPaper: (id: WorkspaceId, pid: string) => request<PaperDetail>('GET', `${ws(id)}/papers/${seg(pid)}`),
+    /** A user status action (confirm the outline, mark ready to submit, reopen, cancel, resume, archive, restore). */
+    markPaper: (id: WorkspaceId, pid: string, body: MarkPaperRequest) =>
+      request<PaperDetail>('POST', `${ws(id)}/papers/${seg(pid)}/mark`, { body }),
+    /** Failing gates of the submittable state (empty: it may be marked ready to submit). Read-only. */
+    getPaperGates: async (id: WorkspaceId, pid: string) =>
+      unwrapList(await request<ListResponse<PaperGate>>('GET', `${ws(id)}/papers/${seg(pid)}/gates`)),
+    /** Synchronous safe build (up to its time limit); a failing build is `ok: false`, not an error. */
+    buildPaper: (id: WorkspaceId, pid: string, engine: 'auto' | 'texlive' | 'docker' | 'tectonic' = 'auto') =>
+      request<BuildResultResponse>('POST', `${ws(id)}/papers/${seg(pid)}/build`, { body: { engine } }),
+    /** The end of the TeX log of the last build (`log: null` when TeX did not run). */
+    getPaperBuildLog: (id: WorkspaceId, pid: string) => request<BuildLog>('GET', `${ws(id)}/papers/${seg(pid)}/build/log`),
+    /** Numbers of the body that do not come from the ledger, with file, line and column. */
+    lintPaperNumbers: (id: WorkspaceId, pid: string) =>
+      request<LintReport>('POST', `${ws(id)}/papers/${seg(pid)}/lint-numbers`, { body: {} }),
+    /** The citation gate (also writes library.bib with the cited verified entries). */
+    citeCheckPaper: (id: WorkspaceId, pid: string) =>
+      request<CiteReport>('POST', `${ws(id)}/papers/${seg(pid)}/cite-check`, { body: {} }),
+    listPaperSections: async (id: WorkspaceId, pid: string) =>
+      unwrapList(await request<ListResponse<PaperSection>>('GET', `${ws(id)}/papers/${seg(pid)}/sections`)),
+    /** LaTeX source of one section (read-only). */
+    getPaperSection: (id: WorkspaceId, pid: string, name: string) =>
+      request<PaperSectionSource>('GET', `${ws(id)}/papers/${seg(pid)}/sections/${seg(name)}`),
+    /** AI-use ledger and the statement the next build typesets. */
+    getPaperAiUse: (id: WorkspaceId, pid: string) => request<AiUseView>('GET', `${ws(id)}/papers/${seg(pid)}/ai-use`),
+    /** Start the writing job (outline → your confirmation → sections → build); 202 with the job. */
+    startPaperWriting: (id: WorkspaceId, pid: string, body: WritePaperRequest = {}) =>
+      request<Job>('POST', `${ws(id)}/papers/${seg(pid)}/write`, { body }),
+    getPaperOutline: (id: WorkspaceId, pid: string) => request<OutlineView>('GET', `${ws(id)}/papers/${seg(pid)}/outline`),
+    /** The user's own edit of outline.md before confirming it; `sha256` is the one of the text it was based on (stale → 409 `conflict`). */
+    savePaperOutline: (id: WorkspaceId, pid: string, body: SaveOutlineRequest) =>
+      request<OutlineView>('PUT', `${ws(id)}/papers/${seg(pid)}/outline`, { body }),
+    /** Confirm the outline or ask for changes (answers the writing job's blocking question). */
+    paperOutlineAction: (id: WorkspaceId, pid: string, body: OutlineActionRequest) =>
+      request<OutlineView>('POST', `${ws(id)}/papers/${seg(pid)}/outline`, { body }),
+    /** Verified works the writing job proposes for missing citations; with `all` also decided ones. */
+    listReferenceProposals: async (id: WorkspaceId, pid: string, all = false) =>
+      unwrapList(
+        await request<ListResponse<ReferenceProposal>>('GET', `${ws(id)}/papers/${seg(pid)}/references`, {
+          query: { all: all || undefined },
+        }),
+      ),
+    /** Add candidate `candidate` (1-based) of a proposal to the library; a later revision may cite it. */
+    acceptReference: (id: WorkspaceId, pid: string, rid: string, candidate = 1) =>
+      request<{ proposal: string; citekey: string; key: string; citable: boolean }>(
+        'POST',
+        `${ws(id)}/papers/${seg(pid)}/references/${seg(rid)}/accept`,
+        { body: { candidate } },
+      ),
+    dismissReference: (id: WorkspaceId, pid: string, rid: string) =>
+      request<{ proposal: string; status: string }>('POST', `${ws(id)}/papers/${seg(pid)}/references/${seg(rid)}/dismiss`, {
+        body: {},
+      }),
+    /** Start the pre-submission self-check (review rounds with revision); 202 with the job. */
+    startPaperReview: (id: WorkspaceId, pid: string, body: ReviewPaperRequest = {}) =>
+      request<Job>('POST', `${ws(id)}/papers/${seg(pid)}/review`, { body }),
+    listPaperReviews: (id: WorkspaceId, pid: string) =>
+      request<ReviewRoundsResponse>('GET', `${ws(id)}/papers/${seg(pid)}/reviews`),
+    getPaperReview: (id: WorkspaceId, pid: string, round: number | 'latest') =>
+      request<ReviewRoundDetail>('GET', `${ws(id)}/papers/${seg(pid)}/reviews/${seg(String(round))}`),
+    /** Accept the open blockers of the latest round (all, or `items`), or waive the self-check before any round. */
+    acceptPaperReview: (id: WorkspaceId, pid: string, body: AcceptReviewRequest) =>
+      request<PaperDetail & { gates: PaperGate[] }>('POST', `${ws(id)}/papers/${seg(pid)}/review/accept`, { body }),
+    /** URL of the PDF of the last successful build (same-origin link). */
+    paperPdfUrl: (id: WorkspaceId, pid: string) => buildUrl(baseUrl, `${ws(id)}/papers/${seg(pid)}/pdf`),
 
     // -- models, providers, APIs ---------------------------------------------------------------
     listModels: async () => unwrapList(await request<ListResponse<ModelInfo>>('GET', '/models')),

@@ -84,6 +84,29 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   removeComputeBackend: (c) => c.removeComputeBackend('gpu'),
   testComputeBackend: (c) => c.testComputeBackend('gpu'),
   listRuns: (c) => c.listRuns('w1', { point: 'P0001' }),
+  listPapers: (c) => c.listPapers('w1', true),
+  createPaper: (c) => c.createPaper('w1', { title: 'T', points: ['P0001'] }),
+  getPaper: (c) => c.getPaper('w1', 'W0001'),
+  markPaper: (c) => c.markPaper('w1', 'W0001', { action: 'confirm_outline' }),
+  getPaperGates: (c) => c.getPaperGates('w1', 'W0001'),
+  buildPaper: (c) => c.buildPaper('w1', 'W0001'),
+  getPaperBuildLog: (c) => c.getPaperBuildLog('w1', 'W0001'),
+  lintPaperNumbers: (c) => c.lintPaperNumbers('w1', 'W0001'),
+  citeCheckPaper: (c) => c.citeCheckPaper('w1', 'W0001'),
+  listPaperSections: (c) => c.listPaperSections('w1', 'W0001'),
+  getPaperSection: (c) => c.getPaperSection('w1', 'W0001', 'introduction'),
+  getPaperAiUse: (c) => c.getPaperAiUse('w1', 'W0001'),
+  startPaperWriting: (c) => c.startPaperWriting('w1', 'W0001'),
+  getPaperOutline: (c) => c.getPaperOutline('w1', 'W0001'),
+  paperOutlineAction: (c) => c.paperOutlineAction('w1', 'W0001', { action: 'confirm' }),
+  savePaperOutline: (c) => c.savePaperOutline('w1', 'W0001', { markdown: '# O', sha256: 'a'.repeat(64) }),
+  listReferenceProposals: (c) => c.listReferenceProposals('w1', 'W0001'),
+  acceptReference: (c) => c.acceptReference('w1', 'W0001', 'RP1', 1),
+  dismissReference: (c) => c.dismissReference('w1', 'W0001', 'RP1'),
+  startPaperReview: (c) => c.startPaperReview('w1', 'W0001', { rounds: 1 }),
+  listPaperReviews: (c) => c.listPaperReviews('w1', 'W0001'),
+  getPaperReview: (c) => c.getPaperReview('w1', 'W0001', 'latest'),
+  acceptPaperReview: (c) => c.acceptPaperReview('w1', 'W0001', { reason: 'checked' }),
 };
 
 describe('client endpoints vs openapi.json', () => {
@@ -96,7 +119,7 @@ describe('client endpoints vs openapi.json', () => {
 
   it('covers every client method', () => {
     const methods = Object.entries(client)
-      .filter(([name, v]) => typeof v === 'function' && !['request', 'chatUrl', 'packDownloadUrl'].includes(name))
+      .filter(([name, v]) => typeof v === 'function' && !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl'].includes(name))
       .map(([name]) => name)
       .sort();
     expect(Object.keys(CALLS).sort()).toEqual(methods);
@@ -111,8 +134,9 @@ describe('client endpoints vs openapi.json', () => {
     expect(missing).toEqual([]);
     // chat (AG-UI) is called by @ag-ui/client with this URL
     expect(findOperation('POST', client.chatUrl('w1'))).not.toBeNull();
-    // writing-package downloads are plain links
+    // writing-package and PDF downloads are plain links
     expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
+    expect(findOperation('GET', client.paperPdfUrl('w1', 'W0001'))).not.toBeNull();
     // SSE stream (sse.ts)
     expect(findOperation('GET', '/api/workspaces/w1/events')).not.toBeNull();
   });

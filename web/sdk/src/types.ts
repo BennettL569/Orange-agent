@@ -385,7 +385,7 @@ export interface AnswerRequest {
 // ---------------------------------------------------------------------------------------------
 
 /** `analyze` = direction analysis started by `PUT /direction` when the text changed. */
-export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze';
+export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review';
 export type JobState =
   | 'pending'
   | 'running'
@@ -439,6 +439,14 @@ export interface JobProgress {
   idle_rounds?: number;
   /** Round verdict (`explore.verdict.<verdict>`): done, continue, blocked, paused, wait. */
   verdict?: string | null;
+  /** Writing and review jobs: the paper (`params.paper_id`). */
+  paper_id?: string | null;
+  /** Writing job: sections to write and written so far. */
+  sections_total?: number;
+  sections_done?: number;
+  /** Review job: the paper's latest finished round and its open blockers. */
+  review_round?: number | null;
+  open_blockers?: number;
 }
 
 export type ExploreDepth = 'quick' | 'standard' | 'deep';
@@ -975,6 +983,429 @@ export interface PackResult {
   warnings: PackWarning[];
 }
 
+// ---------------------------------------------------------------------------------------------
+// Paper projects (docs/dev/WRITING.md; orange_core.papers)
+// ---------------------------------------------------------------------------------------------
+
+export const PAPER_STATUSES = [
+  'draft',
+  'outline_pending',
+  'outline_confirmed',
+  'drafting',
+  'built',
+  'reviewing',
+  'revising',
+  'submittable',
+  'cancelled',
+  'archived',
+] as const;
+export type PaperStatus = (typeof PAPER_STATUSES)[number];
+export type PaperType = 'empirical' | 'survey' | 'theory' | 'position';
+/** User actions of `POST …/papers/{pid}/mark` (`orange paper mark`). */
+export type PaperUserAction = 'confirm_outline' | 'mark_submittable' | 'reopen' | 'cancel' | 'resume' | 'archive' | 'restore';
+export type TexEngineChoice = 'auto' | 'texlive' | 'docker' | 'tectonic';
+
+/** One error or warning of a build (`BuildIssue`); `file` is relative to the workspace root. */
+export interface BuildIssue {
+  severity: 'error' | 'warning';
+  stage: string;
+  code: string;
+  file?: string | null;
+  line?: number | null;
+  column?: number | null;
+  message?: string | null;
+  key?: string | null;
+  token?: string | null;
+  detail?: string | null;
+}
+
+/** `Paper.last_build` (`paper.built`): counts, and the first errors / warnings in `issues`. */
+export interface PaperBuildRecord {
+  ok: boolean;
+  /** Where it stopped: prepare, sanitize, citations, figures, compile (or done). */
+  stage: string;
+  engine?: string | null;
+  program?: string | null;
+  template?: string | null;
+  bibliography?: string | null;
+  errors: number;
+  warnings: number;
+  pages?: number | null;
+  pdf?: string | null;
+  pdf_sha256?: string | null;
+  sources_sha256?: string | null;
+  duration_ms?: number | null;
+  undefined_citations: number;
+  undefined_references: number;
+  issues?: BuildIssue[];
+  at?: string | null;
+}
+
+/** One entry of `Paper.history` (the paper's timeline; `type` is the event type without `paper.`). */
+export interface PaperHistoryEntry {
+  seq: number;
+  ts: string;
+  type: string;
+  actor: EventActor;
+  data: Record<string, unknown>;
+}
+
+/** `Paper.last_review`: the latest finished pre-submission self-check round. */
+export interface PaperLastReview {
+  round: number;
+  job_id?: string | null;
+  blockers: number;
+  majors: number;
+  minors: number;
+  open_blockers: string[];
+  failed_reviewers?: string[];
+  accepted: string[];
+  accepted_reason?: string | null;
+  sources_sha256?: string | null;
+  at?: string | null;
+}
+
+/** A missing citation the writing job asked for, with verified candidates (nothing cited before accept). */
+export interface ReferenceCandidate {
+  key: string;
+  title: string;
+  year?: number | null;
+  venue?: string | null;
+  authors?: string[];
+  doi?: string | null;
+  arxiv?: string | null;
+  [key: string]: unknown;
+}
+export interface ReferenceProposal {
+  id: string;
+  description: string;
+  reason: string;
+  section?: string | null;
+  job_id?: string | null;
+  status: 'pending' | 'accepted' | 'dismissed';
+  candidates: ReferenceCandidate[];
+  citekey?: string | null;
+  accepted?: number | null;
+}
+
+/** The projected paper (`GET …/papers` rows). */
+export interface Paper {
+  id: string;
+  dir: string;
+  title: string;
+  type: PaperType;
+  paper_language: string;
+  venue?: string | null;
+  template?: string | null;
+  points: string[];
+  experiments: string[];
+  runs: string[];
+  /** Number of authors in paper.toml (names stay in paper.toml). */
+  authors: number;
+  status: PaperStatus;
+  status_before?: PaperStatus | null;
+  review_round: number;
+  sections_written: string[];
+  ai_use_entries: number;
+  reference_proposals: ReferenceProposal[];
+  last_build?: PaperBuildRecord | null;
+  last_review?: PaperLastReview | null;
+  review_waived?: { reason?: string | null; at?: string | null } | null;
+  last_lint?: { ok?: boolean; findings?: number; raw_numbers?: number; files?: number; at?: string } | null;
+  last_cite_check?: { ok?: boolean; errors?: number; warnings?: number; todos?: number; cited?: number; at?: string } | null;
+  history?: PaperHistoryEntry[];
+  created_at?: string | null;
+  updated_at?: string | null;
+  revision: number;
+}
+
+/** A failing gate of the submittable state (`GET …/gates`, `details.failing`). */
+export interface PaperGate {
+  gate: string;
+  count?: number;
+  round?: number;
+  items?: string[];
+}
+
+/** `GET …/papers/{pid}`: the paper plus paper.toml, files and the user actions allowed now. */
+export interface PaperDetail extends Paper {
+  toml?: {
+    title?: string;
+    authors?: { name: string; affiliation?: string; corresponding?: boolean }[];
+    sections?: string[];
+    appendix?: string[];
+    keywords?: string[];
+    [key: string]: unknown;
+  };
+  toml_error?: { code: string; message?: string; details?: Record<string, unknown> };
+  files: Record<string, boolean>;
+  actions: PaperUserAction[];
+  /** For a submittable paper: the gates it fails now (the sources changed since it was marked). */
+  failing_gates?: PaperGate[];
+}
+
+export interface PaperAuthorInput {
+  name: string;
+  affiliation?: string;
+  corresponding?: boolean;
+}
+
+/** `POST …/papers` (`orange paper new`). Authors are people: Orange and models are refused. */
+export interface CreatePaperRequest {
+  title: string;
+  type?: PaperType;
+  paper_language?: string | null;
+  venue?: string | null;
+  points?: string[];
+  authors?: PaperAuthorInput[];
+  keywords?: string[];
+}
+
+export interface MarkPaperRequest {
+  action: PaperUserAction;
+  reason?: string | null;
+  revision?: number | null;
+}
+
+export interface WritePaperRequest {
+  sections?: string[] | null;
+  engine?: TexEngineChoice;
+  budget?: number | null;
+}
+
+export interface ReviewPaperRequest {
+  rounds?: number | null;
+  revise?: boolean;
+  engine?: TexEngineChoice;
+  budget?: number | null;
+}
+
+export interface AcceptReviewRequest {
+  reason: string;
+  items?: string[] | null;
+}
+
+export interface OutlineView {
+  paper: string;
+  status: PaperStatus;
+  file: string;
+  markdown: string;
+  sha256: string;
+  proposed_sha256?: string | null;
+  confirmed: boolean;
+  /** Still the scaffold `create` wrote (headings and placeholders): nothing to confirm yet. */
+  scaffold?: boolean;
+  outline?: Record<string, unknown> | null;
+  /** The writing job's open confirmation question (inbox), if any. */
+  question_id?: string | null;
+  answered_question?: string | null;
+}
+
+export interface SaveOutlineRequest {
+  markdown: string;
+  /** SHA-256 of the text the edit was based on (`OutlineView.sha256`). */
+  sha256: string;
+}
+
+export interface OutlineActionRequest {
+  action: 'confirm' | 'revise';
+  note?: string;
+}
+
+/** `POST …/build` (synchronous; a failing build is `ok: false`, not an HTTP error). */
+export interface BuildResultResponse {
+  ok: boolean;
+  stage: string;
+  paper: string;
+  pdf?: string | null;
+  pages?: number | null;
+  log?: string | null;
+  errors: BuildIssue[];
+  warnings: BuildIssue[];
+  timed_out?: boolean;
+  duration_ms?: number | null;
+  [key: string]: unknown;
+}
+
+export interface BuildLog {
+  paper: string;
+  file: string;
+  stage?: string | null;
+  ok?: boolean | null;
+  /** The end of build/main.log; `null` when the last build stopped before TeX ran. */
+  log: string | null;
+  bytes: number;
+  truncated: boolean;
+  /** A build of the paper is running now: its partial log is not served. */
+  running?: boolean;
+}
+
+export interface LintFinding {
+  file: string;
+  line: number;
+  column: number;
+  code: 'unsourced_number' | 'unknown_value_key' | 'invalid_value_key';
+  number?: string | null;
+  key?: string | null;
+  context?: 'text' | 'math' | 'listing';
+  suggestion?: string | null;
+}
+export interface LintReport {
+  ok: boolean;
+  files: string[];
+  findings: LintFinding[];
+  raw: { file: string; line: number; column: number; text: string }[];
+  keys_used: string[];
+}
+
+export interface CiteFinding {
+  file: string;
+  line: number;
+  column: number;
+  code: string;
+  severity: 'error' | 'warning' | 'todo';
+  citekey?: string | null;
+  token?: string | null;
+}
+export interface CiteReport {
+  ok: boolean;
+  submittable: boolean;
+  files: string[];
+  cited: string[];
+  bib_keys: string[];
+  findings: CiteFinding[];
+  errors: number;
+  warnings: number;
+  todos: number;
+  bib?: string;
+}
+
+export interface PaperSection {
+  name: string;
+  kind: 'section' | 'appendix';
+  file: string;
+  exists: boolean;
+  written_by_orange: boolean;
+  bytes?: number | null;
+  sha256?: string | null;
+}
+export interface PaperSectionSource extends PaperSection {
+  paper: string;
+  text: string;
+  truncated: boolean;
+}
+
+export interface AiUseEntry {
+  id: string;
+  target: 'section' | 'outline' | 'code' | 'figure';
+  ref: string;
+  model: string;
+  prompt_id?: string | null;
+  prompt_version?: string | null;
+  date: string;
+  action: 'generated' | 'revised';
+  script?: string | null;
+  note?: string | null;
+}
+export interface AiUseView {
+  paper: string;
+  file: string;
+  items: AiUseEntry[];
+  disclosure: {
+    include: boolean;
+    required: boolean | null;
+    placements: string[];
+    in_paper: string[];
+    outside: string[];
+    recorded: boolean;
+    needs_statement: boolean;
+    /** The statement in the paper's language (plain text). */
+    text: string;
+  } | null;
+  disclosure_error?: { code: string; message?: string; details?: Record<string, unknown> };
+  submission_file?: string | null;
+}
+
+export type ReviewSeverity = 'blocker' | 'major' | 'minor';
+/** One item of a self-check round, after Orange's checks of its evidence and quote. */
+export interface ReviewItem {
+  id: string;
+  origin: 'methods' | 'citations' | 'check';
+  severity: ReviewSeverity;
+  proposed_severity?: ReviewSeverity | null;
+  downgraded?: string | null;
+  section?: string | null;
+  quote: string;
+  quote_found: boolean;
+  issue: string;
+  evidence: string[];
+  rejected_evidence?: string[];
+  required_change: string;
+  code?: string | null;
+  args?: Record<string, unknown>;
+}
+
+export interface ReviewRoundSummary {
+  round: number;
+  /** Always `pre_submission_self_check` for a paper: never the venue's review. */
+  kind: string;
+  job_id?: string | null;
+  created_at?: string | null;
+  blockers: number;
+  majors: number;
+  minors: number;
+  open_blockers: string[];
+  dropped: number;
+  hidden_pieces: number;
+  dir: string;
+  response: boolean;
+}
+
+export interface ReviewRoundsResponse {
+  items: ReviewRoundSummary[];
+  last_review?: PaperLastReview | null;
+  review_waived?: { reason?: string | null; at?: string | null } | null;
+}
+
+export interface ReviewItemResponse {
+  item_id: string;
+  action: 'changed' | 'declined' | 'not_addressed';
+  change?: string;
+  reason?: string;
+}
+
+/** What the revision did to one section (`response.json`): `rejected` / `too_long` / `failed` leave it unchanged. */
+export interface ReviewSectionResponse {
+  section: string;
+  heading?: string;
+  status: 'revised' | 'unchanged' | 'failed' | 'rejected' | 'too_long';
+  responses: ReviewItemResponse[];
+  /** What the reviser asks the authors to do themselves. */
+  notes?: string[];
+}
+
+/** `GET …/reviews/{round}`: review.json plus the Markdown, the response and the acceptance state. */
+export interface ReviewRoundDetail {
+  kind: string;
+  paper_id: string;
+  round: number;
+  job_id?: string | null;
+  created_at?: string | null;
+  reviewers: Record<string, { status?: string; model?: string; summary?: string; error?: string }>;
+  hidden_text: { pieces?: Record<string, number>; pages?: number[]; [key: string]: unknown };
+  items: ReviewItem[];
+  checklist: { item: string; verdict: 'pass' | 'fail' | 'unclear' | 'not_applicable'; note?: string; evidence?: string[] }[];
+  dropped: unknown[];
+  dir: string;
+  markdown: string;
+  response?: {
+    sections?: ReviewSectionResponse[];
+    unassigned?: string[];
+  } | null;
+  accepted: string[];
+  latest: boolean;
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   latency_ms?: number | null;
@@ -1037,7 +1468,7 @@ export type JobProgressEventData = { progress: Partial<JobProgress>; state?: Job
  * Event types the SSE client subscribes to (named `event:` frames need explicit listeners; an
  * unnamed/default frame is also handled). Exactly the core registries — events/foundation.py,
  * points/events.py, questions/events.py, budget/events.py, explore/events.py, venues/events.py,
- * kb/events.py — checked by app/src/__tests__/eventTypes.test.ts. Anything new is still caught by
+ * kb/events.py, experiments/events.py, papers/events.py — checked by app/src/__tests__/eventTypes.test.ts. Anything new is still caught by
  * the seq-gap detection in sse.ts, which triggers a full refetch.
  */
 export const KNOWN_EVENT_TYPES = [
@@ -1096,6 +1527,23 @@ export const KNOWN_EVENT_TYPES = [
   'experiment.created',
   'run.imported',
   'run.marked',
+  // papers (docs/dev/WRITING.md)
+  'paper.created',
+  'paper.updated',
+  'paper.outline_proposed',
+  'paper.outline_confirmed',
+  'paper.section_written',
+  'paper.built',
+  'paper.linted',
+  'paper.cite_checked',
+  'paper.review_started',
+  'paper.reviewed',
+  'paper.ai_use_recorded',
+  'paper.status_changed',
+  'paper.references_proposed',
+  'paper.reference_accepted',
+  'paper.reference_dismissed',
+  'paper.review_accepted',
 ] as const;
 
 /** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */

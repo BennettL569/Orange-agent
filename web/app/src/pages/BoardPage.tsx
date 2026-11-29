@@ -12,6 +12,7 @@ import {
   OriginBadge,
   StatusBadge,
 } from '../components/domain';
+import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -376,6 +377,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const exportPack = useExportPack(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [paper, setPaper] = useState(false);
   if (points.length === 0 && !result && !failure) return null;
   const tooMany = points.length > PACK_MAX_POINTS;
   const unverified = points.filter((p) => !PACK_VERIFIED_STATUSES.has(p.status)).length;
@@ -405,6 +407,9 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
         >
           {t('web.point.pack.export')}
         </button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => setPaper(true)} disabled={points.length === 0 || points.length > PAPER_MAX_POINTS}>
+          {t('web.points.pick.start_paper')}
+        </button>
         <button type="button" className="btn btn-sm btn-ghost" onClick={clear}>
           {t('web.points.pick.clear')}
         </button>
@@ -421,9 +426,20 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
         </p>
       )}
       {result && <PackResultView ws={ws} result={result} />}
+      {paper && (
+        <NewPaperDialog
+          ws={ws}
+          points={points.map((p) => p.id)}
+          defaultTitle={points.length === 1 ? points[0]!.title : ''}
+          onClose={() => setPaper(false)}
+        />
+      )}
     </section>
   );
 }
+
+/** At most this many points per paper (`CreatePaperRequest.points`, server limit). */
+const PAPER_MAX_POINTS = 50;
 
 /** "+ Add research point" (plan §5.2.1): one sentence is enough; papers and a target are optional. */
 function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void }) {

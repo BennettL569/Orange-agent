@@ -17,7 +17,7 @@ results computed elsewhere:
 | `ComputeBackend` protocol, the `local` and `ssh` backends with a real `check()` | `submit` / `status` / `logs` / `fetch` / `cancel`: they raise `compute.execution_not_available` |
 | Plugin discovery (`orange.compute_backends` entry points) | Docker, Slurm, SkyPilot, Modal backends (M2/M3 in the plan) |
 | `[compute.backends.<id>]` in the app config, `[executors] default` naming a backend | Syncing code and data to a server, remote working directories (`remote_workdir` is stored, not used) |
-| `orange run import`: copy a results folder into `experiments/E…/runs/R…/`, metrics into `results/ledger.jsonl`, marks (`for_paper` / `void`) | Analysis scripts that write the ledger, figures with `.provenance.json`, `\ov{}` and `orange lint-numbers` |
+| `orange run import`: copy a results folder into `experiments/E…/runs/R…/`, metrics into `results/ledger.jsonl`, marks (`for_paper` / `void`); papers print ledger values as `\ov{}` and `orange lint-numbers` checks them (`docs/dev/WRITING.md`) | Analysis scripts that write the ledger; figures from code with `.provenance.json` are checked by the paper build, but no Orange plotting step exists yet |
 | Self-hosted model servers as first-class providers (`self_hosted`) | — |
 
 The verify pipeline's `standard` depth still falls back to reasoning verification

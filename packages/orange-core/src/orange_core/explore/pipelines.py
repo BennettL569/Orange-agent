@@ -632,6 +632,8 @@ class LlmSpec:
     """Card of the round (``r1:3``) for calls made before the card is a point (cost reports)."""
     allow_needs_input: bool = False
     model_override: str | None = None
+    language: str | None = None
+    """Output language (default: the workspace's ``agent_language``; paper text: ``paper_language``)."""
 
 
 def _result_payload(s: ExploreServices, result: AgentResult[Any]) -> dict[str, Any]:
@@ -663,6 +665,7 @@ async def _llm_step(s: ExploreServices, spec: LlmSpec) -> dict[str, Any]:
             allow_needs_input=spec.allow_needs_input,
             model_override=spec.model_override,
             metadata={"idem": spec.idem if attempt == 0 else f"{spec.idem}#retry{attempt}"},
+            language=spec.language,
         )
         try:
             result = await s.runtime.run(call)
@@ -1383,15 +1386,23 @@ def _write_report(s: ExploreServices, job_id: str, payload: dict[str, Any], idem
 def report_stopped_job(
     s: ExploreServices, job_id: str, *, outcome: str = "cancelled", reason: str = "user"
 ) -> str | None:
-    """Report and final ``job.progress`` (phase ``done``) of an exploration that was stopped outside
-    its pipeline: the server cancels a job that waits for an answer, or is paused, by stopping its
-    run, so the pipeline's own cancel handler never runs. Not for workflows (reads the clock).
-    Returns the report path (``None`` for other job kinds)."""
+    """Report and final ``job.progress`` (phase ``done``) of an exploration, a writing or a review job that was
+    stopped outside its pipeline: the server cancels a job that waits for an answer, or is paused, by
+    stopping its run, so the pipeline's own cancel handler never runs. Not for workflows (reads the
+    clock). Returns the report path (``None`` for other job kinds)."""
     from orange_core.clock import utcnow
 
     if not s.jobs.exists(job_id):
         return None
     job = s.jobs.get(job_id)
+    if job.kind.value == "write":
+        from orange_core.papers.writing import report_stopped_write_job  # the writing job imports this module
+
+        return report_stopped_write_job(s, job_id, outcome=outcome)
+    if job.kind.value == "review":
+        from orange_core.papers.reviewing import report_stopped_review_job  # it imports this module
+
+        return report_stopped_review_job(s, job_id, outcome=outcome)
     if job.kind.value != "explore":
         return None
     payload = {

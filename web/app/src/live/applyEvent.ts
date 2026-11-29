@@ -57,6 +57,12 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       invalidate(qk.questions(ws));
       invalidate(qk.summary(ws));
       invalidate(qk.points(ws)); // needs_input flags
+      invalidate(qk.papers(ws)); // the outline view names the writing job's open question
+      break;
+    case 'paper':
+      // paper.* (docs/dev/WRITING.md): status, outline, sections, builds, checks, AI use, references,
+      // self-check rounds — the paper pages refetch what is mounted.
+      invalidate(qk.papers(ws));
       break;
     case 'job': {
       if (event.type === 'job.progress' && subject) {
@@ -95,6 +101,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       }
       break;
     }
+
     case 'report':
       if (subject) invalidate(qk.report(ws, subject));
       invalidate(qk.jobs(ws));
@@ -110,8 +117,10 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       break;
     case 'experiment':
     case 'run':
-      // Imported runs and their marks (point detail page lists the runs of a point).
+      // Imported runs and their marks (point detail page lists the runs of a point); a paper's
+      // ledger values and number check follow the marks.
       invalidate(qk.runs(ws));
+      invalidate(qk.papers(ws));
       break;
     case 'config':
       // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].

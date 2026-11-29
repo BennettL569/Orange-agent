@@ -30,11 +30,14 @@ metadata:
 
 A systematic process for writing a paper, with section guidance and writing principles.
 
-**Milestone note.** Orange's writing pipeline (outline → sections → LaTeX build loop, citation gate,
-`orange lint-numbers`) arrives in M1b (plan §5.11). The guidance below applies whenever a paper is
-drafted with Orange. Until M1b this skill is left out of the model's skill catalog
-(`disable-model-invocation: true`); a person can still open it, and rule 7 says what to do while the
-M1b pieces are missing.
+**Milestone note.** Orange's writing pipeline exists since M1b (plan §5.11; `docs/dev/WRITING.md`):
+`orange paper write <paper>` proposes an outline, waits until the user confirms it, drafts each
+section through Orange's checks (citation gate, `orange lint-numbers` against `orange-values.tex`, the
+LaTeX sanitizer), builds the PDF with a bounded compile-fix loop and records the AI use. The guidance
+below applies whenever a paper is drafted with Orange. This skill stays out of the model's skill
+catalog (`disable-model-invocation: true`) on purpose: models draft papers only inside the writing
+job, whose own prompts carry these rules and whose deterministic checks decide what is saved. A
+person can still open it.
 
 ## Orange rules (they override anything below)
 
@@ -59,11 +62,14 @@ M1b pieces are missing.
 6. **AI-use disclosure.** Orange keeps an AI-use ledger (which model and prompt version produced or
    changed each section, figure and code); place the disclosure where the target venue's AI policy
    requires it (venue profile `ai_policy`). Never imply a probability of acceptance.
-7. **Missing infrastructure is reported, not imitated.** The ledger (`results/ledger.jsonl`),
-   `orange-values.tex` with its `\ov{}` macro, `orange lint-numbers` and the build loop arrive with
-   M1b. If one of them does not exist in this workspace, tell the user which piece is missing and
-   write no result number: leave a visible `\todo{number pending: no ledger}` in its place. Never
-   define a stand-in `\ov` macro or values file, and never copy numbers from memory or from chat.
+7. **Use Orange's pipeline; report what is missing.** Since M1b the ledger (`results/ledger.jsonl`),
+   `orange-values.tex` with its `\ov{}` macro (`orange paper values`), `orange lint-numbers`, the
+   citation gate and the build loop exist: draft with `orange paper write`, cite only as `[@key]`,
+   write results only as `\ov{key}`, and run `orange lint-numbers` and the citation gate after every
+   change. If a piece is missing in a workspace (no run is marked for the paper, so there is no
+   ledger value; an older workspace), tell the user which piece is missing and write no result number:
+   leave a visible `\todo{number pending: no ledger}` in its place. Never define a stand-in `\ov`
+   macro or values file, never let TeX compute a number, and never copy numbers from memory or chat.
 
 ## Artifact sources
 

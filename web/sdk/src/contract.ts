@@ -13,12 +13,16 @@
  */
 import type { components, paths } from './generated';
 import type {
+  AcceptReviewRequest,
   AddPointRequest,
   AddProviderRequest,
   AnswerRequest,
   AppConfigPatch,
   ConfigPatch,
+  CreatePaperRequest,
+  MarkPaperRequest,
   OpenWorkspaceRequest,
+  OutlineActionRequest,
   PackRequest,
   PointActionRequest,
   PutDirectionRequest,
@@ -26,8 +30,11 @@ import type {
   SaveApiRequest,
   SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
+  ReviewPaperRequest,
+  SaveOutlineRequest,
   SetProviderKeyRequest,
   StartJobRequest,
+  WritePaperRequest,
 } from './types';
 
 export type { components, paths } from './generated';
@@ -81,6 +88,15 @@ export type RequestBodyContract = [
   Assignable<SaveComputeBackendRequest, Schemas['SaveBackendRequest']>,
   Assignable<{ self_hosted: boolean }, Schemas['SelfHostedRequest']>,
   Assignable<PackRequest, Schemas['PackRequest']>,
+  Assignable<CreatePaperRequest, Schemas['CreatePaperRequest']>,
+  Assignable<MarkPaperRequest, Schemas['MarkPaperRequest']>,
+  Assignable<{ engine: 'auto' | 'texlive' | 'docker' | 'tectonic' }, Schemas['BuildRequest']>,
+  Assignable<WritePaperRequest, Schemas['WriteRequest']>,
+  Assignable<OutlineActionRequest, Schemas['OutlineRequest']>,
+  Assignable<SaveOutlineRequest, Schemas['OutlineSaveRequest']>,
+  Assignable<{ candidate: number }, Schemas['AcceptRequest']>,
+  Assignable<ReviewPaperRequest, Schemas['ReviewRequest']>,
+  Assignable<AcceptReviewRequest, Schemas['AcceptReviewRequest']>,
   // The same bodies looked up through the operations the client calls.
   Assignable<PutDirectionRequest, JsonRequest<'/api/workspaces/{ws}/direction', 'put'>>,
   Assignable<AnswerRequest, JsonRequest<'/api/workspaces/{ws}/questions/{qid}/answer', 'post'>>,
@@ -88,4 +104,7 @@ export type RequestBodyContract = [
   Assignable<AppConfigPatch, JsonRequest<'/api/config', 'patch'>>,
   Assignable<ConfigPatch, JsonRequest<'/api/workspaces/{ws}/config', 'patch'>>,
   Assignable<SaveComputeBackendRequest, JsonRequest<'/api/compute/backends/{backend_id}', 'put'>>,
+  Assignable<CreatePaperRequest, JsonRequest<'/api/workspaces/{ws}/papers', 'post'>>,
+  Assignable<OutlineActionRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/outline', 'post'>>,
+  Assignable<AcceptReviewRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/review/accept', 'post'>>,
 ];

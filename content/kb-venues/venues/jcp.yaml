@@ -70,6 +70,8 @@ ai_policy:
     must not create or alter images of primary observed or experimental data.'
   url: https://www.elsevier.com/about/policies-and-standards/generative-ai-policies-for-journals
   disclosure_required: true
+  disclosure_placement:
+  - dedicated_section
   ai_text_allowed: true
   ai_authorship_allowed: false
   retrieved_at: '2026-11-27'

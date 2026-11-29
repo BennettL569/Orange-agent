@@ -26,6 +26,7 @@ import {
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
+import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -99,6 +100,7 @@ function createState() {
     budgetReport: clone(fx.budgetReport),
     packs: [] as string[],
     archivedFrom: new Map<string, PointStatus>(),
+    papers: createMockPapers(),
   };
 }
 export type MockState = ReturnType<typeof createState>;
@@ -328,6 +330,266 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     state.jobs.unshift(job);
     emit('job.created', job.id, { kind });
     return job;
+  };
+
+  // -- paper projects (docs/dev/WRITING.md) -------------------------------------------------------
+  const paperHistory = (p: MockPaper, type: string, data: Record<string, unknown>, actor: OrangeEvent['actor'] = WEB_USER) => {
+    const event = emit(`paper.${type}`, p.detail.id, data, actor);
+    p.detail.revision += 1;
+    p.detail.updated_at = event.ts;
+    p.detail.history = [...(p.detail.history ?? []), { seq: event.seq, ts: event.ts, type, actor, data }];
+  };
+  const setPaperStatus = (p: MockPaper, to: MockPaper['detail']['status'], action: string, reason?: string | null) => {
+    const from = p.detail.status;
+    if (to === 'cancelled' || to === 'archived') p.detail.status_before = from;
+    p.detail.status = to;
+    p.detail.actions = PAPER_ACTIONS[to];
+    paperHistory(p, 'status_changed', { from, to, action, ...(reason ? { reason } : {}) });
+  };
+  const findPaper = (raw: string): MockPaper | undefined => {
+    const m = /^([A-Za-z]{1,3})0*(\d+)$/.exec(decodeURIComponent(raw));
+    const id = m ? `${m[1]!.toUpperCase()}${m[2]!.padStart(4, '0')}` : raw;
+    return state.papers.find((x) => x.detail.id === id);
+  };
+  const paperMissing = (raw: string) => error(404, 'papers.not_found', `There is no paper ${raw}.`, { paper: raw });
+  const AI_NAME = /^(orange|chatgpt|claude|gemini|gpt[-\s]?\d.*|.*\b(ai|llm|bot)\b.*)$/i;
+  const paperBusy = (p: MockPaper) =>
+    state.jobs.find((j) => (j.kind === 'write' || j.kind === 'review') && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
+
+  const handlePapers = (method: string, sub: string, query: URLSearchParams, body: unknown): Response | null => {
+    let m: RegExpMatchArray | null;
+    if (sub === '/papers' && method === 'GET') {
+      const all = query.get('all') === 'true';
+      return json({ items: state.papers.filter((p) => all || p.detail.status !== 'archived').map((p) => p.detail) });
+    }
+    if (sub === '/papers' && method === 'POST') {
+      const b = body as { title?: string; type?: string; paper_language?: string; venue?: string | null; points?: string[]; authors?: { name: string }[] };
+      if (!b?.title?.trim()) return error(422, 'validation_failed', 'title is required', { fields: ['title'] });
+      const ai = (b.authors ?? []).find((a) => AI_NAME.test(a.name.trim()));
+      if (ai) return error(422, 'papers.ai_author_forbidden', `${ai.name} is not a person`, { name: ai.name, reason: 'ai_system' });
+      const unknown = (b.points ?? []).find((id) => !state.points.some((x) => x.id === id));
+      if (unknown) return error(404, 'point.not_found', `research point ${unknown} does not exist`, { point_id: unknown });
+      const n = state.papers.reduce((mx, x) => Math.max(mx, Number(x.detail.id.slice(1)) || 0), 0) + 1;
+      const id = `W${String(n).padStart(4, '0')}`;
+      const venue = b.venue || null;
+      const dir = venue ? `papers/${id}-${venue.split('/').pop()}` : `papers/${id}`;
+      const ts = now();
+      const names = b.type === 'survey' ? ['abstract', 'introduction', 'scope', 'taxonomy', 'discussion', 'conclusion'] : ['abstract', 'introduction', 'related-work', 'method', 'experiments', 'conclusion'];
+      const paper: MockPaper = {
+        detail: {
+          id,
+          dir,
+          title: b.title.trim(),
+          type: (b.type as MockPaper['detail']['type']) ?? 'empirical',
+          paper_language: b.paper_language ?? 'en',
+          venue,
+          template: b.paper_language === 'zh-CN' ? 'article-zh-cn' : 'article-en',
+          points: b.points ?? [],
+          experiments: [],
+          runs: [],
+          authors: (b.authors ?? []).length,
+          status: 'draft',
+          status_before: null,
+          review_round: 0,
+          sections_written: [],
+          ai_use_entries: 0,
+          reference_proposals: [],
+          last_build: null,
+          last_review: null,
+          review_waived: null,
+          last_lint: null,
+          last_cite_check: null,
+          history: [],
+          created_at: ts,
+          updated_at: ts,
+          revision: 0,
+          toml: { title: b.title.trim(), authors: b.authors ?? [], sections: names },
+          files: { 'paper.toml': true, 'outline.md': true, 'build/main.pdf': false },
+          actions: PAPER_ACTIONS.draft,
+        },
+        // the scaffold `create` writes (headings and placeholders): nothing to confirm yet
+        outline: scaffoldOutline(b.title.trim(), id, names),
+        scaffold: scaffoldOutline(b.title.trim(), id, names),
+        questionId: null,
+        sections: names.map((name) => ({ name, kind: 'section' as const, file: `${dir}/sections/${name}.tex`, exists: true, written_by_orange: false, bytes: 30, sha256: `sha-${name}`, text: `% ${name}\n` })),
+        gates: [...((b.authors ?? []).length === 0 ? [{ gate: 'authors' }] : []), { gate: 'build' }, { gate: 'review_missing' }],
+        lint: { ok: true, files: [], findings: [], raw: [], keys_used: [] },
+        cite: { ok: true, submittable: true, files: [], cited: [], bib_keys: [], findings: [], errors: 0, warnings: 0, todos: 0 },
+        aiUse: { paper: id, file: `${dir}/ai-use.jsonl`, items: [], disclosure: { include: false, required: null, placements: ['dedicated_section'], in_paper: ['dedicated_section'], outside: [], recorded: false, needs_statement: false, text: '' }, submission_file: null },
+        buildLog: null,
+        reviews: [],
+      };
+      state.papers.push(paper);
+      paperHistory(paper, 'created', { venue, type: paper.detail.type });
+      return json(paper.detail, 201);
+    }
+    if (!(m = sub.match(/^\/papers\/([^/:]+)(\/.*)?$/))) return null;
+    const p = findPaper(m[1]!);
+    if (!p) return paperMissing(decodeURIComponent(m[1]!));
+    const rest = m[2] ?? '';
+    const closed = p.detail.status === 'cancelled' || p.detail.status === 'archived';
+    const invalid = (action: string, reason = 'not_allowed', extra: Record<string, unknown> = {}) =>
+      error(409, 'papers.invalid_transition', `action ${action} is not allowed for a paper that is ${p.detail.status}`, { status: p.detail.status, action, reason, ...extra });
+    if (rest === '' && method === 'GET') return json(p.detail);
+    if (rest === '/gates' && method === 'GET') return json({ items: p.gates });
+    if (rest === '/mark' && method === 'POST') {
+      const b = body as { action: string; reason?: string; revision?: number };
+      if (typeof b.revision === 'number' && b.revision !== p.detail.revision) {
+        return error(409, 'conflict', `${p.detail.id} was changed elsewhere`, { expected_revision: b.revision, revision: p.detail.revision });
+      }
+      const action = b.action.replace(/-/g, '_') as MockPaper['detail']['actions'][number];
+      if (!p.detail.actions.includes(action)) return invalid(action);
+      if (action === 'mark_submittable') {
+        if (p.gates.length > 0) return invalid(action, 'gates_failed', { failing: p.gates });
+        setPaperStatus(p, 'submittable', action);
+      } else if (action === 'confirm_outline') {
+        if (!p.outline.trim() || p.outline === p.scaffold) return invalid(action, 'no_outline');
+        paperHistory(p, 'outline_confirmed', {});
+        setPaperStatus(p, 'outline_confirmed', action);
+      } else if (action === 'reopen') setPaperStatus(p, 'revising', action, b.reason);
+      else if (action === 'cancel' || action === 'archive') setPaperStatus(p, action === 'cancel' ? 'cancelled' : 'archived', action, b.reason);
+      else setPaperStatus(p, p.detail.status_before ?? 'draft', action);
+      return json(p.detail);
+    }
+    if (rest === '/build' && method === 'POST') {
+      if (closed) return invalid('build');
+      const last = p.detail.last_build;
+      const ok = p.lint.findings.length === 0 || Boolean(last?.ok);
+      const issues = last?.issues ?? [];
+      p.detail.last_build = {
+        ...(last ?? { engine: 'texlive', program: 'pdflatex', template: 'article-en', bibliography: 'natbib', undefined_citations: 0, undefined_references: 0, errors: 0, warnings: 0, issues: [] }),
+        ok,
+        stage: ok ? 'done' : 'compile',
+        pages: ok ? (last?.pages ?? 6) : null,
+        at: now(),
+      } as MockPaper['detail']['last_build'];
+      p.detail.files = { ...p.detail.files, 'build/main.pdf': ok };
+      p.gates = p.gates.filter((g) => !['build', 'build_outdated'].includes(g.gate));
+      paperHistory(p, 'built', { ok, stage: ok ? 'done' : 'compile', errors: 0, warnings: issues.length }, { kind: 'user', id: 'web' });
+      return json({ ok, stage: ok ? 'done' : 'compile', paper: p.detail.id, pdf: ok ? `${p.detail.dir}/build/main.pdf` : null, pages: p.detail.last_build?.pages ?? null, errors: [], warnings: issues, log: `${p.detail.dir}/build/main.log` });
+    }
+    if (rest === '/build/log' && method === 'GET') {
+      const log = p.buildRunning ? null : p.buildLog;
+      return json({ paper: p.detail.id, file: `${p.detail.dir}/build/main.log`, stage: p.detail.last_build?.stage ?? null, ok: p.detail.last_build?.ok ?? null, log, bytes: log?.length ?? 0, truncated: false, running: Boolean(p.buildRunning) });
+    }
+    if (rest === '/pdf' && method === 'GET') {
+      return p.detail.files['build/main.pdf']
+        ? new Response('%PDF-1.5 mock', { status: 200, headers: { 'Content-Type': 'application/pdf' } })
+        : error(404, 'papers.not_found', `paper ${p.detail.id} has no built PDF`, { paper: p.detail.id, reason: 'no_pdf' });
+    }
+    if (rest === '/lint-numbers' && method === 'POST') return json(p.lint);
+    if (rest === '/cite-check' && method === 'POST') return json(p.cite);
+    if (rest === '/sections' && method === 'GET') return json({ items: p.sections.map(({ text: _text, ...s }) => s) });
+    if ((m = rest.match(/^\/sections\/([^/]+)$/)) && method === 'GET') {
+      const sec = p.sections.find((x) => x.name === decodeURIComponent(m![1]!));
+      if (!sec) return error(422, 'papers.section_invalid', 'not a section of this paper', { section: decodeURIComponent(m[1]!), reason: 'unknown' });
+      return json({ ...sec, paper: p.detail.id, truncated: false });
+    }
+    if (rest === '/ai-use' && method === 'GET') return json(p.aiUse);
+    if (rest === '/outline' && method === 'GET') return json(outlineView(p));
+    if (rest === '/outline' && method === 'PUT') {
+      const b = body as { markdown: string; sha256: string };
+      if (!['draft', 'outline_pending'].includes(p.detail.status)) return error(409, 'papers.outline_not_pending', 'the outline is confirmed', { paper: p.detail.id, status: p.detail.status });
+      if (b.sha256 !== fakeSha(p.outline)) return error(409, 'conflict', 'outline.md changed since it was read', { expected_sha256: b.sha256 });
+      p.outline = b.markdown.endsWith('\n') || !b.markdown ? b.markdown : `${b.markdown}\n`;
+      return json(outlineView(p));
+    }
+    if (rest === '/outline' && method === 'POST') {
+      const b = body as { action: 'confirm' | 'revise'; note?: string };
+      const q = p.questionId ? state.questions.find((x) => x.id === p.questionId && x.status === 'open') : undefined;
+      if (q) {
+        const option = b.action === 'confirm' ? 0 : 1;
+        const text = b.note ? `${q.options[option]} — ${b.note}` : q.options[option]!;
+        Object.assign(q, { status: 'answered', answer: text, option_index: option, answered_at: now() });
+        emit('question.answered', q.id, {}, WEB_USER);
+        p.questionId = null;
+      } else if (b.action === 'revise' || !['draft', 'outline_pending'].includes(p.detail.status)) {
+        return error(409, 'papers.outline_not_pending', 'no outline waits for confirmation (start a writing job to revise it)', { paper: p.detail.id, status: p.detail.status });
+      }
+      if (b.action === 'confirm') {
+        if (!q && (!p.outline.trim() || p.outline === p.scaffold)) return invalid('confirm_outline', 'no_outline');
+        paperHistory(p, 'outline_confirmed', {});
+        setPaperStatus(p, 'outline_confirmed', 'confirm_outline');
+      }
+      return json({ ...outlineView(p), answered_question: q?.id ?? null });
+    }
+    if (rest === '/references' && method === 'GET') {
+      const all = query.get('all') === 'true';
+      return json({ items: p.detail.reference_proposals.filter((r) => all || r.status === 'pending') });
+    }
+    if ((m = rest.match(/^\/references\/([^/]+)\/(accept|dismiss)$/)) && method === 'POST') {
+      const rid = decodeURIComponent(m[1]!);
+      const r = p.detail.reference_proposals.find((x) => x.id === rid);
+      if (!r) return error(404, 'papers.reference_proposal_not_found', `no proposed reference ${rid}`, { paper: p.detail.id, proposal: rid });
+      if (r.status !== 'pending') return error(409, 'papers.reference_proposal_closed', `${rid} was already ${r.status}`, { paper: p.detail.id, proposal: rid, status: r.status });
+      if (m[2] === 'dismiss') {
+        r.status = 'dismissed';
+        paperHistory(p, 'reference_dismissed', { proposal_id: rid });
+        return json({ proposal: rid, status: 'dismissed' });
+      }
+      const n = (body as { candidate?: number })?.candidate ?? 1;
+      const c = r.candidates[n - 1];
+      if (!c) return error(404, 'papers.reference_proposal_not_found', `${rid} has no candidate ${n}`, { paper: p.detail.id, proposal: rid, candidate: n });
+      const citekey = `${(c.authors?.[0] ?? 'anon').split(',')[0]!.toLowerCase()}${c.year ?? ''}`;
+      Object.assign(r, { status: 'accepted', citekey, accepted: n });
+      paperHistory(p, 'reference_accepted', { proposal_id: rid, citekey });
+      return json({ proposal: rid, citekey, key: c.key, citable: true });
+    }
+    if ((rest === '/write' || rest === '/review') && method === 'POST') {
+      const kind = rest === '/write' ? 'write' : 'review';
+      if (closed || (kind === 'write' && p.detail.status === 'reviewing')) return invalid(kind === 'write' ? 'write_section' : 'start_review');
+      if (kind === 'review' && ['draft', 'outline_pending', 'submittable'].includes(p.detail.status)) return invalid('start_review');
+      const busy = paperBusy(p);
+      if (busy) {
+        return error(409, busy.kind === 'write' ? 'papers.writing_running' : 'papers.review_running', `a ${busy.kind} job of ${p.detail.id} is active`, { paper: p.detail.id, job_id: busy.id });
+      }
+      const job = newJob(kind, { paper_id: p.detail.id, ...((body as Record<string, unknown>) ?? {}) });
+      const wanted = (body as { sections?: string[] } | null)?.sections;
+      const last = p.detail.last_review;
+      job.progress = {
+        ...job.progress!,
+        phase: kind === 'write' ? 'outlining' : 'reviewing',
+        agents: [],
+        paper_id: p.detail.id,
+        ...(kind === 'write'
+          ? { sections_total: wanted?.length || p.sections.length, sections_done: 0 }
+          : { review_round: last?.round ?? null, open_blockers: last ? last.open_blockers.filter((x) => !last.accepted.includes(x)).length : 0 }),
+      };
+      return json(job, 202);
+    }
+    if (rest === '/reviews' && method === 'GET') {
+      return json({ items: roundSummaries(p), last_review: p.detail.last_review ?? null, review_waived: p.detail.review_waived ?? null });
+    }
+    if ((m = rest.match(/^\/reviews\/([^/]+)$/)) && method === 'GET') {
+      const wanted = m[1] === 'latest' ? p.reviews.at(-1)?.round : Number(m[1]);
+      const r = p.reviews.find((x) => x.round === wanted);
+      if (!r) return error(404, 'papers.review_not_found', `paper ${p.detail.id} has no review round ${m[1]}`, { paper: p.detail.id, round: m[1] });
+      const accepted = p.detail.last_review?.round === r.round ? p.detail.last_review.accepted : [];
+      return json({ ...r, accepted });
+    }
+    if (rest === '/review/accept' && method === 'POST') {
+      const b = body as { reason: string; items?: string[] };
+      const last = p.detail.last_review;
+      if (!last) {
+        if (p.detail.review_waived) return error(409, 'papers.review_nothing_to_accept', 'the self-check is already waived', { paper: p.detail.id });
+        p.detail.review_waived = { reason: b.reason, at: now() };
+        p.gates = p.gates.filter((g) => g.gate !== 'review_missing');
+        paperHistory(p, 'review_accepted', { round: 0, reason: b.reason, items: 0 });
+      } else {
+        const open = last.open_blockers.filter((x) => !last.accepted.includes(x));
+        const outdated = p.gates.some((g) => g.gate === 'review_outdated');
+        if (open.length === 0 && !outdated) return error(409, 'papers.review_nothing_to_accept', `review round ${last.round} has no open blocker`, { round: last.round });
+        const notOpen = (b.items ?? []).find((x) => !open.includes(x));
+        if (notOpen) return error(404, 'papers.review_item_not_found', `${notOpen} is not an open blocker of review round ${last.round}`, { item: notOpen, round: last.round, open: open.join(', ') });
+        // with items: exactly those blockers; without: all open ones and the round for the current text
+        const chosen = b.items ?? open;
+        p.detail.last_review = { ...last, accepted: [...last.accepted, ...chosen], accepted_reason: b.reason };
+        p.gates = p.gates.filter((g) => g.gate !== 'review_blockers' && (b.items ? true : g.gate !== 'review_outdated'));
+        paperHistory(p, 'review_accepted', { round: last.round, reason: b.reason, items: chosen.length });
+      }
+      return json({ ...p.detail, gates: p.gates });
+    }
+    return null;
   };
 
   // -- AG-UI chat (scripted) ---------------------------------------------------------------------
@@ -632,6 +894,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (sub === '/venues' && method === 'GET') return json(state.venues);
     if (sub === '/budget' && method === 'GET') return json(state.budget);
     if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);
+    if (sub.startsWith('/papers') && !sub.startsWith('/papers:')) {
+      const res = handlePapers(method, sub, query, body);
+      if (res) return res;
+    }
     if (sub === '/papers:pack' && method === 'POST') {
       const b = body as { points: string[]; zip?: boolean };
       const unknown = b.points.find((id) => !state.points.some((p) => p.id === id));

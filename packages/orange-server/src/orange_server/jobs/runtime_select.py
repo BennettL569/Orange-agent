@@ -134,7 +134,9 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any
     module = _demo_module()
     builder = getattr(module, "build_demo_services", None)
     if callable(builder):  # the engine may provide the whole bundle itself
-        return _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets)
+        services = _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets)
+        services.demo = True
+        return services
     from orange_core.explore.services import build_services
 
     demo_config = module.demo_app_config(app_config) if hasattr(module, "demo_app_config") else app_config
@@ -151,7 +153,9 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any
         kwargs["literature"] = _call_flexible(
             module.demo_literature, latency_s=_env_seconds(ENV_DEMO_LITERATURE_LATENCY), trace=trace
         )
-    return build_services(workspace, **kwargs)
+    services = build_services(workspace, **kwargs)
+    services.demo = True
+    return services
 
 
 def job_services(state: Any, ows: Any) -> Any:

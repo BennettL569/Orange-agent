@@ -22,6 +22,13 @@ export const qk = {
   runs: (ws: WorkspaceId) => ['ws', ws, 'runs'] as const,
   runList: (ws: WorkspaceId, point?: string) => ['ws', ws, 'runs', 'list', point ?? 'all'] as const,
   venues: (ws: WorkspaceId, locale?: string) => (locale ? (['ws', ws, 'venues', locale] as const) : (['ws', ws, 'venues'] as const)),
+  /** Paper projects: every `paper.*` event invalidates the whole group (lists, details and their parts). */
+  papers: (ws: WorkspaceId) => ['ws', ws, 'papers'] as const,
+  paperList: (ws: WorkspaceId, all: boolean) => ['ws', ws, 'papers', 'list', { all }] as const,
+  paper: (ws: WorkspaceId, pid: string) => ['ws', ws, 'papers', 'detail', pid] as const,
+  /** A part of one paper's page (gates, outline, sections, ai-use, reviews …), under the paper's key. */
+  paperPart: (ws: WorkspaceId, pid: string, part: string, arg: string | number | null = null) =>
+    ['ws', ws, 'papers', 'detail', pid, part, arg] as const,
   appConfig: () => ['app-config'] as const,
   routing: (ws?: WorkspaceId) => ['routing', ws ?? 'app'] as const,
   models: () => ['models'] as const,

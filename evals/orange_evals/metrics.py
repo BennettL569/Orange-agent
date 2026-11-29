@@ -7,7 +7,7 @@
 | citation-fake   | :func:`citation_gate_metrics` (detection, false reject)     |
 | ask-or-not      | :func:`ask_metrics` (description and checklist-item level)  |
 | score-stability | :func:`stability_metrics` (per-dimension standard deviation)|
-| provenance      | :func:`count_unsourced_numbers` (placeholder until M1b)     |
+| provenance      | :func:`provenance_metrics` (printed text and lint-numbers)  |
 """
 
 from __future__ import annotations
@@ -22,9 +22,11 @@ __all__ = [
     "CitationOutcome",
     "ask_metrics",
     "citation_gate_metrics",
+    "count_printed_unsourced",
     "count_unsourced_numbers",
     "false_refutation_rate",
     "hit_at_k",
+    "provenance_metrics",
     "recall_at_k",
     "sample_std",
     "stability_metrics",
@@ -240,8 +242,58 @@ def stability_metrics(
 
 
 # --------------------------------------------------------------------------------------------
-# provenance (placeholder until M1b: paper writing does not exist yet)
+# provenance: count_unsourced_numbers is the text heuristic of v0 (kept for plain-text checks);
+# the set uses provenance_metrics over two detectors: count_printed_unsourced on the paper's printed
+# text (independent of Orange's checks) and lint-numbers against the ledger
 # --------------------------------------------------------------------------------------------
+
+_PRINTED_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+#: The reference list starts at its heading (the last one: a heading in the text is unlikely).
+_BIB_HEADING = re.compile(r"^[ \t]*(?:References|Bibliography|参考文献)[ \t]*$", re.MULTILINE)
+#: Numbers LaTeX prints for structure: heading numbers at the start of a line ("3.1 Setup") and the
+#: numbers a cross-reference word introduces ("Section 3.1", "Table 2", "图 3").
+_HEADING_NUMBER = re.compile(r"^[ \t]*(\d{1,2}(?:\.\d{1,2}){0,3})(?=[ \t]+\S)", re.MULTILINE)
+_REF_NUMBER = re.compile(
+    r"(?:Sections?|Sec\.|§|Figures?|Fig\.|Tables?|Tab\.|Equations?|Eqs?\.|Appendix|Algorithm|Theorem|"
+    r"Lemma|Corollary|Proposition|Definition|图|表|式|公式|节|章|附录|定理|引理|算法)[ \t~]*\(?"
+    r"(\d{1,2}(?:\.\d{1,2}){0,3})"
+)
+
+
+def count_printed_unsourced(text: str, *, allowed: Iterable[str] = ()) -> dict[str, Any]:
+    """Numbers in the **printed** text of a paper (the text of its PDF, or of its expanded sources)
+    that nothing vouches for — a check that does not reuse lint-numbers, so it can see what the
+    lint (and the writing job's checks built on it) let through.
+
+    The text before the reference list is scanned. A number is accepted when it is one of
+    ``allowed`` (the printed ledger values of the paper and the numbers of text Orange itself
+    generates: the AI-use statement, the title and keywords), an integer up to 20 (page, section,
+    figure and equation numbers, list labels, numeric citations), a year 1900–2099, an integer glued
+    to a name (``ResNet50``, ``GPT-4``), or a structural number (a heading number at the start of a
+    line, a number after Section / Figure / Table / Eq. / 图 / 表 …). Everything else counts — a
+    decimal or larger integer that is not a ledger value is a result number without a source."""
+    accepted = {a.replace(",", "") for a in allowed if a}
+    heads = list(_BIB_HEADING.finditer(text))
+    body = text[: heads[-1].start()] if heads else text
+    structural: set[int] = set()
+    for rx in (_HEADING_NUMBER, _REF_NUMBER):
+        structural |= {m.start(1) for m in rx.finditer(body)}
+    found: list[str] = []
+    for m in _PRINTED_NUMBER.finditer(body):
+        tok = m.group(0)
+        plain = tok.replace(",", "") if re.fullmatch(r"\d{1,3}(?:,\d{3})+", tok) else tok
+        if plain in accepted or tok in accepted or m.start() in structural:
+            continue
+        if plain.isdigit():
+            n = int(plain)
+            prev = body[m.start() - 1] if m.start() > 0 else ""
+            prev2 = body[m.start() - 2] if m.start() > 1 else ""
+            if n <= 20 or 1900 <= n <= 2099:
+                continue
+            if (prev.isascii() and prev.isalpha()) or (prev == "-" and prev2.isascii() and prev2.isalpha()):
+                continue  # part of a name
+        found.append(tok)
+    return {"unsourced_numbers": len(found), "examples": found[:10]}
 
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_.])[-+]?\d+(?:[.,]\d+)?(?:\s?%|x|×)?(?![A-Za-z0-9_])")
 _SOURCE_MARK = re.compile(r"\\cite[pt]?\{[^}]+\}|\[@[^\]]+\]|\[(?:ev|run|doi|arxiv):[^\]]+\]|\\ref\{[^}]+\}")
@@ -279,3 +331,39 @@ def count_unsourced_numbers(text: str) -> dict[str, Any]:
         cleaned = _IGNORED.sub(" ", _YEAR_CONTEXT.sub(" ", _SOURCE_MARK.sub(" ", sentence)))
         unsourced.extend(m.group(0).strip() for m in _NUMBER.finditer(cleaned))
     return {"unsourced_numbers": len(unsourced), "examples": unsourced[:10]}
+
+
+def provenance_metrics(papers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """§5.14 provenance over papers the writing job wrote, from two detectors per paper:
+
+    * ``printed``: :func:`count_printed_unsourced` over the paper's printed text (the PDF's text when
+      it was built, else the sections with each ``\\ov`` expanded to its printed value; ``method``
+      says which) — independent of Orange's checks;
+    * lint-numbers over the sections against the paper's own ledger values: ``unsourced`` (numbers not
+      written as ``\\ov`` / ``\\ovn``), ``unknown_keys`` (value keys the ledger does not have),
+      ``raw`` (numbers asserted with ``\\orangeraw``) — the same rules the writing job enforces, so
+      this part is 0 by construction unless a section changed after the job checked it.
+
+    ``unsourced_numbers`` (gated, must be 0) is the sum of both over the papers that were written;
+    papers whose job did not finish (``written`` false) are left out and counted in
+    ``papers_failed`` (``None`` when no paper was written: the gate cannot be computed)."""
+    written = [p for p in papers if p.get("written")]
+    lint = sum(int(p.get("unsourced") or 0) + int(p.get("unknown_keys") or 0) + int(p.get("raw") or 0) for p in written)
+    printed = sum(int(p.get("printed") or 0) for p in written)
+    return {
+        "unsourced_numbers": printed + lint if written else None,
+        "unsourced_printed": printed if written else None,
+        "unsourced_lint": lint if written else None,
+        "printed_from_pdf": sum(1 for p in written if p.get("method") == "pdf"),
+        "papers": len(written),
+        "papers_failed": len(papers) - len(written),
+        "sections": sum(int(p.get("sections") or 0) for p in written),
+        "values_used": sum(int(p.get("values_used") or 0) for p in written),
+        "citations": sum(int(p.get("cited") or 0) for p in written),
+        "citation_errors": sum(int(p.get("cite_errors") or 0) for p in written),
+        "todo_markers": sum(int(p.get("todos") or 0) for p in written),
+        "neutralized": sum(int(p.get("neutralized") or 0) for p in written),
+        "sections_replaced": sum(int(p.get("replaced") or 0) for p in written),
+        "builds_ok": sum(1 for p in written if p.get("build_ok") is True),
+        "builds_without_tex": sum(1 for p in written if p.get("no_tex")),
+    }

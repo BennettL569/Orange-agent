@@ -172,8 +172,12 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   // Amounts of job.progress are in the job budget's currency (the project currency by default).
   const currency = p?.currency ?? config.data?.budget.currency ?? 'CNY';
   const problem = jobText.problem(j);
-  // Rounds only mean something for explorations (scans, analyses and verifications run once).
-  const rounds = j.kind === 'explore' && (p?.max_rounds ?? 0) > 0;
+  // Rounds only mean something for explorations and self-checks (scans, analyses, verifications and
+  // writing jobs run once; a writing job's `round` counts compile fixes).
+  const rounds = (j.kind === 'explore' || j.kind === 'review') && (p?.max_rounds ?? 0) > 0;
+  // writing and self-check jobs belong to a paper: their own counts, and a way back to the paper
+  const paperJob = j.kind === 'write' || j.kind === 'review';
+  const paperId = typeof j.params?.paper_id === 'string' ? j.params.paper_id : (p?.paper_id ?? null);
   // `progress.open_questions` is a snapshot taken when the job last reported; the summary is live.
   const openQuestions = summary.data?.open_questions ?? p?.open_questions ?? 0;
 
@@ -254,9 +258,28 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
 
             <TimeWindow job={j} finished={finished} />
 
+            {paperJob && paperId && (
+              <p className="text-sm">
+                <Link to={`${base}/papers/${encodeURIComponent(paperId)}`} data-testid="job-paper-link">
+                  {t('web.explore.paper_link', { id: paperId })}
+                </Link>
+              </p>
+            )}
+
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <Stat label={t('web.explore.points_added')} value={p.points_added} testId="stat-added" />
-              <Stat label={t('web.explore.points_dropped')} value={p.points_dropped} testId="stat-dropped" />
+              {j.kind === 'write' ? (
+                <Stat label={t('web.explore.sections_done')} value={`${p.sections_done ?? 0}/${p.sections_total ?? 0}`} testId="stat-sections" />
+              ) : j.kind === 'review' ? (
+                <>
+                  <Stat label={t('web.explore.review_round')} value={p.review_round ?? '—'} testId="stat-review-round" />
+                  <Stat label={t('web.explore.open_blockers')} value={p.open_blockers ?? 0} testId="stat-open-blockers" />
+                </>
+              ) : (
+                <>
+                  <Stat label={t('web.explore.points_added')} value={p.points_added} testId="stat-added" />
+                  <Stat label={t('web.explore.points_dropped')} value={p.points_dropped} testId="stat-dropped" />
+                </>
+              )}
               <Stat
                 label={t('web.explore.open_questions')}
                 value={openQuestions > 0 ? <Link to={`${base}/inbox`}>{openQuestions}</Link> : openQuestions}

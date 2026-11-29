@@ -1,0 +1,658 @@
+"""Safe TeX build: engine discovery (D10 order), the command line and environment, log parsing, and
+real compiles of test documents (skipped where TeX Live is not installed, e.g. on CI)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import time
+import zlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_core.papers import PaperNotFound, PaperService, TexEngineNotFound
+from orange_core.papers.engine import (
+    DEFAULT_DOCKER_IMAGE,
+    TexEngine,
+    build_argv,
+    discover_engine,
+    run_build,
+    tex_env,
+)
+from orange_core.papers.errors import FigureInputsInvalid
+from orange_core.papers.figures import FigureInputs, check_figure, write_provenance
+from orange_core.papers.recorder import check_records, tex_trees
+from orange_core.papers.texlog import parse_blg, parse_log
+from orange_core.workspace import Workspace
+
+HAS_TEX = shutil.which("latexmk") is not None and shutil.which("pdflatex") is not None
+HAS_XETEX = HAS_TEX and shutil.which("xelatex") is not None
+needs_tex = pytest.mark.skipif(not HAS_TEX, reason="TeX Live (latexmk + pdflatex) is not installed")
+needs_xetex = pytest.mark.skipif(not HAS_XETEX, reason="TeX Live with xelatex is not installed")
+
+
+# ============================================================================================
+# discovery, argv, environment (no TeX needed)
+# ============================================================================================
+
+
+def _fake_bin(tmp_path: Path, *names: str) -> Path:
+    folder = tmp_path / "bin"
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        path = folder / name
+        path.write_text("#!/bin/sh\necho 'fake 1.0'\nexit 0\n", encoding="utf-8")
+        path.chmod(0o755)
+    return folder
+
+
+def test_discovery_order_and_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import orange_core.papers.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_EXTRA_BIN_DIRS", ())
+    folder = _fake_bin(tmp_path, "latexmk", "pdflatex", "bibtex", "kpsewhich", "tectonic")
+    which = lambda name: str(folder / name) if (folder / name).exists() else None  # noqa: E731
+    found = discover_engine("auto", program="pdflatex", which=which)
+    assert found.kind == "texlive" and found.programs["latexmk"].endswith("latexmk")
+    # xelatex is missing from this TeX: no Docker → Tectonic
+    assert discover_engine("auto", program="xelatex", which=which).kind == "tectonic"
+    # Tectonic has no biber
+    with pytest.raises(TexEngineNotFound) as info:
+        discover_engine("auto", program="xelatex", bib_backend="biber", which=which)
+    assert info.value.details["tried"] == "texlive, docker, tectonic"
+    with pytest.raises(TexEngineNotFound):
+        discover_engine("auto", which=lambda name: None)
+    with pytest.raises(TexEngineNotFound):
+        discover_engine("miktex", which=which)
+
+
+def test_docker_is_used_only_with_the_image_present(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import orange_core.papers.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_EXTRA_BIN_DIRS", ())
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    calls = tmp_path / "calls.txt"
+    docker = folder / "docker"
+    docker.write_text(
+        f'#!/bin/sh\necho "$@" >> {calls}\ncase "$1" in version) echo 27.0;; image) '
+        f'[ -f {tmp_path}/have-image ] && echo "texlive/texlive@sha256:abc" && exit 0; exit 1;; esac\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    which = lambda name: str(folder / name) if (folder / name).exists() else None  # noqa: E731
+    with pytest.raises(TexEngineNotFound):
+        discover_engine("docker", which=which)
+    (tmp_path / "have-image").write_text("", encoding="utf-8")
+    engine = discover_engine("auto", which=which)
+    assert (
+        engine.kind == "docker"
+        and engine.image == DEFAULT_DOCKER_IMAGE
+        and engine.image_digest.endswith("abc")
+    )
+    assert "pull" not in calls.read_text(encoding="utf-8")  # never pulled
+    argv = build_argv(engine, program="xelatex", bib_backend="biber", workdir=tmp_path, container="c1")[0]
+    for flag in (
+        "--network",
+        "none",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "no-new-privileges",
+        "--pids-limit",
+    ):
+        assert flag in argv
+    assert "shell_escape=f" in argv and "openout_any=p" in argv and f"{tmp_path}:/work" in argv
+    assert argv[argv.index(engine.image) + 1 :][:3] == ["latexmk", "-norc", "-xelatex"]
+
+
+def test_latexmk_and_fallback_argv() -> None:
+    texlive = TexEngine(
+        kind="texlive", programs={"latexmk": "/t/latexmk", "pdflatex": "/t/pdflatex", "bibtex": "/t/bibtex"}
+    )
+    (cmd,) = build_argv(texlive, program="pdflatex", bib_backend="bibtex")
+    assert cmd == [
+        "/t/latexmk", "-norc", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
+        "-no-shell-escape", "-recorder", "-bibtex", "main.tex",
+    ]  # fmt: skip
+    plain = TexEngine(kind="texlive", programs={"pdflatex": "/t/pdflatex", "bibtex": "/t/bibtex"})
+    passes = build_argv(plain, program="pdflatex", bib_backend="bibtex")
+    assert [p[0] for p in passes] == ["/t/pdflatex", "/t/bibtex", "/t/pdflatex", "/t/pdflatex"]
+    assert all("-no-shell-escape" in p for p in passes if p[0].endswith("pdflatex"))
+    tectonic = TexEngine(kind="tectonic", tectonic="/t/tectonic")
+    assert build_argv(tectonic, program="pdflatex", bib_backend="bibtex")[0][:5] == [
+        "/t/tectonic", "-X", "compile", "--untrusted", "--only-cached",
+    ]  # fmt: skip
+
+
+def test_environment_is_clean_and_paranoid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORANGE_SECRET_OPENAI", "sk-test-secret")
+    monkeypatch.setenv("TEXINPUTS", "/home/me//")
+    monkeypatch.setenv("TEXMFOUTPUT", "/")
+    env = tex_env(TexEngine(kind="texlive", programs={"pdflatex": "/opt/tex/bin/pdflatex"}), None)
+    assert env["openin_any"] == "p" and env["openout_any"] == "p" and env["shell_escape"] == "f"
+    assert env["PATH"].split(os.pathsep)[0] == "/opt/tex/bin"
+    assert "ORANGE_SECRET_OPENAI" not in env and "TEXINPUTS" not in env and "TEXMFOUTPUT" not in env
+
+
+# ============================================================================================
+# logs
+# ============================================================================================
+
+LOG = r"""This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2026) (preloaded format=pdflatex)
+(./main.tex
+LaTeX2e <2025-11-01>
+(/usr/local/texlive/2026/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+) (./orange-values.tex) (./sections/intro.tex
+LaTeX Warning: Reference `fig:missing' on page 1 undefined on input line 7.
+
+LaTeX Warning: Citation `nobody2020' on page 1 undefined on input line 9.
+
+Overfull \hbox (12.3456pt too wide) in paragraph at lines 11--13
+[]\T1/lmr/m/n/10 averyveryverylongword
+./sections/intro.tex:15: Undefined control sequence.
+l.15 \foo
+         {}
+./sections/intro.tex:17: Package orange-values Error: Unknown value key `R0001.f1'.
+)
+! Emergency stop.
+<*> main.tex
+LaTeX Warning: Label `sec:x' multiply defined.
+LaTeX Warning: There were undefined references.
+Output written on main.pdf (3 pages, 12345 bytes).
+"""
+
+
+def test_parse_log() -> None:
+    report = parse_log(
+        LOG,
+        file_map={
+            "sections/intro.tex": "papers/W0001/sections/intro.tex",
+            "main.tex": "papers/W0001/main.tex",
+        },
+    )
+    assert [(e.kind, e.file, e.line, e.key) for e in report.errors] == [
+        ("error", "papers/W0001/sections/intro.tex", 15, None),
+        ("unknown_value_key", "papers/W0001/sections/intro.tex", 17, "R0001.f1"),
+        ("error", "papers/W0001/main.tex", None, None),
+    ]
+    assert report.errors[0].message == "Undefined control sequence."
+    kinds = [(w.kind, w.file, w.line, w.key) for w in report.warnings]
+    assert ("undefined_reference", "papers/W0001/sections/intro.tex", 7, "fig:missing") in kinds
+    assert ("undefined_citation", "papers/W0001/sections/intro.tex", 9, "nobody2020") in kinds
+    assert ("overfull_box", "papers/W0001/sections/intro.tex", 11, None) in kinds
+    assert ("duplicate_label", None, None, "sec:x") in kinds
+    assert ("undefined_references_summary", None, None, None) in kinds
+    assert report.pages == 3
+
+
+def test_parse_blg() -> None:
+    biber = "[0] Config.pm:307> INFO - This is Biber 2.20\n[52] Biber.pm:1> ERROR - BibTeX subsystem: x.bib, line 3, syntax error\n[53] WARN - Duplicate entry key 'a'\n"
+    report = parse_blg(biber)
+    assert [e.kind for e in report.errors] == ["bibliography_error"] and [
+        w.kind for w in report.warnings
+    ] == ["bibliography_warning"]
+    bibtex = "Warning--I didn't find a database entry for \"smith2020\"\nI couldn't open database file library.bib\n"
+    report = parse_blg(bibtex)
+    assert report.warnings[0].key == "smith2020" and report.errors[0].kind == "bibliography_error"
+
+
+# ============================================================================================
+# real compiles
+# ============================================================================================
+
+
+def _png(path: Path) -> None:
+    """A valid 1x1 grey PNG."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
+
+    raw = b"\x00\x80"
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+    data += chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    path.write_bytes(data)
+
+
+@needs_tex
+def test_engine_blocks_shell_escape_and_writes_outside(tmp_path: Path) -> None:
+    """Defense in depth below the sanitizer: even TeX that tries runs without shell and writes nothing outside."""
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\begin{document}\n"
+        "\\immediate\\write18{touch pwned.txt}\n"
+        "\\newwrite\\f\\immediate\\openout\\f=escape-ok.txt\\immediate\\write\\f{x}\\immediate\\closeout\\f\n"
+        "Hello\\end{document}\n",
+        encoding="utf-8",
+    )
+    engine = discover_engine("texlive", program="pdflatex")
+    outcome = run_build(engine, build, program="pdflatex", bib_backend=None, timeout_s=60)
+    log = (build / "main.log").read_bytes().decode("utf-8", "replace")
+    assert "runsystem(touch pwned.txt)...disabled" in log
+    assert not (build / "pwned.txt").exists() and outcome.returncode == 0 and (build / "main.pdf").is_file()
+    # an absolute / parent write is refused by openout_any=p
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\begin{document}\n"
+        f"\\newwrite\\f\\immediate\\openout\\f={tmp_path}/outside.txt\\immediate\\write\\f{{x}}\\immediate\\closeout\\f\n"
+        "Hello\\end{document}\n",
+        encoding="utf-8",
+    )
+    outcome = run_build(engine, build, program="pdflatex", bib_backend=None, timeout_s=60)
+    assert not (tmp_path / "outside.txt").exists() and outcome.returncode != 0
+
+
+@needs_tex
+def test_timeout_kills_the_build(tmp_path: Path) -> None:
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}\n", encoding="utf-8"
+    )
+    started = time.monotonic()
+    outcome = run_build(
+        discover_engine("texlive", program="pdflatex"),
+        build,
+        program="pdflatex",
+        bib_backend=None,
+        timeout_s=3,
+    )
+    assert outcome.timed_out and time.monotonic() - started < 30
+
+
+def _write(folder: Path, rel: str, text: str) -> None:
+    path = folder / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@needs_tex
+def test_build_an_english_paper(workspace: Workspace, paper_ws: dict[str, Any]) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(
+        title="Graph transfer & molecules",
+        venue="venue/jcp",
+        points=[paper_ws["point"]],
+        authors=["Ada Lovelace"],
+    )
+    folder = workspace.root / paper.dir
+    rid = paper_ws["for_paper"]
+    (folder / "figures").mkdir()
+    _png(folder / "figures" / "acc.png")
+    write_provenance(
+        folder / "figures" / "acc.png",
+        script="analysis/plot_acc.py",
+        ledger_entries=[],
+        runs=[rid],
+        inputs=svc.figure_inputs(),
+    )
+    svc.record_ai_use(
+        paper.id,
+        target="section",
+        ref="sections/introduction.tex",
+        model="anthropic:claude-x",
+        action="revised",
+    )
+    _write(folder, "sections/introduction.tex", (
+        "\\section{Introduction}\\label{sec:introduction}\n"
+        f"Prior work [@{paper_ws['good']}] and a preprint [@{paper_ws['maybe']}, p. 3].\n"
+        f"Our accuracy is \\ov{{{rid}.acc.s3}} with BLEU \\ovn{{{rid}.bleu.s3}}.\n"
+        "\\begin{figure}[h]\\centering\\includegraphics[width=0.2\\linewidth]{figures/acc.png}"
+        "\\caption{Accuracy.}\\label{fig:acc}\\end{figure}\n"
+        "See Figure~\\ref{fig:acc} and \\todo{one more citation}.\n"
+    ))  # fmt: skip
+    result = svc.build(paper.id)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert result.stage == "done" and result.pages and result.pdf == f"{paper.dir}/build/main.pdf"
+    assert (
+        result.engine
+        and result.engine["kind"] == "texlive"
+        and result.bibliography == "natbib/plainnat (bibtex)"
+    )
+    assert result.todos == 6 and result.cited == [paper_ws["good"], paper_ws["maybe"]]
+    assert any(w.code == "retraction_unknown" for w in result.warnings)
+    built = (folder / "build" / "sections" / "introduction.tex").read_text(encoding="utf-8")
+    assert f"\\citep{{{paper_ws['good']}}}" in built and f"\\citep[p.~3]{{{paper_ws['maybe']}}}" in built
+    main = (folder / "main.tex").read_text(encoding="utf-8")
+    assert main.startswith("% main.tex - GENERATED by Orange") and "Graph transfer \\& molecules" in main
+    assert "\\section*{Declaration of generative AI use}" in main  # JCP: a section before the references
+    bib = (folder / "library.bib").read_text(encoding="utf-8")
+    assert paper_ws["good"] in bib and paper_ws["maybe"] in bib and paper_ws["gone"] not in bib
+    disclosure = (folder / "submission" / "ai-disclosure.txt").read_text(encoding="utf-8")
+    assert "anthropic:claude-x" in disclosure and "Introduction" in disclosure
+    log = (folder / "build" / "main.log").read_bytes().decode("utf-8", "replace")
+    assert f"\\orange@defvalue{{{rid}.acc.s3}}{{0.8134}}{{}}" in (folder / "orange-values.tex").read_text(
+        encoding="utf-8"
+    )
+    assert "Fatal" not in log
+    after = svc.get(paper.id)
+    assert after.status == "draft" and after.last_build and after.last_build.ok  # a draft stays a draft
+    assert svc.pdf_path(paper.id).is_file()
+    # the figure changed after its provenance: the build stops before TeX
+    _png(folder / "figures" / "acc.png")
+    (folder / "figures" / "acc.png").write_bytes((folder / "figures" / "acc.png").read_bytes() + b"x")
+    stopped = svc.build(paper.id)
+    assert (
+        not stopped.ok
+        and stopped.stage == "figures"
+        and stopped.errors[0].code == "figure_provenance_mismatch"
+    )
+
+
+@needs_tex
+def test_unsafe_or_ungated_sources_never_reach_tex(workspace: Workspace, paper_ws: dict[str, Any]) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/method.tex",
+        "\\section{Method}\n\\immediate\\write18{touch pwned}\\input{/etc/passwd}\n",
+    )
+    result = svc.build(paper.id)
+    assert not result.ok and result.stage == "sanitize" and not (folder / "build").exists()
+    assert {e.code for e in result.errors} == {"forbidden_command", "unsafe_path"}
+    assert svc.get(paper.id).last_build.stage == "sanitize"
+    _write(
+        folder,
+        "sections/method.tex",
+        f"\\section{{Method}}\nAs [@{paper_ws['gone']}] said, \\ov{{R0999.acc}}.\n",
+    )
+    result = svc.build(paper.id)
+    assert (
+        not result.ok
+        and result.stage == "prepare"
+        and [(e.stage, e.code) for e in result.errors]
+        == [
+            ("citations", "retracted_citekey"),
+            ("prepare", "unknown_value_key"),
+        ]
+    )
+    # the macro itself stops TeX on an unknown key, too (defense in depth)
+    _write(folder, "sections/method.tex", "\\section{Method}\nFine, but 95.3 is typed.\n")
+    built = svc.build(paper.id)
+    assert built.ok  # lint-numbers runs before the compile: unsourced numbers are warnings
+    lint = [
+        (w.stage, w.code, w.line, w.column, w.token) for w in built.warnings if w.code == "unsourced_number"
+    ]
+    assert lint == [("prepare", "unsourced_number", 2, 11, "95.3")]
+    main = folder / "build" / "sections" / "method.tex"
+    main.write_text("\\section{Method}\n\\ov{R0999.acc}\n", encoding="utf-8")
+    engine = discover_engine("texlive", program="pdflatex")
+    outcome = run_build(engine, folder / "build", program="pdflatex", bib_backend=None, timeout_s=60)
+    report = parse_log((folder / "build" / "main.log").read_bytes().decode("utf-8", "replace"))
+    assert outcome.returncode != 0 and [e.key for e in report.errors if e.kind == "unknown_value_key"] == [
+        "R0999.acc"
+    ]
+
+
+@needs_xetex
+def test_build_a_chinese_paper_with_gb7714(workspace: Workspace, paper_ws: dict[str, Any]) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(
+        title="图神经网络的迁移",
+        paper_language="zh-CN",
+        type="survey",
+        authors=["张三"],
+        venue="venue/neurips",
+    )
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        f"\\section{{引言}}\n已有工作[@{paper_ws['good']}]讨论了这个问题。\n\\orangedisclosure\n",
+    )
+    # NeurIPS requires a statement and nothing was recorded: the authors write their own
+    with open(folder / "paper.toml", "a", encoding="utf-8") as fh:
+        fh.write('\n[disclosure]\nstatement = "作者只用拼写检查工具检查了文字。"\n')
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert result.program == "xelatex"
+    if result.bibliography_fallback:  # biblatex-gb7714-2015 missing: the documented fallback was used
+        assert result.bibliography in ("gbt7714/gbt7714-numerical (bibtex)", "natbib/unsrtnat (bibtex)")
+    else:
+        assert result.bibliography == "biblatex/gb7714-2015 (biber)"
+    assert not any(w.code == "disclosure_not_placed" for w in result.warnings)  # NeurIPS: in the method part
+    disclosure = (folder / "disclosure.tex").read_text(encoding="utf-8")
+    assert "作者只用拼写检查工具检查了文字。" in disclosure and "\\todo" not in disclosure
+    assert not any(w.code == "disclosure_missing" for w in result.warnings)
+    values = json.loads((folder / "values.json").read_text(encoding="utf-8"))
+    assert values["values"] == []
+
+
+INPUTS = FigureInputs(
+    runs={"R0001": "for_paper", "R0002": "void"}, entries={"led_1": "R0001", "led_2": "R0002"}
+)
+
+
+def test_figure_provenance_rules(tmp_path: Path) -> None:
+    img = tmp_path / "f.png"
+    _png(img)
+
+    def check(**kw: Any) -> Any:
+        return check_figure("figures/f.png", img, inputs=INPUTS, **kw)
+
+    assert check().code == "figure_provenance_missing"
+    prov = write_provenance(img, script="plot.py", ledger_entries=["led_1"], runs=["R0001"], inputs=INPUTS)
+    assert prov.name == "f.png.provenance.json" and check() is None
+    assert check(image_bytes=img.read_bytes() + b"x").code == "figure_provenance_mismatch"  # the bytes read
+    data = json.loads(prov.read_text(encoding="utf-8"))
+    for generator, code in (
+        ("dall-e-3", "figure_generated"),
+        ("stable-diffusion", "figure_generated"),
+        ("photoshop", "figure_provenance_invalid"),
+    ):
+        prov.write_text(json.dumps({**data, "generator": generator}), encoding="utf-8")
+        assert check().code == code
+    prov.write_text(json.dumps({**data, "generator": "code", "script": None}), encoding="utf-8")
+    assert check().detail == "script"
+    # code figures come from code over the ledger: a link to existing, not void entries or runs
+    for entries, runs, detail in (
+        ([], [], "ledger_no_ledger_link"),
+        (["led_9"], [], "ledger_unknown_entry"),
+        ([], ["R0009"], "ledger_unknown_run"),
+        ([], ["R0002"], "ledger_void_run"),
+        (["led_2"], [], "ledger_void_run"),
+    ):
+        prov.write_text(json.dumps({**data, "ledger_entries": entries, "runs": runs}), encoding="utf-8")
+        assert check().detail == detail
+        with pytest.raises(FigureInputsInvalid) as info:
+            write_provenance(img, script="plot.py", ledger_entries=entries, runs=runs, inputs=INPUTS)
+        assert info.value.details["reason"] == detail.removeprefix("ledger_")
+    prov.write_text(json.dumps({**data, "generator": "author", "script": None, "runs": []}), encoding="utf-8")
+    assert check() is None  # an illustration the author drew
+    prov.write_text("{broken", encoding="utf-8")
+    assert check().code == "figure_provenance_invalid"
+
+
+# ============================================================================================
+# the recorder barrier: what TeX read and wrote, whatever the source looked like
+# ============================================================================================
+
+
+def test_check_records_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    paper = tmp_path / "paper"
+    build = paper / "build"
+    (build / "sections").mkdir(parents=True)
+    tree = tmp_path / "texlive"
+    (tree / "tex").mkdir(parents=True)
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    record = tmp_path / "pass-001.fls"
+    record.write_text(
+        f"PWD {build}\nINPUT main.tex\nINPUT ./sections/a.tex\nINPUT {tree}/tex/x.sty\nINPUT {fonts}/f.otf\n"
+        f"INPUT /dev/null\nINPUT ../paper.toml\nINPUT sections/../../secret.txt\nINPUT {tmp_path}/other/s.txt\n"
+        "INPUT main.tex\nOUTPUT main.aux\nOUTPUT main.pdf\nOUTPUT sections/a.aux\nOUTPUT orange-values.tex\n"
+        "OUTPUT ../escape.txt\nOUTPUT main.fls\n",
+        encoding="utf-8",
+    )
+    found = check_records([record], build_dir=build, paper_dir=paper, trees=[tree], fonts=[fonts])
+    assert [(v.kind, v.path) for v in found] == [
+        ("read", "~/paper/paper.toml"),  # the paper folder outside build/ is not a TeX tree
+        ("read", "~/paper/secret.txt"),
+        ("read", "~/other/s.txt"),
+        ("write", "~/paper/build/orange-values.tex"),  # never rewrite the next pass's input
+        ("write", "~/paper/escape.txt"),
+        ("write", "~/paper/build/main.fls"),
+    ]
+    # a "tree" that is the home folder (or contains it, or the paper) allows nothing
+    assert (
+        check_records([record], build_dir=build, paper_dir=paper, trees=[tmp_path], fonts=[])[0].kind
+        == "read"
+    )
+
+
+@needs_tex
+@pytest.mark.parametrize("latexmk", [True, False])
+def test_the_recorder_file_of_every_pass_is_kept(tmp_path: Path, latexmk: bool) -> None:
+    """A file read only in the first pass is gone from the last pass's main.fls."""
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET-FIRST-PASS\n", encoding="utf-8")
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "main.tex").write_text(
+        "\\documentclass{article}\\begin{document}\n"
+        f"\\makeatletter\\@ifundefined{{r@done}}{{\\input{{{secret}}}}}{{}}\\makeatother\n"
+        "\\section{A}\\label{done} x\\end{document}\n",
+        encoding="utf-8",
+    )
+    engine = discover_engine("texlive", program="pdflatex")
+    if not latexmk:
+        engine = TexEngine(
+            kind="texlive", programs={k: v for k, v in engine.programs.items() if k != "latexmk"}
+        )
+    record = tmp_path / "record"
+    record.mkdir()
+    outcome = run_build(engine, build, program="pdflatex", bib_backend=None, timeout_s=60, record_dir=record)
+    assert outcome.returncode == 0, outcome.stderr_tail
+    passes = sorted(record.glob("*.fls"))
+    assert len(passes) >= 2
+    kwargs: dict[str, Any] = {"build_dir": build, "paper_dir": tmp_path / "paper", "trees": tex_trees(engine)}
+    assert check_records([build / "main.fls"], **kwargs) == []  # the last pass read nothing outside
+    found = check_records(passes, **kwargs)
+    assert [(v.kind, Path(v.path).name) for v in found] == [("read", "secret.txt")]
+
+
+@needs_tex
+def test_the_recorder_stops_reads_the_sanitizer_missed(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import orange_core.papers.sanitize as sanitize_mod
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET-OUTSIDE-PAPER-42\n", encoding="utf-8")
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        f"\\section{{Intro}}\n\\begin{{input}}{{{secret}}}\\end{{input}}\n",
+    )
+    refused_first = svc.build(paper.id)
+    assert refused_first.stage == "sanitize" and "forbidden_environment" in {
+        e.code for e in refused_first.errors
+    }
+    # a sanitizer bypass nobody knows yet: the recorder check still stops the build
+    monkeypatch.setattr(sanitize_mod, "sanitize_text", lambda *args, **kwargs: [])
+    result = svc.build(paper.id)
+    assert not result.ok and result.stage == "compile"
+    assert [e.code for e in result.errors] == ["read_outside_build"] and "secret.txt" in (
+        result.errors[0].detail or ""
+    )
+    assert result.pdf is None and result.log is None and not (folder / "build").exists()
+    assert svc.get(paper.id).last_build is not None and not svc.get(paper.id).last_build.ok
+
+
+def test_engines_without_a_read_barrier_are_refused(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import orange_core.papers.service as service_mod
+
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    monkeypatch.setattr(
+        service_mod,
+        "discover_engine",
+        lambda *a, **k: TexEngine(kind="tectonic", tectonic="/nonexistent/tectonic"),
+    )
+    result = svc.build(paper.id, engine="tectonic")
+    assert not result.ok and [(e.code, e.detail) for e in result.errors] == [
+        ("inputs_unverified", "tectonic")
+    ]
+    assert not (workspace.root / paper.dir / "build" / "main.pdf").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\begin{input}{SECRET}\\end{input}",
+        "Percent: \\verb|%|\\input{SECRET}",
+        "\\tableofcontents \\addcontentsline{toc}{section}{\\string\\i nput\\string{SECRET\\string}}",
+        "\\begin{gdef}\\ov#1{FAKE-95.3}\\end{gdef}",
+        "\\verb|%|\\begin{filecontents}[overwrite]{orange-values.tex}x\\end{filecontents}",
+    ],
+)
+def test_review_exploits_never_reach_tex(workspace: Workspace, tmp_path: Path, body: str) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET\n", encoding="utf-8")
+    svc = PaperService(workspace)
+    paper = svc.create(title="T", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder, "sections/introduction.tex", "\\section{Intro}\n" + body.replace("SECRET", str(secret)) + "\n"
+    )
+    result = svc.build(paper.id)
+    assert not result.ok and result.stage == "sanitize" and not (folder / "build").exists()
+
+
+@needs_tex
+def test_submittable_follows_the_sources(workspace: Workspace) -> None:
+    svc = PaperService(workspace)
+    paper = svc.create(title="A position", type="position", authors=["Ada Lovelace"])
+    folder = workspace.root / paper.dir
+    toml = svc.read_toml(paper.id)
+    for name in toml.sections:
+        head = "" if name == "abstract" else f"\\section{{{name.title()}}}\\label{{sec:{name}}}\n"
+        _write(
+            folder, f"sections/{name}.tex", head + "We argue a point; see Section~\\ref{sec:introduction}.\n"
+        )
+    _write(folder, "outline.md", "# Outline\n- We argue a point.\n")
+    svc.mark(paper.id, "confirm-outline")
+    first = svc.build(paper.id)
+    assert first.ok and first.undefined_references == 0, [e.model_dump() for e in first.errors]
+    # the pre-submission self-check is a gate too (docs/dev/WRITING.md part 3): here the authors waive it
+    assert svc.gates(paper.id) == [{"gate": "review_missing"}]
+    svc.accept_review(paper.id, reason="reviewed by the co-authors")
+    assert svc.gates(paper.id) == []
+    marked = svc.mark(paper.id, "submittable")
+    assert marked.status == "submittable" and marked.submitted_sources_sha256 == first.sources_sha256
+    assert "failing_gates" in svc.detail(paper.id) and svc.detail(paper.id)["failing_gates"] == []
+    # the PDF route serves only the PDF of the last successful build
+    pdf = svc.pdf_path(paper.id)
+    pdf.write_bytes(pdf.read_bytes() + b"%changed\n")
+    with pytest.raises(PaperNotFound):
+        svc.pdf_path(paper.id)
+    # a hand edit: show lists the gate it fails now; the next build moves the paper back to revising
+    _write(
+        folder,
+        "sections/introduction.tex",
+        "\\section{Introduction}\\label{sec:introduction}\nSee \\ref{sec:nowhere}.\n",
+    )
+    assert {g["gate"] for g in svc.detail(paper.id)["failing_gates"]} == {"build_outdated"}
+    second = svc.build(paper.id)
+    after = svc.get(paper.id)
+    assert second.ok and second.undefined_references >= 1 and after.status == "revising"
+    change = [e for e in workspace.events.read_all() if e.type == "paper.status_changed"][-1]
+    assert change.data["reason"] == "sources_changed" and change.data["to"] == "revising"
+    assert {g["gate"] for g in svc.gates(paper.id)} == {"undefined_references"}  # ?? in the PDF

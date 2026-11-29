@@ -1,0 +1,602 @@
+"""Paper projects: ``paper.toml`` (the user-editable manifest of one paper) and the projected
+:class:`Paper` (plan §5.1, §5.11, §5.13; ``docs/dev/WRITING.md``).
+
+A paper lives in ``papers/<ID>-<venue-slug>/`` (``papers/<ID>/`` without a target venue)::
+
+    paper.toml          manifest (user-editable; validated on every read)
+    outline.md          outline (user-editable; confirmed by the user before section writing)
+    sections/*.tex      section text (user-editable; cites only as [@citekey], numbers as \\ov{key})
+    figures/            figures produced by code, each with <file>.provenance.json
+    ai-use.jsonl        AI-use ledger (append-only, written by Orange)
+    main.tex, orange-values.tex, values.json, library.bib, disclosure.tex   generated (header says so)
+    submission/         generated submission material (AI-use statement for forms / cover letters)
+    build/              build directory (git-ignored)
+
+Paper ids are display ids with their own prefix (default ``W``: ``W0001``); the prefix may be any
+1–3 upper-case letters that no other kind of entity uses (:data:`RESERVED_PREFIXES`).
+
+Authors are the humans the user names. Orange and language models are never authors (plan D11c):
+:func:`ai_author_reason` refuses such names when ``paper.toml`` is written or read.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+__all__ = [
+    "BUILD_ISSUES_KEPT",
+    "DEFAULT_SECTIONS",
+    "HISTORY_KEPT",
+    "PAPER_LANGUAGES",
+    "PAPER_PREFIX",
+    "PAPER_TOML_VERSION",
+    "RESERVED_PREFIXES",
+    "SECTION_NAME_RE",
+    "VALUE_KEY_RE",
+    "BuildRecord",
+    "DisclosureSettings",
+    "Paper",
+    "PaperAuthor",
+    "PaperToml",
+    "PaperType",
+    "ReviewSettings",
+    "ValueFormat",
+    "ai_author_reason",
+    "check_prefix",
+    "normalize_paper_id",
+    "normalize_paper_language",
+]
+
+PAPER_PREFIX = "W"
+#: Display-id prefixes of other entities (points, questions, assumptions, jobs, MVEs, experiments, runs).
+RESERVED_PREFIXES = frozenset({"P", "Q", "A", "J", "X", "E", "R"})
+PAPER_TOML_VERSION = 1
+PAPER_LANGUAGES: tuple[str, ...] = ("en", "zh-CN")
+#: Section names: file ``sections/<name>.tex``.
+SECTION_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+#: Keys of ``orange-values.tex`` (``\ov{key}``): letters, digits, ``.`` and ``-`` only (TeX-safe).
+VALUE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,119}$")
+_PREFIX_RE = re.compile(r"^[A-Z]{1,3}$")
+_PAPER_ID_RE = re.compile(r"^([A-Za-z]{1,3})0*(\d{1,9})$")
+_ORCID_RE = re.compile(r"^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$")
+
+
+class PaperType(StrEnum):
+    """What kind of paper (plan §5.11: papers without experiments are allowed; the citation gate
+    is the same for every type)."""
+
+    EMPIRICAL = "empirical"
+    SURVEY = "survey"
+    THEORY = "theory"
+    POSITION = "position"
+
+
+#: Section skeleton per paper type (file names; headings come from ``papers.section.<name>``).
+DEFAULT_SECTIONS: dict[PaperType, tuple[str, ...]] = {
+    PaperType.EMPIRICAL: ("abstract", "introduction", "related-work", "method", "experiments", "conclusion"),
+    PaperType.SURVEY: (
+        "abstract",
+        "introduction",
+        "scope",
+        "background",
+        "taxonomy",
+        "discussion",
+        "conclusion",
+    ),
+    PaperType.THEORY: (
+        "abstract",
+        "introduction",
+        "related-work",
+        "preliminaries",
+        "main-results",
+        "proofs",
+        "conclusion",
+    ),
+    PaperType.POSITION: (
+        "abstract",
+        "introduction",
+        "background",
+        "position",
+        "alternative-views",
+        "call-to-action",
+        "conclusion",
+    ),
+}
+
+
+def normalize_paper_language(value: str | None) -> str:
+    """``en`` / ``zh-CN`` (``zh``, ``zh_CN``, ``zh-Hans`` → ``zh-CN``; ``en-US`` → ``en``); anything
+    else raises ``ValueError`` (Orange has templates for these two languages)."""
+    from orange_core.i18n import normalize_locale
+
+    text = (value or "").strip()
+    if not text:
+        raise ValueError("paper_language is empty")
+    tag = normalize_locale(text)
+    if tag.lower().startswith("zh"):
+        tag = "zh-CN"
+    elif tag.lower().startswith("en"):
+        tag = "en"
+    if tag not in PAPER_LANGUAGES:
+        raise ValueError(f"paper_language must be one of {', '.join(PAPER_LANGUAGES)}, got {value!r}")
+    return tag
+
+
+def normalize_paper_id(value: str | None) -> str | None:
+    """``w1`` / ``W1`` / ``W0001`` → ``W0001`` (any 1–3 letter prefix); ``None`` if not an id."""
+    if not isinstance(value, str):
+        return None
+    m = _PAPER_ID_RE.match(value.strip())
+    if m is None or int(m.group(2)) < 1:
+        return None
+    return f"{m.group(1).upper()}{int(m.group(2)):04d}"
+
+
+def check_prefix(prefix: str) -> str:
+    """A paper prefix: 1–3 upper-case letters not used by another entity kind."""
+    text = (prefix or "").strip().upper()
+    if not _PREFIX_RE.match(text) or text in RESERVED_PREFIXES:
+        raise ValueError(
+            f"paper prefix must be 1-3 letters other than {', '.join(sorted(RESERVED_PREFIXES))}"
+        )
+    return text
+
+
+# ============================================================================================
+# authors (plan D11c: Orange and LLMs are never authors)
+# ============================================================================================
+
+#: Whole names (normalized) that name an AI system, not a person.
+_AI_EXACT = frozenset(
+    {
+        "orange",
+        "orange agent",
+        "orange ai",
+        "orange research agent",
+        "the orange agent",
+        "chatgpt",
+        "chat gpt",
+        "gpt",
+        "openai",
+        "claude",
+        "anthropic",
+        "gemini",
+        "google gemini",
+        "bard",
+        "copilot",
+        "github copilot",
+        "microsoft copilot",
+        "llama",
+        "meta llama",
+        "deepseek",
+        "qwen",
+        "kimi",
+        "moonshot",
+        "doubao",
+        "ernie",
+        "ernie bot",
+        "chatglm",
+        "glm",
+        "zhipu",
+        "mistral",
+        "mixtral",
+        "grok",
+        "perplexity",
+        "sonnet",
+        "opus",
+        "haiku",
+        "o1",
+        "o3",
+        "ai",
+        "llm",
+        "llms",
+        "an ai",
+        "the ai",
+        "assistant",
+        "ai assistant",
+        "language model",
+        "large language model",
+        "文心一言",
+        "通义千问",
+        "通义",
+        "豆包",
+        "智谱清言",
+        "讯飞星火",
+        "星火",
+        "元宝",
+        "腾讯元宝",
+        "人工智能",
+        "大模型",
+        "大语言模型",
+        "语言模型",
+        "智能助手",
+        "ai助手",
+    }
+)
+#: Words that, anywhere in a name, mark it as an AI system ("Research Agent", "AI Assistant").
+_AI_WORDS = frozenset(
+    {
+        "ai",
+        "llm",
+        "llms",
+        "gpt",
+        "chatgpt",
+        "bot",
+        "chatbot",
+        "agent",
+        "assistant",
+        "copilot",
+        "openai",
+        "anthropic",
+        "deepmind",
+        "model",
+    }
+)
+_AI_SUBSTRINGS = (
+    "人工智能",
+    "大模型",
+    "语言模型",
+    "智能体",
+    "机器人",
+    "助手",
+    "chatgpt",
+    "deepseek",
+    "chatglm",
+)
+_MODEL_REF_RE = re.compile(r"^[a-z0-9_.-]+:[a-z0-9_./-]+$")
+#: Model families and the tier / product words that follow them in model names ("Claude Sonnet",
+#: "Gemini Pro", "Qwen Max"): a family word followed later by a tier word is a model, not a person
+#: ("Max Claude", tier first, and "Claude Shannon" stay people).
+_MODEL_FAMILIES = frozenset(
+    {"claude", "gemini", "gpt", "llama", "qwen", "mistral", "mixtral", "grok", "kimi", "glm", "ernie",
+     "doubao", "deepseek", "chatglm", "phi", "gemma", "copilot", "bard", "baichuan", "hunyuan", "minimax",
+     "moonshot"}
+)  # fmt: skip
+_MODEL_TIERS = frozenset(
+    {"sonnet", "opus", "haiku", "pro", "ultra", "flash", "nano", "mini", "max", "plus", "turbo", "large",
+     "medium", "small", "lite", "air", "chat", "instruct", "coder", "code", "team", "beta", "preview",
+     "vision", "omni", "reasoner", "thinking", "base", "next", "instant"}
+)  # fmt: skip
+
+
+def _normalize_name(name: str) -> str:
+    text = unicodedata.normalize("NFKC", name).casefold()
+    text = re.sub(r"[\s\-_.,;:()\[\]{}'\"/\\]+", " ", text)
+    return " ".join(text.split())
+
+
+def ai_author_reason(name: str) -> str | None:
+    """Why ``name`` cannot be an author (``orange``, ``ai_system``, ``model_ref``, ``digits``), or
+    ``None`` for a plausible human name. Orange and language models are never authors (plan D11c);
+    human names that merely contain a model's word (Claude Shannon, Hannah Orange) are fine."""
+    raw = unicodedata.normalize("NFKC", name).strip()
+    if _MODEL_REF_RE.match(raw.casefold()):
+        return "model_ref"
+    norm = _normalize_name(raw)
+    if not norm:
+        return None
+    if norm in _AI_EXACT:
+        return "orange" if norm.startswith(("orange", "the orange")) else "ai_system"
+    tokens = norm.split()
+    words = set(tokens)
+    if "orange" in words and words & (_AI_WORDS | {"system", "research"}):
+        return "orange"
+    if words & _AI_WORDS:
+        return "ai_system"
+    for i, word in enumerate(tokens):
+        if word in _MODEL_FAMILIES and any(later in _MODEL_TIERS for later in tokens[i + 1 :]):
+            return "ai_system"
+    if any(s in norm for s in _AI_SUBSTRINGS):
+        return "ai_system"
+    if re.search(r"\d", norm):
+        # people's names carry no digits; model names do (gpt-4o, claude-3.5, qwen2.5, llama 3.1)
+        return "digits"
+    return None
+
+
+class PaperAuthor(BaseModel):
+    """A human author as the user gives it. The data stays on this computer (it is typeset into the
+    PDF only); it is never part of a network request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    affiliation: str | None = Field(default=None, max_length=300)
+    email: str | None = Field(default=None, max_length=254)
+    orcid: str | None = None
+    corresponding: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def _human(cls, value: str) -> str:
+        text = " ".join(value.split())
+        if not text:
+            raise ValueError("an author needs a name")
+        if any(ord(ch) < 0x20 for ch in text):
+            raise ValueError("an author name cannot contain control characters")
+        reason = ai_author_reason(text)
+        if reason is not None:
+            raise ValueError(f"ai_author:{reason}: {text!r} is not a human author")
+        return text
+
+    @field_validator("orcid")
+    @classmethod
+    def _orcid(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        text = value.strip().removeprefix("https://orcid.org/")
+        if not _ORCID_RE.match(text):
+            raise ValueError(f"not an ORCID iD (0000-0000-0000-0000): {value!r}")
+        return text
+
+
+class ValueFormat(BaseModel):
+    """How one ``orange-values.tex`` key is printed (``[values."<key>"]`` in ``paper.toml``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    precision: int | None = Field(default=None, ge=0, le=10)
+    """Decimal places (``None``: up to 4, trailing zeros dropped; scientific below 0.001)."""
+    unit: str | None = Field(default=None, max_length=32)
+    """Unit printed after the number by ``\\ov`` (``None``: the ledger's unit; ``""``: none)."""
+    scale: float | None = Field(default=None, gt=0)
+    """Multiply the ledger value before printing (``100`` with unit ``%`` for a percentage)."""
+
+
+class DisclosureSettings(BaseModel):
+    """``[disclosure]`` of ``paper.toml``: the authors' own AI-use statement (``docs/dev/WRITING.md`` §7)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    statement: str | None = Field(default=None, max_length=4000)
+    """Plain text, typeset as written (LaTeX special characters are escaped). Orange uses it when it
+    recorded no AI use but the venue requires a statement — Orange never asserts on its own that no
+    tool was used — and adds it after its own sentences otherwise."""
+
+    @field_validator("statement")
+    @classmethod
+    def _statement(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = " ".join(value.split())
+        if any(ord(ch) < 0x20 for ch in text):
+            raise ValueError("the statement cannot contain control characters")
+        return text or None
+
+
+class ReviewSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_rounds: int = Field(default=2, ge=1, le=10)
+    """Review rounds of one review job: the revise → re-review loop stops after this many rounds
+    (plan §5.12; ``docs/dev/WRITING.md`` part 3). ``orange paper review --rounds`` overrides it per job."""
+
+
+def _id_list(prefix: str) -> Any:
+    def check(values: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in values:
+            text = str(raw).strip().upper()
+            m = re.match(rf"^{prefix}0*(\d+)$", text)
+            if m is None or int(m.group(1)) < 1:
+                raise ValueError(f"{raw!r} is not an id of the form {prefix}0001")
+            ident = f"{prefix}{int(m.group(1)):04d}"
+            if ident not in out:
+                out.append(ident)
+        return out
+
+    return check
+
+
+class PaperToml(BaseModel):
+    """``paper.toml`` — the user-editable manifest of one paper (plan §5.1, §5.11).
+
+    ``runs`` names runs used explicitly: for-paper runs of the listed points and experiments are used
+    anyway; a run that is not marked for the paper is used only when it is listed here; a void run
+    never (``docs/dev/WRITING.md`` §3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = PAPER_TOML_VERSION
+    id: str
+    title: str = Field(min_length=1, max_length=500)
+    type: PaperType = PaperType.EMPIRICAL
+    paper_language: str = "en"
+    venue: str | None = Field(default=None, max_length=128)
+    template: str | None = Field(default=None, max_length=64)
+    points: list[str] = Field(default_factory=list, max_length=50)
+    experiments: list[str] = Field(default_factory=list, max_length=200)
+    runs: list[str] = Field(default_factory=list, max_length=2000)
+    authors: list[PaperAuthor] = Field(default_factory=list, max_length=100)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    sections: list[str] = Field(default_factory=list, max_length=60)
+    """Section names in reading order (``sections/<name>.tex``); ``abstract`` goes into the abstract
+    and ``acknowledgements`` before the references, wherever they are listed."""
+    appendix: list[str] = Field(default_factory=list, max_length=30)
+    values: dict[str, ValueFormat] = Field(default_factory=dict)
+    review: ReviewSettings = Field(default_factory=ReviewSettings)
+    disclosure: DisclosureSettings = Field(default_factory=DisclosureSettings)
+
+    @field_validator("schema_version")
+    @classmethod
+    def _version(cls, value: int) -> int:
+        if value > PAPER_TOML_VERSION:
+            raise ValueError(f"schema_version {value} is newer than this Orange ({PAPER_TOML_VERSION})")
+        return value
+
+    @field_validator("id")
+    @classmethod
+    def _id(cls, value: str) -> str:
+        pid = normalize_paper_id(value)
+        if pid is None:
+            raise ValueError(f"not a paper id: {value!r}")
+        return pid
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        text = " ".join(value.split())
+        if not text:
+            raise ValueError("the title is empty")
+        return text
+
+    @field_validator("paper_language")
+    @classmethod
+    def _language(cls, value: str) -> str:
+        return normalize_paper_language(value)
+
+    @field_validator("points")
+    @classmethod
+    def _points(cls, value: list[str]) -> list[str]:
+        return _id_list("P")(value)
+
+    @field_validator("experiments")
+    @classmethod
+    def _experiments(cls, value: list[str]) -> list[str]:
+        return _id_list("E")(value)
+
+    @field_validator("runs")
+    @classmethod
+    def _runs(cls, value: list[str]) -> list[str]:
+        return _id_list("R")(value)
+
+    @field_validator("sections", "appendix")
+    @classmethod
+    def _sections(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for name in value:
+            if not SECTION_NAME_RE.match(name):
+                raise ValueError(
+                    f"section names use a-z, 0-9, '-' and '_' (file sections/<name>.tex): {name!r}"
+                )
+            if name in out:
+                raise ValueError(f"section {name!r} is listed twice")
+            out.append(name)
+        return out
+
+    @field_validator("keywords")
+    @classmethod
+    def _keywords(cls, value: list[str]) -> list[str]:
+        return [" ".join(k.split())[:100] for k in value if k and k.strip()]
+
+    @field_validator("values")
+    @classmethod
+    def _value_keys(cls, value: dict[str, ValueFormat]) -> dict[str, ValueFormat]:
+        for key in value:
+            if not VALUE_KEY_RE.match(key):
+                raise ValueError(f"not a value key (letters, digits, '.', '-'): {key!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _no_overlap(self) -> PaperToml:
+        both = set(self.sections) & set(self.appendix)
+        if both:
+            raise ValueError(f"sections listed both in sections and appendix: {', '.join(sorted(both))}")
+        return self
+
+
+# ============================================================================================
+# projected state
+# ============================================================================================
+
+
+class BuildRecord(BaseModel):
+    """Outcome of the last build (``paper.built``)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    stage: str = "compile"
+    """Where it stopped: ``prepare``, ``sanitize``, ``citations``, ``figures``, ``compile`` (or ``done``)."""
+    engine: str | None = None
+    program: str | None = None
+    template: str | None = None
+    bibliography: str | None = None
+    errors: int = 0
+    warnings: int = 0
+    pages: int | None = None
+    pdf: str | None = None
+    """Path relative to the workspace."""
+    pdf_sha256: str | None = None
+    sources_sha256: str | None = None
+    duration_ms: int | None = None
+    undefined_citations: int = 0
+    """Citations TeX could not resolve (``[?]`` in the PDF): they block the submittable state."""
+    undefined_references: int = 0
+    """``\ref``s TeX could not resolve (``??`` in the PDF): they block the submittable state."""
+    issues: tuple[dict[str, Any], ...] = ()
+    """The first errors, then the first warnings of the build (``paper.built`` ``issues``, at most
+    :data:`BUILD_ISSUES_KEPT` of each, text fields shortened): ``{severity, stage, code, file?, line?,
+    column?, key?, token?, detail?, message?}``. ``errors`` / ``warnings`` keep the full counts."""
+    at: datetime | None = None
+
+
+#: Errors and warnings of one build kept in ``paper.built`` (each kind; the counts are complete).
+BUILD_ISSUES_KEPT = 20
+#: Entries of :attr:`Paper.history` kept (the oldest are dropped first; the event log keeps all).
+HISTORY_KEPT = 300
+
+
+class Paper(BaseModel):
+    """A paper as the ``papers`` slice projects it. Metadata is a copy of ``paper.toml`` as last
+    read (the file stays the authority for it); status and history come from the event log."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    dir: str
+    """Path relative to the workspace root (``papers/W0001-neurips``)."""
+    title: str = ""
+    type: PaperType = PaperType.EMPIRICAL
+    paper_language: str = "en"
+    venue: str | None = None
+    template: str | None = None
+    points: tuple[str, ...] = ()
+    experiments: tuple[str, ...] = ()
+    runs: tuple[str, ...] = ()
+    authors: int = 0
+    status: str = "draft"
+    status_before: str | None = None
+    """Status before ``cancelled`` / ``archived`` (what ``resume`` / ``restore`` return to)."""
+    status_before_cancel: str | None = None
+    """For an archived paper that was cancelled: the status before the cancellation (what ``resume``
+    returns to after ``restore``)."""
+    submitted_sources_sha256: str | None = None
+    """``sources_sha256`` when the paper was marked submittable (a change moves it back to revising)."""
+    toml_sha256: str | None = None
+    outline_sha256: str | None = None
+    review_round: int = 0
+    sections_written: tuple[str, ...] = ()
+    ai_use_entries: int = 0
+    reference_proposals: tuple[dict[str, Any], ...] = ()
+    """Works the writing job found and verified for missing citations (``paper.references_proposed``):
+    ``{id, description, reason, section, job_id, status: pending|accepted|dismissed, candidates,
+    citekey, accepted?}``. Nothing is cited before the user accepts one into the library."""
+    last_build: BuildRecord | None = None
+    last_review: dict[str, Any] | None = None
+    """The latest finished review round (``paper.reviewed``, not aborted): ``{round, job_id, blockers,
+    majors, minors, open_blockers, accepted, accepted_reason, sources_sha256, pdf_sha256, path, at}``;
+    ``accepted`` lists the open blockers the user accepted (``paper.review_accepted``)."""
+    review_waived: dict[str, Any] | None = None
+    """``{reason, at}`` when the user chose to mark the paper submittable without any self-check
+    (``paper.review_accepted`` with round 0, before any review)."""
+    last_lint: dict[str, Any] | None = None
+    last_cite_check: dict[str, Any] | None = None
+    history: tuple[dict[str, Any], ...] = ()
+    """The paper's timeline, oldest first (one entry per ``paper.*`` event except
+    ``paper.ai_use_recorded``, at most :data:`HISTORY_KEPT`): ``{seq, ts, type, actor: {kind, id},
+    data}`` with ``type`` the event type without ``paper.`` and ``data`` a small summary (status
+    changes: ``from, to, action, reason?``; builds: ``ok, stage, errors, warnings, pages``; …)."""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    revision: int = 0
+    updated_seq: int = 0
+
+    def as_json(self) -> dict[str, Any]:
+        return self.model_dump(mode="json")

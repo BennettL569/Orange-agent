@@ -240,6 +240,26 @@ def render_job_panel(view: JobView) -> RenderableType:
             if activity:
                 lines.append(" — " + activity)
         grid.add_row(msg("cli.explore.agents"), lines)
+    if view.kind == "write":
+        paper = p.get("paper_id") or view.params.get("paper_id")
+        if paper:
+            grid.add_row(msg("cli.paper.write.paper"), cell(str(paper)))
+        if p.get("sections_total") is not None:
+            grid.add_row(
+                msg("cli.paper.write.sections"),
+                msg("cli.paper.write.sections_value", done=int(num(p.get("sections_done")) or 0),
+                    total=int(num(p.get("sections_total")) or 0)),
+            )  # fmt: skip
+    if view.kind == "review":
+        paper = p.get("paper_id") or view.params.get("paper_id")
+        if paper:
+            grid.add_row(msg("cli.paper.write.paper"), cell(str(paper)))
+        if p.get("review_round") is not None:
+            grid.add_row(
+                msg("cli.paper.review.last_round"),
+                msg("cli.paper.review.round_value", round=int(num(p.get("review_round")) or 0),
+                    blockers=int(num(p.get("open_blockers")) or 0)),
+            )  # fmt: skip
     added = p.get("points_added")
     dropped = p.get("points_dropped")
     if (added is not None or dropped is not None) and _rounds_shown(view):
@@ -293,6 +313,11 @@ def render_job_line(view: JobView) -> str:
         )
     if p.get("phase") and (not view.terminal or view.state == "failed"):
         pieces.append(phase_label(p.get("phase")))
+    if view.kind == "write" and p.get("sections_total") is not None:
+        pieces.append(
+            msg("cli.paper.write.sections_value", done=int(num(p.get("sections_done")) or 0),
+                total=int(num(p.get("sections_total")) or 0))
+        )  # fmt: skip
     if (p.get("points_added") is not None or p.get("points_dropped") is not None) and _rounds_shown(view):
         pieces.append(
             msg(

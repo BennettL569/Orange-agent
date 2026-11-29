@@ -84,6 +84,10 @@ async def answer_question(
     except Exception:
         log.exception("applying the answer to %s to the direction failed", question.id)
     try:
+        await run_in_threadpool(_apply_paper_answer, ow, question, actor)
+    except Exception:
+        log.exception("applying the answer to %s to its paper failed", question.id)
+    try:
         result = state.on_answer(ow.id, question)
         if inspect.isawaitable(result):
             await result
@@ -108,6 +112,22 @@ def _apply_direction_answer(ow: Any, question: Any) -> dict[str, Any]:
     if direction is None or question.point_id:
         return {}
     return direction.apply_answer(question, locale=_locale(ow))
+
+
+def _apply_paper_answer(ow: Any, question: Any, actor: Any) -> bool:
+    """A "confirm" answer to a writing job's outline question confirms the outline at once (the job
+    applies the same answer again, idempotently, when it continues)."""
+    from orange_core.papers.service import OUTLINE_STAGE_PREFIX
+    from orange_core.papers.writing import outline_answer_action
+
+    stage = question.stage or ""
+    papers = getattr(ow, "papers", None)
+    if papers is None or not stage.startswith(OUTLINE_STAGE_PREFIX) or question.answer is None:
+        return False
+    action, _ = outline_answer_action(question.answer, question.option_index)
+    if action != "confirm":
+        return False
+    return bool(papers.confirm_outline_answer(stage.removeprefix(OUTLINE_STAGE_PREFIX), actor=actor))
 
 
 #: An exploration in one of these states verifies queued points itself (paused / orphaned ones do

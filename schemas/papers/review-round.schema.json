@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/review-round.schema.json",
+  "$comment": "Generated from orange_core.papers.review_schemas.ReviewRound by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "ReviewItem": {
+      "description": "One item of a review round after the deterministic checks.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "methods",
+            "citations",
+            "check"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "major",
+            "minor"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "proposed_severity": {
+          "anyOf": [
+            {
+              "enum": [
+                "blocker",
+                "major",
+                "minor"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposed Severity"
+        },
+        "downgraded": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Downgraded"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "quote": {
+          "default": "",
+          "title": "Quote",
+          "type": "string"
+        },
+        "quote_found": {
+          "default": false,
+          "title": "Quote Found",
+          "type": "boolean"
+        },
+        "issue": {
+          "title": "Issue",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "rejected_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejected Evidence",
+          "type": "array"
+        },
+        "required_change": {
+          "title": "Required Change",
+          "type": "string"
+        },
+        "reviewer_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewer Id"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "origin",
+        "severity",
+        "issue",
+        "required_change"
+      ],
+      "title": "ReviewItem",
+      "type": "object"
+    },
+    "RigorVerdict": {
+      "properties": {
+        "item": {
+          "title": "Item",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail",
+            "unclear",
+            "not_applicable"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "downgraded": {
+          "default": false,
+          "title": "Downgraded",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "item",
+        "verdict"
+      ],
+      "title": "RigorVerdict",
+      "type": "object"
+    }
+  },
+  "description": "``papers/<ID>/reviews/round-<N>/review.json`` (schema ``schemas/papers/review-round.schema.json``).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "kind": {
+      "default": "pre_submission_self_check",
+      "enum": [
+        "pre_submission_self_check",
+        "external_review_aid"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "paper_id": {
+      "title": "Paper Id",
+      "type": "string"
+    },
+    "round": {
+      "title": "Round",
+      "type": "integer"
+    },
+    "job_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Id"
+    },
+    "external": {
+      "default": false,
+      "title": "External",
+      "type": "boolean"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "pdf_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pdf Sha256"
+    },
+    "sources_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sources Sha256"
+    },
+    "reviewers": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Reviewers",
+      "type": "object"
+    },
+    "hidden_text": {
+      "additionalProperties": true,
+      "title": "Hidden Text",
+      "type": "object"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/ReviewItem"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "checklist": {
+      "items": {
+        "$ref": "#/$defs/RigorVerdict"
+      },
+      "title": "Checklist",
+      "type": "array"
+    },
+    "stats": {
+      "additionalProperties": true,
+      "title": "Stats",
+      "type": "object"
+    },
+    "dropped": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Dropped",
+      "type": "array"
+    }
+  },
+  "required": [
+    "paper_id",
+    "round"
+  ],
+  "title": "Orange review round (papers/<ID>/reviews/round-<N>/review.json, a pre-submission self-check)",
+  "type": "object"
+}

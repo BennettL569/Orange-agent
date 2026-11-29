@@ -68,7 +68,9 @@ GATES: tuple[Gate, ...] = (
     Gate(
         "score-stability", "max_model_std_F", "<=", 0.7, "F 的标准差 ≤ 0.7（每个点，换模型）", needs_llm=True
     ),
-    Gate("provenance", "unsourced_numbers", "<=", 0.0, "没有来源的数字个数 = 0", needs_llm=True),
+    # rule-based: what a section may contain is decided by the writing job's deterministic checks
+    # (lint-numbers against the ledger), not by the model, so the gate is enforced under demo too
+    Gate("provenance", "unsourced_numbers", "<=", 0.0, "没有来源的数字个数 = 0", needs_llm=False),
 )
 #: venue-tier is "先只记录基线" (baseline only) in the plan: no gate, not in gold set v0.
 

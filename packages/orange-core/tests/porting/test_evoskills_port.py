@@ -31,8 +31,10 @@ PORTED = {
     "rebuttal-planning": ("reviewing", "skills/paper-rebuttal"),
 }
 SEEDS = {"novelty-check", "research-point-card", "venue-fit-review", "academic-glossary-zh-en"}
-#: Skills that depend on M1b pieces (contract, runner, ledger, \\ov{}, lint-numbers): kept out of the
-#: model's catalog until M1b (``disable-model-invocation: true``); a person can still open them.
+#: Skills that name M1b pieces (contract, runner, ledger, \\ov{}, lint-numbers) and stay out of the
+#: model's catalog (``disable-model-invocation: true``); a person can still open them. paper-drafting
+#: stays out after M1b on purpose: models draft papers only inside the writing job (its prompts carry
+#: the rules, its checks decide what is saved).
 HELD_BACK_UNTIL_M1B = {"experiment-stages", "paper-drafting"}
 #: Files copied from AI-Scientist-v3 into a skill (the wheel ships content/, not schemas/ or third_party/)
 AISV3 = REPO / "third_party" / "AI-Scientist-v3"

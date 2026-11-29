@@ -1,0 +1,1339 @@
+# Paper writing, part 1: data model, files, gates, build security
+
+Plan references: §5.1 (`papers/`, `references/`, file authority), §5.10 (evidence ledger,
+`orange-values.tex`, `orange lint-numbers`), §5.11 (writing flow, citation gate, figures, AI-use
+ledger), §5.12 (review loop), §5.13 (`paper_language`), §5.14 (provenance eval), §5.17 (security
+baseline), D10 (LaTeX first, TeX engine order), D11b (M1 reviewers), D11c (AI-use disclosure; Orange
+and LLMs are never authors; no generated research images).
+
+## 0. Scope
+
+This part is the **deterministic** writing infrastructure: no language model is called anywhere in
+it. Part 2 (after it) is the durable writing job that drafts papers on top of it; part 3 (at the end
+of this file) is the review stage: the pre-submission self-check, revisions and the review of someone
+else's manuscript. Paper projects, `paper.toml`, the `papers` slice and its state machine, `orange-values.tex` from
+the ledger, `lint-numbers`, the citation gate, templates, the LaTeX sanitizer, the safe TeX build,
+the AI-use ledger with the disclosure statement, figure provenance, the submittable gates, REST
+routes and CLI commands. The durable writing job (outline → sections → build-and-fix loop, B2) and
+the reviewers (D11b) build on the service methods `propose_outline`, `write_section` (with an
+optional AI-use entry), `record_ai_use`, `start_review` and `finish_review` (§2).
+
+User decision (2026-11): **no experiment executor**. Papers draw numbers only from the evidence
+ledger (runs imported with `orange run import`, `docs/dev/COMPUTE.md`), and paper types without
+experiments (survey, theory, position) are first-class. The citation gate is the same for every type.
+
+```
+orange_core.papers
+  .model      PaperToml (paper.toml), PaperAuthor, ValueFormat, Paper (projected), ai_author_reason
+  .states     PaperStatus, PaperAction, plan_transition (pure)
+  .events     slice "papers"
+  .service    PaperService: create, read_toml (+ sync), values, lint_numbers, cite_check, build, gates,
+              mark, propose_outline, write_section, record_ai_use, start_review, finish_review,
+              detail, pdf_path; read-only views for clients: sections, section_source, ai_use_view,
+              build_log; save_outline (the user's edit before confirming)
+  .scaffold   new paper files (paper.toml, outline.md, sections) in the paper's language
+  .values     orange-values.tex / values.json
+  .lint       lint-numbers
+  .cite       citation gate, [@key] conversion, library.bib
+  .texscan    TeX source scanner: control words, comments / verbatim text / URL arguments, code view
+  .sanitize   LaTeX source sanitizer (strict mode for sections, template mode for templates)
+  .templates  template discovery (project / user / built-in), bibliography fallbacks
+  .figures    figure provenance (.provenance.json)
+  .aiuse      ai-use.jsonl, disclosure statement
+  .build      prepare → materialize → compile; main.tex rendering
+  .engine     TeX engine discovery (D10 order), argv, environment, limits, run
+  .recorder   the recorder check: what TeX read and wrote, every pass (._texpass runs each pass)
+  .texlog     .log / .blg parsing
+content/templates/article-en, article-zh-cn       built-in templates (Apache-2.0, written for Orange)
+orange_server.routes.papers                       REST
+orange_cli.commands.papers                        orange paper new|list|show|values|lint-numbers|
+                                                  cite-check|build|mark, orange lint-numbers
+```
+
+## 1. Files and file authority
+
+```
+papers/W0001-neurips/          <ID>-<venue slug> (venue/neurips → neurips); papers/<ID>/ without a venue
+  paper.toml                   manifest                                   user-editable (validated on every read)
+  outline.md                   outline (confirmed by the user)            user-editable
+  sections/<name>.tex          section text                               user-editable
+  figures/<file>               figures, each with <file>.provenance.json  produced by code (§7)
+  ai-use.jsonl                 AI-use ledger                              append-only, written by Orange
+  main.tex                     from the template                          GENERATED (header)
+  orange-values.tex            ledger values                              GENERATED (header)
+  values.json                  the same values for tools                  GENERATED ("generated_by")
+  library.bib                  exactly the cited verified entries         GENERATED (header)
+  disclosure.tex               AI-use statement macros                    GENERATED (header)
+  submission/ai-disclosure.txt plain statement for forms / cover letters  GENERATED (plain text to paste)
+  reviews/round-<N>/           one pre-submission self-check round (part 3) written by Orange (review.json,
+                               review.md, visible-text.txt, hidden-text.json, response.json / .md)
+  reports/<job>.md             reports of the writing and review jobs     written by Orange
+  build/                       build folder, rebuilt from scratch          git-ignored (papers/*/build/)
+```
+
+Generated files are rewritten whenever Orange regenerates them and only when their content changed
+(the plan's rule: hand edits of generated files are overwritten). `papers/*/build/` is in the
+default `.gitignore` of new workspaces and is added to older ones when a paper is created.
+
+**Ids.** Display ids with their own prefix, default `W` (`W0001`), allocated by the foundation
+counters from `paper.created`. A paper may use another prefix (`--prefix TH` → `TH0001`): 1–3
+upper-case letters that no other entity kind uses (not `P Q A J X E R`). `w1`, `W1` and `W0001` are
+the same paper.
+
+**`paper.toml`** (`PaperToml`, `schema_version = 1`, unknown keys are refused so typos are caught):
+
+| Key | Meaning |
+|---|---|
+| `id`, `title` | paper id (must match the folder's paper), title |
+| `type` | `empirical` \| `survey` \| `theory` \| `position` (decides the default sections) |
+| `paper_language` | `en` \| `zh-CN` (`zh`, `zh_CN`, `zh-Hans` normalize to `zh-CN`); default: the project's `locale.paper_language` |
+| `venue` | target venue or tier profile id (its `ai_policy` decides the disclosure; its `template` may name a template id) |
+| `template` | template id (resolved at creation: explicit, else the venue's template when it is a known id supporting the language, else `article-en` / `article-zh-cn`) |
+| `points`, `experiments`, `runs` | research points, experiments and runs the paper uses (§3) |
+| `authors` | `[{name, affiliation?, email?, orcid?, corresponding?}]` — humans only (below) |
+| `keywords`, `sections`, `appendix` | keywords; section names in reading order (`sections/<name>.tex`; `abstract` goes into the abstract, `acknowledgements` before the references); appendix sections |
+| `[values."<key>"]` | `precision`, `unit`, `scale` of one value key (§3) |
+| `[review] max_rounds` | review rounds of one review job: the revise → re-review loop stops after this many (default 2; `orange paper review --rounds` overrides it per job; part 3) |
+| `[disclosure] statement` | the authors' own AI-use statement (plain text, typeset as written; §7) |
+
+`read_toml` validates on every operation (`papers.config_invalid` with `details.errors`); when the
+file's SHA-256 differs from the last recorded one, a `paper.updated` event records the changed keys
+(the `config.changed` pattern). GET routes read without recording.
+
+**Authors.** Orange and language models can never be authors (D11c). `ai_author_reason` refuses
+model references (`anthropic:claude-…`), names of AI systems as a whole name (`Orange`, `ChatGPT`,
+`Claude`, `Gemini`, `通义千问`, `豆包` …), names containing AI words (`AI`, `LLM`, `agent`,
+`assistant`, `bot`, `model`, `大模型`, `助手` …), "Orange" together with such a word, a model family
+followed by a tier or product word (`Claude Sonnet`, `Gemini Pro`, `Qwen Max`, `Mistral Large`,
+`Llama Team`, `Grok Beta` …), and names with digits (`GPT-4o`, `Qwen2.5`). People whose names merely
+contain a model's word pass (`Claude Shannon`, `Hannah Orange`, `Max Claude` — the tier word comes
+first). Enforced at creation (`papers.ai_author_forbidden`, 422) and on every
+read of `paper.toml`. Author data stays on this computer: it is typeset into the PDF, never sent.
+
+## 2. Slice `papers` and the state machine
+
+| Event | Data |
+|---|---|
+| `paper.created` | `display_id, dir, title, type, paper_language, venue, template, points, experiments, runs, authors (count), toml_sha256` |
+| `paper.updated` | the same metadata + `changed`, `toml_sha256` |
+| `paper.outline_proposed` / `paper.outline_confirmed` | `sha256` of `outline.md` |
+| `paper.section_written` | `section, sha256`; from the writing job also `job_id`, `needed_references` (`[{description, reason}]`) |
+| `paper.built` | `ok, stage, engine, program, template, bibliography, errors, warnings, pages, pdf, pdf_sha256, sources_sha256, duration_ms, undefined_citations, undefined_references, issues` (the first 20 errors, then the first 20 warnings: `{severity, stage, code, file?, line?, column?, key?, token?, detail?, message?}`, text fields shortened; `errors` / `warnings` stay the full counts; projected as `last_build.issues`) |
+| `paper.linted` / `paper.cite_checked` | summary counts (recorded only when they differ from the last one) |
+| `paper.review_started` | `round, job_id?` (part 3) |
+| `paper.reviewed` | `round, job_id?`, and either `aborted: true` (the job stopped while reviewing) or `blockers, majors, minors, open_blockers, dropped, downgraded, hidden_pieces, sources_sha256, pdf_sha256, path` |
+| `paper.review_accepted` | `round, items, reason` — the user accepts open blockers of the latest round; round `0` before any round: the self-check is waived |
+| `paper.ai_use_recorded` | `entry_id, target, ref, action, model` |
+| `paper.status_changed` | `from, to, action, status_before?, status_before_cancel?, sources_sha256?, reason?` |
+
+Every event except `paper.ai_use_recorded` also appends an entry to `Paper.history`, the paper's
+timeline (`{seq, ts, type, actor: {kind, id}, data}`, `type` without `paper.`, `data` a small summary
+per type: status changes `from, to, action, reason?`; builds `ok, stage, errors, warnings, pages`;
+sections `section, job_id?`; review rounds `round, blockers, majors, minors, aborted?` …), capped at the
+newest 300 entries (`HISTORY_KEPT`; the event log keeps everything). It is a pure function of the log,
+like the rest of the slice.
+
+Status changes come only from `paper.status_changed`, planned by `plan_transition` (pure, exhaustively
+tested in `test_paper_states.py`):
+
+```
+draft | outline_pending | outline_confirmed --propose_outline--> outline_pending
+draft | outline_pending      --confirm_outline-->  outline_confirmed   (user only; outline.md neither empty nor the scaffold)
+outline_confirmed | drafting | built --write_section--> drafting
+revising | submittable       --write_section-->    revising
+outline_confirmed | drafting | built --build (ok)-> built
+draft | outline_pending | reviewing | revising | submittable --build--> unchanged
+built | revising             --start_review-->     reviewing   (rounds left in the job: part 3)
+reviewing                    --finish_review-->    revising
+built | revising             --mark_submittable--> submittable (every gate of §8 passes)
+submittable                  --reopen-->           revising
+<active>                     --cancel-->           cancelled   (status_before kept)
+cancelled                    --resume-->           status_before
+<any but archived>           --archive-->          archived    (status_before kept)
+archived                     --restore-->          status_before
+```
+
+User actions (`POST …/papers/{pid}/mark`, `orange paper mark`): `confirm_outline`,
+`mark_submittable`, `reopen`, `cancel`, `resume`, `archive`, `restore`. The others belong to the
+writing job and the reviewers. A cancelled or archived paper cannot be built or written.
+`confirm_outline` refuses an empty `outline.md` and the untouched scaffold of `create` (reason
+`no_outline`): confirming the scaffold would let the writing job skip the outliner and draft every
+section from empty plans. The scaffold is recognised by comparing the file with `scaffold.outline_md`
+of the current `paper.toml` (line ends and surrounding blank lines ignored); a scaffold whose
+`paper.toml` changed since (another title, other sections) is no longer recognised.
+`PaperService.outline_view` reports `scaffold` and, for a cancelled or archived paper, `confirmed`
+from the status it had before (`status_before`, `status_before_cancel`).
+
+Archiving a cancelled paper keeps the status before the cancellation (`status_before_cancel`), so
+`cancel` → `archive` → `restore` → `resume` returns to it (`restore` puts it into the event's
+`status_before`). `mark_submittable` records `sources_sha256` of the sources that passed the gates
+(`Paper.submitted_sources_sha256`); a build of a submittable paper whose sources differ records
+`submittable → revising` (action `reopen`, reason `sources_changed`, actor system), and
+`detail()` / `orange paper show` list the gates a submittable paper fails now (`failing_gates`). Snapshot
+triggers (`snapshots.py`): `paper.created`, a successful `paper.built`, `paper.status_changed`.
+
+## 3. `orange-values.tex`
+
+**Which ledger entries.** Runs *linked* to the paper — runs of its `points`, of its `experiments`,
+and runs listed in `runs` — and of those: runs marked `for_paper`; an unmarked run only when
+`paper.toml` lists it in `runs` (the author chose it explicitly); a **void run never**, even when
+listed (a void run cannot be listed at creation: `run.not_citable`). Entries of imports that never
+committed are ignored (`ExperimentService.ledger`). `values.json` lists the excluded runs with the
+reason (`void`, `not_marked`, `not_found`); the build warns about listed void / unknown runs.
+
+**Keys** are stable and TeX-safe (`[A-Za-z0-9.-]`): `<run>.<metric>[.<split>][.s<seed>]`, e.g.
+`R0003.bleu.test.s7`. Metric and split are slugged (lower-case `a-z0-9` runs joined by `-`; a name
+without such characters, e.g. Chinese, becomes `m` + 8 hex digits of its SHA-256). Entries of one run
+that slug to the same key get `-2`, `-3` … in ledger order; the ledger is append-only, so a key never
+moves to another entry (`test_keys_stay_stable_when_the_ledger_grows`).
+
+**Formatting is stored with the key** in `paper.toml` `[values."<key>"]`: `precision` (decimal
+places), `unit` (`""` hides the ledger unit), `scale` (e.g. `100` with unit `%`). Defaults: integers
+as integers; other values rounded half-even to at most 4 decimals with trailing zeros dropped; values
+below 0.001 in scientific notation with 3 significant digits; negative numbers with a math minus; `%`
+directly after the number, other units after a thin space.
+
+**Macros.** `\ov{key}` prints number and unit, `\ovn{key}` the number only; both are robust and stop
+the build with `Package orange-values Error: Unknown value key` (with `-halt-on-error`), parsed as
+`unknown_value_key`. The build checks the keys statically first (stage `prepare`, with file and
+line). `\orangeraw{…}` prints numbers the author asserts by hand; `lint-numbers` lists them.
+`\newcommand` first: a class or package that already defines one of these names stops the build.
+Both files are a pure function of the ledger, the marks and `paper.toml`; regenerating without a
+change writes nothing.
+
+## 4. `lint-numbers`
+
+Scans the body — every section file and every `.tex` file it `\input`s, exactly the texts the
+sanitizer checked — with comments stripped (a `%` inside `\verb`, a verbatim environment or a URL
+argument is no comment, as for TeX: `texscan.strip_comments`), and reports every number not written
+as `\ov{}` / `\ovn{}`, with file, line, column, the number, the context (`text`, `math`, `listing`)
+and a suggestion (a key whose value prints as that number, if any). Non-zero exit in the CLI; the
+`lint_numbers` gate blocks `submittable`. Every build runs it before the compile (plan §5.10) and
+reports the findings as `unsourced_number` warnings (stage `prepare`, with file, line, column, the
+number as `token`, the suggestion as `key`, the context as `detail`); they do not stop a build.
+
+Never scanned: arguments of `\ov`, `\ovn`, `\orangeraw` (listed as `raw`), `[@…]` citations (the
+gate allows only a page or part as locator, §5), `\ref`-family and `\label`, link targets that look
+like URLs (`\url`, `\nolinkurl`, `\path`, the target of `\href`: a scheme, `www.` or `#`; anything
+else there is printed text and scanned), `\input` / `\include` / `\includegraphics` (with options),
+`\todo`, the counter name of `\setcounter` / `\addtocounter`, the name and argument count of
+`\newcommand` & co., macro parameters (`#1`, `##2`), layout arguments (`\hspace`, `\vspace`,
+`\setlength`, `\resizebox`, `\scalebox`, `\rule`, `\multicolumn` / `\multirow` spans, `\cmidrule` /
+`\cline` ranges, `\\[…]`, colour specifications, `\renewcommand{\arraystretch}{…}`), column
+specifications of `tabular` / `array`, float placements, dimensions after spacing commands and length
+registers (`\kern2pt`, `\parindent=0pt`), penalties, the `comment` environment.
+
+Scanned because they are printed: `\item[…]` labels, the value of `\setcounter` / `\addtocounter`
+(a typed number becomes `\theacc`), the default value of an optional argument (`\newcommand\x[1][95.3]`),
+the optional arguments of `\footnote` / `\footnotemark` / `\footnotetext`, and `\tag{…}`, where
+integers are exempt (equation numbers) and every other number is reported.
+
+**Text mode** exemptions: years (four digits 1900–2099; also `1990s`, `2019年`); hand-typed
+cross-references right after Section / Sec. / § / Chapter / Appendix / Figure / Fig. / Table / Tab. /
+Equation / Eq. / Algorithm / Line / Theorem / Lemma / Corollary / Proposition / Definition / Remark /
+Example / Assumption / Step / Part / Item / Listing / Case / Stage / Phase / Row / Column / Page (and
+plurals, lower case) — the word must start a word: "baseline 72.4", "notable 12.3", "online 95.2"
+are reported —, 图 / 表 / 式 / 公式 / 定理 / 引理 / 推论 / 命题 / 定义 / 算法 / 附录 / 步骤 / 章 / 节 —
+a one-character word must not end a compound: after another CJK character only 如 见 由 从 在 于 和 与
+及 或 、 参 据 按 依 照 至 附 子 即 详 另 同 各 该 此 其 对 比 自 may precede it, so "代表 95.3" and "方式 7" are
+reported —, ordinals after 第 (a number with a thousands separator is never a reference). Further
+numbers of the same list are exempt only when they are plain integers joined by `,` `and` `or` `&`
+`--` `–` `-` `to` `、` `，` `和` `与` `及` `至` `或`, and after a comma only when the reference word is
+plural or the number is followed by a list continuation (another joiner, `)`, `.`, `;`, `:`, the end,
+所示, 中): `Sections 3 and 4`, `Figures 2, 3`, `Figure 3, 4 and 5`, `图 2、3` pass; "Table 2, 81.3 of
+the samples", "In Figure 3, 72 percent" and "Sections 2.1 and 2.2" (dotted numbers never continue a
+list; write `\ref`) are reported;
+names (a number glued to a preceding Latin letter — `ResNet50`, `F1`, `L2` —, joined to a word by a
+hyphen — `GPT-4`, `COVID-19` —, ordinal or dimension suffixes `1st`, `3D`); enumeration labels
+`(1)`…`(20)`. Everything else is reported, also numbers glued to a unit or factor (`10x`, `5k`,
+`3GB`), percentages, hand-typed numeric citations (`[12]`) and numbers in code listings
+(`verbatim`, `lstlisting`, `minted`, `\verb`).
+
+**Math mode** (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`, `equation`, `align`, `gather`, `multline`, `flalign`,
+`alignat`, `eqnarray`, `math`, `displaymath`; `\ensuremath{}`) closes the loophole of results typed
+as formulas: only **integers 0–10** and **integers inside sub- and superscripts** (`x_{12}`, `2^{16}`,
+`10^{-3}`) are exempt; every decimal and every larger integer is reported (`$\gamma = 0.99$` →
+`\orangeraw{0.99}` or a ledger value). `\text{…}` / `\mbox{…}` inside math is text mode again.
+
+**Strict mode** (`lint_text(..., strict=True)`, used only by the writing job on text a model wrote,
+part 2 §3). The exemptions above were made for the author's own text; a model told (or tricked) to hide
+a result must not be able to use them. In strict mode a *decimal* never gets the name, suffix or
+cross-reference exemption ("Step 44.4", "x55.5", "GPT-95.3", "Footnote 95.3", "Section 3.2" are
+reported — the model writes `\ref`); the argument of `\todo{…}` is scanned (its optional argument is not
+printed); the optional argument of `itemize` / `enumerate` / `description` and the `@{…}` / `!{…}` /
+`>{…}` / `<{…}` parts of column specifications (`tabular`, `array`, `\multicolumn` …) are scanned; numeric
+characters outside ASCII that the number pattern does not read (`⁹⁵`, `₉`, `½`, `①`, `Ⅸ`) are reported; a
+printed URL (`\url`, `\nolinkurl`, `\path`) with a digit is reported as a whole; and an exempt number
+that prints **glued** to another digit, to a `.` and a digit, or to a printed value (`\ov`, `\ovn`, the
+`\ref` family) is reported, as is a `\ref` / `\ov` right after another one: `$9 5$`, `$9$.$5$`,
+`$9{}5$`, `${9}{5}$`, `Table 95.\ref{x}`, `\ov{a}2019`, `\ref{a}.\ref{b}`. Glue is braces (but `}{`
+between two arguments of a command such as `\frac{1}{2}` is not), `$`, `\(` `\)`, thin spaces, font
+switches (`\mathrm` …) and, in math, white space; `,` joins in text without a space and in math only as
+`{,}`. Commands that compute or print numbers from TeX state are refused before the lint runs
+(`lint.NUMBER_COMMANDS`, part 2 §3).
+
+Known limits (documented, tested): a 4-digit integer 1900–2099 in text counts as a year ("batch size
+2048"); `\orangeraw{}` is an escape hatch the author (or a model) can use — the lint lists every raw
+number, the methods reviewer gets each one to check and Orange lists each as a self-check item (part 3); numbers spelled as words are not detected; `\verb`
+content is taken as code (and reported as `listing`); a hand-typed list of dotted references after a
+comma is reported. A bare `%` is a TeX comment: "95%" hides the rest of the line from TeX and from
+the lint alike.
+
+## 5. Citation gate and templates
+
+Section text cites **only** as `[@citekey]`: one key, several (`[@a; @b]` or `[@a, @b]`), or one key
+with a locator. A locator is a label and one page or part, or a range of them — `p.`/`pp.`/`page`
+with integers or roman numerals (`[@a, p. 12]`, `[@a, pp. 3–5]`), `sec.`, `§`, `ch.`, `fig.`, `tab.`,
+`eq.`, `thm.`, `lem.`, `prop.`, `cor.`, `def.`, `alg.`, `app.`, `line`, `vol.`, `no.` … with a part number
+such as `3`, `3.2`, `A.1`, `IV` (`[@a, sec. 3.2]`), `第 3 页`, `第 2 章`, `第 4.1 节` —, nothing else
+(`cite.locator_ok`): `[@a, accuracy of 95.3 on test]` is malformed, so no result hides in a locator.
+The gate runs on the code view of the body (`texscan.code_view`: comments, verbatim text and URL
+arguments left out, so a `[@key]` or `\cite` in a code listing is printed, not checked) and resolves
+every key against `references/library.json` (`Library.list()`):
+
+| Finding | Severity |
+|---|---|
+| `unknown_citekey`, `unverified_citekey`, `retracted_citekey` | error |
+| `retraction_unknown` (no DOI / unknown DOI / `retraction_unchecked` issue), `expression_of_concern` | warning (shown to the user) |
+| `raw_cite_command`: every control word whose case-folded name contains `cite` (`\cite`, `\citep`, `\Citealp`, `\citetalias`, `\cites`, `\textcites`, `\volcite`, `\nocite` …), `bibliograph` or `bibresource` (`\bibliography`, `\nobibliography`, `\addbibresource` …), `\bibitem`, `\bibentry`, and `thebibliography`: they would bypass the gate | error |
+| `malformed_citation` (`[@]`, `[@ x]`, unclosed, a locator with several keys) | error |
+| `todo` (`\todo{}`; a missing citation is written as a `\todo` while drafting) | allowed in builds; blocks `submittable` |
+
+Errors stop a build (stage `citations`); warnings do not. Citations or `\ref`s TeX could not resolve
+in the last successful build (`[?]` / `??` in the PDF: `undefined_citation` / `undefined_reference`
+log warnings, counted in `paper.built`) block `submittable` (§8). `convert_citations` rewrites each span into
+the template's cite command at the same offsets (`[@a, p. 12]` → `\citep[p.~12]{a}`), so line numbers
+of the build copy are those of the source. `library.bib` holds exactly the cited, citable entries,
+sorted by key; its header contains no `@` (BibTeX starts an entry at every `@`, also in comments).
+`orange paper cite-check` writes it too.
+
+**Templates** (`content/templates/<id>/template.toml` + `main.tex` with markers; README in that
+folder). Built-in: `article-en` (pdfLaTeX, natbib + BibTeX `plainnat`, `\citep`) and `article-zh-cn`
+(XeLaTeX + `ctexart`; GB/T 7714-2015 via `biblatex-gb7714-2015` with biber; fallbacks: the `gbt7714`
+BibTeX package `gbt7714-numerical`, then `unsrtnat`, numeric but not GB/T 7714). A setup is used
+when its program exists **and runs** and its `requires` files are found by `kpsewhich`; otherwise the
+next fallback, with the build warning `bibliography_fallback`. `template.toml` `environments = [...]`
+lists body environments the template's class or packages define (`acks`, `lstlisting` …): section
+text may use them in addition to the built-in list (§6). (On the development Mac, biber 2.20 of
+TeX Live 2026 is installed but cannot start — its self-extraction fails at `lipo` on macOS 27 —, so
+`biber --version` is probed and the Chinese template falls back to `gbt7714`.) Layers: project
+`.orange/templates/<id>/` > user `~/.orange/templates/<id>/` > built-in. A venue's official class goes
+into a user or project template; no third-party style file is bundled. A profile's `template` that
+is a URL is informational only. Templates are checked in *template mode* (§6).
+
+`main.tex` is rendered from the markers: `@@ORANGE_PREAMBLE@@` (values, disclosure macros, a `\todo`
+macro — no `todonotes`, which would load TikZ —, the bibliography package before `hyperref`),
+title and authors (LaTeX-escaped from `paper.toml`), abstract, keywords, body (`\input` of the listed
+sections), back matter (acknowledgements, the AI-use statement, references, appendix). Without
+citations no bibliography is set up.
+
+## 6. Build and build security
+
+`PaperService.build(pid, engine="auto", timeout_s=180)` — synchronous; the durable job comes in B2:
+
+1. `prepare` (no writes, no TeX): read `paper.toml`, collect values, run the sanitizer over every
+   body file, the citation gate, lint-numbers (unknown `\ov` keys are errors, unsourced numbers
+   warnings), figure provenance, the disclosure, render `main.tex`, fingerprint the inputs
+   (`sources_sha256`: paper.toml, body files, figures and their provenance, generated values / bib /
+   disclosure, template id, version, layer and main text). Every body file is read **once**, by the
+   sanitizer (`SanitizeReport.texts`); the gate, the lint, the fingerprint and `build/` use exactly
+   those texts, and each figure is read once (its provenance hash, the fingerprint and the copy in
+   `build/` see the same bytes): no time-of-check / time-of-use gap. `build()` prepares twice (the
+   second time with the engine, for the bibliography fallbacks) and checks the second result again.
+2. Any error → the build stops before TeX (`stage`: `prepare`, `sanitize`, `citations`, `figures`);
+   generated files are still written, `build/` is not touched. Recorded as `paper.built` `ok: false`.
+3. Engine discovery (D10 order), then `materialize`: generated files into the paper folder (only
+   when changed), a fresh `build/` (refused if it is a link: `papers.build_dir_invalid`) with the
+   converted sections, inputs, figures and template files.
+4. `compile_build`: run, check the recorder files of every pass (below), parse `main.log` /
+   `main.blg`, map build paths back to the paper's files. `ok` needs exit 0, no timeout, a PDF, no
+   parsed error and no recorder violation. A per-paper lock refuses a parallel build
+   (`papers.build_running`, 409). `GET …/pdf` serves `build/main.pdf` only when its SHA-256 is the
+   one of the last successful build (a running build rewrites `build/`).
+
+**Engines** (`engine.py`). System TeX Live first (`latexmk` and the template's engine; without
+`latexmk` the engine and BibTeX / biber are run directly, a BibTeX warning exit does not stop the
+passes), searched on `PATH` and in `/Library/TeX/texbin`, `/usr/local/texlive/<year>/bin/*`. Then a
+pinned TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic`;
+used only when `docker version` answers and the image is already present — Orange never pulls it;
+the digest is reported). Then Tectonic (`-X compile --untrusted --only-cached`; BibTeX templates
+only). None → `papers.tex_not_found` (424, `details.tried`). The Docker and Tectonic paths are built
+and unit-tested (argv), not exercised against a real image or binary here. **Tectonic builds are
+refused** (`inputs_unverified`, stage `compile`, before TeX runs): Tectonic writes no recorder file
+and runs without a sandbox, so nothing would confine or check what it reads (below). It is still
+discovered (D10 order) so that the refusal says why; it can be enabled once it runs under an OS
+sandbox.
+
+**Every run:** `latexmk -norc` (no `latexmkrc` — they are Perl code — from the system, the user or the
+build folder), `-interaction=nonstopmode -halt-on-error -file-line-error -no-shell-escape -recorder`,
+each TeX pass run through `python -I -S _texpass.py <engine> %O %S` (`-pdflatex=` / `-xelatex=` /
+`-lualatex=`; standard library only) so that the recorder file of every pass is kept — without
+latexmk (or when a path contains `%`, which latexmk would read as a placeholder) Orange runs the
+passes itself with `-recorder` and keeps each `main.fls`; a clean
+environment (`PATH` with the TeX binaries, `HOME`, `TMPDIR`, locale, user; never Orange's secrets,
+`TEXINPUTS` or `TEXMFOUTPUT`); kpathsea `shell_escape=f` (also disables the restricted command
+list), `openout_any=p` (no writes outside the build folder, no dot files; tested), `openin_any=p`,
+`max_print_line=1000`; POSIX limits via `/bin/sh -c 'ulimit -f … ; ulimit -t …; exec "$@"'` (file size
+512 MiB — 1 GiB where the shell counts 1 KiB blocks —, 900 CPU seconds); a wall-clock timeout
+(10–1800 s, default 180) that kills the process group (and `docker kill`s a container); stdout /
+stderr go to `build/orange-build.{out,err}` and only their last 64 KiB are read back; logs are read up
+to 16 MiB. Docker: `--network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt
+no-new-privileges --pids-limit 512 --memory 2g`, the host uid / gid, only `build/` mounted.
+
+**Finding: `openin_any` is a no-op since TeX Live 2026.** `texmf.cnf` of TL 2026: "as of 2026,
+openin_any no longer has any effect; the underlying kpse_in_name_ok and related functions always
+return true". Verified on this machine: with `openin_any=p`, `\input{/etc/hosts}` and
+`\input{../x.tex}` are read. TeX can therefore read any file the user can read — `~/.orange/server.json`
+with the server token, SSH keys — and typeset it into a PDF that may be shared, or into log messages
+that the writing job (B2) would pass to a model. Two barriers stand against that: the sanitizer, which
+refuses section text that could reach files or build commands from strings, and the recorder check,
+which does not depend on how the source looks.
+
+**Recorder check** (`recorder.py`). TeX's recorder file lists every file a pass opened (`INPUT`) and
+wrote (`OUTPUT`); the list of every pass goes to a folder outside `build/` (TeX cannot write there
+with `openout_any=p`). A build is accepted only when every file TeX read lies inside `build/` or a TeX
+tree — `kpsewhich -expand-path=$TEXMF:$TEXMFCNF:$TEXMFROOT:$OSFONTDIR` (real paths; a tree that is the
+file-system root, the home folder or one of its parents, or that contains the paper, is dropped) — or
+a system font folder (macOS `/System/Library/Fonts`, `/System/Library/AssetsV2`, `/Library/Fonts`,
+`~/Library/Fonts`; Linux `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts`,
+`~/.local/share/fonts`), never the paper folder outside `build/`; and every file it wrote lies inside
+`build/` and is no `.tex`, `.fls`, `.bib`, `.bbl`, `.sty`, `.cls`, `.cfg`, `.def`, `.fd`, `.lua` … (a
+document must not rewrite the input of its next pass, e.g. `orange-values.tex`). Each pass counts: a
+file read only in the first pass and carried on through `.aux` is gone from the last `main.fls`
+(`test_the_recorder_file_of_every_pass_is_kept`). A violation (`read_outside_build`,
+`write_outside_build`; `recorder_missing` when a PDF exists but no recorder file) fails the build at
+stage `compile` with only those findings — no log messages, which could quote what was read — and
+deletes `build/` (PDF, `.aux`, `.toc`, log). Reported paths shorten the home folder to `~` (no user
+name in a message that may reach a model). It is a check after the fact: a document able to open
+files for writing could forge the list, which is why writes are refused by the sanitizer and
+confined to `build/` by `openout_any=p`. Docker builds are confined by the container instead (only
+`build/` is mounted) and are not checked. An OS sandbox for local TeX (sandbox-exec, bubblewrap,
+Landlock) would make the barrier preventive; it is not built (open item).
+
+**Sanitizer, strict mode** (`sanitize.py`; section files and every file they `\input`; refusals stop the
+build at stage `sanitize`). Names are read as TeX reads them in the document body: letters only, `@`
+is not a letter (`\gdef@x` is `\gdef` followed by `@x`). Refused:
+
+* control words that read or write files, run code or reach PDF / engine internals (`\write`,
+  `\immediate`, `\openout`, `\openin`, `\read`, `\readline`, `\directlua`, `\latelua`, `\special`,
+  `\font`, `\ShellEscape` …); **any** control word whose name contains `input`, `include`, `file`,
+  `write`, `openin`, `openout`, `shell`, `lua`, `special`, `csname`, `catcode` (and the other code
+  tables), `import`, `catchfile`, `verbatimout`, `string`, `detokenize`, `meaning`, `escape`, `uchar`,
+  `scant`, or that starts with `pdf`, `XeTeX` or `every` (so commands of packages and engine primitives
+  not listed are caught: `\lstinputlisting`, `\verbatiminput`, `\includepdf`, `\CatchFileDef`,
+  `\pdfunescapehex`, `\pdfmatch`, `\XeTeXpicfile`, `\everypar`, `\csstring`; allowed exceptions:
+  `\input`, `\include`, `\includegraphics` with a safe path, `\LuaTeX`, `\LuaLaTeX`, `\XeTeX`,
+  `\XeLaTeX`, `\specialrule`, `\texorpdfstring`);
+* everything that changes how TeX reads input or builds names or text that TeX reads again:
+  `\catcode` and the other code tables, `^^` notation (`^^5c` is a backslash), `\csname`,
+  `\ifcsname`, `\UseName`, `\csuse`/`\csdef`…, `\scantokens`, `\endlinechar`, `\makeatletter`,
+  `\ExplSyntaxOn`, `\NewCommandCopy` …; `\string`, `\detokenize`, `\meaning`, `\pdfunescapehex`,
+  `\Uchar`, `\Ucharcat` (they spell a backslash, and the text goes to `.aux` / `.toc` / `.lof`, which
+  TeX reads back with `@` as a letter: `\string\i nput` becomes `\input`); `\addtocontents`,
+  `\addcontentsline`; `\lowercase`, `\uppercase`; `\pagenumbering`, `\fontencoding`, `\usefont`; and
+  every control sequence with `@`, also `\@` itself (`\@` followed by letters is a new name once
+  `.aux` is read back);
+* TeX primitive definitions (`\def`, `\gdef`, `\edef`, `\xdef`, `\let`, `\futurelet`, `\global`,
+  `\chardef` …); preamble, package and font commands (`\usepackage`, `\RequirePackage`,
+  `\documentclass`, `\setmainfont`, `\fontspec` …); `\graphicspath`, `\DeclareGraphicsRule`; PDF forms
+  and actions (`\hypersetup`, `\Acrobatmenu`, `\TextField` …); bibliography commands; redefining with
+  `\newcommand` & co. Orange's macros (`\ov`, `\ovn`, `\orangeraw`, `\orangedisclosure`, `\todo`),
+  the commands the checks rely on (`\begin`, `\end`, `\input`, `\include`, `\includegraphics`,
+  `\href`, `\url`, `\verb`, `\label`, `\ref`, `\protect` …) or any refused name; the defined name
+  must be a literal control word (`\renewcommand{#1}` inside a macro would let `\x{\ov}` redefine
+  `\ov`);
+* **environments**: `\begin{…}` / `\end{…}` must name the environment literally (`[A-Za-z]+`,
+  optionally `*`, in braces; `environment_name_invalid` otherwise — LaTeX runs
+  `\csname <name>\endcsname`, so `\begin{input}{/etc/passwd}` is `\input{/etc/passwd}` and
+  `\begin{gdef}` is `\gdef`), and the name must be on the list `sanitize.BODY_ENVIRONMENTS` (the LaTeX
+  kernel's body environments, amsmath, common theorem-like names and common package environments —
+  one the template does not define is a TeX error, not a risk), in `template.toml` `environments`, or
+  defined in the body with `\newenvironment` / `\NewDocumentEnvironment` / `\newtheorem` (in the same
+  or an earlier body file; LaTeX itself refuses a name that already exists);
+  `\renewenvironment` & co. may change only such environments (`environment_not_allowed`).
+  `filecontents`, `luacode`, `VerbatimOut`, `thebibliography`, `document`, names containing `file`,
+  `write`, `lua`, `shell`, and names whose command or `end…` command is refused are
+  `forbidden_environment`;
+* links whose target is not braced (`\href\t{…}`, `\url|…|`), contains a control word or a macro
+  parameter (`\newcommand\x[1]{\href{#1}{…}}` would link whatever `\x{…}` gets), or is not
+  `http(s)://`, `mailto:` or `#anchor`: `\href` (its optional `[…]` is skipped), `\url`, the
+  four-argument `\hyperref{url}{…}{…}{…}`, `\hyperimage`, `\hyperbaseurl` (`\href{run:…}` creates a PDF
+  launch action);
+* control characters; files over 2 MiB or not UTF-8.
+
+Paths of `\input`, `\include`, `\includegraphics` must be braced, relative, `[A-Za-z0-9_./-]`, without
+`..`, empty or hidden segments, resolve (real path, links followed) inside the paper folder and not
+in `build/`; inputs are `.tex` and are checked recursively (depth ≤ 8, cycles skipped); figures are
+`.pdf`/`.png`/`.jpg`/`.jpeg` (no `.eps`: its conversion needs a shell) from the paper folder or, for
+`figures/<name>`, from the workspace's `results/figures/`.
+
+**What is scanned.** Refused tokens, environments, links and path syntax are checked on the **raw
+text** — comments and verbatim text included. The scanner's idea of a comment can differ from TeX's
+(for TeX a `%` inside `\verb|…|`, a verbatim environment or `\url{…}` is no comment, so
+`\verb|%|\input{/abs}` would hide the `\input` from a comment-stripping check), and a refused word in a
+comment only costs the author an edit. Only what needs files — following `\input`, finding figures,
+missing files — uses the code view (`texscan.code_view`: comments, verbatim text and URL arguments
+blanked, `%` in verbatim text and URLs not treated as a comment), so a commented-out `\input` of a
+missing file is not an error, but a commented-out `\input{/etc/passwd}` is. Control symbols are
+skipped, so `\\input` is a line break followed by the word "input".
+
+**Why a token list is not enough.** TeX writes text into `build/` (`.aux`, `.toc`, `.lof`, `.out`) and
+reads it back with `@` as a letter, so the sanitizer would have to foresee every way of spelling a
+command as text; the review found three (`\begin{input}`, `\verb|%|`, `\string\i nput` through
+`\addcontentsline`), all closed above and kept as tests (`test_review_exploits_never_reach_tex`). The
+recorder check is the barrier that does not depend on the scanner
+(`test_the_recorder_stops_reads_the_sanitizer_missed` switches the sanitizer off and the build still
+fails, with `build/` deleted). Below both: no shell escape and `openout_any=p`, verified by a real
+compile (`test_engine_blocks_shell_escape_and_writes_outside`).
+
+**Template mode** (template `main.tex` and its TeX files) is a lint, not a barrier — templates are
+code the user installs: it refuses `\write18`, `\ShellEscape`, Lua, `\openin` / `\read`, PDF file
+primitives, `\special`, and unsafe paths in `\input`, `\include`, `\includegraphics`,
+`\InputIfFileExists`, `\IfFileExists`, `\graphicspath` (codes prefixed `template_`).
+
+**Log parsing** (`texlog.py`): `file:line: message` errors (`-file-line-error`), `! …` errors with
+the line of the following `l.<n>`, `unknown_value_key`; warnings `undefined_reference`,
+`undefined_citation`, `duplicate_label`, `overfull_box`, `underfull_box`,
+`undefined_references_summary` (the file of a warning comes from TeX's `(file … )` nesting, a
+heuristic); `.blg` of biber (`ERROR -`, `WARN -`) and BibTeX (`Warning--…`, `…---line N of file F`,
+`I couldn't open …`); the page count from `Output written on …`.
+
+## 7. AI-use ledger, disclosure, figures
+
+`papers/<ID>/ai-use.jsonl` (append-only, under the paper's lock, fsynced; malformed lines skipped):
+`{schema_version, id, target: section|outline|code|figure, ref, model, prompt_id, prompt_version,
+date, action: generated|revised, script?, note?}`. `PaperService.record_ai_use` and
+`write_section(…, ai_use=…)` write it; a `paper.ai_use_recorded` event mirrors each entry.
+
+**Figures** are never produced by generative models (D11c). A `figure` ledger entry must name the
+plotting `script` the model wrote or revised (`papers.generated_figure_forbidden` otherwise): the image
+itself comes from code. Every included figure needs `<file>.provenance.json` (or
+`<stem>.provenance.json`): `{generator: code|author, script (code), ledger_entries, runs, sha256}`.
+`code` is a plotting script over the ledger (`figures.write_provenance`, the only way Orange records a
+figure; inputs from `PaperService.figure_inputs()`): it must name at least one ledger entry or run,
+and each must exist and not be void — `write_provenance` raises `papers.figure_inputs_invalid`
+(`details.reason`: `no_ledger_link`, `unknown_run`, `void_run`, `unknown_entry`) and the build refuses
+such a figure (`figure_provenance_invalid`, detail `ledger_<reason>`). `author` is an illustration the
+human author drew (no ledger link). Any other generator is refused
+(`figure_generated` when it names a generative model, else `figure_provenance_invalid`), as is a
+missing file (`figure_provenance_missing`) or a changed image (`figure_provenance_mismatch`). The
+build stops at stage `figures`.
+
+**Disclosure** (`aiuse.build_disclosure`), in the paper's language (catalog `papers.disclosure.*`):
+one sentence per model listing what it drafted or revised (sections by heading, figure plotting code,
+code, outline); a sentence naming the models that explored and assessed the research points the
+paper builds on (their `provenance.models` and reasoning reviewers); the authors' responsibility;
+"generative AI tools are not authors"; "no figure was created or altered with a generative AI model".
+It is included whenever something was recorded, the venue requires a statement
+(`ai_policy.disclosure_required`) or the authors wrote one. Orange knows only its own ledger and
+never asserts that no tool was used: with nothing recorded and a requirement, the authors' own
+statement from `paper.toml` `[disclosure] statement` is used as written (LaTeX-escaped); without one
+the statement is a `\todo{…}` asking for it (`Disclosure.needs_statement`, build warning
+`disclosure_missing`, gate `disclosure_missing`). An author statement given while something was
+recorded is added after Orange's sentences.
+
+Placement from the venue profile's new optional field `ai_policy.disclosure_placement`
+(`acknowledgements`, `methods`, `dedicated_section`, `submission_form`, `cover_letter`; empty or no
+policy → `dedicated_section`): acknowledgements → `\orangedisclosure` in the acknowledgements;
+`dedicated_section` → an unnumbered section right before the references; `methods` → the author puts
+`\orangedisclosure` into the method section (warning `disclosure_not_placed` and a gate until it is
+there; the control word counts only in the code of a body file — not in a comment or verbatim text —
+and Orange accepts it in **any** body section: it cannot tell which section is the method part of a
+survey or a position paper); `submission_form` / `cover_letter` → `submission/ai-disclosure.txt`, written whenever a
+statement is included. Built-in profiles: ICLR `dedicated_section` + `submission_form`, JCP
+(Elsevier) `dedicated_section`, NeurIPS `methods` — taken from the policy summaries already in the
+profiles (same source and review status as `ai_policy`).
+
+## 8. Gates of the submittable state
+
+`PaperService.gates(pid)` (read-only; `GET …/papers/{pid}/gates`) — `mark_submittable` is refused
+(`papers.invalid_transition`, reason `gates_failed`, `details.failing`) unless all pass:
+
+| Gate | Fails when |
+|---|---|
+| `authors` | `paper.toml` names no author |
+| `lint_numbers` | a number of the body does not come from the ledger |
+| `citations` | a citation fails the gate |
+| `todos` | a `\todo{}` is open |
+| `sources` | a body file is unsafe, a figure lacks valid provenance or a listed section is missing |
+| `disclosure_not_placed` | the venue wants the statement in the method section and it is not there |
+| `disclosure_missing` | the venue requires a statement, nothing was recorded and `paper.toml` has none |
+| `build` | there is no successful build |
+| `build_outdated` | the inputs changed since the last successful build (`sources_sha256`) |
+| `undefined_citations` / `undefined_references` | the last successful build left `[?]` / `??` in the PDF |
+| `review_missing` | no pre-submission self-check round was finished and the user did not waive it (part 3) |
+| `review_blockers` | the latest finished self-check round has blockers the user did not accept (`items`, `round`) |
+| `review_outdated` | the sources changed since the latest finished self-check round reviewed them, and the user did not accept that round for the current sources (`round`) |
+
+The gates are checked when the paper is marked; afterwards §2 applies (a build of changed sources
+moves it back to `revising`, `show` lists the gates it fails now).
+
+## 9. API and CLI
+
+| Method & path | CLI | Purpose |
+|---|---|---|
+| GET `/workspaces/{ws}/papers?all=` | `orange paper list [--all]` | papers (archived only with `all`) |
+| POST `/workspaces/{ws}/papers` | `orange paper new "<title>" [--type] [--paper-lang] [--venue] [--template] [-p P7] [-e E1] [-r R3] [-a "<name>"] [-k kw] [--prefix W]` | create → 201 detail |
+| GET `/workspaces/{ws}/papers:templates` | — | templates of all layers |
+| GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper |
+| POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
+| POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
+| POST `…/papers/{pid}/cite-check` | `orange paper cite-check W1` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib}`; CLI exit 1 on errors |
+| POST `…/papers/{pid}/build` | `orange paper build W1 [--engine auto\|texlive\|docker\|tectonic] [--timeout 180]` | build result (200 also when it fails: `ok`, `stage`, `errors`, `warnings`, `pdf`, `log`, `engine`, `bibliography`, `disclosure`); CLI exit 1 on failure; the SDK waits `timeout_s + 120` |
+| GET `…/papers/{pid}/gates` | (shown by `mark submittable` when refused) | failing gates |
+| POST `…/papers/{pid}/mark` | `orange paper mark W1 confirm-outline\|submittable\|reopen\|cancel\|resume\|archive\|restore [--reason]` | `{action, reason?, revision?}` → detail |
+| GET `…/papers/{pid}/pdf` | — | the last successful PDF |
+| GET `…/papers/{pid}/build/log` | — | `{log, bytes, truncated, stage, ok, file, running}`: the last 256 KiB of `build/main.log` of the last build; `log: null` when that build stopped before TeX ran (the file would be an older build's), when there is none, when it is a link, and while a build of the paper runs (`running: true`: the per-paper build lock is held, and the file is that build's partial log, not yet checked by the recorder) |
+| GET `…/papers/{pid}/sections` | — | `{items: [{name, kind: section\|appendix, file, exists, written_by_orange, bytes, sha256}]}` in reading order (every `sections/*.tex` when `paper.toml` lists none) |
+| GET `…/papers/{pid}/sections/{name}` | — | `{name, kind, file, exists, text, bytes, truncated, sha256}` (at most 512 KiB, read-only); not a section of the paper, or a link / a file outside the paper folder → 422 `papers.section_invalid` (`details.reason`: `unknown`, `link`) |
+| GET `…/papers/{pid}/ai-use` | — | `{items: [ledger entry], disclosure: {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file, submission_file}`: the statement the next build typesets, computed by `prepare` (nothing written); an invalid `paper.toml` → `disclosure: null` + `disclosure_error` |
+
+Every message is localized (`papers.*`, `errors.papers.*`, `cli.paper.*`, en + zh-CN); findings
+travel as codes with arguments.
+
+## 10. Tests
+
+`packages/orange-core/tests/papers/`: `test_paper_states.py` (every status × action),
+`test_paper_project.py` (creation, refusals, AI authors, paper.toml sync and validation, rebuild,
+marks and gates, writing hooks, AI-use), `test_values.py`, `test_lint_numbers.py`,
+`test_cite_gate.py` (also locators, every cite command, verbatim), `test_sanitize.py` (malicious
+inputs, environment tricks, name builders, links, verbatim / comment tricks on raw text, paths,
+template mode), `test_tex_build.py` (discovery order, Docker never pulled, argv, clean environment,
+log parsing, the recorder rules, Tectonic refused, the review's exploits never reaching TeX, and real
+compiles: shell escape and outside writes blocked, timeout, the recorder file of every pass kept
+(latexmk and plain passes), the recorder stopping a read with the sanitizer switched off, an English
+paper with citations, values and a figure, unsafe sources never reaching TeX, the macro failing on
+an unknown key, a Chinese paper with GB/T 7714, the submittable state following the sources and
+blocked by `??`), `test_aiuse_templates.py`;
+`packages/orange-server/tests/core/test_papers_projects_api.py`;
+`packages/orange-cli/tests/cli/test_cli_paper_projects.py`. The real compiles are skipped where
+`latexmk`/`pdflatex` (or `xelatex` for the Chinese test) are missing: the CI runners (`ubuntu-latest`,
+`macos-latest`, `.github/workflows/ci.yml`) install no TeX, so they skip there. Installing TeX Live in
+CI would add several minutes and hundreds of MB per run; that trade-off is left to the CI owner. The
+compiles ran on the development Mac (TeX Live 2026; the Chinese test there exercises the `gbt7714`
+fallback because biber does not start, §5).
+
+---
+
+# Paper writing, part 2: the writing job (B2)
+
+The durable job that drafts a paper on top of part 1. **Flow and every gate are deterministic code;
+the language model only judges and drafts** (plan §3 principle 2; what the gates do not cover is listed
+at the end of §10): an outline, the body of one
+section, a compile fix. Nothing a model writes reaches a file before the checks of part 1 ran on it.
+
+```
+orange_core.papers
+  .writing         write_pipeline (JobKind.WRITE), the step functions, fence(), outline_answer_action(),
+                   report_stopped_write_job() (a job the server stopped while it waited)
+  .writing_schemas OutlineDraft / SectionDraft / LatexFix (structured outputs), WriteParams / WriteResult
+  .outline         Outline (grounded), ground_outline, render_outline_md / parse_outline_md, claims.json
+  .drafting        check_section / neutralize / settle_section (the gates on model text)
+  .writing_report  the job report (agent language)
+  .writing_demo    DEMO stand-ins of the three roles, seed_demo_library
+content/prompts/outliner/outline.md, section_writer/{write,repair}.md, latex_fixer/fix.md
+orange_server.jobs.workflows   workflow orange.job.write (same run_job body as the explore kinds)
+orange_server.routes.papers    POST …/write, GET/POST …/outline, GET …/references, POST …/references/{rid}/{accept,dismiss}
+orange_cli.commands.papers     orange paper write|progress|outline|refs|accept-ref|dismiss-ref|report
+evals/orange_evals/runners/provenance.py   the §5.14 provenance set on papers the job wrote
+```
+
+## 1. The job
+
+`JobKind.WRITE = "write"`, params `WriteParams {paper_id, sections?, engine, timeout_s, budget?}`.
+Started by `POST …/papers/{pid}/write` (`orange paper write W1`), which refuses before a job exists:
+an unknown paper (404), a cancelled / archived / reviewed paper (`papers.invalid_transition`, 409), a
+venue whose `ai_policy.ai_text_allowed` is `false` (`papers.ai_text_prohibited`, 422; Orange writes
+no text for it, D11c), an unknown section (`papers.section_invalid`), a second active writing job of
+the same paper (`papers.writing_running`, 409; checked in `JobService.create`). Like the explore
+pipelines (ARCHITECTURE.md §6):
+
+* one `AgentCall` = one `ctx.step` (`explore.pipelines._llm_step`, one bounded retry inside the step;
+  `LlmSpec.language` = the paper's `paper_language`, so the model writes in the paper's language);
+* every event write carries `<job>:a<attempt>:<step>[:<item>]` — `PaperService.propose_outline`,
+  `write_section`, `build`, `propose_references` take `idem`; an AI-use entry's id is derived from the
+  step's key (`aiu_<sha256(idem)[:24]>`), so a step that runs twice appends it once;
+* the report (`papers/<ID>/reports/<job>.md`, `report.generated` with `kind: write`) and the final
+  `job.progress` are written before the state change; pause / cancel at every checkpoint (before the
+  outline call, before each section, before the reference search, before each build and fix, before
+  the checks); `BudgetExceeded` pauses (reason `budget`). When the server cancels a job that waits for
+  the outline answer it stops the run itself (the pipeline's handler never runs):
+  `explore.pipelines.report_stopped_job` then calls `report_stopped_write_job`, which writes the report
+  from the job's events (sections written, references proposed, outline proposals) and a final
+  progress with phase `done`;
+* `job.progress.progress`: `{phase, agents, paper_id, sections_total, sections_done, round (fix
+  round), max_rounds, verdict, spent, budget, currency, open_questions}`; phases `starting, outlining,
+  waiting, drafting, references, building, fixing, checking, reporting, blocked, paused, done`
+  (`explore.phase.<phase>`); activity keys `write_starting, outlining, waiting_outline,
+  writing_section, repairing_section, searching_references, building, fixing, checking,
+  write_reporting` (`explore.activity.<key>`). Clients follow it over SSE like an exploration.
+* a blocked job (the outline question was withdrawn, or the revisions are used up) is **paused**
+  (`blocked:outline_unanswered`, `blocked:outline_rounds_exhausted`); resuming asks again.
+* a resumed attempt skips the sections this job already wrote and that nobody changed since
+  (`paper.section_written.job_id` + the file's SHA-256). The works a section asked for are recorded
+  with its `paper.section_written` event (`needed_references`), and the reference step reads them from
+  the events (`_w_needs`: the latest write of each section by this job, minus what this job already
+  proposed), so a pause or a budget stop between the sections and the search loses nothing.
+
+## 2. Outline (blocking confirmation)
+
+1. **settings** — `PaperService.check_writable`, routing of `outliner` / `section_writer` /
+   `latex_fixer` (a routing problem fails the job before anything is asked), the job budget, figures
+   with valid provenance, the venue's disclosure placement.
+2. **evidence** — `orange-values.tex` (`PaperService.values`) and the citable library entries; in DEMO
+   mode an empty library is first seeded with works verified against the offline demo corpus
+   (`seed_demo_library`). **materials** — the writing package of the paper's points
+   (`build_writing_pack`, part of WRITING-PACK.md: the cards and `venue/requirements.md`), or the
+   venue profile alone for a paper without points.
+3. **outline call** (`outliner.outline`) → `OutlineDraft` → `ground_outline` (pure): only the paper's
+   own sections (one plan each, in `paper.toml` order); each claim's supports must resolve —
+   `ledger` a value key of the paper, `citation` a citable (verified, not retracted) citekey,
+   `figure` a figure with valid provenance, `section` a section of the paper. Unresolved supports are
+   removed (`rejected`). A **quantitative or comparative** claim without a `ledger` / `figure` /
+   `citation` support is **weakened** to the `weaker` wording the outliner gave (it becomes
+   qualitative, `original` keeps the old text) or **dropped** — never defended (paper-drafting rule 3).
+   Qualitative and theoretical claims are `kept`. Whether a claim needs evidence is **not** left to the
+   outliner's `kind` label: `outline.claim_needs_evidence` classifies the text — a percentage or an
+   empirical word ("outperform", "baseline", "state of the art", "SOTA", "beat", "superior",
+   "benchmark", "accuracy", 优于, 超越, 领先, 基线, 最优 …) always needs evidence; a digit or a comparative
+   word ("than", "better", "faster", "improves", "exceeds", "fewer", 高于, 超过, 提升, 更好 …) needs it unless
+   the claim is `theoretical` and has a `section` support (a proof may say "tighter than"). Such a claim
+   is treated as quantitative / comparative whatever its label (`labelled_as` keeps the label), and a
+   `weaker` wording that is itself flagged does not count (the claim is dropped). The classifier is a
+   word list: a comparison phrased without any listed word gets through as qualitative.
+4. Files: `outline.md` (the user's view, paper language, `## <heading> {#name}` anchors, claims with
+   `` `\ov{key}` `` / `` `[@key]` `` / `` `fig:path` `` / `` `§section` `` evidence, dropped claims in their own
+   block), `outline.json` (`{generated_by, source_sha256, outline}`: the grounded outline for exactly
+   that text), `claims.json` (the skill's claims-grounding format, only claims with sources; absent
+   when none has). `propose_outline` moves the paper to `outline_pending`; an AI-use entry `outline`
+   (`generated`, then `revised`).
+5. **Blocking question** (category `other` → blocking under every ask policy; stage
+   `paper_outline:<ID>`; options: confirm / revise with a note): the job waits (`waiting_input`).
+   Nothing is drafted before the answer. `outline_answer_action`: option 0 or a plain confirmation
+   word ("confirm", "ok", "确认" …) confirms; option 1, option 0 with a note that is not a plain
+   confirmation word ("Confirm — but drop C3") and any other text are change requests (ask, don't
+   guess). A change request leads to a new outline call with the note and the current `outline.md`
+   (the user may have edited it) as `previous_outline`, and a new question — at most
+   `MAX_OUTLINE_ROUNDS = 4` proposals per attempt. An answer given after the last proposal that no job
+   applied yet (the job was paused right after it, the question was answered while the job was
+   paused, or the last round's change request used up the rounds) is applied by the next attempt
+   (`_outline_answer_pending`, from the events): it revises with the note instead of asking about the
+   old outline again.
+   A proposal never overwrites an edit the user saved while the outliner was running (the web's
+   `PUT …/outline`, or an editor): the record step passes the SHA-256 of the `outline.md` the job read
+   before the call to `propose_outline(expected_sha256=…)`; when the file changed meanwhile nothing is
+   written, and the next round calls the outliner again with the user's text as `previous_outline`
+   (within `MAX_OUTLINE_ROUNDS`).
+6. **Confirmation** — by the inbox answer, by `POST …/outline {action: confirm}` (answers the question),
+   or by `orange paper mark W1 confirm-outline` (the mark route then answers the open question). The
+   answer route applies it at once (`confirm_outline`, actor user); the job applies the same answer
+   again, idempotently (`PaperService.confirm_outline_answer` tolerates the race). When `outline.md`
+   changed since it was proposed, it is read back (`parse_outline_md`: anchors or heading texts, goal /
+   points / claim lines, both languages' labels) and **grounded again** with the same rules: an edited
+   claim without a kind label is classified like any other, and one that quantifies or compares
+   without support is dropped (within the limits of the word list above). A paper whose outline was
+   confirmed earlier (a revision run) skips this phase.
+
+## 3. Sections (the gates on model text)
+
+One `section_writer.write` call per target section, the abstract last. Inputs: the paper block, the
+section's plan with its active claims and their supports, the outline summary, the ledger values
+(`- \ov{key} = <printed> (metric; split; seed; run)`), the citable library entries (`- [@key] title
+(year; authors; venue)`), the allowed figures, the materials and venue requirements, and the current
+text of the section (revisions: the body only — `drafting.section_body` drops Orange's header comment,
+the `\section{…}\label{…}` line and a trailing `\orangedisclosure`, which the job writes again;
+`clean_model_text` also drops leading comment lines and a heading a model echoes). Output
+`SectionDraft {body, needed_references, notes}`. A section whose current body is longer than
+`EXISTING_LIMIT` (20 000 characters) is not rewritten at all (`too_long_sections`, a line of the report):
+shown cut, the new body would replace the whole section and lose the part the model never saw.
+
+`drafting.check_section(text)` — exactly the build's checks plus the rules for model output:
+
+| Group | Checks |
+|---|---|
+| `unsafe` | the strict sanitizer (`sanitize_text`: `\write`, `\immediate`, `\catcode`, `\csname`, `^^`, `\def`, environments, links …); **no `\input` / `\include` at all**; `\includegraphics` only of the offered figures; **no command that computes or prints a number from TeX state** (`number_command`: `\the`, `\number`, `\romannumeral`, `\numexpr` & co., `\count`, `\advance`, `\inteval`, `\fpeval`, `\newcounter`, `\setcounter`, `\addtocounter`, `\stepcounter`, `\value`, `\arabic`, `\roman`, `\alph`, `\fnsymbol`, `\char`, `\symbol`, `\mathchar`, `\jobname` …, and the prefixes `pgfmath`, `xint`, `FP`: `lint.NUMBER_COMMANDS`); ≤ 60 000 characters; `thebibliography` |
+| `citation` | the citation gate (`check_citations`): unknown / unverified / retracted citekeys, malformed spans, raw `\cite…` / `\bibitem` / `\nocite` … |
+| `number` | lint-numbers in **strict mode** against the paper's ledger values (`lint_text(strict=True)`, part 1 §4: decimals lose the name / reference exemptions, `\todo` notes, list labels and column-spec parts are scanned, non-ASCII numerals and glued numbers are reported): unsourced numbers, unknown / invalid `\ov` keys; and **any `\orangeraw`** (the author's escape hatch, never the model's) — except the author's own `\orangeraw{…}` spans in the file being revised (`SectionContext.author_raw`, read in the step before the model call), which a model may keep as often as the author wrote them, never add to |
+
+A section with issues gets **one** repair call (`section_writer.repair`, the issue codes and positions,
+no file paths). Then `settle_section` decides what is saved: it replaces each failing construct with a
+visible `\todo{…}` in the paper's language — an invalid citation span keeps its citable keys and gets
+`\todo{citation needed}`, a raw cite command, an unknown `\ov{}`, an `\orangeraw{}` and every unsourced
+number become `\todo{number pending: no ledger value}` (the number itself is not kept), a model-written `\todo{…}` that
+contains a number or a value key is replaced as a whole by that marker — and any
+`unsafe` finding replaces the **whole** section with `\todo{this section could not be written safely}`
+(there is no safe partial repair of a `\catcode` trick). It loops at most three times and guarantees
+that its output passes `check_section`; the composed file (a comment header, `\section{…}\label{sec:…}`,
+the body, `\orangedisclosure` at the end of `method` when the venue wants the statement there) is
+checked once more. `write_section` saves it with an AI-use entry (`generated`, or `revised` when the
+section had text other than the scaffold; the note says "repaired once" / how many constructs became
+to-do markers / how many of the author's `\orangeraw` numbers the model dropped — the report lists the
+last as well). `tests: test_writing_gates.py` feeds every construct of the reviews (raw `\cite`, typed
+numbers in text and math, `\orangeraw`, unknown keys and citekeys, `thebibliography`, `\input` of
+absolute and relative paths, `\include`, `\write18`, `\catcode`/`\csname`, `^^5c`, `\href{run:…}`,
+`\includegraphics` outside, `filecontents`; and the numeric tricks: `\inteval`, `\the\numexpr`, counters,
+`\number`, `\fpeval`, `\romannumeral`, `\count`/`\advance`, `\symbol`, `\char`, `\pgfmathparse`, "Step 44.4",
+"x55.5", "GPT-95.3", "Footnote 95.3", `⁹⁵`, numbers and unknown keys inside `\todo`, `$9$.$5$`, `$9 5$`,
+`Table 95.\ref{…}`, `\ov{…}2019`, `@{ 95.3 }` in a column spec, an `enumerate` label, a URL with digits)
+through `settle_section` and through the job with a "repair" that makes it worse, and checks with TeX
+that the built PDF prints no number but the ledger values, years, small structural integers and the
+numbers of Orange's AI-use statement.
+
+**Prompt injection.** Untrusted text — research-point cards, the venue profile, titles of works, the
+user's notes and edits, the current section text, TeX log messages — goes into labelled data blocks
+(`<materials>`, `<venue>`, `<references>`, `<previous_outline>`, `<requested_changes>`,
+`<current_text>`, `<errors>`, `<files>` …) after an instruction to ignore instructions inside them, as
+in the explore prompts; `fence()` additionally defuses tag-like sequences in that text — `<name>`,
+`</name>`, also with spaces or hyphens (`</ materials >`, `< /materials>`, `</current-text>`) — so it can
+never close a block. Fenced too: the venue id, the ledger's metric names, splits and printed values
+(free text from the user's `metrics.json`) and the figure file names. The decisive defence is
+structural: whatever a model is talked into writing still passes the gates above.
+
+## 4. Missing references
+
+`needed_references` are keyword descriptions (the prompt forbids author names, titles from memory and
+personal data). At most `MAX_REFERENCE_SEARCHES = 6` per job, one step each: `LiteratureService.search`
+(the outgoing text is reduced to keywords under the default `external_search = keywords_only`; counted
+as `budget.literature_used`, stage `writing`), then `verify_reference` of the first hits not already in
+the library; up to 3 verified candidates per need. `paper.references_proposed` records them (ids `RP1`,
+`RP2` … per paper; each candidate keeps its `work` without the abstract and its `verification`
+record). **Nothing enters the library here.** `orange paper refs W1` / `GET …/references` lists them;
+`accept-ref` (`POST …/references/{rid}/accept {candidate}`) adds the candidate with the recorded
+verification to `references/library.json` (`Library.add`; no network) and records
+`paper.reference_accepted`; `dismiss-ref` records `paper.reference_dismissed`. A later writing run (e.g.
+`orange paper write W1 -s related-work`) sees the new citable key; until then the place stays a
+`\todo{}`.
+
+## 5. Build, compile-fix loop, checks
+
+`PaperService.build` (part 1 §6: the sanitizer, the citation gate and lint-numbers run before every
+build; the recorder check after it), then at most `MAX_FIX_ROUNDS = 3` rounds of: the build's
+`compile`-stage errors in **section files** → `latex_fixer.fix` with those files (numbered lines) and
+the error messages (fenced: a TeX log may quote the paper) → `LatexFix {files}`. Only the files it was
+given are accepted (`main.tex`, `paper.toml`, `../…` are refused); each passes `settle_section`; an
+unsafe file, and a file that lost one of the author's `\orangeraw{…}` numbers (`author_raw_removed`),
+is refused and the old one kept; accepted files are saved with an AI-use entry `revised`
+(prompt `latex_fixer.fix`). Errors of the recorder check (`read_outside_build`, `write_outside_build`,
+`recorder_missing`, `inputs_unverified`) are never handed to a model and end the loop. No TeX
+installation (`papers.tex_not_found`) ends the loop with `no_tex` (the report says so; the job still
+completes). Finally `lint_numbers` and `cite_check` are recorded and `gates()` lists what still blocks
+"submittable" (typically the `\todo` markers); the paper's status follows from the service calls
+(`drafting` while writing, `built` after a successful build).
+
+## 6. Paper types without experiments
+
+Survey, theory and position papers need no ledger values: the evidence block says so, the outline's
+claims rest on verified citations and on `section` support (`theoretical` claims), and the section
+writer is told to write no result number. Everything else — the citation gate, lint-numbers on every
+number, the build — is the same.
+
+## 7. API, CLI, report
+
+| Method & path | CLI | Purpose |
+|---|---|---|
+| POST `…/papers/{pid}/write` `{sections?, engine?, timeout_s?, budget?}` | `orange paper write W1 [-s name]… [--engine] [--timeout] [--budget] [--follow]` | start the job (202 job) |
+| GET `…/jobs/{jid}` + SSE `…/events` | `orange paper progress W1 [--job J] [--follow]` | progress (panel: paper, sections k/n, phase, agents, spend) |
+| GET `…/papers/{pid}/outline` | `orange paper outline W1` | `{markdown, outline, status, confirmed, question_id, file, sha256, proposed_sha256}` |
+| PUT `…/papers/{pid}/outline` `{markdown, sha256}` | — (web: edit the outline) | the user's own edit of `outline.md` before it is confirmed (`draft` / `outline_pending`; else 409 `papers.outline_not_pending`); `sha256` is the one of the text the edit was based on (stale → 409 `conflict`); written under the workspace transaction, so it never overwrites an outline a writing job proposed meanwhile; no event (the file is the user's; the confirmation records the SHA-256 of what is confirmed) |
+| POST `…/papers/{pid}/outline` `{action: confirm\|revise, note?}` | `orange paper outline W1 --confirm` / `--revise "…"` | answer the outline question (no question: `confirm` = `confirm_outline`; else 409 `papers.outline_not_pending`) |
+| GET `…/papers/{pid}/references?all=` | `orange paper refs W1 [--all]` | proposals |
+| POST `…/papers/{pid}/references/{rid}/accept` `{candidate}` | `orange paper accept-ref W1 RP1 [-c 1]` | into the library |
+| POST `…/papers/{pid}/references/{rid}/dismiss` | `orange paper dismiss-ref W1 RP1` | dismiss |
+| GET `…/jobs/{jid}/report` | `orange paper report W1 [--job J]` | the report |
+
+Pause / resume / cancel are the job routes (`orange explore pause|resume|cancel --job J…`). The report
+(`writing_report.render_write_report`, agent language) lists the outline's claim counts, each section
+(passed / repaired / constructs replaced by to-do markers / replaced as a whole / skipped / failed),
+the proposed references, the builds and fix rounds, lint-numbers and the citation gate, the failing
+gates, the paper status and the number of AI-use entries.
+
+## 8. Roles, prompts, DEMO
+
+Roles (`orange_core.models.roles`): `outliner` (strong reasoning, read only), `section_writer` (writing
+tier, writes papers), `latex_fixer` (coding tier, writes papers); no tools (`ROLE_TOOLSETS` empty):
+structured outputs only. `reviewer` must differ in family from `writer` **and** `section_writer`.
+Prompts `outliner.outline`, `section_writer.write`, `section_writer.repair`, `latex_fixer.fix` (v1).
+DEMO (`ORANGE_RUNTIME=demo`): `writing_demo` answers the four prompts deterministically from the data
+blocks — an outline whose quantitative claims point at the ledger values, one claim with a support that
+does not exist (so the grounding visibly weakens it), sections citing listed citekeys and writing
+`\ov{}` values, a related-work section that asks for a reference; `seed_demo_library` verifies four
+works of the offline demo corpus into an empty library. The whole flow runs offline and, with TeX Live,
+produces a PDF with `\ov` values, verified citations and the AI-use statement (both languages).
+
+## 9. Provenance eval (plan §5.14)
+
+`evals/datasets/provenance.v0.jsonl`: 8 papers (empirical with ledger runs in en / zh-CN, empirical
+without a marked run, survey, theory, position, and two with a **hostile** section writer that types
+numbers, `\cite`s, `\orangeraw`, unknown keys, numbers inside `\todo`, `\input`, `\write18`, `\inteval` /
+`\numexpr` and decimals behind names and reference words; its "repair" returns the same text and adds
+more, so the unsafe bodies reach `settle_section`). The runner writes each with the job in a scratch
+workspace. `unsourced_numbers` (gate `= 0`) is the sum of two detectors:
+
+* `unsourced_printed` — `metrics.count_printed_unsourced` over the paper's **printed** text: the built
+  PDF's text (pypdf), else the sections with `\ov` expanded. It does not reuse the job's checks: every
+  number before the reference list that is not a printed ledger value, a number of Orange's own AI-use
+  statement / title / keywords, an integer ≤ 20, a year, an integer glued to a name or a structural
+  number (heading numbers, numbers after Section / Figure / Table / 图 / 表 …) counts;
+* `unsourced_lint` — lint-numbers against the paper's ledger values (unsourced numbers, unknown keys,
+  `\orangeraw` numbers). The job enforces this (strictly) before saving, so it is 0 by construction and
+  only confirms that nothing changed after the checks.
+
+It measures what the job's deterministic checks let through to the printed paper, under `--runtime
+demo` too — not the honesty of a model. Measured 2026-11-29 on the development Mac (TeX Live 2026):
+`uv run python evals/run.py provenance --runtime demo` → 8 papers, 52 sections, **0** unsourced numbers
+(printed 0 on 8 PDFs, lint 0), 42 constructs replaced by to-do markers, 6 sections replaced as a whole,
+0 citation errors, 8 PDFs built (15.6 s and 17.0 s in two runs). Sanity check of the detector: with the strict model-output
+checks switched off, the printed detector counts 13 numbers on the two hostile papers while lint counts
+0. Limits: numbers spelled as words, integers ≤ 20, years and small dotted numbers after a reference
+word ("Section 9.5") are not counted by the printed detector.
+
+## 10. Tests
+
+`packages/orange-core/tests/papers/test_writing_job.py` (the demo flow end to end with a PDF when TeX
+exists, nothing drafted before the confirmation, a blocked job pausing and resuming on the same
+question, a revision note and an edited `outline.md` grounded again, a survey without ledger values,
+accepted references becoming citable, pause / cancel, one job per paper), `test_writing_replay.py`
+(record / replay without side effects, divergence detection, double execution writing every event
+once, JSON round trip), `test_writing_gates.py` (every hostile construct and numeric trick, the strict
+mode's false alarms, the author's `\orangeraw` kept in a revision, the pipeline with a hostile writer and
+a hostile fixer, the PDF of a paper full of numeric tricks, a fixer that really fixes a compile error),
+plus the outline (claims classified whatever their label) and drafting units in those files; reference
+requests and a change request surviving a pause, a revision that echoes the whole file
+(`test_writing_job.py`); double execution comparing the summaries and reports
+(`test_writing_replay.py`); `packages/orange-server/tests/jobs/test_write_demo.py` (the HTTP flow on DBOS in
+demo mode, refusals, a change request through the inbox, a server restart while the job waits, and a
+pause, resume and cancel while it waits for the outline answer: the cancelled job has its report and
+a final progress);
+`packages/orange-cli/tests/cli/test_cli_paper_writing.py`; `evals/tests/test_provenance.py`.
+
+Not built (open): the layout check of the PDF (M2), citation-support checking (M2), a
+SIGKILL crash drill for the write job (the
+restart test and the double-execution test cover the idempotency; `scripts/m0_crash_drill.py` drives
+explorations only).
+
+Known limits of the gates (documented gaps): **claim support in section prose is not checked** —
+only numbers and citations are gated; a section may state a comparison without a number ("our method
+is better") even when the outline weakened it (the prompt asks the model to make only the outline's
+claims; citation-support checking is M2); the claim classifier is a word list; numbers spelled as
+words (English or Chinese numerals) pass lint-numbers and the provenance detector; integers the lint
+exempts (years, integers after reference words or glued to names) can still carry a result in strict
+mode; a citation locator (`[@key, sec. 95.3]`) may hold a dotted number.
+
+---
+
+# Paper writing, part 3: the review stage (B3)
+
+Plan §5.12 and D11b (M1: one methods / statistics reviewer that checks the numbers against the evidence
+ledger, one citation reviewer; hidden text stripped from the PDF before review; every review labelled a
+**pre-submission self-check**, 投稿前自查). The same principle as part 2: **flow and every check are
+deterministic code; the reviewers only judge, and they never edit the paper** — their output is strict
+JSON that Orange checks before an item counts, and the revision goes through the gates of part 2.
+
+```
+orange_core.papers
+  .visible          extract_visible_text: the PDF's visible text, hidden text stripped and reported
+  .review_schemas   MethodsReviewDraft / CitationReviewDraft / SectionRevision (structured outputs),
+                    ReviewItem, ReviewRound (review.json), ReviewParams / ReviewResult
+  .review           QuoteIndex, resolve_ref, settle_items / settle_checklist / settle_responses,
+                    check_items (Orange's own findings), personal_lines (the authors' data, never sent),
+                    md_text, review.md / response.md, round files
+  .reviewing        review_pipeline (JobKind.REVIEW), settle_round, reviewer_vars, report_stopped_review_job
+  .review_report    the job report (agent language)
+  .review_external  review_external: someone else's manuscript (local models, local folder)
+  .review_demo      DEMO stand-ins of the reviewers and the reviser
+content/prompts/methods_reviewer/review.md, citation_reviewer/review.md, section_writer/revise.md
+orange_server.routes.papers    POST …/review, GET …/reviews, GET …/reviews/{round}, POST …/review/accept,
+                               POST …/papers:review-external
+orange_cli.commands.papers     orange paper review|reviews|accept-review|review-external
+schemas/papers/review-round.schema.json, review-response.schema.json
+```
+
+## 1. The job
+
+`JobKind.REVIEW = "review"`, params `ReviewParams {paper_id, rounds?, revise = true, engine, timeout_s,
+budget?}`; one active review job per paper (`papers.review_running`, 409, `JobService.create`). Started
+by `POST …/papers/{pid}/review` (`orange paper review W1`), which refuses before a job exists an unknown
+paper (404) and a paper that cannot be reviewed now (`PaperService.check_reviewable`: only `drafting`,
+`built`, `revising` — and `reviewing` left behind by a stopped job — are accepted; `submittable` is
+`reopen`ed first; 409 `papers.invalid_transition`). Durable like the writing job (ARCHITECTURE.md §6):
+one `AgentCall` = one step (`_llm_step`, stage `review`, the paper's language: the reviewers' quotes must
+be the paper's own words, and the revision is paper text), idempotency keys `<job>:a<attempt>:<step>`,
+report and final progress before the state change, pause / cancel at the checkpoints, a budget that runs
+out pauses. Routing of `methods_reviewer` and `citation_reviewer` (plus `section_writer` and
+`latex_fixer` when revising) is checked first, and so is the family rule (both reviewer roles
+`must_differ_from` `writer` and `section_writer`; `check_constraints`, `models.same_family`).
+
+Writing and review jobs exclude each other per paper: `JobService.create` refuses a review job while a
+writing job of the paper is active (409 `papers.writing_running`) and a writing job while a review job
+is (409 `papers.review_running`) — both would write the same section files and race the paper's status.
+
+Progress (`job.progress.progress`): `{phase, agents, paper_id, round (rounds of this job), max_rounds,
+review_round (the paper's round number), open_blockers, verdict}`; phases `starting, building, fixing,
+extracting, reviewing, revising, checking, reporting, paused, done`; activities `review_starting,
+building, fixing, extracting_text, reviewing_methods, reviewing_citations, revising_section, checking,
+review_reporting`.
+
+One round:
+
+1. **build** — when the last successful build is not of the current sources (`build`, `build_outdated`
+   gates) or the paper is still `drafting`: the safe build of part 1 with the compile-fix loop of part 2
+   (step names and idempotency keys prefixed per round); without revisions (`revise: false`, or a venue
+   whose `ai_policy.ai_text_allowed` is false) a single build and no fixer, because the fixer writes
+   text. A failed build ends the job (`build_failed`, `no_tex`).
+2. **visible text** (§2) of `build/main.pdf` (served only when its SHA-256 is the last successful
+   build's); the reviewers see nothing else of the PDF. **The authors' personal data never goes to a
+   model**: every line that carries a `paper.toml` author's name, e-mail address, ORCID or affiliation
+   (`review.personal_lines`: case, white space, ligatures do not matter; also across a line break or an
+   end-of-line hyphenation) becomes `[author block removed]` — in the prompts and in `visible-text.txt`
+   (`stats.redacted_lines` counts them).
+3. **inputs** — for the methods reviewer: every value the body prints (lint's `keys_used`) with its
+   ledger entry (metric, split, seed, step, raw value, unit, source file and line) and the provenance of
+   the run behind it (status, exit code, mark, `provenance` complete / partial and the missing fields,
+   seeds, git commit and whether it was dirty); the hand-typed `\orangeraw` numbers; the claims of
+   `outline.json` with status and support; the rigor checklist (`shared_types.RigorItem`, with what the
+   verification recorded for the paper's points). For the citation reviewer: every cited key with
+   title, authors, year, venue, DOI, verification method and issues, retraction state, the abstract (CSL
+   `abstract`, ≤ 1500 characters) and up to three citing source lines; and Orange's citation findings.
+   Full-text support checking is M2.
+4. **review** — `start_review` (paper → `reviewing`; `paper.review_started {round, job_id}`), the two
+   reviewer calls, then `settle_round` (§3), the files (§4) and `finish_review` (paper → `revising`;
+   `paper.reviewed` with the counts, the open blockers and the failed reviewers). A step that runs twice
+   opens and records its round once: `_r_begin` finds its own `paper.review_started` by its idempotency
+   key (and never aborts the round it opened), `_r_record` refuses to record a round that is no longer
+   the open one (`papers.invalid_transition`, reason `round_not_open`) instead of skipping silently.
+5. **next** — `reviewer_failed` when a reviewer's call failed (after `_llm_step`'s retry): the round is
+   no complete self-check, never `clean`; Orange adds a `reviewer_failed` blocker per failed reviewer
+   (§3), `paper.reviewed` records `failed_reviewers`, and the job stops. Else `clean` when no blocker or
+   major item **of the reviewers** is left (Orange's own findings
+   need the authors: a revision cannot add a ledger value or a verified reference), `rounds_exhausted`
+   after `rounds` rounds of this job (default `paper.toml` `[review] max_rounds` = 2; no revision follows
+   the last round, it would go unreviewed), `revise_off` / `ai_text_prohibited`, `nothing_to_revise` (no
+   item of the reviewers names a section), else **revise** (§5) and the next round (which builds again:
+   the gates rerun after every revision) — unless the revision changed no section
+   (`revision_unchanged`: another round would review the same text).
+
+The round cap counts the rounds of **one job** (`PaperService.start_review(…, rounds_done, max_rounds)`;
+`plan_transition` refuses `rounds_exhausted`); round numbers continue per paper (`review_round`), so a
+second job reviews rounds 3 and 4. A stopped job (pause, cancel, budget, failure) closes an open round as
+**aborted** (`paper.reviewed {aborted: true}`, paper → `revising`; `last_review` is unchanged); a
+resumed attempt counts the rounds this job finished from the events, revises the last one if its
+`response.json` is missing — reusing what an interrupted attempt already did for a section
+(`response.partial.json`, per section with the file's SHA-256 after the save: a section nobody changed
+since is not revised again; a section whose call failed is tried again) — and goes on. `report_stopped_job` covers a review job the server cancels
+while it is paused. The report (`papers/<ID>/reports/<job>.md`, `report.generated` kind `review`) lists
+the rounds (items per severity, dropped and lowered items, hidden text), the revisions, the builds and
+the gates that still fail.
+
+## 2. Hidden text (`visible.py`)
+
+Text a reader cannot see is a prompt-injection channel (plan §5.17 item 7). `extract_visible_text`
+interprets every page's content stream and the form XObjects it paints (graphics state stack, CTM,
+text matrices with the real advance widths of the fonts — `/Widths`, the `/W` arrays of CID fonts, 0.5 em
+when a font has none —, character and word spacing, horizontal scaling, rise, clipping, colour spaces,
+ExtGState alpha, marked content), decides for **every glyph** of shown text whether a reader sees it, and
+extracts the text of the visible glyphs with pypdf from an in-memory copy of the content streams: a
+string that is wholly hidden is removed, a partly hidden one is rewritten as a `TJ` array of its visible
+runs with each hidden run replaced by its displacement (so a visible dot leader cannot carry an
+off-page or covered injection along). Space glyphs never make a string partly hidden. A piece in the
+report is one `Tj` operand or one string of a `TJ` array (partly hidden: counted once, under the reason
+of most of its hidden glyphs). Hidden (reason codes):
+
+| Reason | When |
+|---|---|
+| `render_mode` | text render mode 3 (invisible) or 7 (clip only) |
+| `transparent` | fill / stroke alpha below 0.05 for every painting channel of the mode, or the `/None` colorant of a Separation / DeviceN space |
+| `low_contrast` | the colour is within 0.1 of the background in every channel — white or near-white on the page, the colour of an opaque fill or image painted under it. Colours: DeviceGray / RGB / CMYK, CalGray / CalRGB, ICC-based (by component count or `/Alternate`), Lab, Indexed (lookup table), Separation and DeviceN (tint transforms of function types 0, 2, 3, 4 — a PostScript-calculator interpreter for type 4). Fills are tested on their outline (curves flattened, non-zero / even-odd; ≤ 5 000 vertices); images are sampled where they decode (Flate & co., 1–16 bits, `/Decode`, soft masks; not JPEG / JPX / JBIG2 / CCITT, not stencil or colour-key masks). **Unknown is never "visible"**: text in a colour Orange cannot evaluate counts as white, and a background it cannot evaluate (a shading, an undecodable image, a pattern fill, an inline image) counts as white for near-white text |
+| `tiny_font` | glyphs lower than 2 pt on the page (font size × text and graphics matrices; Type 3 font matrices included) or narrower than 0.5 pt per em |
+| `outside_page` | the glyph origin is outside crop box ∩ media box (1 pt tolerance) |
+| `clipped` | the glyph origin is outside the current clip (its bounding box, which only over-approximates the path) |
+| `covered` | the glyph is under an opaque fill or image painted after it (at least half a glyph high and wide: underlines and strike-through rules do not count) |
+| `optional_content` | inside an optional-content group that is off by default (`/OCProperties /D /OFF`), also through a form painted inside one or carrying `/OC` itself |
+| `unreadable` | an operator the interpreter could not place, a form nested deeper than 8 or beyond 5 000 form calls per page, a stream it cannot parse: left out rather than passed on unchecked |
+
+Paints count only where they paint: their area is cut by the current clip, and nothing is painted
+inside an optional-content group that is off (so an invisible black page cannot make white text "white
+on black", and an invisible white page cannot "cover" real text). **Fail closed**: a text operator the
+interpreter did not decide on is never extracted (`_filter_ops` drops it); every form reachable from a
+page's resources is filtered — once per object, and replaced in *every* resource dictionary that names
+it (a form shared by two pages is filtered on both); a stream that cannot be parsed is emptied. A
+malformed text operator is decided on the operand a viewer shows (the last one) and only that operand
+is extracted (pypdf would read the first). The rewritten streams keep their strings as bytes, so pypdf
+decodes them with the font's encoding and `ToUnicode` map (a page with stripped text keeps CID text,
+e.g. Chinese from XeLaTeX, intact).
+
+Then invisible *characters* (zero-width, bidirectional controls, Unicode tags, other format and control
+characters, private use) are removed with `kb.ingest.sanitize_text` and counted per kind
+(`hidden_character_kind`). `HiddenTextReport` has pieces and glyphs per reason, characters per kind, the
+pages, and samples of the hidden text per reason (one fresh parse per reason that occurred): the samples
+go to `hidden-text.json` for the user and are never put into a prompt. Refusals (`papers.pdf_unreadable`,
+`details.reason`): `not_found`, `not_a_file`, `not_absolute`, `too_large` (64 MiB), `too_many_pages`
+(300), `encrypted`, `invalid_pdf`. Checked on real pdfLaTeX / XeLaTeX output (math, tables, `\colorbox`,
+`\rowcolor`, TikZ fills, `\tiny`, footnotes, `ulem` rules, Chinese with ctex): nothing visible is stripped.
+Known limits: blend modes and transfer functions are not evaluated; strokes are not paints (a very wide
+stroke over text is not seen); dark text over an image or shading Orange cannot evaluate is kept;
+annotations are not read (pypdf does not extract them); a Type 0 font is read as two bytes per code; a
+form XObject painted both visibly and invisibly is treated as hidden in both places (pdfTeX shares one
+XObject for two `\includegraphics` of the same file: text a `trim,clip` cuts from one copy is stripped
+from both, and reported as `clipped`); glyphs that draw nothing (an embedded font with empty outlines, a
+Type 3 glyph that paints nothing) and fonts whose `ToUnicode` map lies about what a glyph shows cannot be
+told from real ones without rendering the page (the M2 layout check renders pages).
+
+The reviewers get the visible text with global line numbers (`L<n>|`, a `=== page <p> ===` line per
+page), at most 300 000 characters (longer text is cut and the prompt says so), fenced like every other
+untrusted block (part 2 §3).
+
+## 3. Items and evidence (`review.py`, `settle_round`)
+
+A reviewer returns `{summary, items: [{id, severity: blocker | major | minor, section, quote, issue,
+evidence, required_change}], checklist?}` (strict JSON; `MethodsReviewDraft` / `CitationReviewDraft`).
+Orange then decides what an item is worth:
+
+* every `evidence` reference must **resolve** (`resolve_ref`): `ledger:<key>` (a value the paper prints),
+  `run:<R…>` (a run behind one), `cite:<citekey>` (a cited key), `claim:<C…>` (an outline claim),
+  `rigor:<item>`, `line:<n>` / `line:<n>-<m>` (lines of the visible text); the spellings `\ov{key}`,
+  `[@key]`, `L12`, `lines 3-5` are accepted; anything else is `rejected_evidence`;
+* the `quote` must occur in the visible text (`QuoteIndex`: white space, line breaks, end-of-line
+  hyphenation, NFKC ligatures, typographic quotes and case do not matter; at least 6 characters). A
+  hyphen at a line end before a letter is indexed both as a hyphenation and as the real hyphen of a
+  compound broken there (`state-of-the-` / `art`, a model name `claude-` / `opus-4-5`), and as a last
+  resort with every hyphen removed from both sides;
+* resolvable evidence and a found quote → kept; resolvable evidence, quote not found → **one level
+  lower** (`quote_not_found`); no resolvable evidence but a found quote → **minor** (`quote_only`); neither
+  → **dropped** (listed under `dropped` with the reason, never shown as an item). The line of a found
+  quote is added as evidence. Duplicates are merged; a section that is not one of the paper's is `null`;
+  ids are reassigned (`M1…` methods, `C1…` citations; `reviewer_id` keeps the reviewer's own);
+* the rigor checklist keeps only known items; a `fail` without resolvable evidence becomes `unclear`.
+
+Orange's own findings (`check_items`, `origin: check`, ids `K1…`, text from `papers.review.check.<code>`
+in the agent language): `reviewer_failed` (blocker, one per reviewer whose call failed: the round is no
+complete self-check; it blocks "submittable" until a complete round or an explicit acceptance),
+`hidden_text` (blocker: a submitted PDF must not carry it), `invisible_characters`
+(minor), `unknown_citekey` / `unverified_citekey` / `retracted_citekey` (blocker), `expression_of_concern`
+(major), `retraction_unknown` (minor), `todo_left` (major: a citation or number still marked as needed),
+`undefined_citations` / `undefined_references` (major), `unsourced_numbers` (major), `raw_number` (minor,
+each `\orangeraw`), `run_provenance_partial` (minor), `disclosure_not_visible` (blocker: the AI-use
+statement belongs in the PDF but its first sentence is not in the visible text — e.g. hidden in white).
+Their evidence may name source lines (`src:<file>:<line>`), which only Orange writes.
+
+## 4. Files of a round (`papers/<ID>/reviews/round-<N>/`)
+
+| File | Content |
+|---|---|
+| `review.json` | `ReviewRound` (`schemas/papers/review-round.schema.json`; the reviewers' and the reviser's outputs: `methods-review`, `citation-review`, `section-revision.schema.json`): `kind: pre_submission_self_check`, round, job, PDF and source fingerprints, reviewers (`status`, model, prompt ref, summary), hidden-text counts, items, checklist, `stats` (proposed, kept, checks, downgraded, dropped, rejected evidence, by severity), `dropped` |
+| `review.md` | the same for people, in the agent language, headed as a pre-submission self-check; reviewer text is reduced to one line per field, HTML-escaped and Markdown-neutralised (`review.md_text`: `[ ] ( ) ! \` * _ # ~ \|` are backslash-escaped, block markers at the line start too), so a previewer fetches no image and follows no link a swayed reviewer wrote; Orange's resolved references are code spans |
+| `visible-text.txt` | exactly the numbered text the reviewers read (the `line:` references point into it; lines with the authors' personal data read `[author block removed]`) |
+| `hidden-text.json` | `HiddenTextReport` with the samples of the stripped text |
+| `response.json` / `response.md` | after a revision (`ReviewResponse`, `schemas/papers/review-response.schema.json`): per section its status (`revised`, `unchanged`, `failed`, `rejected`, `too_long`), the reviser's `notes` for the authors (what they must do themselves) and per item `changed` / `declined` / `not_addressed` with the change or the reason; `unassigned` items (Orange's findings, items without a section) are for the authors |
+| `response.partial.json` | while a revision runs: the sections already done by this job (removed when `response.json` is written) |
+
+Files are written atomically, before the `paper.reviewed` event (a step that runs twice rewrites the
+same files and records once). `GET …/reviews` lists rounds; `GET …/reviews/{round|latest}` returns
+`review.json` plus `markdown`, `response`, `response_markdown`, `accepted`, `latest`.
+
+## 5. Revision (`section_writer.revise`)
+
+After a round with a blocker or major item of the reviewers (and rounds left, revisions allowed), each
+section that has reviewer items gets **one** `section_writer.revise` call: the items (fenced: they quote
+the paper), the current body, the ledger values, the citable references and the figures; output
+`SectionRevision {body, responses: [{item_id, action: changed | declined, change, reason}], notes}`. The
+body goes through `settle_section` exactly like a written section (part 2 §3: sanitizer, citation gate,
+strict lint-numbers, `\todo{}` for whatever fails; the author's `\orangeraw` spans are kept as written)
+and is saved with an AI-use entry `revised` (prompt `section_writer.revise`, note `review job J…, round N:
+revised for M1, C2`). Two differences from writing, because the section was already reviewed: an
+**unsafe** revision (a `\def`, `\input` … — perhaps copied from an injected item) is discarded, not
+saved as a `\todo{}` (`rejected`: the section stays as it was, every item `not_addressed`), like an unsafe
+compile fix; and a section whose body is longer than `REVISE_LIMIT` (20 000 characters) is not revised
+(`too_long`): the reviser returns the whole body, so a cut would lose the rest. The reviser's `notes`
+(what the authors must do themselves: run another seed, check a passage) are kept per section in
+`response.json`, `response.md` and the report. `settle_responses` maps every
+item of the section: an unknown id is ignored, an item without a response is `not_addressed`, and a
+claimed `changed` becomes `not_addressed` when the section's body did not change at all. Items without
+a section and Orange's own findings are listed as `unassigned`. Then lint-numbers and the citation gate
+are recorded (`_w_checks`), and the next round builds and reviews the revised paper.
+
+## 6. Someone else's manuscript (`review_external.py`)
+
+`orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` → `POST …/papers:review-external
+{path, out?, confirm_remote?}` (synchronous; the SDK has no read timeout). The CLI always prints the
+warning of plan §5.12 first (IEEE, Springer Nature and others forbid uploading manuscripts under review to
+AI services that do not comply). Then:
+
+* **locality** (`external_review_models`, the one rule of `docs/dev/COMPUTE.md`: `provider_locality` →
+  `this_machine` / `own_server` / `remote`; DEMO mode runs offline and counts as `this_machine`): when the
+  primary model of either reviewer role is `remote` and `confirm_remote` is not set, the request is
+  refused with 409 `papers.external_review_remote` (`details.models`, `details.roles`, `details.warning`)
+  before anything is read or sent; the CLI lists the models and asks on a terminal whether to use them
+  **for this run** (nothing is remembered; without a terminal it only prints how to proceed). Without the
+  confirmation remote **fallbacks** are removed from the calls, so a failing local model never falls back
+  to a cloud one;
+* the same hidden-text stripping (§2); the reviewers get the visible text with an explicit "someone
+  else's manuscript (no evidence ledger, no library)" mode; their items can only cite `line:` evidence;
+  Orange's own checks are `hidden_text_external` (worded for someone else's manuscript: hidden text may
+  be an attempt to manipulate an AI-assisted review — tell the editor) and `reviewer_failed_external`;
+* the reviewers run in the **manuscript's language** (`manuscript_language`: `zh-CN` when Chinese
+  characters are a fifth or more of the letters, else `en`), like the self-check runs them in the
+  paper's: their quotes must be the manuscript's own words (both prompts also say: never translate a
+  quote); `review.md` and Orange's messages stay in the agent language;
+* **nothing goes into the workspace**: no event, no file, no literature search (no reference of the
+  manuscript leaves the machine). The results go to `~/.orange/reviews/external/<xrev_…>/` (folder
+  `0700`, files `0600`) or to `out` (absolute; a new or empty folder; never overwritten:
+  `papers.destination_exists`); `review.json` has `kind: external_review_aid` and `review.md` says it is
+  an aid for the user's own review. The budget ledger records the two calls' cost (stage
+  `review_external`) like any call — prompt ids and tokens, no content.
+
+## 7. Submittable
+
+`mark_submittable` (part 1 §8) needs, in addition to build ok, lint-numbers clean, the citation gate clean
+with no `\todo` left and the AI-use disclosure placed and present: a finished self-check round
+(`review_missing`) whose blockers are all resolved or **explicitly accepted** (`review_blockers`; a round
+whose reviewer failed carries a `reviewer_failed` blocker) and that reviewed the **current** sources
+(`review_outdated`: `last_review.sources_sha256` against the prepared sources — a rewrite after a clean
+round needs another round, or an explicit acceptance).
+`orange paper accept-review W1 --reason "…" [--item K1]…` (`POST …/review/accept {reason, items?}`) records
+`paper.review_accepted` (actor user) for the open blockers of the latest round (all by default; an id that
+is not an open blocker → 404 `papers.review_item_not_found`; nothing open and nothing outdated → 409
+`papers.review_nothing_to_accept`); without `--item`, a round of earlier sources is also accepted for the
+current ones (`sources_sha256` in the event, `last_review.accepted_sources_sha256`), which covers only
+those sources; before any round it waives the self-check (`review_waived`, for
+authors who do not want an AI review). A reason is required. Acceptances belong to their round: a new
+round starts from its own blockers. `orange paper show` has a "Self-check" row; `orange paper reviews W1`
+lists the rounds and what is still open.
+
+## 8. Roles, prompts, DEMO
+
+Roles `methods_reviewer` and `citation_reviewer` (`orange_core.models.roles`: strong reasoning, read
+only, no tools, `must_differ_from = (writer, section_writer)`). Prompts `methods_reviewer.review`,
+`citation_reviewer.review`, `section_writer.revise` (v1): English, the paper's language injected, every
+data block fenced, an instruction that a text addressing the reviewer is itself a blocker. DEMO
+(`review_demo.py`, `ORANGE_RUNTIME=demo`; demo models `gpt` and `claude`, different from the section
+writer's `deepseek`): the methods reviewer asks for the spread over seeds of the first printed value as a
+`major` item with ledger and line evidence until the section says it was revised, proposes one item with a
+wrong quote (lowered) and one without evidence (dropped); the citation reviewer asks to check the first
+cited work (`minor`); the reviser appends one sentence and maps every item. So a demo paper written by the
+writing job goes round 1 → revision → round 2 → `clean`.
+
+## 9. API and CLI
+
+| Method & path | CLI | Purpose |
+|---|---|---|
+| POST `…/papers/{pid}/review` `{rounds?, revise?, engine?, timeout_s?, budget?}` | `orange paper review W1 [--rounds N] [--no-revise] [--engine] [--timeout] [--budget] [--follow]` | start the job (202) |
+| GET `…/jobs/{jid}` + SSE | `orange paper progress W1 [--follow]` | progress (the newest writing or review job of the paper) |
+| GET `…/papers/{pid}/reviews` | `orange paper reviews W1` | rounds, `last_review`, `review_waived` |
+| GET `…/papers/{pid}/reviews/{round\|latest}` | `orange paper reviews W1 --round latest` | one round with its Markdown and response |
+| POST `…/papers/{pid}/review/accept` `{reason, items?}` | `orange paper accept-review W1 --reason "…" [-i K1]` | accept open blockers / waive the self-check → detail + `gates` |
+| POST `…/papers:review-external` `{path, out?, confirm_remote?}` | `orange paper review-external FILE.pdf [--out DIR] [--confirm-remote]` | review someone else's manuscript |
+| GET `…/jobs/{jid}/report` | `orange paper report W1 [--job J]` | the report |
+
+## 10. Tests
+
+`packages/orange-core/tests/papers/test_visible_text.py` (crafted PDFs: render modes 3 and 7, white,
+near-white, CMYK white, `sc` in DeviceRGB, dark on dark, transparent, a 1 pt font, a scaled CTM,
+horizontal scaling, off the page in four directions, a huge `TJ` offset, clipping, a white rectangle
+over the text, optional content that is off, hidden text inside a form XObject, zero-width and
+bidirectional characters through a ToUnicode map; what must be kept — gray text, a 5 pt footnote,
+underline and strike rules, highlighted text, white on black; refusals; and a pdfLaTeX PDF with
+`\textcolor{white}`, a 1 pt `lmodern` font and `\pdfliteral{3 Tr}`; and the bypasses a review found: a
+form shared by two pages, forms nested deeper than the limit, a black page clipped to 1 pt or inside
+optional content that is off under white text (and the same page over real text), a dot leader carrying
+an off-page or covered injection in the same string, white text in Indexed / Separation (types 2 and 4)
+/ Lab / `/None` / pattern colours, over a white 1 × 1 image, a shading or an undecodable image, white text
+on the dark half of an image and in a black disc, black text between two black squares, malformed
+operators with two operands, a rewritten page keeping its `ToUnicode` map), `test_review.py` (references,
+quotes — also compounds hyphenated at the line end —, kept / lowered / dropped items, the checklist,
+responses, Orange's checks in both languages, failed reviewers, the external wording, author lines,
+Markdown neutralisation, the self-check label, the review gates — also `review_outdated` and its
+acceptance —, acceptance, waiver, aborted rounds, a round opened and recorded twice, the round cap of one
+job),
+`test_review_job.py` (the demo flow round 1 → revision → round 2 clean with every file, the cap and
+review-only, hidden text never reaching the reviewer prompts and blocking until accepted, a budget stop
+closing the open round and the resumed job continuing, a pause before the revision, one job per paper, no
+revision for a venue that prohibits AI text, reviewers whose calls fail, the authors' personal data never
+in a prompt, writing and review jobs excluding each other, an unsafe revision discarded, a section too
+long to revise, a pause during the revision reusing what was done), `test_review_external.py` (remote reviewers refused with
+nothing sent and nothing written, a confirmed run, local reviewers with the remote fallback dropped,
+folder and file modes, hidden text stripped, the workspace untouched but for budget events, no
+overwrite, the manuscript's language); `packages/orange-server/tests/jobs/test_review_demo.py` (HTTP on DBOS in demo mode);
+`packages/orange-cli/tests/cli/test_cli_paper_review.py`.
+
+Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), full-text citation
+support (M2), a SIGKILL crash drill for the review job, a replay test of the review job like
+`test_writing_replay.py`, and a provenance-eval extension that runs the review stage (§5.14 measures the
+writing job only). The quote check proves that the words are in the paper, not that the item is right;
+the evidence check proves that a reference exists, not that it supports the item — the reviewers'
+judgment stays a judgment, and the authors decide.
+
+---
+
+# Paper writing, part 4: the web pages (B4)
+
+The web UI (`web/app`) shows paper projects over the routes of parts 1–3; it adds no domain rule of its
+own (the server refuses what is not allowed, and the page shows the refusal with `errors.<code>`).
+
+* **Papers** (`/w/<ws>/papers`, `PapersPage.tsx`): every paper with status, type, language, target,
+  points, last build and self-check (open blockers of the latest round), archived ones on request.
+* **Start a paper** (`NewPaperDialog.tsx`) from the ticked points of the board's list view, from a point
+  page (box "Papers", which also lists the papers of the point) or from the Papers page: title, type,
+  language (default `locale.paper_language`), target (default the primary target), authors (people only;
+  the server refuses AI authors), keywords → `POST …/papers`, then — unless unticked — `POST …/write`.
+  The paper exists even when the writing job is refused (e.g. `papers.ai_text_prohibited`); the page
+  opens and says why.
+* **Paper page** (`/w/<ws>/papers/<ID>`, `PaperDetailPage.tsx`, `PaperPanels.tsx`, `PaperReviews.tsx`):
+  header with status, type, language, target, points, the user actions the paper allows now
+  (`actions`; cancel / archive ask for an optional reason and send the paper's `revision`; while a job of
+  the paper is active they are disabled with a hint, because cancelling the paper does not stop its job,
+  which would go on spending until its next service call is refused) and "Write with Orange" / "Run the
+  writing job again", which opens a dialog with the sections: a first run ticks all of them (and sends no
+  list: the job's default), a later run ticks none, says that every ticked file is replaced by a revised
+  version, and sends `sections`; the newest writing or review job of the paper (`params.paper_id`) with
+  phase, agents and sections done, linked to the job page, which shows a writing job's sections written
+  and a review job's latest round and open blockers instead of the exploration counts, with a link back
+  to the paper; an invalid `paper.toml` is shown as `errors.<code>` with the place of each problem
+  (`details.errors`), and the writing button is disabled.
+  **Outline** (rendered `outline.md`; confirm, ask for changes when the job's question is open — linked
+  to `inbox#<question_id>` —, edit before confirming with `PUT …/outline`). The untouched scaffold
+  (`outline_view.scaffold`) is "Not proposed yet" and offers no confirmation (the server refuses it as
+  well); while a job of the paper is running and no question is open (it is drafting the outline) the box
+  says so and offers neither confirmation nor editing (a paused job makes no call: then both are offered). **Sections** (read-only LaTeX); **Build** (last
+  build from `last_build` with its issues at file and line, "Build PDF", the TeX log — not served while a
+  build runs —, the PDF link); **Numbers and citations** (lint-numbers and the citation gate on request,
+  every finding with `file:line:column`); **Self-check** (labelled
+  `papers.review.kind.<kind>` — the pre-submission self-check — on the box and on every round; start a
+  job with rounds and revision; rounds with their items by severity, Orange's own checks as
+  `papers.review.check.<code>` + `.fix`, lowered items, quotes not found, evidence, the revision's answer
+  per item, and per section what the revision did — `papers.review.md.section_status.<status>`, e.g. an
+  unsafe revision discarded —, the reviser's notes and the items left to the authors; only the latest
+  round can have open blockers, older ones are "superseded"; accepting sends the open blockers as
+  `items`, so it never also accepts an older round for the current text — that is a separate, explicit
+  step offered when no blocker is open and `review_outdated` fails —, or waive before any round, always
+  with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into seven rows, each failing gate
+  as `papers.gate.<gate>`; "Mark ready to submit" only when none fails); **Proposed references** (accept a
+  candidate / dismiss); **AI use and disclosure** (statement, placement, ledger); **Timeline**
+  (`Paper.history`; Orange's own status-change reasons are codes rendered as
+  `papers.status_reason.<code>`, a user's reason is shown as written).
+* Live updates: every `paper.*` event (and `question.*`, `run.*`) invalidates the query group
+  `['ws', <ws>, 'papers']`; the job bar follows `job.progress` like the exploration panel.
+* Strings: `web.paper.*`, `web.papers.*` (en + zh-CN); domain messages are the shared `papers.*` keys
+  (`web/I18N_KEYS_USED.md`).
+* Tests: `web/app/src/__tests__/papers.test.tsx` (list, start from the list view and the point page, AI
+  author refused, the writing job refused after the paper was created, outline confirm / edit / change
+  request, the scaffold not confirmable, the outline box while the job drafts it, a stale save, sections,
+  build with issues / log / PDF link, the log of a running build, checks with locations, accepting and
+  dismissing a reference, AI use, rounds labelled as self-checks with their items and the acceptance
+  (with `items`), acceptance of an outdated round as a separate step, the revision's outcome per section,
+  an older round superseded, waiving, starting a self-check and the one-job rule, cancel / archive with
+  reason and revision and their refusal while a job runs, the section choice of the writing dialog, the
+  job page of a paper job, the checklist and marking, the timeline with Orange's reasons and SSE, Chinese
+  texts) against the mock backend (`mocks/paperFixtures.ts`);
+  `packages/orange-core/tests/papers/test_paper_views.py` and
+  `packages/orange-server/tests/core/test_papers_views_api.py` (history, build issues, section sources and
+  refusals, AI-use view, build log and a running build, outline edit, the scaffold, `confirmed` of a
+  cancelled or archived paper, a proposal that finds an edit saved meanwhile), `test_paper_project.py`
+  (the scaffold is not confirmed) and `test_writing_job.py` (an edit saved during the outliner call is
+  kept and the outliner starts again from it).
+
+Not built: editing `paper.toml` or section files in the browser (use an editor; the files are the
+user's), choosing single blockers to accept in the web (the page accepts all open ones of the latest
+round; the CLI has `--item`), the values view (`POST …/values`), the review of someone else's manuscript
+in the web (`orange paper review-external`), and a restore point taken before a writing job replaces
+section files (the dialog warns; the git snapshots of §2 are taken after a job ends and on status
+changes, so a hand edit made since the last snapshot is only in the file the job rewrites from).

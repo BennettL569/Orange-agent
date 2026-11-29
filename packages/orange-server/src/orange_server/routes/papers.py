@@ -1,4 +1,89 @@
-"""Writing packages (plan M1a node 2: the writing stage first only exports a writing package).
+"""Writing packages (plan M1a node 2) and paper projects (``docs/dev/WRITING.md``).
+
+Paper projects (``orange_core.papers.PaperService``):
+
+* ``GET …/papers?all=`` → ``{items: [Paper]}`` (archived papers only with ``all``);
+* ``POST …/papers`` ``{title, type?, paper_language?, venue?, template?, points?, experiments?, runs?,
+  authors?: [{name, affiliation?, email?, orcid?, corresponding?}], keywords?, prefix?}`` → 201 the
+  paper; an author that names Orange or a language model → 422 ``papers.ai_author_forbidden``;
+* ``GET …/papers:templates`` → ``{items: [template]}`` (project, user and built-in templates);
+* ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions``;
+* ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
+* ``POST …/papers/{pid}/lint-numbers`` → ``{ok, files, findings, raw, keys_used}``;
+* ``POST …/papers/{pid}/cite-check`` → ``{ok, submittable, cited, bib_keys, findings, …}`` (writes
+  ``library.bib``);
+* ``POST …/papers/{pid}/build`` ``{engine?: auto|texlive|docker|tectonic, timeout_s?}`` → the build
+  result (synchronous; ``ok: false`` with ``stage`` and ``errors`` when it fails; no TeX → 424
+  ``papers.tex_not_found``; a build of the same paper running → 409 ``papers.build_running``);
+* ``GET …/papers/{pid}/gates`` → ``{items: [failing gate]}`` of the submittable state;
+* ``POST …/papers/{pid}/mark`` ``{action, reason?, revision?}`` → the paper (``confirm_outline`` — an
+  empty ``outline.md`` or the untouched scaffold is refused, 409 ``papers.invalid_transition`` with
+  ``details.reason = no_outline`` —, ``mark_submittable`` — only when every gate passes, else 409
+  ``papers.invalid_transition`` with ``details.failing`` —, ``reopen``, ``cancel``, ``resume``,
+  ``archive``, ``restore``);
+* ``GET …/papers/{pid}/pdf`` → the PDF of the last successful build;
+* read-only views for the web paper page: ``GET …/papers/{pid}/build/log`` → ``{log, bytes, truncated,
+  stage, ok, file, running}`` (the end of ``build/main.log`` of the last build; ``log: null`` when that
+  build stopped before TeX ran, and while a build of the paper runs — ``running: true``); ``GET …/papers/{pid}/sections`` → ``{items: [{name, kind, file, exists,
+  written_by_orange, bytes, sha256}]}``; ``GET …/papers/{pid}/sections/{name}`` → ``{name, kind, file,
+  exists, text, bytes, truncated, sha256}`` (a name that is not a section of the paper, or a link → 422
+  ``papers.section_invalid``); ``GET …/papers/{pid}/ai-use`` → ``{items: [ledger entry], disclosure:
+  {include, required, placements, in_paper, outside, recorded, needs_statement, text}, file,
+  submission_file}``.
+
+The paper (``GET …/papers/{pid}`` and every response that returns it) carries ``history`` (its
+timeline) and ``last_build.issues`` (the first errors and warnings of the last build, with file and line).
+
+The writing job (``docs/dev/WRITING.md`` part 2):
+
+* ``POST …/papers/{pid}/write`` ``{sections?, engine?, timeout_s?, budget?}`` → 202 the job (kind
+  ``write``; follow it with the workspace SSE stream like an exploration). Refused before a job
+  exists: unknown paper 404, a cancelled / archived / reviewed paper 409 ``papers.invalid_transition``,
+  a venue whose AI-use policy prohibits AI-generated text 422 ``papers.ai_text_prohibited``, a second
+  writing job of the paper 409 ``papers.writing_running``, an active review job of the paper 409
+  ``papers.review_running``;
+* ``GET …/papers/{pid}/outline`` → ``{markdown, outline, status, confirmed, scaffold, question_id, …}``
+  (``scaffold``: still the template ``create`` wrote, nothing to confirm yet);
+* ``POST …/papers/{pid}/outline`` ``{action: confirm|revise, note?}`` → answers the writing job's
+  blocking outline question (the job continues at once) — or, with no question open, ``confirm`` is the
+  ``confirm_outline`` action (409 ``papers.outline_not_pending`` when nothing waits for it);
+* ``GET …/papers/{pid}/references?all=`` → proposed references (verified candidates for citations a
+  section asked for); ``POST …/papers/{pid}/references/{rid}/accept`` ``{candidate?}`` adds one to the
+  library (a later revision may cite it); ``POST …/references/{rid}/dismiss``.
+
+* ``PUT …/papers/{pid}/outline`` ``{markdown, sha256}`` → the outline view: the user's own edit of
+  ``outline.md`` before it is confirmed (``draft`` / ``outline_pending``; else 409
+  ``papers.outline_not_pending``); ``sha256`` is the one of the text the edit was based on (stale → 409
+  ``conflict``). A waiting writing job reads the file back when the outline is confirmed; a writing job
+  whose outliner was running when the edit was saved does not write its proposal over it (it starts
+  the outliner again from the user's text).
+
+``mark`` with ``confirm_outline`` while a writing job waits for the outline also answers its question.
+
+The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submission self-check):
+
+* ``POST …/papers/{pid}/review`` ``{rounds?, revise?, engine?, timeout_s?, budget?}`` → 202 the job (kind
+  ``review``): build if needed → visible text of the PDF (hidden text stripped) → methods and citation
+  reviewers → Orange's checks → revise → re-review, at most ``rounds`` rounds (default ``paper.toml``
+  ``[review] max_rounds`` = 2). Refused before a job exists: unknown paper 404, a paper that cannot be
+  reviewed now (no sections yet, submittable, cancelled, archived) 409 ``papers.invalid_transition``, a
+  second review job of the paper 409 ``papers.review_running``, an active writing job of the paper 409
+  ``papers.writing_running``;
+* ``GET …/papers/{pid}/reviews`` → ``{items: [round summary], last_review, review_waived}``;
+  ``GET …/papers/{pid}/reviews/{round}`` (a number or ``latest``) → the round's ``review.json`` plus
+  ``markdown``, ``response`` (the item → change mapping of the revision that followed) and ``accepted``;
+* ``POST …/papers/{pid}/review/accept`` ``{items?, reason}`` → the paper: the user accepts the open
+  blockers of the latest round (all, or ``items``), recorded as ``paper.review_accepted``; without
+  ``items`` a round of earlier sources is also accepted for the current ones (gate ``review_outdated``);
+  without any round it waives the self-check. Unknown item 404 ``papers.review_item_not_found``, nothing
+  open and nothing outdated 409 ``papers.review_nothing_to_accept``;
+* ``POST …/papers:review-external`` ``{path, out?, confirm_remote?}`` → someone else's manuscript,
+  synchronously, results only in a local folder (default ``~/.orange/reviews/external/<id>/``):
+  refused with 409 ``papers.external_review_remote`` unless every reviewer role runs on this computer or
+  the user's own server, or ``confirm_remote`` is true for this request; the response carries the
+  publishers' ``warning``. Unreadable PDF 422 ``papers.pdf_unreadable``.
+
+Writing packages:
 
 * ``POST …/papers:pack`` ``{points: [P0007, …], venue?, out?, zip?}`` → 201 ``{name, path, zip,
   files, bytes, in_workspace, download?, manifest, warnings}``. Builds the package of the points
@@ -19,16 +104,22 @@ Warnings are codes (``papers.warning.<code>``); clients localize them.
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+import inspect
+import logging
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from orange_core.papers import MAX_POINTS, export_writing_pack, find_pack, packs_dir
+from orange_core.papers.engine import DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S
+from orange_core.papers.templates import list_templates
 from pydantic import BaseModel, Field
 
-from orange_server.routes import LocalPath, WorkspaceDep
+from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
 
 router = APIRouter(tags=["papers"])
+log = logging.getLogger(__name__)
 
 
 class PackRequest(BaseModel):
@@ -77,3 +168,389 @@ def download_pack(ow: WorkspaceDep, name: str) -> FileResponse:
     """A zip writing package of ``papers/packs/`` (404 ``papers.pack_not_found`` otherwise)."""
     path = find_pack(ow.workspace, name)
     return FileResponse(path, media_type="application/zip", filename=path.name)
+
+
+# ============================================================================================
+# paper projects
+# ============================================================================================
+
+_ID = Annotated[str, Field(min_length=1, max_length=16)]
+
+
+class AuthorBody(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    affiliation: str | None = Field(default=None, max_length=300)
+    email: str | None = Field(default=None, max_length=254)
+    orcid: str | None = Field(default=None, max_length=40)
+    corresponding: bool = False
+
+
+class CreatePaperRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=500)
+    type: Literal["empirical", "survey", "theory", "position"] = "empirical"
+    paper_language: str | None = Field(default=None, max_length=16)
+    venue: str | None = Field(default=None, max_length=128)
+    template: str | None = Field(default=None, max_length=64)
+    points: list[_ID] = Field(default_factory=list, max_length=50)
+    experiments: list[_ID] = Field(default_factory=list, max_length=200)
+    runs: list[_ID] = Field(default_factory=list, max_length=2000)
+    authors: list[AuthorBody] = Field(default_factory=list, max_length=100)
+    keywords: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=30)
+    prefix: str = Field(default="W", min_length=1, max_length=3)
+
+
+class BuildRequest(BaseModel):
+    engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
+    timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
+
+
+class MarkPaperRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=32)
+    reason: str | None = Field(default=None, max_length=2_000)
+    revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
+
+
+@router.get("/workspaces/{ws}/papers")
+def list_papers(
+    ow: WorkspaceDep, all: Annotated[bool, Query(description="Include archived papers")] = False
+) -> dict[str, Any]:
+    return items([p.as_json() for p in ow.papers.list(include_archived=all)])
+
+
+@router.post("/workspaces/{ws}/papers", status_code=201)
+def create_paper(
+    ow: WorkspaceDep, actor: ActorDep, body: Annotated[CreatePaperRequest, Body()]
+) -> dict[str, Any]:
+    paper = ow.papers.create(
+        title=body.title,
+        type=body.type,
+        paper_language=body.paper_language,
+        venue=body.venue,
+        template=body.template,
+        points=body.points,
+        experiments=body.experiments,
+        runs=body.runs,
+        authors=[a.model_dump(exclude_none=True) for a in body.authors],
+        keywords=body.keywords,
+        prefix=body.prefix,
+        actor=actor,
+    )
+    return ow.papers.detail(paper.id)
+
+
+@router.get("/workspaces/{ws}/papers:templates")
+def paper_templates(ow: WorkspaceDep) -> dict[str, Any]:
+    locale = ow.workspace.config.locale.ui_locale
+    return items([t.as_json(locale) for t in list_templates(ow.workspace)])
+
+
+@router.get("/workspaces/{ws}/papers/{pid}")
+def get_paper(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    return ow.papers.detail(pid)
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/values")
+def paper_values(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
+    result = ow.papers.values(pid, actor=actor)
+    paper = ow.papers.get(pid)
+    return {
+        "paper": paper.id,
+        "file": f"{paper.dir}/orange-values.tex",
+        "values": [v.as_json() for v in result.values],
+        "runs": result.runs,
+        "excluded": result.excluded,
+        "unused_formats": result.unused_formats,
+    }
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/lint-numbers")
+def paper_lint_numbers(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
+    return ow.papers.lint_numbers(pid, actor=actor).as_json()
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/cite-check")
+def paper_cite_check(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
+    report = ow.papers.cite_check(pid, actor=actor)
+    paper = ow.papers.get(pid)
+    return {**report.as_json(), "bib": f"{paper.dir}/library.bib"}
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/build")
+def paper_build(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[BuildRequest | None, Body()] = None
+) -> dict[str, Any]:
+    """Build synchronously (up to ``timeout_s``); a failing build is a result, not an HTTP error."""
+    req = body or BuildRequest()
+    return ow.papers.build(pid, engine=req.engine, timeout_s=req.timeout_s, actor=actor).as_json()
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/gates")
+def paper_gates(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    return items(ow.papers.gates(pid))
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/mark")
+async def mark_paper(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[MarkPaperRequest, Body()]
+) -> dict[str, Any]:
+    paper = await run_in_threadpool(
+        lambda: ow.papers.mark(pid, body.action, reason=body.reason, expected_revision=body.revision, actor=actor)
+    )
+    if body.action.replace("-", "_") == "confirm_outline":
+        # a writing job waiting for this confirmation continues now
+        await _answer_outline(state, ow, paper.id, 0, "", actor)
+    return await run_in_threadpool(ow.papers.detail, paper.id)
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/pdf")
+def paper_pdf(ow: WorkspaceDep, pid: str) -> FileResponse:
+    path = ow.papers.pdf_path(pid)
+    return FileResponse(path, media_type="application/pdf", filename=f"{ow.papers.get(pid).id}.pdf")
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/build/log")
+def paper_build_log(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    """The TeX log of the last build (its end; ``log: null`` when TeX did not run)."""
+    return ow.papers.build_log(pid)
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/sections")
+def paper_sections(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    return items(ow.papers.sections(pid))
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/sections/{name}")
+def paper_section_source(ow: WorkspaceDep, pid: str, name: str) -> dict[str, Any]:
+    """The LaTeX source of one section, read-only (the files are edited in the paper folder)."""
+    return ow.papers.section_source(pid, name)
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/ai-use")
+def paper_ai_use(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    """The AI-use ledger and the statement the next build typesets (read-only)."""
+    return ow.papers.ai_use_view(pid)
+
+
+# ============================================================================================
+# the writing job: start, outline, proposed references
+# ============================================================================================
+
+
+class WriteRequest(BaseModel):
+    sections: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(
+        default=None, max_length=60, description="Sections to (re)write; default every section"
+    )
+    engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
+    timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
+    budget: float | None = Field(default=None, ge=0, description="Job budget (display currency)")
+
+
+class OutlineRequest(BaseModel):
+    action: Literal["confirm", "revise"]
+    note: str = Field(default="", max_length=4_000, description="What to change (revise)")
+
+
+class OutlineSaveRequest(BaseModel):
+    markdown: str = Field(max_length=200_000, description="The new text of outline.md")
+    sha256: str = Field(min_length=64, max_length=64, description="SHA-256 of the text the edit was based on")
+
+
+class AcceptRequest(BaseModel):
+    candidate: int = Field(default=1, ge=1, le=10, description="1-based candidate of the proposal")
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/write", status_code=202)
+async def start_writing(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[WriteRequest | None, Body()] = None
+) -> dict[str, Any]:
+    """Start the writing job of the paper (see the module docstring)."""
+    from orange_server.jobs.runner import start_job
+    from orange_server.routes.jobs import job_json
+
+    req = body or WriteRequest()
+    paper = await run_in_threadpool(ow.papers.get, pid)
+    params: dict[str, Any] = {"paper_id": paper.id, "engine": req.engine, "timeout_s": req.timeout_s}
+    if req.sections:
+        params["sections"] = list(dict.fromkeys(req.sections))
+    if req.budget is not None:
+        params["budget"] = req.budget
+    job = await start_job(state, ow, "write", params, actor=actor)
+    return job_json(job)
+
+
+class ReviewRequest(BaseModel):
+    rounds: int | None = Field(default=None, ge=1, le=10, description="Review rounds (default paper.toml)")
+    revise: bool = Field(default=True, description="Revise the sections between the rounds")
+    engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
+    timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
+    budget: float | None = Field(default=None, ge=0, description="Job budget (display currency)")
+
+
+class AcceptReviewRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2_000, description="Why the remaining blockers are accepted")
+    items: list[Annotated[str, Field(min_length=1, max_length=12)]] | None = Field(
+        default=None, max_length=100, description="Blocker ids (default: every open blocker)"
+    )
+
+
+class ExternalReviewRequest(BaseModel):
+    path: LocalPath = Field(description="Absolute path of the manuscript PDF on this machine")
+    out: LocalPath | None = Field(default=None, description="Absolute results folder (new or empty)")
+    confirm_remote: bool = Field(
+        default=False, description="Use remote reviewer models for this run (the user confirmed the warning)"
+    )
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/review", status_code=202)
+async def start_review(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[ReviewRequest | None, Body()] = None
+) -> dict[str, Any]:
+    """Start the review job of the paper (see the module docstring)."""
+    from orange_server.jobs.runner import start_job
+    from orange_server.routes.jobs import job_json
+
+    req = body or ReviewRequest()
+    paper = await run_in_threadpool(ow.papers.get, pid)
+    params: dict[str, Any] = {"paper_id": paper.id, "revise": req.revise, "engine": req.engine, "timeout_s": req.timeout_s}
+    if req.rounds is not None:
+        params["rounds"] = req.rounds
+    if req.budget is not None:
+        params["budget"] = req.budget
+    job = await start_job(state, ow, "review", params, actor=actor)
+    return job_json(job)
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/reviews")
+def list_reviews(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    paper = ow.papers.get(pid)
+    return {
+        **items(ow.papers.review_rounds(paper.id)),
+        "last_review": paper.last_review,
+        "review_waived": paper.review_waived,
+    }
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/reviews/{round_no}")
+def get_review(ow: WorkspaceDep, pid: str, round_no: str) -> dict[str, Any]:
+    from orange_core.papers.errors import ReviewNotFound
+
+    if round_no == "latest":
+        return ow.papers.review_round(pid)
+    if not round_no.isdigit():
+        raise ReviewNotFound(f"no review round {round_no!r}", details={"round": round_no[:20]})
+    return ow.papers.review_round(pid, int(round_no))
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/review/accept")
+def accept_review(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[AcceptReviewRequest, Body()]
+) -> dict[str, Any]:
+    paper = ow.papers.accept_review(pid, reason=body.reason, items=body.items, actor=actor)
+    return {**ow.papers.detail(paper.id), "gates": ow.papers.gates(paper.id)}
+
+
+@router.post("/workspaces/{ws}/papers:review-external")
+async def review_external_manuscript(
+    state: StateDep, ow: WorkspaceDep, body: Annotated[ExternalReviewRequest, Body()]
+) -> dict[str, Any]:
+    """Review someone else's manuscript on this machine (see the module docstring)."""
+    from pathlib import Path
+
+    from orange_core.papers.errors import PackDestinationInvalid, PdfUnreadable
+    from orange_core.papers.review_external import review_external
+
+    from orange_server.jobs.runtime_select import job_services
+
+    def paths() -> tuple[Path, Path | None]:
+        pdf = Path(body.path).expanduser()
+        if not pdf.is_absolute():
+            raise PdfUnreadable("give the absolute path of the PDF", details={"reason": "not_absolute"})
+        out = Path(body.out).expanduser() if body.out else None
+        if out is not None and not out.is_absolute():
+            raise PackDestinationInvalid("give an absolute folder", details={"reason": "not_absolute"})
+        return pdf, out
+
+    pdf, out = await run_in_threadpool(paths)
+    services = await run_in_threadpool(job_services, state, ow)
+    return await review_external(
+        services, pdf, home=Path(state.settings.home), out=out, confirm_remote=body.confirm_remote
+    )
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/outline")
+def get_outline(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    return ow.papers.outline_view(pid)
+
+
+async def _answer_outline(state: Any, ow: Any, pid: str, option: int, note: str, actor: Any) -> Any:
+    """Answer the open outline question of ``pid`` (``None`` when there is none), apply a
+    confirmation, then deliver the answer to the waiting writing job (which applies it again,
+    idempotently)."""
+    from orange_core.papers.service import outline_question
+    from orange_core.questions.service import compose_option_answer
+
+    question = await run_in_threadpool(outline_question, ow.questions, pid)
+    if question is None:
+        return None
+    text = compose_option_answer(question.options[option], note) if note else question.options[option]
+    answered = await run_in_threadpool(
+        lambda: ow.questions.answer(question.id, text, option_index=option, actor=actor)
+    )
+    if option == 0:
+        await run_in_threadpool(lambda: ow.papers.confirm_outline_answer(pid, actor=actor))
+    try:
+        result = state.on_answer(ow.id, answered)
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        log.exception("delivering the outline answer %s to the writing job failed", answered.id)
+    return answered
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/outline")
+async def outline_action(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[OutlineRequest, Body()]
+) -> dict[str, Any]:
+    """Confirm the outline or ask for changes (see the module docstring)."""
+    from orange_core.papers.errors import OutlineNotPending
+
+    paper = await run_in_threadpool(ow.papers.get, pid)
+    option = 0 if body.action == "confirm" else 1
+    answered = await _answer_outline(state, ow, paper.id, option, body.note.strip(), actor)
+    if answered is not None:
+        pass
+    elif option == 0 and paper.status in ("draft", "outline_pending"):
+        await run_in_threadpool(lambda: ow.papers.mark(paper.id, "confirm_outline", actor=actor))
+    else:
+        raise OutlineNotPending(
+            "no outline waits for confirmation (start a writing job to revise it)",
+            details={"paper": paper.id, "status": paper.status},
+        )
+    view = await run_in_threadpool(ow.papers.outline_view, paper.id)
+    view["answered_question"] = answered.id if answered is not None else None
+    return view
+
+
+@router.put("/workspaces/{ws}/papers/{pid}/outline")
+def save_outline(ow: WorkspaceDep, pid: str, body: Annotated[OutlineSaveRequest, Body()]) -> dict[str, Any]:
+    """The user's edit of outline.md before confirming it (see the module docstring)."""
+    return ow.papers.save_outline(pid, body.markdown, expected_sha256=body.sha256)
+
+
+@router.get("/workspaces/{ws}/papers/{pid}/references")
+def list_proposed_references(
+    ow: WorkspaceDep, pid: str, all: Annotated[bool, Query(description="Include accepted / dismissed")] = False
+) -> dict[str, Any]:
+    return items(ow.papers.reference_proposals(pid, include_closed=all))
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/references/{rid}/accept")
+def accept_reference(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, rid: str, body: Annotated[AcceptRequest | None, Body()] = None
+) -> dict[str, Any]:
+    return ow.papers.accept_reference(pid, rid, candidate=(body or AcceptRequest()).candidate, actor=actor)
+
+
+@router.post("/workspaces/{ws}/papers/{pid}/references/{rid}/dismiss")
+def dismiss_reference(ow: WorkspaceDep, actor: ActorDep, pid: str, rid: str) -> dict[str, Any]:
+    return ow.papers.dismiss_reference(pid, rid, actor=actor)

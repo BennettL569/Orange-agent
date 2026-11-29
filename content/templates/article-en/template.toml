@@ -1,0 +1,17 @@
+# Orange paper template - Apache-2.0, written for Orange (docs/dev/WRITING.md §5).
+id = "article-en"
+version = "1"
+license = "Apache-2.0"
+name = { en = "Generic article (English)", zh = "通用论文（英文）" }
+engine = "pdflatex"
+languages = ["en"]
+main = "main.tex"
+files = []
+
+[bibliography]
+backend = "bibtex"
+package = "natbib"
+style = "plainnat"
+options = "round"
+cite_command = "\\citep"
+requires = ["natbib.sty", "plainnat.bst"]

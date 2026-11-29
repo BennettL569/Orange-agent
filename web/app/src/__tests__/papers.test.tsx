@@ -1,0 +1,558 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend } from '../mocks/backend';
+import { renderApp, requestsTo, wsPath } from '../test/renderApp';
+
+afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
+
+describe('papers list', () => {
+  it('lists the papers with status, build and self-check, and links to each paper', async () => {
+    const { user, router } = renderApp(wsPath('/papers'));
+    const row = await screen.findByTestId('paper-row-W0001');
+    expect(row.textContent).toContain('Physics-consistent neural operators for fatigue crack growth');
+    expect(within(row).getByText('Revising')).toBeTruthy();
+    expect(within(row).getByText('PDF, 9 pages')).toBeTruthy();
+    expect(within(row).getByText('round 1: 1 open blocker')).toBeTruthy();
+    expect(within(screen.getByTestId('paper-row-W0002')).getByText('Outline to confirm')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Papers' })).toBeTruthy(); // workspace navigation
+    await user.click(within(row).getByRole('link', { name: /Physics-consistent/ }));
+    await screen.findByRole('heading', { level: 1, name: 'Physics-consistent neural operators for fatigue crack growth' });
+    expect(router.state.location.pathname).toMatch(/\/papers\/W0001$/);
+  });
+
+  it('shows the Chinese texts', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(wsPath('/papers'), { locale: 'zh-CN' });
+    const row = await screen.findByTestId('paper-row-W0001');
+    expect(screen.getByRole('heading', { level: 1, name: '论文' })).toBeTruthy();
+    expect(within(row).getByText('修改中')).toBeTruthy();
+    expect(within(row).getByText('第 1 轮：1 条阻断意见未解决')).toBeTruthy();
+  });
+});
+
+describe('starting a paper from research points', () => {
+  it('from the ticked points of the list view: creates the paper, starts the writing job, opens the paper', async () => {
+    const { user, backend, router } = renderApp(wsPath('/points?view=list&sort=id'));
+    await screen.findByTestId('row-P0001');
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0001' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Tick P0006' }));
+    await user.click(screen.getByRole('button', { name: 'Start a paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    expect(within(dialog).getByTestId('new-paper-points').textContent).toBe('From 2 research points: P0001, P0006.');
+    await user.type(within(dialog).getByLabelText('Title'), 'Operators for structures');
+    await user.selectOptions(within(dialog).getByLabelText('Paper type'), 'survey');
+    await user.type(within(dialog).getByLabelText('Name of author 1'), 'Ada Lovelace');
+    await user.type(within(dialog).getByLabelText('Affiliation of author 1'), 'Analytical Engines');
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    await screen.findByRole('heading', { level: 1, name: 'Operators for structures' });
+    expect(router.state.location.pathname).toMatch(/\/papers\/W0003$/);
+    const [create] = requestsTo(backend, 'POST', /\/papers$/);
+    expect(create?.body).toEqual({
+      title: 'Operators for structures',
+      type: 'survey',
+      paper_language: 'en',
+      venue: 'ccf-b', // the primary target by default
+      points: ['P0001', 'P0006'],
+      authors: [{ name: 'Ada Lovelace', affiliation: 'Analytical Engines' }],
+      keywords: [],
+    });
+    expect(create?.headers.get('X-Orange-Client')).toBe('web');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0003\/write$/)).toHaveLength(1);
+    expect(await screen.findByText(/W0003 created; writing job J\d{4} started/)).toBeTruthy();
+    // the paper page shows its writing job
+    expect((await screen.findByTestId('paper-job')).textContent).toContain('Paper writing');
+  });
+
+  it('from the point page: the point title is the default title; the writing job can wait', async () => {
+    const { user, backend } = renderApp(wsPath('/points/P0001'));
+    const section = await screen.findByRole('region', { name: 'Papers' });
+    expect(await within(section).findByRole('link', { name: 'Physics-consistent neural operators for fatigue crack growth' })).toBeTruthy();
+    await user.click(within(section).getByRole('button', { name: 'Start a paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    expect((within(dialog).getByLabelText('Title') as HTMLInputElement).value).toBe(
+      'Physics-consistent neural operator for fatigue crack growth from sparse strain gauges',
+    );
+    await user.click(within(dialog).getByRole('checkbox', { name: /Start the writing job now/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    await screen.findByText('W0003 created.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0003\/write$/)).toHaveLength(0);
+    expect((requestsTo(backend, 'POST', /\/papers$/)[0]?.body as { points: string[]; authors: unknown[] }).points).toEqual(['P0001']);
+  });
+
+  it('refuses Orange or a model as an author', async () => {
+    const { user } = renderApp(wsPath('/papers'));
+    await user.click(await screen.findByRole('button', { name: 'New paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    await user.type(within(dialog).getByLabelText('Title'), 'T');
+    await user.type(within(dialog).getByLabelText('Name of author 1'), 'ChatGPT');
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toMatch(/ChatGPT/);
+  });
+});
+
+describe('paper page: outline', () => {
+  it('confirms the outline', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    expect(await within(outline).findByText('Waiting for you')).toBeTruthy();
+    expect(within(outline).getByTestId('outline-text').textContent).toContain('graph neural surrogate');
+    expect(within(outline).queryByRole('button', { name: 'Ask for changes' })).toBeNull(); // no job waits
+    await user.click(within(outline).getByRole('button', { name: 'Confirm the outline' }));
+    await within(outline).findByText('Confirmed');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/outline$/)[0]?.body).toEqual({ action: 'confirm' });
+    expect(backend.state.papers[1]!.detail.status).toBe('outline_confirmed');
+  });
+
+  it('edits outline.md before confirming it (with the SHA-256 it was based on)', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    await user.click(await within(outline).findByRole('button', { name: 'Edit the text' }));
+    const box = within(outline).getByLabelText('Text of papers/W0002-neurips/outline.md');
+    await user.type(box, '- one more point');
+    await user.click(within(outline).getByRole('button', { name: 'Save outline.md' }));
+    await screen.findByText('outline.md saved.');
+    const [put] = requestsTo(backend, 'PUT', /\/papers\/W0002\/outline$/);
+    expect((put?.body as { markdown: string }).markdown).toMatch(/- one more point$/);
+    expect((put?.body as { sha256: string }).sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(backend.state.papers[1]!.outline).toContain('- one more point');
+  });
+
+  it('links the writing job question in the inbox and sends a change request', async () => {
+    const backend = createMockBackend();
+    backend.state.questions.push({
+      ...backend.state.questions[0]!,
+      id: 'Q0099',
+      point_id: null,
+      text: 'Confirm the outline of W0002?',
+      options: ['Confirm the outline', 'Change the outline'],
+      status: 'open',
+      blocking: true,
+    });
+    backend.state.papers[1]!.questionId = 'Q0099';
+    const { user } = renderApp(wsPath('/papers/W0002'), { backend });
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    const note = await within(outline).findByTestId('outline-question');
+    expect(within(note).getByRole('link', { name: 'Open in the inbox' }).getAttribute('href')).toMatch(/\/inbox#Q0099$/);
+    await user.click(within(outline).getByRole('button', { name: 'Ask for changes' }));
+    await user.type(within(outline).getByLabelText('What should change?'), 'Shorter related work');
+    await user.click(within(outline).getByRole('button', { name: 'Ask Orange to revise' }));
+    await screen.findByText('Sent: Orange proposes a revised outline.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/outline$/)[0]?.body).toEqual({ action: 'revise', note: 'Shorter related work' });
+    expect(backend.state.questions.find((q) => q.id === 'Q0099')?.answer).toBe('Change the outline — Shorter related work');
+  });
+});
+
+describe('paper page: sections, build, checks', () => {
+  it('shows the read-only LaTeX of a section', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const sections = await screen.findByRole('region', { name: 'Sections' });
+    const row = await within(sections).findByTestId('section-experiments');
+    expect(within(row).getByText('Experiments')).toBeTruthy();
+    await user.click(within(row).getByRole('button', { name: 'Show LaTeX' }));
+    const source = await within(row).findByLabelText('LaTeX source of experiments');
+    expect(source.textContent).toContain('\\ov{R0003.mae.test.s1}');
+    expect(within(sections).getByText(/Read-only here/)).toBeTruthy();
+  });
+
+  it('shows the last build with its issues, the PDF link and the TeX log, and builds again', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const build = await screen.findByRole('region', { name: 'Build' });
+    expect(within(build).getByText('Built: 9 pages')).toBeTruthy();
+    const warnings = within(build).getByRole('list', { name: 'Warnings of the last build' });
+    expect(warnings.textContent).toContain('papers/W0001-ccf-b/sections/experiments.tex:14:22: ');
+    expect(warnings.textContent).toContain('72.4');
+    expect(within(build).getByTestId('pdf-link').getAttribute('href')).toMatch(/\/papers\/W0001\/pdf$/);
+    await user.click(within(build).getByRole('button', { name: 'Show TeX log' }));
+    expect((await within(build).findByLabelText('TeX log of the last build')).textContent).toContain('Output written on main.pdf');
+    await user.click(within(build).getByRole('button', { name: 'Build PDF' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/papers\/W0001\/build$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/build$/)[0]?.body).toEqual({ engine: 'auto' });
+  });
+
+  it('runs lint-numbers and the citation gate and lists every finding with its location', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const checks = await screen.findByRole('region', { name: 'Numbers and citations' });
+    await user.click(within(checks).getByRole('button', { name: 'Check numbers' }));
+    const lint = await within(checks).findByRole('list', { name: 'Numbers not from the ledger' });
+    expect(lint.textContent).toContain('papers/W0001-ccf-b/sections/experiments.tex:2:52: ');
+    expect(lint.textContent).toContain('72.4');
+    expect(within(checks).getByText('1 number typed by hand (\\orangeraw)')).toBeTruthy();
+    await user.click(within(checks).getByRole('button', { name: 'Check citations' }));
+    const cite = await within(checks).findByRole('list', { name: 'Findings of the citation gate' });
+    expect(cite.textContent).toContain('papers/W0001-ccf-b/sections/related-work.tex:2:18: ');
+    expect(cite.textContent).toContain('lu2021learning');
+  });
+});
+
+describe('paper page: references, AI use, self-check, checklist, timeline', () => {
+  it('accepts a proposed reference into the library', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const refs = await screen.findByRole('region', { name: 'Proposed references' });
+    const proposal = await within(refs).findByTestId('proposal-RP1');
+    expect(proposal.textContent).toContain('Physics-guided operator learning for fatigue crack growth');
+    await user.click(within(proposal).getByRole('button', { name: 'Accept candidate 1 of RP1' }));
+    await screen.findByText('RP1: added to the library as chen2024.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/references\/RP1\/accept$/)[0]?.body).toEqual({ candidate: 1 });
+    await waitFor(() => expect(within(refs).queryByTestId('proposal-RP1')).toBeNull());
+  });
+
+  it('shows the AI-use ledger and the statement with its placement', async () => {
+    renderApp(wsPath('/papers/W0001'));
+    const ai = await screen.findByRole('region', { name: 'AI use and disclosure' });
+    const statement = await within(ai).findByTestId('disclosure');
+    expect(statement.textContent).toContain('Generative AI tools are not authors of this work.');
+    expect(statement.textContent).toContain('Placed in: a section before the references, the submission form.');
+    expect(statement.textContent).toContain('papers/W0001-ccf-b/submission/ai-disclosure.txt');
+    expect(within(ai).getByText('AI-use ledger (3 entries)')).toBeTruthy();
+    expect(within(ai).getAllByText('demo:deepseek-chat')).toHaveLength(3);
+  });
+
+  it('labels every round a pre-submission self-check, shows its items and accepts the open blocker', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    expect(within(reviews).getByTestId('self-check-note').textContent).toContain("This is not the venue's review.");
+    const round = await within(reviews).findByTestId('round-1');
+    expect(within(round).getByText('Pre-submission self-check')).toBeTruthy(); // on the round itself
+    expect(round.textContent).toContain('Open: K1');
+    await user.click(within(round).getByText('Round 1'));
+    const k1 = await within(round).findByTestId('item-K1');
+    expect(k1.textContent).toContain('A citation or a number is still marked as needed');
+    expect(k1.textContent).toContain("Orange's check");
+    const m1 = within(round).getByTestId('item-M1');
+    expect(m1.textContent).toContain('changed: Added the spread over three seeds.');
+    expect(within(round).getByTestId('item-C1').textContent).toContain('Lowered from Major: the quote is not in the paper');
+    const form = within(reviews).getByTestId('review-accept');
+    await user.type(within(form).getByLabelText('Your reason (kept with the paper)'), 'The reference is added by hand.');
+    await user.click(within(form).getByRole('button', { name: 'Accept with this reason' }));
+    await screen.findByText('Accepted. The reason is recorded with the paper.');
+    // only the open blocker (as items): accepting it never also accepts an older round for the current text
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review\/accept$/)[0]?.body).toEqual({ reason: 'The reference is added by hand.', items: ['K1'] });
+    const gates = screen.getByRole('region', { name: 'Ready to submit?' });
+    await waitFor(() => expect(within(gates).getByTestId('gate-review').dataset.ok).toBe('true'));
+  });
+
+  it('starts a self-check job and refuses a second job of the paper', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    await user.selectOptions(within(reviews).getByLabelText('Rounds'), '1');
+    await user.click(within(reviews).getByRole('button', { name: 'Start self-check' }));
+    await screen.findByText(/Self-check J\d{4} started\./);
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review$/)[0]?.body).toEqual({ rounds: 1, revise: true });
+    await waitFor(() => expect((within(reviews).getByRole('button', { name: 'Start self-check' }) as HTMLButtonElement).disabled).toBe(true));
+    expect((screen.getByRole('button', { name: 'Run the writing job again' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('lists the submittable checklist with what fails and refuses to mark it ready', async () => {
+    renderApp(wsPath('/papers/W0001'));
+    const gates = await screen.findByRole('region', { name: 'Ready to submit?' });
+    const numbers = await within(gates).findByTestId('gate-numbers');
+    expect(numbers.dataset.ok).toBe('false');
+    expect(numbers.textContent).toContain('1 number does not come from the ledger');
+    expect(within(gates).getByTestId('gate-authors').dataset.ok).toBe('true');
+    expect(within(gates).getByTestId('gate-review').textContent).toContain('1 blocker of the latest self-check round still open');
+    expect((within(gates).getByRole('button', { name: 'Mark ready to submit' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('marks a paper ready to submit when every gate passes', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.gates = [];
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const gates = await screen.findByRole('region', { name: 'Ready to submit?' });
+    const button = within(gates).getByRole('button', { name: 'Mark ready to submit' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    await user.click(button);
+    await screen.findByTestId('submittable-note');
+    expect(backend.state.papers[0]!.detail.status).toBe('submittable');
+    expect(screen.getByRole('button', { name: 'Reopen for changes' })).toBeTruthy();
+  });
+
+  it('shows the timeline and follows the SSE stream', async () => {
+    const { backend } = renderApp(wsPath('/papers/W0001'));
+    const timeline = await screen.findByTestId('paper-timeline');
+    expect(timeline.textContent).toContain('Section written: Introduction');
+    expect(timeline.textContent).toContain('Self-check round 1: 1 blocker, 1 major, 1 minor');
+    expect(timeline.textContent).toContain('Self-check running → Revising');
+    const p = backend.state.papers[0]!;
+    p.detail.status = 'cancelled';
+    p.detail.actions = ['archive', 'resume'];
+    backend.emit('paper.status_changed', 'W0001', { from: 'revising', to: 'cancelled', action: 'cancel' });
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
+  });
+
+  it('shows the Chinese texts', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(wsPath('/papers/W0001'), { locale: 'zh-CN' });
+    const reviews = await screen.findByRole('region', { name: /自查/ });
+    expect(within(reviews).getAllByText('投稿前自查').length).toBeGreaterThanOrEqual(1);
+    expect(within(await within(reviews).findByTestId('round-1')).getByText('投稿前自查')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '可以投稿了吗？' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '推荐的文献' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新运行写作任务' })).toBeTruthy();
+    expect(await screen.findByText('编译成功：9 页')).toBeTruthy();
+  });
+});
+
+describe('paper page: invalid paper.toml', () => {
+  it('reports the error and never shows the checklist as passed', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[1]!.detail.toml_error = {
+      code: 'papers.config_invalid',
+      message: 'papers/W0002-neurips/paper.toml: titel: Extra inputs are not permitted',
+      details: { path: 'papers/W0002-neurips/paper.toml', errors: [{ loc: 'titel', msg: 'Extra inputs are not permitted' }] },
+    };
+    renderApp(wsPath('/papers/W0002'), { backend });
+    const error = await screen.findByTestId('toml-error');
+    // the UI language's message (not the server's English text), and where the problem is
+    expect(error.textContent).toContain('papers/W0002-neurips/paper.toml is not valid. Fix the file and try again.');
+    expect(within(error).getByText('titel: Extra inputs are not permitted')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Write with Orange' }) as HTMLButtonElement).disabled).toBe(true);
+    const gates = screen.getByRole('region', { name: 'Ready to submit?' });
+    expect(within(gates).getByTestId('gates-unavailable')).toBeTruthy();
+    expect(within(gates).queryByTestId('gate-authors')).toBeNull();
+  });
+});
+
+describe('paper page: the outline before it is proposed', () => {
+  it('a new paper: the scaffold is nothing to confirm; the author can write their own outline', async () => {
+    const backend = createMockBackend();
+    const { user } = renderApp(wsPath('/papers'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'New paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    await user.type(within(dialog).getByLabelText('Title'), 'My own plan');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Start the writing job now/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    expect(await within(outline).findByText('Not proposed yet')).toBeTruthy();
+    expect(within(outline).getByTestId('outline-scaffold').textContent).toContain('is still the empty template');
+    expect(within(outline).queryByRole('button', { name: 'Confirm the outline' })).toBeNull();
+    // the author writes their own outline: then it can be confirmed
+    await user.click(within(outline).getByRole('button', { name: 'Edit the text' }));
+    await user.type(within(outline).getByLabelText(/^Text of /), '- my first point');
+    await user.click(within(outline).getByRole('button', { name: 'Save outline.md' }));
+    expect(await within(outline).findByText('Waiting for you')).toBeTruthy();
+    await user.click(within(outline).getByRole('button', { name: 'Confirm the outline' }));
+    await within(outline).findByText('Confirmed');
+  });
+
+  it('while the writing job drafts the outline, it can be neither confirmed nor edited', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    await user.click(await screen.findByRole('button', { name: 'Write with Orange' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Writing job for W0002' });
+    expect(within(dialog).getByTestId('write-dialog-note').textContent).toContain('first proposes the outline');
+    // a first run writes every section: all are ticked, and the job gets its default (no list)
+    expect(within(dialog).getAllByRole('checkbox').every((c) => (c as HTMLInputElement).checked)).toBe(true);
+    await user.click(within(dialog).getByRole('button', { name: 'Start the writing job' }));
+    await screen.findByText(/Writing job J\d{4} started\./);
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/write$/)[0]?.body).toEqual({});
+    const outline = screen.getByRole('region', { name: 'Outline' });
+    expect(await within(outline).findByText('Orange is writing it')).toBeTruthy();
+    expect(within(outline).getByTestId('outline-writing')).toBeTruthy();
+    expect(within(outline).queryByRole('button', { name: 'Confirm the outline' })).toBeNull();
+    expect(within(outline).queryByRole('button', { name: 'Edit the text' })).toBeNull();
+    // a paused job makes no model call: its outline can be confirmed or edited again
+    const job = backend.state.jobs.find((j) => j.kind === 'write')!;
+    job.state = 'paused';
+    backend.emit('job.state_changed', job.id, { from: 'running', to: 'paused' });
+    expect(await within(outline).findByRole('button', { name: 'Confirm the outline' })).toBeTruthy();
+    expect(within(outline).getByRole('button', { name: 'Edit the text' })).toBeTruthy();
+  });
+
+  it('a stale save of outline.md is refused and says so', async () => {
+    const backend = createMockBackend();
+    backend.failNext('PUT', /\/papers\/W0002\/outline$/, 409, 'conflict', 'outline.md changed since it was read', { expected_sha256: 'x' });
+    const { user } = renderApp(wsPath('/papers/W0002'), { backend });
+    const outline = await screen.findByRole('region', { name: 'Outline' });
+    await user.click(await within(outline).findByRole('button', { name: 'Edit the text' }));
+    await user.type(within(outline).getByLabelText('Text of papers/W0002-neurips/outline.md'), '- mine');
+    await user.click(within(outline).getByRole('button', { name: 'Save outline.md' }));
+    expect(await screen.findByText('This item was changed elsewhere. Refresh and try again.')).toBeTruthy();
+    expect(backend.state.papers[1]!.outline).not.toContain('- mine');
+    expect(within(outline).getByLabelText('Text of papers/W0002-neurips/outline.md')).toBeTruthy(); // the edit is kept
+  });
+});
+
+describe('paper page: the writing job and the paper status', () => {
+  it('the paper exists when its writing job is refused: the page opens and says why', async () => {
+    const backend = createMockBackend();
+    backend.failNext('POST', /\/papers\/W0003\/write$/, 422, 'papers.ai_text_prohibited', 'prohibited', { venue: 'ccf-b', paper: 'W0003' });
+    const { user, router } = renderApp(wsPath('/papers'), { backend });
+    await user.click(await screen.findByRole('button', { name: 'New paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    await user.type(within(dialog).getByLabelText('Title'), 'No AI text here');
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    await screen.findByRole('heading', { level: 1, name: 'No AI text here' });
+    expect(router.state.location.pathname).toMatch(/\/papers\/W0003$/);
+    expect(await screen.findByText(/W0003 was created, but the writing job did not start: The AI-use policy of ccf-b prohibits AI-generated text/)).toBeTruthy();
+  });
+
+  it('a later run rewrites only the ticked sections', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    await user.click(await screen.findByRole('button', { name: 'Run the writing job again' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Writing job for W0001' });
+    expect(within(dialog).getByTestId('write-dialog-note').textContent).toContain('Each ticked file is replaced by a new version');
+    const start = within(dialog).getByRole('button', { name: 'Start the writing job' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true); // nothing is ticked by default
+    await user.click(within(dialog).getByRole('checkbox', { name: /Method/ }));
+    await user.click(start);
+    await screen.findByText(/Writing job J\d{4} started\./);
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/write$/)[0]?.body).toEqual({ sections: ['method'] });
+  });
+
+  it('cancels the paper with a reason and the revision it was read at', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    await user.click(await screen.findByRole('button', { name: 'Cancel paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Cancel paper W0002?' });
+    await user.type(within(dialog).getByLabelText('Reason (optional)'), 'Merged into W0001');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel paper' }));
+    await screen.findByText('Done: Cancel paper.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/mark$/)[0]?.body).toEqual({ action: 'cancel', reason: 'Merged into W0001', revision: 3 });
+    expect(backend.state.papers[1]!.detail.status).toBe('cancelled');
+  });
+
+  it('archives the paper without a reason', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    await user.click(await screen.findByRole('button', { name: 'Archive' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Archive W0002?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Archive' }));
+    await waitFor(() => expect(backend.state.papers[1]!.detail.status).toBe('archived'));
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/mark$/)[0]?.body).toEqual({ action: 'archive', revision: 3 });
+  });
+
+  it('while a job of the paper runs, the paper cannot be cancelled or archived', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    await user.click(within(reviews).getByRole('button', { name: 'Start self-check' }));
+    await screen.findByText(/Self-check J\d{4} started\./);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Cancel paper' }) as HTMLButtonElement).disabled).toBe(true));
+    expect((screen.getByRole('button', { name: 'Archive' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId('job-blocks-close').textContent).toContain('cancelling the paper does not stop the job');
+  });
+
+  it('the job page of a writing or self-check job shows its own progress and leads back to the paper', async () => {
+    const { user, router } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    await user.click(within(reviews).getByRole('button', { name: 'Start self-check' }));
+    const bar = await screen.findByTestId('paper-job');
+    await user.click(within(bar).getByRole('link', { name: 'Follow the job' }));
+    await screen.findByTestId('stat-open-blockers');
+    expect(screen.getByTestId('stat-review-round').textContent).toBe('1');
+    expect(screen.getByTestId('stat-open-blockers').textContent).toBe('1');
+    expect(screen.queryByTestId('stat-added')).toBeNull();
+    await user.click(screen.getByTestId('job-paper-link'));
+    await screen.findByRole('heading', { level: 1, name: 'Physics-consistent neural operators for fatigue crack growth' });
+    expect(router.state.location.pathname).toMatch(/\/papers\/W0001$/);
+  });
+
+  it('shows Orange\'s own status-change reasons in words', async () => {
+    const backend = createMockBackend();
+    const p = backend.state.papers[0]!;
+    p.detail.history = [
+      ...(p.detail.history ?? []),
+      { seq: 30, ts: '2026-11-28T12:00:00Z', type: 'status_changed', actor: { kind: 'system', id: 'orange' }, data: { from: 'submittable', to: 'revising', action: 'reopen', reason: 'sources_changed' } },
+      { seq: 31, ts: '2026-11-28T12:05:00Z', type: 'status_changed', actor: { kind: 'user', id: 'web' }, data: { from: 'revising', to: 'cancelled', action: 'cancel', reason: 'aborted' } },
+    ];
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const timeline = await screen.findByTestId('paper-timeline');
+    expect(timeline.textContent).toContain('Reason: the sources changed after the paper was marked ready to submit');
+    expect(timeline.textContent).not.toContain('sources_changed');
+    expect(timeline.textContent).toContain('Reason: aborted'); // a user's own reason stays as written
+  });
+});
+
+describe('paper page: build log, references, self-check details', () => {
+  it('does not show the log of a build that is still running', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.buildRunning = true;
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const build = await screen.findByRole('region', { name: 'Build' });
+    await user.click(within(build).getByRole('button', { name: 'Show TeX log' }));
+    expect((await within(build).findByTestId('build-log-running')).textContent).toContain('A build of this paper is running');
+    expect(within(build).queryByLabelText('TeX log of the last build')).toBeNull();
+  });
+
+  it('dismisses a proposed reference', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0001'));
+    const refs = await screen.findByRole('region', { name: 'Proposed references' });
+    const proposal = await within(refs).findByTestId('proposal-RP1');
+    await user.click(within(proposal).getByRole('button', { name: 'Dismiss' }));
+    await screen.findByText('RP1 dismissed.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/references\/RP1\/dismiss$/)).toHaveLength(1);
+    await waitFor(() => expect(within(refs).queryByTestId('proposal-RP1')).toBeNull());
+    expect(backend.state.papers[0]!.detail.reference_proposals.find((r) => r.id === 'RP1')?.status).toBe('dismissed');
+  });
+
+  it('waives the self-check before any round, with a reason', async () => {
+    const { user, backend } = renderApp(wsPath('/papers/W0002'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const form = await within(reviews).findByTestId('review-waive');
+    await user.type(within(form).getByLabelText('Your reason (kept with the paper)'), 'Reviewed by the co-authors.');
+    await user.click(within(form).getByRole('button', { name: 'Waive the self-check' }));
+    await screen.findByText('Self-check waived.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0002\/review\/accept$/)[0]?.body).toEqual({ reason: 'Reviewed by the co-authors.' });
+    expect((await within(reviews).findByTestId('review-waived')).textContent).toContain('Reviewed by the co-authors.');
+    const gates = screen.getByRole('region', { name: 'Ready to submit?' });
+    await waitFor(() => expect(within(gates).getByTestId('gate-review').dataset.ok).toBe('true'));
+  });
+
+  it('accepting open blockers of an outdated round leaves the outdated round to a separate step', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.gates.push({ gate: 'review_outdated', round: 1 });
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const form = await within(reviews).findByTestId('review-accept');
+    await waitFor(() => expect(form.textContent).toContain('does not count the round as a self-check of the current text'));
+    await user.type(within(form).getByLabelText('Your reason (kept with the paper)'), 'The reference is added by hand.');
+    await user.click(within(form).getByRole('button', { name: 'Accept with this reason' }));
+    await screen.findByText('Accepted. The reason is recorded with the paper.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review\/accept$/)[0]?.body).toEqual({ reason: 'The reference is added by hand.', items: ['K1'] });
+    expect(backend.state.papers[0]!.gates.map((g) => g.gate)).toContain('review_outdated');
+    const gates = screen.getByRole('region', { name: 'Ready to submit?' });
+    // the blocker no longer fails the gate, the outdated round still does
+    await waitFor(() => expect(within(gates).getByTestId('gate-review').textContent).not.toContain('blocker of the latest'));
+    expect(within(gates).getByTestId('gate-review').textContent).toContain('the paper changed since the latest self-check round');
+    expect(within(gates).getByTestId('gate-review').dataset.ok).toBe('false');
+    // the second, explicit step: accept the round for the current text
+    const again = await within(reviews).findByRole('button', { name: 'Accept the round for the current text' });
+    await user.type(within(reviews).getByLabelText('Your reason (kept with the paper)'), 'Only a typo was fixed.');
+    await user.click(again);
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review\/accept$/)).toHaveLength(2));
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review\/accept$/)[1]?.body).toEqual({ reason: 'Only a typo was fixed.' });
+    await waitFor(() => expect(within(gates).getByTestId('gate-review').dataset.ok).toBe('true'));
+  });
+
+  it('shows what the revision did to each section and what is left to the authors', async () => {
+    const backend = createMockBackend();
+    backend.state.papers[0]!.reviews[0]!.response = {
+      sections: [
+        { section: 'experiments', status: 'revised', responses: [{ item_id: 'M1', action: 'changed', change: 'Added the spread over three seeds.' }] },
+        { section: 'introduction', status: 'rejected', responses: [{ item_id: 'C1', action: 'not_addressed' }], notes: ['Find a fatigue study to cite here.'] },
+      ],
+      unassigned: ['K1'],
+    };
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const round = await screen.findByTestId('round-1');
+    await user.click(within(round).getByText('Round 1'));
+    const rejected = await within(round).findByTestId('revision-introduction');
+    expect(rejected.textContent).toContain('not revised: the revision was unsafe and was discarded');
+    expect(rejected.textContent).toContain('Find a fatigue study to cite here.');
+    expect(within(round).getByTestId('revision-experiments').textContent).toContain('revised');
+    expect(within(round).getByTestId('revision-unassigned').textContent).toContain('K1');
+  });
+
+  it('an older round is superseded by the latest one, not still open', async () => {
+    const backend = createMockBackend();
+    const p = backend.state.papers[0]!;
+    p.reviews.push({ ...structuredClone(p.reviews[0]!), round: 2, items: [], response: null, dir: `${p.detail.dir}/reviews/round-2` });
+    p.detail.last_review = { ...p.detail.last_review!, round: 2, blockers: 0, majors: 0, minors: 0, open_blockers: [] };
+    p.gates = p.gates.filter((g) => g.gate !== 'review_blockers');
+    renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const first = await within(reviews).findByTestId('round-1');
+    expect(first.textContent).not.toContain('Open: K1');
+    expect(within(first).getByTestId('round-1-superseded').textContent).toBe('Superseded by round 2');
+    expect(within(within(reviews).getByTestId('round-2')).getByText('Pre-submission self-check')).toBeTruthy();
+    expect(within(reviews).queryByTestId('review-accept')).toBeNull(); // nothing open in the latest round
+  });
+});

@@ -6,7 +6,8 @@ or network access. Everything an LLM would have written is clearly marked ``[DEM
 
 * :func:`build_demo_runtime` → :class:`~orange_core.testing.FakeRuntime` whose default handler
   dispatches on the prompt id of each call (``call.prompt_ref``) and derives a plausible output from
-  the rendered prompt (hash-based, so the same input always gives the same output).
+  the rendered prompt (hash-based, so the same input always gives the same output). The writing
+  roles' prompts are answered by :mod:`orange_core.papers.writing_demo`.
 * :func:`demo_app_config` → an :class:`~orange_core.config.AppConfig` routing every role to demo
   model ids from distinct families (a valid judge panel), so routing and panel rules still apply.
 * :func:`demo_literature` → an offline :class:`~orange_core.literature.LiteratureService` over the
@@ -72,6 +73,13 @@ DEMO_MODELS: dict[str, str] = {
     "novelty_critic": "demo:gpt-demo-1",
     "venue_assessor": "demo:qwen-demo-1",
     "judge": "demo:gpt-demo-1",
+    # the writing job (orange_core.papers.writing; handlers in orange_core.papers.writing_demo)
+    "outliner": "demo:claude-demo-1",
+    "section_writer": "demo:deepseek-demo-1",
+    "latex_fixer": "demo:qwen-demo-1",
+    # the review stage (orange_core.papers.reviewing; handlers in orange_core.papers.review_demo)
+    "methods_reviewer": "demo:gpt-demo-1",
+    "citation_reviewer": "demo:claude-demo-1",
 }
 DEMO_PANEL: list[str] = ["demo:gpt-demo-1", "demo:claude-demo-1", "demo:qwen-demo-1"]
 
@@ -476,6 +484,11 @@ def demo_handler(call: AgentCall[Any]) -> BaseModel | NeedsInput | dict[str, Any
     """The FakeRuntime handler of DEMO mode (dispatches on the prompt id of ``call.prompt_ref``)."""
     prompt_id = call.prompt_ref.split("@", 1)[0]
     handler = _HANDLERS.get(prompt_id)
+    if handler is None:
+        from orange_core.papers.review_demo import demo_review_handlers
+        from orange_core.papers.writing_demo import demo_writing_handlers
+
+        handler = demo_writing_handlers().get(prompt_id) or demo_review_handlers().get(prompt_id)
     if handler is None:
         raise FakeRuntimeError(f"DEMO runtime has no output for prompt {prompt_id!r} (role {call.role!r})")
     produced = handler(call)

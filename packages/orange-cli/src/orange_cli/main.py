@@ -203,6 +203,7 @@ app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
 app.add_typer(venues.venue_app, name="venue")
 app.add_typer(papers.paper_app, name="paper")
+app.command("lint-numbers", cls=LocalizedCommand)(papers.lint_numbers_cmd)
 # --- settings ----------------------------------------------------------------------------------
 app.add_typer(settings.model_app, name="model")
 app.add_typer(settings.provider_app, name="provider")

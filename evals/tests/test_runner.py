@@ -55,7 +55,9 @@ def test_cli_demo_llm_sets_report_info_gates(tmp_path: Path, capsys: pytest.Capt
         "max_model_std_N",
         "max_model_std_F",
     }
-    assert by_set["provenance"]["status"] == "skipped"
+    pv = by_set["provenance"]
+    assert pv["status"] == "ok" and pv["n_items"] == 4 and pv["metrics"]["unsourced_numbers"] == 0
+    assert pv["gates"][0]["status"] == "pass"  # rule-based: enforced under demo too
     # what a baseline comparison checks is recorded per set
     assert by_set["ask-or-not"]["runtime"] == "demo" and by_set["ask-or-not"]["items_digest"]
     assert by_set["ask-or-not"]["limit"] == 4 and by_set["ask-or-not"]["literature_mode"] is None

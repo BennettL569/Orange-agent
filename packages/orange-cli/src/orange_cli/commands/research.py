@@ -375,6 +375,10 @@ def _after_hint(state: AppState, view: JobView) -> None:
         state.text(msg("cli.explore.orphaned_hint", id=view.id), style="yellow")
         return
     if view.paused:
+        if view.kind == "write" and (view.reason or "").startswith("blocked:outline"):
+            paper = str(view.params.get("paper_id") or "")
+            state.text(msg("cli.paper.write.outline_blocked_hint", id=view.id, paper=paper), style="yellow")
+            return
         key = "cli.explore.budget_paused_hint" if view.reason == "budget" else "cli.explore.paused_hint"
         state.text(msg(key, id=view.id), style="yellow")
         return
@@ -387,6 +391,12 @@ def _after_hint(state: AppState, view: JobView) -> None:
     elif view.kind == "verify":
         _verify_outcomes(state, view)
         state.text(msg("cli.explore.verify_done_hint"), style="dim")
+    elif view.kind == "write":
+        paper = str(view.params.get("paper_id") or view.progress.get("paper_id") or "")
+        state.text(msg("cli.paper.write.done_hint", id=view.id, paper=paper), style="dim")
+    elif view.kind == "review":
+        paper = str(view.params.get("paper_id") or view.progress.get("paper_id") or "")
+        state.text(msg("cli.paper.review.done_hint", id=view.id, paper=paper), style="dim")
 
 
 def _verify_outcomes(state: AppState, view: JobView) -> None:

@@ -1,0 +1,34 @@
+# Orange paper template - Apache-2.0, written for Orange (docs/dev/WRITING.md §5).
+# References follow GB/T 7714-2015 through biblatex-gb7714-2015 (biber). Fallbacks when that style
+# is not installed: the gbt7714 BibTeX package, then plain numeric natbib (not GB/T 7714).
+id = "article-zh-cn"
+version = "1"
+license = "Apache-2.0"
+name = { en = "Generic article (Simplified Chinese)", zh = "通用论文（简体中文）" }
+engine = "xelatex"
+languages = ["zh-CN"]
+main = "main.tex"
+files = []
+
+[bibliography]
+backend = "biber"
+package = "biblatex"
+style = "gb7714-2015"
+cite_command = "\\cite"
+requires = ["biblatex.sty", "gb7714-2015.bbx"]
+
+[[fallbacks]]
+backend = "bibtex"
+package = "gbt7714"
+style = "gbt7714-numerical"
+cite_command = "\\cite"
+requires = ["gbt7714.sty", "gbt7714-numerical.bst"]
+
+[[fallbacks]]
+backend = "bibtex"
+package = "natbib"
+style = "unsrtnat"
+options = "numbers,sort&compress"
+cite_command = "\\citep"
+requires = []
+note = "numeric references, not GB/T 7714-2015"

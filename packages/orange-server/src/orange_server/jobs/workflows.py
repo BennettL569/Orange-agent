@@ -1,4 +1,6 @@
-"""DBOS workflows of the background jobs: explore / verify / scan / analyze (plan D5, §5.5).
+"""DBOS workflows of the background jobs: explore / verify / scan / analyze / write / review (plan D5,
+§5.5, §5.11, §5.12; the ``write`` pipeline is ``orange_core.papers.writing.write_pipeline``, the
+``review`` pipeline ``orange_core.papers.reviewing.review_pipeline``).
 
 Every workflow has the same picklable arguments ``(ws_id, ws_path, job_id, params_json)`` and runs
 :func:`run_job`, which
@@ -72,6 +74,7 @@ __all__ = [
     "normalize_params",
     "params_model",
     "restore_from_orphan",
+    "review_workflow",
     "run_job",
     "scan_workflow",
     "set_pipeline_override",
@@ -79,17 +82,27 @@ __all__ = [
     "settle_orphan",
     "try_open_workspace",
     "verify_workflow",
+    "write_workflow",
 ]
 
 log = logging.getLogger(__name__)
 
-#: kind -> (pipeline function name in orange_core.explore.pipelines, params model name in .contracts)
+#: kind -> (pipeline function name in orange_core.explore.pipelines, params model name in .contracts);
+#: kinds whose pipeline lives elsewhere name their modules in :data:`PIPELINE_MODULES`.
 PIPELINES: dict[str, tuple[str, str]] = {
     "explore": ("explore_pipeline", "ExploreParams"),
     "verify": ("verify_pipeline", "VerifyParams"),
     "scan": ("scan_pipeline", "ScanParams"),
     "analyze": ("analyze_direction_pipeline", "AnalyzeParams"),
+    "write": ("write_pipeline", "WriteParams"),
+    "review": ("review_pipeline", "ReviewParams"),
 }
+#: kind -> (pipeline module, params module) when not the explore engine's.
+PIPELINE_MODULES: dict[str, tuple[str, str]] = {
+    "write": ("orange_core.papers.writing", "orange_core.papers.writing_schemas"),
+    "review": ("orange_core.papers.reviewing", "orange_core.papers.review_schemas"),
+}
+_EXPLORE_MODULES = ("orange_core.explore.pipelines", "orange_core.explore.contracts")
 JOB_KINDS: tuple[str, ...] = tuple(PIPELINES)
 WORKFLOW_NAMES: dict[str, str] = {kind: f"orange.job.{kind}" for kind in JOB_KINDS}
 
@@ -122,16 +135,15 @@ def clear_pipeline_overrides() -> None:
 def _pipeline(kind: str) -> Pipeline:
     if kind in _overrides:
         return _overrides[kind]
-    module = importlib.import_module("orange_core.explore.pipelines")
+    module = importlib.import_module(PIPELINE_MODULES.get(kind, _EXPLORE_MODULES)[0])
     return getattr(module, PIPELINES[kind][0])
 
 
 def params_model(kind: str) -> type[BaseModel]:
     if kind not in PIPELINES:
         raise InvalidJobKind(f"unknown job kind {kind!r}", details={"kind": kind, "kinds": list(JOB_KINDS)})
-    from orange_core.explore import contracts
-
-    return getattr(contracts, PIPELINES[kind][1])
+    module = importlib.import_module(PIPELINE_MODULES.get(kind, _EXPLORE_MODULES)[1])
+    return getattr(module, PIPELINES[kind][1])
 
 
 def job_kind_enum(kind: str) -> JobKind:
@@ -154,6 +166,10 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
     raw = dict(params or {})
     if kind == "verify" and "ids" in raw and "point_ids" not in raw:
         raw["point_ids"] = raw.pop("ids")
+    if kind in ("write", "review") and isinstance(raw.get("paper_id"), str):
+        from orange_core.papers import normalize_paper_id
+
+        raw["paper_id"] = normalize_paper_id(raw["paper_id"]) or raw["paper_id"]
     raw.pop("job_id", None)
     unknown = sorted(set(raw) - set(model.model_fields))
     if unknown:
@@ -208,11 +224,23 @@ async def analyze_workflow(ws_id: str, ws_path: str, job_id: str, params_json: s
     return await run_job("analyze", ws_id, ws_path, job_id, params_json)
 
 
+@DBOS.workflow(name=WORKFLOW_NAMES["write"], max_recovery_attempts=None)
+async def write_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
+    return await run_job("write", ws_id, ws_path, job_id, params_json)
+
+
+@DBOS.workflow(name=WORKFLOW_NAMES["review"], max_recovery_attempts=None)
+async def review_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
+    return await run_job("review", ws_id, ws_path, job_id, params_json)
+
+
 WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "explore": explore_workflow,
     "verify": verify_workflow,
     "scan": scan_workflow,
     "analyze": analyze_workflow,
+    "write": write_workflow,
+    "review": review_workflow,
 }
 
 
@@ -472,11 +500,11 @@ def _final_state(kind: str, result: Any) -> tuple[JobState, str | None, str | No
     reason = getattr(result, "reason", None)
     if outcome == "blocked":
         # The run ended without the answer it needs (e.g. its question was withdrawn). No workflow
-        # waits any more, so an exploration becomes *paused* (resumable once the user has acted)
-        # instead of staying waiting_input; scan / analyze have done their part.
+        # waits any more, so an exploration or a writing job becomes *paused* (resumable once the
+        # user has acted) instead of staying waiting_input; scan / analyze have done their part.
         return (
             (JobState.PAUSED, reason or "blocked", None)
-            if kind == "explore"
+            if kind in ("explore", "write")
             else (JobState.COMPLETED, reason, None)
         )
     state = _OUTCOME_STATES.get(outcome, JobState.COMPLETED)

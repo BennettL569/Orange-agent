@@ -301,6 +301,14 @@ async def start_job(
     clean = normalize_params(kind, params)
     if job_kind in (JobKind.EXPLORE, JobKind.SCAN):
         await run_in_threadpool(_require_direction, ows)
+    if job_kind is JobKind.WRITE:
+        # an unknown, cancelled or archived paper, a venue that prohibits AI-generated text or an
+        # unknown section is refused before a job exists (404 / 409 / 422)
+        await run_in_threadpool(lambda: ows.papers.check_writable(clean["paper_id"], clean.get("sections")))
+    if job_kind is JobKind.REVIEW:
+        # an unknown paper, or one that cannot be reviewed now (no sections yet, submittable, cancelled,
+        # archived), is refused before a job exists (404 / 409)
+        await run_in_threadpool(lambda: ows.papers.check_reviewable(clean["paper_id"]))
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):

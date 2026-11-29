@@ -139,7 +139,26 @@ _SPECS: tuple[RoleSpec, ...] = (
         id="reviewer",
         tier=Tier.STRONG_REASONING,
         permissions=(P.READ_ONLY,),
-        must_differ_from=("writer",),
+        must_differ_from=("writer", "section_writer"),
+    ),
+    # the writing job (docs/dev/WRITING.md part 2): structured outputs only, no tools; what they
+    # write passes the deterministic gates before it reaches a file
+    RoleSpec(id="outliner", tier=Tier.STRONG_REASONING, permissions=(P.READ_ONLY,)),
+    RoleSpec(id="section_writer", tier=Tier.WRITING, permissions=(P.WRITE_PAPERS,)),
+    RoleSpec(id="latex_fixer", tier=Tier.CODING, permissions=(P.WRITE_PAPERS,)),
+    # the review stage (docs/dev/WRITING.md part 3): read only, structured outputs, never edit the
+    # paper; a reviewer of the same family as the writer would share its blind spots
+    RoleSpec(
+        id="methods_reviewer",
+        tier=Tier.STRONG_REASONING,
+        permissions=(P.READ_ONLY,),
+        must_differ_from=("writer", "section_writer"),
+    ),
+    RoleSpec(
+        id="citation_reviewer",
+        tier=Tier.STRONG_REASONING,
+        permissions=(P.READ_ONLY,),
+        must_differ_from=("writer", "section_writer"),
     ),
     RoleSpec(id="embedder", tier=Tier.LOCAL_SMALL, permissions=(P.NONE,), kind="embedding"),
     RoleSpec(id="reranker", tier=Tier.LOCAL_SMALL, permissions=(P.NONE,), kind="reranking"),

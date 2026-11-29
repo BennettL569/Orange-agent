@@ -1,0 +1,1758 @@
+"""PaperService — paper projects of one workspace (``docs/dev/WRITING.md``).
+
+::
+
+    svc = PaperService(ws)
+    paper = svc.create(title="Graph transfer for molecules", type="empirical", points=["P0007"],
+                       venue="venue/neurips", authors=[{"name": "Ada Lovelace"}], actor=Actor.user("cli"))
+    svc.values(paper.id)          # orange-values.tex from the ledger
+    svc.lint_numbers(paper.id)    # numbers not written as \\ov{}
+    svc.cite_check(paper.id)      # the citation gate (+ library.bib)
+    svc.build(paper.id)           # sanitize, gate, figures, disclosure, TeX
+    svc.mark(paper.id, "mark_submittable")   # only when every gate passes
+
+``paper.toml`` is the authority for a paper's metadata and is read (and validated) on every
+operation; when it changed since the last read, a ``paper.updated`` event records the change. The
+status lives in the event log and only changes through :mod:`~orange_core.papers.states`.
+
+A submittable paper stays submittable only for the sources that passed the gates: ``mark_submittable``
+records their fingerprint, a build of changed sources moves the paper back to ``revising`` (reason
+``sources_changed``), and :meth:`PaperService.detail` lists the gates a submittable paper fails now.
+"""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import logging
+import os
+import re
+import shutil
+import tempfile
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import filelock
+from pydantic import ValidationError
+
+from orange_core.clock import utcnow
+from orange_core.config import ConfigError, read_toml
+from orange_core.errors import OrangeError
+from orange_core.events import Actor, NewEvent
+from orange_core.experiments.errors import RunNotCitable
+from orange_core.experiments.model import RunMark
+from orange_core.experiments.service import ExperimentService
+from orange_core.ids import new_id
+from orange_core.literature.library import Library
+from orange_core.papers import aiuse
+from orange_core.papers import events as pevents
+from orange_core.papers.build import (
+    BUILD_DIR,
+    BuildResult,
+    Prepared,
+    compile_build,
+    materialize,
+    prepare,
+    refused,
+)
+from orange_core.papers.cite import BIB_FILE, CiteReport, check_citations, render_bib
+from orange_core.papers.engine import DEFAULT_TIMEOUT_S, discover_engine
+from orange_core.papers.errors import (
+    AiAuthorForbidden,
+    AiUseInvalid,
+    BuildRunning,
+    GeneratedFigureForbidden,
+    PaperConfigInvalid,
+    PaperFilesFailed,
+    PaperLanguageUnsupported,
+    PaperNotFound,
+    PaperPrefixInvalid,
+    SectionInvalid,
+)
+from orange_core.papers.figures import FigureInputs
+from orange_core.papers.lint import LintReport, lint_files
+from orange_core.papers.model import (
+    DEFAULT_SECTIONS,
+    PAPER_PREFIX,
+    Paper,
+    PaperAuthor,
+    PaperToml,
+    PaperType,
+    check_prefix,
+    normalize_paper_id,
+    normalize_paper_language,
+)
+from orange_core.papers.sanitize import sanitize_paper
+from orange_core.papers.scaffold import outline_md, paper_toml_text, section_file
+from orange_core.papers.states import (
+    USER_ACTIONS,
+    InvalidPaperTransition,
+    PaperAction,
+    PaperStatus,
+    plan_transition,
+)
+from orange_core.papers.templates import Template, default_template_id, get_template
+from orange_core.papers.values import (
+    VALUES_FILE,
+    VALUES_JSON,
+    ValuesResult,
+    collect_values,
+    render_values_json,
+    render_values_tex,
+)
+from orange_core.workspace import PAPER_BUILD_GITIGNORE_LINE
+
+if TYPE_CHECKING:
+    from orange_core.venues.loader import VenueRegistry
+    from orange_core.workspace import Workspace
+
+__all__ = ["BUILD_GITIGNORE_LINE", "OUTLINE_STAGE_PREFIX", "PaperService", "outline_question"]
+
+log = logging.getLogger(__name__)
+
+BUILD_GITIGNORE_LINE = PAPER_BUILD_GITIGNORE_LINE
+TOML_FILE = "paper.toml"
+OUTLINE_FILE = "outline.md"
+_ACTION_ALIASES = {
+    "submittable": PaperAction.MARK_SUBMITTABLE,
+    "confirm-outline": PaperAction.CONFIRM_OUTLINE,
+    "mark-submittable": PaperAction.MARK_SUBMITTABLE,
+}
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Real-path containment (a linked parent folder cannot lead outside the paper)."""
+    try:
+        return path.resolve().is_relative_to(folder.resolve())
+    except OSError:
+        return False
+
+
+def _issue_summaries(result: BuildResult) -> list[dict[str, Any]]:
+    """The first errors, then the first warnings of a build, shortened for ``paper.built``."""
+    from orange_core.papers.model import BUILD_ISSUES_KEPT
+
+    out: list[dict[str, Any]] = []
+    for issue in [*result.errors[:BUILD_ISSUES_KEPT], *result.warnings[:BUILD_ISSUES_KEPT]]:
+        data = issue.model_dump(mode="json", exclude_none=True)
+        if isinstance(data.get("message"), str):
+            data["message"] = data["message"][:500]
+        for key in ("token", "detail", "key"):
+            if isinstance(data.get(key), str):
+                data[key] = data[key][:200]
+        out.append(data)
+    return out
+
+
+def _venue_slug(venue: str | None) -> str:
+    if not venue:
+        return ""
+    tail = venue.rsplit("/", 1)[-1].casefold()
+    return "-".join(re.findall(r"[a-z0-9]+", tail))[:40].strip("-")
+
+
+def _validation_error(exc: ValidationError, path: str) -> Exception:
+    errors = [
+        {"loc": ".".join(str(p) for p in e["loc"]), "msg": e["msg"]} for e in exc.errors(include_url=False)
+    ]
+    for err in errors:
+        m = re.search(r"ai_author:(\w+): '(.*)' is not a human author", err["msg"])
+        if m:
+            return AiAuthorForbidden(
+                f"{m.group(2)} cannot be an author: Orange and language models are never authors",
+                details={"name": m.group(2), "reason": m.group(1), "path": path},
+            )
+    summary = "; ".join(f"{e['loc']}: {e['msg']}" for e in errors)
+    return PaperConfigInvalid(f"{path}: {summary}", details={"path": path, "errors": errors})
+
+
+class PaperService:
+    """Paper projects of one workspace. Reads take no lock; writes run in a transaction."""
+
+    def __init__(self, ws: Workspace, *, venues: VenueRegistry | None = None) -> None:
+        self.ws = ws
+        self._venues = venues
+
+    # --- helpers -------------------------------------------------------------------------------
+    @property
+    def venues(self) -> VenueRegistry:
+        if self._venues is None:
+            from orange_core.venues.loader import VenueRegistry
+
+            self._venues = VenueRegistry.for_workspace(self.ws)
+        return self._venues
+
+    def _state(self) -> pevents.PapersState:
+        return self.ws.state.papers
+
+    def _lock(self, paper_id: str, *, timeout: float, purpose: str = "build") -> filelock.FileLock:
+        """Per-paper file lock (``build``: one build at a time; ``ai-use``: appends to the ledger)."""
+        path = self.ws.paths.cache_dir / "locks" / f"paper-{paper_id}-{purpose}.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return filelock.FileLock(str(path), timeout=timeout)
+
+    # --- reads ---------------------------------------------------------------------------------
+    def list(self, *, include_archived: bool = False) -> list[Paper]:
+        papers = sorted(tuple(self._state().values()), key=lambda p: p.id)
+        return papers if include_archived else [p for p in papers if p.status != PaperStatus.ARCHIVED]
+
+    def get(self, paper_id: str) -> Paper:
+        key = normalize_paper_id(paper_id)
+        paper = self._state().get(key or "")
+        if paper is None:
+            raise PaperNotFound(f"paper {paper_id!r} does not exist", details={"paper": paper_id})
+        return paper
+
+    def paper_dir(self, paper: Paper) -> Path:
+        return self.ws.paths.resolve_inside(paper.dir)
+
+    def read_toml(self, paper_id: str, *, actor: Actor | None = None, sync: bool = True) -> PaperToml:
+        """``paper.toml`` of the paper, validated; records ``paper.updated`` when it changed."""
+        paper = self.get(paper_id)
+        path = self.paper_dir(paper) / TOML_FILE
+        rel = f"{paper.dir}/{TOML_FILE}"
+        try:
+            raw = path.read_bytes()
+            data = read_toml(path)
+        except (OSError, ConfigError) as exc:
+            raise PaperConfigInvalid(
+                f"cannot read {rel}: {getattr(exc, 'message', exc)}", details={"path": rel, "errors": []}
+            ) from exc
+        try:
+            toml = PaperToml.model_validate(data)
+        except ValidationError as exc:
+            raise _validation_error(exc, rel) from exc
+        if toml.id != paper.id:
+            raise PaperConfigInvalid(
+                f"{rel}: id {toml.id} does not match the paper {paper.id}",
+                details={"path": rel, "errors": [{"loc": "id", "msg": f"must be {paper.id}"}]},
+            )
+        digest = _sha(raw)
+        if sync and digest != paper.toml_sha256:
+            self._sync(paper, toml, digest, actor)
+        return toml
+
+    def _sync(self, paper: Paper, toml: PaperToml, digest: str, actor: Actor | None) -> None:
+        meta = pevents.metadata_data(toml)
+        current = {
+            "title": paper.title,
+            "type": paper.type.value,
+            "paper_language": paper.paper_language,
+            "venue": paper.venue,
+            "template": paper.template,
+            "points": list(paper.points),
+            "experiments": list(paper.experiments),
+            "runs": list(paper.runs),
+            "authors": paper.authors,
+        }
+        changed = sorted(k for k, v in meta.items() if current.get(k) != v)
+        try:
+            with self.ws.transaction():
+                fresh = self.get(paper.id)
+                if fresh.toml_sha256 == digest:
+                    return
+                self.ws.commit(
+                    NewEvent(
+                        type=pevents.PAPER_UPDATED,
+                        actor=actor or Actor.user(),
+                        subject=paper.id,
+                        data={**meta, "changed": changed, "toml_sha256": digest},
+                    )
+                )
+        except Exception as exc:  # a read-only workspace still reads
+            log.debug("paper %s: paper.toml change not recorded: %s", paper.id, exc)
+
+    # --- create --------------------------------------------------------------------------------
+    def create(
+        self,
+        *,
+        title: str,
+        type: str | PaperType = PaperType.EMPIRICAL,
+        paper_language: str | None = None,
+        venue: str | None = None,
+        template: str | None = None,
+        points: Sequence[str] = (),
+        experiments: Sequence[str] = (),
+        runs: Sequence[str] = (),
+        authors: Iterable[Mapping[str, Any] | str] = (),
+        keywords: Sequence[str] = (),
+        prefix: str = PAPER_PREFIX,
+        actor: Actor | None = None,
+    ) -> Paper:
+        """Create ``papers/<ID>-<venue-slug>/`` with paper.toml, outline.md and the sections of the type."""
+        try:
+            prefix = check_prefix(prefix)
+        except ValueError as exc:
+            raise PaperPrefixInvalid(str(exc), details={"prefix": prefix}) from exc
+        language_raw = paper_language or self.ws.config.locale.paper_language
+        try:
+            language = normalize_paper_language(language_raw)
+        except ValueError as exc:
+            raise PaperLanguageUnsupported(str(exc), details={"language": str(language_raw)}) from exc
+        author_list = [self._author({"name": a} if isinstance(a, str) else dict(a)) for a in authors]
+        point_ids = self._check_points(points)
+        exp_ids = self._check_experiments(experiments)
+        run_ids = self._check_runs(runs)
+        venue_id = self._check_venue(venue)
+        if template:
+            template_id = get_template(self.ws, template, language=language).id
+        else:
+            venue_template = self.venues.get(venue_id).template if venue_id else None
+            template_id = default_template_id(language, venue_template, self.ws)
+        ptype = PaperType(type)
+        draft = dict(
+            title=title,
+            type=ptype,
+            paper_language=language,
+            venue=venue_id,
+            template=template_id,
+            points=point_ids,
+            experiments=exp_ids,
+            runs=run_ids,
+            authors=author_list,
+            keywords=list(keywords),
+            sections=list(DEFAULT_SECTIONS[ptype]),
+        )
+        try:
+            PaperToml.model_validate({"id": f"{prefix}0001", **draft})
+        except ValidationError as exc:
+            raise _validation_error(exc, TOML_FILE) from exc
+        papers_root = self.ws.paths.papers
+        papers_root.mkdir(parents=True, exist_ok=True)
+        with self.ws.transaction():
+            pid = self.ws.allocate_display_id(prefix)
+            slug = _venue_slug(venue_id)
+            name = f"{pid}-{slug}" if slug else pid
+            target = papers_root / name
+            if target.exists() or target.is_symlink():
+                raise PaperFilesFailed(
+                    f"{target} already exists", details={"path": f"papers/{name}", "reason": "exists"}
+                )
+            toml = PaperToml.model_validate({"id": pid, **draft})
+            values = self._collect(toml)
+            files = {
+                TOML_FILE: paper_toml_text(toml),
+                OUTLINE_FILE: outline_md(toml),
+                VALUES_FILE: render_values_tex(pid, values),
+                VALUES_JSON: render_values_json(pid, values),
+                **{f"sections/{s}.tex": section_file(pid, s, language) for s in toml.sections},
+            }
+            tmp = Path(tempfile.mkdtemp(prefix=f".{name}.", suffix=".tmp", dir=papers_root))
+            try:
+                for rel, text in files.items():
+                    path = tmp / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+                os.chmod(tmp, 0o755)
+                os.rename(tmp, target)
+            except OSError as exc:
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise PaperFilesFailed(
+                    f"cannot write {target}: {exc.strerror or exc}",
+                    details={
+                        "path": f"papers/{name}",
+                        "reason": "no_space" if exc.errno == errno.ENOSPC else "write_failed",
+                    },
+                ) from exc
+            try:
+                self.ws.commit(
+                    NewEvent(
+                        type=pevents.PAPER_CREATED,
+                        actor=actor or Actor.user(),
+                        subject=pid,
+                        data={
+                            "display_id": pid,
+                            "dir": f"papers/{name}",
+                            **pevents.metadata_data(toml),
+                            "toml_sha256": _sha(files[TOML_FILE].encode("utf-8")),
+                        },
+                    )
+                )
+            except BaseException:
+                shutil.rmtree(target, ignore_errors=True)
+                raise
+        self._ensure_ignored()
+        return self.get(pid)
+
+    def _ensure_ignored(self) -> None:
+        from orange_core.workspace import ensure_gitignore_line
+
+        try:
+            ensure_gitignore_line(self.ws.paths.gitignore, BUILD_GITIGNORE_LINE)
+        except OSError as exc:
+            log.warning("cannot add %s to .gitignore: %s", BUILD_GITIGNORE_LINE, exc)
+
+    @staticmethod
+    def _author(data: dict[str, Any]) -> PaperAuthor:
+        try:
+            return PaperAuthor.model_validate(data)
+        except ValidationError as exc:
+            raise _validation_error(exc, "authors") from exc
+
+    def _check_points(self, points: Sequence[str]) -> list[str]:
+        from orange_core.points.service import PointNotFound
+
+        state = self.ws.state.points
+        out: list[str] = []
+        for raw in points:
+            m = re.match(r"^[Pp]?0*(\d+)$", str(raw).strip())
+            pid = f"P{int(m.group(1)):04d}" if m and int(m.group(1)) > 0 else str(raw)
+            if state.get(pid) is None:
+                raise PointNotFound(f"research point {raw} does not exist", details={"point_id": str(raw)})
+            if pid not in out:
+                out.append(pid)
+        return out
+
+    def _check_experiments(self, experiments: Sequence[str]) -> list[str]:
+        svc = ExperimentService(self.ws)
+        out: list[str] = []
+        for raw in experiments:
+            exp = svc.get_experiment(str(raw))
+            if exp.id not in out:
+                out.append(exp.id)
+        return out
+
+    def _check_runs(self, runs: Sequence[str]) -> list[str]:
+        svc = ExperimentService(self.ws)
+        out: list[str] = []
+        for raw in runs:
+            run = svc.get_run(str(raw))
+            if run.mark is RunMark.VOID:
+                raise RunNotCitable(
+                    f"run {run.id} is void and cannot be used by a paper", details={"run": run.id}
+                )
+            if run.id not in out:
+                out.append(run.id)
+        return out
+
+    def _check_venue(self, venue: str | None) -> str | None:
+        if not venue:
+            return None
+        if not self.venues.has(venue):
+            from orange_core.venues.errors import VenueNotFound
+
+            raise VenueNotFound(f"no venue or tier profile {venue!r}", details={"venue": venue, "id": venue})
+        return self.venues.get(venue).id
+
+    # --- values ----------------------------------------------------------------------------------
+    def _collect(self, toml: PaperToml) -> ValuesResult:
+        svc = ExperimentService(self.ws)
+        return collect_values(toml, svc.list_runs(), svc.ledger(citable_only=True))
+
+    def values(self, paper_id: str, *, write: bool = True, actor: Actor | None = None) -> ValuesResult:
+        """The paper's ledger values; regenerates ``orange-values.tex`` / ``values.json`` (only when
+        they changed)."""
+        toml = self.read_toml(paper_id, actor=actor)
+        paper = self.get(paper_id)
+        result = self._collect(toml)
+        if write:
+            from orange_core.papers.build import _write_if_changed
+
+            folder = self.paper_dir(paper)
+            _write_if_changed(folder / VALUES_FILE, render_values_tex(paper.id, result))
+            _write_if_changed(folder / VALUES_JSON, render_values_json(paper.id, result))
+        return result
+
+    # --- body files ----------------------------------------------------------------------------
+    def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """``(workspace-relative file, text)`` of every body file (sections and what they input)."""
+        from orange_core.papers.build import body_files
+
+        folder = self.paper_dir(paper)
+        present, _missing = body_files(folder, toml)
+        try:
+            environments = self._template(toml).spec.environments
+        except Exception:  # a broken template is reported by the build; the body is still checked
+            environments = []
+        report = sanitize_paper(
+            folder, present, figures_dir=self.ws.paths.results_figures, environments=environments
+        )
+        return [(f"{paper.dir}/{rel}", report.texts[rel]) for rel in report.files]
+
+    def lint_numbers(self, paper_id: str, *, actor: Actor | None = None, record: bool = True) -> LintReport:
+        """Numbers of the body that are not ``\\ov{}`` values (``docs/dev/WRITING.md`` §4)."""
+        toml = self.read_toml(paper_id, actor=actor, sync=record)
+        paper = self.get(paper_id)
+        values = self._collect(toml)
+        report = lint_files(self._body(paper, toml), values=values.by_key())
+        if record:
+            summary = {
+                "ok": report.ok,
+                "findings": len(report.findings),
+                "raw_numbers": len(report.raw),
+                "files": len(report.files),
+            }
+            self._record(paper, pevents.PAPER_LINTED, summary, paper.last_lint, actor)
+        return report
+
+    def cite_check(self, paper_id: str, *, actor: Actor | None = None, write_bib: bool = True) -> CiteReport:
+        """The citation gate over the body; writes ``library.bib`` with the cited verified entries."""
+        toml = self.read_toml(paper_id, actor=actor)
+        paper = self.get(paper_id)
+        entries = Library.for_workspace(self.ws).list()
+        report = check_citations(self._body(paper, toml), entries)
+        if write_bib:
+            from orange_core.papers.build import _write_if_changed
+
+            _write_if_changed(
+                self.paper_dir(paper) / BIB_FILE, render_bib(paper.id, report.bib_keys, entries)
+            )
+        summary = {
+            "ok": report.ok,
+            "errors": report.errors,
+            "warnings": report.warnings,
+            "todos": report.todos,
+            "cited": len(report.cited),
+        }
+        self._record(paper, pevents.PAPER_CITE_CHECKED, summary, paper.last_cite_check, actor)
+        return report
+
+    def _record(
+        self,
+        paper: Paper,
+        event_type: str,
+        summary: dict[str, Any],
+        last: dict[str, Any] | None,
+        actor: Actor | None,
+    ) -> None:
+        if last is not None and all(last.get(k) == v for k, v in summary.items()):
+            return
+        try:
+            with self.ws.transaction():
+                self.ws.commit(
+                    NewEvent(type=event_type, actor=actor or Actor.user(), subject=paper.id, data=summary)
+                )
+        except Exception as exc:  # read-only workspaces still lint
+            log.debug("paper %s: %s not recorded: %s", paper.id, event_type, exc)
+
+    # --- build ---------------------------------------------------------------------------------
+    def _template(self, toml: PaperToml) -> Template:
+        venue_template = None
+        if toml.venue and self.venues.has(toml.venue):
+            venue_template = self.venues.get(toml.venue).template
+        template_id = toml.template or default_template_id(toml.paper_language, venue_template, self.ws)
+        return get_template(self.ws, template_id, language=toml.paper_language)
+
+    def _ideation_models(self, toml: PaperToml) -> list[str]:
+        models: list[str] = []
+        state = self.ws.state.points
+        for pid in toml.points:
+            point = state.get(pid)
+            if point is None:
+                continue
+            for model in getattr(point.provenance, "models", ()) or ():
+                if model and model not in models:
+                    models.append(model)
+            for review in getattr(point, "reasoning_reviews", ()) or ():
+                model = getattr(review, "model", None)
+                if model and model not in models:
+                    models.append(model)
+        return models
+
+    def figure_inputs(self) -> FigureInputs:
+        """The runs and ledger entries a figure may be drawn from (``figures.write_provenance``)."""
+        svc = ExperimentService(self.ws)
+        return FigureInputs.of(svc.list_runs(), svc.ledger())
+
+    def _prepare(self, paper: Paper, toml: PaperToml, *, engine: Any = None) -> Prepared:
+        policy = None
+        if toml.venue and self.venues.has(toml.venue):
+            policy = self.venues.get(toml.venue).ai_policy
+        folder = self.paper_dir(paper)
+        return prepare(
+            paper_id=paper.id,
+            paper_dir=folder,
+            rel_dir=paper.dir,
+            toml=toml,
+            template=self._template(toml),
+            values=self._collect(toml),
+            library=Library.for_workspace(self.ws).list(),
+            ai_entries=aiuse.read_entries(folder / aiuse.AI_USE_FILE),
+            ai_policy=policy,
+            ideation_models=self._ideation_models(toml),
+            figures_dir=self.ws.paths.results_figures,
+            figure_inputs=self.figure_inputs(),
+            engine=engine,
+        )
+
+    def build(
+        self,
+        paper_id: str,
+        *,
+        engine: str = "auto",
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> BuildResult:
+        """Build the PDF in ``build/`` (synchronous). Gate failures are a result (``ok: false`` with
+        the stage), not an exception; no TeX engine raises :class:`TexEngineNotFound`. ``idem``
+        (writing job) records the build once when the step runs twice."""
+        toml = self.read_toml(paper_id, actor=actor)
+        paper = self.get(paper_id)
+        transition = plan_transition(paper.status, PaperAction.BUILD)  # refuses cancelled / archived papers
+        lock = self._lock(paper.id, timeout=0)
+        try:
+            lock.acquire()
+        except filelock.Timeout as exc:
+            raise BuildRunning(f"paper {paper.id} is being built", details={"paper": paper.id}) from exc
+        try:
+            prepared = self._prepare(paper, toml)
+            if prepared.ok:
+                tex = discover_engine(engine, program=prepared.template.spec.engine, bib_backend=None)
+                # with the engine known (bibliography fallbacks); the sources are read and checked
+                # again, so this second result is checked again too
+                prepared = self._prepare(paper, toml, engine=tex)
+            if not prepared.ok:
+                materialize(prepared, write_build=False)
+                result = refused(prepared)
+            else:
+                build_dir = materialize(prepared)
+                result = compile_build(prepared, tex, build_dir, timeout_s=timeout_s)
+        finally:
+            lock.release()
+        self._record_build(paper, result, transition.to_status if result.ok else None, actor, idem)
+        return result
+
+    def _record_build(
+        self,
+        paper: Paper,
+        result: BuildResult,
+        to: PaperStatus | None,
+        actor: Actor | None,
+        idem: str | None = None,
+    ) -> None:
+        data = {
+            "ok": result.ok,
+            "stage": result.stage,
+            "engine": (result.engine or {}).get("kind") if result.engine else None,
+            "program": result.program,
+            "template": result.template,
+            "bibliography": result.bibliography,
+            "errors": len(result.errors),
+            "warnings": len(result.warnings),
+            "pages": result.pages,
+            "pdf": result.pdf,
+            "pdf_sha256": result.pdf_sha256,
+            "sources_sha256": result.sources_sha256,
+            "duration_ms": result.duration_ms,
+            "undefined_citations": result.undefined_citations,
+            "undefined_references": result.undefined_references,
+            "issues": _issue_summaries(result),
+        }
+        with self.ws.transaction():
+            if self._replayed(idem):
+                return
+            fresh = self.get(paper.id)
+            batch = [
+                NewEvent(
+                    type=pevents.PAPER_BUILT, actor=actor or Actor.user(), subject=paper.id, data=data, idem=idem
+                )
+            ]
+            if (
+                fresh.status == PaperStatus.SUBMITTABLE
+                and result.sources_sha256
+                and result.sources_sha256 != fresh.submitted_sources_sha256
+            ):
+                # the sources that passed the gates changed: no longer submittable
+                step = plan_transition(fresh.status, PaperAction.REOPEN)
+                batch.append(
+                    self._status_event(
+                        fresh, step.action, step.to_status, None, "sources_changed", Actor.system()
+                    )
+                )
+            if to is not None and to.value != fresh.status:
+                try:
+                    step = plan_transition(fresh.status, PaperAction.BUILD)
+                except InvalidPaperTransition:
+                    step = None
+                if step is not None and step.changes_status:
+                    batch.append(self._status_event(fresh, step.action, step.to_status, None, None, actor))
+            self.ws.commit(batch)
+
+    def pdf_path(self, paper_id: str) -> Path:
+        """``build/main.pdf`` of the last successful build (404 otherwise)."""
+        paper = self.get(paper_id)
+        path = self.paper_dir(paper) / BUILD_DIR / "main.pdf"
+        last = paper.last_build
+        ok = not path.is_symlink() and path.is_file() and last is not None and last.ok
+        if ok and last is not None and last.pdf_sha256:
+            # build/ is rewritten by a running build: serve only the PDF of the last successful one
+            try:
+                ok = _sha(path.read_bytes()) == last.pdf_sha256
+            except OSError:
+                ok = False
+        if not ok:
+            raise PaperNotFound(
+                f"paper {paper.id} has no built PDF", details={"paper": paper.id, "reason": "no_pdf"}
+            )
+        return path
+
+    # --- gates and status -----------------------------------------------------------------------
+    def gates(self, paper_id: str) -> list[dict[str, Any]]:
+        """Failing gates of the submittable state (empty: the paper may be marked submittable).
+        Reads only: nothing is written or recorded."""
+        return self._gates(paper_id)[0]
+
+    def _gates(self, paper_id: str) -> tuple[list[dict[str, Any]], str]:
+        """``(failing gates, sources_sha256 of the sources they were checked on)``."""
+        toml = self.read_toml(paper_id, sync=False)
+        paper = self.get(paper_id)
+        failing: list[dict[str, Any]] = []
+        if not toml.authors:
+            failing.append({"gate": "authors"})
+        lint = self.lint_numbers(paper.id, record=False)
+        if not lint.ok:
+            failing.append({"gate": "lint_numbers", "count": len(lint.findings)})
+        prepared = self._prepare(paper, toml)
+        if prepared.cite.errors:
+            failing.append({"gate": "citations", "count": prepared.cite.errors})
+        if prepared.cite.todos:
+            failing.append({"gate": "todos", "count": prepared.cite.todos})
+        unsafe = [
+            i
+            for i in prepared.issues
+            if i.severity == "error" and i.stage in ("sanitize", "figures", "prepare")
+        ]
+        if unsafe:
+            failing.append({"gate": "sources", "count": len(unsafe)})
+        if any(i.code == "disclosure_not_placed" for i in prepared.issues):
+            failing.append({"gate": "disclosure_not_placed"})
+        if prepared.disclosure.needs_statement:
+            failing.append({"gate": "disclosure_missing"})
+        fresh = self.get(paper.id)
+        review = fresh.last_review
+        if review is None:
+            if fresh.review_waived is None:
+                failing.append({"gate": "review_missing"})
+        else:
+            accepted = set(review.get("accepted") or [])
+            still = [i for i in review.get("open_blockers") or [] if i not in accepted]
+            if still:
+                failing.append(
+                    {"gate": "review_blockers", "count": len(still), "round": review.get("round"), "items": still}
+                )
+            # the latest round must have reviewed the current text (or the user accepted it for it)
+            if prepared.sources_sha256 not in (review.get("sources_sha256"), review.get("accepted_sources_sha256")):
+                failing.append({"gate": "review_outdated", "round": review.get("round")})
+        last = fresh.last_build
+        if last is None or not last.ok:
+            failing.append({"gate": "build"})
+        else:
+            if last.sources_sha256 != prepared.sources_sha256:
+                failing.append({"gate": "build_outdated"})
+            if last.undefined_citations:
+                failing.append({"gate": "undefined_citations", "count": last.undefined_citations})
+            if last.undefined_references:
+                failing.append({"gate": "undefined_references", "count": last.undefined_references})
+        return failing, prepared.sources_sha256
+
+    def _status_event(
+        self,
+        paper: Paper,
+        action: PaperAction,
+        to: PaperStatus,
+        before: PaperStatus | None,
+        reason: str | None,
+        actor: Actor | None,
+        extra: Mapping[str, Any] | None = None,
+    ) -> NewEvent:
+        data: dict[str, Any] = {"from": paper.status, "to": to.value, "action": action.value}
+        if before is not None:
+            data["status_before"] = before.value
+        if reason:
+            data["reason"] = reason[:2000]
+        data.update(extra or {})
+        return NewEvent(
+            type=pevents.PAPER_STATUS_CHANGED, actor=actor or Actor.user(), subject=paper.id, data=data
+        )
+
+    def mark(
+        self,
+        paper_id: str,
+        action: str | PaperAction,
+        *,
+        reason: str | None = None,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+    ) -> Paper:
+        """A user action on the paper's status (``confirm_outline``, ``mark_submittable``,
+        ``reopen``, ``cancel``, ``resume``, ``archive``, ``restore``)."""
+        from orange_core.errors import ConflictError
+
+        raw = str(getattr(action, "value", action)).strip()
+        act = _ACTION_ALIASES.get(raw) or _ACTION_ALIASES.get(raw.replace("_", "-"))
+        if act is None:
+            try:
+                act = PaperAction(raw.replace("-", "_"))
+            except ValueError:
+                act = None
+        paper = self.get(paper_id)
+        if act is None or act not in USER_ACTIONS:
+            raise InvalidPaperTransition(
+                f"{raw!r} is not an action you can take on a paper",
+                details={"status": paper.status, "action": raw, "reason": "not_a_user_action",
+                         "allowed": ", ".join(sorted(a.value for a in USER_ACTIONS))},
+            )  # fmt: skip
+        actor = actor or Actor.user()
+        extra: list[NewEvent] = []
+        gates_passed = False
+        sources_sha256: str | None = None
+        if act is PaperAction.MARK_SUBMITTABLE:
+            failing, sources_sha256 = self._gates(paper.id)
+            if failing:
+                raise InvalidPaperTransition(
+                    f"paper {paper.id} is not submittable yet",
+                    details={"status": paper.status, "action": act.value, "reason": "gates_failed",
+                             "gates": ", ".join(g["gate"] for g in failing), "failing": failing},
+                )  # fmt: skip
+            gates_passed = True
+        if act is PaperAction.CONFIRM_OUTLINE:
+            outline = self.paper_dir(paper) / OUTLINE_FILE
+            try:
+                text = outline.read_bytes()
+            except OSError:
+                text = b""
+            # an empty file, or the untouched scaffold of `create` (headings and placeholders only),
+            # is no outline: confirming it would let the writing job skip the outliner and draft every
+            # section from empty plans
+            if not text.strip() or self._is_scaffold_outline(paper, text.decode("utf-8", errors="replace")):
+                raise InvalidPaperTransition(
+                    "write outline.md first, or let the writing job propose one",
+                    details={"status": paper.status, "action": act.value, "reason": "no_outline"},
+                )
+            extra.append(
+                NewEvent(
+                    type=pevents.PAPER_OUTLINE_CONFIRMED,
+                    actor=actor,
+                    subject=paper.id,
+                    data={"sha256": _sha(text)},
+                )
+            )
+        with self.ws.transaction():
+            paper = self.get(paper.id)
+            if expected_revision is not None and expected_revision != paper.revision:
+                raise ConflictError(
+                    "the paper changed since it was read",
+                    details={
+                        "paper": paper.id,
+                        "revision": paper.revision,
+                        "expected_revision": expected_revision,
+                    },
+                )
+            step = plan_transition(
+                paper.status,
+                act,
+                status_before=paper.status_before,
+                actor_kind=actor.kind,
+                gates_passed=gates_passed,
+            )
+            before = step.status_before
+            data: dict[str, Any] = {}
+            if act is PaperAction.MARK_SUBMITTABLE and sources_sha256:
+                data["sources_sha256"] = sources_sha256
+            if act is PaperAction.ARCHIVE and paper.status == PaperStatus.CANCELLED and paper.status_before:
+                data["status_before_cancel"] = paper.status_before  # what resume returns to after restore
+            if (
+                act is PaperAction.RESTORE
+                and step.to_status is PaperStatus.CANCELLED
+                and paper.status_before_cancel
+            ):
+                before = PaperStatus(paper.status_before_cancel)
+            self.ws.commit(
+                [*extra, self._status_event(paper, act, step.to_status, before, reason, actor, data)]
+            )
+        return self.get(paper.id)
+
+    def _is_scaffold_outline(self, paper: Paper, text: str) -> bool:
+        """Whether ``text`` is still the scaffold ``create`` wrote (as ``paper.toml`` reads now). An
+        invalid paper.toml cannot tell: then nothing counts as the scaffold."""
+        try:
+            toml = self.read_toml(paper.id, sync=False)
+        except OrangeError:
+            return False
+        return text.replace("\r\n", "\n").strip() == outline_md(toml).strip()
+
+    @staticmethod
+    def _effective_status(paper: Paper) -> str:
+        """The status a cancelled or archived paper had before (what ``resume`` / ``restore`` return
+        to), else the status itself."""
+        status = paper.status
+        if status == PaperStatus.ARCHIVED and paper.status_before:
+            status = paper.status_before
+            if status == PaperStatus.CANCELLED:
+                status = paper.status_before_cancel or status
+        elif status == PaperStatus.CANCELLED and paper.status_before:
+            status = paper.status_before
+        return status
+
+    # --- writing hooks (the writing job of B2 uses these) -----------------------------------------
+    def _replayed(self, idem: str | None) -> bool:
+        return bool(idem) and self.ws.events.get_by_idem(idem) is not None
+
+    def propose_outline(
+        self,
+        paper_id: str,
+        text: str,
+        *,
+        actor: Actor,
+        idem: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> Paper:
+        """Write ``outline.md`` and move the paper to ``outline_pending`` (the user confirms it).
+
+        ``expected_sha256`` (writing job): the SHA-256 of the ``outline.md`` the job read before its
+        outliner call. When the file changed meanwhile (the user saved an edit from the web, or in an
+        editor) the proposal is not written and :class:`~orange_core.errors.ConflictError` is raised
+        (``details.sha256``: the current text's), so the user's edit is never overwritten silently. A
+        file that already holds exactly this proposal (a re-executed step) is not a change."""
+        from orange_core.errors import ConflictError
+
+        paper = self.get(paper_id)
+        with self.ws.transaction():
+            if self._replayed(idem):
+                return self.get(paper.id)
+            paper = self.get(paper.id)
+            step = plan_transition(paper.status, PaperAction.PROPOSE_OUTLINE)
+            data = text if text.endswith("\n") else text + "\n"
+            from orange_core.papers.build import _write_if_changed
+
+            path = self.paper_dir(paper) / OUTLINE_FILE
+            if expected_sha256 is not None:
+                try:  # read as the job and outline_view read it (text, universal newlines)
+                    current = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    current = ""
+                current_sha = _sha(current.encode("utf-8"))
+                if current_sha not in (expected_sha256, _sha(data.encode("utf-8"))):
+                    raise ConflictError(
+                        f"outline.md of {paper.id} changed while the outline was being written",
+                        details={"paper": paper.id, "expected_sha256": expected_sha256, "sha256": current_sha},
+                    )
+            _write_if_changed(path, data)
+            batch = [
+                NewEvent(
+                    type=pevents.PAPER_OUTLINE_PROPOSED,
+                    actor=actor,
+                    subject=paper.id,
+                    data={"sha256": _sha(data.encode("utf-8"))},
+                    idem=idem,
+                )
+            ]
+            if step.changes_status:
+                batch.append(self._status_event(paper, step.action, step.to_status, None, None, actor))
+            self.ws.commit(batch)
+        return self.get(paper.id)
+
+    def write_section(
+        self,
+        paper_id: str,
+        section: str,
+        text: str,
+        *,
+        actor: Actor,
+        ai_use: Mapping[str, Any] | None = None,
+        idem: str | None = None,
+        job_id: str | None = None,
+        needed_references: Sequence[Mapping[str, Any]] | None = None,
+    ) -> Paper:
+        """Write ``sections/<section>.tex`` (a section of paper.toml), record the AI use when given.
+
+        ``idem`` (writing job): a second execution of the same step writes the same file and no second
+        event; ``job_id`` is recorded with the event (a resumed job skips what it already wrote), and so
+        are the works the section asked for (``needed_references``: keyword descriptions), so that a
+        resumed job still searches them."""
+        toml = self.read_toml(paper_id, actor=actor)
+        if section not in (*toml.sections, *toml.appendix):
+            raise SectionInvalid(f"{section!r} is not a section of the paper", details={"section": section})
+        paper = self.get(paper_id)
+        rel = f"sections/{section}.tex"
+        data = text if text.endswith("\n") else text + "\n"
+        with self.ws.transaction():
+            paper = self.get(paper.id)
+            step = plan_transition(paper.status, PaperAction.WRITE_SECTION)
+            from orange_core.papers.build import _write_if_changed
+
+            _write_if_changed(self.paper_dir(paper) / rel, data)
+            if not self._replayed(idem):
+                event_data: dict[str, Any] = {"section": section, "sha256": _sha(data.encode("utf-8"))}
+                if job_id:
+                    event_data["job_id"] = job_id
+                needs = [
+                    {"description": str(n.get("description") or "")[:200], "reason": str(n.get("reason") or "")[:300]}
+                    for n in (needed_references or [])[:10]
+                    if str(n.get("description") or "").strip()
+                ]
+                if needs:
+                    event_data["needed_references"] = needs
+                batch = [
+                    NewEvent(type=pevents.PAPER_SECTION_WRITTEN, actor=actor, subject=paper.id, data=event_data,
+                             idem=idem)
+                ]  # fmt: skip
+                if step.changes_status:
+                    batch.append(self._status_event(paper, step.action, step.to_status, None, None, actor))
+                self.ws.commit(batch)
+        if ai_use:
+            entry_id = f"aiu_{hashlib.sha256(idem.encode()).hexdigest()[:24]}" if idem else None
+            self.record_ai_use(paper.id, target="section", ref=rel, actor=actor, entry_id=entry_id, **dict(ai_use))
+        return self.get(paper.id)
+
+    def start_review(
+        self,
+        paper_id: str,
+        *,
+        actor: Actor,
+        idem: str | None = None,
+        job_id: str | None = None,
+        rounds_done: int | None = None,
+        max_rounds: int | None = None,
+    ) -> Paper:
+        """Open review round ``n + 1`` (``built`` / ``revising`` → ``reviewing``; plan §5.12). The round
+        cap is ``max_rounds`` (default ``paper.toml`` ``[review] max_rounds``) over ``rounds_done``: the
+        rounds the review job held so far (without a job: every round of the paper)."""
+        toml = self.read_toml(paper_id, actor=actor)
+        with self.ws.transaction():
+            if self._replayed(idem):
+                return self.get(paper_id)
+            paper = self.get(paper_id)
+            step = plan_transition(
+                paper.status,
+                PaperAction.START_REVIEW,
+                review_round=paper.review_round if rounds_done is None else rounds_done,
+                max_review_rounds=max_rounds or toml.review.max_rounds,
+            )
+            data: dict[str, Any] = {"round": paper.review_round + 1}
+            if job_id:
+                data["job_id"] = job_id
+            self.ws.commit(
+                [
+                    NewEvent(type=pevents.PAPER_REVIEW_STARTED, actor=actor, subject=paper.id, data=data, idem=idem),
+                    self._status_event(paper, step.action, step.to_status, None, None, actor),
+                ]
+            )
+        return self.get(paper_id)
+
+    def finish_review(
+        self,
+        paper_id: str,
+        *,
+        actor: Actor,
+        idem: str | None = None,
+        job_id: str | None = None,
+        summary: Mapping[str, Any] | None = None,
+        aborted: bool = False,
+    ) -> Paper:
+        """Close the current review round (``reviewing`` → ``revising``). ``summary`` (the review job)
+        is recorded with ``paper.reviewed``: counts, the open blockers, fingerprints and the folder;
+        ``aborted``: the round ended without a review (the job stopped), nothing is recorded as reviewed."""
+        with self.ws.transaction():
+            if self._replayed(idem):
+                return self.get(paper_id)
+            paper = self.get(paper_id)
+            step = plan_transition(paper.status, PaperAction.FINISH_REVIEW)
+            data: dict[str, Any] = {"round": paper.review_round}
+            if job_id:
+                data["job_id"] = job_id
+            if aborted:
+                data["aborted"] = True
+            else:
+                data.update(dict(summary or {}))
+                data["round"] = paper.review_round
+            self.ws.commit(
+                [
+                    NewEvent(type=pevents.PAPER_REVIEWED, actor=actor, subject=paper.id, data=data, idem=idem),
+                    self._status_event(paper, step.action, step.to_status, None, "aborted" if aborted else None, actor),
+                ]
+            )
+        return self.get(paper_id)
+
+    def check_reviewable(self, paper_id: str) -> PaperToml:
+        """Refuse a review job that could not run (before it exists): only a paper that is being drafted,
+        built or revised can be reviewed — a paper without sections, a submittable one (``reopen`` it
+        first), a cancelled or archived one are refused (``papers.invalid_transition``). A paper left
+        ``reviewing`` by a job that stopped is accepted: the new job closes that round first."""
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        allowed = (PaperStatus.DRAFTING, PaperStatus.BUILT, PaperStatus.REVISING, PaperStatus.REVIEWING)
+        if paper.status not in allowed:
+            raise InvalidPaperTransition(
+                f"paper {paper.id} cannot be reviewed while it is {paper.status}",
+                details={"status": paper.status, "action": "start_review", "reason": "not_allowed"},
+            )
+        return toml
+
+    def accept_review(
+        self,
+        paper_id: str,
+        *,
+        reason: str,
+        items: Sequence[str] | None = None,
+        actor: Actor | None = None,
+    ) -> Paper:
+        """The user accepts the open blockers of the latest review round (all of them, or ``items``),
+        recorded as ``paper.review_accepted`` with the reason: they no longer block the submittable
+        state. Without ``items``, a round that reviewed an earlier text is also accepted for the current
+        sources (``sources_sha256``: the ``review_outdated`` gate). Without any review round the
+        acceptance waives the self-check (round 0)."""
+        from orange_core.papers.errors import ReviewItemNotFound, ReviewNothingToAccept
+
+        text = " ".join((reason or "").split())[:2000]
+        if not text:
+            from orange_core.errors import ValidationFailed
+
+            raise ValidationFailed("give the reason for accepting", details={"field": "reason"})
+        actor = actor or Actor.user()
+        current: str | None = None
+        try:
+            paper = self.get(paper_id)
+            current = self._prepare(paper, self.read_toml(paper.id, sync=False)).sources_sha256
+        except OrangeError:
+            current = None  # sources that cannot be prepared: no acceptance of the current text
+        with self.ws.transaction():
+            paper = self.get(paper_id)
+            last = paper.last_review
+            if last is None:
+                data: dict[str, Any] = {"round": 0, "items": [], "reason": text}
+            else:
+                accepted = set(last.get("accepted") or [])
+                open_items = [i for i in last.get("open_blockers") or [] if i not in accepted]
+                wanted = [i.strip().upper() for i in items or [] if i and i.strip()]
+                for item in wanted:
+                    if item not in open_items:
+                        raise ReviewItemNotFound(
+                            f"{item} is not an open blocker of review round {last.get('round')}",
+                            details={"item": item, "round": last.get("round"), "open": ", ".join(open_items)},
+                        )
+                chosen = wanted or open_items
+                outdated = (
+                    not wanted
+                    and current is not None
+                    and current not in (last.get("sources_sha256"), last.get("accepted_sources_sha256"))
+                )
+                if not chosen and not outdated:
+                    raise ReviewNothingToAccept(
+                        f"review round {last.get('round')} has no open blocker",
+                        details={"round": last.get("round")},
+                    )
+                data = {"round": last.get("round"), "items": chosen, "reason": text}
+                if outdated:
+                    data["sources_sha256"] = current
+            self.ws.commit(NewEvent(type=pevents.PAPER_REVIEW_ACCEPTED, actor=actor, subject=paper.id, data=data))
+        return self.get(paper_id)
+
+    def review_rounds(self, paper_id: str) -> list[dict[str, Any]]:
+        """Summaries of the paper's review rounds (``reviews/round-<N>/review.json``), newest first."""
+        from orange_core.papers import review as rv
+
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        out: list[dict[str, Any]] = []
+        for n in reversed(rv.list_rounds(folder)):
+            rnd = rv.read_round(folder, n)
+            if rnd is None:
+                continue
+            counts = rv.severity_counts(rnd.items)
+            out.append(
+                {
+                    "round": rnd.round,
+                    "kind": rnd.kind,
+                    "job_id": rnd.job_id,
+                    "created_at": rnd.created_at,
+                    "blockers": counts["blocker"],
+                    "majors": counts["major"],
+                    "minors": counts["minor"],
+                    "open_blockers": rv.open_blockers(rnd.items),
+                    "dropped": len(rnd.dropped),
+                    "hidden_pieces": int(sum((rnd.hidden_text.get("pieces") or {}).values())),
+                    "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{rnd.round}",
+                    "response": (rv.round_dir(folder, rnd.round) / rv.RESPONSE_FILE).is_file(),
+                }
+            )
+        return out
+
+    def review_round(self, paper_id: str, round_no: int | None = None) -> dict[str, Any]:
+        """One review round (default the latest): ``review.json``, the Markdown, the response (if the
+        round was followed by a revision) and the acceptance state."""
+        import json
+
+        from orange_core.papers import review as rv
+        from orange_core.papers.errors import ReviewNotFound
+
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        rounds = rv.list_rounds(folder)
+        number = round_no if round_no is not None else (rounds[-1] if rounds else 0)
+        rnd = rv.read_round(folder, number) if number in rounds else None
+        if rnd is None:
+            raise ReviewNotFound(
+                f"paper {paper.id} has no review round {number}", details={"paper": paper.id, "round": number}
+            )
+        base = rv.round_dir(folder, number)
+
+        def text(name: str) -> str | None:
+            try:
+                return (base / name).read_text(encoding="utf-8")
+            except OSError:
+                return None
+
+        response: Any = None
+        raw = text(rv.RESPONSE_FILE)
+        if raw:
+            try:
+                response = json.loads(raw)
+            except ValueError:
+                response = None
+        last = paper.last_review or {}
+        accepted = list(last.get("accepted") or []) if last.get("round") == number else []
+        return {
+            **rnd.model_dump(mode="json"),
+            "dir": f"{paper.dir}/{rv.REVIEWS_DIR}/round-{number}",
+            "markdown": text(rv.ROUND_MD) or "",
+            "response": response,
+            "response_markdown": text(rv.RESPONSE_MD),
+            "accepted": accepted,
+            "latest": number == (rounds[-1] if rounds else 0),
+        }
+
+    def record_ai_use(
+        self,
+        paper_id: str,
+        *,
+        target: str,
+        ref: str,
+        model: str,
+        action: str = "generated",
+        prompt_id: str | None = None,
+        prompt_version: str | None = None,
+        script: str | None = None,
+        note: str | None = None,
+        actor: Actor | None = None,
+        entry_id: str | None = None,
+    ) -> aiuse.AiUseEntry:
+        """Append an AI-use ledger entry. A ``figure`` entry must name the plotting ``script``:
+        figures are drawn by code, never by a generative model. ``entry_id`` (writing job: derived
+        from the step's idempotency key) appends the entry only once."""
+        paper = self.get(paper_id)
+        if target == "figure" and not (script or "").strip():
+            raise GeneratedFigureForbidden(
+                "research figures may never be produced by generative models; record the plotting code instead",
+                details={"figure": ref},
+            )
+        try:
+            entry = aiuse.AiUseEntry(
+                id=entry_id or new_id("aiu"),
+                target=target,  # type: ignore[arg-type]
+                ref=ref,
+                model=model,
+                prompt_id=prompt_id,
+                prompt_version=prompt_version,
+                date=utcnow().date(),
+                action=action,  # type: ignore[arg-type]
+                script=script,
+                note=note,
+            )
+        except ValidationError as exc:
+            loc = ".".join(str(p) for p in exc.errors()[0]["loc"]) if exc.errors() else "entry"
+            raise AiUseInvalid(f"incomplete AI-use entry ({loc})", details={"reason": loc}) from exc
+        with self._lock(paper.id, timeout=60, purpose="ai-use"), self.ws.transaction():
+            path = self.paper_dir(paper) / aiuse.AI_USE_FILE
+            if entry_id is not None:
+                existing = next((e for e in aiuse.read_entries(path) if e.id == entry_id), None)
+                if existing is not None:
+                    return existing
+            aiuse.append_entry(path, entry)
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_AI_USE_RECORDED,
+                    actor=actor or Actor.system(),
+                    subject=paper.id,
+                    data={
+                        "entry_id": entry.id,
+                        "target": entry.target,
+                        "ref": entry.ref,
+                        "action": entry.action,
+                        "model": entry.model,
+                    },
+                )
+            )
+        return entry
+
+    def ai_use(self, paper_id: str) -> list[aiuse.AiUseEntry]:
+        paper = self.get(paper_id)
+        return aiuse.read_entries(self.paper_dir(paper) / aiuse.AI_USE_FILE)
+
+    # --- read-only views for clients (web paper page) ---------------------------------------------
+    def ai_use_view(self, paper_id: str) -> dict[str, Any]:
+        """The AI-use ledger and the statement the next build would typeset (read-only: nothing is
+        written or recorded). ``disclosure`` is ``None`` when ``paper.toml`` is invalid."""
+        paper = self.get(paper_id)
+        entries = self.ai_use(paper.id)
+        out: dict[str, Any] = {
+            "paper": paper.id,
+            "file": f"{paper.dir}/{aiuse.AI_USE_FILE}",
+            "items": [e.model_dump(mode="json", exclude_none=True) for e in entries],
+            "disclosure": None,
+            "submission_file": None,
+        }
+        try:
+            toml = self.read_toml(paper.id, sync=False)
+            prepared = self._prepare(paper, toml)
+        except (PaperConfigInvalid, AiAuthorForbidden) as exc:
+            out["disclosure_error"] = exc.to_dict()
+            return out
+        out["disclosure"] = prepared.disclosure.as_json()
+        if prepared.disclosure.include and prepared.disclosure.outside:
+            out["submission_file"] = f"{paper.dir}/{aiuse.SUBMISSION_TEXT}"
+        return out
+
+    def _section_names(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
+        """``(name, kind)`` of the paper's sections in reading order (``kind``: section | appendix);
+        every ``sections/*.tex`` when paper.toml lists none (as the build does)."""
+        if toml.sections or toml.appendix:
+            return [*((n, "section") for n in toml.sections), *((n, "appendix") for n in toml.appendix)]
+        from orange_core.papers.build import body_files
+
+        present, _missing = body_files(self.paper_dir(paper), toml)
+        return [(Path(rel).stem, "section") for rel in present]
+
+    def sections(self, paper_id: str) -> list[dict[str, Any]]:
+        """The section files of the paper (read-only): name, kind, file, whether it exists, size,
+        SHA-256 and whether Orange wrote it (``paper.section_written``)."""
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        folder = self.paper_dir(paper)
+        out: list[dict[str, Any]] = []
+        for name, kind in self._section_names(paper, toml):
+            path = folder / "sections" / f"{name}.tex"
+            regular = path.is_file() and not path.is_symlink()
+            item: dict[str, Any] = {
+                "name": name,
+                "kind": kind,
+                "file": f"{paper.dir}/sections/{name}.tex",
+                "exists": regular,
+                "written_by_orange": name in paper.sections_written,
+                "bytes": None,
+                "sha256": None,
+            }
+            if regular:
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    item["exists"] = False
+                else:
+                    item["bytes"] = len(data)
+                    item["sha256"] = _sha(data)
+            out.append(item)
+        return out
+
+    #: At most this much of a section file is returned by :meth:`section_source`.
+    SECTION_VIEW_MAX = 512 * 1024
+
+    def section_source(self, paper_id: str, name: str) -> dict[str, Any]:
+        """The LaTeX source of one section (read-only, at most :attr:`SECTION_VIEW_MAX` bytes). A name
+        that is not a section of the paper, or a file that is a link or lies outside the paper folder,
+        is refused (``papers.section_invalid``); a listed section without a file has ``exists: false``."""
+        from orange_core.papers.model import SECTION_NAME_RE
+
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        kinds = dict(self._section_names(paper, toml))
+        if not SECTION_NAME_RE.match(name) or name not in kinds:
+            raise SectionInvalid(
+                f"{name[:40]!r} is not a section of paper {paper.id}",
+                details={"section": name[:40], "paper": paper.id, "reason": "unknown"},
+            )
+        folder = self.paper_dir(paper)
+        path = folder / "sections" / f"{name}.tex"
+        out: dict[str, Any] = {
+            "paper": paper.id,
+            "name": name,
+            "kind": kinds[name],
+            "file": f"{paper.dir}/sections/{name}.tex",
+            "exists": False,
+            "text": "",
+            "bytes": 0,
+            "truncated": False,
+            "sha256": None,
+            "written_by_orange": name in paper.sections_written,
+        }
+        if path.is_symlink() or (path.exists() and not _inside(path, folder)):
+            raise SectionInvalid(
+                f"sections/{name}.tex of paper {paper.id} is a link",
+                details={"section": name, "paper": paper.id, "reason": "link"},
+            )
+        if not path.is_file():
+            return out
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return out
+        shown = data[: self.SECTION_VIEW_MAX]
+        out.update(
+            exists=True,
+            text=shown.decode("utf-8", errors="replace"),
+            bytes=len(data),
+            truncated=len(data) > len(shown),
+            sha256=_sha(data),
+        )
+        return out
+
+    #: At most this much of the end of ``build/main.log`` is returned by :meth:`build_log`.
+    BUILD_LOG_MAX = 256 * 1024
+
+    def build_log(self, paper_id: str) -> dict[str, Any]:
+        """The TeX log of the last build (its last :attr:`BUILD_LOG_MAX` bytes), read-only. ``log`` is
+        ``None`` when the last build stopped before TeX ran (its log would be an older build's), when
+        there is no build, or when the file is missing or a link (a build stopped by the recorder
+        check deletes its files). While a build of the paper runs (it holds the per-paper build lock),
+        ``build/main.log`` is that build's partial log, not yet checked by the recorder: ``log`` is
+        ``None`` and ``running`` is true."""
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        path = folder / BUILD_DIR / "main.log"
+        last = paper.last_build
+        out: dict[str, Any] = {
+            "paper": paper.id,
+            "file": f"{paper.dir}/{BUILD_DIR}/main.log",
+            "stage": last.stage if last is not None else None,
+            "ok": last.ok if last is not None else None,
+            "log": None,
+            "bytes": 0,
+            "truncated": False,
+            "running": False,
+        }
+        lock = self._lock(paper.id, timeout=0)
+        try:
+            lock.acquire()
+        except filelock.Timeout:
+            out["running"] = True
+            return out
+        try:  # held while reading: no build can start and replace the file meanwhile
+            if last is None or last.stage not in ("compile", "done"):
+                return out
+            if path.is_symlink() or not path.is_file() or not _inside(path, folder):
+                return out
+            try:
+                with open(path, "rb") as fh:
+                    size = fh.seek(0, os.SEEK_END)
+                    fh.seek(max(0, size - self.BUILD_LOG_MAX))
+                    data = fh.read(self.BUILD_LOG_MAX)
+            except OSError:
+                return out
+        finally:
+            lock.release()
+        out.update(log=data.decode("utf-8", errors="replace"), bytes=size, truncated=size > len(data))
+        return out
+
+    def detail(self, paper_id: str) -> dict[str, Any]:
+        """Paper + paper.toml + files for ``show`` (paper.toml problems are reported, not raised)."""
+        paper = self.get(paper_id)
+        out: dict[str, Any] = {**paper.as_json()}
+        try:
+            toml = self.read_toml(paper.id, sync=False)
+            out["toml"] = toml.model_dump(mode="json", exclude_none=True)
+        except (PaperConfigInvalid, AiAuthorForbidden) as exc:
+            out["toml_error"] = exc.to_dict()
+        folder = self.paper_dir(paper)
+        out["files"] = {
+            name: (folder / name).is_file()
+            for name in (
+                TOML_FILE,
+                OUTLINE_FILE,
+                VALUES_FILE,
+                BIB_FILE,
+                aiuse.DISCLOSURE_FILE,
+                "main.tex",
+                aiuse.AI_USE_FILE,
+                f"{BUILD_DIR}/main.pdf",
+            )
+        }
+        out["ai_use_entries"] = len(self.ai_use(paper.id))
+        if paper.status == PaperStatus.SUBMITTABLE and "toml" in out:
+            # the gates are checked when the paper is marked; show the ones it fails now
+            try:
+                out["failing_gates"] = self.gates(paper.id)
+            except (PaperConfigInvalid, AiAuthorForbidden) as exc:
+                out["failing_gates"] = [{"gate": "sources", "error": exc.to_dict()}]
+        from orange_core.papers.states import allowed_actions
+
+        out["actions"] = [a.value for a in allowed_actions(paper.status, actions=sorted(USER_ACTIONS))]
+        return out
+
+    # --- outline and proposed references (the writing job, docs/dev/WRITING.md part 2) ------------
+    def check_writable(self, paper_id: str, sections: Sequence[str] | None = None) -> PaperToml:
+        """Refuse a writing job that could not run: a cancelled, archived or reviewed paper
+        (``papers.invalid_transition``), a venue whose AI-use policy prohibits AI-generated text
+        (``papers.ai_text_prohibited``), an unknown section (``papers.section_invalid``)."""
+        from orange_core.papers.errors import AiTextProhibited
+
+        paper = self.get(paper_id)
+        toml = self.read_toml(paper.id, sync=False)
+        if paper.status in (PaperStatus.CANCELLED, PaperStatus.ARCHIVED, PaperStatus.REVIEWING):
+            raise InvalidPaperTransition(
+                f"paper {paper.id} cannot be written while it is {paper.status}",
+                details={"status": paper.status, "action": "write_section", "reason": "not_allowed"},
+            )
+        if toml.venue and self.venues.has(toml.venue):
+            policy = self.venues.get(toml.venue).ai_policy
+            if policy is not None and policy.ai_text_allowed is False:
+                raise AiTextProhibited(
+                    f"the AI-use policy of {toml.venue} prohibits AI-generated text",
+                    details={"venue": toml.venue, "paper": paper.id},
+                )
+        names = [*toml.sections, *toml.appendix]
+        for name in sections or ():
+            if name not in names:
+                raise SectionInvalid(f"{name!r} is not a section of paper {paper.id}", details={"section": name})
+        return toml
+
+    def outline_view(self, paper_id: str) -> dict[str, Any]:
+        """``outline.md`` (text), the grounded outline of ``outline.json`` when it belongs to that
+        text, the status, and the open confirmation question of the writing job (if any)."""
+        from orange_core.papers.outline import OUTLINE_JSON
+        from orange_core.questions import QuestionService
+
+        paper = self.get(paper_id)
+        folder = self.paper_dir(paper)
+        try:
+            text = (folder / OUTLINE_FILE).read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        structured: dict[str, Any] | None = None
+        try:
+            import json
+
+            data = json.loads((folder / OUTLINE_JSON).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("source_sha256") == _sha(text.encode("utf-8")):
+                structured = data.get("outline") if isinstance(data.get("outline"), dict) else None
+        except (OSError, ValueError):
+            structured = None
+        question = outline_question(QuestionService(self.ws), paper.id)
+        # a cancelled or archived paper: whether its outline was confirmed before it was set aside
+        effective = self._effective_status(paper)
+        return {
+            "paper": paper.id,
+            "status": paper.status,
+            "file": f"{paper.dir}/{OUTLINE_FILE}",
+            "markdown": text,
+            "sha256": _sha(text.encode("utf-8")),
+            "proposed_sha256": paper.outline_sha256,
+            "confirmed": effective not in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING),
+            # still the scaffold of `create`: nothing to confirm yet (confirm_outline refuses it)
+            "scaffold": bool(text.strip()) and self._is_scaffold_outline(paper, text),
+            "outline": structured,
+            "question_id": question.id if question is not None else None,
+        }
+
+    #: Longest ``outline.md`` a client may save (characters).
+    OUTLINE_MAX_CHARS = 200_000
+
+    def save_outline(self, paper_id: str, markdown: str, *, expected_sha256: str) -> dict[str, Any]:
+        """The user's own edit of ``outline.md`` from a client (the web paper page), allowed only
+        before the outline is confirmed (``draft`` / ``outline_pending``; else
+        ``papers.outline_not_pending``). ``expected_sha256`` is the SHA-256 of the text the edit was
+        based on (:meth:`outline_view`): a stale one (a writing job proposed again, or the file was
+        edited elsewhere) raises :class:`~orange_core.errors.ConflictError`. The file is the user's
+        (no event: the confirmation records the SHA-256 of what is confirmed, and the writing job reads
+        the file back and checks its claims again). The other direction is guarded by
+        :meth:`propose_outline` (``expected_sha256``): a writing job never writes its proposal over an
+        edit saved during its outliner call. Returns the outline view."""
+        from orange_core.errors import ConflictError
+        from orange_core.papers.build import _write_if_changed
+        from orange_core.papers.errors import OutlineNotPending
+
+        paper = self.get(paper_id)
+        text = markdown.replace("\r\n", "\n")
+        if len(text) > self.OUTLINE_MAX_CHARS:
+            raise PaperConfigInvalid(
+                "the outline is too long",
+                details={"paper": paper.id, "errors": [{"loc": "outline.md", "msg": "too long"}]},
+            )
+        with self.ws.transaction():  # serialized with propose_outline of a writing job
+            paper = self.get(paper.id)
+            if paper.status not in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
+                raise OutlineNotPending(
+                    f"the outline of {paper.id} is confirmed: edit outline.md and run the writing job to revise it",
+                    details={"paper": paper.id, "status": paper.status},
+                )
+            folder = self.paper_dir(paper)
+            path = folder / OUTLINE_FILE
+            if path.is_symlink() or (path.exists() and not _inside(path, folder)):
+                raise OutlineNotPending(
+                    f"outline.md of {paper.id} is a link", details={"paper": paper.id, "reason": "link"}
+                )
+            try:
+                current = path.read_text(encoding="utf-8")
+            except OSError:
+                current = ""
+            current_sha = _sha(current.encode("utf-8"))
+            if current_sha != expected_sha256:
+                raise ConflictError(
+                    f"outline.md of {paper.id} changed since it was read",
+                    details={"paper": paper.id, "expected_sha256": expected_sha256, "sha256": current_sha},
+                )
+            if text and not text.endswith("\n"):
+                text += "\n"
+            _write_if_changed(path, text)
+        return self.outline_view(paper.id)
+
+    def confirm_outline_answer(self, paper_id: str, *, actor: Actor) -> bool:
+        """Apply a user's "confirm" answer to the outline question: ``confirm_outline`` when the
+        outline still waits for it. Returns whether the status changed (an earlier confirmation, by
+        the answer route or ``orange paper mark``, leaves nothing to do)."""
+        paper = self.get(paper_id)
+        if paper.status not in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
+            return False
+        try:
+            self.mark(paper.id, PaperAction.CONFIRM_OUTLINE, actor=actor)
+        except InvalidPaperTransition:
+            if self.get(paper.id).status in (PaperStatus.DRAFT, PaperStatus.OUTLINE_PENDING):
+                raise
+            return False  # confirmed meanwhile (the answer route and the job apply the same answer)
+        return True
+
+    def propose_references(
+        self,
+        paper_id: str,
+        proposals: Sequence[Mapping[str, Any]],
+        *,
+        job_id: str | None,
+        actor: Actor,
+        idem: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Record verified candidates for citations a section asked for (``paper.references_proposed``);
+        ids ``RP1``, ``RP2`` … per paper. Nothing enters the library here. A second execution of the
+        same step (``idem``) returns the proposals the first one recorded."""
+        with self.ws.transaction():
+            if idem and (earlier := self.ws.events.get_by_idem(idem)) is not None:
+                recorded = earlier.data.get("proposals")
+                return [dict(p) for p in recorded if isinstance(p, dict)] if isinstance(recorded, list) else []
+            paper = self.get(paper_id)
+            start = len(paper.reference_proposals)
+            items = []
+            for n, raw in enumerate(proposals, start=start + 1):
+                items.append(
+                    {
+                        "id": f"RP{n}",
+                        "description": str(raw.get("description") or "")[:200],
+                        "reason": str(raw.get("reason") or "")[:300],
+                        "section": raw.get("section"),
+                        "candidates": [dict(c) for c in raw.get("candidates") or []][:5],
+                    }
+                )
+            if not items:
+                return []
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_REFERENCES_PROPOSED,
+                    actor=actor,
+                    subject=paper.id,
+                    data={"job_id": job_id, "proposals": items},
+                    idem=idem,
+                )
+            )
+        return items
+
+    def _proposal(self, paper: Paper, proposal_id: str) -> dict[str, Any]:
+        from orange_core.papers.errors import ReferenceProposalClosed, ReferenceProposalNotFound
+
+        wanted = proposal_id.strip().upper()
+        if wanted.isdigit():
+            wanted = f"RP{int(wanted)}"
+        item = next((p for p in paper.reference_proposals if p.get("id") == wanted), None)
+        if item is None:
+            raise ReferenceProposalNotFound(
+                f"paper {paper.id} has no proposed reference {proposal_id}",
+                details={"paper": paper.id, "proposal": proposal_id},
+            )
+        if item.get("status") != "pending":
+            raise ReferenceProposalClosed(
+                f"{wanted} was already {item.get('status')}",
+                details={"paper": paper.id, "proposal": wanted, "status": item.get("status")},
+            )
+        return item
+
+    def reference_proposals(self, paper_id: str, *, include_closed: bool = False) -> list[dict[str, Any]]:
+        paper = self.get(paper_id)
+        items = [dict(p) for p in paper.reference_proposals]
+        return items if include_closed else [p for p in items if p.get("status") == "pending"]
+
+    def accept_reference(
+        self, paper_id: str, proposal_id: str, *, candidate: int = 1, actor: Actor
+    ) -> dict[str, Any]:
+        """Add candidate ``candidate`` (1-based) of a proposal to ``references/library.json`` with the
+        verification the writing job recorded (no network); a later revision may cite it."""
+        from orange_core.literature.model import Work
+        from orange_core.literature.service import VerificationRecord
+        from orange_core.papers.errors import ReferenceProposalNotFound
+
+        paper = self.get(paper_id)
+        item = self._proposal(paper, proposal_id)
+        candidates = list(item.get("candidates") or [])
+        if not 1 <= candidate <= len(candidates):
+            raise ReferenceProposalNotFound(
+                f"{item['id']} has no candidate {candidate}",
+                details={"paper": paper.id, "proposal": item["id"], "candidate": candidate},
+            )
+        chosen = candidates[candidate - 1]
+        try:
+            work = Work.model_validate(chosen.get("work") or {})
+            record = VerificationRecord.model_validate(chosen.get("verification") or {})
+        except ValidationError as exc:
+            raise ReferenceProposalNotFound(
+                f"{item['id']} candidate {candidate} is not usable",
+                details={"paper": paper.id, "proposal": item["id"], "candidate": candidate},
+            ) from exc
+        if not record.verified:
+            raise ReferenceProposalNotFound(
+                f"{item['id']} candidate {candidate} was not verified",
+                details={"paper": paper.id, "proposal": item["id"], "candidate": candidate},
+            )
+        entry = Library.for_workspace(self.ws).add(work, verification=record)
+        with self.ws.transaction():
+            self._proposal(self.get(paper.id), item["id"])  # still pending
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_REFERENCE_ACCEPTED,
+                    actor=actor,
+                    subject=paper.id,
+                    data={
+                        "proposal_id": item["id"],
+                        "candidate": candidate,
+                        "key": entry.key,
+                        "citekey": entry.citekey,
+                    },
+                )
+            )
+        return {"proposal": item["id"], "citekey": entry.citekey, "key": entry.key, "citable": entry.citable}
+
+    def dismiss_reference(self, paper_id: str, proposal_id: str, *, actor: Actor) -> dict[str, Any]:
+        with self.ws.transaction():
+            paper = self.get(paper_id)
+            item = self._proposal(paper, proposal_id)
+            self.ws.commit(
+                NewEvent(
+                    type=pevents.PAPER_REFERENCE_DISMISSED,
+                    actor=actor,
+                    subject=paper.id,
+                    data={"proposal_id": item["id"]},
+                )
+            )
+        return {"proposal": item["id"], "status": "dismissed"}
+
+
+#: ``Question.stage`` of the writing job's outline question (one per paper).
+OUTLINE_STAGE_PREFIX = "paper_outline:"
+
+
+def outline_question(questions: Any, paper_id: str) -> Any:
+    """The open outline-confirmation question of ``paper_id`` (``None`` if there is none)."""
+    stage = OUTLINE_STAGE_PREFIX + paper_id
+    for q in questions.list("open"):
+        if q.stage == stage:
+            return q
+    return None

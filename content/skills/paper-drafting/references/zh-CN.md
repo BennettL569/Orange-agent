@@ -2,7 +2,7 @@
 
 本 Skill 移植自 EvoSkills 的 `paper-writing`（Apache-2.0，上游 commit `85ad685d1df5ed1d7fe641564d04bb8a3dec8f28`），已按 Orange 的规则改写，改动见 `third_party/EvoSkills/CHANGES.md`。
 
-**里程碑**：Orange 的写作流水线（大纲 → 逐节 → LaTeX 编译修错，引用闸门，`orange lint-numbers`）在 M1b 交付（规划 5.11）。在 M1b 之前，本 Skill 不进入模型的 Skill 目录（`disable-model-invocation: true`），只能由人手动打开；缺少的部分按下面最后一条规则处理。
+**里程碑**：Orange 的写作流水线从 M1b 起已经可用（规划 5.11，`docs/dev/WRITING.md`）：`orange paper write <论文>` 先拟大纲，等你确认后逐节撰写，每节都要过 Orange 的检查（引用闸门、对照 `orange-values.tex` 的 `orange lint-numbers`、LaTeX 安全检查），再编译 PDF（编译出错时有次数上限的修错循环），并记录 AI 使用情况。本 Skill 有意不进入模型的 Skill 目录（`disable-model-invocation: true`）：模型只在写作任务里写论文，任务自己的提示词带着这些规则，保存什么由确定性的检查决定。你仍然可以手动打开它。
 
 ## Orange 规则（优先于正文其他内容）
 
@@ -12,7 +12,7 @@
 - **图由代码根据账本生成**并保留溯源，不手改图中的数值。
 - **不清楚就提问**：大纲、主论断、目标期刊，以及任何改变论文主张的事项都要你确认（规划 5.11：先确认大纲再逐节写）。需要账本里没有的实验才能支撑的论断，不要写，改为提议实验或向你提问。
 - **AI 使用披露**：按目标期刊的 AI 政策（期刊画像的 `ai_policy`）放置披露声明；绝不暗示录用概率。
-- **缺少基础设施就如实报告，不要模仿**：证据账本 `results/ledger.jsonl`、`orange-values.tex` 及其 `\ov{}` 宏、`orange lint-numbers` 和编译修错循环在 M1b 交付。工作区里缺其中任何一个，就告诉你缺的是哪一个，并且不写任何结果数字，在原处留可见的 `\todo{number pending: no ledger}`；不自定义替代的 `\ov` 宏或数值文件，也不凭记忆或聊天内容填数字。
+- **用 Orange 的流水线；缺什么就如实报告**：从 M1b 起，证据账本 `results/ledger.jsonl`、`orange-values.tex` 及其 `\ov{}` 宏（`orange paper values`）、`orange lint-numbers`、引用闸门和编译修错循环都已具备：用 `orange paper write` 撰写，引用只写 `[@key]`，结果只写 `\ov{key}`，每次修改后都重跑 `orange lint-numbers` 和引用闸门。工作区里缺其中任何一个时（例如没有标记给论文用的运行，因此账本里没有值；或是旧的工作区），就告诉你缺的是哪一个，并且不写任何结果数字，在原处留可见的 `\todo{number pending: no ledger}`；不自定义替代的 `\ov` 宏或数值文件，不让 TeX 计算数字，也不凭记忆或聊天内容填数字。
 
 ## 11 个步骤
 

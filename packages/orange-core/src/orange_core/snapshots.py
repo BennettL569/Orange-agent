@@ -9,7 +9,9 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 * the user changed a research point (any ``point.*`` event with a user actor: ``point sync``,
   edits, selection, archiving …);
 * a run was imported or marked (``run.imported``, ``run.marked``: the ledger and ``run.json``
-  change with them).
+  change with them);
+* a paper was created, built successfully, or changed status (``paper.created``, ``paper.built``
+  with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point).
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
@@ -131,6 +133,12 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             reasons.append(f"run {event.subject} imported")
         elif event.type == "run.marked" and event.subject:
             reasons.append(f"run {event.subject} marked {data.get('mark')}")
+        elif event.type == "paper.created" and event.subject:
+            reasons.append(f"paper {event.subject} created")
+        elif event.type == "paper.built" and event.subject and data.get("ok") is True:
+            reasons.append(f"paper {event.subject} built")
+        elif event.type == "paper.status_changed" and event.subject:
+            reasons.append(f"paper {event.subject} {data.get('to')}")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

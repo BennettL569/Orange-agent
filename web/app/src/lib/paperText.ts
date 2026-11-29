@@ -1,0 +1,135 @@
+import type { BuildIssue, CiteFinding, LintFinding, PaperGate, PaperHistoryEntry, ReviewItem } from '@orange/sdk';
+import { humanizeKey, useT, type MessageValues, type Translator } from '../i18n/useT';
+
+/**
+ * Localized texts of paper projects. Domain messages (`papers.*`) are shared with the CLI and the
+ * reports; findings travel as codes with arguments (docs/dev/WRITING.md §9), rendered here exactly as
+ * `orange_cli.commands.papers` renders them.
+ */
+
+/** `file:line:col` of a finding (empty without a file). */
+export function where(item: { file?: string | null; line?: number | null; column?: number | null }): string {
+  if (!item.file) return '';
+  let out = item.file;
+  if (item.line) {
+    out += `:${item.line}`;
+    if (item.column) out += `:${item.column}`;
+  }
+  return out;
+}
+
+const s = (value: unknown): string => (value === null || value === undefined ? '' : String(value));
+
+/** A build or gate issue: `papers.source.*` (sanitize), `papers.cite.*`, `papers.figure.*`, else `papers.build.*`. */
+export function issueText(tr: Pick<Translator, 'tryT' | 't'>, item: BuildIssue): string {
+  const args: MessageValues = {
+    token: s(item.token),
+    detail: s(item.detail),
+    key: s(item.key),
+    message: s(item.message),
+    figure: s(item.token),
+  };
+  const code = item.code;
+  const base = code.replace(/^template_/, '');
+  let text: string | null;
+  if (item.stage === 'sanitize') {
+    text = tr.tryT(`papers.source.${base}`, args);
+    if (text && code.startsWith('template_')) text = tr.t('web.paper.build.template_issue', { text });
+  } else if (item.stage === 'citations') text = tr.tryT(`papers.cite.${code}`, args);
+  else if (item.stage === 'figures') text = tr.tryT(`papers.figure.${code}`, args);
+  else text = tr.tryT(`papers.build.${code}`, args);
+  return text ?? (item.message || humanizeKey(code));
+}
+
+/** A finding of lint-numbers (with the suggestion, as the CLI prints it). */
+export function lintText(tr: Pick<Translator, 'tryT' | 't'>, f: LintFinding): string {
+  if (f.code === 'unsourced_number') {
+    const text = tr.tryT('papers.lint.unsourced_number', { number: s(f.number), context: s(f.context ?? 'text') }) ?? s(f.number);
+    const hint = f.suggestion
+      ? tr.tryT('papers.lint.suggest_key', { key: f.suggestion })
+      : f.context === 'math'
+        ? tr.tryT('papers.lint.suggest_math')
+        : f.context === 'listing'
+          ? tr.tryT('papers.lint.suggest_listing')
+          : tr.tryT('papers.lint.suggest_generic');
+    return hint ? `${text} — ${hint}` : text;
+  }
+  return tr.tryT(`papers.lint.${f.code}`, { key: s(f.key) }) ?? humanizeKey(f.code);
+}
+
+/** A finding of the citation gate. */
+export function citeText(tr: Pick<Translator, 'tryT'>, f: CiteFinding): string {
+  return tr.tryT(`papers.cite.${f.code}`, { key: s(f.citekey), token: s(f.token) }) ?? humanizeKey(f.code);
+}
+
+/** A failing gate of the submittable state (`papers.gate.<gate>`, with its count). */
+export function gateText(tr: Pick<Translator, 'tryT'>, gate: PaperGate): string {
+  return tr.tryT(`papers.gate.${gate.gate}`, { count: gate.count ?? 0 }) ?? humanizeKey(gate.gate);
+}
+
+/** Section heading: `papers.section.<name>` (built-in names), else the name itself. */
+export function useSectionLabel() {
+  const { tryT } = useT();
+  return (name: string): string => tryT(`papers.section.${name}`) ?? name;
+}
+
+/** Orange's own review findings (origin `check`): `papers.review.check.<code>` and `.fix`. */
+export function checkItemText(tr: Pick<Translator, 'tryT'>, item: ReviewItem): { issue: string; fix: string } {
+  const args = Object.fromEntries(
+    Object.entries(item.args ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v !== null ? JSON.stringify(v) : (v as string | number | boolean | null)]),
+  ) as MessageValues;
+  const code = item.code ?? '';
+  return {
+    issue: (code && tr.tryT(`papers.review.check.${code}`, args)) || item.issue,
+    fix: (code && tr.tryT(`papers.review.check.${code}.fix`, args)) || item.required_change,
+  };
+}
+
+/** One timeline entry (`Paper.history`): `web.paper.history.<type>` with its data. */
+export function historyText(tr: Translator, h: PaperHistoryEntry, sectionLabel: (name: string) => string): string {
+  const d = h.data ?? {};
+  const status = (value: unknown) => tr.label([`web.paper.status.${s(value)}`, `papers.status.${s(value)}`]);
+  const values: MessageValues = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') values[k] = v;
+    else if (Array.isArray(v)) values[k] = v.join(', ');
+  }
+  switch (h.type) {
+    case 'status_changed':
+      values.from = status(d.from);
+      values.to = status(d.to);
+      break;
+    case 'section_written':
+      values.section = sectionLabel(s(d.section));
+      break;
+    case 'built':
+      values.ok = d.ok === true ? 'yes' : 'no';
+      values.stage = tr.label([`web.paper.build.stage.${s(d.stage)}`]);
+      values.errors = Number(d.errors ?? 0);
+      values.warnings = Number(d.warnings ?? 0);
+      break;
+    case 'reviewed':
+      values.aborted = d.aborted === true ? 'yes' : 'no';
+      values.blockers = Number(d.blockers ?? 0);
+      values.majors = Number(d.majors ?? 0);
+      values.minors = Number(d.minors ?? 0);
+      break;
+    case 'linted':
+    case 'cite_checked':
+      values.ok = d.ok === true ? 'yes' : 'no';
+      values.findings = Number(d.findings ?? 0);
+      values.errors = Number(d.errors ?? 0);
+      values.todos = Number(d.todos ?? 0);
+      break;
+    case 'references_proposed':
+      values.count = Number(d.count ?? 0);
+      break;
+    case 'review_accepted':
+      values.round = Number(d.round ?? 0);
+      values.items = Number(d.items ?? 0);
+      break;
+    default:
+      break;
+  }
+  return tr.tryT(`web.paper.history.${h.type}`, values) ?? humanizeKey(h.type);
+}

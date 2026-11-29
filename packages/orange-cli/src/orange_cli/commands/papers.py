@@ -1,19 +1,31 @@
-"""``orange paper pack``: export a writing package (plan M1a node 2). Everything goes through the
-HTTP SDK; the server builds the package and writes it to ``--out`` (an absolute path on this
-machine) or to the workspace's ``papers/packs/``."""
+"""``orange paper …``: writing packages (``pack``, plan M1a node 2) and paper projects (``new``,
+``list``, ``show``, ``values``, ``lint-numbers``, ``cite-check``, ``build``, ``mark``;
+``docs/dev/WRITING.md``), the writing job (``write``, ``progress``, ``outline``, ``refs`` …) and the review
+stage (``review``, ``reviews``, ``accept-review``, ``review-external``; part 3). Everything goes through
+the HTTP SDK; the server does the work.
+``orange lint-numbers <paper>`` is the same as ``orange paper lint-numbers`` (plan §5.10).
+
+Exit codes: ``lint-numbers`` 1 when a number does not come from the ledger, ``cite-check`` 1 when a
+citation fails the gate, ``build`` 1 when the build fails.
+"""
 
 from __future__ import annotations
 
+import re
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.table import Table
 
 from orange_cli import render
 from orange_cli.commands.common import normalize_id
+from orange_cli.sdk import OrangeApiError
+from orange_cli.state import AppState as CliState
 from orange_cli.state import LocalizedCommand, LocalizedGroup, cli_command, get_state, label, msg
 
-__all__ = ["paper_app", "warning_message"]
+__all__ = ["lint_numbers_cmd", "paper_app", "warning_message"]
 
 paper_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
@@ -69,3 +81,966 @@ def paper_pack(
         state.text(msg("cli.paper.next_hint"), style="dim")
 
     state.result(result, show)
+
+
+# ============================================================================================
+# paper projects (docs/dev/WRITING.md)
+# ============================================================================================
+
+_PAPER_ID_RE = re.compile(r"^([A-Za-z]{1,3})?0*(\d{1,9})$")
+
+
+class PaperKind(StrEnum):
+    empirical = "empirical"
+    survey = "survey"
+    theory = "theory"
+    position = "position"
+
+
+class Engine(StrEnum):
+    auto = "auto"
+    texlive = "texlive"
+    docker = "docker"
+    tectonic = "tectonic"
+
+
+class PaperMark(StrEnum):
+    confirm_outline = "confirm-outline"
+    submittable = "submittable"
+    reopen = "reopen"
+    cancel = "cancel"
+    resume = "resume"
+    archive = "archive"
+    restore = "restore"
+
+
+_MARK_ACTIONS = {
+    "confirm-outline": "confirm_outline",
+    "submittable": "mark_submittable",
+    "reopen": "reopen",
+    "cancel": "cancel",
+    "resume": "resume",
+    "archive": "archive",
+    "restore": "restore",
+}
+
+
+def paper_id(value: str) -> str:
+    """``1`` / ``w1`` / ``W0001`` → ``W0001`` (a bare number uses the default prefix ``W``)."""
+    m = _PAPER_ID_RE.match(value.strip())
+    if m is None or int(m.group(2)) < 1:
+        return value.strip()
+    return f"{(m.group(1) or 'W').upper()}{int(m.group(2)):04d}"
+
+
+def _status(value: Any) -> str:
+    return label(f"papers.status.{value}", render.s(value))
+
+
+def _where(item: dict[str, Any]) -> str:
+    file = render.s(item.get("file")) if item.get("file") else ""
+    if file and item.get("line"):
+        file += f":{item['line']}"
+        if item.get("column"):
+            file += f":{item['column']}"
+    return file
+
+
+def _table(*columns: tuple[str, dict[str, Any]]) -> Table:
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    for title, opts in columns:
+        table.add_column(title, **opts)
+    return table
+
+
+def _issue_text(item: dict[str, Any]) -> str:
+    """Localized text of a build / gate issue (``papers.<group>.<code>``)."""
+    code = render.s(item.get("code"))
+    args = {
+        "token": render.s(item.get("token")) if item.get("token") else "",
+        "detail": render.s(item.get("detail")) if item.get("detail") else "",
+        "key": render.s(item.get("key")) if item.get("key") else "",
+        "message": render.s(item.get("message")) if item.get("message") else "",
+        "figure": render.s(item.get("token")) if item.get("token") else "",
+    }
+    stage = item.get("stage")
+    base = code.removeprefix("template_")
+    if stage == "sanitize":
+        text = label(f"papers.source.{base}", code, **args)
+        return msg("cli.paper.template_issue", text=text) if code.startswith("template_") else text
+    if stage == "citations":
+        return label(f"papers.cite.{code}", code, **args)
+    if stage == "figures":
+        return label(f"papers.figure.{code}", code, **args)
+    return label(f"papers.build.{code}", args["message"] or code, **args)
+
+
+def _gate_text(gate: dict[str, Any]) -> str:
+    name = render.s(gate.get("gate"))
+    return label(f"papers.gate.{name}", name, count=int(gate.get("count") or 0))
+
+
+@paper_app.command("new", cls=LocalizedCommand)
+@cli_command
+def paper_new(
+    ctx: typer.Context,
+    title: Annotated[str, typer.Argument()],
+    kind: Annotated[PaperKind, typer.Option("--type", "-t")] = PaperKind.empirical,
+    lang: Annotated[str | None, typer.Option("--paper-lang")] = None,
+    venue: Annotated[str | None, typer.Option("--venue")] = None,
+    template: Annotated[str | None, typer.Option("--template")] = None,
+    point: Annotated[list[str] | None, typer.Option("--point", "-p")] = None,
+    experiment: Annotated[list[str] | None, typer.Option("--experiment", "-e")] = None,
+    run: Annotated[list[str] | None, typer.Option("--run", "-r")] = None,
+    author: Annotated[list[str] | None, typer.Option("--author", "-a")] = None,
+    keyword: Annotated[list[str] | None, typer.Option("--keyword", "-k")] = None,
+    prefix: Annotated[str, typer.Option("--prefix")] = "W",
+) -> None:
+    state = get_state(ctx)
+    fields = {
+        "title": title,
+        "type": kind.value,
+        "paper_language": lang,
+        "venue": venue,
+        "template": template,
+        "points": [normalize_id(p, "P") for p in point or []],
+        "experiments": [normalize_id(e, "E") for e in experiment or []],
+        "runs": [normalize_id(r, "R") for r in run or []],
+        "authors": [{"name": a} for a in author or []],
+        "keywords": list(keyword or []),
+        "prefix": prefix,
+    }
+    paper = state.ws_call(state.client().create_paper, fields)
+
+    def show() -> None:
+        pid = render.s(paper.get("id"))
+        state.text(msg("cli.paper.created", id=pid, path=render.s(paper.get("dir"))), style="green")
+        if not paper.get("authors"):
+            state.text(msg("cli.paper.no_authors_hint", id=pid), style="yellow")
+        state.text(msg("cli.paper.new_hint", id=pid), style="dim")
+
+    state.result(paper, show)
+
+
+@paper_app.command("list", cls=LocalizedCommand)
+@cli_command
+def paper_list(ctx: typer.Context, all_: Annotated[bool, typer.Option("--all")] = False) -> None:
+    state = get_state(ctx)
+    rows = [
+        r for r in state.ws_call(state.client().list_papers, include_archived=all_) if isinstance(r, dict)
+    ]
+
+    def show() -> None:
+        if not rows:
+            state.text(msg("cli.paper.none"), style="yellow")
+            return
+        table = _table(
+            (msg("cli.col.id"), {}),
+            (msg("cli.col.title"), {"overflow": "fold"}),
+            (msg("cli.paper.col.type"), {}),
+            (msg("cli.paper.col.language"), {}),
+            (msg("cli.paper.col.venue"), {}),
+            (msg("cli.col.status"), {}),
+        )
+        for r in rows:
+            table.add_row(
+                render.cell(r.get("id")),
+                render.cell(r.get("title")),
+                render.cell(label(f"papers.type.{r.get('type')}", render.s(r.get("type")))),
+                render.cell(
+                    label(f"papers.language.{r.get('paper_language')}", render.s(r.get("paper_language")))
+                ),
+                render.cell(r.get("venue") or "—"),
+                render.cell(_status(r.get("status"))),
+            )
+        state.print(table)
+
+    state.result({"items": rows}, show)
+
+
+@paper_app.command("show", cls=LocalizedCommand)
+@cli_command
+def paper_show(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+    state = get_state(ctx)
+    data = state.ws_call(state.client().get_paper, paper_id(paper))
+
+    def show() -> None:
+        toml = data.get("toml") if isinstance(data.get("toml"), dict) else {}
+        authors = [render.s(a.get("name")) for a in toml.get("authors") or [] if isinstance(a, dict)]
+        build = data.get("last_build") if isinstance(data.get("last_build"), dict) else None
+        if build is None:
+            build_text = msg("cli.paper.show.never_built")
+        elif build.get("ok"):
+            build_text = msg(
+                "cli.paper.show.built_ok", pdf=render.s(build.get("pdf")), pages=int(build.get("pages") or 0)
+            )
+        else:
+            build_text = msg(
+                "cli.paper.show.built_failed",
+                stage=label(f"cli.paper.stage.{build.get('stage')}", render.s(build.get("stage"))),
+            )
+        actions = [label(f"papers.action.{a}", render.s(a)) for a in data.get("actions") or []]
+        rows: list[tuple[str, Any]] = [
+            (msg("cli.col.title"), render.s(data.get("title"))),
+            (msg("cli.col.status"), _status(data.get("status"))),
+            (msg("cli.paper.col.type"), label(f"papers.type.{data.get('type')}", render.s(data.get("type")))),
+            (
+                msg("cli.paper.col.language"),
+                label(f"papers.language.{data.get('paper_language')}", render.s(data.get("paper_language"))),
+            ),
+            (msg("cli.paper.col.venue"), render.s(data.get("venue") or "—")),
+            (msg("cli.paper.field.template"), render.s(data.get("template") or "—")),
+            (msg("cli.paper.field.points"), ", ".join(data.get("points") or []) or "—"),
+            (msg("cli.paper.field.experiments"), ", ".join(data.get("experiments") or []) or "—"),
+            (msg("cli.paper.field.runs"), ", ".join(data.get("runs") or []) or "—"),
+            (msg("cli.paper.field.authors"), ", ".join(authors) or msg("cli.paper.field.no_authors")),
+            (msg("cli.paper.field.build"), build_text),
+            (msg("cli.paper.field.review"), _review_text(data)),
+            (msg("cli.paper.field.ai_use"), str(int(data.get("ai_use_entries") or 0))),
+            (msg("cli.paper.field.actions"), ", ".join(actions) or "—"),
+            (msg("cli.paper.field.dir"), render.s(data.get("dir"))),
+        ]
+        state.text(f"{render.s(data.get('id'))} · {render.s(data.get('title'))}", style="bold")
+        state.print(render.kv_table(rows))
+        failing = [g for g in data.get("failing_gates") or [] if isinstance(g, dict)]
+        pending = [
+            r
+            for r in data.get("reference_proposals") or []
+            if isinstance(r, dict) and r.get("status") == "pending"
+        ]
+        if pending:
+            state.text(
+                msg("cli.paper.show.proposals", count=len(pending), paper=render.s(data.get("id"))),
+                style="cyan",
+            )
+        if data.get("status") == "outline_pending":
+            state.text(msg("cli.paper.outline.confirm_now", paper=render.s(data.get("id"))), style="yellow")
+        if failing:  # marked submittable, but the sources changed since
+            state.text(msg("cli.paper.show.failing_gates", id=render.s(data.get("id"))), style="yellow")
+            for gate in failing:
+                state.text("· " + _gate_text(gate), style="yellow")
+        if isinstance(data.get("toml_error"), dict):
+            state.text(
+                "⚠ "
+                + label(
+                    f"errors.{data['toml_error'].get('code')}",
+                    render.s(data["toml_error"].get("message")),
+                    **{
+                        k: v
+                        for k, v in (data["toml_error"].get("details") or {}).items()
+                        if isinstance(v, str)
+                    },
+                ),
+                style="yellow",
+            )
+
+    state.result(data, show)
+
+
+def _review_text(data: dict[str, Any]) -> str:
+    last = data.get("last_review") if isinstance(data.get("last_review"), dict) else None
+    if last is None:
+        return msg("cli.paper.show.review_waived") if data.get("review_waived") else msg("cli.paper.show.no_review")
+    accepted = set(last.get("accepted") or [])
+    still = [i for i in last.get("open_blockers") or [] if i not in accepted]
+    return msg("cli.paper.review.round_value", round=int(last.get("round") or 0), blockers=len(still))
+
+
+@paper_app.command("values", cls=LocalizedCommand)
+@cli_command
+def paper_values(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+    state = get_state(ctx)
+    data = state.ws_call(state.client().paper_values, paper_id(paper))
+    values = [v for v in data.get("values") or [] if isinstance(v, dict)]
+
+    def show() -> None:
+        if values:
+            table = _table(
+                (msg("cli.paper.col.key"), {"overflow": "fold"}),
+                (msg("cli.paper.col.value"), {"justify": "right"}),
+                (msg("cli.paper.col.run"), {}),
+                (msg("cli.paper.col.metric"), {"overflow": "fold"}),
+            )
+            for v in values:
+                metric = render.s(v.get("name"))
+                if v.get("split"):
+                    metric += f" ({v['split']})"
+                table.add_row(
+                    render.cell(v.get("key")),
+                    render.cell(v.get("text")),
+                    render.cell(v.get("run")),
+                    render.cell(metric),
+                )
+            state.print(table)
+        state.text(
+            msg(
+                "cli.paper.values.count",
+                count=len(values),
+                runs=len(data.get("runs") or []),
+                path=render.s(data.get("file")),
+            ),
+            style="green" if values else "yellow",
+        )
+        for item in data.get("excluded") or []:
+            if isinstance(item, dict):
+                state.text(
+                    "· "
+                    + label(
+                        f"papers.values.excluded.{item.get('reason')}",
+                        render.s(item.get("reason")),
+                        run=render.s(item.get("run")),
+                    ),
+                    style="dim",
+                )
+        state.text(msg("cli.paper.values.hint"), style="dim")
+
+    state.result(data, show)
+
+
+def _lint(ctx: typer.Context, paper: str) -> None:
+    state = get_state(ctx)
+    report = state.ws_call(state.client().lint_numbers, paper_id(paper))
+    findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
+
+    def show() -> None:
+        for f in findings:
+            code = render.s(f.get("code"))
+            if code == "unsourced_number":
+                text = msg(
+                    "papers.lint.unsourced_number",
+                    number=render.s(f.get("number")),
+                    context=render.s(f.get("context")),
+                )
+                if f.get("suggestion"):
+                    hint = msg("papers.lint.suggest_key", key=render.s(f.get("suggestion")))
+                elif f.get("context") == "math":
+                    hint = msg("papers.lint.suggest_math")
+                elif f.get("context") == "listing":
+                    hint = msg("papers.lint.suggest_listing")
+                else:
+                    hint = msg("papers.lint.suggest_generic")
+                text = f"{text} — {hint}"
+            else:
+                text = label(f"papers.lint.{code}", code, key=render.s(f.get("key")))
+            state.text(f"{_where(f)}: {text}", style="red")
+        raw = report.get("raw") or []
+        if findings:
+            state.text(
+                msg("cli.paper.lint.found", count=len(findings), files=len(report.get("files") or [])),
+                style="red",
+            )
+        else:
+            state.text(msg("cli.paper.lint.ok", files=len(report.get("files") or [])), style="green")
+        if raw:
+            state.text(msg("cli.paper.lint.raw", count=len(raw)), style="yellow")
+
+    state.result(report, show)
+    if findings:
+        raise typer.Exit(1)
+
+
+@paper_app.command("lint-numbers", cls=LocalizedCommand)
+@cli_command
+def paper_lint_numbers(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+    _lint(ctx, paper)
+
+
+@cli_command
+def lint_numbers_cmd(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+    """Top-level ``orange lint-numbers`` (plan §5.10)."""
+    _lint(ctx, paper)
+
+
+@paper_app.command("cite-check", cls=LocalizedCommand)
+@cli_command
+def paper_cite_check(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+    state = get_state(ctx)
+    report = state.ws_call(state.client().cite_check, paper_id(paper))
+    findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
+    errors = int(report.get("errors") or 0)
+
+    def show() -> None:
+        styles = {"error": "red", "warning": "yellow", "todo": "cyan"}
+        for f in findings:
+            text = label(
+                f"papers.cite.{f.get('code')}",
+                render.s(f.get("code")),
+                key=render.s(f.get("citekey")),
+                token=render.s(f.get("token")),
+            )
+            state.text(f"{_where(f)}: {text}", style=styles.get(render.s(f.get("severity")), None))
+        state.text(
+            msg(
+                "cli.paper.cite.summary",
+                cited=len(report.get("cited") or []),
+                errors=errors,
+                warnings=int(report.get("warnings") or 0),
+                todos=int(report.get("todos") or 0),
+            ),
+            style="red" if errors else "green",
+        )
+        state.text(
+            msg(
+                "cli.paper.cite.bib",
+                count=len(report.get("bib_keys") or []),
+                path=render.s(report.get("bib")),
+            ),
+            style="dim",
+        )
+
+    state.result(report, show)
+    if errors:
+        raise typer.Exit(1)
+
+
+def _print_issues(state: CliState, issues: list[dict[str, Any]], style: str, limit: int = 30) -> None:
+    for item in issues[:limit]:
+        where = _where(item)
+        state.text((f"{where}: " if where else "") + _issue_text(item), style=style)
+    if len(issues) > limit:
+        state.text(msg("cli.paper.more", count=len(issues) - limit), style="dim")
+
+
+@paper_app.command("build", cls=LocalizedCommand)
+@cli_command
+def paper_build(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    engine: Annotated[Engine, typer.Option("--engine")] = Engine.auto,
+    timeout: Annotated[int, typer.Option("--timeout", min=10, max=1800)] = 180,
+) -> None:
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    state.note(msg("cli.paper.building", id=pid))
+    result = state.ws_call(state.client().build_paper, pid, engine=engine.value, timeout_s=timeout)
+    errors = [e for e in result.get("errors") or [] if isinstance(e, dict)]
+    warnings = [w for w in result.get("warnings") or [] if isinstance(w, dict)]
+
+    def show() -> None:
+        eng = result.get("engine") if isinstance(result.get("engine"), dict) else {}
+        if result.get("ok"):
+            state.text(
+                msg(
+                    "cli.paper.build.ok",
+                    path=render.s(result.get("pdf")),
+                    pages=int(result.get("pages") or 0),
+                    seconds=round(int(result.get("duration_ms") or 0) / 1000, 1),
+                ),
+                style="green",
+            )
+        else:
+            stage = render.s(result.get("stage"))
+            state.text(
+                msg("cli.paper.build.failed", stage=label(f"cli.paper.stage.{stage}", stage)), style="red"
+            )
+            _print_issues(state, errors, "red")
+        if eng:
+            state.text(
+                msg(
+                    "cli.paper.build.engine",
+                    engine=label(f"papers.engine.{eng.get('kind')}", render.s(eng.get("kind"))),
+                    version=render.s(eng.get("version") or "—"),
+                    bibliography=render.s(result.get("bibliography") or "—"),
+                ),
+                style="dim",
+            )
+        _print_issues(state, warnings, "yellow", limit=15)
+        if result.get("todos"):
+            state.text(msg("cli.paper.build.todos", count=int(result["todos"])), style="cyan")
+        if result.get("log") and not result.get("ok"):
+            state.text(msg("cli.paper.build.log", path=render.s(result.get("log"))), style="dim")
+
+    state.result(result, show)
+    if not result.get("ok"):
+        raise typer.Exit(1)
+
+
+@paper_app.command("mark", cls=LocalizedCommand)
+@cli_command
+def paper_mark(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    action: Annotated[PaperMark, typer.Argument()],
+    reason: Annotated[str | None, typer.Option("--reason")] = None,
+) -> None:
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    try:
+        data = state.ws_call(state.client().mark_paper, pid, _MARK_ACTIONS[action.value], reason=reason)
+    except OrangeApiError as exc:
+        failing = exc.details.get("failing") if isinstance(exc.details, dict) else None
+        if exc.code == "papers.invalid_transition" and isinstance(failing, list) and not state.json_output:
+            state.text(msg("cli.paper.gates.title", id=pid), style="red")
+            for gate in failing:
+                if isinstance(gate, dict):
+                    state.text("· " + _gate_text(gate), style="red")
+        raise
+
+    def show() -> None:
+        state.text(
+            msg("cli.paper.marked", id=render.s(data.get("id")), status=_status(data.get("status"))),
+            style="green",
+        )
+
+    state.result(data, show)
+
+
+# ============================================================================================
+# the writing job (docs/dev/WRITING.md part 2)
+# ============================================================================================
+
+
+def _latest_write_job(
+    state: CliState, pid: str, job: str | None, kinds: tuple[str, ...] = ("write", "review")
+) -> dict[str, Any]:
+    """The job ``job``, else the newest writing or review job of the paper."""
+    from orange_cli.commands.common import normalize_id
+    from orange_cli.state import CliError
+
+    client = state.client()
+    if job:
+        return state.ws_call(client.get_job, normalize_id(job, "J"))
+    jobs = [
+        j
+        for kind in kinds
+        for j in state.ws_call(client.list_jobs, kind)
+        if isinstance(j, dict) and (j.get("params") or {}).get("paper_id") == pid
+    ]
+    if not jobs:
+        raise CliError("cli.paper.write.no_job", "no writing job for this paper", details={"id": pid})
+    return max(jobs, key=lambda j: (str(j.get("created_at") or ""), str(j.get("id") or "")))
+
+
+@paper_app.command("write", cls=LocalizedCommand)
+@cli_command
+def paper_write(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    section: Annotated[list[str] | None, typer.Option("--section", "-s")] = None,
+    engine: Annotated[Engine, typer.Option("--engine")] = Engine.auto,
+    timeout: Annotated[int, typer.Option("--timeout", min=10, max=1800)] = 180,
+    budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
+    follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+) -> None:
+    """Start the writing job of a paper: outline (you confirm it) → sections → references → build."""
+    from orange_cli.commands.research import _currency, _follow, _resume_point
+    from orange_cli.progress import JobView
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    since = _resume_point(state, client) if follow else None
+    job = state.ws_call(
+        client.start_writing, pid, sections=list(section or []) or None, engine=engine.value, timeout_s=timeout,
+        budget=budget,
+    )  # fmt: skip
+    if follow:
+        if state.json_output:
+            state.emit_json_line(job)
+        else:
+            state.text(msg("cli.paper.write.started", id=render.s(job.get("id")), paper=pid), style="green")
+        _follow(state, client, JobView.from_job(job, _currency(state)), since)
+        return
+
+    def show() -> None:
+        state.text(msg("cli.paper.write.started", id=render.s(job.get("id")), paper=pid), style="green")
+        state.text(msg("cli.paper.write.hint", paper=pid), style="dim")
+
+    state.result(job, show)
+
+
+@paper_app.command("progress", cls=LocalizedCommand)
+@cli_command
+def paper_progress(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    job: Annotated[str | None, typer.Option("--job", "-j")] = None,
+    follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+) -> None:
+    """The latest writing job of a paper (``--follow``: live, like ``orange explore status -f``)."""
+    from orange_cli.commands.research import _after_hint, _currency, _follow, _resume_point
+    from orange_cli.progress import JobView, render_job_panel
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    since = _resume_point(state, client) if follow else None
+    target = _latest_write_job(state, pid, job)
+    view = JobView.from_job(target, _currency(state))
+    if follow:
+        _follow(state, client, view, since)
+        return
+
+    def show() -> None:
+        state.print(render_job_panel(view))
+        _after_hint(state, view)
+
+    state.result(target, show)
+
+
+@paper_app.command("outline", cls=LocalizedCommand)
+@cli_command
+def paper_outline(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    confirm: Annotated[bool, typer.Option("--confirm")] = False,
+    revise: Annotated[str | None, typer.Option("--revise")] = None,
+) -> None:
+    """Show the outline, confirm it (``--confirm``) or ask for changes (``--revise "…"``)."""
+    from orange_cli.state import CliError
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    if confirm and revise is not None:
+        raise CliError("cli.paper.outline.one_action", "give either --confirm or --revise")
+    if confirm or revise is not None:
+        action = "confirm" if confirm else "revise"
+        if action == "revise" and not (revise or "").strip():
+            raise CliError("cli.paper.outline.note_required", "--revise needs a note saying what to change")
+        data = state.ws_call(client.outline_action, pid, action, note=(revise or "").strip())
+
+        def done() -> None:
+            key = "cli.paper.outline.confirmed" if action == "confirm" else "cli.paper.outline.revise_sent"
+            state.text(msg(key, paper=pid), style="green")
+
+        state.result(data, done)
+        return
+    data = state.ws_call(client.get_outline, pid)
+
+    def show() -> None:
+        text = render.s(data.get("markdown")).strip()
+        if text:
+            state.text(text)
+        else:
+            state.text(msg("cli.paper.outline.empty", paper=pid), style="yellow")
+        state.text("")
+        state.text(msg("cli.paper.outline.status", status=_status(data.get("status")), file=render.s(data.get("file"))),
+                   style="bold")  # fmt: skip
+        if data.get("question_id"):
+            state.text(msg("cli.paper.outline.waiting", paper=pid, question=render.s(data.get("question_id"))),
+                       style="yellow")  # fmt: skip
+        elif not data.get("confirmed"):
+            state.text(msg("cli.paper.outline.confirm_hint", paper=pid), style="dim")
+
+    state.result(data, show)
+
+
+@paper_app.command("refs", cls=LocalizedCommand)
+@cli_command
+def paper_refs(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    all_: Annotated[bool, typer.Option("--all")] = False,
+) -> None:
+    """References the writing job found and verified for missing citations (proposals)."""
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    rows = [
+        r
+        for r in state.ws_call(state.client().list_reference_proposals, pid, include_closed=all_)
+        if isinstance(r, dict)
+    ]
+
+    def show() -> None:
+        if not rows:
+            state.text(msg("cli.paper.refs.none", paper=pid), style="yellow")
+            return
+        for r in rows:
+            status = label(f"cli.paper.refs.status.{r.get('status')}", render.s(r.get("status")))
+            state.text(f"{render.s(r.get('id'))} · {render.s(r.get('description'))} · {status}", style="bold")
+            if r.get("section"):
+                state.text(
+                    "  " + msg("cli.paper.refs.section", section=render.s(r.get("section"))), style="dim"
+                )
+            for n, c in enumerate(r.get("candidates") or [], start=1):
+                if not isinstance(c, dict):
+                    continue
+                authors = ", ".join(render.s(a) for a in (c.get("authors") or [])[:3])
+                meta = "; ".join(
+                    x for x in (render.s(c.get("year") or ""), authors, render.s(c.get("venue") or "")) if x
+                )
+                state.text(
+                    f"  {n}. {render.s(c.get('title'))}"
+                    + (f" ({meta})" if meta else "")
+                    + f" — {render.s(c.get('key'))}"
+                )
+        state.text(msg("cli.paper.refs.hint", paper=pid), style="dim")
+
+    state.result({"items": rows}, show)
+
+
+@paper_app.command("accept-ref", cls=LocalizedCommand)
+@cli_command
+def paper_accept_ref(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    proposal: Annotated[str, typer.Argument()],
+    candidate: Annotated[int, typer.Option("--candidate", "-c", min=1, max=10)] = 1,
+) -> None:
+    """Add a proposed reference to the library (verified already); a later revision may cite it."""
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    data = state.ws_call(state.client().accept_reference, pid, proposal.strip().upper(), candidate=candidate)
+
+    def show() -> None:
+        state.text(
+            msg("cli.paper.refs.accepted", citekey=render.s(data.get("citekey")), paper=pid), style="green"
+        )
+
+    state.result(data, show)
+
+
+@paper_app.command("dismiss-ref", cls=LocalizedCommand)
+@cli_command
+def paper_dismiss_ref(
+    ctx: typer.Context, paper: Annotated[str, typer.Argument()], proposal: Annotated[str, typer.Argument()]
+) -> None:
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    data = state.ws_call(state.client().dismiss_reference, pid, proposal.strip().upper())
+
+    def show() -> None:
+        state.text(msg("cli.paper.refs.dismissed", proposal=render.s(data.get("proposal"))), style="green")
+
+    state.result(data, show)
+
+
+@paper_app.command("report", cls=LocalizedCommand)
+@cli_command
+def paper_report(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    job: Annotated[str | None, typer.Option("--job", "-j")] = None,
+) -> None:
+    """The report of the latest writing job of a paper (Markdown)."""
+    from rich.markdown import Markdown
+
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    target = _latest_write_job(state, pid, job)
+    jid = str(target.get("id"))
+    markdown = state.ws_call(state.client().job_report, jid)
+    if state.json_output:
+        state.emit_json({"job_id": jid, "paper": pid, "markdown": markdown})
+    elif state.console.is_terminal:
+        state.print(Markdown(markdown))
+    else:
+        state.text(markdown)
+
+
+# ============================================================================================
+# the review stage (docs/dev/WRITING.md part 3): a pre-submission self-check
+# ============================================================================================
+
+
+def _severity(value: Any) -> str:
+    return label(f"papers.review.md.severity.{value}", render.s(value))
+
+
+@paper_app.command("review", cls=LocalizedCommand)
+@cli_command
+def paper_review(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    rounds: Annotated[int | None, typer.Option("--rounds", min=1, max=10)] = None,
+    no_revise: Annotated[bool, typer.Option("--no-revise")] = False,
+    engine: Annotated[Engine, typer.Option("--engine")] = Engine.auto,
+    timeout: Annotated[int, typer.Option("--timeout", min=10, max=1800)] = 180,
+    budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
+    follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+) -> None:
+    """Start the pre-submission self-check of a paper: reviewers → revision → review again."""
+    from orange_cli.commands.research import _currency, _follow, _resume_point
+    from orange_cli.progress import JobView
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    since = _resume_point(state, client) if follow else None
+    job = state.ws_call(
+        client.start_review, pid, rounds=rounds, revise=not no_revise, engine=engine.value, timeout_s=timeout,
+        budget=budget,
+    )  # fmt: skip
+    if follow:
+        if state.json_output:
+            state.emit_json_line(job)
+        else:
+            state.text(msg("cli.paper.review.started", id=render.s(job.get("id")), paper=pid), style="green")
+        _follow(state, client, JobView.from_job(job, _currency(state)), since)
+        return
+
+    def show() -> None:
+        state.text(msg("cli.paper.review.started", id=render.s(job.get("id")), paper=pid), style="green")
+        state.text(msg("cli.paper.review.self_check_note"), style="dim")
+        state.text(msg("cli.paper.review.hint", paper=pid), style="dim")
+
+    state.result(job, show)
+
+
+def _review_gate_line(state: CliState, data: dict[str, Any], pid: str) -> None:
+    last = data.get("last_review") if isinstance(data.get("last_review"), dict) else None
+    if last is None:
+        if data.get("review_waived"):
+            state.text(msg("cli.paper.reviews.waived"), style="dim")
+        return
+    accepted = set(last.get("accepted") or [])
+    still = [i for i in last.get("open_blockers") or [] if i not in accepted]
+    if still:
+        state.text(msg("cli.paper.reviews.open_blockers", count=len(still), items=", ".join(still), paper=pid),
+                   style="yellow")  # fmt: skip
+    elif accepted:
+        state.text(msg("cli.paper.reviews.accepted", items=", ".join(sorted(accepted))), style="dim")
+
+
+@paper_app.command("reviews", cls=LocalizedCommand)
+@cli_command
+def paper_reviews(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    round_: Annotated[str | None, typer.Option("--round", "-r")] = None,
+) -> None:
+    """List the self-check rounds of a paper, or show one (``--round N`` or ``--round latest``)."""
+    from rich.markdown import Markdown
+
+    state = get_state(ctx)
+    client = state.client()
+    pid = paper_id(paper)
+    if round_ is not None:
+        data = state.ws_call(client.get_review, pid, round_.strip().lower())
+        if state.json_output:
+            state.emit_json(data)
+            return
+        text = render.s(data.get("markdown"))
+        if data.get("response_markdown"):
+            text += "\n\n" + render.s(data.get("response_markdown"))
+        if state.console.is_terminal:
+            state.print(Markdown(text))
+        else:
+            state.text(text)
+        state.text(msg("cli.paper.reviews.files", dir=render.s(data.get("dir"))), style="dim")
+        return
+    data = state.ws_call(client.list_reviews, pid)
+    rows = [r for r in data.get("items") or [] if isinstance(r, dict)]
+
+    def show() -> None:
+        state.text(msg("cli.paper.reviews.title", paper=pid), style="bold")
+        if not rows:
+            state.text(msg("cli.paper.reviews.none", paper=pid), style="yellow")
+            _review_gate_line(state, data, pid)
+            return
+        table = _table(
+            (msg("cli.paper.reviews.col.round"), {}),
+            (_severity("blocker"), {"justify": "right"}),
+            (_severity("major"), {"justify": "right"}),
+            (_severity("minor"), {"justify": "right"}),
+            (msg("cli.paper.reviews.col.dropped"), {"justify": "right"}),
+            (msg("cli.paper.reviews.col.hidden"), {"justify": "right"}),
+            (msg("cli.paper.reviews.col.revised"), {}),
+            (msg("cli.paper.reviews.col.dir"), {"overflow": "fold"}),
+        )
+        for r in rows:
+            table.add_row(
+                render.cell(r.get("round")),
+                render.cell(r.get("blockers")),
+                render.cell(r.get("majors")),
+                render.cell(r.get("minors")),
+                render.cell(r.get("dropped")),
+                render.cell(r.get("hidden_pieces")),
+                render.cell(msg("cli.paper.reviews.revised.yes") if r.get("response") else msg("cli.paper.reviews.revised.no")),
+                render.cell(r.get("dir")),
+            )
+        state.print(table)
+        _review_gate_line(state, data, pid)
+        state.text(msg("cli.paper.reviews.hint", paper=pid), style="dim")
+
+    state.result(data, show)
+
+
+@paper_app.command("accept-review", cls=LocalizedCommand)
+@cli_command
+def paper_accept_review(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    reason: Annotated[str, typer.Option("--reason")],
+    item: Annotated[list[str] | None, typer.Option("--item", "-i")] = None,
+) -> None:
+    """Accept the open blockers of the latest self-check round (recorded, with your reason)."""
+    state = get_state(ctx)
+    pid = paper_id(paper)
+    data = state.ws_call(state.client().accept_review, pid, reason=reason, items=[i.strip().upper() for i in item or []])
+
+    def show() -> None:
+        last = data.get("last_review") if isinstance(data.get("last_review"), dict) else None
+        if last is None:
+            state.text(msg("cli.paper.reviews.waived_now", paper=pid), style="green")
+        else:
+            if last.get("accepted"):
+                state.text(
+                    msg("cli.paper.reviews.accepted_now", items=", ".join(last.get("accepted") or []),
+                        round=int(last.get("round") or 0)),
+                    style="green",
+                )  # fmt: skip
+            if last.get("accepted_sources_sha256"):
+                state.text(msg("cli.paper.reviews.accepted_current_now", round=int(last.get("round") or 0)), style="green")
+        gates = [g for g in data.get("gates") or [] if isinstance(g, dict)]
+        if gates:
+            state.text(msg("cli.paper.gates.title", id=pid), style="yellow")
+            for gate in gates:
+                state.text("· " + _gate_text(gate), style="yellow")
+
+    state.result(data, show)
+
+
+@paper_app.command("review-external", cls=LocalizedCommand)
+@cli_command
+def paper_review_external(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument()],
+    out: Annotated[Path | None, typer.Option("--out", "-o")] = None,
+    confirm_remote: Annotated[bool, typer.Option("--confirm-remote")] = False,
+) -> None:
+    """Review someone else's manuscript on this computer (results in a local folder only)."""
+    from orange_cli.commands.common import is_interactive
+
+    state = get_state(ctx)
+    client = state.client()
+    path = file.expanduser().resolve()
+    target = out.expanduser().resolve() if out is not None else None
+    if not state.json_output:
+        state.text(msg("papers.review.external.warning"), style="yellow")
+    try:
+        data = state.ws_call(client.review_external, path, out=target, confirm_remote=confirm_remote)
+    except OrangeApiError as exc:
+        if exc.code != "papers.external_review_remote" or state.json_output:
+            raise
+        roles = exc.details.get("roles") if isinstance(exc.details, dict) else None
+        state.text(msg("cli.paper.review_external.remote"), style="red")
+        for r in roles or []:
+            if isinstance(r, dict):
+                state.text(
+                    "· " + msg("cli.paper.review_external.remote_model",
+                               role=label(f"models.role.{r.get('role')}.name", render.s(r.get("role"))),
+                               model=render.s(r.get("model"))),
+                    style="red",
+                )  # fmt: skip
+        if not is_interactive() or not typer.confirm(msg("cli.paper.review_external.confirm"), default=False):
+            state.text(msg("cli.paper.review_external.refused_hint"), style="dim")
+            raise typer.Exit(1) from None
+        data = state.ws_call(client.review_external, path, out=target, confirm_remote=True)
+
+    def show() -> None:
+        state.text(msg("cli.paper.review_external.done", dir=render.s(data.get("dir"))), style="green")
+        state.text(
+            msg("cli.paper.review_external.counts", blockers=int(data.get("blockers") or 0),
+                majors=int(data.get("majors") or 0), minors=int(data.get("minors") or 0)),
+        )  # fmt: skip
+        hidden = data.get("hidden_text") if isinstance(data.get("hidden_text"), dict) else {}
+        pieces = sum(int(v) for v in (hidden.get("pieces") or {}).values())
+        chars = sum(int(v) for v in (hidden.get("characters") or {}).values())
+        if pieces or chars:
+            state.text(msg("cli.paper.review_external.hidden", pieces=pieces, characters=chars), style="yellow")
+        if data.get("remote_confirmed"):
+            state.text(msg("cli.paper.review_external.remote_used"), style="yellow")
+
+    state.result(data, show)

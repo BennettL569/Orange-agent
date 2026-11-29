@@ -977,6 +977,119 @@ class OrangeClient:
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers:pack", body, timeout=IMPORT_TIMEOUT)
 
+    # --- paper projects (docs/dev/WRITING.md) ---------------------------------------------------
+    def list_papers(self, ws: str, *, include_archived: bool = False) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers", all=include_archived or None))
+
+    def create_paper(self, ws: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/papers {title, type?, paper_language?, venue?, template?, points?, experiments?,
+        runs?, authors?, keywords?, prefix?}`` → the new paper."""
+        return self._post(f"/workspaces/{_seg(ws)}/papers", _drop_none(dict(fields)))
+
+    def paper_templates(self, ws: str) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers:templates"))
+
+    def get_paper(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}")
+
+    def paper_values(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/values")
+
+    def lint_numbers(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/lint-numbers")
+
+    def cite_check(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-check")
+
+    def build_paper(self, ws: str, pid: str, *, engine: str = "auto", timeout_s: int = 180) -> dict[str, Any]:
+        """Synchronous build; waits ``timeout_s`` plus a margin for preparing and reading the logs."""
+        body = {"engine": engine, "timeout_s": timeout_s}
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/build", body, timeout=float(timeout_s) + 120.0)
+
+    def paper_gates(self, ws: str, pid: str) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/gates"))
+
+    def mark_paper(
+        self, ws: str, pid: str, action: str, *, reason: str | None = None, revision: int | None = None
+    ) -> dict[str, Any]:
+        body = _drop_none({"action": action, "reason": reason, "revision": revision})
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/mark", body)
+
+    # --- the writing job (docs/dev/WRITING.md part 2) -----------------------------------------------
+    def start_writing(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        sections: list[str] | None = None,
+        engine: str = "auto",
+        timeout_s: int = 180,
+        budget: float | None = None,
+    ) -> dict[str, Any]:
+        """``POST …/papers/{pid}/write`` → the ``write`` job (202)."""
+        body = _drop_none(
+            {"sections": list(sections) if sections else None, "engine": engine, "timeout_s": timeout_s, "budget": budget}
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/write", body)
+
+    def get_outline(self, ws: str, pid: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/outline")
+
+    def outline_action(self, ws: str, pid: str, action: str, *, note: str = "") -> dict[str, Any]:
+        """``confirm`` the outline or ``revise`` it with ``note`` (answers the writing job's question)."""
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/outline", {"action": action, "note": note})
+
+    def list_reference_proposals(self, ws: str, pid: str, *, include_closed: bool = False) -> list[dict[str, Any]]:
+        return unwrap_items(
+            self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/references", all=include_closed or None)
+        )
+
+    def accept_reference(self, ws: str, pid: str, rid: str, *, candidate: int = 1) -> dict[str, Any]:
+        return self._post(
+            f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/references/{_seg(rid)}/accept", {"candidate": candidate}
+        )
+
+    def dismiss_reference(self, ws: str, pid: str, rid: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/references/{_seg(rid)}/dismiss")
+
+    # --- the review stage (docs/dev/WRITING.md part 3) -------------------------------------------------
+    def start_review(
+        self,
+        ws: str,
+        pid: str,
+        *,
+        rounds: int | None = None,
+        revise: bool = True,
+        engine: str = "auto",
+        timeout_s: int = 180,
+        budget: float | None = None,
+    ) -> dict[str, Any]:
+        """``POST …/papers/{pid}/review`` → the ``review`` job (202)."""
+        body = _drop_none(
+            {"rounds": rounds, "revise": revise, "engine": engine, "timeout_s": timeout_s, "budget": budget}
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/review", body)
+
+    def list_reviews(self, ws: str, pid: str) -> dict[str, Any]:
+        """``{items: [round summary], last_review, review_waived}``."""
+        return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/reviews")
+
+    def get_review(self, ws: str, pid: str, round_no: int | str = "latest") -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/reviews/{_seg(str(round_no))}")
+
+    def accept_review(self, ws: str, pid: str, *, reason: str, items: list[str] | None = None) -> dict[str, Any]:
+        body = _drop_none({"reason": reason, "items": list(items) if items else None})
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/review/accept", body)
+
+    def review_external(
+        self, ws: str, path: str | Path, *, out: str | Path | None = None, confirm_remote: bool = False
+    ) -> dict[str, Any]:
+        """``POST …/papers:review-external`` (synchronous: two reviewer calls; no read timeout)."""
+        body = _drop_none(
+            {"path": str(path), "out": str(out) if out is not None else None, "confirm_remote": confirm_remote}
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/papers:review-external", body, timeout=IMPORT_TIMEOUT)
+
     def mark_run(
         self, ws: str, rid: str, mark: str, *, reason: str | None = None, revision: int | None = None
     ) -> dict[str, Any]:

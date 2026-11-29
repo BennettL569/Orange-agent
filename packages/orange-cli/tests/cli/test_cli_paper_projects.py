@@ -1,0 +1,345 @@
+"""``orange paper new|list|show|values|lint-numbers|cite-check|build|mark`` and ``orange lint-numbers``
+against a respx-mocked server, in both interface languages."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from orange_cli import sdk
+from orange_cli.testing import FakeServer, make_workspace, run_cli
+from orange_core.i18n import t
+
+LOCALES = ["en", "zh-CN"]
+
+PAPER = {
+    "id": "W0001",
+    "dir": "papers/W0001-neurips",
+    "title": "Graph transfer",
+    "type": "empirical",
+    "paper_language": "en",
+    "venue": "venue/neurips",
+    "template": "article-en",
+    "points": ["P0007"],
+    "experiments": [],
+    "runs": [],
+    "authors": 1,
+    "status": "draft",
+    "last_build": None,
+    "toml": {"authors": [{"name": "Ada Lovelace"}]},
+    "files": {"paper.toml": True},
+    "ai_use_entries": 0,
+    "actions": ["confirm_outline", "cancel", "archive"],
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sdk, "spawn_server", lambda home: pytest.fail("the CLI must not spawn a server here"))
+    monkeypatch.delenv("ORANGE_LOCALE", raising=False)
+
+
+@pytest.fixture
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = make_workspace(tmp_path / "ws")
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.fixture
+def server(orange_home: Path, ws: Path) -> Iterator[FakeServer]:
+    with FakeServer(orange_home) as fake:
+        fake.json("POST", "/workspaces", {"id": fake.ws, "name": "Demo project", "path": str(ws)})
+        yield fake
+
+
+def body(route: Any, index: int = -1) -> Any:
+    return json.loads(route.calls[index].request.content)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_new(server: FakeServer, lang: str) -> None:
+    route = server.json("POST", server.wpath("/papers"), PAPER, status=201)
+    result = run_cli(
+        [
+            "paper",
+            "new",
+            "Graph transfer",
+            "--type",
+            "survey",
+            "--venue",
+            "venue/neurips",
+            "-p",
+            "7",
+            "-e",
+            "1",
+            "-r",
+            "r3",
+            "-a",
+            "Ada Lovelace",
+            "-k",
+            "graphs",
+            "--lang",
+            lang,
+        ]
+    )
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "title": "Graph transfer", "type": "survey", "venue": "venue/neurips", "points": ["P0007"], "experiments": ["E0001"],
+        "runs": ["R0003"], "authors": [{"name": "Ada Lovelace"}], "keywords": ["graphs"], "prefix": "W",
+    }  # fmt: skip
+    assert t("cli.paper.created", lang, id="W0001", path="papers/W0001-neurips") in result.output
+    assert t("cli.paper.new_hint", lang, id="W0001") in result.output
+
+
+def test_new_refused_for_an_ai_author(server: FakeServer) -> None:
+    server.error(
+        "POST", server.wpath("/papers"), "papers.ai_author_forbidden", 422, name="ChatGPT", reason="ai_system"
+    )
+    result = run_cli(["paper", "new", "T", "-a", "ChatGPT", "--lang", "zh-CN"])
+    assert (
+        result.exit_code == 1
+        and t("errors.papers.ai_author_forbidden", "zh-CN", name="ChatGPT") in result.output
+    )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_list_and_show(server: FakeServer, lang: str) -> None:
+    server.json("GET", server.wpath("/papers"), {"items": [PAPER]})
+    result = run_cli(["paper", "list", "--lang", lang])
+    assert (
+        result.exit_code == 0 and "W0001" in result.output and t("papers.status.draft", lang) in result.output
+    )
+    server.json("GET", server.wpath("/papers/W0001"), PAPER)
+    result = run_cli(["paper", "show", "1", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert "Ada Lovelace" in out and t("cli.paper.show.never_built", lang) in out
+    assert t("papers.action.confirm_outline", lang) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_show_lists_gates_a_submittable_paper_fails_now(server: FakeServer, lang: str) -> None:
+    stale = {
+        **PAPER,
+        "status": "submittable",
+        "failing_gates": [{"gate": "build_outdated"}, {"gate": "undefined_citations", "count": 2}],
+    }
+    server.json("GET", server.wpath("/papers/W0001"), stale)
+    result = run_cli(["paper", "show", "1", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert " ".join(t("cli.paper.show.failing_gates", lang, id="W0001").split()) in out
+    assert " ".join(t("papers.gate.build_outdated", lang).split()) in out
+    assert " ".join(t("papers.gate.undefined_citations", lang, count=2).split()) in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_values(server: FakeServer, lang: str) -> None:
+    server.json(
+        "POST",
+        server.wpath("/papers/W0001/values"),
+        {
+            "paper": "W0001",
+            "file": "papers/W0001/orange-values.tex",
+            "values": [
+                {"key": "R0003.acc.s3", "text": "0.81", "run": "R0003", "name": "acc", "split": "test"}
+            ],
+            "runs": ["R0003"],
+            "excluded": [{"run": "R0004", "reason": "void"}],
+        },
+    )
+    result = run_cli(["paper", "values", "W1", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert "R0003.acc.s3" in result.output and "0.81" in result.output
+    assert (
+        t("cli.paper.values.count", lang, count=1, runs=1, path="papers/W0001/orange-values.tex")
+        in result.output
+    )
+    assert t("papers.values.excluded.void", lang, run="R0004") in result.output
+
+
+@pytest.mark.parametrize("command", [["paper", "lint-numbers"], ["lint-numbers"]])
+@pytest.mark.parametrize("lang", LOCALES)
+def test_lint_numbers(server: FakeServer, command: list[str], lang: str) -> None:
+    report = {
+        "ok": False,
+        "files": ["papers/W0001/sections/intro.tex"],
+        "findings": [
+            {
+                "file": "papers/W0001/sections/intro.tex",
+                "line": 3,
+                "column": 9,
+                "code": "unsourced_number",
+                "number": "93.2",
+                "context": "text",
+                "suggestion": "R0003.acc",
+            },
+            {
+                "file": "papers/W0001/sections/intro.tex",
+                "line": 4,
+                "column": 2,
+                "code": "unsourced_number",
+                "number": "0.99",
+                "context": "math",
+            },
+            {
+                "file": "papers/W0001/sections/intro.tex",
+                "line": 5,
+                "column": 1,
+                "code": "unknown_value_key",
+                "key": "R9.x",
+            },
+        ],
+        "raw": [{"file": "x", "line": 1, "column": 1, "text": "0.001"}],
+        "keys_used": [],
+    }
+    server.json("POST", server.wpath("/papers/W0001/lint-numbers"), report)
+    result = run_cli([*command, "W0001", "--lang", lang])
+    assert result.exit_code == 1
+    out = " ".join(result.output.split())
+    assert "papers/W0001/sections/intro.tex:3:9" in out
+    assert t("papers.lint.unsourced_number", lang, number="93.2", context="text") in out
+    assert t("papers.lint.suggest_key", lang, key="R0003.acc") in out
+    assert " ".join(t("papers.lint.suggest_math", lang).split()) in out
+    assert t("papers.lint.unknown_value_key", lang, key="R9.x") in out
+    assert (
+        t("cli.paper.lint.found", lang, count=3, files=1) in out
+        and t("cli.paper.lint.raw", lang, count=1) in out
+    )
+    server.json(
+        "POST",
+        server.wpath("/papers/W0001/lint-numbers"),
+        {"ok": True, "files": ["a"], "findings": [], "raw": []},
+    )
+    assert run_cli([*command, "W0001"]).exit_code == 0
+
+
+def test_cite_check(server: FakeServer) -> None:
+    report = {
+        "ok": False,
+        "errors": 1,
+        "warnings": 1,
+        "todos": 1,
+        "cited": ["a", "b"],
+        "bib_keys": ["a"],
+        "bib": "papers/W0001/library.bib",
+        "findings": [
+            {
+                "file": "f.tex",
+                "line": 1,
+                "column": 1,
+                "code": "retracted_citekey",
+                "severity": "error",
+                "citekey": "b",
+            },
+            {
+                "file": "f.tex",
+                "line": 2,
+                "column": 1,
+                "code": "retraction_unknown",
+                "severity": "warning",
+                "citekey": "a",
+            },
+            {"file": "f.tex", "line": 3, "column": 1, "code": "todo", "severity": "todo", "token": "\\todo"},
+        ],
+    }
+    server.json("POST", server.wpath("/papers/W0001/cite-check"), report)
+    result = run_cli(["paper", "cite-check", "W0001"])
+    assert result.exit_code == 1
+    assert t("papers.cite.retracted_citekey", "en", key="b") in result.output
+    assert t("cli.paper.cite.summary", "en", cited=2, errors=1, warnings=1, todos=1) in result.output
+    assert t("cli.paper.cite.bib", "en", count=1, path="papers/W0001/library.bib") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_build(server: FakeServer, lang: str) -> None:
+    ok = {
+        "ok": True, "stage": "done", "paper": "W0001", "pdf": "papers/W0001/build/main.pdf", "pages": 3, "duration_ms": 2100,
+        "engine": {"kind": "texlive", "version": "pdfTeX 3.14"}, "bibliography": "natbib/plainnat (bibtex)", "errors": [],
+        "warnings": [{"severity": "warning", "stage": "compile", "code": "undefined_reference", "key": "fig:x", "file": "a.tex", "line": 3}],
+        "todos": 2,
+    }  # fmt: skip
+    route = server.json("POST", server.wpath("/papers/W0001/build"), ok)
+    result = run_cli(["paper", "build", "1", "--engine", "texlive", "--timeout", "60", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"engine": "texlive", "timeout_s": 60}
+    assert (
+        t("cli.paper.build.ok", lang, path="papers/W0001/build/main.pdf", pages=3, seconds=2.1)
+        in result.output
+    )
+    assert t("papers.build.undefined_reference", lang, key="fig:x") in result.output
+    assert t("cli.paper.build.todos", lang, count=2) in result.output
+    failed = {
+        "ok": False, "stage": "sanitize", "paper": "W0001", "errors": [
+            {"severity": "error", "stage": "sanitize", "code": "forbidden_command", "token": "\\write", "file": "s.tex", "line": 4, "column": 1},
+            {"severity": "error", "stage": "sanitize", "code": "template_unsafe_path", "token": "\\input", "detail": "absolute", "file": "template:x/main.tex", "line": 2},
+        ], "warnings": [],
+    }  # fmt: skip
+    server.json("POST", server.wpath("/papers/W0001/build"), failed)
+    result = run_cli(["paper", "build", "W0001", "--lang", lang])
+    assert result.exit_code == 1
+    assert t("cli.paper.build.failed", lang, stage=t("cli.paper.stage.sanitize", lang)) in result.output
+    assert (
+        "s.tex:4:1" in result.output
+        and t("papers.source.forbidden_command", lang, token="\\write") in result.output
+    )
+    template_line = t(
+        "cli.paper.template_issue",
+        lang,
+        text=t("papers.source.unsafe_path", lang, token="\\input", detail="absolute"),
+    )
+    assert template_line in " ".join(result.output.split())
+
+
+def test_build_without_tex(server: FakeServer) -> None:
+    server.error(
+        "POST",
+        server.wpath("/papers/W0001/build"),
+        "papers.tex_not_found",
+        424,
+        tried="texlive, docker, tectonic",
+    )
+    result = run_cli(["paper", "build", "W0001", "--lang", "zh-CN"])
+    assert result.exit_code == 1
+    assert t("errors.papers.tex_not_found", "zh-CN", tried="texlive, docker, tectonic") in " ".join(
+        result.output.split()
+    )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_mark(server: FakeServer, lang: str) -> None:
+    route = server.json("POST", server.wpath("/papers/W0001/mark"), {**PAPER, "status": "outline_confirmed"})
+    result = run_cli(["paper", "mark", "W0001", "confirm-outline", "--lang", lang])
+    assert result.exit_code == 0 and body(route) == {"action": "confirm_outline"}
+    assert (
+        t("cli.paper.marked", lang, id="W0001", status=t("papers.status.outline_confirmed", lang))
+        in result.output
+    )
+    details = {
+        "status": "draft",
+        "action": "mark_submittable",
+        "reason": "gates_failed",
+        "failing": [{"gate": "lint_numbers", "count": 2}, {"gate": "build"}],
+    }
+    error = {"error": {"code": "papers.invalid_transition", "message": "not submittable", "details": details}}
+    server.router.route(method="POST", path=server.wpath("/papers/W0001/mark")).mock(
+        return_value=httpx.Response(409, json=error)
+    )
+    result = run_cli(["paper", "mark", "W0001", "submittable", "--lang", lang])
+    assert result.exit_code == 1
+    assert t("cli.paper.gates.title", lang, id="W0001") in result.output
+    assert (
+        t("papers.gate.lint_numbers", lang, count=2) in result.output
+        and t("papers.gate.build", lang) in result.output
+    )
+
+
+def test_help_is_localized() -> None:
+    result = run_cli(["paper", "build", "--help", "--lang", "zh-CN"])
+    assert result.exit_code == 0
+    assert t("cli.help.paper.build", "zh-CN")[:10] in result.output

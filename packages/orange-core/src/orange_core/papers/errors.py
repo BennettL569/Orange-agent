@@ -1,16 +1,44 @@
-"""Errors of the writing package export (codes ``papers.*``, messages ``errors.papers.*``)."""
+"""Errors of the writing package export and of paper projects (codes ``papers.*``, messages
+``errors.papers.*``)."""
 
 from __future__ import annotations
 
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, ValidationFailed
 
 __all__ = [
+    "AiAuthorForbidden",
+    "AiTextProhibited",
+    "AiUseInvalid",
+    "BuildDirInvalid",
+    "BuildRunning",
+    "ExternalReviewRemote",
+    "FigureInputsInvalid",
+    "GeneratedFigureForbidden",
+    "OutlineNotPending",
     "PackDestinationExists",
     "PackDestinationInvalid",
     "PackNoPoints",
     "PackNotFound",
     "PackTooManyPoints",
     "PackWriteFailed",
+    "PaperConfigInvalid",
+    "PaperFilesFailed",
+    "PaperLanguageUnsupported",
+    "PaperNotFound",
+    "PaperPrefixInvalid",
+    "PdfUnreadable",
+    "ReferenceProposalClosed",
+    "ReferenceProposalNotFound",
+    "ReviewAlreadyRunning",
+    "ReviewItemNotFound",
+    "ReviewNotFound",
+    "ReviewNothingToAccept",
+    "SectionInvalid",
+    "TemplateInvalid",
+    "TemplateLanguageMismatch",
+    "TemplateNotFound",
+    "TexEngineNotFound",
+    "WritingAlreadyRunning",
 ]
 
 
@@ -50,3 +78,187 @@ class PackNotFound(NotFoundError):
     """No writing package of that name in ``papers/packs/``."""
 
     code = "papers.pack_not_found"
+
+
+# ============================================================================================
+# paper projects (docs/dev/WRITING.md)
+# ============================================================================================
+
+
+class PaperNotFound(NotFoundError):
+    """No paper with that id (``details.paper``)."""
+
+    code = "papers.not_found"
+
+
+class PaperConfigInvalid(ValidationFailed):
+    """``paper.toml`` cannot be read or does not validate (``details``: ``path``, ``errors``:
+    ``[{loc, msg}]``)."""
+
+    code = "papers.config_invalid"
+
+
+class AiAuthorForbidden(ValidationFailed):
+    """Orange and language models can never be authors (plan D11c; ``details``: ``name``,
+    ``reason``: ``orange``, ``ai_system``, ``model_ref``, ``digits``)."""
+
+    code = "papers.ai_author_forbidden"
+
+
+class PaperLanguageUnsupported(ValidationFailed):
+    """Orange has templates for ``en`` and ``zh-CN`` (``details.language``)."""
+
+    code = "papers.language_unsupported"
+
+
+class PaperPrefixInvalid(ValidationFailed):
+    """A paper id prefix is 1–3 letters that no other entity uses (``details.prefix``)."""
+
+    code = "papers.prefix_invalid"
+
+
+class TemplateNotFound(NotFoundError):
+    """No paper template with that id in the project, user or built-in templates (``details.template``)."""
+
+    code = "papers.template_not_found"
+
+
+class TemplateInvalid(ValidationFailed):
+    """A template folder is broken (``details``: ``template``, ``reason``)."""
+
+    code = "papers.template_invalid"
+
+
+class TemplateLanguageMismatch(ValidationFailed):
+    """The template does not support the paper's language (``details``: ``template``, ``language``,
+    ``languages``)."""
+
+    code = "papers.template_language"
+
+
+class TexEngineNotFound(OrangeError):
+    """No usable TeX engine (``details.tried``: what was looked for, ``details.engine``: what was asked)."""
+
+    code = "papers.tex_not_found"
+    http_status = 424
+
+
+class BuildRunning(ConflictError):
+    """Another build of the same paper is running."""
+
+    code = "papers.build_running"
+
+
+class BuildDirInvalid(ValidationFailed):
+    """``build/`` of the paper is a link or not a folder; Orange does not build through it."""
+
+    code = "papers.build_dir_invalid"
+
+
+class PaperFilesFailed(OrangeError):
+    """Writing the paper's files failed (``details.reason``: ``no_space`` or ``write_failed``)."""
+
+    code = "papers.files_failed"
+    http_status = 507
+
+
+class SectionInvalid(ValidationFailed):
+    """Not a section name of the paper (``details.section``)."""
+
+    code = "papers.section_invalid"
+
+
+class AiUseInvalid(ValidationFailed):
+    """An AI-use ledger entry is incomplete (``details.reason``)."""
+
+    code = "papers.ai_use_invalid"
+
+
+class FigureInputsInvalid(ValidationFailed):
+    """A figure drawn by code must name the ledger entries or runs it shows, and they must exist and
+    not be void (``details.reason``: ``no_ledger_link``, ``unknown_run``, ``void_run``,
+    ``unknown_entry``; ``details.figure``)."""
+
+    code = "papers.figure_inputs_invalid"
+
+
+class GeneratedFigureForbidden(ValidationFailed):
+    """Research figures may never be produced by generative models (plan D11c); figures come from
+    code over the ledger only."""
+
+    code = "papers.generated_figure_forbidden"
+
+
+class WritingAlreadyRunning(ConflictError):
+    """A writing job of this paper is still active (``details.job_id``, ``details.paper``)."""
+
+    code = "papers.writing_running"
+
+
+class AiTextProhibited(ValidationFailed):
+    """The target venue's AI-use policy prohibits AI-generated text (``ai_policy.ai_text_allowed =
+    false``): Orange does not write the paper's text for it (``details.venue``)."""
+
+    code = "papers.ai_text_prohibited"
+
+
+class ReferenceProposalNotFound(NotFoundError):
+    """No such proposed reference (``details.proposal``), or no such candidate of it
+    (``details.candidate``)."""
+
+    code = "papers.reference_proposal_not_found"
+
+
+class ReferenceProposalClosed(ConflictError):
+    """The proposed reference was already accepted or dismissed (``details.status``)."""
+
+    code = "papers.reference_proposal_closed"
+
+
+class OutlineNotPending(ConflictError):
+    """There is no outline waiting for confirmation (``details.status``)."""
+
+    code = "papers.outline_not_pending"
+
+
+# --- the review stage (docs/dev/WRITING.md part 3) ------------------------------------------------
+
+
+class ReviewAlreadyRunning(ConflictError):
+    """A review job of this paper is still active (``details.job_id``, ``details.paper``)."""
+
+    code = "papers.review_running"
+
+
+class ReviewNotFound(NotFoundError):
+    """No such review round of the paper (``details.round``; ``0``: the paper was never reviewed)."""
+
+    code = "papers.review_not_found"
+
+
+class ReviewItemNotFound(NotFoundError):
+    """An item id that is not an open blocker of the latest review round (``details.item``)."""
+
+    code = "papers.review_item_not_found"
+
+
+class ReviewNothingToAccept(ConflictError):
+    """The latest review round has no open blocker to accept (``details.round``)."""
+
+    code = "papers.review_nothing_to_accept"
+
+
+class PdfUnreadable(ValidationFailed):
+    """A PDF cannot be read for review (``details.reason``: ``not_absolute``, ``not_found``,
+    ``not_a_file``, ``too_large``, ``too_many_pages``, ``encrypted``, ``invalid_pdf``)."""
+
+    code = "papers.pdf_unreadable"
+
+
+class ExternalReviewRemote(ConflictError):
+    """Reviewing someone else's manuscript with a model that does not run on this computer or the
+    user's own server, without the user's confirmation for this run (plan §5.12: IEEE, Springer
+    Nature and others forbid uploading manuscripts under review to AI services that do not comply).
+    ``details.models``: the remote models, ``details.roles``: ``[{role, model, locality}]``."""
+
+    code = "papers.external_review_remote"

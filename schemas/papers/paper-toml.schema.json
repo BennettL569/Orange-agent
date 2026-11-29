@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/papers/paper-toml.schema.json",
+  "$comment": "Generated from orange_core.papers.model.PaperToml by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "DisclosureSettings": {
+      "additionalProperties": false,
+      "description": "``[disclosure]`` of ``paper.toml``: the authors' own AI-use statement (``docs/dev/WRITING.md`` §7).",
+      "properties": {
+        "statement": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statement"
+        }
+      },
+      "title": "DisclosureSettings",
+      "type": "object"
+    },
+    "PaperAuthor": {
+      "additionalProperties": false,
+      "description": "A human author as the user gives it. The data stays on this computer (it is typeset into the\nPDF only); it is never part of a network request.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "affiliation": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Affiliation"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "maxLength": 254,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Email"
+        },
+        "orcid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Orcid"
+        },
+        "corresponding": {
+          "default": false,
+          "title": "Corresponding",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PaperAuthor",
+      "type": "object"
+    },
+    "PaperType": {
+      "description": "What kind of paper (plan §5.11: papers without experiments are allowed; the citation gate\nis the same for every type).",
+      "enum": [
+        "empirical",
+        "survey",
+        "theory",
+        "position"
+      ],
+      "title": "PaperType",
+      "type": "string"
+    },
+    "ReviewSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "max_rounds": {
+          "default": 2,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Max Rounds",
+          "type": "integer"
+        }
+      },
+      "title": "ReviewSettings",
+      "type": "object"
+    },
+    "ValueFormat": {
+      "additionalProperties": false,
+      "description": "How one ``orange-values.tex`` key is printed (``[values.\"<key>\"]`` in ``paper.toml``).",
+      "properties": {
+        "precision": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        }
+      },
+      "title": "ValueFormat",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``paper.toml`` — the user-editable manifest of one paper (plan §5.1, §5.11).\n\n``runs`` names runs used explicitly: for-paper runs of the listed points and experiments are used\nanyway; a run that is not marked for the paper is used only when it is listed here; a void run\nnever (``docs/dev/WRITING.md`` §3).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "title": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/PaperType",
+      "default": "empirical"
+    },
+    "paper_language": {
+      "default": "en",
+      "title": "Paper Language",
+      "type": "string"
+    },
+    "venue": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Venue"
+    },
+    "template": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template"
+    },
+    "points": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Points",
+      "type": "array"
+    },
+    "experiments": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 200,
+      "title": "Experiments",
+      "type": "array"
+    },
+    "runs": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 2000,
+      "title": "Runs",
+      "type": "array"
+    },
+    "authors": {
+      "items": {
+        "$ref": "#/$defs/PaperAuthor"
+      },
+      "maxItems": 100,
+      "title": "Authors",
+      "type": "array"
+    },
+    "keywords": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 30,
+      "title": "Keywords",
+      "type": "array"
+    },
+    "sections": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 60,
+      "title": "Sections",
+      "type": "array"
+    },
+    "appendix": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 30,
+      "title": "Appendix",
+      "type": "array"
+    },
+    "values": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ValueFormat"
+      },
+      "title": "Values",
+      "type": "object"
+    },
+    "review": {
+      "$ref": "#/$defs/ReviewSettings"
+    },
+    "disclosure": {
+      "$ref": "#/$defs/DisclosureSettings"
+    }
+  },
+  "required": [
+    "id",
+    "title"
+  ],
+  "title": "Orange paper.toml",
+  "type": "object"
+}
