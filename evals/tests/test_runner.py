@@ -117,7 +117,30 @@ def test_cli_offline_novelty_prior_with_demo_critic(tmp_path: Path) -> None:
     assert np_["gates"][0]["status"] in {"pass", "fail"}  # retrieval recall is enforced even under demo
     assert summary["sets"][0]["n_items"] == 2
     detail = json.loads((next(out.iterdir()) / "novelty-prior.json").read_text(encoding="utf-8"))
-    assert detail["config"]["literature"]["fixture_misses"] == 0  # the replay is complete
+    lit = detail["config"]["literature"]
+    # complete, except requests the fixture header declares it could not record (they are reported)
+    assert lit["fixture_misses_undeclared"] == 0, lit.get("fixture_miss_keys")
+    # the abstract profiles cover every card term: the replay's local ordering is the live one
+    assert lit["abstract_profiles"] and lit["abstract_profiles"]["version"] == 1
+    assert not lit["abstract_profiles"]["incomplete"] and lit["abstract_profile_uncovered_terms"] == 0
+    assert not any("abstract profiles" in n for n in np_["notes"])
+
+
+@pytest.mark.skipif(not fixture_path("novelty-prior").exists(), reason="fixture not recorded")
+def test_cli_offline_novelty_prior_replays_the_live_ranks(tmp_path: Path) -> None:
+    """The committed fixture keeps abstract profiles, so the offline replay ranks each source where the
+    live run of 2026-11-29 did (docs/dev/NOVELTY-RETRIEVAL.md §4.1 and §8; np-02 misses two declared
+    list calls, as its live measurement did)."""
+    out = tmp_path / "results"
+    cli.main(["novelty-prior", "--offline", "--out", str(out), "-q"])
+    detail = json.loads((next(out.iterdir()) / "novelty-prior.json").read_text(encoding="utf-8"))
+    ranks = {row["id"]: row["rank"] for row in detail["items"]}
+    live = {"np-01": 1, "np-02": 2, "np-03": 1, "np-04": 1, "np-05": 1, "np-06": 1, "np-07": 2, "np-08": 2,
+            "np-09": 1, "np-10": 2}
+    assert ranks == live
+    assert detail["metrics"]["recall_at_10"] == 1.0
+    lit = detail["config"]["literature"]
+    assert lit["fixture_misses_undeclared"] == 0 and lit["abstract_profile_uncovered_terms"] == 0
 
 
 @pytest.mark.skipif(not fixture_path("novelty-fresh").exists(), reason="fixture not recorded")

@@ -25,6 +25,9 @@ def test_every_pipeline_helper_the_evals_use_still_exists(tmp_path: Path) -> Non
     from orange_core.explore import pipelines
 
     assert adapters.verify_queries(card) == pipelines.verify_queries(card) != []
+    # the terms a novelty fixture's abstract profiles keep (evals/orange_evals/httpfixtures.py)
+    assert adapters.idea_vocabulary(card) == pipelines.idea_vocabulary(card) and "crystal" in adapters.idea_vocabulary(card)
+    assert "idea_vocabulary" in pipelines.__all__
     for public in ("card_text", "works_text", "work_summary", "n_anchors", "common_settings", "verify_queries"):
         assert public in pipelines.__all__
         if public != "verify_queries":  # the former private names stay as aliases

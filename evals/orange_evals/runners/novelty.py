@@ -34,10 +34,13 @@ A failed critic call counts against the metrics: as a refutation in novelty-fres
 an upper bound then; ``false_refutation_rate_scored`` leaves them out), as "not identified" in
 novelty-prior. More than 10 % failed calls make the set an error.
 
-Offline (``--offline``) the recorded responses carry no abstracts, so the critic sees titles and
-venues only, unlike the pipeline (up to 400 characters of abstract): with ``--runtime real`` an
-offline novelty run under-states refutations and is not representative (a note says so in the
-report); measure the critic with live literature.
+Offline (``--offline``) the recorded responses carry no abstracts. The local ordering does not need
+them: a novelty fixture keeps each abstract's profile over the set's card terms
+(``httpfixtures.ProfileSpec``), so the replay ranks the works like the live run that recorded them
+(:meth:`EvalLiterature.check_card` and the report's notes say when a fixture cannot: no profiles, or a
+card changed). The critic, however, sees titles and venues only, unlike the pipeline (up to 400
+characters of abstract): with ``--runtime real`` an offline novelty run under-states refutations and is
+not representative (a note says so in the report); measure the critic with live literature.
 """
 
 from __future__ import annotations
@@ -125,6 +128,9 @@ async def retrieve(
     card = item.idea.as_card()
     if expanded:
         card["queries"] = list(expanded)
+    check = getattr(lit, "check_card", None)  # tests pass a bare service holder
+    if callable(check):
+        check(card)  # a replay's local ordering is the live one only if the profiles cover the card
     queries = adapters.verify_queries(card)
     spy = _SearchSpy(lit.service)
     started = time.monotonic()

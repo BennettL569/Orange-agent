@@ -31,6 +31,7 @@ from orange_core.literature.model import (
     WorkType,
 )
 from orange_core.literature.sources.base import SourceSearch
+from orange_core.literature.terms import PROFILE_FIELD, AbstractProfile
 
 __all__ = [
     "CONCERN_TYPES",
@@ -39,6 +40,7 @@ __all__ = [
     "BibliographicMatch",
     "CrossrefSource",
     "RejectedCandidate",
+    "abstract_text",
     "crossref_dated_years",
     "crossref_years",
     "is_retraction_notice",
@@ -188,8 +190,14 @@ def _year(msg: Mapping[str, Any]) -> int | None:
     return crossref_years(msg)[0]
 
 
+def abstract_text(text: str | None) -> str | None:
+    """The plain text of a Crossref ``abstract`` (JATS XML): tags removed, entities decoded, whitespace
+    collapsed, a leading "Abstract" heading dropped; ``None`` when nothing is left."""
+    return _strip_jats(text)
+
+
 def _strip_jats(text: str | None) -> str | None:
-    if not text:
+    if not text or not isinstance(text, str):
         return None
     plain = html.unescape(_TAG_RE.sub(" ", text))
     plain = re.sub(r"^\s*abstract\s+", "", " ".join(plain.split()), flags=re.IGNORECASE)
@@ -264,7 +272,8 @@ def work_from_crossref(msg: Mapping[str, Any], *, retrieved_at: datetime | None 
         dated_years=dated_years,
         venue=_first_text(msg.get("container-title")),
         type=_TYPES.get(raw_type, WorkType.OTHER) if raw_type else None,
-        abstract=_strip_jats(msg.get("abstract")),
+        abstract=abstract_text(msg.get("abstract")),
+        abstract_profile=AbstractProfile.from_payload(msg.get(PROFILE_FIELD)),
         cited_by=msg.get("is-referenced-by-count")
         if isinstance(msg.get("is-referenced-by-count"), int)
         else None,

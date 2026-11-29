@@ -2,11 +2,10 @@
 OpenAlex connector over an HTTP mock of an invented corpus **with abstracts** (written for this test, so
 licence-clean).
 
-The committed eval fixtures carry no abstracts (``evals/README.md``), so an offline eval replay cannot
-exercise the local ordering, and its citation stage starts from other seeds than a live run. This test
-covers what the replay cannot: the any-term query, the citation-graph stage, the local ordering against
-the whole card and the place of a precise title match without abstract — a regression in any of them
-fails here. The corpus models the cases of ``docs/dev/NOVELTY-RETRIEVAL.md``: the closest prior work
+The committed eval fixtures carry no abstract text, only abstract profiles of the novelty sets' card
+terms (``evals/README.md``, ``docs/dev/NOVELTY-RETRIEVAL.md`` §8); this test needs no recording and runs
+on any change: the any-term query, the citation-graph stage, the local ordering against the whole card
+and the place of a precise title match without abstract — a regression in any of them fails here. The corpus models the cases of ``docs/dev/NOVELTY-RETRIEVAL.md``: the closest prior work
 shares the idea but not the searched words (only the citation graph reaches it), one work misses one
 term of every all-terms query (only the any-term query finds it), and a record without abstract has the
 idea's title."""

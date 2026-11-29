@@ -7,6 +7,7 @@ entry; ``arxiv.org/api/query`` 302-redirects to plain http, so the export host i
 
 from __future__ import annotations
 
+import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
@@ -18,6 +19,7 @@ from orange_core.literature.http import LiteratureHttp
 from orange_core.literature.identifiers import KeyScheme, normalize_arxiv_id
 from orange_core.literature.model import Author, Work, WorkIds, WorkType, clean_text
 from orange_core.literature.sources.base import SourceSearch
+from orange_core.literature.terms import PROFILE_FIELD, PROFILE_NAMESPACE, AbstractProfile
 
 __all__ = [
     "ARXIV_API",
@@ -34,6 +36,7 @@ NS = {
     "a": "http://www.w3.org/2005/Atom",
     "arxiv": "http://arxiv.org/schemas/atom",
     "os": "http://a9.com/-/spec/opensearch/1.1/",
+    "orange": PROFILE_NAMESPACE,
 }
 MAX_TERMS = 6
 #: Terms of an any-term search (:meth:`ArxivSource.search_any`).
@@ -49,6 +52,17 @@ class _AtomError(Exception):
         super().__init__(message)
         self.error_id = error_id
         self.message = message
+
+
+def _stored_profile(text: str | None) -> AbstractProfile | None:
+    """A stored abstract profile of an entry (Orange's sanitised eval fixtures,
+    :mod:`~orange_core.literature.terms`; arXiv never sends one)."""
+    if not text:
+        return None
+    try:
+        return AbstractProfile.from_payload(json.loads(text))
+    except ValueError:
+        return None
 
 
 def parse_atom(text: str, *, retrieved_at: datetime | None = None) -> tuple[list[Work], int | None]:
@@ -93,6 +107,7 @@ def parse_atom(text: str, *, retrieved_at: datetime | None = None) -> tuple[list
                 venue=journal_ref or "arXiv",
                 type=WorkType.PREPRINT,
                 abstract=entry.findtext("a:summary", None, NS),
+                abstract_profile=_stored_profile(entry.findtext(f"orange:{PROFILE_FIELD}", None, NS)),
                 url=f"https://arxiv.org/abs/{arxiv_id}",
                 oa_pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
                 topics=list(dict.fromkeys(c for c in categories if c)),

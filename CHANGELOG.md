@@ -106,13 +106,28 @@ All notable changes to Orange are listed here. The format follows
   ordering of the whole pool against the full card on this machine. Privacy defaults are unchanged;
   with `external_search = "full"` OpenAlex also gets one semantic search of the card. Measured live on
   2026-11-29 (`keywords_only`): novelty-prior recall@10 0.2 → 1.0 on the gold set and 0/5 → 4/5 on the
-  reviewer's cards — both development sets, not a held-out result; the offline gate (fixtures without
-  abstracts) measures the retrieval order only: 0.2. A lookup costs ≤ 23 OpenAlex credits instead of 20.
+  reviewer's cards — both development sets, not a held-out result; the offline gate, first measured on
+  fixtures without abstracts (retrieval order only: 0.2), now replays the live ranking (1.0, see the
+  abstract profiles below). A lookup costs ≤ 23 OpenAlex credits instead of 20.
 - Evals: the novelty-prior and novelty-fresh fixtures were re-recorded with OpenAlex (2026-11-29);
   `summary.json` names the replayed recording of each literature set (`fixture_digest`). A
   re-recorded set is still compared with its baseline; only a fixture whose header names the
   recording it replaces (`replaces`) is a warning instead. novelty-fresh's fixture declares 6 OpenAlex
   list calls it could not record yet (`not_recorded`; credits), reported in a note.
+- **Evals: the offline novelty gate replays the live ranking** (`docs/dev/NOVELTY-RETRIEVAL.md` §8).
+  The local ordering reads an abstract only through its term profile (length, word count, term counts;
+  `orange_core.literature.terms.AbstractProfile`), built from the text on this machine or read from a
+  stored profile in the record (`Work.abstract_profile`) — one code path for the pipeline and the evals;
+  no live ranking changed (56 item replays of the raw recordings, identical). Recordings of the novelty
+  sets now store, in place of each abstract, its profile over the set's card terms only (salted 48-bit
+  hashes; no text, no word or word pair that is not a card term), and every fixture loses free-text
+  affiliations and e-mail addresses (contact data). On every raw recording of 2026-11-28/29 the
+  sanitised replay gives the same complete ranking and the same requests as the live one (56/56,
+  `evals/replay_equivalence.py`). The novelty-prior fixture was rebuilt (`evals/rebuild_fixture.py`):
+  offline recall@10 0.2 → **1.0**, every source at its live rank; np-02's two OpenAlex list calls stay
+  declared as not recorded (no credits left on 2026-11-29). novelty-fresh keeps a fixture without
+  profiles until it is re-recorded (its OpenAlex part was recorded before profiles existed); its report
+  says so. No privacy default changed.
 
 ### Fixed
 

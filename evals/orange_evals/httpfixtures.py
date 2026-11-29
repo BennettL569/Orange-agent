@@ -15,14 +15,26 @@ Fixture format (one JSON object per line):
 
 The key is the method plus the URL with its query parameters sorted; secret / contact parameters
 (``api_key``, ``mailto``, ``email``) are never part of a key or a fixture. Response bodies are
-sanitised before they are written: abstracts (Crossref ``abstract``, OpenAlex
-``abstract_inverted_index``, arXiv ``<summary>``) and Crossref reference lists are removed — the
-repository must not carry publisher abstracts (see ``evals/README.md``, provenance and licences). The
-citation gate does not read them; the novelty lookup's local re-ranking does, so an offline replay
-ranks without it (retrieval order) and its recall can differ from a live run's (``evals/README.md``).
-``sanitize=False`` keeps them, for scratch recordings outside the repository only (the novelty
-diagnosis, ``evals/diagnose_novelty.py``); :meth:`FixtureStore.sanitized` turns such a recording into a
-committable fixture.
+sanitised before they are written (:func:`sanitize_body`):
+
+* **abstracts** (Crossref ``abstract``, OpenAlex ``abstract_inverted_index``, arXiv ``<summary>``) and
+  Crossref reference lists are removed — the repository must not carry publisher abstracts (see
+  ``evals/README.md``, provenance and licences). When the recording has a :class:`ProfileSpec` (the
+  novelty sets), each removed abstract is replaced by its **abstract profile**
+  (:class:`orange_core.literature.terms.AbstractProfile`, record field
+  :data:`~orange_core.literature.terms.PROFILE_FIELD`): word count, length in terms and the counts of
+  the set's card terms only, under salted hashes — never the text, never a word or an adjacent-word pair
+  that is not a card term. That is all the novelty lookup's local ordering reads of an abstract, so a
+  replay orders works exactly like the live run (``docs/dev/NOVELTY-RETRIEVAL.md`` §8); the connectors
+  read the profile into ``Work.abstract_profile``;
+* **contact data**: free-text affiliations (OpenAlex ``raw_affiliation_strings`` and ``affiliations``,
+  Crossref ``affiliation``, arXiv ``<arxiv:affiliation>``, which carry postal and e-mail addresses) are
+  removed, and any e-mail address left in a body is replaced by :data:`EMAIL_REDACTED`. No connector
+  reads affiliations.
+
+``sanitize=False`` keeps the bodies as they came, for scratch recordings outside the repository only
+(the novelty diagnosis, ``evals/diagnose_novelty.py``); :meth:`FixtureStore.sanitized` turns such a
+recording into a committable fixture.
 """
 
 from __future__ import annotations
@@ -31,21 +43,36 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+import xml.etree.ElementTree as ET
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
+from xml.sax.saxutils import escape as xml_escape
 
 import httpx
+from orange_core.literature.model import clean_text, reconstruct_abstract
+from orange_core.literature.sources.crossref import abstract_text as crossref_abstract_text
+from orange_core.literature.terms import (
+    PROFILE_FIELD,
+    PROFILE_NAMESPACE,
+    PROFILE_VERSION,
+    AbstractProfile,
+    new_salt,
+    term_key,
+)
 
 __all__ = [
+    "CONTACT_KEYS",
+    "EMAIL_REDACTED",
     "SECRET_PARAMS",
     "TRANSPORT_ERROR",
     "Exchange",
     "FixtureMiss",
     "FixtureStore",
+    "ProfileSpec",
     "RecordMissingTransport",
     "RecordingTransport",
     "ReplayTransport",
@@ -73,40 +100,126 @@ def request_key(method: str, url: httpx.URL | str) -> str:
 # sanitising
 # --------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class ProfileSpec:
+    """How a recording keeps what the local ordering needs of its abstracts: profiles under ``salt``
+    that keep only the terms of ``vocabulary`` (the set's card terms, :func:`set_vocabulary` in
+    ``orange_evals.literature``)."""
+
+    salt: str
+    vocabulary: frozenset[str]
+
+    @classmethod
+    def new(cls, vocabulary: Collection[str]) -> ProfileSpec:
+        return cls(salt=new_salt(), vocabulary=frozenset(vocabulary))
+
+    def profile(self, text: str | None) -> dict[str, Any] | None:
+        """The stored profile of an abstract text as the connector would read it (``None`` for an
+        empty one)."""
+        prof = AbstractProfile.from_text(clean_text(text), salt=self.salt, vocabulary=self.vocabulary)
+        return prof.to_payload() if prof is not None else None
+
+    def header(self) -> dict[str, Any]:
+        """The fixture header's ``abstract_profiles`` entry: version, salt and the hashed vocabulary (a
+        replay checks that a card's terms are covered, :meth:`FixtureStore.uncovered_terms`)."""
+        return {
+            "v": PROFILE_VERSION,
+            "salt": self.salt,
+            "vocabulary": sorted(term_key(self.salt, t) for t in self.vocabulary),
+        }
+
+
+#: What an e-mail address in a recorded body is replaced with.
+EMAIL_REDACTED = "[e-mail removed]"
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
+#: JSON keys of free-text affiliations (they carry postal and e-mail addresses): never recorded.
+CONTACT_KEYS = frozenset({"raw_affiliation_strings", "affiliations", "affiliation"})
 _ATOM_SUMMARY = re.compile(r"(<summary[^>]*>).*?(</summary>)", re.DOTALL)
+_ATOM_AFFILIATION = re.compile(r"<arxiv:affiliation[^>]*>.*?</arxiv:affiliation>\s*", re.DOTALL)
+_ATOM_NS = "{http://www.w3.org/2005/Atom}"
+_UNSAFE_XML = re.compile(r"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 
 
-def _strip_json(node: Any) -> Any:
+def _redact(text: str) -> str:
+    return _EMAIL_RE.sub(EMAIL_REDACTED, text)
+
+
+def _strip_json(node: Any, profiles: ProfileSpec | None) -> Any:
     if isinstance(node, dict):
-        out = {}
+        out: dict[str, Any] = {}
+        profile: dict[str, Any] | None = None
         for k, v in node.items():
-            if k == "abstract_inverted_index":
+            if k == "abstract_inverted_index":  # OpenAlex work: the text the connector rebuilds
                 out[k] = None
-            elif k in ("abstract", "reference"):
+                if profiles is not None and isinstance(v, dict):
+                    profile = profiles.profile(reconstruct_abstract(v))
+            elif k == "abstract":  # Crossref message: the text the connector extracts
+                if profiles is not None and isinstance(v, str):
+                    profile = profiles.profile(crossref_abstract_text(v))
+            elif k == "reference" or k in CONTACT_KEYS:
                 continue
             else:
-                out[k] = _strip_json(v)
+                out[k] = _strip_json(v, profiles)
+        if profile is not None:
+            out[PROFILE_FIELD] = profile
         return out
     if isinstance(node, list):
-        return [_strip_json(v) for v in node]
+        return [_strip_json(v, profiles) for v in node]
+    if isinstance(node, str):
+        return _redact(node)
     return node
 
 
-def sanitize_body(content: bytes, content_type: str) -> bytes:
-    """Remove abstracts and reference lists (see the module docstring); other bytes unchanged."""
+def _atom_summaries(text: str) -> list[str | None] | None:
+    """The text of every Atom ``<summary>`` in document order, as the arXiv connector reads it
+    (``None`` when the feed does not parse)."""
+    if _UNSAFE_XML.search(text):
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    return [el.text or None for el in root.iter(f"{_ATOM_NS}summary")]
+
+
+def _strip_atom(text: str, profiles: ProfileSpec | None) -> str:
+    matches = list(_ATOM_SUMMARY.finditer(text))
+    summaries = _atom_summaries(text) if profiles is not None else None
+    if summaries is not None and len(summaries) != len(matches):
+        summaries = None  # cannot tell which profile belongs to which entry: strip only
+    pieces: list[str] = []
+    last = 0
+    for i, m in enumerate(matches):
+        pieces += [text[last : m.start()], m.group(1), m.group(2)]
+        payload = profiles.profile(summaries[i]) if profiles is not None and summaries is not None else None
+        if payload is not None:
+            body = xml_escape(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+            pieces.append(
+                f'<orange:{PROFILE_FIELD} xmlns:orange="{PROFILE_NAMESPACE}">{body}</orange:{PROFILE_FIELD}>'
+            )
+        last = m.end()
+    pieces.append(text[last:])
+    return _redact(_ATOM_AFFILIATION.sub("", "".join(pieces)))
+
+
+def sanitize_body(content: bytes, content_type: str, *, profiles: ProfileSpec | None = None) -> bytes:
+    """Remove abstracts, reference lists and contact data; with ``profiles``, put each abstract's
+    profile in its place (see the module docstring). Other bytes unchanged."""
     ctype = content_type.lower()
     if "json" in ctype:
         try:
             data = json.loads(content)
         except (ValueError, UnicodeDecodeError):
             return content
-        return json.dumps(_strip_json(data), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return json.dumps(_strip_json(data, profiles), ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
     if "atom" in ctype or "xml" in ctype:
         try:
             text = content.decode("utf-8")
         except UnicodeDecodeError:
             return content
-        return _ATOM_SUMMARY.sub(r"\1\2", text).encode("utf-8")
+        return _strip_atom(text, profiles).encode("utf-8")
     return content
 
 
@@ -214,17 +327,59 @@ class FixtureStore:
         for ex in others:
             self.add(ex)
 
-    def sanitized(self, path: Path, *, keys: Iterable[str] | None = None, note: str = "") -> FixtureStore:
+    @property
+    def profile_header(self) -> dict[str, Any] | None:
+        """The header's ``abstract_profiles`` entry (:meth:`ProfileSpec.header`), if the fixture has
+        abstract profiles."""
+        value = self.header.get("abstract_profiles")
+        return value if isinstance(value, dict) and isinstance(value.get("salt"), str) else None
+
+    def profile_spec(self, vocabulary: Collection[str]) -> ProfileSpec:
+        """The spec new exchanges of this fixture are sanitised with: its own salt (a new one for a
+        fixture without profiles of the current version) and ``vocabulary``."""
+        head = self.profile_header
+        if head is not None and head.get("v") == PROFILE_VERSION:
+            return ProfileSpec(salt=str(head["salt"]), vocabulary=frozenset(vocabulary))
+        return ProfileSpec.new(vocabulary)
+
+    def uncovered_terms(self, terms: Collection[str]) -> list[str]:
+        """Those of ``terms`` (a card's :func:`~orange_core.literature.rerank.query_vocabulary`) that the
+        fixture's profiles did not keep: the replay's local ordering is exact only when there are none.
+        Every term when the fixture has no profiles of the current version."""
+        head = self.profile_header
+        if head is None or head.get("v") != PROFILE_VERSION:
+            return sorted(terms)
+        kept = set(head.get("vocabulary") or ())
+        salt = str(head["salt"])
+        return sorted(t for t in terms if term_key(salt, t) not in kept)
+
+    def sanitized(
+        self,
+        path: Path,
+        *,
+        keys: Iterable[str] | None = None,
+        note: str = "",
+        profiles: ProfileSpec | None = None,
+    ) -> FixtureStore:
         """A copy of this store's exchanges (or of ``keys``) sanitised exactly like a recording
-        (:func:`sanitize_body`) — for turning a raw scratch recording (``sanitize=False``, kept outside
-        the repository) into a committable fixture. Every exchange stays a recorded one."""
+        (:func:`sanitize_body`; with ``profiles`` the abstracts become profiles and the header says so)
+        — for turning a raw scratch recording (``sanitize=False``, kept outside the repository) into a
+        committable fixture, or for applying the current rules to a committed one (sanitising is
+        idempotent, and the profiles already in a fixture are kept). Every exchange stays a recorded
+        one."""
         wanted = set(self.exchanges) if keys is None else set(keys) & set(self.exchanges)
         out = FixtureStore(path=path, header=dict(self.header))
         if note:
             out.header["note"] = note
+        if profiles is not None:
+            out.header["abstract_profiles"] = profiles.header()
         for key in sorted(wanted):
             ex = self.exchanges[key]
-            content = ex.content if ex.content_type == TRANSPORT_ERROR else sanitize_body(ex.content, ex.content_type)
+            content = (
+                ex.content
+                if ex.content_type == TRANSPORT_ERROR
+                else sanitize_body(ex.content, ex.content_type, profiles=profiles)
+            )
             out.add(Exchange(key=ex.key, status=ex.status, content_type=ex.content_type, content=content,
                              synthetic=ex.synthetic))
         return out
@@ -233,6 +388,24 @@ class FixtureStore:
 # --------------------------------------------------------------------------------------------
 # transports
 # --------------------------------------------------------------------------------------------
+
+
+def _merged_profile_header(old: dict[str, Any] | None, spec: ProfileSpec) -> dict[str, Any]:
+    """The ``abstract_profiles`` header once exchanges sanitised with ``spec`` join a fixture whose
+    header was ``old``: the vocabulary every profile keeps is the intersection (profiles built for
+    another vocabulary do not cover the new terms)."""
+    new = spec.header()
+    if old is None or old.get("salt") != spec.salt or old.get("v") != PROFILE_VERSION:
+        return new
+    merged = {**old, **new, "vocabulary": sorted(set(old.get("vocabulary") or ()) & set(new["vocabulary"]))}
+    return merged
+
+
+#: ``abstract_profiles.incomplete`` of a fixture that held exchanges before it got profiles.
+INCOMPLETE_PROFILES = (
+    "exchanges recorded before this fixture had abstract profiles carry none: their works count as "
+    "records without abstract in a replay; re-record the set (--record) for an exact local ordering"
+)
 
 
 class FixtureMiss(httpx.TransportError):
@@ -283,15 +456,28 @@ class RecordingTransport(httpx.AsyncBaseTransport):
     the same way offline. Transport failures are stored with :data:`TRANSPORT_ERROR`."""
 
     def __init__(
-        self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None, *, sanitize: bool = True
+        self,
+        store: FixtureStore,
+        inner: httpx.AsyncBaseTransport | None = None,
+        *,
+        sanitize: bool = True,
+        profiles: ProfileSpec | None = None,
     ) -> None:
         self.store = store
         self.inner = inner or httpx.AsyncHTTPTransport(retries=0)
         self.recorded: list[str] = []
         self.sanitize = sanitize
-        """``False`` keeps abstracts — only for scratch recordings outside the repository (the novelty
-        diagnosis measures the live ranking, which reads abstracts); committed fixtures are always
-        sanitised (``tests/test_httpfixtures.py``)."""
+        """``False`` keeps abstracts and contact data: only for scratch recordings outside the
+        repository (the novelty diagnosis); committed fixtures are always sanitised
+        (``tests/test_httpfixtures.py``)."""
+        self.profiles = profiles if sanitize else None
+        """Abstracts become profiles (:class:`ProfileSpec`; the novelty sets) instead of being dropped;
+        the store's header names the spec."""
+        if self.profiles is not None:
+            head = _merged_profile_header(store.profile_header, self.profiles)
+            if store.profile_header is None and store.exchanges:
+                head["incomplete"] = INCOMPLETE_PROFILES
+            store.header["abstract_profiles"] = head
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         key = request_key(request.method, request.url)
@@ -320,7 +506,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
                 + b"</html>"
             )
         elif self.sanitize:
-            content = sanitize_body(content, ctype)
+            content = sanitize_body(content, ctype, profiles=self.profiles)
         self.store.add(Exchange(key=key, status=status, content_type=ctype, content=content))
         self.recorded.append(key)
         # the live run sees exactly what a replay will see (sanitised body, decoded once)
@@ -345,9 +531,14 @@ class RecordMissingTransport(RecordingTransport):
     ``--record-missing`` run fills (a full ``--record`` keeps it, so a replay fails the same way)."""
 
     def __init__(
-        self, store: FixtureStore, inner: httpx.AsyncBaseTransport | None = None, *, sanitize: bool = True
+        self,
+        store: FixtureStore,
+        inner: httpx.AsyncBaseTransport | None = None,
+        *,
+        sanitize: bool = True,
+        profiles: ProfileSpec | None = None,
     ) -> None:
-        super().__init__(store, inner, sanitize=sanitize)
+        super().__init__(store, inner, sanitize=sanitize, profiles=profiles)
         self.served: list[str] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:

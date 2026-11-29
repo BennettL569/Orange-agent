@@ -31,6 +31,7 @@ from orange_core.literature.identifiers import (
     normalize_openalex_id,
     normalize_orcid,
 )
+from orange_core.literature.terms import AbstractProfile
 from orange_core.shared_types import WorkRef
 
 __all__ = [
@@ -304,6 +305,11 @@ class Work(BaseModel):
     """Venue name (journal / proceedings / ``arXiv``); for OpenAlex the primary location's source."""
     type: WorkType | None = None
     abstract: str | None = None
+    abstract_profile: AbstractProfile | None = None
+    """What the local ordering may read of an abstract the record does not carry as text
+    (:mod:`~orange_core.literature.terms`): set only from a stored profile in a record, which no
+    literature service sends — Orange's sanitised eval fixtures carry one in place of each abstract. The
+    text, when present, always wins (:attr:`text_profile`)."""
     cited_by: int | None = None
     url: str | None = None
     """Landing page."""
@@ -345,6 +351,15 @@ class Work(BaseModel):
         if self.ids.key() is None:
             raise ValueError("a Work needs at least one identifier (doi, arxiv, openalex or dblp)")
         return self
+
+    @property
+    def text_profile(self) -> AbstractProfile | None:
+        """The abstract as the local ordering reads it: the profile of :attr:`abstract` when the record
+        carries the text (every term, keys = terms; built here, never stored), else the record's stored
+        :attr:`abstract_profile`, else ``None``."""
+        if self.abstract:
+            return AbstractProfile.from_text(self.abstract)
+        return self.abstract_profile
 
     def known_years(self) -> list[int]:
         """``years`` plus ``year``, ascending (what the citation gate compares a claimed year with)."""
@@ -445,7 +460,10 @@ def merge_works(works: Sequence[Work]) -> Work:
     cited = [w.cited_by for w in ordered if w.cited_by is not None]
     topics = list(dict.fromkeys(t for w in ordered for t in w.topics))
     seen = list(dict.fromkeys(s for w in works for s in w.sources_seen))
-    abstract = _first(w.abstract for w in ordered)
+    # the abstract (text, or a stored profile in its place) of the first record that has one: a replay
+    # of profiles picks the same record as the live run that saw the texts
+    carrier = next((w for w in ordered if w.abstract or w.abstract_profile is not None), None)
+    abstract = carrier.abstract if carrier is not None else None
     return Work(
         ids=ids,
         title=_first(w.title for w in ordered) or ordered[0].title,
@@ -458,6 +476,7 @@ def merge_works(works: Sequence[Work]) -> Work:
         venue=venue,
         type=_merged_type(ordered),
         abstract=abstract,
+        abstract_profile=carrier.abstract_profile if carrier is not None and not abstract else None,
         cited_by=max(cited) if cited else None,
         url=_first(w.url for w in ordered),
         oa_pdf_url=_first(w.oa_pdf_url for w in ordered),

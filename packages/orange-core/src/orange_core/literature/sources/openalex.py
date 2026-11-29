@@ -23,6 +23,7 @@ from orange_core.literature.identifiers import (
 )
 from orange_core.literature.model import Author, Work, WorkIds, WorkType, reconstruct_abstract
 from orange_core.literature.sources.base import SourceSearch
+from orange_core.literature.terms import PROFILE_FIELD, AbstractProfile
 
 __all__ = [
     "OPENALEX_BASE",
@@ -169,6 +170,7 @@ def work_from_openalex(record: Mapping[str, Any], *, retrieved_at: datetime | No
         venue=venue,
         type=_work_type(rec.get("type"), primary),
         abstract=reconstruct_abstract(rec.get("abstract_inverted_index")),
+        abstract_profile=AbstractProfile.from_payload(rec.get(PROFILE_FIELD)),
         cited_by=rec.get("cited_by_count") if isinstance(rec.get("cited_by_count"), int) else None,
         url=landing or (f"https://doi.org/{ids.doi}" if ids.doi else rec.get("id")),
         oa_pdf_url=_oa_pdf(rec, ids.arxiv),
