@@ -185,5 +185,7 @@
   "explore.activity.rescoring": "正在按当前评分规则重新评分 {points, plural, other {# 个研究点}}",
   "explore.activity.watching": "正在用新发表的论文检查 {points, plural, other {# 个已验证的研究点}}",
   "explore.finding.point_budget": "{pid}“{title}”已停止：这个研究点的预算已用完。运行“orange budget raise <金额> --point {pid}”增加预算后继续。",
-  "explore.finding.literature_collision": "{pid}“{title}”可能和新发表的论文撞车：“{work}”（{key}）。它已被标记为过期，请重新验证。"
+  "explore.finding.literature_collision": "{pid}“{title}”可能和新发表的论文撞车：“{work}”（{key}）。它已被标记为过期，请重新验证。",
+  "explore.activity.assessing_points": "正在评估 {points} 个研究点与目标期刊/会议的契合度",
+  "explore.finding.venue_assessed": "{pid}「{title}」对 {target} 的评估：{level, select, meets {达到要求} borderline {处于边缘} below {未达要求} other {超出范围}}。"
 }

@@ -12,7 +12,12 @@ Article types use one controlled vocabulary (:class:`ArticleType`); common spell
 it (``Research Article`` → ``research_article``, ``survey`` → ``review_article``).
 
 Facts carry provenance: ``field_provenance`` maps a field name (top-level, or dotted such as
-``systems.ccf``) to :class:`Provenance`. Expiry (§5.21): conference profiles 12 months, journal
+``systems.ccf`` or ``scope.topic_distribution``) to :class:`Provenance`.
+
+Auto-generated fields (§5.4 item 1, §5.21 "主题分布、示范论文 DOI，由定时任务自动生成"): ``openalex_id`` (the
+venue's OpenAlex *source*), ``scope.topic_distribution`` (:class:`TopicDistribution`, the OpenAlex topic shares of
+the last three complete years) and ``exemplars`` (DOIs only) are written by ``orange-venue-builder``
+(:mod:`orange_core.venues.builder`) from OpenAlex data; a human checks them in a PR like every other field. Expiry (§5.21): conference profiles 12 months, journal
 profiles 24 months, AI-policy fields 6 months after ``retrieved_at`` unless ``expires_at`` says
 otherwise; :func:`expired_fields` lists what is stale at a given time.
 """
@@ -52,6 +57,8 @@ __all__ = [
     "ReviewCriterion",
     "Scope",
     "SystemRank",
+    "TopicDistribution",
+    "TopicShare",
     "VenueProfile",
     "VenueType",
     "add_months",
@@ -64,6 +71,7 @@ __all__ = [
     "normalize_article_type",
     "normalize_issn",
     "normalize_language",
+    "normalize_source_id",
 ]
 
 #: Format version of venue profile files (plan §5.19). A file written for a newer format is refused
@@ -284,12 +292,81 @@ class SystemRank(_Model):
     retrieved_at: date | None = None
 
 
+_SOURCE_ID_RE = re.compile(r"^(?:https?://(?:api\.)?openalex\.org/(?:sources/)?|openalex:)?(s\d+)$", re.IGNORECASE)
+
+
+def normalize_source_id(value: str) -> str:
+    """Canonical OpenAlex source id (``S148709879``) from ``S148709879``, ``s148709879``,
+    ``https://openalex.org/S148709879`` or ``openalex:S148709879``; raises ``ValueError`` for anything else
+    (a work id ``W…``, another URL)."""
+    m = _SOURCE_ID_RE.match(str(value or "").strip())
+    if m is None:
+        raise ValueError(f"not an OpenAlex source id (S followed by digits): {value!r}")
+    return m.group(1).upper()
+
+
+#: At most this many topics are kept in a :class:`TopicDistribution`.
+MAX_DISTRIBUTION_TOPICS = 25
+
+
+class TopicShare(_Model):
+    """One OpenAlex topic of a venue's works: its share of all works of the window (0–1) and the count."""
+
+    id: str | None = None  # OpenAlex topic id (``T10173``)
+    name: str = Field(min_length=1)
+    share: float = Field(ge=0, le=1)
+    count: int = Field(ge=0)
+
+    @field_validator("id")
+    @classmethod
+    def _topic_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        text = str(v).strip().rsplit("/", 1)[-1].upper()
+        if not re.match(r"^T\d+$", text):
+            raise ValueError(f"not an OpenAlex topic id: {v!r}")
+        return text
+
+
+class TopicDistribution(_Model):
+    """Topic distribution of a venue (plan §5.4 item 1 "近 3 年的 OpenAlex 主题分布"): the primary topics of the
+    works the venue published in ``from_year``–``to_year``. ``works`` is every work of the window (works without a
+    primary topic included), so the shares of the listed topics add up to at most 1."""
+
+    source: str  # OpenAlex source id the counts are for
+    from_year: int = Field(ge=1900, le=2200)
+    to_year: int = Field(ge=1900, le=2200)
+    works: int = Field(ge=0)
+    topics: list[TopicShare] = Field(default_factory=list, max_length=MAX_DISTRIBUTION_TOPICS)
+    retrieved_at: date
+
+    @field_validator("source")
+    @classmethod
+    def _source(cls, v: str) -> str:
+        return normalize_source_id(v)
+
+    @field_validator("topics")
+    @classmethod
+    def _shares(cls, topics: list[TopicShare]) -> list[TopicShare]:
+        if sum(t.share for t in topics) > 1 + 1e-6:
+            raise ValueError("the topic shares add up to more than 1")
+        return sorted(topics, key=lambda t: (-t.share, t.name))
+
+    @model_validator(mode="after")
+    def _window(self) -> TopicDistribution:
+        if self.from_year > self.to_year:
+            raise ValueError(f"from_year {self.from_year} is after to_year {self.to_year}")
+        return self
+
+
 class Scope(_Model):
-    """Aims & scope: link to the original plus a short summary (never a bulk copy, §5.21)."""
+    """Aims & scope: link to the original plus a short summary (never a bulk copy, §5.21), hand-written
+    ``topics`` and, for a specific venue, the auto-generated ``topic_distribution``."""
 
     summary: LocalizedText
     url: str | None = None
     topics: list[str] = Field(default_factory=list)
+    topic_distribution: TopicDistribution | None = None
 
     @field_validator("url")
     @classmethod
@@ -408,6 +485,9 @@ class VenueProfile(_Model):
     discipline: Discipline = Discipline.GENERAL  # non-CS unless stated: higher confidence must be opted into
     issn: str | None = None
     eissn: str | None = None
+    openalex_id: str | None = None
+    """The venue's OpenAlex source id (``S148709879``): where its recent works, topic distribution and
+    exemplars come from (auto-generated fields, §5.21)."""
     publisher: str | None = None
     systems: dict[str, SystemRank] = Field(default_factory=dict)
     scope: Scope
@@ -447,6 +527,11 @@ class VenueProfile(_Model):
         if not _ID_RE.match(v):
             raise ValueError(f"profile id must look like 'tier/<slug>' or 'venue/<slug>', got {v!r}")
         return v
+
+    @field_validator("openalex_id")
+    @classmethod
+    def _source_id(cls, v: str | None) -> str | None:
+        return normalize_source_id(v) if v is not None else None
 
     @field_validator("issn", "eissn")
     @classmethod

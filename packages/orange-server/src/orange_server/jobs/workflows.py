@@ -1,4 +1,5 @@
-"""DBOS workflows of the background jobs: explore / verify / scan / analyze / write / review (plan D5,
+"""DBOS workflows of the background jobs: explore / verify / scan / analyze / write / review / rescore /
+assess (plan D5,
 §5.5, §5.11, §5.12; the ``write`` pipeline is ``orange_core.papers.writing.write_pipeline``, the
 ``review`` pipeline ``orange_core.papers.reviewing.review_pipeline``).
 
@@ -67,6 +68,7 @@ __all__ = [
     "WORKFLOWS",
     "WORKFLOW_NAMES",
     "analyze_workflow",
+    "assess_workflow",
     "clear_pipeline_overrides",
     "explore_workflow",
     "mark_orphaned",
@@ -98,6 +100,7 @@ PIPELINES: dict[str, tuple[str, str]] = {
     "write": ("write_pipeline", "WriteParams"),
     "review": ("review_pipeline", "ReviewParams"),
     "rescore": ("rescore_pipeline", "RescoreParams"),
+    "assess": ("assess_pipeline", "AssessParams"),
 }
 #: kind -> (pipeline module, params module) when not the explore engine's.
 PIPELINE_MODULES: dict[str, tuple[str, str]] = {
@@ -117,6 +120,9 @@ REASON_ORPHAN_ABANDONED = "jobs.orphan_abandoned"
 REASON_NONDETERMINISTIC = "jobs.nondeterministic"
 REASON_INTERNAL = "internal"
 MAX_EXPLORE_ROUNDS = 50
+#: ``assess``: at most this many explicit targets of at most this many characters.
+MAX_ASSESS_TARGETS = 20
+MAX_TARGET_CHARS = 200
 
 Pipeline = Callable[[Any, Any, Any], Awaitable[Any]]
 _overrides: dict[str, Pipeline] = {}
@@ -162,11 +168,11 @@ def job_kind_enum(kind: str) -> JobKind:
 def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]:
     """Validate request ``params`` for ``kind``; returns the JSON-safe params stored on the job.
 
-    Web aliases: verify ``ids`` -> ``point_ids``. Explore: ``max_rounds`` 1..50, ``hours`` > 0,
-    ``budget`` / ``gpu_hours`` >= 0."""
+    Web aliases: verify / rescore / assess ``ids`` -> ``point_ids``. Explore: ``max_rounds`` 1..50,
+    ``hours`` > 0, ``budget`` / ``gpu_hours`` >= 0. Assess: at least one point, at most 20 targets."""
     model = params_model(kind)
     raw = dict(params or {})
-    if kind in ("verify", "rescore") and "ids" in raw and "point_ids" not in raw:
+    if kind in ("verify", "rescore", "assess") and "ids" in raw and "point_ids" not in raw:
         raw["point_ids"] = raw.pop("ids")
     if kind in ("write", "review") and isinstance(raw.get("paper_id"), str):
         from orange_core.papers import normalize_paper_id
@@ -196,10 +202,16 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
             value = getattr(parsed, name, None)
             if value is not None and value < 0:
                 problems.append({"loc": name, "msg": "must not be negative"})
-    if kind in ("verify", "rescore") and not getattr(parsed, "point_ids", None):
+    if kind in ("verify", "rescore", "assess") and not getattr(parsed, "point_ids", None):
         problems.append({"loc": "point_ids", "msg": "at least one point is required"})
-    if kind == "rescore" and (getattr(parsed, "budget", None) or 0) < 0:
+    if kind in ("rescore", "assess") and (getattr(parsed, "budget", None) or 0) < 0:
         problems.append({"loc": "budget", "msg": "must not be negative"})
+    if kind == "assess":
+        targets = getattr(parsed, "targets", None) or []
+        if len(targets) > MAX_ASSESS_TARGETS:
+            problems.append({"loc": "targets", "msg": f"at most {MAX_ASSESS_TARGETS} targets"})
+        if any(not t.strip() or len(t) > MAX_TARGET_CHARS for t in targets):
+            problems.append({"loc": "targets", "msg": f"each target is 1 to {MAX_TARGET_CHARS} characters"})
     if problems:
         raise InvalidJobParams("invalid job parameters", details={"kind": kind, "errors": problems})
     return parsed.model_dump(mode="json", exclude={"job_id"}, exclude_none=True)
@@ -243,6 +255,11 @@ async def rescore_workflow(ws_id: str, ws_path: str, job_id: str, params_json: s
     return await run_job("rescore", ws_id, ws_path, job_id, params_json)
 
 
+@DBOS.workflow(name=WORKFLOW_NAMES["assess"], max_recovery_attempts=None)
+async def assess_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
+    return await run_job("assess", ws_id, ws_path, job_id, params_json)
+
+
 WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "explore": explore_workflow,
     "verify": verify_workflow,
@@ -251,6 +268,7 @@ WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "write": write_workflow,
     "review": review_workflow,
     "rescore": rescore_workflow,
+    "assess": assess_workflow,
 }
 
 

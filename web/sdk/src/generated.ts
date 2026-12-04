@@ -1954,6 +1954,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points:assess": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assess Points
+         * @description Assess points against venues in one background job (plan D11a option C, §5.4): the judge panel plus
+         *     the ``venue_assessor`` models, one verdict per point and target (verdicts only: no status change). With
+         *     ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and each point's targets.
+         */
+        post: operations["assess_points_api_workspaces__ws__points_assess_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/orphaned": {
         parameters: {
             query?: never;
@@ -2172,6 +2194,37 @@ export interface components {
             option_index?: number | null;
             /** Revision */
             revision?: number | null;
+        };
+        /** AssessRequest */
+        AssessRequest: {
+            /**
+             * Ids
+             * @description Points to assess
+             */
+            ids: string[];
+            /**
+             * Targets
+             * @description Venue / tier profile ids (short names such as 'neurips' allowed); omitted: each point's primary venue, its own venue, then the configured targets
+             */
+            targets?: string[] | null;
+            /**
+             * Budget
+             * @description Job budget (display currency)
+             */
+            budget?: number | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
+            /**
+             * Dry Run
+             * @description Only return the points, the skipped ones and the targets
+             * @default false
+             */
+            dry_run?: boolean;
         };
         /** AttachRequest */
         AttachRequest: {
@@ -2823,7 +2876,7 @@ export interface components {
         StartJobRequest: {
             /**
              * Kind
-             * @description explore | verify | scan | analyze | write | review | rescore
+             * @description explore | verify | scan | analyze | write | review | rescore | assess
              */
             kind: string;
             /** Params */
@@ -7054,6 +7107,42 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["RescoreRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assess_points_api_workspaces__ws__points_assess_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssessRequest"];
             };
         };
         responses: {

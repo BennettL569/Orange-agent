@@ -924,6 +924,7 @@ def test_point_verify_queues_while_an_exploration_runs(server: FakeServer, lang:
 @pytest.mark.parametrize("lang", LOCALES)
 def test_point_select_confirms_direction(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
+    server.json("GET", server.wpath("/venues"), {"profiles": [], "targets": [], "problems": []})  # no profile: as typed
     route = server.json("POST", server.wpath("/points/P0007/select"), {**POINT, "status": "selected"})
     result = run_cli(["point", "select", "P0007", "--venue", "neurips", "--lang", lang], input="y\n")
     assert result.exit_code == 0, result.output

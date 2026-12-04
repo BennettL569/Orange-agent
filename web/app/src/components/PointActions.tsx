@@ -60,9 +60,13 @@ export function PointActions({
     mutation.mutate(
       { point, action, extra, ...(depth ? { depth } : {}) },
       {
-        onSuccess: () => {
+        onSuccess: (updated) => {
           setDialog(null);
           toast.push({ kind: 'success', message: t(`web.points.action_done.${action}`, { id: point.id }) });
+          // after a select the server may start the fine assessment against the primary venue (plan D11a)
+          const fine = action === 'select' ? updated?.fine_assessment : null;
+          if (fine?.planned) toast.push({ kind: 'info', message: t('web.points.fine_assessment.planned', { id: point.id }) });
+          else if (fine?.reason === 'venue_not_found') toast.push({ kind: 'info', message: t('web.points.fine_assessment.venue_not_found') });
           if (action === 'purge') onPurged?.();
         },
         onError: (err) => {

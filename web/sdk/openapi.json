@@ -6723,6 +6723,59 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points:assess": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Assess Points",
+        "description": "Assess points against venues in one background job (plan D11a option C, §5.4): the judge panel plus\nthe ``venue_assessor`` models, one verdict per point and target (verdicts only: no status change). With\n``dry_run`` nothing starts: 200 with the points, those skipped (and why) and each point's targets.",
+        "operationId": "assess_points_api_workspaces__ws__points_assess_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/orphaned": {
       "get": {
         "tags": [
@@ -7252,6 +7305,88 @@
         },
         "type": "object",
         "title": "AnswerRequest"
+      },
+      "AssessRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Ids",
+            "description": "Points to assess"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targets",
+            "description": "Venue / tier profile ids (short names such as 'neurips' allowed); omitted: each point's primary venue, its own venue, then the configured targets"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Only return the points, the skipped ones and the targets",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "AssessRequest"
       },
       "AttachRequest": {
         "properties": {
@@ -9000,7 +9135,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze | write | review | rescore"
+            "description": "explore | verify | scan | analyze | write | review | rescore | assess"
           },
           "params": {
             "additionalProperties": true,

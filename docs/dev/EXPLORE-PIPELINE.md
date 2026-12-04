@@ -149,6 +149,11 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target, plan
   §5.4) is met. **deep** assesses every target. Verdicts are recorded with
   `PointService.record_venue_verdicts`; the conclusion comes from `points.scoring.build_conclusion`.
+  A venue the user gave with the point (`user_inputs.venue`) that has a profile and is not a configured
+  target is assessed first, as a primary target (step `<tag>:user_venue`; settings key
+  `assess_user_venue`, absent in runs recorded before it existed, which keep their step sequence).
+  Each assessment computes the scope similarity first (`venues.similarity`, no step of its own: it runs
+  inside the `<tag>:venue:<j>` step and is part of its recorded result).
 * **User-added points**: if hypothesis/method are empty, a `explorer/complete_card` step drafts
   them; missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after
@@ -174,6 +179,17 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   judges such a point afresh.
   The estimate (`explore/rescore.py`) uses the median ledger cost per role of this project (catalog
   prices for a typical call otherwise; `basis` says which) times the calls per point.
+* **Fine assessment** (`assess_pipeline`, job kind `assess`, helpers `explore/assess_job.py`; plan D11a
+  option C): for verified / below_bar / inconclusive / selected / in-progress / completed points with
+  current-rubric scores. Steps: `assess:settings`, `assess:panel` (the judge panel, `[]` when unrouted),
+  then per point `a<k>:control`, `a<k>:<pid>:load` (re-checks the status, resolves the targets: the named
+  ones, else primary venue → the point's own venue → configured targets), and per target
+  `a<k>:<pid>:venue:<j>` (the panel's models join the `venue_assessor` models) and
+  `a<k>:<pid>:record:<j>`. Verdicts only: no status, score or conclusion changes. A point's own budget
+  stops only that point (`budget` for its remaining targets, a `point_budget` finding); a job or project
+  budget pauses the job. Outcomes per point and target: a level, `skipped:<reason>`, `failed:<error>`,
+  `budget`. Started by `POST …/points:assess`, `orange point assess`, the web, and the server's
+  `AutoAssessor` after a select (`trigger: "selected"`).
 
 ## 4. Questions & waiting
 

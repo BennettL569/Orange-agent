@@ -1378,6 +1378,33 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       emit('point.score_reviewed', p.id, { dimension: dim, value, previous_value: score.value }, WEB_USER);
       return json(detail(p));
     }
+    if (sub === '/points:assess' && method === 'POST') {
+      // routes/jobs.py assess_points: verified-or-later points with current scores; targets per point
+      const b = (body ?? {}) as { ids?: string[]; targets?: string[]; dry_run?: boolean };
+      const profileIds = new Set(state.venues.profiles.map((x) => x.id));
+      const unknown = (b.targets ?? []).filter((x) => !profileIds.has(x));
+      if (unknown.length > 0) return error(404, 'venues.not_found', `No venue profile matches '${unknown[0]}'.`, { target: unknown[0], unknown });
+      const assessable = ['verified', 'below_bar', 'inconclusive', 'selected', 'in_progress', 'completed'];
+      const skipped: Record<string, string> = {};
+      const ids: string[] = [];
+      const perPoint: Record<string, string[]> = {};
+      for (const id of b.ids ?? []) {
+        const p = state.points.find((x) => x.id === id);
+        if (!p) skipped[id] = 'not_found';
+        else if (p.status === 'archived' || p.status === 'rejected') skipped[id] = p.status;
+        else if (p.status === 'queued' || p.status === 'verifying') skipped[id] = 'verifying';
+        else if (!assessable.includes(p.status)) skipped[id] = 'not_verified';
+        else if (p.legacy_scores) skipped[id] = 'legacy_scores';
+        else {
+          ids.push(id);
+          const defaults = [p.primary_venue, ...targets().map((x) => x.id)].filter((x): x is string => !!x && profileIds.has(x));
+          perPoint[id] = b.targets?.length ? [...b.targets] : [...new Set(defaults)];
+        }
+      }
+      if (b.dry_run) return json({ point_ids: ids, skipped, targets: perPoint });
+      if (ids.length === 0) return error(422, 'points.nothing_to_assess', 'There is no research point to assess.', { skipped });
+      return json(newJob('assess', { point_ids: ids, ...(b.targets?.length ? { targets: b.targets } : {}), trigger: 'user' }), 202);
+    }
     if (sub === '/points:rescore' && method === 'POST') {
       const b = (body ?? {}) as { ids?: string[]; dry_run?: boolean };
       const wanted = b.ids ?? state.points.filter((x) => x.legacy_scores).map((x) => x.id);
@@ -1412,7 +1439,19 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         });
       }
       const failed = pointAction(p, m[2] as PointAction, b);
-      return failed ?? json(detail(p));
+      if (failed) return failed;
+      if (m[2] === 'select') {
+        // routes/points.py: the answer says whether the fine assessment starts (plan D11a)
+        const known = state.venues.profiles.some((x) => x.id === p.primary_venue);
+        const on = (state.config.venues as { assess_on_select?: boolean } | undefined)?.assess_on_select ?? true;
+        const fine = !on
+          ? { target: known ? p.primary_venue : null, planned: false, reason: 'disabled' }
+          : known
+            ? { target: p.primary_venue, planned: true, reason: null }
+            : { target: null, planned: false, reason: 'venue_not_found' };
+        return json({ ...detail(p), fine_assessment: fine });
+      }
+      return json(detail(p));
     }
 
     if (sub === '/points:verify' && method === 'POST') {

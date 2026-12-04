@@ -29,6 +29,12 @@ low. Every verdict is capped at the profile's ``default_confidence`` (only the M
 allow ``medium``); non-CS profiles and Chinese-language journals are always ``low`` (§5.4 item 5);
 stale profile data caps at ``medium``.
 
+Scope similarity (§5.4 item 2.1): the caller may pass the embedding similarity between the point and the
+venue's recently accepted papers (:class:`~orange_core.venues.similarity.ScopeSimilarity`, or a bare 0–1
+float); it is shown to the scope judge, averaged into ``scope_match`` and kept in the record with its basis.
+A profile's auto-generated topic distribution (``scope.topic_distribution``) is shown to the judge as the
+venue's typical topics, with shares.
+
 Ranks and evaluation basis (plan D9): ``ranks`` (imported rank records of the target, see
 :func:`orange_core.venues.ranks.ranks_for_profile`) and ``systems`` (the project's ``[venues] systems``)
 are added to the tier note both prompts show; without them the prompts are unchanged.
@@ -93,6 +99,7 @@ from orange_core.venues.schema import (
     normalize_article_type,
     normalize_language,
 )
+from orange_core.venues.similarity import ScopeSimilarity
 
 __all__ = [
     "REVIEWER_STANCES",
@@ -908,6 +915,7 @@ def _judgment_record(
     *,
     scope: ScopeMatchOutput,
     similarity: float | None,
+    similarity_basis: ScopeSimilarity | None,
     reviews: Sequence[JudgeReview],
     caps: Sequence[str],
     gap_items: Sequence[ThresholdGap],
@@ -961,6 +969,9 @@ def _judgment_record(
             concerns=_clip_items(scope.concerns),
             rationale=_clip(scope.rationale),
             similarity=similarity,
+            similarity_works=similarity_basis.works if similarity_basis is not None else None,
+            similarity_model=similarity_basis.model if similarity_basis is not None else None,
+            similarity_window=similarity_basis.window_label() if similarity_basis is not None else None,
         ),
         judges=judges,
         caps=list(caps),
@@ -980,6 +991,45 @@ def _judgment_record(
         ranks=[*own, *imported],
         systems=list(systems),
     )
+
+
+def _similarity_note(value: float | None, basis: ScopeSimilarity | None) -> str:
+    """The scope prompt's line about the embedding similarity (English: prompts are English)."""
+    if value is None:
+        return "No embedding similarity to recently accepted papers is available."
+    if basis is None:
+        return f"Embedding similarity to recently accepted papers: {value:.2f} (0 = unrelated, 1 = identical)."
+    if basis.basis == "exemplars":
+        what = f"{basis.works} exemplar papers of this venue"
+    else:
+        what = f"{basis.works} recently accepted papers of this venue"
+        if basis.window_from is not None and basis.window_to is not None:
+            what += f" (published {basis.window_from.isoformat()} to {basis.window_to.isoformat()})"
+    return (
+        f"Embedding similarity to {what}: {value:.2f} (0 = unrelated; 1 = as close as the venue's own "
+        "papers are to each other)."
+    )
+
+
+#: Topics of the auto-generated distribution shown to the scope judge.
+SCOPE_DISTRIBUTION_TOPICS = 10
+
+
+def scope_topics_text(profile: VenueProfile) -> str:
+    """The venue's typical topics for the scope prompt: the top topics of its auto-generated OpenAlex
+    distribution with their shares (and window), then hand-written topics not among them."""
+    topics = list(profile.scope.topics)
+    dist = profile.scope.topic_distribution
+    if dist is None or not dist.topics:
+        return ", ".join(topics) or "not listed"
+    top = dist.topics[:SCOPE_DISTRIBUTION_TOPICS]
+    names = {t.name.casefold() for t in top}
+    shares = ", ".join(f"{t.name} ({t.share * 100:.0f}%)" for t in top)
+    text = f"{shares} [share of the venue's {dist.works} works {dist.from_year}–{dist.to_year}, OpenAlex]"
+    extra = [x for x in topics if x.casefold() not in names]
+    if extra:
+        text += "; also: " + ", ".join(extra)
+    return text
 
 
 def _criteria_text(profile: VenueProfile) -> str:
@@ -1103,7 +1153,7 @@ async def assess_point_detailed(
     attribution: CallAttribution,
     judges: int | None = None,
     prompts: PromptRegistry | None = None,
-    scope_similarity: float | None = None,
+    scope_similarity: float | ScopeSimilarity | None = None,
     paper_language: str | None = None,
     article_type: str | None = None,
     now: datetime | None = None,
@@ -1114,8 +1164,9 @@ async def assess_point_detailed(
 
     ``judges``: number of simulated reviewers (default: one per model returned by ``router_fn``).
     ``scope_similarity``: optional 0–1 embedding similarity between the point and recent accepted
-    papers, computed by the caller; it is shown to the scope judge and averaged into ``scope_match``
-    (NaN / infinite values are ignored).
+    papers, computed by the caller (:func:`~orange_core.venues.similarity.venue_scope_similarity`, or a bare
+    float); it is shown to the scope judge and averaged into ``scope_match`` (NaN / infinite values are
+    ignored). A :class:`~orange_core.venues.similarity.ScopeSimilarity` also records its basis.
     ``paper_language`` / ``article_type`` override the point's own values for the feasibility check.
     ``ranks``: imported rank records of the target (:func:`~orange_core.venues.ranks.ranks_for_profile`);
     ``systems``: the project's evaluation basis. Both are shown to the judges and kept in the record.
@@ -1125,8 +1176,12 @@ async def assess_point_detailed(
     from orange_core.i18n import get_locale, normalize_locale
 
     loc = normalize_locale(locale or get_locale())
+    similarity_basis = scope_similarity if isinstance(scope_similarity, ScopeSimilarity) else None
+    if similarity_basis is not None:
+        scope_similarity = similarity_basis.value
     if scope_similarity is not None and not math.isfinite(scope_similarity):
         scope_similarity = None
+        similarity_basis = None
     point = coerce_point(point_like)
     registry = prompts or PromptRegistry()
     attribution = _attribution(attribution)
@@ -1156,18 +1211,14 @@ async def assess_point_detailed(
     user_prompt = _point_block(point)
 
     # 2. scope match
-    similarity_note = (
-        f"Embedding similarity to recently accepted papers: {scope_similarity:.2f} (0 = unrelated, 1 = identical)."
-        if scope_similarity is not None
-        else "No embedding similarity to recently accepted papers is available."
-    )
+    similarity_note = _similarity_note(scope_similarity, similarity_basis)
     scope_prompt = registry.render(
         SCOPE_PROMPT_ID,
         venue_name=profile.name.en,
         venue_type=profile.venue_type.value,
         tier_note=tier_note,
         scope_summary=profile.scope.summary.en,
-        scope_topics=", ".join(profile.scope.topics) or "not listed",
+        scope_topics=scope_topics_text(profile),
         scope_url=profile.scope.url or "not available",
         similarity_note=similarity_note,
     )
@@ -1350,6 +1401,7 @@ async def assess_point_detailed(
         record=_judgment_record(
             scope=scope,
             similarity=scope_similarity,
+            similarity_basis=similarity_basis,
             reviews=reviews,
             caps=caps,
             gap_items=gap_items,

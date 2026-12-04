@@ -107,9 +107,11 @@ class JobHost:
         self.starting: set[tuple[str, str]] = set()
         self.reconciled: set[str] = set()
         self.background: set[asyncio.Task[Any]] = set()
+        from orange_server.jobs.auto_assess import AutoAssessor
         from orange_server.jobs.auto_verify import AutoVerifier
 
         self.auto_verifier = AutoVerifier(self)
+        self.auto_assessor = AutoAssessor(self)
 
     # --- settings -------------------------------------------------------------------------------
     @property
@@ -334,9 +336,9 @@ class JobHost:
     # --- workspace subscriptions ----------------------------------------------------------------
     def watch_workspace(self, workspace: Any) -> None:
         """Deliver answers for every ``question.answered`` event of ``workspace`` (any writer:
-        REST route, chat tool, CLI through the server), and start the verification of points queued by
-        ``[points] verify_mode = "auto"`` (:mod:`orange_server.jobs.auto_verify`). Safe to call
-        repeatedly."""
+        REST route, chat tool, CLI through the server), start the verification of points queued by
+        ``[points] verify_mode = "auto"`` (:mod:`orange_server.jobs.auto_verify`) and the fine assessment
+        of selected points (:mod:`orange_server.jobs.auto_assess`). Safe to call repeatedly."""
         key = id(workspace)
         with self._watch_lock:
             if key in self._watched:
@@ -348,6 +350,10 @@ class JobHost:
                     self.auto_verifier.on_events(ws_id, events)
                 except Exception:  # never break the commit that notified us
                     log.exception("automatic verification of %s failed", ws_id)
+                try:
+                    self.auto_assessor.on_events(ws_id, events)
+                except Exception:  # never break the commit that notified us
+                    log.exception("fine assessment of %s failed", ws_id)
                 for event in events:
                     if event.type != "question.answered" or not event.subject:
                         continue

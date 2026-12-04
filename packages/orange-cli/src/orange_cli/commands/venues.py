@@ -361,6 +361,32 @@ def _detail_rows(detail: Any, locale: str) -> list[tuple[str, Any]]:
     rows.append((msg("cli.venue.show.scope"), Text(scope.summary.get(locale))))
     if scope.topics:
         rows.append((msg("cli.venue.show.topics"), Text(", ".join(scope.topics))))
+    dist = getattr(scope, "topic_distribution", None)
+    if dist is not None and dist.topics:
+        shares = ", ".join(
+            f"{t.name} {msg('common.percent', value=t.share)}" for t in dist.topics[:8]
+        )
+        rows.append(
+            (
+                msg("cli.venue.show.topic_distribution"),
+                Text(
+                    msg(
+                        "cli.venue.show.topic_distribution_value",
+                        topics=shares,
+                        works=dist.works,
+                        start=dist.from_year,
+                        end=dist.to_year,
+                        date=dist.retrieved_at.isoformat(),
+                    )
+                ),
+            )
+        )
+    if getattr(detail, "exemplars", None):
+        rows.append(
+            (msg("cli.venue.show.exemplars"), Text("\n".join(f"https://doi.org/{d}" for d in detail.exemplars)))
+        )
+    if getattr(detail, "openalex_id", None):
+        rows.append((msg("cli.venue.show.openalex_id"), Text(f"{detail.openalex_id} (https://openalex.org/{detail.openalex_id})")))
     if scope.url:
         rows.append((msg("cli.venue.show.url"), Text(scope.url)))
     if detail.article_types:

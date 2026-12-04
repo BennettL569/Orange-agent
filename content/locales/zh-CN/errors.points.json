@@ -10,5 +10,6 @@
   "errors.point.upgrade_experiment_missing": "推理验证必须写明升级为实验验证所需要做的最小实验。",
   "errors.point.score_review_refused": "这个分数不能复核。",
   "errors.point.purge_not_confirmed": "彻底删除研究点后无法恢复，请明确确认。",
-  "errors.points.nothing_to_rescore": "没有可以重新评分的研究点：只有已评分、未归档、也不在验证中的研究点才能重新评分。"
+  "errors.points.nothing_to_rescore": "没有可以重新评分的研究点：只有已评分、未归档、也不在验证中的研究点才能重新评分。",
+  "errors.points.nothing_to_assess": "没有可评估的研究点：研究点须先完成验证（验证中、已归档或已否决的不行），旧评分标准下的评分须先重新评分。"
 }

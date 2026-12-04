@@ -487,6 +487,27 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
           ))}
         </select>
       </Field>
+      <label className="mt-3 flex items-start gap-2 text-sm" data-testid="assess-on-select">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={config.data.venues?.assess_on_select ?? true}
+          disabled={patch.isPending}
+          onChange={(e) =>
+            patch.mutate(
+              { venues: { assess_on_select: e.target.checked } },
+              {
+                onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
+                onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+              },
+            )
+          }
+        />
+        <span>
+          {t('web.settings.venues.assess_on_select')}
+          <span className="muted block text-xs">{t('web.settings.venues.assess_on_select_hint')}</span>
+        </span>
+      </label>
     </Section>
   );
 }

@@ -469,6 +469,28 @@ orange venue target remove tier/sci-q2-ml-datasci-journal
 保存规则：一个研究点只要在**任一**目标上达到 `venues.save_threshold`（默认 `borderline`，即“接近”）就会保留。
 否则状态为“未达任何目标”（below_bar），并附上每个目标的差距清单。
 
+**两步式期刊/会议评估。** 验证时，Orange 用 `venue_assessor` 模型对你的目标做一次快速评估（你用
+`orange point add --venue` 给出的期刊/会议会最先评估）。更细致的**精评估**由整个评审团扮演该期刊/会议的模拟审稿人。
+你选定一个点后它会自动开始（针对你确认的主目标，前提是 Orange 有它的画像；可用
+`orange config set venues.assess_on_select false` 关闭），也可以随时手动发起：
+
+```sh
+orange point assess P0007 --venue jcp                # 一个点，一个期刊/会议
+orange point assess 7,8 --venue neurips --venue iclr --budget 2
+orange point assess P0007                            # 依次用：主目标、添加时给的期刊/会议、项目配置的目标
+```
+
+它会先列出计划并询问（`--yes` 跳过询问）；每个期刊/会议的费用是一次范围检查，加上每位评审各一次模拟审稿，
+计入该点的预算。结论显示在 `orange point show`、`venue-fit.md` 和网页的期刊/会议矩阵里；点的其他内容不会改变。
+
+**范围相似度。** 配置了嵌入模型（4.5）时，范围检查还会把研究点和该期刊/会议近三年发表的最多 50 篇论文
+（来自 OpenAlex）做比较：1 表示“和该刊自己的论文彼此之间一样接近”，0 表示无关。判断记录会写明比较了多少篇、
+哪几年、用的哪个嵌入模型。没有嵌入模型时不做比较，也不发送任何内容。
+
+**具体期刊/会议的画像。** `orange venue show venue/jcp` 会在画像有这些数据时列出该刊近三年的主题及占比，
+以及五篇代表性论文（来自 OpenAlex）。维护者用 `orange-venue-builder` 起草和刷新画像（见 `docs/dev/VENUES.md` 第 7 节）；
+它找到的每个值都带来源，合入前必须有人核对。你自己的画像放在 `~/.orange/venues/`。
+
 ### 5.1 评价依据与分级名单
 
 你所在单位通常按一两个体系评价论文（CCF、JCR、中科院分区、SJR、本校名单等）。把它们设为项目的
@@ -617,6 +639,7 @@ orange point verify P0007 P0008            # 可以一次验证多个
 orange point verify P0007 --depth deep     # 深度验证（多一个模型家族复核，并评估所有目标）
 orange point pin P0007                     # 置顶：验证时优先
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # 选定要做的点，同时确认方向和主目标
+orange point assess P0007 --venue jcp     # 由整个评审团做精评估（见第 5 节）
 orange point archive P0009 --reason "和组里的另一个项目重复"
 orange point restore P0009
 ```
@@ -811,6 +834,7 @@ orange config set --app locale.ui_locale zh-CN
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
 | `venues.save_threshold` | `borderline` 或 `meets` |
+| `venues.assess_on_select` | `true`（默认）/ `false`：选定研究点时，是否自动针对主目标开始精评估（第 5 节） |
 | `venues.systems` | 评价依据：你所在单位采用的评价体系（JSON 列表，如 `["ccf", "jcr"]`，见 5.1） |
 | `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容。设为 `full` 时，新颖性检查还会把卡片的标题、问题和方法发给 OpenAlex 做语义检索 |
 | `literature.query_expansion` | `true`（默认）/ `false`：是否让 `literature_scout` 为你添加的研究点建议检索关键词 |

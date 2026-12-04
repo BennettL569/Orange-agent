@@ -26,6 +26,7 @@ import {
   StatusBadge,
 } from '../components/domain';
 import { PaperStatusBadge } from '../components/domain';
+import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
 import { RescoreDialog } from '../components/RescoreDialog';
@@ -425,6 +426,9 @@ const PRIORITY_ORDER = { primary: 0, secondary: 1, fallback: 2 } as const;
  * One row per configured target (with its 0–100 composite under that target's own weights, plan
  * §5.3.1) and per assessed target; a target not assessed yet shows its score only.
  */
+/** Statuses a venue assessment accepts (`explore/assess_job.py` ASSESSABLE_STATUSES). */
+const ASSESSABLE: ReadonlySet<string> = new Set(['verified', 'below_bar', 'inconclusive', 'selected', 'in_progress', 'completed']);
+
 function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
   const { t, label, tryT, formatNumber, formatScore } = useT();
   const venueName = useVenueName(ws);
@@ -447,8 +451,20 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
   // the verdict's expired fields; else the target profile's current ones (§5.21)
   const staleOf = (f: VenueFit) =>
     f.stale_fields && f.stale_fields.length > 0 ? f.stale_fields : (targets.find((x) => x.id === f.target_id)?.stale_fields ?? []);
+  const [assessing, setAssessing] = useState(false);
+  const canAssess = ASSESSABLE.has(point.status) && !point.legacy_scores && Object.keys(point.scores).length > 0;
   return (
-    <Section title={t('web.point.section.venues')}>
+    <Section
+      title={t('web.point.section.venues')}
+      actions={
+        canAssess ? (
+          <button type="button" className="btn btn-sm" onClick={() => setAssessing(true)} data-testid="assess-venues">
+            {t('web.points.assess.button')}
+          </button>
+        ) : undefined
+      }
+    >
+      {assessing && <AssessVenuesDialog ws={ws} ids={[point.id]} onClose={() => setAssessing(false)} />}
       {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
       {showTable && (
         <div className="overflow-x-auto">
@@ -581,11 +597,16 @@ function JudgmentRecordView({ record }: { record: NonNullable<VenueFit['record']
   if (record.scope) {
     const verdict = label(`venues.record.scope_verdict.${record.scope.verdict}`);
     lines.push({ key: 'scope', text: label('venues.record.scope', { fit: record.scope.fit, verdict }) });
-    if (typeof record.scope.similarity === 'number')
-      lines.push({
-        key: 'similarity',
-        text: label('venues.record.similarity', { value: formatNumber(record.scope.similarity, { maximumFractionDigits: 2 }) }),
-      });
+    if (typeof record.scope.similarity === 'number') {
+      const value = formatNumber(record.scope.similarity, { maximumFractionDigits: 2 });
+      const { similarity_works: works, similarity_model: model, similarity_window: window } = record.scope;
+      const [start, end] = window && window !== 'exemplars' ? window.split('..') : [];
+      let text = label('venues.record.similarity', { value });
+      // the basis (how many papers, which years, which embedding model) when the verdict recorded it
+      if (works && model && window === 'exemplars') text = label('venues.record.similarity_exemplars', { works, model, value });
+      else if (works && model && start && end) text = label('venues.record.similarity_basis', { works, start, end, model, value });
+      lines.push({ key: 'similarity', text });
+    }
   }
   if (record.review_skipped) lines.push({ key: 'skipped', text: label('venues.record.skipped') });
   if (record.caps.length > 0)

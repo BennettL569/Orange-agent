@@ -19,6 +19,7 @@ Signatures (all pipelines are ``async`` and return a JSON-safe result model):
     explore_pipeline(ctx: JobContext, services: ExploreServices, params: ExploreParams) -> ExploreResult
     verify_pipeline(ctx: JobContext, services: ExploreServices, params: VerifyParams) -> VerifyResult
     rescore_pipeline(ctx: JobContext, services: ExploreServices, params: RescoreParams) -> RescoreResult
+    assess_pipeline(ctx: JobContext, services: ExploreServices, params: AssessParams) -> AssessResult
     scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult
     analyze_direction_pipeline(ctx: JobContext, services: ExploreServices, params: AnalyzeParams) -> AnalyzeResult
 
@@ -40,7 +41,7 @@ Signatures (all pipelines are ``async`` and return a JSON-safe result model):
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -77,6 +78,21 @@ class RescoreParams(BaseModel):
     budget: float | None = None
 
 
+class AssessParams(BaseModel):
+    """Venue assessment of points (plan D11a option C, §5.4 items 2–3): every judge of the panel plus the
+    ``venue_assessor`` models assess each point against ``targets`` (``None`` → the point's primary venue,
+    its own venue, then the configured targets). Records verdicts only: no status, save-rule or ``stale``
+    change. ``trigger`` ``selected``: the fine assessment started after the point was selected.
+    ``budget`` (display currency) caps the job; ``None`` → no job cap."""
+
+    job_id: str
+    point_ids: list[str]
+    targets: list[str] | None = None
+    budget: float | None = None
+    trigger: Literal["user", "selected"] = "user"
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
+
+
 class ScanParams(BaseModel):
     job_id: str
     models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
@@ -107,6 +123,11 @@ class VerifyResult(PipelineResult):
 
 class RescoreResult(PipelineResult):
     outcomes: dict[str, str] = Field(default_factory=dict)  # point id -> rescored | skipped | error | ...
+
+
+class AssessResult(PipelineResult):
+    outcomes: dict[str, dict[str, str]] = Field(default_factory=dict)
+    """Point id → target id → verdict level, ``failed:<code>``, ``skipped:<reason>`` or ``budget``."""
 
 
 class ScanResult(PipelineResult):

@@ -314,6 +314,16 @@ export function normalizePoint(input: unknown): ResearchPoint {
     composites: composites(raw.composites),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+    // only the `select` answer carries it (whether the fine assessment starts, plan D11a)
+    ...(isObj(raw.fine_assessment)
+      ? {
+          fine_assessment: {
+            target: strOrNull(raw.fine_assessment.target),
+            planned: bool(raw.fine_assessment.planned),
+            reason: strOrNull(raw.fine_assessment.reason),
+          },
+        }
+      : {}),
   };
 }
 

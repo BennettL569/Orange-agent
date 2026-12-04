@@ -12,6 +12,10 @@
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - only while flagged
   ``stale``, else ``details.reason = not_stale``); a point already queued or verifying is returned
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
+  ``select`` also answers ``fine_assessment: {target, planned, reason}`` (plan D11a option C): ``planned``
+  → the job host starts an ``assess`` job against the primary venue's profile in the background; else
+  ``reason`` = ``disabled`` / ``no_primary_venue`` / ``venue_not_found`` / ``up_to_date`` /
+  ``already_running`` / ``unavailable`` (no job host).
 * ``POST …/points/{pid}/{start_work|advance_stage|complete}`` — the work stages after ``selected``
   (plan §5.2): ``advance_stage`` takes ``stage`` (``planning … reviewing``); going back to an earlier
   stage needs a ``reason`` (409 ``point.invalid_transition``, ``details.reason =
@@ -30,6 +34,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
@@ -45,6 +50,7 @@ from orange_server.routes import ActorDep, WorkspaceDep, items
 from orange_server.workspaces import OpenWorkspace
 
 router = APIRouter(tags=["points"])
+log = logging.getLogger(__name__)
 
 POINT_ACTIONS = (
     "verify",
@@ -264,6 +270,21 @@ def _resume(ow: OpenWorkspace, pid: str, rev: int | None, actor: Any) -> Researc
     return _guarded(ow, pid, rev, run)
 
 
+def _fine_assessment(ow: Any, pid: str) -> dict[str, Any]:
+    """What happens after the select (the ``AutoAssessor`` decides the same way when the event arrives)."""
+    from orange_server.jobs.auto_assess import fine_assessment_for
+    from orange_server.jobs.host import get_host
+
+    try:
+        plan = fine_assessment_for(ow, pid)
+    except Exception as exc:  # the select happened; the answer must not fail because of this
+        log.warning("cannot plan the fine assessment of %s: %s", pid, exc)
+        return {"target": None, "planned": False, "reason": "unavailable"}
+    if plan.planned and (get_host() is None or getattr(ow, "jobs", None) is None):
+        return {"target": plan.target, "planned": False, "reason": "unavailable"}
+    return plan.as_json()
+
+
 @router.post("/workspaces/{ws}/points/{pid}/{action}", response_model=None)
 def point_action(
     ow: WorkspaceDep,
@@ -290,7 +311,7 @@ def point_action(
             primary_venue=body.primary_venue,
         )
         assert selected is not None
-        point = selected
+        return {**point_detail(ow, selected), "fine_assessment": _fine_assessment(ow, pid)}
     elif action in ("start_work", "advance_stage", "complete"):
         moved = svc.transition(
             pid, Action(action), expected_revision=rev, actor=actor, reason=body.reason, stage=body.stage
