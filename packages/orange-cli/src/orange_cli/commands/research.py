@@ -48,6 +48,23 @@ class Depth(StrEnum):
     deep = "deep"
 
 
+class WorkStage(StrEnum):
+    planning = "planning"
+    experimenting = "experimenting"
+    analyzing = "analyzing"
+    writing = "writing"
+    reviewing = "reviewing"
+
+
+class ScoreDimension(StrEnum):
+    N = "N"
+    S = "S"
+    F = "F"
+    V = "V"
+    C = "C"
+    E = "E"
+
+
 class Origin(StrEnum):
     agent = "agent"
     user = "user"
@@ -700,7 +717,10 @@ def point_add(
                 style="green",
             )
         )
-        state.text(msg("cli.point.added_hint"), style="dim")
+        if point.get("status") == "queued":  # [points] verify_mode = "auto": a job verifies it now
+            state.text(msg("cli.point.added_auto_hint"), style="dim")
+        else:
+            state.text(msg("cli.point.added_hint"), style="dim")
 
     state.result(point, show)
 
@@ -901,6 +921,215 @@ def point_pin(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None
 @cli_command
 def point_unpin(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     _action(ctx, pid, "unpin")
+
+
+@point_app.command("start", cls=LocalizedCommand)
+@cli_command
+def point_start(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    stage: Annotated[WorkStage | None, typer.Option("--stage")] = None,
+) -> None:
+    """Start working on a selected point (``in_progress``, stage ``planning`` unless ``--stage``)."""
+    _action(ctx, pid, "start_work", stage=stage.value if stage else None)
+
+
+@point_app.command("stage", cls=LocalizedCommand)
+@cli_command
+def point_stage(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    stage: Annotated[WorkStage, typer.Argument()],
+    reason: Annotated[str | None, typer.Option("--reason")] = None,
+) -> None:
+    """Move a point in progress to another work stage; going back needs ``--reason``."""
+    state = get_state(ctx)
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    result = state.ws_call(
+        client.point_action, real_id, "advance_stage", int(point.get("revision") or 0), reason=reason, stage=stage.value
+    )
+
+    def show() -> None:
+        state.text(
+            msg("cli.point.advance_stage_done", id=real_id, stage=label(f"points.stage.{stage.value}", stage.value)),
+            style="green",
+        )
+
+    state.result(result, show)
+
+
+@point_app.command("complete", cls=LocalizedCommand)
+@cli_command
+def point_complete(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Mark a point in progress as completed (asks first unless ``--yes``)."""
+    state = get_state(ctx)
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    confirm(state, msg("cli.point.complete_confirm", id=real_id, title=render.s(point.get("title"))), yes=yes)
+    result = state.ws_call(client.point_action, real_id, "complete", int(point.get("revision") or 0))
+    after = result if isinstance(result, dict) else point
+    state.result(
+        after,
+        lambda: state.text(
+            msg("cli.point.complete_done", id=real_id, status=render.status_label(after.get("status"))), style="green"
+        ),
+    )
+
+
+@point_app.command("pause", cls=LocalizedCommand)
+@cli_command
+def point_pause(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    reason: Annotated[str | None, typer.Option("--reason")] = None,
+) -> None:
+    """Pause a point: no job verifies it until it is resumed."""
+    _action(ctx, pid, "pause", reason=reason)
+
+
+@point_app.command("resume", cls=LocalizedCommand)
+@cli_command
+def point_resume(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
+    """Resume a paused point (one paused by its budget needs ``orange budget raise --point`` first)."""
+    _action(ctx, pid, "resume")
+
+
+@point_app.command("purge", cls=LocalizedCommand)
+@cli_command
+def point_purge(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Delete an archived point for good (cannot be undone; the event log keeps its history)."""
+    state = get_state(ctx)
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    confirm(state, msg("cli.point.purge_confirm", id=real_id, title=render.s(point.get("title"))), yes=yes)
+    state.ws_call(client.point_action, real_id, "purge", int(point.get("revision") or 0), confirm=True)
+    state.result(
+        {"id": real_id, "purged": True},
+        lambda: state.text(msg("cli.point.purge_done", id=real_id), style="green"),
+    )
+
+
+@point_app.command("review-score", cls=LocalizedCommand)
+@cli_command
+def point_review_score(
+    ctx: typer.Context,
+    pid: Annotated[str, typer.Argument()],
+    dimension: Annotated[ScoreDimension, typer.Argument()],
+    note: Annotated[str, typer.Option("--note")],
+    value: Annotated[float | None, typer.Option("--value", min=0, max=5)] = None,
+) -> None:
+    """Settle a score the judges disagreed on: keep the mean, or give ``--value`` (0-5); the note says
+    why and is shown with the score."""
+    state = get_state(ctx)
+    if not note.strip():
+        raise CliError("cli.point.review_note_required", "the note is empty")
+    client = state.client()
+    point = _get_point(state, client, pid)
+    real_id = str(point.get("id") or normalize_id(pid, "P"))
+    result = state.ws_call(
+        client.review_score,
+        real_id,
+        dimension.value,
+        note=note.strip(),
+        value=value,
+        revision=int(point.get("revision") or 0),
+    )
+    score = ((result or {}).get("scores") or {}).get(dimension.value) or {}
+
+    def show() -> None:
+        state.text(
+            msg(
+                "cli.point.review_score_done",
+                id=real_id,
+                dimension=dimension.value,
+                value=render.s(round(float(score.get("value", 0.0)), 2)),
+            ),
+            style="green",
+        )
+
+    state.result(result, show)
+
+
+@point_app.command("rescore", cls=LocalizedCommand)
+@cli_command
+def point_rescore(
+    ctx: typer.Context,
+    pids: Annotated[list[str] | None, typer.Argument()] = None,
+    budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Re-score points whose scores use an older rubric (all of them without ids): literature, novelty
+    screen and judge panel again, nothing else. Shows the estimate and asks first."""
+    state = get_state(ctx)
+    client = state.client()
+    ids = [normalize_id(p, "P") for value in pids or [] for p in parse_selection(value)] or None
+    plan = state.ws_call(client.rescore_points, ids, dry_run=True)
+    point_ids = [str(p) for p in plan.get("point_ids") or []]
+    skipped = {str(k): str(v) for k, v in (plan.get("skipped") or {}).items()}
+    estimate = plan.get("estimate") or {}
+
+    def show_skipped() -> None:
+        for pid, reason in skipped.items():
+            state.text(
+                msg("cli.point.rescore_skipped", id=pid, reason=label(f"cli.point.rescore_skip.{reason}", reason)),
+                style="dim",
+            )
+
+    if not point_ids:  # nothing to do is not an error (a fresh project has no old-rubric scores)
+        def show_nothing() -> None:
+            state.text(msg("cli.point.nothing_to_rescore"), style="green")
+            show_skipped()
+
+        state.result({"job": None, "point_ids": [], "skipped": skipped, "estimate": estimate}, show_nothing)
+        return
+    currency = estimate.get("currency")
+    amount = estimate.get("amount")
+    cost = render.money(amount, currency) if amount is not None else msg("cli.point.rescore_unknown_cost")
+    if not state.json_output:
+        state.text(msg("cli.point.rescore_points", count=len(point_ids), ids=", ".join(point_ids)))
+        if amount is None:
+            state.text(msg("cli.point.rescore_estimate_unknown"), style="yellow")
+        else:
+            state.text(
+                msg(
+                    "cli.point.rescore_estimate",
+                    per_point=render.money(estimate.get("per_point"), currency),
+                    total=cost,
+                    basis=msg(f"cli.point.rescore_basis.{_rescore_basis(estimate.get('basis'))}"),
+                )
+            )
+        show_skipped()
+    confirm(state, msg("cli.point.rescore_confirm", count=len(point_ids), cost=cost), yes=yes)
+    job = state.ws_call(client.rescore_points, point_ids, budget=budget)
+
+    def show() -> None:
+        jid = render.s(job.get("id"))
+        state.text(msg("cli.point.rescore_started", count=len(point_ids), id=jid), style="green")
+        state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
+
+    state.result({"job": job, "point_ids": point_ids, "skipped": skipped, "estimate": estimate}, show)
+
+
+def _rescore_basis(basis: Any) -> str:
+    """``ledger`` (every part from this project's earlier calls), ``catalog`` (none) or ``mixed``."""
+    kinds = set(basis.values()) if isinstance(basis, dict) else set()
+    if kinds == {"ledger"}:
+        return "ledger"
+    if "ledger" in kinds:
+        return "mixed"
+    return "catalog"
 
 
 def _field_label(name: str) -> str:

@@ -9,6 +9,8 @@
 | GET ``/workspaces/{ws}/jobs/{jid}/report`` | ``text/markdown`` (404 ``report.not_found``) |
 | POST ``/workspaces/{ws}/direction/scan`` | ``{}`` -> 202 Job (domain-scan job) |
 | POST ``/workspaces/{ws}/points:verify`` | ``{ids, depth?}`` -> 202 Job (batch verification) |
+| POST ``/workspaces/{ws}/points:rescore`` | ``{ids?, dry_run?, budget?}`` -> 202 Job (re-score with the |
+| | current rubric, plan §5.20); ``dry_run``: 200 ``{estimate, point_ids, skipped}`` |
 | GET ``/jobs/orphaned`` | ``{items: [orphan]}`` jobs whose workspace was unreachable at recovery |
 | POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision (also possible with the |
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
@@ -32,6 +34,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
+from orange_core.errors import ValidationFailed
 from orange_core.secrets import redact
 from pydantic import BaseModel, Field
 
@@ -45,13 +48,28 @@ log = logging.getLogger(__name__)
 
 
 class StartJobRequest(BaseModel):
-    kind: str = Field(description="explore | verify | scan | analyze")
+    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore")
     params: dict[str, Any] = Field(default_factory=dict)
 
 
 class BatchVerifyRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
     depth: Literal["quick", "standard", "deep"] | None = None
+
+
+class RescoreRequest(BaseModel):
+    ids: list[str] | None = Field(
+        default=None, max_length=500, description="Points to re-score; omitted: every point of an older rubric"
+    )
+    dry_run: bool = Field(default=False, description="Only return the points and the cost estimate")
+    budget: float | None = Field(default=None, ge=0, allow_inf_nan=False, description="Job budget (display currency)")
+
+
+class NothingToRescore(ValidationFailed):
+    """No point of the request can be re-scored (none uses an older rubric, or all are archived or
+    being verified); ``details.skipped`` says why for each requested id."""
+
+    code = "points.nothing_to_rescore"
 
 
 def job_json(job: Any) -> dict[str, Any]:
@@ -166,6 +184,60 @@ async def batch_verify(
     if body.depth is not None:
         params["depth"] = body.depth
     return await _start(state, ow, "verify", params, actor)
+
+
+def _rescore_estimate(state: Any, ow: Any, n_points: int) -> dict[str, Any]:
+    """Cost estimate of re-scoring ``n_points`` points (:func:`orange_core.explore.rescore.estimate_rescore`):
+    the panel size and catalog prices come from the routing (a routing problem only makes the estimate
+    unknown; the job itself reports it)."""
+    from orange_core.explore.rescore import estimate_rescore
+
+    judges = 3
+    catalog_price = None
+    try:
+        services = ow.services
+        judges = len(services.judge_panel()) or 3
+        catalog = services.catalog
+
+        def catalog_price(role: str, tokens_in: int, tokens_out: int) -> float | None:
+            if catalog is None:
+                return None
+            try:  # runs later, inside estimate_rescore: an unrouted role leaves only that price unknown
+                refs = services.judge_panel() if role == "judge" else [services.route(role).require_primary()]
+                prices = [catalog.estimate_usd(ref, input_tokens=tokens_in, output_tokens=tokens_out) for ref in refs]
+            except Exception as exc:
+                log.info("rescore estimate: no catalog price for %s: %s", role, redact(str(exc))[:200])
+                return None
+            known = [p for p in prices if p is not None]
+            return sum(known) / len(known) if known and len(known) == len(prices) else None
+    except Exception as exc:  # no engine / no routing: the ledger alone, or unknown
+        log.info("rescore estimate without routing: %s", redact(str(exc))[:200])
+    estimate = estimate_rescore(ow.budget.charges(), n_points, judges=judges, catalog_price=catalog_price)
+    return estimate.as_json(to_currency=ow.budget.to_currency, currency=ow.budget.currency)
+
+
+@router.post("/workspaces/{ws}/points:rescore", status_code=202, response_model=None)
+async def rescore_points(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[RescoreRequest | None, Body()] = None
+) -> Any:
+    """Re-score points whose scores use an older rubric (plan §5.20) in one background job. With
+    ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and the cost estimate."""
+    from fastapi.responses import JSONResponse
+    from orange_core.explore.rescore import rescore_plan
+
+    body = body or RescoreRequest()
+    plan = await run_in_threadpool(lambda: rescore_plan(ow.points.all(), body.ids))
+    if body.dry_run:
+        estimate = await run_in_threadpool(_rescore_estimate, state, ow, len(plan.point_ids))
+        return JSONResponse(
+            {"estimate": estimate, "point_ids": plan.point_ids, "skipped": plan.skipped}, status_code=200
+        )
+    if not plan.point_ids:
+        raise NothingToRescore("there is no research point to re-score", details={"skipped": plan.skipped})
+    params: dict[str, Any] = {"point_ids": plan.point_ids}
+    if body.budget is not None:
+        params["budget"] = body.budget
+    return await _start(state, ow, "rescore", params, actor)
 
 
 # --- orphaned jobs (workspace may be unreachable, so these are not workspace-scoped) ----------------

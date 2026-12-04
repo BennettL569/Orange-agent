@@ -209,6 +209,13 @@ class ExploreSection(_Section):
     """Exploration bonus coefficient (UCB-style) used when selecting top-k."""
     candidate_max_unselected_rounds: int = Field(3, ge=1)
     """A candidate not selected for this many rounds is retired."""
+    literature_watch_points: int = Field(3, ge=0)
+    """Literature watch (plan §5.2 flag ``stale``): at the start of each exploration, at most this many
+    verified / selected / in-progress points are looked up again for newly published colliding work
+    (keyword queries only; one novelty-critic call per point that has new papers). ``0`` = off."""
+    literature_watch_days: int = Field(30, ge=1)
+    """A point is looked up again at most once in this many days (counted from its last check, else
+    from its verification)."""
 
 
 class BudgetSection(_Section):

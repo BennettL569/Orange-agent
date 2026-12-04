@@ -508,7 +508,8 @@ orange point show P0007
 ```
 
 状态：候选（candidate，agent 生成、已粗筛）、未验证（unverified，你添加的）、排队中（queued）、验证中、已验证、
-不确定（inconclusive）、未达任何目标（below_bar）、已否决（rejected）、已选中（selected）、已归档。
+不确定（inconclusive）、未达任何目标（below_bar）、已否决（rejected）、已选中（selected）、
+进行中（in_progress，会显示所处的工作阶段，见 8.1 节）、已完成（completed）、已归档。
 列表最后一列的标记：★ 已置顶 · ? 需要你的输入 · ‖ 已暂停 · ! 失败 · ~ 需要重新检查 · ± 评审意见分歧。
 
 ```sh
@@ -547,6 +548,56 @@ orange point sync P0007
 
 Orange 会导入改动的字段；如果这期间该点在别处被改过，会提示冲突。
 
+### 8.1 选定之后：工作阶段、完成和彻底删除
+
+```sh
+orange point start P0007                       # 已选中 → 进行中，阶段为“规划”
+orange point start P0007 --stage experimenting # 也可以从别的阶段开始
+orange point stage P0007 writing               # 向前推进，可以跳过阶段
+orange point stage P0007 experimenting --reason "基线变了"   # 退回之前的阶段需要写原因
+orange point complete P0007                    # 会先确认；脚本里加 --yes
+orange point pause P0012 --reason "截稿以后再说"
+orange point resume P0012
+orange point purge P0009                       # 只能删除已归档的点；会先确认
+```
+
+工作阶段依次是规划、实验、分析、写作、审查。看板上进行中的卡片会显示当前阶段，研究点详情页也有同样的按钮
+（和命令行一样，**标记完成**会先确认：已完成的点可以归档，但不能再回到工作阶段）。
+`purge` 会彻底删除一个已归档的点：它的文件夹和列表里的那一行都会消失，事件日志仍保留它的历史。这一步无法撤销，
+所以总会先问你（`--yes` 跳过确认）。
+
+**评分分歧。** 某个维度上评审模型的打分相差超过 1 分时，这个维度会标上“± 评审意见分歧”，在你裁定之前这个点不能被推荐（排名仍按评审的平均分）：
+
+```sh
+orange point review-score P0007 C --note "指标定义在附录里"                      # 保留平均分
+orange point review-score P0007 S --value 4.5 --note "应用方向的需求很强"
+```
+
+你的说明会和分数一起显示（“已由你复核”），各评审模型自己的打分仍保留在 `critique.md` 里。
+这个维度以后重新打分（重新评分或再次验证）时，新的评分会取代你的复核。
+
+**旧评分标准下的分数。** 评分标准（rubric）更新后，按旧标准打的分不参与排名，也不会被沿用。`point show`、看板和
+研究点详情页都会提示。重新评分：
+
+```sh
+orange point rescore             # 所有使用旧标准分数的点；先显示费用估算，再确认
+orange point rescore P0002 P0005 --budget 3 --yes
+```
+
+费用估算取本项目以往评审调用费用的中位数（还没有记录时按模型目录价格估算一次典型调用）。重新评分只会重新检索文献、
+重新做新颖性粗筛、重新请评审团打分，不做其他事，点的状态不变。有需要重新评分的点时，网页看板的列表上方会出现**重新评分**按钮。
+
+**“~ 需要重新检查”。** 除了方向变化和编辑 `point.md`，下面几种情况也会把已有验证结果的点（包括已选中和进行中的点）标为需要重新检查（标记旁边会写原因）：
+
+- 目标期刊变了（`venues.targets`，包括直接改 `orange.toml`）：原因是“目标期刊变了”。同一组目标只调整优先级不算；
+- `venues.save_threshold`、`venues.systems`、`budget.per_point_verify` 或任何 `mve.*` 设置变了：原因是“项目设置变了”；
+- 探索发现了与这个点撞车的新发表工作。每次探索开始时，Orange 会从已验证、已选中和进行中的点里，挑出最近
+  `explore.literature_watch_days`（默认 30）天没查过的点，最多 `explore.literature_watch_points`（默认 3）个，
+  重新查一遍新文献。发现撞车时，这个点会被标记（原因是“出现了撞车的新文献”），探索的发现记录里会写出是哪篇论文；把前一项设为 0 可以关闭这个检查。
+
+手动修改 `orange.toml` 后，服务器会在下一次请求时自动读入（文件写坏了会被忽略，继续使用上一次有效的设置，原因写在服务器日志里）。
+`orange config reload` 会立即读入，并列出改动的设置和被标为需要重新检查的点。
+
 ## 9. 收件箱
 
 ```sh
@@ -567,11 +618,16 @@ orange budget                       # 总花费，默认按角色分类
 orange budget --by stage            # 也可以按 point / model / day
 orange budget raise 20              # 给项目追加预算
 orange budget raise 5 --job J0005   # 给某个暂停的作业追加
+orange budget raise 2 --point P0012 # 给某个研究点追加
 orange explore resume
 ```
 
 所有模型调用都会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。价格未知的模型
 记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。
+每个点的单次验证还有自己的上限 `budget.per_point_verify`（默认 10）。某个点用完时只暂停这个点（看板上显示 ‖，
+详情页写明原因），作业继续处理其他点。`orange budget raise 金额 --point P0012` 会解除暂停，下一次验证会重新处理它
+（`orange point verify P0012` 可以立刻开始一次）。直接修改 `budget.per_point_verify`（在 `orange.toml` 或网页设置里）
+不会解除暂停：它是所有点的默认上限，而且评审打分时会参考它，所以已有验证结果的点会被标记为需要重新检查。
 
 如果 Orange 在模型调用进行到一半时被强行关掉（`kill -9`、进程崩溃），服务商通常照样会对这次请求收费。
 作业恢复后会把这一步重新调用一次，两次都会记账：没拿到结果的那次标为“估算”，金额按重做那次计算。账本因此和
@@ -612,7 +668,8 @@ orange web --no-open  # 只打印链接
 
 Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情（可以导出写作包、开始写论文，
 见第 15 节）、论文（每篇论文的大纲、章节、编译、检查、推荐文献、AI 使用声明、自查记录和“可以投稿了吗”清单，见 15.5 节）、
-收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、设置（模型路由、服务商与 key、文献 API、
+收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
+有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由、服务商与 key、文献 API、
 预算、目标期刊；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
 模型，见 4.5 节）、对话页（由 `orchestrator`
 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节）。

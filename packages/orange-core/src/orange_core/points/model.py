@@ -57,6 +57,7 @@ __all__ = [
     "ReasoningReview",
     "ResearchPoint",
     "Resources",
+    "ScoreReview",
     "Transition",
     "UserInputs",
     "ValidationKind",
@@ -116,6 +117,22 @@ class JudgeScore(BaseModel):
     """``prompt_id@version#hash`` of the (paraphrased) judge prompt."""
 
 
+class ScoreReview(BaseModel):
+    """The user's review of a dimension the judges disagreed on (plan §5.3 "needs human review").
+
+    Recorded by ``point.score_reviewed``; the dimension's ``value`` becomes ``value`` here (the judges'
+    mean when the user confirmed it). A later ``point.scored`` for the dimension replaces the whole
+    score, review included: a new panel is a new judgement."""
+
+    value: float = Field(ge=0, le=5)
+    previous_value: float = Field(ge=0, le=5)
+    """The judges' mean before the review."""
+    note: str
+    """Why the user decided so (the reviewer's evidence)."""
+    actor: Actor
+    ts: datetime
+
+
 class DimensionScore(BaseModel):
     """Aggregated score of one dimension (see :func:`orange_core.points.scoring.aggregate_judges`)."""
 
@@ -126,7 +143,9 @@ class DimensionScore(BaseModel):
     disagreement: float = Field(default=0.0, ge=0)
     """max − min of the judges' values."""
     needs_human_review: bool = False
-    """Disagreement above 1 point (plan §5.3)."""
+    """Disagreement above 1 point (plan §5.3); cleared once the user reviewed the score."""
+    human_review: ScoreReview | None = None
+    """The user's review of a disputed score (``None`` = not reviewed)."""
 
 
 class ReasoningReview(BaseModel):
@@ -153,6 +172,9 @@ class PointFlags(BaseModel):
     """Ids of open *blocking* inbox questions about this point (maintained from ``question.*`` events)."""
     paused: bool = False
     """Paused by the user or because the budget ran out."""
+    paused_reason: str | None = None
+    """Why it is paused: ``budget`` (its point budget ran out) or the user's free text; ``None`` when
+    not paused or no reason was given."""
     failed: bool = False
     """Failed after repeated retries."""
     stale: bool = False
@@ -312,6 +334,8 @@ class ResearchPoint(BaseModel):
     archive_reason: str | None = None
     archived_from: PointStatus | None = None
     rounds_unselected: int = Field(default=0, ge=0)
+    literature_checked_at: datetime | None = None
+    """When an exploration last looked for new colliding literature (``point.literature_checked``)."""
     history: list[Transition] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None

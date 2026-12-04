@@ -7,5 +7,8 @@
   "errors.point.view_missing": "The point.md file of this research point does not exist. Refresh the views first.",
   "errors.point.unverified_reference": "Only verified DOI, arXiv, OpenAlex or DBLP works can be cited.",
   "errors.point.invalid_score": "Every score must cite evidence, and scores before verification must come from a valid judge panel.",
-  "errors.point.upgrade_experiment_missing": "A reasoning verification must name the minimal experiment needed to upgrade it to an experiment verification."
+  "errors.point.upgrade_experiment_missing": "A reasoning verification must name the minimal experiment needed to upgrade it to an experiment verification.",
+  "errors.point.score_review_refused": "This score cannot be reviewed.",
+  "errors.point.purge_not_confirmed": "Deleting a research point for good cannot be undone: confirm it explicitly.",
+  "errors.points.nothing_to_rescore": "There is no research point to re-score: only scored points that are not archived or being verified can be re-scored."
 }

@@ -173,14 +173,15 @@ module; it is the source of truth). Key rules:
 ## 6. Durable jobs contract (`orange_core/jobs.py`)
 
 Long-running domain pipelines are written in orange-core (`orange_core.explore.pipelines`) as
-`async def pipeline(ctx: JobContext, services, params) -> result`. There are four job kinds
+`async def pipeline(ctx: JobContext, services, params) -> result`. There are five job kinds
 (`JobKind`; the writing and review jobs live in `orange_core.papers.writing` / `.reviewing` and follow
 the same rules):
 
 | Kind | Pipeline | Started by |
 |---|---|---|
 | `explore` | `explore_pipeline` | `POST …/jobs {kind: explore}` |
-| `verify` | `verify_pipeline` | `POST …/points:verify`, point `verify` action |
+| `verify` | `verify_pipeline` | `POST …/points:verify`, point `verify` action; with `[points] verify_mode = "auto"` the job host's `AutoVerifier` (`orange_server/jobs/auto_verify.py`) for points queued with reason `verify_mode_auto` |
+| `rescore` | `rescore_pipeline` | `POST …/points:rescore`, `POST …/jobs {kind: rescore}`: literature, novelty screen and judge panel again for points scored under an older `RUBRIC_VERSION` (nothing else changes) |
 | `scan` | `scan_pipeline` | `POST …/direction/scan` |
 | `analyze` | `analyze_direction_pipeline` | `PUT …/direction` when the text changed |
 | `write` | `orange_core.papers.writing.write_pipeline` | `POST …/papers/{pid}/write` (one active per paper) |
@@ -255,18 +256,20 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET/PATCH `/config` | app settings (`~/.orange/config.toml`, `AppConfig`) as JSON, never secrets; PATCH is a deep merge (`null` resets), saved with `save_app_config`, then the server refreshes its state and provider resolver. Refuses `key_ref`, secret-looking keys and keys that are not `AppConfig` settings (`config.unknown_key`). Used by `orange config set --app` and web Settings |
 | GET/POST `/workspaces` | list / open-or-init `{path, init: bool, name?, locale?}`; `path` must be absolute or start with `~` (else 422 `workspace.path_not_absolute`) |
 | GET `/workspaces/{ws}` | summary: counts by status, open questions, budget, running jobs, `last_seq` |
-| GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings); a new target id that names no profile → 422 `venues.not_found` |
+| GET/PATCH `/workspaces/{ws}/config`, POST `…/config/reload` | project config (orange.toml); target venues are `venues.targets: [{id, priority}]` patched here (`orange venue target …`, web Settings); a new target id that names no profile → 422 `venues.not_found`. A PATCH or reload that changes a verification input (`venues.targets` ids, `venues.save_threshold`, `venues.systems`, `budget.per_point_verify`, `mve.*`) flags the dependent points `stale` (`points/staleness.py`); reload answers `{changed, config, stale_points}`. Hand edits are taken in without a reload: `get_workspace` compares the file signature (inode, mtime, size) on every request and reloads under a lock (`OpenWorkspace.check_config_file`; a broken file keeps the last valid config and is logged once) |
 | GET/PUT `/workspaces/{ws}/direction` | direction view; PUT `{text, revision}` (stale → 409) starts an `analyze` job when the text changed and returns the updated view (the checklist arrives with SSE `direction.analyzed`) |
 | POST `/workspaces/{ws}/direction/subdirections` | `{selected: [ids], revision}` |
 | POST `/workspaces/{ws}/direction/scan` | start a `scan` job (route lives with the job routes) |
 | GET/POST `/workspaces/{ws}/points` | list (filters `status`, `origin`, `archived`) / add |
 | GET/PATCH `/workspaces/{ws}/points/{pid}` | detail / edit (`revision` required) |
-| POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, archive, restore, pin, unpin, pause, resume`; `verify` only queues (`enqueue` / `request_verify` / `retry`, or `recheck` of a verified / below_bar / rejected point flagged `stale`; else `details.reason = not_stale`) |
+| POST `/workspaces/{ws}/points/{pid}/{action}` | `verify, select, start_work, advance_stage, complete, archive, restore, purge, pin, unpin, pause, resume`; `verify` only queues (`enqueue` / `request_verify` / `retry`, or `recheck` of a verified / below_bar / rejected point flagged `stale`; else `details.reason = not_stale`); `start_work {stage?}` selected → in_progress; `advance_stage {stage, reason?}` (back needs a reason: `stage_backward_needs_reason`; `stage_missing`, `stage_unchanged`); `purge {confirm: true}` archived only (no confirm → 422 `point.purge_not_confirmed`), 204; `resume` of a point paused by its own budget while that budget is used up → 409 `budget.point_exhausted` |
+| POST `/workspaces/{ws}/points/{pid}/scores/{dimension}/review` | `{revision?, value?, note}`: settle a score flagged `needs_human_review` (keep the mean or set 0–5); `point.score_reviewed`; refusals 409 `point.score_review_refused` (`not_scored`, `not_flagged`, `legacy_scores`) |
 | POST `/workspaces/{ws}/points/{pid}/sync` | import edits of the generated `point.md` |
 | POST `/workspaces/{ws}/points:verify` | batch verify `{ids, depth?}` → `verify` job (route lives with the job routes) |
+| POST `/workspaces/{ws}/points:rescore` | `{ids?, dry_run?, budget?}`: `dry_run` → 200 `{point_ids, skipped, estimate}` (estimate `{points, judges, amount, per_point, currency, basis}`: median of the ledger's earlier calls per role, else catalog prices); otherwise 202 `rescore` job; nothing to re-score → 422 `points.nothing_to_rescore` |
 | GET `/workspaces/{ws}/questions`, GET `…/questions/{qid}` | inbox (`status=open` default) |
 | POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}`; an option plus a note is stored as `"<option> — <note>"`. A direction answer is applied at once (scope → sub-directions selected, or the scope question asked again; clarification → `clarifications.md`); a point question whose job ended starts a `verify` job for the point when no exploration is active |
-| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze, params}`; explore / scan without a direction text → 422 `direction.empty` |
+| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore, params}`; explore / scan without a direction text → 422 `direction.empty` |
 | GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
@@ -275,7 +278,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/venues/ranks?q=&systems=` | offline lookup in the imported lists by ISSN, name or short name, with attribution lines |
 | POST `/venues/downloads/{ccf,doaj}` | explicit download of an open list `{workspace?}` (official CCF PDF + OpenAlex when enabled + ccf-deadlines / DOAJ CSV), parsed off the event loop; demo mode or `external_search = off` → 409 `venues.offline`; a redirect to a host outside the download's list → 502 `venues.host_refused`; network or format failure → 502 `venues.download_failed`; imports folder busy → 409 `venues.imports_busy` |
 | GET `/venues/facts?q=&workspace=` | OpenAlex facts of a venue (only the name / ISSN is sent; cache only when the project's literature access is off), its imported ranks and DOAJ entry |
-| GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
+| GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project, one job or one point; a point raise resumes the point if its budget had paused it: `resumed_points`); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
 | GET `/workspaces/{ws}/budget/report?job=&since=` | cost baseline (M0 P1-4): P50 / P90 of tokens, cost and literature requests (per service) per point, per point all in, per verification and per stage; median verification cost vs `[budget] verify_cost_target` (`docs/dev/COST-BASELINE.md`) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts); the instructions carry the project briefing and the names of the conversation's attached files, and its knowledge tools also search those files (`threadId`) |
@@ -300,7 +303,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/doctor` | health checks |
 
 Route ownership: `routes/jobs.py` serves every endpoint that starts or controls a job, including
-`POST …/direction/scan`, `POST …/points:verify` and the orphan routes. `routes/direction.py` serves
+`POST …/direction/scan`, `POST …/points:verify`, `POST …/points:rescore` and the orphan routes. `routes/direction.py` serves
 GET/PUT direction and the sub-direction selection, and asks the job host for the `analyze` job.
 
 Wire shapes that differ from the engine:

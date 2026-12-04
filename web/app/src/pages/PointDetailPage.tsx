@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { useId, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
 import {
   DIFFERENCE_AXES,
   RIGOR_ITEMS,
@@ -12,7 +12,7 @@ import {
   type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
-import { useExportPack, usePapers, usePoint, useRuns, useVenues } from '../api/hooks';
+import { useExportPack, usePapers, usePoint, useReviewScore, useRuns, useVenues } from '../api/hooks';
 import {
   ConclusionLine,
   ConfidenceText,
@@ -28,11 +28,12 @@ import {
 import { PaperStatusBadge } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { RescoreDialog } from '../components/RescoreDialog';
 import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
-import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { useT, type Translator } from '../i18n/useT';
-import { rigorSummary } from '../lib/points';
+import { needsRescore, rigorSummary } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
@@ -48,6 +49,7 @@ export function PointDetailPage() {
   const { ws = '', pid = '' } = useParams();
   const { t, label } = useT();
   const point = usePoint(ws, pid);
+  const navigate = useNavigate();
   const base = `/w/${encodeURIComponent(ws)}`;
   usePageTitle(point.data ? `${point.data.id} ${point.data.title}` : pid, ws);
   const primaryTarget = usePrimaryTarget(ws, point.data);
@@ -88,7 +90,12 @@ export function PointDetailPage() {
             <Link to={`${base}/inbox?point=${encodeURIComponent(p.id)}`}>{t('web.point.go_inbox')}</Link>
           </p>
         )}
-        <PointActions ws={ws} point={p} size="md" />
+        {p.flags.paused && p.flags.paused_reason === 'budget' && (
+          <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="paused-budget">
+            {t('web.point.paused_budget', { id: p.id })}
+          </p>
+        )}
+        <PointActions ws={ws} point={p} size="md" onPurged={() => void navigate(`${base}/points`)} />
       </header>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
@@ -187,6 +194,8 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
   const rigor = rigorSummary(p.rigor);
+  const [rescoring, setRescoring] = useState(false);
+  const [reviewing, setReviewing] = useState<ScoreDimension | null>(null);
   return (
     <Section
       title={t('web.point.section.scores')}
@@ -208,14 +217,25 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
         </span>
       }
     >
-      {p.legacy_scores && <p className={`mb-3 rounded border px-3 py-1.5 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.rubric_outdated')}</p>}
+      {p.legacy_scores && (
+        <div className={`mb-3 flex flex-wrap items-center gap-2 rounded border px-3 py-1.5 text-xs ${TONE_CLASSES.warning}`}>
+          <span>{t('web.point.rubric_outdated')}</span>
+          {needsRescore(p) && (
+            <button type="button" className="btn btn-sm" onClick={() => setRescoring(true)} data-testid="rescore-point">
+              {t('web.points.rescore.button')}
+            </button>
+          )}
+        </div>
+      )}
+      {rescoring && <RescoreDialog ws={ws} ids={[p.id]} onClose={() => setRescoring(false)} />}
+      {reviewing && <ScoreReviewDialog ws={ws} point={p} dim={reviewing} onClose={() => setReviewing(null)} />}
       <p className="muted mb-2 text-xs" id={`legend-${p.id}`} data-testid="scores-legend">
         {t('web.point.scores_legend')}
       </p>
       <ul className="grid gap-1" aria-label={t('web.point.section.scores')} aria-describedby={`legend-${p.id}`}>
         {SCORE_DIMENSIONS.map((d) => (
           <li key={d}>
-            <DimensionRow dim={d} score={p.scores[d]} />
+            <DimensionRow dim={d} score={p.scores[d]} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} />
           </li>
         ))}
         <li>
@@ -270,8 +290,9 @@ function Chevron() {
   );
 }
 
-function DimensionRow({ dim, score }: { dim: ScoreDimension; score: DimensionScore | undefined }) {
-  const { t, label, formatNumber } = useT();
+function DimensionRow({ dim, score, onReview }: { dim: ScoreDimension; score: DimensionScore | undefined; onReview?: () => void }) {
+  const { t, label, formatNumber, formatDate } = useT();
+  const review = score?.human_review ?? null;
   const name = label(`points.dimension.${dim}`);
   const value = score?.value ?? null;
   const evidence = score?.evidence ?? [];
@@ -303,10 +324,35 @@ function DimensionRow({ dim, score }: { dim: ScoreDimension; score: DimensionSco
               <span className="sr-only">{t('web.point.needs_review')}</span>
             </span>
           )}
+          {review && (
+            <span className="ml-1 text-emerald-700 dark:text-emerald-300" data-testid={`reviewed-${dim}`}>
+              <span aria-hidden="true">✓</span>
+              <span className="sr-only">{t('web.point.reviewed_by_you')}</span>
+            </span>
+          )}
         </span>
       </summary>
       <div className="mt-2 ml-6 grid gap-2 text-sm sm:ml-14">
-        {score?.needs_human_review && <Badge tone="warning">{t('web.point.needs_review')}</Badge>}
+        {score?.needs_human_review && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="warning">{t('web.point.needs_review')}</Badge>
+            {onReview && (
+              <button type="button" className="btn btn-sm" onClick={onReview} data-testid={`review-open-${dim}`}>
+                {t('web.point.review.button')}
+              </button>
+            )}
+          </div>
+        )}
+        {review && (
+          <p className="text-xs" data-testid={`review-line-${dim}`}>
+            {t('web.point.review.line', {
+              previous: formatNumber(review.previous_value, { maximumFractionDigits: 2 }),
+              value: formatNumber(review.value, { maximumFractionDigits: 2 }),
+              date: formatDate(review.ts),
+            })}{' '}
+            <span className="muted">{review.note}</span>
+          </p>
+        )}
         {evidence.length === 0 ? (
           <p className="muted text-xs">{t('web.point.no_evidence')}</p>
         ) : (
@@ -375,118 +421,137 @@ function RigorRow({ point, passed, known, total }: { point: ResearchPoint; passe
 const PRIORITY_ORDER = { primary: 0, secondary: 1, fallback: 2 } as const;
 
 /** Venue-fit matrix: one row per target, in priority order (plan §5.3.1, §5.4). */
+/**
+ * One row per configured target (with its 0–100 composite under that target's own weights, plan
+ * §5.3.1) and per assessed target; a target not assessed yet shows its score only.
+ */
 function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
-  const { t, label, tryT, formatNumber } = useT();
+  const { t, label, tryT, formatNumber, formatScore } = useT();
   const venueName = useVenueName(ws);
   const venues = useVenues(ws);
   const targets = venues.data?.targets ?? [];
   const priorityOf = (id: string) => (id === primaryTarget ? 'primary' : (targets.find((x) => x.id === id)?.priority ?? null));
-  const rows = [...point.venue_fit].sort((a, b) => {
-    const pa = priorityOf(a.target_id);
-    const pb = priorityOf(b.target_id);
+  const fits = new Map(point.venue_fit.map((f) => [f.target_id, f]));
+  const composites = point.composites ?? {};
+  const ids = [...new Set([...Object.keys(composites), ...fits.keys()])].sort((a, b) => {
+    const pa = priorityOf(a);
+    const pb = priorityOf(b);
     return (pa ? PRIORITY_ORDER[pa] : 3) - (pb ? PRIORITY_ORDER[pb] : 3);
   });
-  const anySpread = rows.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
+  const anySpread = point.venue_fit.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
+  const showTable = ids.length > 0 && (point.venue_fit.length > 0 || Object.values(composites).some((v) => v !== null));
   // a verdict made before the flag existed (no judgment record) takes its target's flag (§5.4 item 5)
   const lowOnlyOf = (f: VenueFit) =>
     !!f.low_confidence_only || (!f.record && !!targets.find((x) => x.id === f.target_id)?.low_confidence_only);
-  const anyLowOnly = rows.some(lowOnlyOf);
+  const anyLowOnly = point.venue_fit.some(lowOnlyOf);
   // the verdict's expired fields; else the target profile's current ones (§5.21)
   const staleOf = (f: VenueFit) =>
     f.stale_fields && f.stale_fields.length > 0 ? f.stale_fields : (targets.find((x) => x.id === f.target_id)?.stale_fields ?? []);
   return (
     <Section title={t('web.point.section.venues')}>
-      {rows.length === 0 ? (
-        <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>
-      ) : (
+      {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
+      {showTable && (
         <div className="overflow-x-auto">
           <table className="data-table">
             <thead>
               <tr>
                 <th scope="col">{t('web.point.venue.target')}</th>
                 <th scope="col">{t('web.point.venue.priority')}</th>
+                <th scope="col" className="text-right">
+                  {t('web.point.venue.composite')}
+                </th>
                 <th scope="col">{t('web.point.venue.level')}</th>
                 <th scope="col">{t('web.point.venue.gaps')}</th>
                 <th scope="col">{t('web.point.venue.confidence')}</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((f) => {
-                const priority = priorityOf(f.target_id);
+              {ids.map((id) => {
+                const f = fits.get(id);
+                const priority = priorityOf(id);
                 const spread =
-                  typeof f.disagreement === 'number' && f.disagreement > 0 ? formatNumber(f.disagreement, { maximumFractionDigits: 1 }) : null;
-                const stale = staleOf(f);
+                  f && typeof f.disagreement === 'number' && f.disagreement > 0 ? formatNumber(f.disagreement, { maximumFractionDigits: 1 }) : null;
+                const stale = f ? staleOf(f) : [];
                 // notes already said by the stale line are not repeated
-                const notes = (f.notes ?? []).filter(
+                const notes = (f?.notes ?? []).filter(
                   (n) => !(stale.length > 0 && (n.code === 'profile_stale' || n.code === 'ai_policy_stale')),
                 );
-                const hasDetails = f.gaps.length > 0 || !!f.rationale || notes.length > 0 || !!f.record;
+                const hasDetails = !!f && (f.gaps.length > 0 || !!f.rationale || notes.length > 0 || !!f.record);
                 return (
-                <tr key={f.target_id} data-testid={`venue-${f.target_id}`}>
-                  <th scope="row" className="font-medium">
-                    {venueName(f.target_id)}
-                    {spread && (
-                      <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>
-                    )}
-                    {stale.length > 0 && (
-                      <span className="block text-xs font-normal text-amber-800 dark:text-amber-300" data-testid="venue-stale">
-                        <span aria-hidden="true">⚠ </span>
-                        {label('venues.stale.fields', { fields: stale.join(', ') })}
-                      </span>
-                    )}
-                  </th>
-                  <td>
-                    {priority ? (
-                      <Badge tone={priority === 'primary' ? 'accent' : 'neutral'}>{label(`venues.priority.${priority}`)}</Badge>
+                  <tr key={id} data-testid={`venue-${id}`}>
+                    <th scope="row" className="font-medium">
+                      {venueName(id)}
+                      {spread && <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>}
+                      {stale.length > 0 && (
+                        <span className="block text-xs font-normal text-amber-800 dark:text-amber-300" data-testid="venue-stale">
+                          <span aria-hidden="true">⚠ </span>
+                          {label('venues.stale.fields', { fields: stale.join(', ') })}
+                        </span>
+                      )}
+                    </th>
+                    <td>
+                      {priority ? (
+                        <Badge tone={priority === 'primary' ? 'accent' : 'neutral'}>{label(`venues.priority.${priority}`)}</Badge>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                    <td className="text-right font-serif tabular-nums" data-testid={`composite-${id}`}>
+                      {formatScore(composites[id] ?? null)}
+                    </td>
+                    {f ? (
+                      <>
+                        <td>
+                          <LevelBadge level={f.level} />
+                        </td>
+                        <td>
+                          {!hasDetails ? (
+                            <span className="muted">0</span>
+                          ) : (
+                            <details>
+                              <summary className="cursor-pointer">{t('web.point.venue.gap_count', { count: f.gaps.length })}</summary>
+                              {f.gaps.length > 0 && (
+                                <ul className="mt-1 list-disc pl-5 text-xs">
+                                  {f.gaps.map((g) => (
+                                    <li key={g}>{g}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {f.rationale && (
+                                <p className="mt-1 text-xs">
+                                  <span className="font-medium">{label('points.view.label.rationale')}:</span> {f.rationale}
+                                </p>
+                              )}
+                              {notes.length > 0 && (
+                                <div className="mt-1 text-xs" data-testid="venue-notes">
+                                  <span className="font-medium">{label('venues.record.notes')}:</span>
+                                  <ul className="list-disc pl-5">
+                                    {notes.map((n, i) => (
+                                      <li key={`${n.code}-${i}`}>{tryT(`venues.feasibility.${n.code}`, n.params ?? {}) ?? n.message}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {f.record && <JudgmentRecordView record={f.record} />}
+                            </details>
+                          )}
+                        </td>
+                        <td>
+                          <ConfidenceText confidence={f.confidence} />
+                          {lowOnlyOf(f) && (
+                            <span data-testid="venue-low-estimate">
+                              <span aria-hidden="true"> ≈</span>
+                              <span className="sr-only">{label('venues.confidence.low_estimate')}</span>
+                            </span>
+                          )}
+                        </td>
+                      </>
                     ) : (
-                      <span className="muted">—</span>
+                      <td colSpan={3} className="muted text-xs">
+                        {t('web.point.venue.not_assessed')}
+                      </td>
                     )}
-                  </td>
-                  <td>
-                    <LevelBadge level={f.level} />
-                  </td>
-                  <td>
-                    {!hasDetails ? (
-                      <span className="muted">0</span>
-                    ) : (
-                      <details>
-                        <summary className="cursor-pointer">{t('web.point.venue.gap_count', { count: f.gaps.length })}</summary>
-                        {f.gaps.length > 0 && (
-                          <ul className="mt-1 list-disc pl-5 text-xs">
-                            {f.gaps.map((g) => (
-                              <li key={g}>{g}</li>
-                            ))}
-                          </ul>
-                        )}
-                        {f.rationale && (
-                          <p className="mt-1 text-xs">
-                            <span className="font-medium">{label('points.view.label.rationale')}:</span> {f.rationale}
-                          </p>
-                        )}
-                        {notes.length > 0 && (
-                          <div className="mt-1 text-xs" data-testid="venue-notes">
-                            <span className="font-medium">{label('venues.record.notes')}:</span>
-                            <ul className="list-disc pl-5">
-                              {notes.map((n, i) => (
-                                <li key={`${n.code}-${i}`}>{tryT(`venues.feasibility.${n.code}`, n.params ?? {}) ?? n.message}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        {f.record && <JudgmentRecordView record={f.record} />}
-                      </details>
-                    )}
-                  </td>
-                  <td>
-                    <ConfidenceText confidence={f.confidence} />
-                    {lowOnlyOf(f) && (
-                      <span data-testid="venue-low-estimate">
-                        <span aria-hidden="true"> ≈</span>
-                        <span className="sr-only">{label('venues.confidence.low_estimate')}</span>
-                      </span>
-                    )}
-                  </td>
-                </tr>
+                  </tr>
                 );
               })}
             </tbody>
@@ -848,4 +913,116 @@ function actorText(actor: EventActor, { t, roleLabel }: Translator): string {
   if (actor.kind === 'user') return t('common.actor.user');
   if (actor.kind === 'agent') return t('common.actor.agent', { name: roleLabel(actor.id) });
   return t('common.actor.system');
+}
+
+/**
+ * The user's review of a disputed score (plan §5.3: judges more than 1 point apart): the judges'
+ * rationales and the anchors of the dimension, then keep the mean or set a value; the note is required.
+ */
+function ScoreReviewDialog({ ws, point, dim, onClose }: { ws: WorkspaceId; point: ResearchPoint; dim: ScoreDimension; onClose: () => void }) {
+  const { t, label, tryT, formatNumber } = useT();
+  const errorText = useErrorText();
+  const review = useReviewScore(ws);
+  const score = point.scores[dim];
+  const mean = score?.value ?? 0;
+  const [keep, setKeep] = useState(true);
+  const [value, setValue] = useState(String(Math.round(mean * 10) / 10));
+  const [note, setNote] = useState('');
+  const [failure, setFailure] = useState<string | null>(null);
+  const noteId = useId();
+  const valueId = useId();
+  const formId = `review-${point.id}-${dim}`;
+  const parsed = Number(value);
+  const valid = note.trim() !== '' && (keep || (value.trim() !== '' && Number.isFinite(parsed) && parsed >= 0 && parsed <= 5));
+  const anchors = [0, 1, 2, 3, 4, 5].map((n) => tryT(`points.anchor.${dim}.${n}`)).filter((x): x is string => Boolean(x));
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!valid) return;
+    setFailure(null);
+    review.mutate(
+      { point, dimension: dim, note: note.trim(), ...(keep ? {} : { value: parsed }) },
+      {
+        onSuccess: () => onClose(),
+        onError: (err) => setFailure(isStaleConflict(err) ? t('web.points.conflict') : errorText(err)),
+      },
+    );
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.point.review.title', { dim: label(`points.dimension.${dim}`) })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form={formId} className="btn btn-primary" disabled={!valid || review.isPending} aria-busy={review.isPending}>
+            {t('web.point.review.submit')}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-3 text-sm">
+        <p className="muted">{t('web.point.review.intro', { mean: formatNumber(mean, { maximumFractionDigits: 2 }) })}</p>
+        <ul className="grid gap-1 text-xs">
+          {(score?.judges ?? []).map((j) => (
+            <li key={`${j.model}-${j.value}`}>
+              <span className="font-mono">{j.model}</span> — <strong>{j.value}</strong>
+              {j.rationale && <span className="muted">: {j.rationale}</span>}
+            </li>
+          ))}
+        </ul>
+        {anchors.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-xs">{t('web.point.review.anchors')}</summary>
+            <ol start={0} className="mt-1 list-decimal pl-5 text-xs">
+              {anchors.map((a) => (
+                <li key={a}>{a}</li>
+              ))}
+            </ol>
+          </details>
+        )}
+        <fieldset className="grid gap-1.5">
+          <legend className="label">{t('web.point.review.choice')}</legend>
+          <label className="flex items-center gap-2">
+            <input type="radio" name={`${formId}-keep`} checked={keep} onChange={() => setKeep(true)} />
+            <span>{t('web.point.review.keep', { mean: formatNumber(mean, { maximumFractionDigits: 2 }) })}</span>
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" name={`${formId}-keep`} checked={!keep} onChange={() => setKeep(false)} />
+            <span>{t('web.point.review.set')}</span>
+          </label>
+          {!keep && (
+            <div>
+              <label htmlFor={valueId} className="label">
+                {t('web.point.review.value')}
+              </label>
+              <input
+                id={valueId}
+                type="number"
+                min={0}
+                max={5}
+                step={0.5}
+                className="input w-28"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+              />
+            </div>
+          )}
+        </fieldset>
+        <div>
+          <label htmlFor={noteId} className="label">
+            {t('web.point.review.note')}
+          </label>
+          <textarea id={noteId} className="input min-h-16 w-full" value={note} onChange={(e) => setNote(e.target.value)} required maxLength={2000} />
+        </div>
+        {failure && (
+          <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
+            {failure}
+          </p>
+        )}
+      </form>
+    </Dialog>
+  );
 }

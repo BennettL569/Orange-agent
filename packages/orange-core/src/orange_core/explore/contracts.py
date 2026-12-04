@@ -18,6 +18,7 @@ Signatures (all pipelines are ``async`` and return a JSON-safe result model):
                    kb: KnowledgeBase | None = None) -> ExploreServices
     explore_pipeline(ctx: JobContext, services: ExploreServices, params: ExploreParams) -> ExploreResult
     verify_pipeline(ctx: JobContext, services: ExploreServices, params: VerifyParams) -> VerifyResult
+    rescore_pipeline(ctx: JobContext, services: ExploreServices, params: RescoreParams) -> RescoreResult
     scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult
     analyze_direction_pipeline(ctx: JobContext, services: ExploreServices, params: AnalyzeParams) -> AnalyzeResult
 
@@ -63,6 +64,16 @@ class VerifyParams(BaseModel):
     depth: VerifyDepth | None = None
 
 
+class RescoreParams(BaseModel):
+    """Re-score points whose scores use an older rubric (plan §5.20): literature lookup, novelty
+    screen and judge panel again, nothing else (no reasoning verification, no venue assessment, no
+    status change). ``budget`` (display currency) caps the job; ``None`` → no job cap."""
+
+    job_id: str
+    point_ids: list[str]
+    budget: float | None = None
+
+
 class ScanParams(BaseModel):
     job_id: str
 
@@ -87,6 +98,10 @@ class ExploreResult(PipelineResult):
 
 class VerifyResult(PipelineResult):
     outcomes: dict[str, str] = Field(default_factory=dict)  # point id -> outcome
+
+
+class RescoreResult(PipelineResult):
+    outcomes: dict[str, str] = Field(default_factory=dict)  # point id -> rescored | skipped | error | ...
 
 
 class ScanResult(PipelineResult):

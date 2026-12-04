@@ -96,7 +96,7 @@ describe('point detail: §5.3.1 signals', () => {
 
     const venues = screen.getByRole('region', { name: 'Venue fit' });
     const headers = within(venues).getAllByRole('columnheader').map((h) => h.textContent);
-    expect(headers).toEqual(['Target', 'Priority', 'Verdict', 'Gaps', 'Confidence']);
+    expect(headers).toEqual(['Target', 'Priority', 'Score', 'Verdict', 'Gaps', 'Confidence']);
     const ccfb = await within(venues).findByTestId('venue-ccf-b');
     expect(within(ccfb).getByText('Primary')).toBeTruthy();
     expect(within(ccfb).getByText('±0.4 between judges')).toBeTruthy();

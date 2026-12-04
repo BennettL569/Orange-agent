@@ -33,7 +33,8 @@ import os
 import re
 import tempfile
 import unicodedata
-from collections.abc import Callable, Iterable
+import weakref
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,7 +43,7 @@ from pydantic import BaseModel, Field
 
 from orange_core.errors import NotFoundError, ValidationFailed
 from orange_core.i18n import t
-from orange_core.points.model import ResearchPoint, ValidationKind
+from orange_core.points.model import DimensionScore, ResearchPoint, ValidationKind
 from orange_core.points.scoring import is_legacy
 from orange_core.points.states import PointStatus
 from orange_core.shared_types import PRE_DIMENSIONS, Dimension, EvidenceType, RigorItem
@@ -64,6 +65,7 @@ __all__ = [
     "parse_point_md",
     "remove_views",
     "render_views",
+    "set_composites_resolver",
     "slugify",
     "status_text",
     "subscribe_views",
@@ -367,11 +369,26 @@ def _scores_table(r: _R, point: ResearchPoint) -> list[str]:
         filled = round(score.value)
         bar = "█" * filled + "░" * (5 - filled)
         review = f" ⚠ {r('points.view.needs_review')}" if score.needs_human_review else ""
+        if score.human_review is not None:
+            review = f" ✓ {r('points.view.reviewed_by_you')}"
         out.append(
             f"| {r(f'points.dimension.{dim.value}')} | {_num(score.value)} | {bar} | "
             f"±{_num(score.disagreement)}{review} |"
         )
     return [*out, ""]
+
+
+def _human_review_line(r: _R, score: DimensionScore) -> str | None:
+    review = score.human_review
+    if review is None:
+        return None
+    return r(
+        "points.view.human_review_line",
+        value=_num(review.value),
+        previous=_num(review.previous_value),
+        note=_cell(review.note),
+        date=review.ts.strftime("%Y-%m-%d"),
+    )
 
 
 def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
@@ -492,6 +509,9 @@ def _render_critique_md(r: _R, point: ResearchPoint) -> str:
         for judge in score.judges:
             out.append(f"- `{judge.model}` ({judge.family}) {_num(judge.value)}: {_cell(judge.rationale)}")
         out.append("")
+        reviewed = _human_review_line(r, score)
+        if reviewed is not None:
+            out += [reviewed, ""]
     if not any_judge:
         out += [r("points.view.none"), ""]
     out += [f"## {r('points.view.heading.history')}", ""]
@@ -537,23 +557,42 @@ def _history_reason(r: _R, reason: str | None) -> str:
     return text or _reason_text(r, reason)
 
 
-def _render_venue_md(r: _R, point: ResearchPoint) -> str:
+def _composite_cell(value: float | None) -> str:
+    return "—" if value is None else str(round(value))
+
+
+def _render_venue_md(r: _R, point: ResearchPoint, composites: Mapping[str, float | None] | None = None) -> str:
+    """The venue matrix: one row per target. With ``composites`` (target → 0–100 composite under the
+    target's own weights, plan §5.3.1) every configured target gets a row with its score, also before it
+    was assessed; without them only the assessed targets are listed."""
     out = [_header(point, "venue-fit.md"), _notice(r, point, editable=False), ""]
     out += [f"# {r('points.view.title.venue_fit', id=point.id, title=_cell(point.title))}", ""]
-    if not point.venue_fit:
+    verdicts = {v.target_id: v for v in point.venue_fit}
+    targets = list(verdicts) if composites is None else list(dict.fromkeys([*composites, *verdicts]))
+    if not targets:
         return "\n".join([*out, r("points.view.no_verdicts")]).rstrip() + "\n"
+    score_head = f" {r('points.view.col.composite')} |" if composites is not None else ""
     out += [
-        f"| {r('points.view.col.target')} | {r('points.view.col.verdict')} | {r('points.view.col.gaps')} | "
-        f"{r('points.view.col.confidence')} | {r('points.view.col.disagreement')} |",
-        "|---|---|---|---|---|",
+        f"| {r('points.view.col.target')} |{score_head} {r('points.view.col.verdict')} | "
+        f"{r('points.view.col.gaps')} | {r('points.view.col.confidence')} | {r('points.view.col.disagreement')} |",
+        "|---|" + ("---|" if composites is not None else "") + "---|---|---|---|",
     ]
-    for v in point.venue_fit:
-        primary = " ★" if v.target_id == point.primary_venue else ""
+    for tid in targets:
+        v = verdicts.get(tid)
+        primary = " ★" if tid == point.primary_venue else ""
+        score = f" {_composite_cell(composites.get(tid))} |" if composites is not None else ""
+        if v is None:
+            out.append(f"| {_cell(tid)}{primary} |{score} {r('points.view.not_assessed')} | — | — | — |")
+            continue
         out.append(
-            f"| {_cell(v.target_id)}{primary} | {r(f'points.verdict.{v.level.value}')} | {len(v.gaps)} | "
+            f"| {_cell(tid)}{primary} |{score} {r(f'points.verdict.{v.level.value}')} | {len(v.gaps)} | "
             f"{r(f'points.confidence.{v.confidence.value}')} | ±{_num(v.disagreement)} |"
         )
-    out += ["", r("points.view.no_probability"), ""]
+    out.append("")
+    if not point.venue_fit:
+        out += [r("points.view.no_verdicts"), ""]
+    else:
+        out += [r("points.view.no_probability"), ""]
     from orange_core.venues.record_text import flag_lines, record_lines
 
     for v in point.venue_fit:
@@ -581,17 +620,28 @@ def _render_venue_md(r: _R, point: ResearchPoint) -> str:
 
 
 def render_views(
-    point: ResearchPoint, locale: str = "en", *, currency: str = "USD", usd_to_cny: float | None = None
+    point: ResearchPoint,
+    locale: str = "en",
+    *,
+    currency: str = "USD",
+    usd_to_cny: float | None = None,
+    composites: Mapping[str, float | None] | None = None,
 ) -> dict[str, str]:
     """Render the four view files (pure): ``{file name: content}``. Costs are shown in ``currency``
-    (``CNY`` converts with ``usd_to_cny``)."""
+    (``CNY`` converts with ``usd_to_cny``). ``composites`` (target → 0–100) adds the per-target score
+    column of ``venue-fit.md``."""
     r = _R(locale, currency, usd_to_cny)
     return {
         "point.md": _render_point_md(r, point),
         "evidence.md": _render_evidence_md(r, point),
         "critique.md": _render_critique_md(r, point),
-        "venue-fit.md": _render_venue_md(r, point),
+        "venue-fit.md": _render_venue_md(r, point, composites),
     }
+
+
+CompositesResolver = Callable[[ResearchPoint], Mapping[str, float | None]]
+"""Point → its per-target composites (``PointService.composites``); given by the server, which knows
+each target's weight profile."""
 
 
 # --------------------------------------------------------------------------------------------
@@ -785,11 +835,38 @@ def has_unsynced_edits(path: Path) -> bool:
     return bool(_user_edits(header, fields))
 
 
+_COMPOSITES: weakref.WeakKeyDictionary[Workspace, CompositesResolver] = weakref.WeakKeyDictionary()
+
+
+def set_composites_resolver(ws: Workspace, resolver: CompositesResolver | None) -> None:
+    """Give the views of ``ws`` the per-target composites (``venue-fit.md`` score column); ``None``
+    removes the resolver. The server sets it when it opens a workspace (it knows each target's weight
+    profile); without one ``venue-fit.md`` lists only the assessed targets."""
+    if resolver is None:
+        _COMPOSITES.pop(ws, None)
+    else:
+        _COMPOSITES[ws] = resolver
+
+
+def _composites(ws: Workspace, point: ResearchPoint) -> Mapping[str, float | None] | None:
+    resolver = _COMPOSITES.get(ws)
+    if resolver is None:
+        return None
+    try:
+        return dict(resolver(point))
+    except Exception as exc:  # a view must never fail because of a score
+        log.warning("cannot compute the composites of %s: %s", point.id, exc)
+        return None
+
+
 def _write_point(ws: Workspace, point: ResearchPoint, *, force: bool) -> WrittenViews:
     directory = views_dir(ws, point)
     written = WrittenViews(directory=directory)
     currency, rate = _currency(ws)
-    for name, content in render_views(point, _locale(ws), currency=currency, usd_to_cny=rate).items():
+    rendered = render_views(
+        point, _locale(ws), currency=currency, usd_to_cny=rate, composites=_composites(ws, point)
+    )
+    for name, content in rendered.items():
         path = directory / name
         if name == "point.md" and not force and has_unsynced_edits(path):
             log.warning("%s has edits that were not synced; leaving it unchanged", path)
@@ -855,9 +932,14 @@ def remove_views(ws: Workspace, point: ResearchPoint | str) -> bool:
     return removed
 
 
-def subscribe_views(ws: Workspace) -> Callable[[], None]:
+def subscribe_views(ws: Workspace, *, composites: CompositesResolver | None = None) -> Callable[[], None]:
     """Keep views current: after each commit, rewrite the views of the points the new events touched
-    (and remove those of purged points). Returns the unsubscribe function."""
+    (and remove those of purged points). ``composites`` is passed to :func:`set_composites_resolver`.
+    Returns the unsubscribe function, which also removes that resolver (unless another one replaced it
+    since): a resolver usually holds the workspace (a bound ``PointService.composites``), so a kept one
+    would keep a closed workspace alive."""
+    if composites is not None:
+        set_composites_resolver(ws, composites)
 
     def on_events(events: Iterable[Event]) -> None:
         batch = list(events)
@@ -873,4 +955,11 @@ def subscribe_views(ws: Workspace) -> Callable[[], None]:
             if pid not in purged and pid in state.points:
                 write_views(ws, pid)
 
-    return ws.subscribe(on_events)
+    unsubscribe_events = ws.subscribe(on_events)
+
+    def unsubscribe() -> None:
+        unsubscribe_events()
+        if composites is not None and _COMPOSITES.get(ws) is composites:
+            set_composites_resolver(ws, None)
+
+    return unsubscribe

@@ -399,6 +399,25 @@ def test_reload_config_after_manual_edit(workspace):
     assert workspace.reload_config() == []
 
 
+def test_config_file_signature_tells_hand_edits_from_own_writes(workspace):
+    """The server takes in a hand edit of orange.toml by itself (p03): it asks
+    ``config_file_changed()`` on each request, so its own writes and reloads must not count."""
+    assert workspace.config_file_changed() is False
+    workspace.save_config(patch_config(workspace.config, {"explore": {"top_k": 4}}))
+    assert workspace.config_file_changed() is False  # our own write
+    text = workspace.paths.orange_toml.read_text().replace("top_k = 4", "top_k = 6")
+    workspace.paths.orange_toml.write_text(text + "\n# edited by hand\n")
+    assert workspace.config_file_changed() is True
+    assert workspace.reload_config() == ["explore.top_k"]
+    assert workspace.config_file_changed() is False  # taken in
+    # a broken edit is remembered as seen, so it is not retried on every request
+    workspace.paths.orange_toml.write_text(text.replace("[explore]", "[explore\n"))
+    assert workspace.config_file_changed() is True
+    workspace.mark_config_file_seen()
+    assert workspace.config_file_changed() is False
+    assert workspace.config.explore.top_k == 6  # the last valid settings stay
+
+
 def test_rebuild_state(workspace):
     workspace.commit(point_created("P0001"))
     workspace.paths.state_db.unlink()

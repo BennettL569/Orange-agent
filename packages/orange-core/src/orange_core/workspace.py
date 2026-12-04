@@ -452,6 +452,8 @@ class Workspace:
         self.config = config
         self.read_only = read_only
         self._schema_version_seen = config.schema_version
+        # signature of the orange.toml that ``config`` reflects (see :meth:`config_file_changed`)
+        self._config_sig: tuple[int, int, int] | None = self._config_file_signature()
         self.events = EventStore(self.paths.events_dir, read_only=read_only)
         self._projector = Projector(
             self.events, None if read_only else self.paths.state_db, strict=strict_reducers
@@ -540,10 +542,34 @@ class Workspace:
                 details={"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION, **exc.details},
             ) from exc
 
+    def _config_file_signature(self) -> tuple[int, int, int] | None:
+        """``(inode, mtime_ns, size)`` of ``orange.toml`` (``None`` when it cannot be stat'ed)."""
+        try:
+            st = os.stat(self.paths.orange_toml)
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def config_file_changed(self) -> bool:
+        """Whether ``orange.toml`` on disk differs from the version :attr:`config` was last loaded from,
+        saved as or followed to (plan §5.1: the file is user-editable). Cheap (one ``stat``), never
+        raises; a missing file is not a change. A hand edit is taken in with :meth:`reload_config` -
+        the local server does so on the next request; :meth:`mark_config_file_seen` skips a version
+        that could not be read until the file changes again."""
+        sig = self._config_file_signature()
+        return sig is not None and sig != self._config_sig
+
+    def mark_config_file_seen(self) -> None:
+        """Treat the current ``orange.toml`` as seen without taking it in (it could not be read: it is
+        not retried until it changes again; :attr:`config` keeps the last valid settings)."""
+        self._config_sig = self._config_file_signature()
+
     def _follow_config_file(self) -> None:
         """A ``config.changed`` event was projected: pick up the file another writer saved."""
+        sig = self._config_file_signature()
         try:
             self.config = self._read_disk_config()
+            self._config_sig = sig
         except ReadOnlyWorkspace:
             pass  # already switched to read-only; keep the last config this version could read
         except (ConfigError, ConfigNotFound) as exc:
@@ -711,6 +737,7 @@ class Workspace:
                 return []
             save_project_config(self.paths.orange_toml, new_config)
             self.config = new_config
+            self._config_sig = self._config_file_signature()
             return self.commit(self._config_changed_event(keys, "api", actor))
 
     def reload_config(self, *, actor: Actor | None = None) -> list[str]:
@@ -722,11 +749,14 @@ class Workspace:
         """
         if self.read_only:
             with self._read_lock:
+                sig = self._config_file_signature()
                 new_config = self._read_disk_config()
                 keys = changed_keys(self.config, new_config)
                 self.config = new_config
+                self._config_sig = sig
                 return keys
         with self.transaction():
+            sig = self._config_file_signature()  # before reading: a later edit is seen as a change
             new_config = self._read_disk_config()
             if new_config.project.workspace_id != self.config.project.workspace_id:
                 raise ValidationFailed(
@@ -734,6 +764,7 @@ class Workspace:
                 )
             keys = changed_keys(self.config, new_config)
             self.config = new_config
+            self._config_sig = sig
             if keys and not self.read_only:
                 self.commit(self._config_changed_event(keys, "file", actor))
             return keys

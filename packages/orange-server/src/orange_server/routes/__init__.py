@@ -54,7 +54,14 @@ def get_state(request: Request) -> AppState:
 def get_workspace(
     request: Request, ws: Annotated[str, Path(description="Workspace id (registry UUID)")]
 ) -> OpenWorkspace:
-    return get_state(request).workspaces.get(ws)
+    """The open workspace of the request. A hand edit of its ``orange.toml`` is taken in first
+    (:meth:`OpenWorkspace.check_config_file`; what it took in is left in
+    ``request.state.config_taken_in`` for ``POST …/config/reload``)."""
+    ow = get_state(request).workspaces.get(ws)
+    taken = ow.check_config_file()
+    if taken is not None:
+        request.state.config_taken_in = taken
+    return ow
 
 
 def get_actor(request: Request) -> Actor:

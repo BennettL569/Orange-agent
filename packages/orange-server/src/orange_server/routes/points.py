@@ -12,6 +12,19 @@
   ``retry`` (inconclusive) / ``recheck`` (verified, below_bar, rejected - only while flagged
   ``stale``, else ``details.reason = not_stale``); a point already queued or verifying is returned
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
+* ``POST …/points/{pid}/{start_work|advance_stage|complete}`` — the work stages after ``selected``
+  (plan §5.2): ``advance_stage`` takes ``stage`` (``planning … reviewing``); going back to an earlier
+  stage needs a ``reason`` (409 ``point.invalid_transition``, ``details.reason =
+  stage_backward_needs_reason``).
+* ``POST …/points/{pid}/purge`` ``{confirm: true, revision?}`` → 204: deletes an archived point for good
+  (its events stay in the log). Without ``confirm`` 422 ``point.purge_not_confirmed``.
+* ``POST …/points/{pid}/resume`` of a point paused because its own budget ran out (``flags.paused_reason
+  = "budget"``) is refused with 409 ``budget.point_exhausted`` while that budget is still used up:
+  raise it first (``POST …/budget/raise {scope: "point"}`` resumes the point).
+* ``POST …/points/{pid}/scores/{dimension}/review`` ``{revision?, value?, note}`` — the user's review of
+  a score the judges disagreed on (``needs_human_review``): keeps the mean, or sets ``value`` (0–5);
+  the note is required. Refusals: 409 ``point.score_review_refused`` (``details.reason`` =
+  ``not_scored`` / ``legacy_scores`` / ``not_flagged``).
 * ``POST …/points/{pid}/sync`` — import hand edits of ``points/<id>-<slug>/point.md``.
 """
 
@@ -22,9 +35,10 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query, Response
 from orange_core.errors import ConflictError, ValidationFailed
-from orange_core.points import Action, InvalidTransition, PointStatus, ResearchPoint
+from orange_core.points import Action, InvalidTransition, PointStatus, PurgeNotConfirmed, ResearchPoint
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS
+from orange_core.points.states import Stage
 from pydantic import BaseModel, ConfigDict, Field
 
 from orange_server.routes import ActorDep, WorkspaceDep, items
@@ -32,7 +46,26 @@ from orange_server.workspaces import OpenWorkspace
 
 router = APIRouter(tags=["points"])
 
-POINT_ACTIONS = ("verify", "select", "archive", "restore", "pin", "unpin", "pause", "resume")
+POINT_ACTIONS = (
+    "verify",
+    "select",
+    "start_work",
+    "advance_stage",
+    "complete",
+    "archive",
+    "restore",
+    "purge",
+    "pin",
+    "unpin",
+    "pause",
+    "resume",
+)
+
+
+class PointBudgetExhausted(ConflictError):
+    """``resume`` of a point paused because its own budget ran out, while that budget is still used up."""
+
+    code = "budget.point_exhausted"
 
 
 class AddPointRequest(BaseModel):
@@ -51,6 +84,16 @@ class PointActionRequest(BaseModel):
     direction_confirmed: bool = False
     primary_venue: str | None = Field(default=None, max_length=200)
     negative_memory: bool = False
+    stage: Stage | None = Field(default=None, description="advance_stage: the stage to move to")
+    confirm: bool = Field(default=False, description="purge: must be true (deleting cannot be undone)")
+
+
+class ScoreReviewRequest(BaseModel):
+    revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
+    value: float | None = Field(
+        default=None, ge=0, le=5, allow_inf_nan=False, description="The score you settle on; omitted: keep the mean"
+    )
+    note: str = Field(min_length=1, max_length=2_000, description="Why (shown with the score)")
 
 
 class PatchPointRequest(BaseModel):
@@ -186,6 +229,41 @@ def _verify(ow: OpenWorkspace, pid: str, body: PointActionRequest, actor: Any) -
         return result
 
 
+@router.post("/workspaces/{ws}/points/{pid}/scores/{dimension}/review")
+def review_score(
+    ow: WorkspaceDep,
+    actor: ActorDep,
+    pid: str,
+    dimension: str,
+    body: Annotated[ScoreReviewRequest, Body()],
+) -> dict[str, Any]:
+    """Settle a score the judges disagreed on (see module docstring)."""
+    point = ow.points.review_score(
+        pid, dimension, note=body.note, value=body.value, expected_revision=body.revision, actor=actor
+    )
+    return point_detail(ow, point)
+
+
+def _resume(ow: OpenWorkspace, pid: str, rev: int | None, actor: Any) -> ResearchPoint:
+    def run() -> ResearchPoint:
+        point = ow.points.get(pid)
+        if point.flags.paused and point.flags.paused_reason == "budget":
+            status = ow.budget.status("point", pid)
+            if status.exhausted:
+                raise PointBudgetExhausted(
+                    f"the budget of research point {pid} is used up: raise it to continue",
+                    details={
+                        "point_id": pid,
+                        "spent": round(status.spent, 6),
+                        "limit": status.limit,
+                        "currency": status.currency,
+                    },
+                )
+        return ow.points.resume(pid, actor=actor)
+
+    return _guarded(ow, pid, rev, run)
+
+
 @router.post("/workspaces/{ws}/points/{pid}/{action}", response_model=None)
 def point_action(
     ow: WorkspaceDep,
@@ -194,7 +272,8 @@ def point_action(
     action: str,
     body: Annotated[PointActionRequest | None, Body()] = None,
 ) -> dict[str, Any] | Response:
-    """``verify, select, archive, restore, pin, unpin, pause, resume`` (see module docstring)."""
+    """``verify, select, start_work, advance_stage, complete, archive, restore, purge, pin, unpin,
+    pause, resume`` (see module docstring)."""
     body = body or PointActionRequest()
     svc = ow.points
     rev = body.revision
@@ -212,6 +291,19 @@ def point_action(
         )
         assert selected is not None
         point = selected
+    elif action in ("start_work", "advance_stage", "complete"):
+        moved = svc.transition(
+            pid, Action(action), expected_revision=rev, actor=actor, reason=body.reason, stage=body.stage
+        )
+        assert moved is not None
+        point = moved
+    elif action == "purge":
+        if not body.confirm:
+            raise PurgeNotConfirmed(
+                "deleting a research point cannot be undone: send confirm = true", details={"point_id": pid}
+            )
+        svc.purge(pid, expected_revision=rev, actor=actor)
+        return Response(status_code=204)
     elif action == "archive":
         point = svc.archive(
             pid, body.reason, negative_memory=body.negative_memory, expected_revision=rev, actor=actor
@@ -225,7 +317,7 @@ def point_action(
     elif action == "pause":
         point = _guarded(ow, pid, rev, lambda: svc.pause(pid, body.reason, actor=actor))
     elif action == "resume":
-        point = _guarded(ow, pid, rev, lambda: svc.resume(pid, actor=actor))
+        point = _resume(ow, pid, rev, actor)
     else:
         raise ValidationFailed(
             f"unknown point action {action!r}", details={"action": action, "allowed": list(POINT_ACTIONS)}

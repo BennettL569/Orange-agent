@@ -18,6 +18,11 @@ Event types owned here (``subject`` is always the point id ``P0007``)::
     point.purged           {}                                       (removes the point)
     point.concluded        {"conclusion": CardConclusion | null}
     point.aged             {"rounds_unselected": int}
+    point.score_reviewed   {"dimension", "value", "previous_value", "note"}  (the user's review of a
+                           disputed score: sets the value, clears needs_human_review)
+    point.literature_checked {"new_keys": [work keys], "collided": bool, "work"?: work key}
+                           (an exploration looked for new colliding literature; sets
+                           literature_checked_at)
 
 Every ``point.*`` event bumps ``revision`` and ``updated_at``; any of them may also carry
 ``"conclusion"`` (the card conclusion after the change), which the reducer stores.
@@ -55,6 +60,7 @@ from orange_core.points.model import (
     DimensionScore,
     PointFlag,
     ResearchPoint,
+    ScoreReview,
     Transition,
 )
 from orange_core.points.states import PointStatus, Stage
@@ -67,10 +73,12 @@ __all__ = [
     "CREATED",
     "EVENT_TYPES",
     "FLAGGED",
+    "LITERATURE_CHECKED",
     "PINNED",
     "PURGED",
     "RESTORED",
     "SCORED",
+    "SCORE_REVIEWED",
     "SLICE_NAME",
     "TRANSITIONED",
     "UNPINNED",
@@ -101,6 +109,8 @@ RESTORED = "point.restored"
 PURGED = "point.purged"
 CONCLUDED = "point.concluded"
 AGED = "point.aged"
+SCORE_REVIEWED = "point.score_reviewed"
+LITERATURE_CHECKED = "point.literature_checked"
 
 #: All ``point.*`` event types handled by the slice.
 EVENT_TYPES: tuple[str, ...] = (
@@ -117,6 +127,8 @@ EVENT_TYPES: tuple[str, ...] = (
     PURGED,
     CONCLUDED,
     AGED,
+    SCORE_REVIEWED,
+    LITERATURE_CHECKED,
 )
 
 
@@ -411,6 +423,7 @@ def _on_flagged(state: PointsState, event: Event) -> None:
     flags = point.flags
     if flag is PointFlag.PAUSED:
         flags.paused = value
+        flags.paused_reason = reason if value and isinstance(reason, str) and reason else None
     elif flag is PointFlag.FAILED:
         flags.failed = value
     else:
@@ -491,6 +504,46 @@ def _on_aged(state: PointsState, event: Event) -> None:
     rounds = event.data.get("rounds_unselected")
     if isinstance(rounds, int) and rounds >= 0:
         point.rounds_unselected = rounds
+    _bump(state, point, event)
+
+
+def _on_score_reviewed(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    data = event.data
+    try:
+        dim = Dimension(data.get("dimension"))
+    except ValueError:
+        _skip(event, f"unknown dimension {data.get('dimension')!r}")
+        return
+    score = point.scores.get(dim)
+    if score is None:
+        _skip(event, f"dimension {dim.value} is not scored")
+        return
+    note = data.get("note")
+    try:
+        review = ScoreReview(
+            value=data.get("value"),
+            previous_value=data.get("previous_value", score.value),
+            note=note if isinstance(note, str) else "",
+            actor=event.actor,
+            ts=event.ts,
+        )
+    except ValidationError as exc:
+        _skip(event, exc)
+        return
+    point.scores[dim] = score.model_copy(
+        update={"value": review.value, "needs_human_review": False, "human_review": review}
+    )
+    _bump(state, point, event)
+
+
+def _on_literature_checked(state: PointsState, event: Event) -> None:
+    point = _target(state, event)
+    if point is None:
+        return
+    point.literature_checked_at = event.ts
     _bump(state, point, event)
 
 
@@ -606,6 +659,8 @@ _REDUCERS = {
     PURGED: _on_purged,
     CONCLUDED: _on_concluded,
     AGED: _on_aged,
+    SCORE_REVIEWED: _on_score_reviewed,
+    LITERATURE_CHECKED: _on_literature_checked,
     "question.created": _on_question_created,
     "question.answered": _on_question_closed,
     "question.cancelled": _on_question_closed,

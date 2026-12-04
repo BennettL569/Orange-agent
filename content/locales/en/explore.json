@@ -179,5 +179,11 @@
   "explore.activity.reviewing_methods": "Methods and statistics review (round {round})",
   "explore.activity.reviewing_citations": "Citation review (round {round})",
   "explore.activity.revising_section": "Revising the section {section}",
-  "explore.activity.review_reporting": "Writing the self-check report"
+  "explore.activity.review_reporting": "Writing the self-check report",
+  "explore.phase.rescoring": "Re-scoring",
+  "explore.phase.watching": "Checking new literature",
+  "explore.activity.rescoring": "Re-scoring {points, plural, one {# point} other {# points}} with the current rubric",
+  "explore.activity.watching": "Checking {points, plural, one {# verified point} other {# verified points}} against newly published papers",
+  "explore.finding.point_budget": "{pid} \"{title}\" stopped: its point budget is used up. Raise it with “orange budget raise <amount> --point {pid}” to continue.",
+  "explore.finding.literature_collision": "{pid} \"{title}\" may collide with a newly published paper: \"{work}\" ({key}). It is marked stale; verify it again."
 }

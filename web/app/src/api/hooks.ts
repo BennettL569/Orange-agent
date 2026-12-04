@@ -10,6 +10,8 @@ import type {
   ConfigPatch,
   CreatePaperRequest,
   ImportRankListRequest,
+  ExploreDepth,
+  Job,
   JobControl,
   JobKind,
   JobState,
@@ -25,6 +27,7 @@ import type {
   ReviewPaperRequest,
   SaveApiRequest,
   SaveComputeBackendRequest,
+  ScoreDimension,
   SelectSubDirectionsRequest,
   StartJobRequest,
   WorkspaceId,
@@ -390,15 +393,19 @@ export const usePointAction = (ws: WorkspaceId) => {
       action: PointAction;
       /** Extra body fields, e.g. `select`: `{direction_confirmed, primary_venue}`. */
       extra?: Omit<PointActionRequest, 'revision'>;
+      /** `verify`: depth of the verification job (default: the project's `verify_depth`). */
+      depth?: ExploreDepth;
     }) => {
       const updated = await client.pointAction(ws, v.point.id, v.action, { revision: v.point.revision, ...v.extra });
       // `verify` only queues the point; like `orange point verify`, start a verification job unless
       // an exploration (which verifies queued points itself) or a verification of this point runs.
-      if (v.action === 'verify' && updated && updated.status === 'queued') await startVerification(client, ws, updated.id);
+      if (v.action === 'verify' && updated && updated.status === 'queued') await startVerification(client, ws, updated.id, v.depth);
       return updated;
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, v) => {
       if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
+      // purge answers 204: the point is gone
+      if (v.action === 'purge') qc.removeQueries({ queryKey: qk.point(ws, v.point.id) });
     },
     onSettled: (_data, _err, v) => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
@@ -411,7 +418,7 @@ export const usePointAction = (ws: WorkspaceId) => {
 /** Job states in which an exploration verifies queued points by itself. */
 const EXPLORING: readonly JobState[] = ['pending', 'running', 'waiting_input'];
 
-async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: string): Promise<void> {
+async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: string, depth?: ExploreDepth): Promise<void> {
   const jobs = await client.listJobs(ws);
   const busy = jobs.some(
     (j) =>
@@ -421,8 +428,128 @@ async function startVerification(client: OrangeClient, ws: WorkspaceId, pid: str
         Array.isArray(j.params?.point_ids) &&
         (j.params.point_ids as unknown[]).includes(pid)),
   );
-  if (!busy) await client.batchVerify(ws, [pid]);
+  if (!busy) await client.batchVerify(ws, [pid], depth);
 }
+
+/** What a batch verification did (see {@link useBatchVerify}). */
+export interface BatchVerifyResult {
+  /** The verification job started for the queued points; null when none was needed. */
+  job: Job | null;
+  /** An active exploration that verifies the queued points itself (then no job is started). */
+  exploration: string | null;
+  /** Points now waiting for (or already in) a verification. */
+  queued: string[];
+  /** Points the server refused to queue, with the error (its reason is shown per point). */
+  refused: { id: string; error: unknown }[];
+}
+
+/**
+ * Verify several points like `orange point verify P1 P2 …`: queue each (`verify` action — refusals are
+ * collected per point), then start ONE verification job (`POST …/points:verify`, at `depth`) for the
+ * queued points no live job holds yet, unless an exploration is active: it verifies queued points
+ * itself.
+ */
+export const useBatchVerify = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { points: Pick<ResearchPoint, 'id' | 'revision'>[]; depth?: ExploreDepth }): Promise<BatchVerifyResult> => {
+      const queued: string[] = [];
+      const refused: BatchVerifyResult['refused'] = [];
+      for (const p of v.points) {
+        try {
+          const updated = await client.pointAction(ws, p.id, 'verify', { revision: p.revision });
+          if (updated) qc.setQueryData(qk.point(ws, updated.id), updated);
+          queued.push(p.id);
+        } catch (error) {
+          refused.push({ id: p.id, error });
+        }
+      }
+      const jobs = queued.length ? await client.listJobs(ws) : [];
+      const exploration = jobs.find((j) => j.kind === 'explore' && EXPLORING.includes(j.state)) ?? null;
+      const held = new Set(
+        jobs
+          .filter((j) => j.kind === 'verify' && ACTIVE_JOB_STATES.includes(j.state) && Array.isArray(j.params?.point_ids))
+          .flatMap((j) => j.params.point_ids as string[]),
+      );
+      const waiting = queued.filter((id) => !held.has(id));
+      const job = exploration === null && waiting.length > 0 ? await client.batchVerify(ws, waiting, v.depth) : null;
+      return { job, exploration: exploration?.id ?? null, queued, refused };
+    },
+    onSuccess: (result) => {
+      if (result.job) qc.setQueryData(qk.job(ws, result.job.id), result.job);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+/** Archive several points one after the other; returns the ids that could not be archived. */
+export const useBatchArchive = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (points: Pick<ResearchPoint, 'id' | 'revision'>[]) => {
+      const failed: string[] = [];
+      for (const p of points) {
+        try {
+          await client.pointAction(ws, p.id, 'archive', { revision: p.revision });
+        } catch {
+          failed.push(p.id);
+        }
+      }
+      return failed;
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+/** Settle a score the judges disagreed on (`POST …/points/{pid}/scores/{dim}/review`). */
+export const useReviewScore = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { point: Pick<ResearchPoint, 'id' | 'revision'>; dimension: ScoreDimension; value?: number; note: string }) =>
+      client.reviewScore(ws, v.point.id, v.dimension, {
+        revision: v.point.revision,
+        note: v.note,
+        ...(v.value === undefined ? {} : { value: v.value }),
+      }),
+    onSuccess: (updated) => qc.setQueryData(qk.point(ws, updated.id), updated),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+/** What a re-score would do and cost (`dry_run`); nothing starts. */
+export const useRescorePlan = (ws: WorkspaceId, ids: string[] | undefined, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: ['ws', ws, 'rescore-plan', ids ?? 'all'],
+    queryFn: () => client.rescorePlan(ws, ids),
+    enabled,
+    staleTime: 0,
+  });
+};
+
+/** Start the re-scoring job (plan §5.20). */
+export const useRescore = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => client.rescorePoints(ws, { ids }),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+    },
+  });
+};
 
 export const useAddPoint = (ws: WorkspaceId) => {
   const client = useClient();

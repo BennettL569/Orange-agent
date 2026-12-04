@@ -5,6 +5,7 @@ import {
   type PointFlags,
   type PointOrigin,
   type PointRow,
+  type PointStage,
   type PointStatus,
   type Rigor,
   type VenueLevel,
@@ -43,11 +44,34 @@ export function allowedActions(p: ActionInput): PointAction[] {
   const blocked = blockedReason(p) !== null;
   if (canVerify(p) && !blocked) out.push('verify');
   if (p.status === 'verified' && !blocked) out.push('select');
+  // the work stages after `selected` (plan §5.2): start → change stage → complete
+  if (p.status === 'selected') out.push('start_work');
+  if (p.status === 'in_progress') out.push('advance_stage', 'complete');
   if (PAUSABLE.includes(p.status) && !p.flags?.paused) out.push('pause');
   if (p.flags?.paused && p.status !== 'archived') out.push('resume');
   if (p.status !== 'archived') out.push(p.pinned ? 'unpin' : 'pin');
   out.push(p.status === 'archived' ? 'restore' : 'archive');
+  if (p.status === 'archived') out.push('purge');
   return out;
+}
+
+/** Work stages in order (core `Stage`); going back to an earlier one needs a reason. */
+export const WORK_STAGES = ['planning', 'experimenting', 'analyzing', 'writing', 'reviewing'] as const satisfies readonly PointStage[];
+
+/** Moving from `current` to `next` goes back (the server then requires a reason). */
+export function isBackwardStage(current: PointStage | null | undefined, next: PointStage): boolean {
+  if (!current) return false;
+  return WORK_STAGES.indexOf(next as (typeof WORK_STAGES)[number]) < WORK_STAGES.indexOf(current as (typeof WORK_STAGES)[number]);
+}
+
+/** Points a batch verification can take (the server skips the others and says why). */
+export function batchVerifiable(p: ActionInput): boolean {
+  return canVerify(p) && blockedReason(p) === null;
+}
+
+/** Points whose scores use an older rubric and that a re-score would judge again (plan §5.20). */
+export function needsRescore(p: { status: PointStatus; legacy_scores?: boolean }): boolean {
+  return Boolean(p.legacy_scores) && p.status !== 'archived' && p.status !== 'verifying';
 }
 
 const LEVEL_RANK: Record<VenueLevel, number> = { meets: 3, borderline: 2, below: 1, out_of_scope: 0 };

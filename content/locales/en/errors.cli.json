@@ -44,5 +44,7 @@
   "errors.cli.paper.write.no_job": "Paper {id} has no writing job yet. Start one with orange paper write {id}.",
   "errors.cli.paper.outline.one_action": "Give either --confirm or --revise, not both.",
   "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change.",
+  "errors.cli.budget.job_or_point": "Give --job or --point, not both.",
+  "errors.cli.point.review_note_required": "Write a note with --note: it says why you settled on this score.",
   "errors.cli.venue.import.need_tier": "“{file}” has no tier column. Say which level every row is, e.g. --tier core or --tier extended (CSSCI / CSCD)."
 }

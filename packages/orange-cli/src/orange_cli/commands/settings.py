@@ -997,10 +997,15 @@ def budget_raise(
     ctx: typer.Context,
     amount: Annotated[float, typer.Argument(min=0.01)],
     job: Annotated[str | None, typer.Option("--job", "-j")] = None,
+    point: Annotated[str | None, typer.Option("--point", "-p")] = None,
 ) -> None:
     state = get_state(ctx)
+    if job and point:
+        raise CliError("cli.budget.job_or_point", "give --job or --point, not both")
     job_id = normalize_id(job, "J") if job else None
-    result = state.ws_call(state.client().raise_budget, amount, job_id=job_id)
+    point_id = normalize_id(point, "P") if point else None
+    result = state.ws_call(state.client().raise_budget, amount, job_id=job_id, point_id=point_id)
+    resumed = [str(p) for p in (result.get("resumed_points") or [])] if isinstance(result, dict) else []
 
     def show() -> None:
         currency = str(result.get("currency") or "") if isinstance(result, dict) else ""
@@ -1009,12 +1014,14 @@ def budget_raise(
                 "cli.budget.raised",
                 amount=round(amount, 2),
                 currency=currency,
-                kind="job" if job_id else "project",
-                id=job_id or "",
+                kind="point" if point_id else "job" if job_id else "project",
+                id=point_id or job_id or "",
             ),
             style="green",
         )
         if job_id:
             state.text(msg("cli.budget.resume_hint", id=job_id), style="dim")
+        if point_id and resumed:
+            state.text(msg("cli.budget.point_resumed", id=point_id), style="dim")
 
     state.result(result, show)

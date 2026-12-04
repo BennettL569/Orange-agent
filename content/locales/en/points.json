@@ -269,5 +269,12 @@
   "points.transition_reason.selected": "Selected for verification by the exploration (among the best candidates of the round)",
   "points.transition_reason.verify_job": "Verification requested",
   "points.transition_reason.budget": "The budget ran out; it is verified after the resume",
-  "points.transition_reason.verification_error": "The verification failed; it is retried"
+  "points.transition_reason.verification_error": "The verification failed; it is retried",
+  "points.view.col.composite": "Score (0–100)",
+  "points.view.not_assessed": "not assessed",
+  "points.view.reviewed_by_you": "reviewed by you",
+  "points.view.human_review_line": "Reviewed by you on {date}: {previous} → {value}. {note}",
+  "points.score_review_error.not_scored": "This dimension has no score yet.",
+  "points.score_review_error.legacy_scores": "The scores use an older rubric: re-score the point first.",
+  "points.score_review_error.not_flagged": "The judges agree on this score; only scores flagged “needs human review” are reviewed."
 }

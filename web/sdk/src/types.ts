@@ -119,7 +119,20 @@ export const RIGOR_ITEMS = [
 ] as const;
 export type RigorItem = (typeof RIGOR_ITEMS)[number];
 
-export const POINT_ACTIONS = ['verify', 'select', 'archive', 'restore', 'pin', 'unpin', 'pause', 'resume'] as const;
+export const POINT_ACTIONS = [
+  'verify',
+  'select',
+  'start_work',
+  'advance_stage',
+  'complete',
+  'archive',
+  'restore',
+  'purge',
+  'pin',
+  'unpin',
+  'pause',
+  'resume',
+] as const;
 export type PointAction = (typeof POINT_ACTIONS)[number];
 
 export const DIFFERENCE_AXES = ['problem', 'method', 'data', 'finding'] as const;
@@ -165,6 +178,27 @@ export interface DimensionScore {
   disagreement?: number | null;
   /** Judges disagree by more than 1 point (plan §5.3). */
   needs_human_review?: boolean;
+  /** The user's review of a disputed score (`POST …/scores/{dim}/review`); `value` is then theirs. */
+  human_review?: ScoreReview | null;
+}
+
+/** Core `ScoreReview`: the user settled a score the judges disagreed on. */
+export interface ScoreReview {
+  value: number;
+  /** The judges' mean before the review. */
+  previous_value: number;
+  note: string;
+  actor: EventActor;
+  ts: Timestamp;
+}
+
+/** Body of POST /workspaces/{ws}/points/{pid}/scores/{dimension}/review. */
+export interface ScoreReviewRequest {
+  revision?: number;
+  /** The score settled on (0–5); omitted: keep the judges' mean. */
+  value?: number;
+  /** Required: why (shown with the score). */
+  note: string;
 }
 
 export type Rigor = Record<RigorItem, boolean | null>;
@@ -274,6 +308,8 @@ export interface PointFlags {
   open_blocking_questions?: string[];
   /** Codes (`points.stale_reason.<code>`) or free text. */
   stale_reasons?: string[];
+  /** Why the point is paused: `budget` (its point budget is used up; `web.point.paused_budget` explains how to continue) or free text. */
+  paused_reason?: string | null;
 }
 
 /**
@@ -346,10 +382,14 @@ export interface ResearchPoint {
   created_at: Timestamp | null;
   updated_at: Timestamp | null;
   revision: number;
+  /** Last check against newly published literature (exploration's literature watch). */
+  literature_checked_at?: Timestamp | null;
 
   // -- computed by the server for GET /points/{pid} (not stored on the core model) ------------
   /** 0–100 composite for the primary target (`PointService.primary_score`); null when unscored or legacy. */
   composite?: number | null;
+  /** 0–100 composite under each configured target's own weights (null: unscored or legacy). */
+  composites?: Record<string, number | null>;
   /** Target the composite refers to (`PointService.primary_target`). */
   primary_target?: string | null;
   /** Scored under an older rubric: marked and never ranked with current scores (plan §5.3). */
@@ -418,6 +458,35 @@ export interface PointActionRequest {
   direction_confirmed?: boolean;
   /** `select` only: the primary target venue/tier id (core guard `primary_venue_missing`). */
   primary_venue?: string;
+  /** `advance_stage` only: the stage to move to (going back needs `reason`). */
+  stage?: PointStage;
+  /** `purge` only: must be true (deleting cannot be undone); the server answers 204. */
+  confirm?: boolean;
+}
+
+/** Body of POST /workspaces/{ws}/points:rescore. */
+export interface RescoreRequest {
+  /** Points to re-score; omitted: every point of an older rubric. */
+  ids?: string[];
+  dry_run?: boolean;
+  /** Job budget in the project currency. */
+  budget?: number;
+}
+
+/** `dry_run` answer of POST /workspaces/{ws}/points:rescore. */
+export interface RescorePlan {
+  estimate: {
+    points: number;
+    judges: number;
+    /** Total in `currency`; null = unknown. */
+    amount: number | null;
+    per_point: number | null;
+    currency: string;
+    basis: Record<string, 'ledger' | 'catalog' | 'unknown'>;
+  };
+  point_ids: string[];
+  /** id → not_found | archived | verifying | not_scored | current_rubric */
+  skipped: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -459,7 +528,7 @@ export interface AnswerRequest {
 // ---------------------------------------------------------------------------------------------
 
 /** `analyze` = direction analysis started by `PUT /direction` when the text changed. */
-export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review';
+export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review' | 'rescore';
 export type JobState =
   | 'pending'
   | 'running'
@@ -1774,6 +1843,8 @@ export const KNOWN_EVENT_TYPES = [
   'point.purged',
   'point.concluded',
   'point.aged',
+  'point.score_reviewed',
+  'point.literature_checked',
   // questions
   'question.created',
   'question.reasked',

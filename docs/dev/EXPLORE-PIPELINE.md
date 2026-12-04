@@ -48,6 +48,19 @@ explorers, keep_awake`. Defaults from `[explore]`/`[budget]` in `orange.toml`.
 
 Each round `r`:
 
+0. **Literature watch** (first round of a run only; `_literature_watch`): up to
+   `[explore] literature_watch_points` (default 3; 0 = off) verified / selected / in-progress points
+   whose last check (`point.literature_checked`, else the verification) is older than
+   `literature_watch_days` (default 30). Step `watch:pick` chooses them; per point, the literature
+   search, the works not already known (`new_works`: key not among its closest works, published in or
+   after the year of the last check; undated works are left out), and only when there are some one
+   `novelty_critic/screen` call. A collision records `point.literature_checked {new_keys,
+   collided: true, work}` (work = the key), flags the point `stale` (`new_literature`) and adds a
+   `literature_collision` finding naming the paper; otherwise the check date moves on. The point's
+   own budget running out or a literature / model failure skips that point without recording a check
+   (it stays due); a lookup counts as failed when no work came back and no search was answered
+   (`lookup_failed`: every source of every query failed — offline, rate-limited, blocked), while one
+   answered search, even an empty one, is a valid check. A job or project budget pauses the job.
 1. `ctx.checkpoint()`; stop checks (code): time window (`ctx.now()` vs start + hours), budget
    (`BudgetService.check`), `max_rounds`, `idle_rounds >= idle_rounds_stop`. Round verdict follows
    the /goal contract: `done | continue | blocked | paused | wait` (blocked = waiting on a
@@ -143,9 +156,24 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   when it is answered after the asking job ended and no exploration is active, the answer route
   starts a new `verify` job for the point.
 * **Re-checks**: a concluded point (verified, below_bar, rejected) is verified again only while it
-  is flagged `stale` (direction changed, point.md edited and synced, targets changed): the `verify`
+  is flagged `stale` (direction changed, point.md edited and synced, target ids changed, a
+  verification setting changed — `points/staleness.py` — or the literature watch found a collision): the `verify`
   action maps to `recheck` (→ `queued`); without the flag it is refused with reason `not_stale`.
   Queuing a point for a verification clears `stale`; an edit while it is verified sets it again.
+
+* **`verify_mode = "auto"`**: `PointService.add_user_point` queues a new user point with the
+  transition reason `verify_mode_auto`. Only that reason makes the server's `AutoVerifier` start a
+  `verify` job (debounced, one job for points added together; nothing while an exploration is
+  active, nothing for points already held by an active verify job). Code that queues user points by
+  itself in auto mode must use the same reason; a user's own `verify` action starts its job through
+  the route and must not use it.
+* **Re-scoring** (`rescore_pipeline`, job kind `rescore`): for points whose scores use an older
+  `RUBRIC_VERSION` (`is_legacy`): literature search, novelty screen and the judge panel again, then
+  `record_scores` with the current rubric. Status, verdicts and evidence type are untouched. Legacy
+  scores are never reused: `_load_point` sets `has_pre_scores` false for them, so a verification
+  judges such a point afresh.
+  The estimate (`explore/rescore.py`) uses the median ledger cost per role of this project (catalog
+  prices for a typical call otherwise; `basis` says which) times the calls per point.
 
 ## 4. Questions & waiting
 
@@ -160,6 +188,11 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
 * All LLM calls go through `MeteredRuntime`; `BudgetExceeded` ⇒ job pauses (`job.state_changed
   paused`, reason budget) and can be resumed after `budget.raised` (a resume while the job or
   project budget is still used up is refused: `jobs.budget_exhausted`).
+* **Per-point budget** (`[budget] per_point_verify`): a `BudgetExceeded` whose `details.scope` is
+  `point` with this point's id (`point_budget_exhausted`) pauses only that point — `set_flag paused`
+  with reason `budget` (`PointFlags.paused_reason`) — and the job carries on with the others. A
+  `resume` of such a point is refused while its budget is used up (`budget.point_exhausted`);
+  `budget.raised` for the point lifts the pause (`resumed_points`).
 * LLM / HTTP failures inside a step are retried by the step wrapper (bounded); a point whose
   verification fails 3 times gets the `failed` flag.
 * Every step that writes events passes an idempotency key `<job_id>:a<attempt>:<step>[:<item>]`

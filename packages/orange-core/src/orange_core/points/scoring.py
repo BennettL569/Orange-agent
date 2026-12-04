@@ -69,6 +69,10 @@ __all__ = [
 ]
 
 #: Version of the scoring rubric (anchors + weights + gates). Bump on any change (plan §5.20).
+#: It is tied to the judge prompts: every ``content/prompts/judge/score_v*.md`` declares
+#: ``rubric_version: N`` and this constant must be ``rubric-N`` (checked by
+#: ``tests/points/test_rubric_version.py``). Bumping one without the other fails the tests; after a
+#: bump, every point scored under the old version is *legacy* until ``orange point rescore``.
 RUBRIC_VERSION = "rubric-1"
 
 #: Exact anchor texts of plan §5.3 (English source; zh-CN in ``points.anchor.<dim>.<n>``).

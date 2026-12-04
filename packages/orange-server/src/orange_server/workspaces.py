@@ -43,11 +43,13 @@ from typing import TYPE_CHECKING, Any
 from orange_core.budget import BudgetService
 from orange_core.config import load_app_config
 from orange_core.errors import ConflictError, ValidationFailed
+from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.papers import PaperService
 from orange_core.points import PointService
 from orange_core.points.views import subscribe_views, write_all_views
 from orange_core.questions import QuestionService
+from orange_core.secrets import redact
 from orange_core.snapshots import subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
@@ -82,6 +84,9 @@ class WorkspacePathNotAbsolute(ValidationFailed):
 
 
 log = logging.getLogger(__name__)
+
+#: ``orange.toml`` sections whose change can alter scores, targets or conclusions.
+_CONCLUSION_SECTIONS = ("venues.", "budget.")
 
 _UNSET: Any = object()
 
@@ -189,6 +194,7 @@ class OpenWorkspace:
         self._services_gen_lock = threading.Lock()
         self._unsubscribe_views: Callable[[], None] | None = None
         self._unsubscribe_snapshots: Callable[[], None] | None = None
+        self._config_watch_lock = threading.Lock()
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -209,6 +215,68 @@ class OpenWorkspace:
         with self.lock:
             self.venues.reload()
             self._profiles.clear()
+
+    def after_config_change(self, old: Any, changed: list[str], *, actor: Any = None) -> list[str]:
+        """Apply a saved / reloaded ``orange.toml`` change (``old``: the config before it, ``changed``:
+        its dotted keys): venue profiles and card conclusions are refreshed when targets, budgets or
+        weights moved, points whose verification depends on a changed key are flagged ``stale``
+        (plan §5.2: ``targets_changed`` / ``config_changed``), and after a ``venues.*`` change every
+        point's views are rewritten (the per-target scores of ``venue-fit.md`` moved). Returns the ids
+        of the points flagged now. Never raises: the config is already saved; a failure is logged."""
+        if not changed or self.workspace.read_only:
+            return []
+        stale: list[str] = []
+        try:
+            if any(k.startswith(_CONCLUSION_SECTIONS) for k in changed):
+                self.reload_venues()
+                self.points.refresh_conclusions(actor=actor)
+            stale = self.points.mark_stale_for_config(old, self.workspace.config)
+        except Exception:
+            log.exception("applying the config change of %s failed", self.id)
+        if any(k.startswith("venues.") for k in changed) and self._unsubscribe_views is not None:
+            try:
+                write_all_views(self.workspace)
+            except Exception:
+                log.exception("rewriting the point views of %s after a target change failed", self.id)
+        return stale
+
+    def reload_config_file(self, *, actor: Any = None) -> dict[str, list[str]]:
+        """Take in ``orange.toml`` as it is on disk (a hand edit; ``POST …/config/reload`` and the
+        automatic check of :meth:`check_config_file`): ``{"changed": dotted keys, "stale_points": ids}``.
+        Raises what :meth:`Workspace.reload_config` raises for a file that cannot be read."""
+        ws = self.workspace
+        if ws.read_only:  # nothing can be written: the file is only followed
+            return {"changed": ws.reload_config(actor=actor), "stale_points": []}
+        with ws.transaction():
+            old = ws.config
+            changed = ws.reload_config(actor=actor)
+        return {"changed": changed, "stale_points": self.after_config_change(old, changed, actor=actor)}
+
+    def check_config_file(self) -> dict[str, list[str]] | None:
+        """Pick up a hand edit of ``orange.toml`` (plan §5.1: the file is user-editable; affected points
+        become stale). Called for every request that resolves this workspace: one ``stat`` when nothing
+        changed. A file that cannot be read (TOML / validation error, newer ``schema_version``) never
+        breaks a request: the last valid settings stay, the problem is logged once per version of the
+        file. Returns what :meth:`reload_config_file` took in, ``None`` when nothing was."""
+        ws = self.workspace
+        if not ws.config_file_changed():
+            return None
+        with self._config_watch_lock:
+            if not ws.config_file_changed():  # another request took it in meanwhile
+                return None
+            try:
+                result = self.reload_config_file(actor=Actor.system("config_watch"))
+            except Exception as exc:
+                ws.mark_config_file_seen()
+                log.warning(
+                    "workspace %s: orange.toml was edited but cannot be taken in; the last valid settings stay: %s",
+                    self.id,
+                    redact(str(exc))[:300],
+                )
+                return None
+        if result["changed"]:
+            log.info("workspace %s: took in a hand edit of orange.toml (%s)", self.id, ", ".join(result["changed"]))
+        return result
 
     def _lazy(self, name: str, build: Callable[[], Any]) -> Any:
         value = getattr(self, name)
@@ -308,7 +376,7 @@ class OpenWorkspace:
         if ws.read_only or self._unsubscribe_views is not None:
             return
         try:
-            self._unsubscribe_views = subscribe_views(ws)
+            self._unsubscribe_views = subscribe_views(ws, composites=self.points.composites)
         except Exception:
             log.exception("cannot keep the point views of %s current", self.id)
             return
