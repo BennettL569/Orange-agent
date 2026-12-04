@@ -707,7 +707,7 @@
           "points"
         ],
         "summary": "Add Point",
-        "description": "Add a user point (``unverified``; queued right away with ``[points] verify_mode = \"auto\"``).",
+        "description": "Add a user point: ``unverified`` (queued right away with ``[points] verify_mode = \"auto\"``) or, with\n``draft``, a card draft completed by a ``draft`` job (``draft_job``).",
         "operationId": "add_point_api_workspaces__ws__points_post",
         "parameters": [
           {
@@ -916,6 +916,79 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Sync Point View Api Workspaces  Ws  Points  Pid  Sync Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/confirm": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Confirm Point",
+        "description": "Confirm a card draft (``draft`` → ``unverified``; queued with ``verify_mode = \"auto\"``), with the\nedits of ``patch`` applied first; the draft's open questions are withdrawn.",
+        "operationId": "confirm_point_api_workspaces__ws__points__pid__confirm_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ConfirmPointRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Point Api Workspaces  Ws  Points  Pid  Confirm Post"
                 }
               }
             }
@@ -6723,6 +6796,63 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points:import": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Import Points",
+        "description": "Import research ideas from notes or a PDF as card drafts (plan §5.2.1) in one ``draft`` job.",
+        "operationId": "import_points_api_workspaces__ws__points_import_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPointsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Points Api Workspaces  Ws  Points Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/orphaned": {
       "get": {
         "tags": [
@@ -7035,13 +7165,33 @@
             ],
             "title": "Dataset"
           },
+          "datasets": {
+            "items": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Datasets"
+          },
           "papers": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2000
             },
             "type": "array",
             "maxItems": 100,
-            "title": "Papers"
+            "title": "Papers",
+            "description": "DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles"
+          },
+          "pdfs": {
+            "items": {
+              "$ref": "#/components/schemas/PdfUpload"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Pdfs",
+            "description": "At most 5 PDFs"
           },
           "venue": {
             "anyOf": [
@@ -7053,7 +7203,14 @@
                 "type": "null"
               }
             ],
-            "title": "Venue"
+            "title": "Venue",
+            "description": "A venue or tier profile id"
+          },
+          "draft": {
+            "type": "boolean",
+            "title": "Draft",
+            "description": "Start as a card draft that Orange completes (plan §5.2.1)",
+            "default": false
           }
         },
         "type": "object",
@@ -7485,6 +7642,38 @@
         ],
         "title": "CodeResponse"
       },
+      "ConfirmPointRequest": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch",
+            "description": "Card edits applied before the confirmation"
+          }
+        },
+        "type": "object",
+        "title": "ConfirmPointRequest"
+      },
       "CreatePaperRequest": {
         "properties": {
           "title": {
@@ -7830,6 +8019,111 @@
         },
         "type": "object",
         "title": "ImportListRequest"
+      },
+      "ImportPointsRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64 / text)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Or a file on this machine"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2097152
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "Or pasted notes (Markdown)"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue",
+            "description": "Target venue of the imported points"
+          },
+          "max_points": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Max Points",
+            "description": "At most this many ideas are imported",
+            "default": 10
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7) of this job"
+          }
+        },
+        "type": "object",
+        "title": "ImportPointsRequest"
       },
       "ImportRunRequest": {
         "properties": {
@@ -8209,6 +8503,52 @@
           "revision"
         ],
         "title": "PatchPointRequest"
+      },
+      "PdfUpload": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Or an absolute path of a PDF on this machine"
+          }
+        },
+        "type": "object",
+        "title": "PdfUpload",
+        "description": "A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine."
       },
       "PointActionRequest": {
         "properties": {
@@ -9000,7 +9340,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze | write | review | rescore"
+            "description": "explore | verify | scan | analyze | write | review | rescore | draft"
           },
           "params": {
             "additionalProperties": true,

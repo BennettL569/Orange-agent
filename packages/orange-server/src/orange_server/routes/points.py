@@ -3,7 +3,18 @@
 * ``GET …/points?status=&origin=&archived=&sort=`` → ``{items: [PointSummary + needs_human_review]}``
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``highest_target``
-* ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, papers?, venue?}`` → 201 point
+* ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
+  → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5
+  ``{name, content_base64}`` (≤ 10 MiB each) or ``{path}`` (an absolute local path, ≤ 50 MiB), stored as
+  ``references/pdf/<sha256[:12]>-<name>.pdf`` (422 ``points.pdf_rejected``, ``details.reason`` ``not_pdf`` /
+  ``too_large`` / ``too_many`` / ``invalid_base64`` / ``not_a_file`` / ``empty``). ``venue``: a venue or tier
+  profile id (422 ``venues.not_found``); the canonical id is stored. ``draft: true`` (plan §5.2.1): the point
+  starts as a card **draft** and a ``draft`` job completes the card (``draft_job``: its id, ``null`` when no job
+  host runs); the user then confirms it. Without it (the default, as before) the point is ``unverified``.
+* ``POST …/points/{pid}/confirm`` ``{revision?, patch?}`` → 200 point: confirms a card draft (``draft`` →
+  ``unverified``, queued at once with ``[points] verify_mode = "auto"``) with the edits of ``patch`` applied
+  first; its open questions are withdrawn. Stale ``revision`` → 409 ``conflict``; not a draft → 409
+  ``point.invalid_transition``. ``verify`` of a draft is refused (``details.reason = not_confirmed``).
 * ``PATCH …/points/{pid}`` ``{revision, patch: {...}}`` (or the fields flat next to ``revision``)
 * ``POST …/points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``
   ``{revision?, reason?, direction_confirmed?, primary_venue?, negative_memory?}``. A stale
@@ -30,21 +41,40 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query, Response
-from orange_core.errors import ConflictError, ValidationFailed
+from fastapi.concurrency import run_in_threadpool
+from orange_core.errors import ConflictError, OrangeError, ValidationFailed
+from orange_core.explore.references import (
+    MAX_PATH_PDF_BYTES,
+    MAX_PDFS,
+    MAX_UPLOAD_PDF_BYTES,
+    PdfRejected,
+    store_reference_pdf,
+)
 from orange_core.points import Action, InvalidTransition, PointStatus, PurgeNotConfirmed, ResearchPoint
+from orange_core.points.drafting import confirm_draft
+from orange_core.points.model import ReferencePdf
 from orange_core.points.scoring import is_legacy, passes_ranking_gates
 from orange_core.points.service import VERIFY_ACTIONS
 from orange_core.points.states import Stage
+from orange_core.venues.errors import VenueNotFound
 from pydantic import BaseModel, ConfigDict, Field
 
-from orange_server.routes import ActorDep, WorkspaceDep, items
+from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
 from orange_server.workspaces import OpenWorkspace
 
 router = APIRouter(tags=["points"])
+log = logging.getLogger(__name__)
+
+#: base64 of a PDF of :data:`MAX_UPLOAD_PDF_BYTES` (4/3 of it, plus line breaks).
+MAX_PDF_BASE64_CHARS = 14 * 1024 * 1024
 
 POINT_ACTIONS = (
     "verify",
@@ -68,14 +98,32 @@ class PointBudgetExhausted(ConflictError):
     code = "budget.point_exhausted"
 
 
+class PdfUpload(BaseModel):
+    """A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine."""
+
+    name: str | None = Field(default=None, max_length=255, description="File name (with content_base64)")
+    content_base64: str | None = Field(default=None, max_length=MAX_PDF_BASE64_CHARS)
+    path: LocalPath | None = Field(default=None, description="Or an absolute path of a PDF on this machine")
+
+
 class AddPointRequest(BaseModel):
     idea: str = Field(min_length=1, max_length=20_000, description="A single sentence is enough")
     title: str | None = Field(default=None, max_length=500)
     hypothesis: str | None = Field(default=None, max_length=20_000)
     method: str | None = Field(default=None, max_length=20_000)
     dataset: str | None = Field(default=None, max_length=2_000)
-    papers: list[str] = Field(default_factory=list, max_length=100)
-    venue: str | None = Field(default=None, max_length=200)
+    datasets: list[Annotated[str, Field(max_length=2_000)]] = Field(default_factory=list, max_length=20)
+    papers: list[Annotated[str, Field(max_length=2_000)]] = Field(
+        default_factory=list, max_length=100, description="DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles"
+    )
+    pdfs: list[PdfUpload] = Field(default_factory=list, max_length=50, description=f"At most {MAX_PDFS} PDFs")
+    venue: str | None = Field(default=None, max_length=200, description="A venue or tier profile id")
+    draft: bool = Field(default=False, description="Start as a card draft that Orange completes (plan §5.2.1)")
+
+
+class ConfirmPointRequest(BaseModel):
+    revision: int | None = Field(default=None, ge=0, description="Revision the client last saw (stale → 409)")
+    patch: dict[str, Any] | None = Field(default=None, description="Card edits applied before the confirmation")
 
 
 class PointActionRequest(BaseModel):
@@ -155,20 +203,128 @@ def list_points(
     return items(out, total=len(out))
 
 
-@router.post("/workspaces/{ws}/points", status_code=201)
-def add_point(ow: WorkspaceDep, actor: ActorDep, body: Annotated[AddPointRequest, Body()]) -> dict[str, Any]:
-    """Add a user point (``unverified``; queued right away with ``[points] verify_mode = "auto"``)."""
-    point = ow.points.add_user_point(
+class UnknownVenue(ValidationFailed):
+    """The venue of a point / an import names no venue or tier profile (422, as for project targets)."""
+
+    code = VenueNotFound.code
+
+
+def validate_venue(ow: OpenWorkspace, venue: str | None) -> str | None:
+    """The canonical profile id of a venue a user names, ``None`` for none; 422 ``venues.not_found`` when
+    no venue / tier profile has this id."""
+    venue = (venue or "").strip()
+    if not venue:
+        return None
+    if not ow.venues.has(venue):
+        raise UnknownVenue(f"no venue or tier profile {venue!r}", details={"venue": venue})
+    return ow.venues.resolve_id(venue)
+
+
+def decode_base64(content: str, error: type[ValidationFailed], name: str) -> bytes:
+    """Strict base64 (line breaks allowed); ``error`` with ``details.reason = invalid_base64``."""
+    try:
+        return base64.b64decode("".join(content.split()), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise error(f"{name}: invalid base64 content", details={"reason": "invalid_base64", "name": name}) from exc
+
+
+def read_local_file(
+    path: str, max_bytes: int, error: type[ValidationFailed], suffixes: tuple[str, ...]
+) -> tuple[str, bytes]:
+    """``(name, content)`` of an existing regular file on this machine (absolute path, one of
+    ``suffixes``, at most ``max_bytes``); ``error`` with ``details.reason`` ``not_a_file`` /
+    ``unsupported_type`` / ``too_large`` otherwise. The content is never echoed."""
+    file = Path(path).expanduser()
+    if not file.is_absolute() or not file.is_file():
+        raise error("path must be an existing file", details={"reason": "not_a_file", "name": file.name})
+    if file.suffix.lower() not in suffixes:
+        reason = "not_pdf" if suffixes == (".pdf",) else "unsupported_type"
+        raise error(f"{file.name}: unsupported file type", details={"reason": reason, "name": file.name})
+    if file.stat().st_size > max_bytes:
+        raise error(
+            f"{file.name} is larger than {max_bytes} bytes",
+            details={"reason": "too_large", "name": file.name, "max": max_bytes},
+        )
+    return file.name, file.read_bytes()
+
+
+def store_point_pdfs(ow: OpenWorkspace, uploads: list[PdfUpload]) -> list[ReferencePdf]:
+    """Validate and store the PDFs of a new point under ``references/pdf/`` (422 ``points.pdf_rejected``)."""
+    if len(uploads) > MAX_PDFS:
+        raise PdfRejected(
+            f"at most {MAX_PDFS} PDFs per research point", details={"reason": "too_many", "max": MAX_PDFS}
+        )
+    files: list[tuple[str, bytes, int]] = []
+    for upload in uploads:
+        if (upload.content_base64 is None) == (upload.path is None):
+            raise PdfRejected(
+                "send either content_base64 (with name) or path for each PDF", details={"reason": "empty"}
+            )
+        if upload.path is not None:
+            name, data = read_local_file(upload.path, MAX_PATH_PDF_BYTES, PdfRejected, (".pdf",))
+            files.append((name, data, MAX_PATH_PDF_BYTES))
+        else:
+            name = upload.name or "paper.pdf"
+            data = decode_base64(upload.content_base64 or "", PdfRejected, name)
+            files.append((name, data, MAX_UPLOAD_PDF_BYTES))
+    # every file is checked before any is stored
+    for name, data, limit in files:
+        if not data:
+            raise PdfRejected(f"{name}: the file is empty", details={"reason": "empty", "name": name})
+        if len(data) > limit:
+            raise PdfRejected(
+                f"{name} is larger than {limit} bytes", details={"reason": "too_large", "name": name, "max": limit}
+            )
+        if not data.lstrip()[:5] == b"%PDF-":
+            raise PdfRejected(f"{name}: not a PDF file", details={"reason": "not_pdf", "name": name})
+    return [store_reference_pdf(ow.workspace.root, name, data, max_bytes=limit) for name, data, limit in files]
+
+
+def _add_point(ow: OpenWorkspace, body: AddPointRequest, actor: Any) -> ResearchPoint:
+    venue = validate_venue(ow, body.venue)
+    pdfs = store_point_pdfs(ow, body.pdfs)
+    return ow.points.add_user_point(
         body.idea,
         title=body.title,
         hypothesis=body.hypothesis,
         method=body.method,
         dataset=body.dataset,
+        datasets=body.datasets,
         papers=body.papers,
-        venue=body.venue,
+        pdfs=pdfs,
+        venue=venue,
+        draft=body.draft,
         actor=actor,
     )
-    return point_detail(ow, point)
+
+
+async def start_draft_job(state: Any, ow: OpenWorkspace, point_ids: list[str], actor: Any) -> str | None:
+    """Start a ``draft`` job for ``point_ids``; ``None`` when no job host runs or the start failed (the
+    points stay drafts: the user can draft them again, or confirm and complete them by hand)."""
+    from orange_server.jobs.host import get_host
+    from orange_server.jobs.runner import start_job
+
+    if get_host() is None or ow.jobs is None:
+        return None
+    try:
+        job = await start_job(state, ow, "draft", {"point_ids": point_ids}, actor=actor)
+    except OrangeError as exc:
+        log.warning("cannot start the draft job of %s: %s", ", ".join(point_ids), exc.code)
+        return None
+    return str(job.id)
+
+
+@router.post("/workspaces/{ws}/points", status_code=201)
+async def add_point(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[AddPointRequest, Body()]
+) -> dict[str, Any]:
+    """Add a user point: ``unverified`` (queued right away with ``[points] verify_mode = "auto"``) or, with
+    ``draft``, a card draft completed by a ``draft`` job (``draft_job``)."""
+    point = await run_in_threadpool(_add_point, ow, body, actor)
+    draft_job = await start_draft_job(state, ow, [point.id], actor) if body.draft else None
+    data = await run_in_threadpool(lambda: point_detail(ow, ow.points.get(point.id)))
+    data["draft_job"] = draft_job
+    return data
 
 
 @router.get("/workspaces/{ws}/points/{pid}")
@@ -193,6 +349,19 @@ def sync_point_view(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, An
     """Import edited sections of the point's Markdown view (nothing is written on conflicts)."""
     result = ow.points.sync_view(pid, actor=actor)
     return {"result": result.model_dump(mode="json"), "point": point_detail(ow, ow.points.get(pid))}
+
+
+@router.post("/workspaces/{ws}/points/{pid}/confirm")
+def confirm_point(
+    ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[ConfirmPointRequest | None, Body()] = None
+) -> dict[str, Any]:
+    """Confirm a card draft (``draft`` → ``unverified``; queued with ``verify_mode = "auto"``), with the
+    edits of ``patch`` applied first; the draft's open questions are withdrawn."""
+    body = body or ConfirmPointRequest()
+    point = confirm_draft(
+        ow.points, ow.questions, pid, patch=body.patch, expected_revision=body.revision, actor=actor
+    )
+    return point_detail(ow, point)
 
 
 def _guarded(

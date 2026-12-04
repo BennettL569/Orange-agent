@@ -241,7 +241,8 @@ export interface paths {
         put?: never;
         /**
          * Add Point
-         * @description Add a user point (``unverified``; queued right away with ``[points] verify_mode = "auto"``).
+         * @description Add a user point: ``unverified`` (queued right away with ``[points] verify_mode = "auto"``) or, with
+         *     ``draft``, a card draft completed by a ``draft`` job (``draft_job``).
          */
         post: operations["add_point_api_workspaces__ws__points_post"];
         delete?: never;
@@ -285,6 +286,27 @@ export interface paths {
          * @description Import edited sections of the point's Markdown view (nothing is written on conflicts).
          */
         post: operations["sync_point_view_api_workspaces__ws__points__pid__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Point
+         * @description Confirm a card draft (``draft`` → ``unverified``; queued with ``verify_mode = "auto"``), with the
+         *     edits of ``patch`` applied first; the draft's open questions are withdrawn.
+         */
+        post: operations["confirm_point_api_workspaces__ws__points__pid__confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1954,6 +1976,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points:import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Points
+         * @description Import research ideas from notes or a PDF as card drafts (plan §5.2.1) in one ``draft`` job.
+         */
+        post: operations["import_points_api_workspaces__ws__points_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/orphaned": {
         parameters: {
             query?: never;
@@ -2095,10 +2137,29 @@ export interface components {
             method?: string | null;
             /** Dataset */
             dataset?: string | null;
-            /** Papers */
+            /** Datasets */
+            datasets?: string[];
+            /**
+             * Papers
+             * @description DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles
+             */
             papers?: string[];
-            /** Venue */
+            /**
+             * Pdfs
+             * @description At most 5 PDFs
+             */
+            pdfs?: components["schemas"]["PdfUpload"][];
+            /**
+             * Venue
+             * @description A venue or tier profile id
+             */
             venue?: string | null;
+            /**
+             * Draft
+             * @description Start as a card draft that Orange completes (plan §5.2.1)
+             * @default false
+             */
+            draft?: boolean;
         };
         /** AddProviderRequest */
         AddProviderRequest: {
@@ -2256,6 +2317,21 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** ConfirmPointRequest */
+        ConfirmPointRequest: {
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+            /**
+             * Patch
+             * @description Card edits applied before the confirmation
+             */
+            patch?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** CreatePaperRequest */
         CreatePaperRequest: {
             /** Title */
@@ -2370,6 +2446,44 @@ export interface components {
              * @description Record venue.imported in this workspace
              */
             workspace?: string | null;
+        };
+        /** ImportPointsRequest */
+        ImportPointsRequest: {
+            /**
+             * Name
+             * @description File name (with content_base64 / text)
+             */
+            name?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Path
+             * @description Or a file on this machine
+             */
+            path?: string | null;
+            /**
+             * Text
+             * @description Or pasted notes (Markdown)
+             */
+            text?: string | null;
+            /**
+             * Venue
+             * @description Target venue of the imported points
+             */
+            venue?: string | null;
+            /**
+             * Max Points
+             * @description At most this many ideas are imported
+             * @default 10
+             */
+            max_points?: number;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7) of this job
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /** ImportRunRequest */
         ImportRunRequest: {
@@ -2527,6 +2641,24 @@ export interface components {
             } | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * PdfUpload
+         * @description A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine.
+         */
+        PdfUpload: {
+            /**
+             * Name
+             * @description File name (with content_base64)
+             */
+            name?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Path
+             * @description Or an absolute path of a PDF on this machine
+             */
+            path?: string | null;
         };
         /** PointActionRequest */
         PointActionRequest: {
@@ -2823,7 +2955,7 @@ export interface components {
         StartJobRequest: {
             /**
              * Kind
-             * @description explore | verify | scan | analyze | write | review | rescore
+             * @description explore | verify | scan | analyze | write | review | rescore | draft
              */
             kind: string;
             /** Params */
@@ -3522,6 +3654,45 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_point_api_workspaces__ws__points__pid__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPointRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -7064,6 +7235,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_points_api_workspaces__ws__points_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPointsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

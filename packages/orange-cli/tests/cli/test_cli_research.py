@@ -652,6 +652,7 @@ def test_point_add(server: FakeServer, lang: str) -> None:
         "hypothesis": "H",
         "papers": ["10.1/a", "arXiv:2401.1"],
         "venue": "ccf-a",
+        "draft": True,
     }
     assert t("cli.point.added", lang, id="P0011", status=t("points.status.candidate", lang)) in result.output
 

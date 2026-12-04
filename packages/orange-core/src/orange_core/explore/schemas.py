@@ -7,12 +7,13 @@ belong to the works retrieved for that step (anything else is discarded as a pos
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 __all__ = [
     "MAX_CARDS_PER_EXPLORER",
+    "MAX_EXTRACTED_POINTS",
     "ChecklistItemOut",
     "ClosestWorkOut",
     "CompletedCard",
@@ -20,6 +21,8 @@ __all__ = [
     "DirectionAnalysis",
     "ExplorerCard",
     "ExplorerCards",
+    "ExtractedPoint",
+    "ExtractedPoints",
     "JudgeScores",
     "LiteratureLink",
     "NoveltyScreen",
@@ -163,12 +166,55 @@ class ExplorerCards(_Out):
     cards: list[ExplorerCard] = Field(default_factory=list, max_length=MAX_CARDS_PER_EXPLORER)
 
 
-class CompletedCard(_Out):
-    """``explorer.complete_card``: drafts the missing parts of a user-added point."""
+#: Upper bound of the ideas one import extracts (``POST …/points:import`` ``max_points`` is at most this).
+MAX_EXTRACTED_POINTS = 30
 
+
+class ExtractedPoint(_Out):
+    """One research idea found in notes or a PDF (``explorer.extract_points``)."""
+
+    title: str = Field(min_length=1, max_length=200)
+    idea: str = Field(min_length=1, max_length=1200, description="The idea in the source's own words.")
+    hypothesis: str = Field(default="", max_length=600)
+    method: str = Field(default="", max_length=1000)
+    datasets: list[str] = Field(default_factory=list)
+    papers: list[str] = Field(
+        default_factory=list, description="DOIs / arXiv ids written in the source next to the idea."
+    )
+
+    @field_validator("title", "idea", "hypothesis", "method", mode="before")
+    @classmethod
+    def _clip(cls, v: object, info: Any) -> object:
+        limits = {"title": 200, "idea": 1200, "hypothesis": 600, "method": 1000}
+        return v[: limits[info.field_name]] if isinstance(v, str) else v
+
+    @field_validator("datasets", "papers", mode="before")
+    @classmethod
+    def _five(cls, v: object) -> object:
+        return _short_list(list(v)[:5], 200) if isinstance(v, list) else v
+
+
+class ExtractedPoints(_Out):
+    """``explorer.extract_points``: the ideas a notes file or a PDF proposes (none is a valid answer)."""
+
+    points: list[ExtractedPoint] = Field(default_factory=list)
+
+    @field_validator("points", mode="before")
+    @classmethod
+    def _cap(cls, v: object) -> object:
+        return list(v)[:MAX_EXTRACTED_POINTS] if isinstance(v, list) else v
+
+
+class CompletedCard(_Out):
+    """``explorer.complete_card``: the card draft of a point the user added (plan §5.2.1): the empty
+    fields drafted for the user to confirm (``title`` is used only when the user gave none)."""
+
+    title: str = Field(default="", max_length=200)
     hypothesis: str = Field(min_length=10, max_length=600)
     method: str = Field(min_length=10, max_length=1000)
     problem: str = Field(default="", max_length=800)
+    motivation: str = Field(default="", max_length=1000)
+    claimed_delta: str = Field(default="", max_length=1000)
     datasets: list[str] = Field(default_factory=list, max_length=5)
     validation_idea: str = Field(default="", max_length=600)
     search_queries: list[str] = Field(default_factory=list, max_length=4)

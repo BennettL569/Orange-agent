@@ -185,5 +185,10 @@
   "explore.activity.rescoring": "Re-scoring {points, plural, one {# point} other {# points}} with the current rubric",
   "explore.activity.watching": "Checking {points, plural, one {# verified point} other {# verified points}} against newly published papers",
   "explore.finding.point_budget": "{pid} \"{title}\" stopped: its point budget is used up. Raise it with “orange budget raise <amount> --point {pid}” to continue.",
-  "explore.finding.literature_collision": "{pid} \"{title}\" may collide with a newly published paper: \"{work}\" ({key}). It is marked stale; verify it again."
+  "explore.finding.literature_collision": "{pid} \"{title}\" may collide with a newly published paper: \"{work}\" ({key}). It is marked stale; verify it again.",
+  "explore.phase.importing": "Importing ideas",
+  "explore.phase.drafting_cards": "Drafting cards",
+  "explore.activity.importing": "Reading {source} for research ideas",
+  "explore.activity.drafting_cards": "Drafting {points, plural, one {# card} other {# cards}} for you to confirm",
+  "explore.finding.draft_needs_input": "{pid} needs your answer ({question}) before its card can be drafted."
 }

@@ -204,6 +204,7 @@ export interface RollbackResult {
 // ---------------------------------------------------------------------------------------------
 
 export const POINT_STATUSES = [
+  'draft',
   'candidate',
   'unverified',
   'queued',
@@ -469,6 +470,64 @@ export interface HistoryEntry {
   seq?: number | null;
 }
 
+/** A PDF the user gave with a point, stored as `references/pdf/<sha12>-<name>.pdf` (core `ReferencePdf`). */
+export interface ReferencePdf {
+  name: string;
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+/** `points.reference.status.<status>` */
+export type ReferenceStatus =
+  | 'resolved'
+  | 'retracted'
+  | 'read'
+  | 'not_found'
+  | 'unverifiable'
+  | 'invalid'
+  | 'error'
+  | 'unreadable';
+
+/** What Orange found for one paper / PDF the user gave (core `ReferenceResolution`). */
+export interface ReferenceResolution {
+  /** What the user gave (a DOI, an arXiv id, a title, or the PDF's file name). */
+  input: string;
+  kind: 'doi' | 'arxiv' | 'openalex' | 'dblp' | 'title' | 'pdf';
+  status: ReferenceStatus;
+  /** The work it was resolved to (verified when `status` is `resolved`). */
+  work: ClosestWork | null;
+  pdf_path: string | null;
+  pdf_title: string | null;
+  pages: number | null;
+  /** Text a reader cannot see (white, tiny, off-page …) was found in the PDF and left out. */
+  hidden_text_removed: boolean;
+  issues: string[];
+}
+
+/** What the user typed when adding the point (core `UserInputs`). */
+export interface UserInputs {
+  idea: string;
+  title: string | null;
+  hypothesis: string | null;
+  method: string | null;
+  dataset: string | null;
+  datasets: string[];
+  papers: string[];
+  pdfs: ReferencePdf[];
+  references: ReferenceResolution[];
+  venue: string | null;
+  /** Set for points imported from notes / a PDF. */
+  source: { name: string; sha256: string; job_id: string | null; index: number } | null;
+}
+
+/** Card draft state of a point the user added (core `DraftInfo`); `error`: `points.draft.error.<code>`. */
+export interface DraftInfo {
+  job_id: string | null;
+  completed: boolean;
+  error: string | null;
+}
+
 export interface ResearchPoint {
   /** `P0001` */
   id: string;
@@ -514,6 +573,12 @@ export interface ResearchPoint {
   primary_target?: string | null;
   /** Scored under an older rubric: marked and never ranked with current scores (plan §5.3). */
   legacy_scores?: boolean;
+  /** Points the user added: what they typed, the papers / PDFs and how Orange resolved them. */
+  user_inputs?: UserInputs | null;
+  /** Card draft state (points added as drafts, plan §5.2.1). */
+  draft?: DraftInfo | null;
+  /** POST /points with `draft: true`: the job drafting the card (null: none could start). */
+  draft_job?: string | null;
 }
 
 /**
@@ -557,6 +622,12 @@ export interface PointListQuery {
   archived?: boolean;
 }
 
+/** A PDF uploaded with a point (≤ 10 MiB; at most 5 per point). */
+export interface PdfUpload {
+  name: string;
+  content_base64: string;
+}
+
 /** Body of POST /workspaces/{ws}/points (core `PointService.add_user_point`). */
 export interface AddPointRequest {
   /** A single sentence is enough (plan §5.2.1). */
@@ -565,8 +636,65 @@ export interface AddPointRequest {
   hypothesis?: string;
   method?: string;
   dataset?: string;
+  datasets?: string[];
+  /** DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles. */
   papers?: string[];
+  pdfs?: PdfUpload[];
+  /** A venue or tier profile id (422 `venues.not_found` otherwise). */
   venue?: string;
+  /** Start as a card draft that a `draft` job completes; the user then confirms it. */
+  draft?: boolean;
+}
+
+/** Card fields the user may edit (core `EDITABLE_FIELDS`; a type alias: the server takes any JSON object). */
+export type PointPatch = {
+  title?: string;
+  problem?: string;
+  hypothesis?: string;
+  motivation?: string;
+  method?: string;
+  claimed_delta?: string;
+  validation?: Validation;
+  resources?: Resources;
+  risks?: string[];
+};
+
+/** Body of POST /workspaces/{ws}/points/{pid}/confirm. */
+export interface ConfirmPointRequest {
+  revision?: number;
+  /** Card edits applied before the confirmation. */
+  patch?: PointPatch;
+}
+
+/** Body of POST /workspaces/{ws}/points:import: one of `content_base64` (with `name`) or `text`. */
+export interface ImportPointsRequest {
+  name?: string;
+  content_base64?: string;
+  text?: string;
+  venue?: string;
+  /** 1–30, default 10. */
+  max_points?: number;
+}
+
+/** What the server's `POST …/points/{pid}/sync` imported from `point.md`. */
+export interface PointSyncResult {
+  result: {
+    point_id?: string;
+    patch?: Record<string, unknown>;
+    conflicts?: { field: string; file_value?: unknown; current_value?: unknown }[];
+    missing_fields?: string[];
+    [key: string]: unknown;
+  };
+  point: ResearchPoint;
+}
+
+/** Extra `progress` of a `draft` job (created drafts, ideas left out as duplicates, per-point outcomes). */
+export interface DraftJobProgress {
+  created?: string[];
+  duplicates?: { title: string; duplicate_of: string; similarity: number }[];
+  /** point id → drafted | needs_input | failed | budget | not_found | skipped:<status> */
+  outcomes?: Record<string, string>;
+  truncated?: boolean;
 }
 
 /** Body of POST /workspaces/{ws}/points/{pid}/{action}. */
@@ -648,7 +776,7 @@ export interface AnswerRequest {
 // ---------------------------------------------------------------------------------------------
 
 /** `analyze` = direction analysis started by `PUT /direction` when the text changed. */
-export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review' | 'rescore';
+export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review' | 'rescore' | 'draft';
 export type JobState =
   | 'pending'
   | 'running'
@@ -757,7 +885,8 @@ export interface Job {
 export type StartJobRequest =
   | { kind: 'explore'; params: ExploreParams }
   | { kind: 'verify'; params: { ids: string[]; depth?: ExploreDepth; models?: TaskModels } }
-  | { kind: 'scan'; params: Record<string, unknown> };
+  | { kind: 'scan'; params: Record<string, unknown> }
+  | { kind: 'draft'; params: { point_ids: string[] } };
 
 export type JobControl = 'pause' | 'resume' | 'cancel';
 

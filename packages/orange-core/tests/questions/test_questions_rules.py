@@ -158,6 +158,7 @@ REAL_POINT_FIELDS = [
     ("evidence_type", C.OTHER),
     ("reasoning_reviews", C.OTHER),
     ("rigor", C.OTHER),
+    ("draft", C.OTHER),
     ("user_inputs", C.OTHER),
     ("slug", C.WORDING),
     # set by transitions / assessments

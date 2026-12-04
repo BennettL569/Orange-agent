@@ -245,13 +245,17 @@ orange web                        # 在浏览器里看同样的数据
 **自己添加一个想法：**
 
 ```sh
-orange point add "用跨语言检索蒸馏提升低资源语言 RAG 的召回率"
-orange point verify P0001
+orange point add "用跨语言检索蒸馏提升低资源语言 RAG 的召回率" \
+  --paper arXiv:1706.03762 --dataset MIRACL
+# Orange 查找这篇论文、起草卡片（问题、假设、方法、验证计划……），展示出来并问“确认这份草稿吗？”；
+# 回答 y，或者以后再运行 `orange point confirm P0011`
 orange inbox                      # 信息不够时，Orange 会就这个点提问
-orange answer Q0002 --option 1    # 选第 1 个选项；也可以直接写文字回答
-orange point verify P0001         # 回答后再验证一次
-orange point show P0001
+orange answer Q0002 --option 1    # 选第 1 个选项；也可以直接写文字回答（草稿会重新起草）
+orange point confirm P0011        # 确认草稿：之后才会核验和打分
+orange point show P0011
 ```
+
+也可以从笔记里一次导入多个想法：`orange point import ideas.md`（见 8.2 节）。
 
 演示到此结束。`unset ORANGE_RUNTIME` 并 `orange server stop` 即可离开演示模式。
 
@@ -606,13 +610,14 @@ orange point list --origin user --all      # 只看你添加的，包含已归�
 orange point show P0007
 ```
 
-状态：候选（candidate，agent 生成、已粗筛）、未验证（unverified，你添加的）、排队中（queued）、验证中、已验证、
+状态：草稿（draft，你添加的，Orange 起草卡片后等你确认，见 8.2 节）、候选（candidate，agent 生成、已粗筛）、
+未验证（unverified，你添加并已确认的）、排队中（queued）、验证中、已验证、
 不确定（inconclusive）、未达任何目标（below_bar）、已否决（rejected）、已选中（selected）、
 进行中（in_progress，会显示所处的工作阶段，见 8.1 节）、已完成（completed）、已归档。
 列表最后一列的标记：★ 已置顶 · ? 需要你的输入 · ‖ 已暂停 · ! 失败 · ~ 需要重新检查 · ± 评审意见分歧。
 
 ```sh
-orange point add "一句话想法" --hypothesis "可证伪的假设" --dataset MIRACL --paper 2401.01234
+orange point add "一句话想法" --hypothesis "可证伪的假设" --dataset MIRACL --paper arXiv:2401.01234
 orange point verify P0007 P0008            # 可以一次验证多个
 orange point verify P0007 --depth deep     # 深度验证（多一个模型家族复核，并评估所有目标）
 orange point pin P0007                     # 置顶：验证时优先
@@ -621,8 +626,9 @@ orange point archive P0009 --reason "和组里的另一个项目重复"
 orange point restore P0009
 ```
 
-- 你添加的点：`points.verify_mode = "auto"`（默认）时立即进入验证队列，`manual` 时等你执行 `point verify`。
-  假设或方法为空时，Orange 会先补全卡片；缺少关键信息时，只会就这个点提问，不会阻塞其他点。
+- 你添加的点先是**草稿**（见 8.2 节），草稿不会被验证。你确认之后：`points.verify_mode = "auto"`（默认）时立即
+  进入验证队列，`manual` 时等你执行 `point verify`。
+  验证时假设或方法仍为空，Orange 会先补全卡片；缺少关键信息时，只会就这个点提问，不会阻塞其他点。
   回答后，如果没有探索在运行，Orange 会自动为这个点开始一次验证。
 - **Orange 怎样查找已有工作。** 它只把简短的关键词查询发给 OpenAlex、Crossref 和 arXiv，不会发送你写的句子：
   先从标题、问题、方法和声称的增量里挑关键词，组成几条各含 4 个词的查询；再加一条查询，只要论文含有其中最重要的
@@ -646,6 +652,17 @@ orange point sync P0007
 ```
 
 Orange 会导入改动的字段；如果这期间该点在别处被改过，会提示冲突。
+
+只改几个字段时不必打开文件，用 `orange point edit` 即可（它会带上你看到的版本号；如果这期间该点被改过，
+不会写入任何内容，并提示你重新查看）：
+
+```sh
+orange point edit P0007 --hypothesis "更明确的假设" --dataset MIRACL --dataset Mr.TyDi --risk "测试集较小"
+```
+
+网页上，研究点页面的“编辑卡片”做同样的事（标题、问题、假设、动机、方法、声称的增量、数据集、算力、最小可行实验 / 推理验证计划、
+成功阈值、止损条件、风险）。如果表单打开期间研究点被改过，表单会显示新版本、保留你的修改，
+并列出双方都改过的字段；点“用我的修改覆盖新版本”即可应用，点“放弃我的修改”则保留新版本。“同步 point.md”会导入你对 `point.md` 的修改。
 
 ### 8.1 选定之后：工作阶段、完成和彻底删除
 
@@ -696,6 +713,60 @@ orange point rescore P0002 P0005 --budget 3 --yes
 
 手动修改 `orange.toml` 后，服务器会在下一次请求时自动读入（文件写坏了会被忽略，继续使用上一次有效的设置，原因写在服务器日志里）。
 `orange config reload` 会立即读入，并列出改动的设置和被标为需要重新检查的点。
+
+### 8.2 卡片草稿：添加想法、论文和 PDF，导入笔记
+
+`orange point add` 和看板上的“+ 添加研究点”会创建一份卡片草稿。你给出想法（一句话就够），还可以给出
+假设、方法、数据集、目标期刊/会议、相关论文和 PDF：
+
+```sh
+orange point add "面向长蛋白质序列的稀疏注意力" \
+  --paper 10.48550/arXiv.2005.14165 --paper "Attention Is All You Need" \
+  --paper ~/papers/our-preprint.pdf --dataset CASP15 --venue tier/ccf-a-ai-ml-conf
+```
+
+`--paper` 可以是 DOI、arXiv 编号、OpenAlex / DBLP 键、论文标题或 PDF 文件路径（可重复；命令行最多 5 个 PDF、
+每个不超过 50 MiB，浏览器上传每个不超过 10 MiB）。不存在的 `--venue` 会被拒绝；`orange venue list` 可查看画像编号。
+
+核验这个点时两者都会用上：Orange 找到并核实的论文排在新颖性评审和评委对比的已有工作最前面；你给的目标期刊/会议
+作为这个点的首要目标最先评估，然后才是项目的目标（即使它不在项目目标里也会评估）。
+
+随后一个后台**起草**任务会：
+
+1. **解析论文。** 标识符在 OpenAlex、Crossref、arXiv 和 DBLP 中查找并核实；标题用其中的关键词检索。离开你电脑的
+   只有标识符和标题关键词。每条结果都会标明状态：已找到并核实、已撤稿、未找到、无法核实、不是有效的标识符，
+   或查询失败（稍后重试）。
+2. **在本机读取 PDF。** 读者看不到的文字（白色或极小的字、页面外的文字等）会被剔除，PDF 因此无法向模型夹带指令；
+   发现这类文字时卡片上会注明。PDF 前两页上的 DOI / arXiv 编号（找不到时用标题）会被查找，使这份 PDF 能作为已有工作。
+   PDF 本身保存在项目的 `references/pdf/` 中：这个文件夹不进 git，也不会出现在导出包或写作包里。
+3. **起草卡片。** 一次 `explorer` 模型调用，根据你的想法、论文的标题和摘要以及 PDF 的文字，补全你留空的字段
+   （你没给标题时的标题、问题、动机、假设、方法、声称的增量、数据集、验证计划）。你自己写的内容不会被覆盖。想法缺少关键信息
+   （例如用什么数据）时，问题会进入收件箱；你回答后，草稿会重新起草。
+
+命令行会等待草稿完成（Ctrl-C 只是停止等待，任务继续运行），展示卡片、论文和问题，并问**确认这份草稿吗？**。
+`--yes` 不问直接确认（有未回答的问题时不会确认），`--no-wait` 立即返回，`--no-draft` 按以前的方式添加（未验证，不起草）。
+网页上，研究点页面会显示草稿、解析出的论文和“确认草稿”按钮。
+
+```sh
+orange point confirm P0011                 # 草稿 → 未验证（verify_mode = "auto" 时立即排队）
+orange point confirm P11,P12,P13           # 一次确认多个；不能确认的会列出来
+orange point list --status draft
+```
+
+确认会取消草稿未回答的问题。也可以先编辑卡片（`orange point edit` 或“编辑卡片”），确认时用你写的内容。
+起草失败（模型调用失败或研究点预算用完）时草稿会注明原因；研究点页面的“重新起草”会启动新的起草任务。
+
+**从笔记或 PDF 导入想法。** `orange point import` 读取你的笔记（Markdown 或纯文本，不超过 2 MiB）或一份 PDF
+（例如开题报告），把其中每个研究想法添加为卡片草稿；看板上已有的想法（包括已归档的）以及彼此重复的想法会被跳过并列出：
+
+```sh
+orange point import ideas.md --venue tier/ccf-b-ai-ml-conf --max 10
+pbpaste | orange point import -           # 从标准输入读取笔记
+orange point import proposal.pdf --no-wait
+```
+
+网页上：看板的“导入想法”（选择文件或粘贴文字）。笔记和卡片其他内容一样由 `explorer` 模型读取（只发给你配置的模型）；
+PDF 先在本机读取并剔除隐藏文字。导入的每个想法随后都会按上面的方式起草。
 
 ## 9. 收件箱
 

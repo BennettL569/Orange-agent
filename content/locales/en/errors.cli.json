@@ -48,5 +48,10 @@
   "errors.cli.import.bad_size": "{value} is not a size. Use a number with an optional unit, for example 500M or 50G.",
   "errors.cli.budget.job_or_point": "Give --job or --point, not both.",
   "errors.cli.point.review_note_required": "Write a note with --note: it says why you settled on this score.",
-  "errors.cli.venue.import.need_tier": "“{file}” has no tier column. Say which level every row is, e.g. --tier core or --tier extended (CSSCI / CSCD)."
+  "errors.cli.venue.import.need_tier": "“{file}” has no tier column. Say which level every row is, e.g. --tier core or --tier extended (CSSCI / CSCD).",
+  "errors.cli.point.pdf_not_found": "There is no PDF file at {path}.",
+  "errors.cli.point.edit_nothing": "Give at least one field to change (for example --title or --hypothesis).",
+  "errors.cli.point.edit_conflict": "{id} was changed meanwhile. Run the command again to edit the current card.",
+  "errors.cli.point.import_empty": "Nothing was read from stdin.",
+  "errors.cli.point.import_missing": "There is no file at {path}."
 }

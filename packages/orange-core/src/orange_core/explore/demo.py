@@ -421,6 +421,9 @@ def _complete(call: AgentCall[Any]) -> Any:
         )
     topic = _words(idea, 8)
     return {
+        "title": f"{DEMO_TAG} {topic}",
+        "motivation": f"{DEMO_TAG} Establish whether {topic} improves the benchmark.",
+        "claimed_delta": f"{DEMO_TAG} Improved performance over the baseline.",
         "hypothesis": f"{DEMO_TAG} The idea '{topic}' improves the main metric by at least 2 points; less refutes it.",
         "method": f"{DEMO_TAG} Implement '{topic}' and compare with two standard baselines.",
         "problem": f"{DEMO_TAG} {topic}",
@@ -462,12 +465,31 @@ def _review(call: AgentCall[Any]) -> dict[str, Any]:
     }
 
 
+def _extract_points(call: AgentCall[Any]) -> dict[str, Any]:
+    """Import (``explorer.extract_points``): one idea per Markdown heading or list item of the source (else
+    per non-empty line), at most ``max_points``; DOIs / arXiv ids written on the line are kept."""
+    text = _section(call.instructions, "source")
+    lines = [m.strip() for m in re.findall(r"^\s*(?:#{1,6}|[-*+]|\d+[.)])\s+(.+)$", text, re.MULTILINE)]
+    if not lines:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+    try:
+        limit = max(1, int(_section(call.instructions, "max_points") or 10))
+    except ValueError:
+        limit = 10
+    points = []
+    for line in lines[:limit]:
+        papers = re.findall(r"\b10\.\d{4,9}/[^\s,;)]+|\barXiv:\s*\d{4}\.\d{4,5}", line, re.IGNORECASE)
+        points.append({"title": f"{DEMO_TAG} {_words(line, 8)}"[:200], "idea": line[:1200], "papers": papers[:5]})
+    return {"points": points}
+
+
 _HANDLERS: dict[str, Callable[[AgentCall[Any]], Any]] = {
     "direction_clarifier.analyze": _analyze,
     "direction_clarifier.scan_synthesis": _scan,
     "explorer.gap": lambda c: _explore(c, "gap"),
     "explorer.transfer": lambda c: _explore(c, "transfer"),
     "explorer.data": lambda c: _explore(c, "data"),
+    "explorer.extract_points": _extract_points,
     "explorer.complete_card": _complete,
     "novelty_critic.screen": _screen,
     "literature_scout.search_terms": _search_terms,

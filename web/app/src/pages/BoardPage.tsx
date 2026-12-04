@@ -1,7 +1,7 @@
-import { useId, useMemo, useState, type FormEvent } from 'react';
+import { useId, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
-import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
 import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
@@ -16,12 +16,14 @@ import {
 } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { ImportPointsDialog } from '../components/PointDrafts';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
 import { PACK_MAX_POINTS, PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
-import { batchVerifiable, BOARD_COLUMNS, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { MAX_POINT_PDFS, pointPdfProblem, readAsBase64 } from '../lib/files';
+import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -50,6 +52,7 @@ export function BoardPage() {
   const f = readFilter(params);
   const points = usePoints(ws, f.showArchived);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   usePageTitle(t('web.points.title'), ws);
 
   const set = (key: string, value: string | null) => {
@@ -70,6 +73,9 @@ export function BoardPage() {
           <>
           <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
             {t('web.points.add.button')}
+          </button>
+          <button type="button" className="btn" onClick={() => setImporting(true)}>
+            {t('web.points.import.button')}
           </button>
           <div className="inline-flex rounded-md border border-stone-300 p-0.5 dark:border-stone-700" role="group" aria-label={t('web.points.view')}>
             {(['board', 'list'] as const).map((v) => (
@@ -158,6 +164,7 @@ export function BoardPage() {
         <Kanban ws={ws} points={visible} showArchived={f.showArchived} onlyStatus={f.status} />
       )}
       {adding && <AddPointDialog ws={ws} onClose={() => setAdding(false)} />}
+      {importing && <ImportPointsDialog ws={ws} onClose={() => setImporting(false)} />}
     </>
   );
 }
@@ -408,6 +415,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const [paper, setPaper] = useState(false);
   const batchVerify = useBatchVerify(ws);
   const batchArchive = useBatchArchive(ws);
+  const confirmDrafts = useConfirmPoints(ws);
   const config = useConfig(ws);
   const [depth, setDepth] = useState<ExploreDepth | ''>('');
   const [refused, setRefused] = useState<{ id: string; text: string }[]>([]);
@@ -415,7 +423,22 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const depthId = useId();
   const verifiable = points.filter(batchVerifiable);
   const archivable = points.filter((p) => p.status !== 'archived');
+  const drafts = points.filter(confirmableDraft);
   const defaultDepth = config.data?.points?.verify_depth;
+  const confirm = () => {
+    setFailure(null);
+    setRefused([]);
+    confirmDrafts.mutate(
+      { points: drafts },
+      {
+        onSuccess: (res) => {
+          if (res.confirmed.length) toast.push({ kind: 'success', message: t('web.points.batch.confirmed', { count: res.confirmed.length }) });
+          setRefused(res.refused.map((r) => ({ id: r.id, text: errorText(r.error) })));
+        },
+        onError: (err) => setFailure(errorText(err)),
+      },
+    );
+  };
   const verify = () => {
     setFailure(null);
     setRefused([]);
@@ -491,6 +514,18 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
             ))}
           </select>
         </span>
+        {drafts.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={confirm}
+            disabled={confirmDrafts.isPending}
+            aria-busy={confirmDrafts.isPending}
+            data-testid="batch-confirm"
+          >
+            {t('web.points.batch.confirm', { count: drafts.length })}
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-sm btn-danger"
@@ -586,26 +621,45 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
   const navigate = useNavigate();
   const [idea, setIdea] = useState('');
   const [hypothesis, setHypothesis] = useState('');
+  const [method, setMethod] = useState('');
+  const [datasets, setDatasets] = useState('');
   const [papers, setPapers] = useState('');
+  const [pdfs, setPdfs] = useState<File[]>([]);
+  const [pdfProblem, setPdfProblem] = useState<string | null>(null);
   const [venue, setVenue] = useState('');
-  const ids = { idea: useId(), hypothesis: useId(), papers: useId(), venue: useId() };
+  const ids = { idea: useId(), hypothesis: useId(), method: useId(), datasets: useId(), papers: useId(), pdfs: useId(), venue: useId() };
+  const { label } = useT();
 
-  const submit = (e: FormEvent) => {
+  const onPdfs = (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    const reason = pointPdfProblem(picked);
+    setPdfProblem(reason ? label(`errors.points.pdf_rejected.reason.${reason}`) : null);
+    setPdfs(reason ? [] : picked);
+  };
+
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!idea.trim()) return;
+    if (!idea.trim() || pdfProblem) return;
+    const uploads = await Promise.all(pdfs.map(async (f) => ({ name: f.name, content_base64: await readAsBase64(f) })));
+    const list = (text: string) =>
+      text
+        .split(/[\n,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
     add.mutate(
       {
         idea: idea.trim(),
         hypothesis: hypothesis.trim() || undefined,
-        papers: papers
-          .split(/[\n,]+/)
-          .map((x) => x.trim())
-          .filter(Boolean),
+        method: method.trim() || undefined,
+        datasets: list(datasets).length ? list(datasets) : undefined,
+        papers: list(papers),
+        pdfs: uploads.length ? uploads : undefined,
         venue: venue || undefined,
+        draft: true,
       },
       {
         onSuccess: (p) => {
-          toast.push({ kind: 'success', message: t('web.points.add.done', { id: p.id }) });
+          toast.push({ kind: 'success', message: t(p.status === 'draft' ? 'web.points.add.drafting' : 'web.points.add.done', { id: p.id }) });
           onClose();
           if (p.id) void navigate(`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`);
         },
@@ -623,22 +677,36 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="add-point" className="btn btn-primary" disabled={!idea.trim() || add.isPending}>
+          <button type="submit" form="add-point" className="btn btn-primary" disabled={!idea.trim() || Boolean(pdfProblem) || add.isPending}>
             {t('web.points.add.submit')}
           </button>
         </>
       }
     >
-      <form id="add-point" onSubmit={submit}>
+      <form id="add-point" onSubmit={(e) => void submit(e)}>
         <Field label={t('web.points.add.idea')} htmlFor={ids.idea} hint={t('web.points.add.idea_hint')}>
           <textarea id={ids.idea} className="input min-h-20" value={idea} onChange={(e) => setIdea(e.target.value)} required rows={3} />
         </Field>
         <Field label={t('web.points.add.hypothesis')} htmlFor={ids.hypothesis}>
           <textarea id={ids.hypothesis} className="input" value={hypothesis} onChange={(e) => setHypothesis(e.target.value)} rows={2} />
         </Field>
+        <Field label={t('web.points.add.method')} htmlFor={ids.method}>
+          <textarea id={ids.method} className="input" value={method} onChange={(e) => setMethod(e.target.value)} rows={2} />
+        </Field>
+        <Field label={t('web.points.add.datasets')} htmlFor={ids.datasets} hint={t('web.points.add.datasets_hint')}>
+          <input id={ids.datasets} className="input" value={datasets} onChange={(e) => setDatasets(e.target.value)} />
+        </Field>
         <Field label={t('web.points.add.papers')} htmlFor={ids.papers} hint={t('web.points.add.papers_hint')}>
           <textarea id={ids.papers} className="input font-mono text-xs" value={papers} onChange={(e) => setPapers(e.target.value)} rows={2} />
         </Field>
+        <Field label={t('web.points.add.pdfs')} htmlFor={ids.pdfs} hint={t('web.points.add.pdfs_hint', { max: MAX_POINT_PDFS })}>
+          <input id={ids.pdfs} type="file" accept=".pdf,application/pdf" multiple onChange={onPdfs} />
+        </Field>
+        {pdfProblem && (
+          <p role="alert" className="mb-2 text-sm text-red-700 dark:text-red-300">
+            {pdfProblem}
+          </p>
+        )}
         <Field label={t('web.points.add.venue')} htmlFor={ids.venue}>
           <select id={ids.venue} className="input" value={venue} onChange={(e) => setVenue(e.target.value)}>
             <option value="">{t('web.points.add.venue_default')}</option>

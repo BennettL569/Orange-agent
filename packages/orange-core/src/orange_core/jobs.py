@@ -34,6 +34,7 @@ class JobKind(StrEnum):
     WRITE = "write"  # the writing pipeline of one paper (docs/dev/WRITING.md part 2)
     REVIEW = "review"  # review → revise → re-review of one paper (docs/dev/WRITING.md part 3)
     RESCORE = "rescore"  # re-score points of an older rubric with the current one (plan §5.20)
+    DRAFT = "draft"  # card drafts of user points and imports from notes / PDFs (plan §5.2.1)
 
 
 class JobState(StrEnum):

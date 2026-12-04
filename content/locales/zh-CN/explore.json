@@ -185,5 +185,10 @@
   "explore.activity.rescoring": "正在按当前评分规则重新评分 {points, plural, other {# 个研究点}}",
   "explore.activity.watching": "正在用新发表的论文检查 {points, plural, other {# 个已验证的研究点}}",
   "explore.finding.point_budget": "{pid}“{title}”已停止：这个研究点的预算已用完。运行“orange budget raise <金额> --point {pid}”增加预算后继续。",
-  "explore.finding.literature_collision": "{pid}“{title}”可能和新发表的论文撞车：“{work}”（{key}）。它已被标记为过期，请重新验证。"
+  "explore.finding.literature_collision": "{pid}“{title}”可能和新发表的论文撞车：“{work}”（{key}）。它已被标记为过期，请重新验证。",
+  "explore.phase.importing": "导入想法",
+  "explore.phase.drafting_cards": "起草卡片",
+  "explore.activity.importing": "正在从 {source} 中提取研究想法",
+  "explore.activity.drafting_cards": "正在起草 {points, plural, other {# 张卡片}}，等你确认",
+  "explore.finding.draft_needs_input": "{pid} 需要你回答问题（{question}）后才能起草卡片。"
 }

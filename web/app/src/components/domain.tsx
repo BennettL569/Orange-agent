@@ -18,6 +18,7 @@ import { Badge, TONE_CLASSES, type Tone } from './ui';
 import { useVenueName } from './venueNames';
 
 export const STATUS_TONE: Record<PointStatus, Tone> = {
+  draft: 'accent',
   candidate: 'neutral',
   unverified: 'neutral',
   queued: 'info',

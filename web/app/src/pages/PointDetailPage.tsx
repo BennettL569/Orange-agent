@@ -28,6 +28,7 @@ import {
 import { PaperStatusBadge } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
+import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
 import { RescoreDialog } from '../components/RescoreDialog';
 import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -84,7 +85,7 @@ export function PointDetailPage() {
         </h1>
         <EvidenceNote point={p} />
         <ConclusionLine conclusion={p.conclusion} ws={ws} />
-        {p.flags.needs_input && (
+        {p.flags.needs_input && p.status !== 'draft' && (
           <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
             {t('web.point.needs_input')}{' '}
             <Link to={`${base}/inbox?point=${encodeURIComponent(p.id)}`}>{t('web.point.go_inbox')}</Link>
@@ -96,10 +97,12 @@ export function PointDetailPage() {
           </p>
         )}
         <PointActions ws={ws} point={p} size="md" onPurged={() => void navigate(`${base}/points`)} />
+        <CardEditButtons ws={ws} point={p} />
       </header>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-5">
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-3">
+          {p.status === 'draft' && <DraftPanel ws={ws} point={p} />}
           <Overview ws={ws} point={p} />
           <Scores ws={ws} point={p} primaryTarget={primaryTarget} />
           <VenueMatrix ws={ws} point={p} primaryTarget={primaryTarget} />

@@ -11,7 +11,12 @@ import {
   RIGOR_ITEMS,
   SCORE_DIMENSIONS,
   type CardConclusion,
+  type ClosestWork,
   type ConclusionValue,
+  type DraftInfo,
+  type ReferenceResolution,
+  type ReferenceStatus,
+  type UserInputs,
   type DimensionScore,
   type EventActor,
   type HistoryEntry,
@@ -314,7 +319,80 @@ export function normalizePoint(input: unknown): ResearchPoint {
     composites: composites(raw.composites),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+    user_inputs: normalizeUserInputs(raw.user_inputs),
+    draft: normalizeDraft(raw.draft),
+    draft_job: raw.draft_job === undefined ? undefined : strOrNull(raw.draft_job),
   };
+}
+
+function normalizeWork(w: Raw): ClosestWork {
+  return {
+    key: str(w.key),
+    title: str(w.title, str(w.key)),
+    year: num(w.year),
+    venue: strOrNull(w.venue),
+    url: strOrNull(w.url),
+    verified: bool(w.verified),
+    differences: isObj(w.differences)
+      ? Object.fromEntries(Object.entries(w.differences).filter(([, d]) => typeof d === 'string'))
+      : {},
+  } as ClosestWork;
+}
+
+const REFERENCE_KINDS = ['doi', 'arxiv', 'openalex', 'dblp', 'title', 'pdf'] as const;
+const REFERENCE_STATUSES: ReferenceStatus[] = [
+  'resolved',
+  'retracted',
+  'read',
+  'not_found',
+  'unverifiable',
+  'invalid',
+  'error',
+  'unreadable',
+];
+
+function normalizeReference(r: Raw): ReferenceResolution {
+  const kind = REFERENCE_KINDS.find((k) => k === r.kind) ?? 'title';
+  const status = REFERENCE_STATUSES.find((k) => k === r.status) ?? 'error';
+  return {
+    input: str(r.input),
+    kind,
+    status,
+    work: isObj(r.work) ? normalizeWork(r.work) : null,
+    pdf_path: strOrNull(r.pdf_path),
+    pdf_title: strOrNull(r.pdf_title),
+    pages: num(r.pages),
+    hidden_text_removed: bool(r.hidden_text_removed),
+    issues: strings(r.issues),
+  };
+}
+
+/** Core `UserInputs` (null for agent points and points stored before it existed). */
+export function normalizeUserInputs(raw: unknown): UserInputs | null {
+  if (!isObj(raw)) return null;
+  const source = isObj(raw.source) ? raw.source : null;
+  return {
+    idea: str(raw.idea),
+    title: strOrNull(raw.title),
+    hypothesis: strOrNull(raw.hypothesis),
+    method: strOrNull(raw.method),
+    dataset: strOrNull(raw.dataset),
+    datasets: strings(raw.datasets),
+    papers: strings(raw.papers),
+    pdfs: arr(raw.pdfs)
+      .filter(isObj)
+      .map((f) => ({ name: str(f.name), path: str(f.path), sha256: str(f.sha256), size: num(f.size) ?? 0 })),
+    references: arr(raw.references).filter(isObj).map(normalizeReference),
+    venue: strOrNull(raw.venue),
+    source: source
+      ? { name: str(source.name), sha256: str(source.sha256), job_id: strOrNull(source.job_id), index: num(source.index) ?? 0 }
+      : null,
+  };
+}
+
+function normalizeDraft(raw: unknown): DraftInfo | null {
+  if (!isObj(raw)) return null;
+  return { job_id: strOrNull(raw.job_id), completed: bool(raw.completed), error: strOrNull(raw.error) };
 }
 
 function normalizeNotes(raw: unknown): VerdictNote[] {

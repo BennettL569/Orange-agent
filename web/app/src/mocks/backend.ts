@@ -1328,31 +1328,125 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       });
     }
     if (sub === '/points' && method === 'POST') {
-      const b = body as { idea?: string; title?: string; hypothesis?: string; papers?: string[]; venue?: string };
+      const b = body as {
+        idea?: string;
+        title?: string;
+        hypothesis?: string;
+        method?: string;
+        datasets?: string[];
+        papers?: string[];
+        pdfs?: { name: string; content_base64: string }[];
+        venue?: string;
+        draft?: boolean;
+      };
       const idea = (b.idea ?? '').trim();
       if (!idea) return error(422, 'validation_failed', 'the idea must not be empty', { fields: ['idea'] });
+      if ((b.pdfs ?? []).length > 5) return error(422, 'points.pdf_rejected', 'At most 5 PDFs per point.', { reason: 'too_many' });
+      if (b.venue && !fx.venues.targets.some((x) => x.id === b.venue) && !fx.venues.profiles.some((x) => x.id === b.venue))
+        return error(422, 'venues.not_found', `No venue or tier profile "${b.venue}".`, { id: b.venue });
       const ts = now();
+      const draft = b.draft === true;
+      const job = draft ? newJob('draft', { point_ids: [] }) : null;
       const p: ResearchPoint = {
         ...clone(fx.points[2]!),
         id: nextId('P', state.points),
         slug: '',
         origin: 'user',
-        status: 'unverified',
+        status: draft ? 'draft' : 'unverified',
         title: (b.title ?? idea).split('\n')[0]!.slice(0, 120),
         problem: idea,
         hypothesis: b.hypothesis ?? null,
+        method: b.method ?? null,
         flags: { needs_input: false, paused: false, failed: false, stale: false },
         conclusion: null,
         cost_usd: 0,
         primary_venue: b.venue ?? null,
-        history: [{ from: null, to: 'unverified', action: 'create', actor: WEB_USER, reason: null, ts }],
+        history: [{ from: null, to: draft ? 'draft' : 'unverified', action: 'create', actor: WEB_USER, reason: null, ts }],
         revision: 1,
         created_at: ts,
         updated_at: ts,
+        // the mock drafts at once: the papers count as found, the PDFs as read
+        draft: draft ? { job_id: job!.id, completed: true, error: null } : null,
+        user_inputs: {
+          idea,
+          title: b.title ?? null,
+          hypothesis: b.hypothesis ?? null,
+          method: b.method ?? null,
+          dataset: null,
+          datasets: b.datasets ?? [],
+          papers: b.papers ?? [],
+          pdfs: (b.pdfs ?? []).map((f) => ({ name: f.name, path: `references/pdf/000000000000-${f.name}`, sha256: '0'.repeat(64), size: f.content_base64.length })),
+          references: [
+            ...(b.papers ?? []).map((x) => ({
+              input: x,
+              kind: (/^10\./.test(x) ? 'doi' : /arxiv/i.test(x) ? 'arxiv' : 'title') as 'doi' | 'arxiv' | 'title',
+              status: 'resolved' as const,
+              work: { key: `doi:${x}`, title: `Paper ${x}`, verified: true, differences: {} },
+              pdf_path: null,
+              pdf_title: null,
+              pages: null,
+              hidden_text_removed: false,
+              issues: [],
+            })),
+            ...(b.pdfs ?? []).map((f) => ({
+              input: f.name,
+              kind: 'pdf' as const,
+              status: 'read' as const,
+              work: null,
+              pdf_path: `references/pdf/000000000000-${f.name}`,
+              pdf_title: f.name.replace(/\.pdf$/i, ''),
+              pages: 1,
+              hidden_text_removed: false,
+              issues: [],
+            })),
+          ],
+          venue: b.venue ?? null,
+          source: null,
+        },
       };
       state.points.push(p);
+      if (job) {
+        job.params = { point_ids: [p.id] };
+        Object.assign(job, { state: 'completed' });
+      }
       emit('point.created', p.id, {}, WEB_USER);
-      return json(detail(p), 201);
+      return json({ ...detail(p), ...(job ? { draft_job: job.id } : {}) }, 201);
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)\/confirm$/)) && method === 'POST') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      const b = (body ?? {}) as { revision?: number; patch?: Record<string, unknown> };
+      if (b.revision !== undefined && b.revision !== p.revision)
+        return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b.revision}).`, { expected: b.revision, actual: p.revision });
+      if (p.status !== 'draft') return error(409, 'point.invalid_transition', `${p.id} is not a draft.`, { reason: 'not_allowed' });
+      Object.assign(p, b.patch ?? {});
+      const ts = now();
+      p.history.push({ from: 'draft', to: 'unverified', action: 'confirm', actor: WEB_USER, reason: null, ts });
+      Object.assign(p, { status: 'unverified', revision: p.revision + 1, updated_at: ts, flags: { ...p.flags, needs_input: false } });
+      for (const q of state.questions) if (q.point_id === p.id && q.status === 'open') q.status = 'cancelled';
+      emit('point.transitioned', p.id, { from: 'draft', to: 'unverified', action: 'confirm' }, WEB_USER);
+      return json(detail(p));
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)\/sync$/)) && method === 'POST') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      return json({ result: { point_id: p.id, patch: {}, conflicts: [] }, point: detail(p) });
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)$/)) && method === 'PATCH') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      const b = body as { revision?: number; patch?: Record<string, unknown> };
+      if (b?.revision !== p.revision)
+        return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b?.revision}).`, { expected: b?.revision, actual: p.revision });
+      Object.assign(p, b.patch ?? {}, { revision: p.revision + 1, updated_at: now() });
+      emit('point.updated', p.id, { fields: Object.keys(b.patch ?? {}) }, WEB_USER);
+      return json(detail(p));
+    }
+    if (sub === '/points:import' && method === 'POST') {
+      const b = body as { text?: string; content_base64?: string; name?: string; max_points?: number; venue?: string };
+      if (!b?.text && !b?.content_base64) return error(422, 'points.import_rejected', 'Give a file or text.', { reason: 'no_source' });
+      if (b.text && b.content_base64) return error(422, 'points.import_rejected', 'Give a file or text, not both.', { reason: 'two_sources' });
+      return json(newJob('draft', { source: { name: b.name ?? 'notes.md' }, max_points: b.max_points ?? 10, venue: b.venue ?? null }), 202);
     }
     if ((m = sub.match(/^\/points\/([^/]+)$/)) && method === 'GET') {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));

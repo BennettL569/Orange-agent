@@ -186,7 +186,9 @@ orange venue target add neurips --priority secondary
 | `orange direction set [文本] [-f 文件] [-e]` / `show` / `scan` / `select 1,3` | 设置方向、查看清单和子方向、领域扫描、选择子方向 |
 | `orange explore start [--hours] [--budget] [--max-rounds] [--depth quick\|standard\|deep] [--follow]` | 开始一个自动探索窗口 |
 | `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [作业]` | 查看进度、控制探索、阅读报告 |
-| `orange point add "一句话想法" [--title --hypothesis --method --dataset --paper --venue]` | 添加研究点 |
+| `orange point add "一句话想法" [--title --hypothesis --method --dataset --paper DOI\|arXiv\|标题\|PDF路径 --venue] [--yes] [--no-wait] [--no-draft]` | 添加研究点：Orange 起草卡片，你确认后才核验 |
+| `orange point confirm P0011,P0012` / `edit P0007 [--hypothesis …]` | 确认卡片草稿、修改卡片字段 |
+| `orange point import 笔记.md\|论文.pdf\|- [--venue] [--max N]` | 从笔记或 PDF 批量导入研究想法（去重后成为草稿） |
 | `orange point list [--status] [--origin agent\|user] [--all] [--sort]` / `show P0007` | 列出、查看研究点 |
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | 验证、选定、归档、恢复、置顶 |
 | `orange point sync P0007` | 导入你对 `points/P0007-*/point.md` 的修改 |

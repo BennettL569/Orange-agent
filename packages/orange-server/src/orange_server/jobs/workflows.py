@@ -68,6 +68,7 @@ __all__ = [
     "WORKFLOW_NAMES",
     "analyze_workflow",
     "clear_pipeline_overrides",
+    "draft_workflow",
     "explore_workflow",
     "mark_orphaned",
     "mark_running",
@@ -98,11 +99,13 @@ PIPELINES: dict[str, tuple[str, str]] = {
     "write": ("write_pipeline", "WriteParams"),
     "review": ("review_pipeline", "ReviewParams"),
     "rescore": ("rescore_pipeline", "RescoreParams"),
+    "draft": ("draft_pipeline", "DraftParams"),
 }
 #: kind -> (pipeline module, params module) when not the explore engine's.
 PIPELINE_MODULES: dict[str, tuple[str, str]] = {
     "write": ("orange_core.papers.writing", "orange_core.papers.writing_schemas"),
     "review": ("orange_core.papers.reviewing", "orange_core.papers.review_schemas"),
+    "draft": ("orange_core.explore.drafting", "orange_core.explore.contracts"),
 }
 _EXPLORE_MODULES = ("orange_core.explore.pipelines", "orange_core.explore.contracts")
 JOB_KINDS: tuple[str, ...] = tuple(PIPELINES)
@@ -166,7 +169,7 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
     ``budget`` / ``gpu_hours`` >= 0."""
     model = params_model(kind)
     raw = dict(params or {})
-    if kind in ("verify", "rescore") and "ids" in raw and "point_ids" not in raw:
+    if kind in ("verify", "rescore", "draft") and "ids" in raw and "point_ids" not in raw:
         raw["point_ids"] = raw.pop("ids")
     if kind in ("write", "review") and isinstance(raw.get("paper_id"), str):
         from orange_core.papers import normalize_paper_id
@@ -198,6 +201,8 @@ def normalize_params(kind: str, params: dict[str, Any] | None) -> dict[str, Any]
                 problems.append({"loc": name, "msg": "must not be negative"})
     if kind in ("verify", "rescore") and not getattr(parsed, "point_ids", None):
         problems.append({"loc": "point_ids", "msg": "at least one point is required"})
+    if kind == "draft" and not getattr(parsed, "point_ids", None) and getattr(parsed, "source", None) is None:
+        problems.append({"loc": "point_ids", "msg": "at least one point or an import source is required"})
     if kind == "rescore" and (getattr(parsed, "budget", None) or 0) < 0:
         problems.append({"loc": "budget", "msg": "must not be negative"})
     if problems:
@@ -243,6 +248,11 @@ async def rescore_workflow(ws_id: str, ws_path: str, job_id: str, params_json: s
     return await run_job("rescore", ws_id, ws_path, job_id, params_json)
 
 
+@DBOS.workflow(name=WORKFLOW_NAMES["draft"], max_recovery_attempts=None)
+async def draft_workflow(ws_id: str, ws_path: str, job_id: str, params_json: str) -> dict[str, Any]:
+    return await run_job("draft", ws_id, ws_path, job_id, params_json)
+
+
 WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "explore": explore_workflow,
     "verify": verify_workflow,
@@ -251,6 +261,7 @@ WORKFLOWS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "write": write_workflow,
     "review": review_workflow,
     "rescore": rescore_workflow,
+    "draft": draft_workflow,
 }
 
 

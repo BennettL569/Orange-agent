@@ -471,6 +471,15 @@ def _render_evidence_md(r: _R, point: ResearchPoint) -> str:
         out.append(
             r.meta("points.view.label.user_papers", sep.join(_cell(p) for p in point.user_inputs.papers))
         )
+    if point.user_inputs is not None and point.user_inputs.references:
+        out += ["", f"### {r('points.view.heading.user_references')}", ""]
+        for ref in point.user_inputs.references:
+            line = f"- {_cell(ref.input)}: {r(f'points.reference.status.{ref.status}')}"
+            if ref.work is not None:
+                line += f" — `{_cell(ref.work.key)}` {_cell(ref.work.title)}"
+            if ref.hidden_text_removed:
+                line += f" ({r('points.view.reference_hidden_text')})"
+            out.append(line)
     return "\n".join(out).rstrip() + "\n"
 
 

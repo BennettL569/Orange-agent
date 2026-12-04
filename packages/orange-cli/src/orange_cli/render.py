@@ -44,6 +44,7 @@ RIGOR_ITEMS = (
 )
 
 STATUS_STYLE = {
+    "draft": "italic",
     "candidate": "dim",
     "unverified": "white",
     "queued": "cyan",
