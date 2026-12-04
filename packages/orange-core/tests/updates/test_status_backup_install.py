@@ -1,0 +1,291 @@
+"""The cached update check, reminders, the pre-update backup and the release installer check."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import sys
+import tarfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from orange_core.mirrors import install_record_path
+from orange_core.paths import HomePaths
+from orange_core.updates import (
+    BackupFailed,
+    InstallerUnverified,
+    Release,
+    ReleaseNotInstallable,
+    UpdateFeedNotFound,
+    UpdateStatus,
+    auto_check_due,
+    check_for_update,
+    due_reminder,
+    fetch_verified_installer,
+    installer_command,
+    is_installer_managed,
+    make_backup,
+    parse_sha256sums,
+    read_status,
+    record_reminder,
+)
+from orange_core.updates.backup import HOME_ARCHIVE, MANIFEST_NAME
+from orange_core.updates.status import NUDGE_AFTER, NUDGE_REPEAT, REMIND_REPEAT
+from orange_core.workspace import init_workspace
+
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def _feed(path: Path, *tags: str) -> str:
+    data = [
+        {
+            "tag_name": tag,
+            "prerelease": "b" in tag,
+            "published_at": "2026-11-01T00:00:00Z",
+            "html_url": f"https://example.org/{tag}",
+            "assets": [{"name": "SHA256SUMS", "browser_download_url": f"{tag}/SHA256SUMS"}],
+        }
+        for tag in tags
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+# ---------------------------------------------------------------------------------------------- status
+
+
+def test_check_caches_the_result(orange_home, tmp_path):
+    feed = _feed(tmp_path / "feed.json", "v0.3.0", "v0.4.0b1")
+    status = check_for_update("0.1.0", channel="stable", feed=feed, now=NOW)
+    assert status.latest is not None and status.latest.version == "0.3.0"
+    assert status.update_for("0.1.0", "stable") is not None
+    assert status.update_for("0.3.0", "stable") is None
+    assert status.update_for("0.1.0", "beta") is None  # the cached result is for another channel
+    path = HomePaths(orange_home).update_check
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert read_status() == status
+
+
+def test_failed_check_keeps_the_last_result(orange_home, tmp_path):
+    feed = _feed(tmp_path / "feed.json", "v0.3.0")
+    check_for_update("0.1.0", channel="stable", feed=feed, now=NOW)
+    later = NOW + timedelta(days=1)
+    with pytest.raises(UpdateFeedNotFound):
+        check_for_update("0.1.0", channel="stable", feed=str(tmp_path / "gone.json"), now=later)
+    status = read_status()
+    assert status is not None
+    assert status.latest is not None and status.latest.version == "0.3.0"
+    assert status.checked_at == NOW and status.error_at == later
+    assert status.error is not None and status.error.code == "updates.feed_not_found"
+    assert status.last_attempt == later
+
+
+def test_unreadable_status_is_ignored(orange_home):
+    path = HomePaths(orange_home).update_check
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{broken", encoding="utf-8")
+    assert read_status() is None
+
+
+def test_auto_check_due():
+    assert auto_check_due(None, now=NOW)
+    status = UpdateStatus(checked_at=NOW - timedelta(hours=2))
+    assert not auto_check_due(status, now=NOW)
+    assert auto_check_due(status, now=NOW + timedelta(hours=23))
+    failed = status.model_copy(update={"error_at": NOW})
+    assert not auto_check_due(failed, now=NOW + timedelta(hours=23))  # a failed attempt counts too
+
+
+def _available() -> UpdateStatus:
+    release = Release(version="0.3.0", tag="v0.3.0")
+    return UpdateStatus(channel="stable", checked_at=NOW, latest=release, current_version="0.1.0")
+
+
+def test_update_reminder_repeats_at_most_daily(orange_home):
+    args = {"current_version": "0.1.0", "channel": "stable", "auto_check": False, "installed_at": None}
+    status = _available()
+    reminder = due_reminder(status, remind=True, now=NOW, **args)
+    assert reminder is not None and reminder.kind == "update" and reminder.version == "0.3.0"
+    assert due_reminder(status, remind=False, now=NOW, **args) is None
+    seen = status.model_copy(update={"reminded_at": NOW, "reminded_version": "0.3.0"})
+    assert due_reminder(seen, remind=True, now=NOW + timedelta(hours=1), **args) is None
+    assert due_reminder(seen, remind=True, now=NOW + REMIND_REPEAT, **args) is not None
+    newer = seen.model_copy(update={"latest": Release(version="0.3.1", tag="v0.3.1")})
+    assert due_reminder(newer, remind=True, now=NOW + timedelta(hours=1), **args).version == "0.3.1"
+    # installed in the meantime: nothing to say
+    assert due_reminder(status, remind=True, now=NOW, **{**args, "current_version": "0.3.0"}) is None
+
+
+def test_check_hint_without_automatic_checks():
+    args = {"current_version": "0.1.0", "channel": "stable", "remind": True}
+    installed = NOW - NUDGE_AFTER - timedelta(days=1)
+    reminder = due_reminder(None, auto_check=False, installed_at=installed, now=NOW, **args)
+    assert reminder is not None and reminder.kind == "check" and reminder.days == 31
+    assert due_reminder(None, auto_check=True, installed_at=installed, now=NOW, **args) is None
+    assert due_reminder(None, auto_check=False, installed_at=None, now=NOW, **args) is None  # a checkout
+    recent = UpdateStatus(checked_at=NOW - timedelta(days=3))
+    assert due_reminder(recent, auto_check=False, installed_at=installed, now=NOW, **args) is None
+    old = UpdateStatus(checked_at=installed, nudged_at=NOW - timedelta(days=1))
+    assert due_reminder(old, auto_check=False, installed_at=None, now=NOW, **args) is None
+    assert due_reminder(old, auto_check=False, installed_at=None, now=NOW + NUDGE_REPEAT, **args) is not None
+
+
+def test_record_reminder(orange_home):
+    reminder = due_reminder(
+        _available(),
+        current_version="0.1.0",
+        channel="stable",
+        remind=True,
+        auto_check=False,
+        installed_at=None,
+        now=NOW,
+    )
+    assert reminder is not None
+    record_reminder(reminder, now=NOW)
+    status = read_status()
+    assert status is not None and status.reminded_at == NOW and status.reminded_version == "0.3.0"
+
+
+# ---------------------------------------------------------------------------------------------- backup
+
+
+def test_backup_of_home_and_workspaces(orange_home, tmp_path):
+    (orange_home / "config.toml").write_text("[ui]\nlocale = 'en'\n", encoding="utf-8")
+    (orange_home / "skills").mkdir()
+    (orange_home / "skills" / "mine.md").write_text("skill", encoding="utf-8")
+    for excluded in ("runtime/env/bin", "cache", "backups"):
+        (orange_home / excluded).mkdir(parents=True, exist_ok=True)
+    (orange_home / "runtime" / "env" / "bin" / "python").write_text("big", encoding="utf-8")
+    (orange_home / "server.json").write_text("{}", encoding="utf-8")
+    (orange_home / "app.lock").write_text("", encoding="utf-8")
+    (orange_home / "link").symlink_to(tmp_path)
+    ws = init_workspace(tmp_path / "ws", name="Thesis", git=False)
+    ws.close()
+    gone = init_workspace(tmp_path / "gone", name="Gone", git=False)
+    gone.close()
+    for path in sorted((tmp_path / "gone").rglob("*"), reverse=True):
+        path.unlink() if not path.is_dir() or path.is_symlink() else path.rmdir()
+    (tmp_path / "gone").rmdir()
+
+    folder, manifest = make_backup(
+        reason="update", orange_version="0.1.0", target_version="0.3.0", channel="stable", now=NOW
+    )
+    assert folder.parent == HomePaths(orange_home).backups
+    assert folder.name == "20261201-120000Z-update-0.1.0-to-0.3.0"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    with tarfile.open(folder / HOME_ARCHIVE) as tar:
+        names = set(tar.getnames())
+    assert {"config.toml", "skills", "skills/mine.md", "workspaces.json"} <= names
+    assert not any(n.split("/")[0] in {"runtime", "cache", "backups", "server.json", "app.lock"} for n in names)
+    assert "link" not in names and manifest.skipped == ["link"]
+    statuses = {w.name: w.status for w in manifest.workspaces}
+    assert statuses == {"Thesis": "ok", "Gone": "missing"}
+    archive = Path(next(w.archive for w in manifest.workspaces if w.status == "ok"))
+    assert archive.is_file() and "before-0.3.0" in archive.name
+    saved = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert saved["target_version"] == "0.3.0" and saved["home_files"] == manifest.home_files
+
+    again, _ = make_backup(
+        reason="update", orange_version="0.1.0", target_version="0.3.0", include_workspaces=False, now=NOW
+    )
+    assert again.name.endswith("-2")  # the same second: a new folder, never overwritten
+
+
+def test_backup_fails_when_a_workspace_cannot_be_archived(orange_home, tmp_path, monkeypatch):
+    from orange_core import migrations
+
+    ws = init_workspace(tmp_path / "ws", name="Thesis", git=False)
+    ws.close()
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(migrations, "backup_workspace", broken)
+    with pytest.raises(BackupFailed) as info:
+        make_backup(reason="update", orange_version="0.1.0", target_version="0.3.0", now=NOW)
+    assert info.value.details["step"] == "workspaces"
+    manifest = json.loads((Path(info.value.details["path"]) / MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert manifest["workspaces"][0]["status"] == "error"
+
+
+# ---------------------------------------------------------------------------------------------- installer
+
+
+def _release_folder(tmp_path: Path, body: bytes, *, listed: bool = True) -> Release:
+    folder = tmp_path / "v0.3.0"
+    folder.mkdir()
+    (folder / "install.sh").write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    lines = [f"{'0' * 64}  orange_core-0.3.0-py3-none-any.whl"]
+    if listed:
+        lines.append(f"{digest} *install.sh")
+    (folder / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return Release(version="0.3.0", tag="v0.3.0", source=str(folder), has_installer=True)
+
+
+def test_parse_sha256sums():
+    digest = "a" * 64
+    text = f"{digest}  install.sh\n{'B' * 64} *requirements.txt\nnot a line\nshort install2.sh\n"
+    assert parse_sha256sums(text) == {"install.sh": digest, "requirements.txt": "b" * 64}
+
+
+def test_verified_installer(tmp_path):
+    release = _release_folder(tmp_path, b"#!/bin/sh\necho ok\n")
+    path = fetch_verified_installer(release, tmp_path / "work")
+    assert path.read_bytes() == b"#!/bin/sh\necho ok\n"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+def test_tampered_installer_is_refused(tmp_path):
+    release = _release_folder(tmp_path, b"#!/bin/sh\necho ok\n")
+    (Path(release.source) / "install.sh").write_bytes(b"#!/bin/sh\necho evil\n")
+    with pytest.raises(InstallerUnverified) as info:
+        fetch_verified_installer(release, tmp_path / "work")
+    assert info.value.details["reason"] == "mismatch"
+    assert not (tmp_path / "work" / "install.sh").exists()
+
+
+def test_unlisted_installer_is_refused(tmp_path):
+    release = _release_folder(tmp_path, b"#!/bin/sh\n", listed=False)
+    with pytest.raises(InstallerUnverified) as info:
+        fetch_verified_installer(release, tmp_path / "work")
+    assert info.value.details["reason"] == "not_listed"
+
+
+def test_release_without_files_is_not_installable(tmp_path):
+    with pytest.raises(ReleaseNotInstallable):
+        fetch_verified_installer(Release(version="0.3.0", tag="v0.3.0"), tmp_path)
+
+
+def test_installer_command():
+    command = installer_command(
+        "/tmp/x/install.sh", version="0.3.0", source="https://e.org/d", mirror_args=["--mirror", "cn"], lang="zh-CN"
+    )
+    assert command == [
+        "sh",
+        "/tmp/x/install.sh",
+        "--force",
+        "--version",
+        "0.3.0",
+        "--source",
+        "https://e.org/d",
+        "--mirror",
+        "cn",
+        "--lang",
+        "zh",
+    ]
+
+
+def test_is_installer_managed(orange_home):
+    env = HomePaths(orange_home).runtime_env
+    env.mkdir(parents=True)
+    assert not is_installer_managed(prefix=env)  # no installer record
+    install_record_path(orange_home).write_text("schema_version = 1\n", encoding="utf-8")
+    assert is_installer_managed(prefix=env)
+    assert not is_installer_managed(prefix=sys.prefix)
+    link = orange_home / "env-link"
+    os.symlink(env, link)
+    assert is_installer_managed(prefix=link)

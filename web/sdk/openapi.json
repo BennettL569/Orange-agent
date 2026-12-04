@@ -6229,6 +6229,54 @@
         }
       }
     },
+    "/api/updates": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Get Updates",
+        "description": "Installed version, update settings and the last check's result (no network).",
+        "operationId": "get_updates_api_updates_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Updates Api Updates Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/updates/check": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Post Updates Check",
+        "description": "Read the release feed now; the server never installs (``orange self update`` does).",
+        "operationId": "post_updates_check_api_updates_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Post Updates Check Api Updates Check Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/jobs": {
       "get": {
         "tags": [

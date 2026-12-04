@@ -52,7 +52,9 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
   - 演示模式（`ORANGE_RUNTIME=demo`）：不需要任何 API key，离线跑完整流程。
 - **部分节点 2 功能**：Web 看板（研究点看板、研究点详情、收件箱、探索面板、方向页、设置、对话）、完整的中英文界面、
   期刊等级画像、探索报告。
-- 打包：Web 构建产物放在 wheel 里（用户不需要 Node），提供一行安装脚本，以 `uv tool` 方式安装。
+- 打包：Web 构建产物放在 wheel 里（用户不需要 Node），提供一行安装脚本，把 Orange 装进 `~/.orange/runtime` 下
+  它自己的运行环境，每个软件包都按 `uv.lock` 记录的 sha256 校验。`orange self check` / `update` / `backup`：
+  提醒有新版本（从不自动更新）、stable 和 beta 两个发布通道、更新前备份、更新后迁移工作空间。
 - 可选组件（`orange component install`）：本地嵌入和重排模型（Qwen3-0.6B）、MinerU PDF 解析、GROBID（PDF 标题）、
   TeX Live 镜像，按需下载，版本和哈希锁定。本地模型和 MinerU 装好后离线运行；GROBID 在本机的 Docker 中运行，联网查询关闭。
 
@@ -64,8 +66,8 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 - Docker 和 SSH 远程 GPU 执行器。
 - Elo 锦标赛式的想法排序、Zotero 集成。
 - 知识库检索接入本地嵌入和重排模型（`embedder` / `reranker` 角色已可指定，知识库目前仍按关键词检索）。
-- 桌面壳、交互式对话终端（TUI）、原生 Windows（目前请用 WSL2）、`orange self update` 的自动下载
-  （目前只打印升级方法，Orange 永远不会自动更新）。
+- 桌面壳、交互式对话终端（TUI）、原生 Windows（目前请用 WSL2）。
+- 公开发布的版本：目前还没有（请从源码目录或版本文件安装，见下文）。
 
 ## 安装
 
@@ -74,14 +76,18 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 
 | 方式 | 命令 | 适合 | 说明 |
 |---|---|---|---|
-| 发布版 wheel（推荐） | `sh packaging/install.sh`（默认安装 GitHub release v0.1.0） | 普通使用 | 包含 Web 界面；依赖版本与 `uv.lock` 完全一致 |
-| 本地构建的 wheel | `scripts/build_release.sh`，再运行 `sh packaging/install.sh --source dist` | 自己打包 | 构建 Web 需要 pnpm；安装时不需要 |
+| 已发布的版本（推荐，发布之后可用） | `curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh \| sh`，或 `sh packaging/install.sh`（GitHub release v0.1.0） | 普通使用 | 包含 Web 界面 |
+| 自己构建或别人给你的版本文件 | `scripts/build_release.sh`，再运行 `sh packaging/install.sh --source dist` | 自己打包 | 构建 Web 需要 pnpm；安装时不需要 |
 | 源码目录 | `sh packaging/install.sh --source /path/to/Orange-agent` | 跟踪本地代码 | 只用 uv 构建；源码目录运行过 `scripts/build_web.sh` 才有 Web 界面 |
-| git | `uv tool install --python 3.12 --exclude-newer 2026-11-20T00:00:00Z "git+https://github.com/BennettL569/Orange-agent@v0.1.0#subdirectory=packages/orange-cli"` | 开发者 | CLI 和 API 完整可用；**不含 Web 界面**（构建产物不提交到 git）；仓库私有时需要 git 凭据 |
+| git | `sh packaging/install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@REF]` | 开发者 | 用你的 git 登录克隆，再像源码目录一样构建：**不含 Web 界面**（构建产物不提交到 git） |
 
-默认的发布版来源要等 GitHub 上发布了 v0.1.0 release（附带 `dist/` 里的全部文件，见
-[packaging/README.md](packaging/README.md)）之后才能用；在此之前请用 `--source` 指定 dist 文件夹、源码目录或 git 地址。
-安装脚本也可以单独托管，用 `curl -LsSf <地址>/install.sh | sh -s -- --source <来源>` 一行安装。
+无论哪种方式，安装结果都一样：Orange 有自己的运行环境 `~/.orange/runtime/env`（它的 Python 在
+`~/.orange/runtime/python`），每个第三方软件包都按 `uv.lock` 记录的 sha256 校验，`orange` 命令链接到
+`~/.local/bin`。系统里的其他东西都不会被改动。
+
+**目前还没有公开发布的版本。** 默认来源是 GitHub release v0.1.0，它还没有发布。在此之前，
+`sh packaging/install.sh` 会停下来并列出其他安装方式：源码目录或版本文件（`--source`）。详见
+[packaging/README.md 的「Installing without a published release」](packaging/README.md#12-installing-without-a-published-release)。
 
 **国内网络**：加 `--mirror cn`，uv、Python 解释器和 Python 包都改从国内镜像下载（清华 TUNA PyPI、npmmirror），
 校验和照常核对；镜像设置会被记住，下次升级时沿用。也可以用 `--pypi-mirror`、`--python-mirror`、`--uv-mirror`
@@ -91,11 +97,13 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 sh packaging/install.sh --mirror cn --source <dist 文件夹或源码目录>
 ```
 
-**更新**：Orange 不会在后台自动更新。升级时带 `--force` 重新运行安装脚本（例如
-`sh packaging/install.sh --force --version 0.2.0`）。`orange self update` 只会打印升级方法。
+**更新**：Orange 从不自动更新。`orange self check` 查看有没有新版本（默认 stable 通道，`--beta` 包括预发布版本）；
+`orange self update` 先询问，然后备份 `~/.orange` 和你的工作空间，用该版本经过校验和核对的安装脚本安装新版本，
+再迁移工作空间。更新失败时，已安装的 Orange 保持原样。自动检查默认关闭（`orange config set --app updates.auto_check true`
+让本地服务大约每天检查一次）；检查发现新版本时会提醒你。详见[使用教程 16.5 节](docs/user-guide/zh-CN.md#165-更新-orange)。
 
-**卸载**：`uv tool uninstall orange-cli`，然后删除 `~/.orange/runtime/`。`~/.orange` 里的其他内容是你的设置
-和工作空间登记表，按需保留。
+**卸载**：删除 `~/.orange/runtime/` 和链接 `~/.local/bin/orange`。`~/.orange` 里的其他内容是你的设置、工作空间
+登记表和备份，按需保留。2026-12 之前的安装（uv tool 方式）用 `uv tool uninstall orange-cli` 删除。
 
 打包细节（为什么只发 wheel、Web 产物怎么进 wheel、依赖如何锁定）见 [packaging/README.md](packaging/README.md)。
 
@@ -205,7 +213,7 @@ orange venue target add neurips --priority secondary
 | `orange doctor [--rebuild]` | 检查安装、工作空间和服务；`--rebuild` 从事件日志重建状态 |
 | `orange migrate [--dry-run]` | 检查并迁移工作空间格式版本 |
 | `orange export [-o 路径] [--include-git]` | 导出工作空间 zip（不含缓存、PDF 和实验代码） |
-| `orange self update [--beta]` | 显示升级方法（不会自动更新） |
+| `orange self check` / `update [--beta] [--version V] [--dry-run]` / `backup` | 查看有没有新版本 / 备份、安装新版本并迁移工作空间（先询问）/ 备份 `~/.orange` 和工作空间 |
 
 ## Web 界面
 
@@ -249,7 +257,8 @@ my-research/
   CI 中可以用 `ORANGE_SECRET_<ID>` 环境变量提供 key。子进程使用干净的环境变量启动，不继承 key。
 - **对外发送的内容。** 文献检索默认只发送关键词（`literature.external_search = "keywords_only"`，也可设为
   `off` 或 `full`）。如果项目里有未发表的想法，可以设置 `privacy.local_models_only = true`，只允许使用本地模型。
-  研究方向和研究点的内容只会发给你配置的模型服务商。
+  研究方向和研究点的内容只会发给你配置的模型服务商。只有在你要求时（`orange self check|update`、网页上的“立即检查”）
+  或打开 `updates.auto_check` 后，Orange 才会读取版本发布列表，请求里不带任何关于你的信息。
 - **文件访问。** 文件接口先解析真实路径，只允许访问工作空间内部的文件。
 
 ## 架构概览

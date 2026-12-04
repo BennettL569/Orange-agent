@@ -4,8 +4,8 @@ Where mirror settings live
 --------------------------
 * ``packaging/install.sh`` (``--mirror cn``, ``--pypi-mirror``, ``--python-mirror``, ``--uv-mirror``). After a
   successful installation it writes them to ``<ORANGE_HOME>/runtime/install.toml``
-  (:class:`InstallRecord`) and uses them again on its next run; ``orange self update`` repeats them in the
-  command it prints (:func:`installer_args`).
+  (:class:`InstallRecord`) and uses them again on its next run; ``orange self update`` passes them to the
+  release's installer it runs (:func:`installer_args`).
 * ``[mirrors]`` in ``~/.orange/config.toml`` (:class:`orange_core.config.MirrorsSection`). It is meant for
   the optional components of §5.16 (local embedding models, MinerU, GROBID, TeX): each gets its own uv
   environment and downloads models from Hugging Face or ModelScope.
@@ -107,6 +107,15 @@ class InstallRecord(BaseModel):
     orange_version: str | None = None
     installed_at: str | None = None
     source_kind: str | None = None
+    """``release`` (a URL folder), ``wheels`` (a local folder), ``checkout`` or ``git``."""
+    source: str | None = None
+    """The source as given (``--source``); not written when it is a URL with a user name or password."""
+    layout: str | None = None
+    """``env``: Orange's environment is ``runtime/env`` (installers before 2026-12 used ``uv tool``)."""
+    env_dir: str | None = None
+    """Orange's environment (``<ORANGE_HOME>/runtime/env``)."""
+    bin_dir: str | None = None
+    """Folder of the ``orange`` link (``ORANGE_BIN_DIR`` > ``XDG_BIN_HOME`` > ``~/.local/bin``)."""
     python: str | None = None
     uv_version: str | None = None
     uv_origin: str | None = None
@@ -141,8 +150,8 @@ def install_record_path(home: Path | None = None) -> Path:
 
 
 def read_install_record(home: Path | None = None) -> InstallRecord | None:
-    """The installer's record, or ``None`` when there is none (installed with ``uv tool install``, a
-    checkout) or it cannot be read; an unreadable record is logged, never raised."""
+    """The installer's record, or ``None`` when there is none (a checkout run with ``uv run``, another
+    install method) or it cannot be read; an unreadable record is logged, never raised."""
     path = install_record_path(home)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))

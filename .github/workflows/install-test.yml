@@ -2,13 +2,16 @@
 # the P1-7 exit criterion: from the download to a finished `orange init` within 10 minutes. The installed
 # size is measured and reported; there is no size limit (the 300 MB target was dropped on 2026-11-29).
 #
-#   build           release files (web UI, five wheels, constraints.txt, SHA256SUMS) via scripts/build_release.sh,
-#                   packed with packaging/{install.sh,install_test.sh,measure_install.py} into a test kit
+#   build           release files (web UI, five wheels, requirements.txt with sha256, install.sh, SHA256SUMS) via
+#                   scripts/build_release.sh, packed with packaging/{install.sh,install_test.sh,measure_install.py}
+#                   into a test kit
 #   install         ubuntu-24.04 and macos-latest (arm64): packaging/install_test.sh from the kit only (no
 #                   checkout, no setup-uv): HOME under a folder with Chinese characters and a space, no uv on
-#                   PATH, uv must download its own Python; install.sh --source <kit>/dist (timed), `orange init`
-#                   in a Chinese-named folder (timed), orange doctor, a demo session (ORANGE_RUNTIME=demo: no
-#                   keys, no LLM calls), the web UI, the installed size; report.json + report.md
+#                   PATH, uv must download its own Python; install.sh --source <kit>/dist (timed) creates
+#                   ~/.orange/runtime/env with every package checked against its sha256, `orange init` in a
+#                   Chinese-named folder (timed), orange doctor, a demo session (ORANGE_RUNTIME=demo: no keys,
+#                   no LLM calls), the web UI, orange self check / self update --dry-run / self backup against
+#                   a local release list (no download), the installed size; report.json + report.md
 #   install-wsl     windows-latest (Windows Server 2025) with WSL2 + Ubuntu 24.04 (Vampire/setup-wsl), the same
 #                   test as an unprivileged Linux user inside WSL. Not a Windows 11 desktop (see docs/dev/CI.md)
 #   install-mirror-cn  ubuntu-24.04 through `install.sh --mirror cn` (TUNA PyPI, npmmirror Python builds, uv from
@@ -76,7 +79,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Build the release files (web UI, wheels, constraints.txt, SHA256SUMS)
+      - name: Build the release files (web UI, wheels, requirements.txt, install.sh, SHA256SUMS)
         run: scripts/build_release.sh --out "$RUNNER_TEMP/dist"
 
       - name: Pack the test kit (release files + installer + test scripts)

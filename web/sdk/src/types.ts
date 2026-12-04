@@ -1118,6 +1118,8 @@ export interface AppConfig {
   apis?: Record<string, Record<string, unknown>>;
   server?: { port: number };
   telemetry?: { crash_reports: boolean };
+  /** New Orange versions (plan §5.16): checking is off unless `auto_check`; Orange never installs by itself. */
+  updates?: UpdateSettings;
   [section: string]: unknown;
 }
 
@@ -1125,6 +1127,60 @@ export interface AppConfig {
 export type AppConfigPatch = {
   [K in keyof AppConfig]?: NonNullable<AppConfig[K]> extends object ? Partial<NonNullable<AppConfig[K]>> : AppConfig[K];
 };
+
+// ---------------------------------------------------------------------------------------------
+// Updates (plan §5.16) — GET /updates, POST /updates/check; installing is `orange self update`
+// ---------------------------------------------------------------------------------------------
+
+export type UpdateChannel = 'stable' | 'beta';
+
+/** `[updates]` of the app config. */
+export interface UpdateSettings {
+  channel: UpdateChannel;
+  /** The server checks the release list about once a day (off by default: no request at all). */
+  auto_check: boolean;
+  /** Remind when a newer version is known (CLI line, web banner). */
+  remind: boolean;
+  /** Another release list (https URL or local file); `null`: Orange's GitHub releases. */
+  feed_url?: string | null;
+}
+
+export interface UpdateRelease {
+  version: string;
+  tag: string;
+  /** Offered on the beta channel only. */
+  prerelease: boolean;
+  published_at: string | null;
+  /** Release notes page (https). */
+  url: string | null;
+}
+
+export interface UpdateCheckError {
+  /** `updates.feed_not_found` (no release yet / private repository), `updates.feed_unavailable`, … */
+  code: string;
+  message: string;
+  at: string | null;
+}
+
+/** `GET /updates` / `POST /updates/check`. */
+export interface UpdatesInfo {
+  current_version: string;
+  channel: UpdateChannel;
+  auto_check: boolean;
+  remind: boolean;
+  /** Host a check contacts (`api.github.com`); `null` for a local release list. */
+  feed_host: string | null;
+  /** Last successful check for {@link channel}. */
+  checked_at: string | null;
+  latest: UpdateRelease | null;
+  update_available: boolean;
+  /** The last attempt failed (newer than {@link checked_at}). */
+  error: UpdateCheckError | null;
+  /** `false` in demo mode (never touches the network). */
+  can_check: boolean;
+  /** What to run in a terminal: it asks, backs up, installs and migrates. */
+  update_command: string;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Models, providers, non-model APIs (plan §5.7, §5.9)

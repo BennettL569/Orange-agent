@@ -96,6 +96,7 @@ import type {
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
   StartJobRequest,
+  UpdatesInfo,
   VenuesResponse,
   VenueFactsResponse,
   VersionInfo,
@@ -312,6 +313,12 @@ export function createClient(options: ClientOptions = {}) {
     getAppConfig: () => request<AppConfig>('GET', '/config'),
     /** Deep-merge patch (objects merge, lists replace); returns the updated app config. */
     patchAppConfig: (patch: AppConfigPatch) => request<AppConfig>('PATCH', '/config', { body: patch }),
+
+    // -- updates (plan §5.16; the server never installs: `orange self update` does) -------------
+    /** Installed version, update settings and the last check's result (no network). */
+    getUpdates: () => request<UpdatesInfo>('GET', '/updates'),
+    /** Read the release list now (409 `updates.offline` in demo mode; 502 when it cannot be read). */
+    checkUpdates: () => request<UpdatesInfo>('POST', '/updates/check', { body: {} }),
 
     // -- workspaces ----------------------------------------------------------------------------
     listWorkspaces: async () => unwrapList(await request<ListResponse<WorkspaceRef>>('GET', '/workspaces')),

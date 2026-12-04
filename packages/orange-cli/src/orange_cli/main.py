@@ -28,7 +28,17 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import components, compute, maintenance, papers, project, research, settings, venues
+from orange_cli.commands import (
+    components,
+    compute,
+    maintenance,
+    papers,
+    project,
+    research,
+    selfcmd,
+    settings,
+    venues,
+)
 from orange_cli.state import (
     AppState,
     CliError,
@@ -195,6 +205,9 @@ def root(
     state = AppState(workspace_option=workspace, json_output=json_output)
     ctx.obj = state
     apply_locale(state, lang)
+    # plan §5.16: Orange never updates itself, it reminds (one line on stderr, terminals only)
+    subcommand = ctx.invoked_subcommand
+    ctx.call_on_close(lambda: selfcmd.maybe_remind(state, subcommand))
 
 
 # --- project -----------------------------------------------------------------------------------
@@ -209,7 +222,7 @@ app.command("migrate", cls=LocalizedCommand)(maintenance.migrate_cmd)
 app.add_typer(maintenance.cache_app, name="cache")
 app.command("history", cls=LocalizedCommand)(maintenance.history_cmd)
 app.command("rollback", cls=LocalizedCommand)(maintenance.rollback_cmd)
-app.add_typer(project.self_app, name="self")
+app.add_typer(selfcmd.self_app, name="self")
 # --- research ----------------------------------------------------------------------------------
 app.add_typer(research.direction_app, name="direction")
 app.add_typer(research.explore_app, name="explore")

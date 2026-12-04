@@ -1,0 +1,142 @@
+# Release (plan §5.16; packaging/README.md §1.1): build the release files of a version tag, smoke-test them
+# and make a DRAFT GitHub release from them. Publishing the draft, and the repository's visibility, stay the
+# owner's decision: this workflow never publishes anything.
+#
+#   build   checkout of the tag; the tag must be v<version of packages/orange-cli/pyproject.toml>;
+#           scripts/build_release.sh --smoke: web UI, the five wheels, requirements.txt (every third-party
+#           package with its sha256), install.sh, SHA256SUMS; then install.sh installs them into a sandbox and
+#           a demo session runs (packaging/smoke_test.sh); the files become an artifact
+#   draft   gh release create <tag> --draft --verify-tag with those files; versions with a / b / rc / dev are
+#           marked as pre-releases, which only the beta channel of `orange self update` offers
+#
+# Supply chain (§5.16): actions pinned by full commit SHA (the same as install-test.yml), every release older
+# than the uv.lock exclude-newer cutoff; read-only token except `contents: write` in the draft job; no caches
+# (a release starts clean); checkouts do not persist credentials; inputs reach shell commands only through
+# env. Policy and details: docs/dev/CI.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to build, e.g. v0.2.0 (the release is created as a draft)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml and install-test.yml
+  NODE_VERSION: "24.22.3" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build and smoke-test the release files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+
+      - name: The tag names the package version
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["project"]["version"])' \
+            packages/orange-cli/pyproject.toml)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error title=release::the tag $TAG does not match the package version $version (expected v$version)"
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$version" =~ (a|b|rc|\.dev)[0-9]+ ]]; then prerelease=true; fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >>"$GITHUB_OUTPUT"
+          echo "Orange $version (tag $TAG, pre-release: $prerelease)"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false # a release build starts clean
+
+      # pnpm version comes from "packageManager" in web/package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false # no cache in a release build (it would otherwise be on for pnpm)
+
+      - name: Build the release files, install them with install.sh into a sandbox, run a demo session
+        run: scripts/build_release.sh --smoke --out "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orange-release-files
+          path: |
+            ${{ runner.temp }}/dist/orange_*.whl
+            ${{ runner.temp }}/dist/requirements.txt
+            ${{ runner.temp }}/dist/install.sh
+            ${{ runner.temp }}/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  draft:
+    name: draft GitHub release (a human publishes it)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the draft release and upload its files; the only write in Orange's workflows
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: orange-release-files
+          path: ${{ runner.temp }}/dist
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+          flags=(--draft --verify-tag --title "Orange $VERSION")
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          notes="Orange $VERSION. Changes: CHANGELOG.md at $TAG.
+
+          Install (macOS, Linux, WSL2): curl -LsSf https://github.com/$GH_REPO/releases/download/$TAG/install.sh | sh
+          Update an installed Orange: orange self update (it backs up first, then installs, then migrates).
+          Every file is listed in SHA256SUMS; install.sh checks them and installs every third-party package
+          against its sha256 (packaging/README.md)."
+          gh release create "$TAG" "${flags[@]}" --notes "$notes" \
+            orange_*.whl requirements.txt install.sh SHA256SUMS
+          echo "Draft release $TAG created. Check it, then publish it on GitHub (or: gh release edit $TAG --draft=false)."

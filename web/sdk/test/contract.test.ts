@@ -41,6 +41,8 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   deleteSession: (c) => c.deleteSession(),
   getAppConfig: (c) => c.getAppConfig(),
   patchAppConfig: (c) => c.patchAppConfig({ locale: { ui_locale: 'zh-CN' } }),
+  getUpdates: (c) => c.getUpdates(),
+  checkUpdates: (c) => c.checkUpdates(),
   listWorkspaces: (c) => c.listWorkspaces(),
   openWorkspace: (c) => c.openWorkspace({ path: '/x', init: false }),
   listOrphanedJobs: (c) => c.listOrphanedJobs(),

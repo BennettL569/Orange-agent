@@ -34,6 +34,8 @@ export const qk = {
   paperPart: (ws: WorkspaceId, pid: string, part: string, arg: string | number | null = null) =>
     ['ws', ws, 'papers', 'detail', pid, part, arg] as const,
   appConfig: () => ['app-config'] as const,
+  /** Installed version and the last update check (`GET /updates`; app-level). */
+  updates: () => ['updates'] as const,
   /** Imported / downloaded ranking lists (app-level: `~/.orange/venues/imports`). */
   rankLists: (locale?: string) => (locale ? (['rank-lists', locale] as const) : (['rank-lists'] as const)),
   routing: (ws?: WorkspaceId) => ['routing', ws ?? 'app'] as const,

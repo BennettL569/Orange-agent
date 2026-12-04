@@ -120,9 +120,26 @@ class HomePaths:
         return self.root / "cache"
 
     @property
+    def update_check(self) -> Path:
+        """Result of the last update check and the reminder bookkeeping (``orange_core.updates``)."""
+        return self.cache / "update-check.json"
+
+    @property
+    def backups(self) -> Path:
+        """Backups made before an update or by ``orange self backup`` (one folder each)."""
+        return self.root / "backups"
+
+    @property
     def runtime(self) -> Path:
-        """Installer-managed runtime: ``bin/uv``, ``install.toml`` (mirrors), ``components/``."""
+        """Installer-managed runtime (``packaging/install.sh``): ``env/`` (Orange's environment),
+        ``python/`` (the uv-managed interpreter), ``bin/uv``, ``wheels/<version>/``, ``install.toml``
+        (the installer's record), ``components/``."""
         return self.root / "runtime"
+
+    @property
+    def runtime_env(self) -> Path:
+        """Orange's own environment, made by ``packaging/install.sh`` (``bin/orange`` is the command)."""
+        return self.runtime / "env"
 
     @property
     def components(self) -> Path:

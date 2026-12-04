@@ -195,7 +195,7 @@ def test_preset_none_ignores_what_the_installer_remembered() -> None:
 
 
 def test_config_preset_without_an_installer_record() -> None:
-    """Developers install with `uv tool install` (no record) and can still ask for the cn mirrors."""
+    """Developers run Orange from a checkout (no record) and can still ask for the cn mirrors."""
     mirrors = effective_mirrors(MirrorsSection(preset="cn"), None)
     assert {key: source for key, _, source in mirrors.items()} == dict.fromkeys(
         ("pypi_index", "python_downloads", "hf_endpoint", "modelscope_endpoint", "model_source"), "preset"

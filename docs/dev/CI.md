@@ -23,6 +23,7 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 |---|---|---|---|
 | lock matches pyproject | `uv lock --check` | python | §5.16 |
 | env matches lock (local) / frozen install (CI) | `uv sync --all-packages --frozen [--check]` | python | §5.16 |
+| 7-day rule: uv `exclude-newer` ≥ 7 days old, `uv.lock` resolved with it (every upload time before it), component locks, pnpm `minimumReleaseAge` ≥ 10080 (§4) | `uv run --frozen python scripts/check_release_age.py` | python | §5.16, §7 |
 | lint | `uv run --frozen ruff check .` | python | |
 | package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
 | i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
@@ -33,7 +34,7 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
 | TeX compiles (every `needs_tex` / `uses_tex` test, none may skip) + provenance eval on built PDFs | `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live"`, `uv run --frozen python evals/run.py provenance --runtime demo --offline` (`check_all.sh` does not run it: with TeX installed its tests step compiles already) | tex (ubuntu) | §5.14 |
-| web install | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
+| web install (pnpm also checks every locked version against `minimumReleaseAge`) | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
 | web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
 | web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
 | licenses (web deps) | `python3 scripts/check_licenses.py --only web` | web | D12 |
@@ -271,8 +272,9 @@ after one repo-wide `ruff format` commit.
   exit criterion of P1-7, **download to a finished `orange init` within 10 minutes**, on fresh hosted
   runners, and reports the installed size (there is no size limit: the 300 MB target of §5.16 was
   dropped on 2026-11-29):
-  1. `build` (ubuntu-24.04): `scripts/build_release.sh` (web UI, five wheels, constraints, SHA256SUMS),
-     packed with `packaging/{install.sh,install_test.sh,measure_install.py}` into the artifact
+  1. `build` (ubuntu-24.04): `scripts/build_release.sh` (web UI, five wheels, `requirements.txt` with
+     hashes, `install.sh`, SHA256SUMS), packed with `packaging/{install.sh,install_test.sh,measure_install.py}`
+     into the artifact
      `orange-install-kit` (a tarball, so LF line endings and modes reach the Windows runner unchanged).
   2. `install` (ubuntu-24.04, macos-latest = macOS 26 arm64): only the kit, no checkout and no
      setup-uv, as a new user would have. `packaging/install_test.sh` (packaging/README.md §6) runs
@@ -281,7 +283,10 @@ after one repo-wide `ruff format` commit.
      (uv downloads Python, as on a fresh Mac; on Ubuntu 24.04 a fresh machine would use the system
      Python 3.12.3, so the measured time is an upper bound there), then `orange init` in
      `我的 研究/检索增强生成`, `orange doctor`, a demo session (`ORANGE_RUNTIME=demo`: no keys, no LLM
-     calls), the web UI and `orange self update`, and measures the installed size. Fails on any failed
+     calls), the web UI, and `orange self check` / `orange self update --dry-run` / `orange self backup`
+     against a local release list (nothing downloaded or installed), and measures the installed size.
+     Orange is installed into `~/.orange/runtime/env` (hash-checked) and `~/.local/bin/orange` must link
+     to it. Fails on any failed
      step or when download → init exceeds `MAX_SECONDS` (600). The size is reported, never gated. Artifact
      `install-report-<os>` (90 days): `report.json`, `report.md`, size reports, one log per step.
   3. `install-wsl` (windows-latest = Windows Server 2025): `Vampire/setup-wsl` installs Ubuntu-24.04 on
@@ -327,11 +332,29 @@ after one repo-wide `ruff format` commit.
   in the WSL distribution. `packaging/smoke_test.sh` had the same J0001 wait (fixed the same way); on
   macOS it also stopped at its content-root check with the default temporary folder (`/var` is a link
   to `/private/var`), so it now uses the physical sandbox path.
+  **State on 2026-12-04** (hash-checked installer into `runtime/env`, same Mac, `--lang zh`, direct): every
+  step passed, the new `self_update` step included; download → init 26 s; core 472.6 MiB after first use
+  (455.7 MiB right after the installation), footprint 540.2 MiB. The workflow has still not run on GitHub.
+* **`workflows/release.yml`**: on a pushed tag `v*`, or by hand for an existing tag (input `tag`). It
+  makes a **draft** release; publishing it and the repository's visibility stay the owner's decision
+  (packaging/README.md §1.1).
+  1. `build` (ubuntu-24.04, `contents: read`): checkout of the tag (`persist-credentials: false`); the tag
+     must be `v<version of packages/orange-cli/pyproject.toml>`; setup-uv, pnpm/action-setup and
+     setup-node pinned like `install-test.yml`, with every cache off (a release starts clean, and zizmor's
+     cache-poisoning audit applies to release workflows: `enable-cache: false`,
+     `package-manager-cache: false`); `scripts/build_release.sh --smoke` (build, then the release's own
+     `install.sh` into a sandbox and a demo session); the seven release files as the artifact
+     `orange-release-files`.
+  2. `draft` (`contents: write`, the only job with a write token in this repository): downloads the
+     artifact, checks `SHA256SUMS`, and runs `gh release create <tag> --draft --verify-tag` with the files;
+     a version with `a` / `b` / `rc` / `dev` gets `--prerelease` (offered only by the beta channel of
+     `orange self update`). It never publishes, never pushes and creates no tag.
+  It has not run on GitHub yet (no tag exists).
 * **`dependabot.yml`**: monthly, grouped PR for the SHA-pinned GitHub Actions only, 7-day cooldown.
 
 Toolchain pins live in the workflow `env:` blocks: `UV_VERSION` (0.13.9) and `NODE_VERSION`
-(24.22.3), with `UV_VERSION` repeated in `nightly.yml`, `upstream-canary.yml`, `evals-weekly.yml` and
-`install-test.yml` (which repeats `NODE_VERSION` too). `packaging/install.sh` downloads the same uv
+(24.22.3), with `UV_VERSION` repeated in `nightly.yml`, `upstream-canary.yml`, `evals-weekly.yml`,
+`install-test.yml` and `release.yml` (the last two repeat `NODE_VERSION` too). `packaging/install.sh` downloads the same uv
 (`ORANGE_UV_VERSION`, with its sha256 pinned in the script); `test_install_script.py` fails when the two
 differ. `check_all.sh` reads them from `ci.yml` and prints a note when your local uv differs. The web `engines` field requires Node
 `^22.22.2 || >=24.15.0`; older local Node 24 releases are outside that range.
@@ -449,15 +472,29 @@ Run the check with the other checks when a component changes.
 
 * **Hash-locked.** `uv.lock` records the sha256 of every wheel/sdist; CI installs with
   `uv sync --all-packages --frozen`, which never re-resolves and verifies the hashes. `uv lock --check` fails CI when
-  `pyproject.toml` and `uv.lock` disagree. Web: `pnpm-lock.yaml` (integrity hashes) +
+  `pyproject.toml` and `uv.lock` disagree. User installs check the same hashes: a release's
+  `requirements.txt` is `uv export` of `uv.lock` with hashes, and `packaging/install.sh` installs it with
+  `uv pip sync --require-hashes` into `~/.orange/runtime/env` (packaging/README.md §2.3; before 2026-12,
+  `uv tool install` pinned versions but ignored hashes). Optional components use hash locks too
+  (`content/components/locks/`). Web: `pnpm-lock.yaml` (integrity hashes) +
   `pnpm install --frozen-lockfile`. Exact versions in every `package.json`. pnpm runs dependency build
   scripts only for packages in `allowBuilds`.
 * **7-day delay.** `[tool.uv] exclude-newer` in the root `pyproject.toml` (currently
   `2026-11-20T00:00:00Z`) stops uv from considering any release uploaded after that instant. It must
   always be at least 7 days in the past. CI toolchain pins (uv, Node, actions) follow the same rule:
   each pinned release predates the `exclude-newer` cutoff. Dependabot's cooldown is 7 days.
-  Recommended (not set yet): `minimumReleaseAge: 10080` (minutes) in `web/pnpm-workspace.yaml`, so the
-  same 7-day rule holds for npm packages.
+  npm: `minimumReleaseAge: 10080` (minutes, 7 days) in `web/pnpm-workspace.yaml` (since 2026-12-04).
+  pnpm 12 then ignores newer versions when it resolves, and verifies every locked version on each
+  `pnpm install --frozen-lockfile` ("✓ Lockfile passes supply-chain policies"; the CI web job fails with
+  `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` otherwise; this reads publish times from the registry). A
+  security fix that must skip the delay goes into `minimumReleaseAgeExclude` with the advisory linked,
+  removed at the next monthly upgrade.
+  `scripts/check_release_age.py` (offline, stdlib only; in `ci.yml` and `check_all.sh`) fails when the
+  rule is not configured: `minimumReleaseAge` < 10080 or missing; `exclude-newer` less than 7 days before
+  now; `uv.lock` not resolved with that cutoff (`[options] exclude-newer`) or any `upload-time` in it after
+  the cutoff (a package in `exclude-newer-package` is judged by its own cutoff, which must also be 7 days
+  old); `EXCLUDE_NEWER` of the optional components or a component lock's recorded cutoff less than 7
+  days old. It fails only right after a date was set too recently, so it is stable over time.
 * **Weekly trial, monthly upgrade, never `main`.** `orange-runtime` pins
   `pydantic-ai-slim[…]==X` and `pydantic-ai-harness==Y` exactly (and `orange-server` pins `dbos==Z`),
   and `uv lock --upgrade-package` can't move past an `==` pin. So `upstream-canary.yml` first runs
@@ -473,7 +510,8 @@ Run the check with the other checks when a component changes.
 * **Monthly paired upgrade** (at most once a month, one PR, by a human):
   1. Read the last canary summaries; if the candidate broke the contract tests, fix
      `orange-runtime` first.
-  2. Set `exclude-newer` to a UTC instant at least 7 days ago.
+  2. Set `exclude-newer` to a UTC instant at least 7 days ago (and `EXCLUDE_NEWER` of the optional
+     components to the same instant, then `uv run python scripts/lock_components.py`).
   3. Bump the `==` pair in `packages/orange-runtime/pyproject.toml` (`pydantic-ai-slim[…]==` and
      `pydantic-ai-harness==`, always together, to the candidate the canary tested; `pydantic-graph`
      follows `pydantic-ai-slim`), and `dbos==` in `packages/orange-server/pyproject.toml` if it is
@@ -483,8 +521,8 @@ Run the check with the other checks when a component changes.
      `pnpm --dir web install`.
   5. Toolchain: bump `UV_VERSION` / `NODE_VERSION` in the workflows and `packageManager` in
      `web/package.json` under the same 7-day rule; merge the Dependabot actions PR.
-  6. `uv sync --all-packages --frozen && scripts/check_all.sh --slow`, read the `uv.lock` diff and the
-     license report, then merge.
+  6. `uv sync --all-packages --frozen && scripts/check_all.sh --slow` (it runs
+     `scripts/check_release_age.py`), read the `uv.lock` diff and the license report, then merge.
 * **Security exception.** A fix for an exploited vulnerability may skip the delay for that one
   package: `[tool.uv] exclude-newer-package = { "<pkg>" = "<instant>" }`, with the advisory linked in
   the PR. Remove it at the next monthly upgrade.
@@ -516,7 +554,11 @@ Run the check with the other checks when a component changes.
   download-artifact v8 fails on a digest mismatch by default (`digest-mismatch: error`), which is what
   we want; it is used with upload-artifact v7 (same artifact backend).
 * `permissions: contents: read` at workflow level; `persist-credentials: false` on every checkout; no
-  `pull_request_target`, no untrusted `${{ }}` expansion inside `run:` (values go through `env:`).
+  `pull_request_target`, no untrusted `${{ }}` expansion inside `run:` (values go through `env:`). The one
+  write token is the `draft` job of `release.yml` (`contents: write`: creating a release and uploading its
+  files needs it). That job checks out nothing and runs only `sha256sum -c` and `gh release create
+  --draft --verify-tag` on files built by the read-only `build` job; it runs only for tags (or a manual
+  dispatch by someone with write access), and a draft is invisible until a human publishes it.
   Secrets appear only in `evals-weekly.yml` (schedule / manual dispatch, never on pull requests):
   their values go only into the env of the eval step. The preflight step gets only
   `secrets.X != ''` booleans. `ORANGE_SECRETS_BACKEND=memory` and a temporary `ORANGE_HOME` keep the
@@ -535,7 +577,10 @@ Run the check with the other checks when a component changes.
   2026-11-28 with zizmor 1.33.1 and actionlint 1.7.12, including `install-test.yml`. actionlint does not
   shellcheck the `wsl-bash {0}` step of `install-test.yml` (not a shell it knows); that script was
   extracted and passed `shellcheck -s bash` separately, and `packaging/install.sh` /
-  `packaging/install_test.sh` pass shellcheck too. The `auditor` persona adds 26 `secrets-outside-env`
+  `packaging/install_test.sh` pass shellcheck too. Checked again on 2026-12-04 with zizmor 1.33.1 and
+  actionlint (actionlint-py from PyPI), including the new `release.yml` (no findings; the cache-poisoning
+  audit led to `package-manager-cache: false` there), and `packaging/*.sh`, `scripts/build_release.sh`,
+  `scripts/check_all.sh` with shellcheck. The `auditor` persona adds 26 `secrets-outside-env`
   findings for `evals-weekly.yml`, which are expected: the keys are repository secrets, as specified. To harden
   this, move them into a GitHub environment (e.g. `evals`) restricted to the default branch, and add
   `environment: evals` to the job. It also adds one `misfeature` finding (low) for the `wsl-bash {0}`

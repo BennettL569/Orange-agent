@@ -103,6 +103,9 @@ if [[ $run_py -eq 1 ]]; then
 
   step "uv lock is up to date (uv lock --check)" lock_check
   step "venv matches uv.lock (uv sync --frozen --check)" sync_check
+  # plan §5.16 / §7: uv exclude-newer, uv.lock, component locks and pnpm minimumReleaseAge (offline)
+  step "7-day rule for new package releases (scripts/check_release_age.py)" \
+    uv run --frozen python scripts/check_release_age.py
   step "ruff check" uv run --frozen ruff check .
   step "import boundaries (lint-imports)" uv run --frozen lint-imports
   step "i18n catalogs (orange_core.i18n.check --error-codes)" \

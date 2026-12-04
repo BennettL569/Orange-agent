@@ -18,6 +18,7 @@ import {
   type RoleRouting,
   type RoutingScope,
   type TargetPriority,
+  type UpdateChannel,
   type VenueProfile,
   type VenueTarget,
   type WorkspaceId,
@@ -28,6 +29,7 @@ import {
   useAppConfig,
   useBudget,
   useBudgetReport,
+  useCheckUpdates,
   useComputeBackends,
   useConfig,
   useDownloadRankList,
@@ -48,6 +50,7 @@ import {
   useTestApi,
   useTestComputeBackend,
   useTestProvider,
+  useUpdates,
   useVenues,
 } from '../api/hooks';
 import { useToast } from '../components/Toasts';
@@ -62,7 +65,7 @@ export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'updates', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -82,6 +85,7 @@ export function SettingsPage() {
         <ProviderSettings />
         <ApiSettings />
         <ComputeSettings ws={ws} />
+        <UpdateSettings />
         <AppSettings />
       </div>
     </>
@@ -2021,6 +2025,169 @@ function AddBackendDialog({ open, onClose }: { open: boolean; onClose: () => voi
         )}
       </form>
     </Dialog>
+  );
+}
+
+// -- updates -----------------------------------------------------------------------------------------
+
+type UpdateForm = { channel: UpdateChannel; auto_check: boolean; remind: boolean };
+
+/**
+ * New Orange versions (plan §5.16): the installed version, the release channel, whether the server may check
+ * the release list by itself (off by default: no request until the user asks) and reminders, plus "Check
+ * now". Orange never installs from here: the page shows the command (`orange self update`), which asks,
+ * backs up, installs and migrates.
+ */
+function UpdateSettings() {
+  const { t, formatDate } = useT();
+  const updates = useUpdates();
+  const check = useCheckUpdates();
+  const patch = usePatchAppConfig();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const [form, setForm] = useState<UpdateForm | null>(null);
+  const title = t('web.settings.updates.title');
+  const info = updates.data;
+
+  useEffect(() => {
+    if (info && form === null) setForm({ channel: info.channel, auto_check: info.auto_check, remind: info.remind });
+  }, [info, form]);
+
+  if (updates.isPending) return <Section id="settings-updates" title={title}><Loading /></Section>;
+  if (updates.isError || !info || !form)
+    return (
+      <Section id="settings-updates" title={title}>
+        <ErrorState error={updates.error} onRetry={() => void updates.refetch()} />
+      </Section>
+    );
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    patch.mutate(
+      { updates: form },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.updates.saved') }),
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
+  };
+  const checkNow = () => check.mutate(undefined, { onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) });
+  const latest = info.latest;
+  const host = info.feed_host ?? t('web.settings.updates.local_feed');
+
+  return (
+    <Section id="settings-updates" title={title}>
+      <p className="muted mb-3 text-sm">{t('web.settings.updates.intro')}</p>
+      <dl className="mb-4 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]" data-testid="update-status">
+        <dt className="muted">{t('web.settings.updates.installed')}</dt>
+        <dd className="font-mono">{info.current_version}</dd>
+        <dt className="muted">{t('web.settings.updates.last_check')}</dt>
+        <dd>{info.checked_at ? formatDate(info.checked_at) : t('web.settings.updates.never_checked')}</dd>
+        {latest && (
+          <>
+            <dt className="muted">{t('web.settings.updates.latest')}</dt>
+            <dd>
+              <span className="font-mono">{latest.version}</span>
+              {latest.prerelease && <Badge tone="warning">{t('web.settings.updates.channel.beta')}</Badge>}
+              {latest.url && (
+                <>
+                  {' · '}
+                  <a href={latest.url} target="_blank" rel="noopener noreferrer">
+                    {t('web.updates.release_notes')}
+                  </a>
+                </>
+              )}
+            </dd>
+          </>
+        )}
+      </dl>
+      {info.update_available && latest ? (
+        <div role="status" className={`mb-4 rounded-md border px-4 py-3 text-sm ${TONE_CLASSES.info}`}>
+          <p>{t('web.settings.updates.available', { version: latest.version })}</p>
+          <p className="mt-1">
+            {t('web.updates.banner_how')}{' '}
+            <code className="font-mono text-xs">{info.update_command}</code>
+          </p>
+        </div>
+      ) : (
+        info.checked_at &&
+        !info.error && (
+          <p role="status" className="mb-4 text-sm">
+            {t('web.settings.updates.up_to_date')}
+          </p>
+        )
+      )}
+      {info.error && (
+        <div role="alert" className={`mb-4 rounded-md border px-4 py-3 text-sm ${TONE_CLASSES.warning}`}>
+          {info.error.code === 'updates.feed_not_found'
+            ? t('web.settings.updates.no_release')
+            : t('web.settings.updates.check_failed', { date: info.error.at ? formatDate(info.error.at) : '—' })}
+        </div>
+      )}
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!info.can_check || check.isPending}
+          aria-busy={check.isPending}
+          onClick={checkNow}
+        >
+          {check.isPending ? t('web.settings.updates.checking') : t('web.settings.updates.check_now')}
+        </button>
+        <span className="muted text-xs">
+          {info.can_check ? t('web.settings.updates.check_hint', { host }) : t('web.settings.updates.demo')}
+        </span>
+      </div>
+      <form onSubmit={submit} data-testid="update-settings">
+        <div className="grid gap-x-4 sm:grid-cols-3">
+          <Field label={t('web.settings.updates.channel')} htmlFor="updates-channel" hint={t('web.settings.updates.channel_hint')}>
+            <select
+              id="updates-channel"
+              className="input"
+              value={form.channel}
+              onChange={(e) => setForm({ ...form, channel: e.target.value as UpdateChannel })}
+            >
+              {(['stable', 'beta'] as const).map((c) => (
+                <option key={c} value={c}>
+                  {t(`web.settings.updates.channel.${c}`)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="space-y-2 sm:col-span-2 sm:pt-6">
+            <label className="flex items-start gap-2 text-sm" htmlFor="updates-auto">
+              <input
+                id="updates-auto"
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.auto_check}
+                onChange={(e) => setForm({ ...form, auto_check: e.target.checked })}
+              />
+              <span>
+                {t('web.settings.updates.auto_check')}
+                <span className="muted block text-xs">{t('web.settings.updates.auto_check_hint', { host })}</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-sm" htmlFor="updates-remind">
+              <input
+                id="updates-remind"
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.remind}
+                onChange={(e) => setForm({ ...form, remind: e.target.checked })}
+              />
+              <span>
+                {t('web.settings.updates.remind')}
+                <span className="muted block text-xs">{t('web.settings.updates.remind_hint')}</span>
+              </span>
+            </label>
+          </div>
+        </div>
+        <button type="submit" className="btn btn-primary mt-2" disabled={patch.isPending}>
+          {t('common.save')}
+        </button>
+      </form>
+    </Section>
   );
 }
 

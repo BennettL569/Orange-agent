@@ -29,9 +29,26 @@ models and explore a real direction. Every command can be copied as is, and any 
 Installation options are in the [README](../../README.en.md#install). The usual ones are:
 
 ```sh
-sh packaging/install.sh                       # the release (with the web UI)
-sh packaging/install.sh --source dist         # or the wheels you built with scripts/build_release.sh
+sh packaging/install.sh                       # the published release (with the web UI)
+sh packaging/install.sh --source dist         # or the release files you built with scripts/build_release.sh
+sh packaging/install.sh --source .            # or this source checkout (run it in the checkout)
 ```
+
+**No public release yet.** Until a release is published, the first command stops with "could not be
+downloaded" and names the alternatives: install from a source checkout (`--source <checkout>`; the web UI
+is included only after `scripts/build_web.sh`) or from release files you were given (`--source <folder>`).
+With access to the repository you can also install from git
+(`--source git+ssh://git@github.com/BennettL569/Orange-agent`). Details:
+[packaging/README.md §1.2](../../packaging/README.md#12-installing-without-a-published-release).
+
+Where Orange goes: everything is installed below `~/.orange/runtime/`. Orange's own environment is
+`~/.orange/runtime/env`, its Python interpreter `~/.orange/runtime/python`, and the `orange` command is a
+link in `~/.local/bin` (if that folder is not on your `PATH`, the installer prints the line to add).
+Nothing else on your system is changed. An existing installation is left alone unless you add `--force`;
+to update, use `orange self update` (16.5).
+
+**Uninstall:** delete `~/.orange/runtime` and `~/.local/bin/orange`. The rest of `~/.orange` holds your
+settings, the workspace registry and backups; your workspaces are wherever you created them.
 
 Then check the installation:
 
@@ -49,8 +66,9 @@ The interface language follows the project. To change it for one command, use
 
 **Time and disk space.** On a macOS arm64 machine on 2026-11-28, going from starting the installer to a
 finished `orange init` took under a minute: 25–39 s with direct downloads (four runs), 53–58 s
-through the mainland-China mirrors (three runs). A slow network takes longer. The installation then uses about 530 MB: about 465 MB for Orange
-and its Python packages, and about 67 MB for the Python interpreter. While installing, uv also keeps a
+through the mainland-China mirrors (three runs); with the current installer 26 s (2026-12-04). A slow
+network takes longer. The installation then uses about 540 MB: about 470 MB for Orange and its Python
+packages, and about 67 MB for the Python interpreter. While installing, uv also keeps a
 download cache of about 440 MB. You can remove it with `~/.orange/runtime/bin/uv cache clean`; the
 installed Orange keeps working. Chinese characters and spaces in your user name or folder names are fine.
 
@@ -88,14 +106,15 @@ Good to know:
 
 - **The settings are remembered.** After a successful installation the installer saves the mirror
   settings in `~/.orange/runtime/install.toml`. When you run it again without any mirror option (for
-  example to upgrade), it uses them again, and the upgrade command that `orange self update` prints
-  includes them. `--mirror none` stops this.
+  example to upgrade), it uses them again, and `orange self update` passes them to the new version's
+  installer. `--mirror none` stops this.
 - **Nothing is checked less.** The installer contains the SHA-256 of uv, and a download from any mirror
   must match it. uv checks the Python interpreter against the hashes built into it, and Orange's own files
-  are checked against `SHA256SUMS`. Third-party Python packages are checked by version only
-  (`constraints.txt`), not by hash: `uv tool install` ignores hashes in constraints files (tested with uv
-  0.13.9 on 2026-11-28). So you trust the mirror you choose just as you trust PyPI.
-- **Orange's own release files** (about 1.4 MB) still come from `--source`, which is GitHub by default. If
+  are checked against `SHA256SUMS`. Every third-party Python package is checked against the SHA-256
+  recorded in Orange's lock file (`requirements.txt` of the release, installed with `uv pip sync
+  --require-hashes`), so a mirror cannot hand you a different file: it only decides where the identical
+  files come from.
+- **Orange's own release files** (about 3 MB) still come from `--source`, which is GitHub by default. If
   GitHub is hard to reach, download the release files into a folder and install with `--source <folder>`.
 - A mirror URL with a user name or password is used for this installation only. It is never written to
   a file, and the installer prints it as `***`.
@@ -923,7 +942,7 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - exploration panel: start, pause, resume, cancel, report;
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
   running takes them itself); the ▾ next to a point's **Verify** button picks the depth for that point;
-- settings: model routing, providers and keys, literature APIs, budget, target venues;
+- settings: model routing, providers and keys, literature APIs, budget, target venues, updates (12, 16.5);
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
   before actions with side effects. It reads the project's `ORANGE.md` (13). With **Attach files** you
   give it Markdown, text or PDF files (up to 10 MB each) for this conversation only: its agent
@@ -974,7 +993,12 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Download
-mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china).
+mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
+(`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
+has them under **Updates**: the installed version, the release channel, "Check for new versions
+automatically" (off by default), reminders, the result of the last check and a **Check now** button (not in demo mode). When a
+newer version is known, it shows its release notes and the command to run in a terminal; the web UI never
+installs anything.
 
 ## 13. Knowledge base, briefing and skills
 
@@ -1612,7 +1636,9 @@ orange server stop
 orange doctor --rebuild      # rebuild the state cache from the event log (server stopped)
 orange migrate --dry-run     # check the workspace format version
 orange export -o ~/backup/   # zip without caches, PDFs and experiment code
-orange self update           # prints the upgrade command, with the installer's remembered mirrors; Orange never updates itself
+orange self check            # is there a newer Orange? (reads the release list; installs nothing)
+orange self update           # asks, backs up, installs the new version, migrates the workspaces (16.5)
+orange self backup           # back up ~/.orange and every registered workspace
 ```
 
 `orange doctor` warns when the **LLM request cache** is on (`ORANGE_LLM_CACHE=record|replay|reuse`
@@ -1711,15 +1737,87 @@ orange migrate               # back up, migrate, check, then replace the changed
 orange migrate --all         # every workspace registered on this computer
 ```
 
-After you upgrade Orange (`orange self update` prints the command), stop the server with
-`orange server stop` and run `orange migrate --all` when Orange reports that a workspace needs migration;
-the installer and `orange self update` remind you of this.
+`orange self update` runs `orange migrate --all` of the new version for you (16.5). If you upgraded by
+running the installer yourself, stop the server with `orange server stop` and run `orange migrate --all`;
+the installer reminds you of this.
 
 `orange migrate` first writes a backup (an export archive in the cache's `backups/` folder). It runs the
 migration on a copy, checks that the research state can still be read, and only then replaces the changed
 files. `orange.toml` is replaced last. The event log is never rewritten: a migration may only add to it.
 If a step fails, your workspace is left as it was and the message names the backup. `--all` reports
 folders that are missing (for example, on a drive that is not connected) and goes on.
+
+### 16.5 Updating Orange
+
+Orange never updates itself in the background. It reminds you, and you decide when to update:
+
+```sh
+orange self check                  # the newest version of your channel; "Orange is up to date" or "Orange X is available"
+orange self update --dry-run       # what an update would do; nothing happens
+orange server stop
+orange self update                 # asks, then: backup → the new version's installer → orange migrate --all
+orange self update --beta          # the beta channel (pre-releases) for this one update
+orange self update --version 0.2.0 # exactly this version (never an older one than you have)
+orange self backup                 # the same backup on its own
+```
+
+`orange self update`:
+
+1. reads the list of Orange releases and picks the newest one of your channel;
+2. shows what it will do and asks (`--yes` answers for you). It refuses while the Orange server is running:
+   stop it first with `orange server stop`;
+3. **backs up** `~/.orange` and every registered workspace (below). If the backup fails, nothing is
+   installed;
+4. downloads the new version's own installer, checks it against the release's checksums and runs it. The
+   new version is installed next to the one you have and replaces it only once it works, so if anything
+   fails, your Orange stays as it was (the message says so and names the backup);
+5. runs `orange migrate --all` of the new version (16.4), which backs up each workspace again before it
+   migrates it.
+
+If Orange was not installed by its installer (for example you run it from a source checkout with
+`uv run`), `orange self update` only tells you what is new and how to update by hand.
+
+**Channels.** `stable` (default) offers releases only; `beta` also offers pre-releases (alpha, beta,
+release candidate). Change it with `orange config set --app updates.channel beta`, or for one command with
+`--beta`.
+
+**Reminders.** After a command in a terminal, Orange prints one line when the last check found a newer
+version (at most once a day per version). If Orange has not looked for updates for 30 days, it suggests
+`orange self check` (at most once a week). The web UI shows a banner you can hide per version. Reminders
+only read a file on your computer; turn them off with `orange config set --app updates.remind false`.
+
+**Checking automatically.** Off by default: Orange makes no network request on its own. With
+`orange config set --app updates.auto_check true` (or the toggle in the web Settings page), the local
+server reads the release list about once a day while it runs. Never in demo mode. A check is one request to
+`api.github.com` (or the list you set with `updates.feed_url`; `ORANGE_UPDATE_FEED` overrides it). It sends
+nothing about you or your research: no version, no ID, only a generic program name.
+
+| Key (`orange config set --app …`) | Default | Meaning |
+|---|---|---|
+| `updates.channel` | `stable` | `stable` or `beta` |
+| `updates.auto_check` | `false` | let the server check about once a day |
+| `updates.remind` | `true` | the reminder line and the web banner |
+| `updates.feed_url` | unset | another release list: an `https://` address or a local file in the same format, for example a copy that is easier to reach than GitHub |
+
+**The backup** is a folder `~/.orange/backups/<time>-<update|manual>-<version>…/` with:
+
+- `orange-home.tar.gz`: your settings (`config.toml`), the workspace registry, the job database, your own
+  skills, knowledge and memory, imported ranking lists and external reviews, and the encrypted key file if
+  you use one. Left out: the installed program (`runtime/`), caches, earlier backups and the running
+  server's files. Keys in the system keyring are not files and stay where they are.
+- `manifest.json`: what was backed up, from which version, and where each workspace's archive is.
+- Each workspace is exported (like `orange export`) into the `backups/` folder of its cache
+  (`.orange-cache/backups/`, or below `~/.orange/workspaces/<workspace ID>/` if you moved the cache, 16.2),
+  the same place `orange migrate` uses. A workspace whose folder is missing (a drive that is not
+  connected) is listed as not backed up; any other workspace that cannot be backed up stops the update.
+
+To restore: stop the server, unpack `orange-home.tar.gz` into `~/.orange`
+(`tar -xzf orange-home.tar.gz -C ~/.orange`), and bring a workspace back with
+`orange import <archive>` (16.1).
+
+**While no release is published** (before the first public release, or while the repository is private),
+`orange self check` says that no release list was found and how to install from a checkout or from release
+files instead.
 
 ## 17. FAQ
 

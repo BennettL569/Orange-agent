@@ -11,7 +11,8 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   contract tests, P1-6 web skeleton, P1-8 security self-test) as tests in the repo.
 * **M1a node 1** (plan §6): the full CLI flow *direction → domain scan → explore → point
   management → quick verify (literature + reasoning verification) → tier-class venue assessment
-  → inbox*, Model Registry + three-level model routing, read-only web board, `uv tool install`.
+  → inbox*, Model Registry + three-level model routing, read-only web board, the one-line installer
+  (`packaging/install.sh`) and `orange self update`.
 * Selected **node 2** items where cheap: Web pages (board, point detail, inbox, explore panel,
   settings), full en / zh-CN catalogs, tier venue profiles, explore report.
 * Out of scope for v0.1 (stubs that say "planned for M1b/M2" are fine): the experiment executor
@@ -79,8 +80,13 @@ Packaging (plan §5.16, details in `packaging/README.md`): `scripts/build_releas
 wheels. The orange-core wheel force-includes `content/` as `orange_core/_content`. The orange-server
 wheel carries the web build that `scripts/build_web.sh` copies to `orange_server/static/`; the
 built files are not committed, so git installs have no web UI. Only wheels ship, because an sdist
-of orange-core cannot rebuild the force-included content. `constraints.txt`, exported from
-`uv.lock`, pins third-party versions for `uv tool install`.
+of orange-core cannot rebuild the force-included content. A release also carries `requirements.txt`
+(every third-party package of `uv.lock` with its sha256), its own `install.sh` and `SHA256SUMS`.
+`packaging/install.sh` installs into `~/.orange/runtime/env`, a relocatable venv filled with `uv pip sync
+--require-hashes` (the Orange wheels by path with their sha256), so user installs are hash-checked like
+`uv sync --frozen` (plan §5.15, §7). `.github/workflows/release.yml` turns a version tag into a draft
+GitHub release; a human publishes it. Updates: `orange_core.updates` + `orange self check|update|backup`
+(plan §5.16; `packaging/README.md` §8).
 
 ## 2. Conventions
 
@@ -115,9 +121,12 @@ Orange home (`ORANGE_HOME`, default `~/.orange`): `config.toml` (app defaults: p
 routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token, version),
 `server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path),
 `jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
-`memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server),
-`runtime/` (uv and release wheels downloaded by `packaging/install.sh`; `runtime/components/<id>/`: an
-installed optional component with its own uv environment, models, caches, logs and `component.json`,
+`memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server and
+`update-check.json`, the last update check and the reminder bookkeeping), `backups/` (one folder per
+`orange self backup` / pre-update backup: `orange-home.tar.gz` + `manifest.json`), `runtime/` (written by
+`packaging/install.sh`: `env/` Orange's environment, `python/` the uv-managed interpreter, `bin/uv`,
+`wheels/<version>/`, `install.toml` the installer's record; `runtime/components/<id>/`: an installed
+optional component with its own uv environment, models, caches, logs and `component.json`,
 `docs/dev/COMPONENTS.md`).
 
 Generated point views (§5.1): while a workspace is open, the server subscribes
@@ -352,6 +361,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/cache`, POST `…/cache/move` | cache location `{location, path, size_bytes, storage_warnings}` / move it `{to: home|workspace}` (maintenance, below) |
 | GET `/workspaces/{ws}/history?limit=&skip=`, GET `…/history/{version}`, POST `…/history/{version}/rollback` | saved versions `{status: ok|no_repo|unavailable, items: [{commit, short, at, subject, author_name, by_orange, reasons}], has_more, hide_git, auto_commit}` / rollback preview (`changed_files`, `blockers`, `can_rollback`; changes nothing) / roll back `{confirm: true}` (maintenance, below) |
 | GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`) |
+| GET `/updates`, POST `/updates/check` | installed version, `[updates]` settings (`channel`, `auto_check`, `remind`), `feed_host`, the cached last check (`checked_at`, `latest {version, tag, prerelease, published_at, url}`, `update_available`, `error {code, message, at}`), `can_check`, `update_command` (no network) / read the release list now and answer the same (demo mode → 409 `updates.offline`; feed errors → 502 `updates.feed_not_found` \| `feed_unavailable` \| `feed_invalid`; bad `feed_url` → 422 `updates.feed_location_invalid`). The server never installs (`packaging/README.md` §8) |
 
 Maintenance (`WorkspaceManager.maintenance`, used by the cache move and the rollback): requests for the
 workspace get 503 `workspace.busy` meanwhile. It is refused with 409 `workspace.jobs_active`
@@ -397,3 +407,9 @@ SHA-256-pinned, digest-pinned GROBID image; install logs are redacted, URL crede
 run offline: a clean env without keys or proxy, telemetry switches, and a no-network sandbox where the
 OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on 127.0.0.1 only with
 consolidation off, though Docker leaves its container network access (`docs/dev/COMPONENTS.md` §3, §8).
+Updates (plan §5.16): the release list is read only on request (`orange self check|update`, the web "Check
+now" button) or, with `[updates] auto_check = true` (off by default), about once a day by the running
+server; never in demo mode. The request is one GET (https or a local file; plain http and redirects to http
+refused) with a generic User-Agent and nothing else about the user. Nothing installs itself: `orange self
+update` asks, backs up, checks the release's `install.sh` against its `SHA256SUMS` and runs it; the server
+and the web UI only remind.

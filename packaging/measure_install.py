@@ -1,19 +1,24 @@
 """Measure the disk size of an installed Orange (plan §5.16, M0 P1-7; reported only, no size limit).
 
-    python -I packaging/measure_install.py --tool-env DIR [--runtime DIR] [--python DIR] [--cache DIR]
+    python -I packaging/measure_install.py --env DIR [--runtime DIR] [--python DIR] [--cache DIR]
                                           [--json FILE] [--top 15]
 
 Definitions (also printed in the report):
 
-* **core** = the uv tool environment of ``orange-cli`` (Orange's five packages and every third-party
-  package they pull in: server, CLI, web UI, model access, literature connectors) plus Orange's
-  ``runtime/`` folder (the uv binary the installer downloaded and the release wheels it keeps). This
-  is the size the installation test reports.
-* **python** = the Python interpreter the tool environment runs on, reported separately: uv shares one
-  managed interpreter between all tools, and it is absent when a system Python was used.
+* **core** = Orange's environment ``ORANGE_HOME/runtime/env`` (Orange's five packages and every
+  third-party package they pull in: server, CLI, web UI, model access, literature connectors) plus the
+  rest of ``runtime/`` (the uv binary the installer downloaded, the release wheels it keeps, the
+  installer's record). This is the size the installation test reports.
+* **python** = the Python interpreter the environment runs on (``runtime/python``, or wherever
+  ``pyvenv.cfg`` points), reported separately: it is absent when a system Python was used.
+* **components** = optional components (``runtime/components``, ``orange component install``),
+  reported separately and part of neither number.
 * **footprint** = core + python: what a fresh machine needs on disk for Orange.
 * **cache** = uv's download cache. It is not part of the installation (``uv cache clean`` removes it);
   shown so the peak disk use during installation is known.
+
+``--tool-env`` is the old name of ``--env`` (installers before 2026-12 made a uv tool environment
+outside ``runtime/``); it still works.
 
 Sizes are apparent sizes (sum of ``st_size``, symlinks not followed, every inode counted once), in
 bytes and MiB (1 MiB = 1024 × 1024 bytes; "MB" in the plan is read as MiB). On APFS and on Linux uv
@@ -24,7 +29,7 @@ Per-package sizes come from each ``*.dist-info/RECORD`` in the environment's ``s
 no RECORD lists (``__pycache__`` written when the modules are first imported) are reported as
 ``unattributed``.
 
-Only the standard library is used, so the installed tool's own Python can run it.
+Only the standard library is used, so the Python of the installed environment can run it.
 """
 
 from __future__ import annotations
@@ -40,13 +45,18 @@ from typing import Any
 MIB = 1024 * 1024
 
 
-def _walk_size(root: Path, seen: set[tuple[int, int]] | None = None) -> tuple[int, int]:
-    """``(bytes, files)`` under ``root``: apparent sizes, symlinks not followed, inodes counted once."""
+def _walk_size(
+    root: Path, seen: set[tuple[int, int]] | None = None, *, skip: tuple[Path, ...] = ()
+) -> tuple[int, int]:
+    """``(bytes, files)`` under ``root``: apparent sizes, symlinks not followed, inodes counted once (also
+    across calls that share ``seen``); the folders in ``skip`` are left out."""
     seen = set() if seen is None else seen
     total = files = 0
     if not root.exists():
         return 0, 0
+    skipped = {os.path.realpath(s) for s in skip}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [d for d in dirnames if os.path.realpath(os.path.join(dirpath, d)) not in skipped]
         for name in filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]:
             path = Path(dirpath) / name
             try:
@@ -123,10 +133,12 @@ def per_distribution(site: Path) -> tuple[list[dict[str, Any]], int, int]:
     return rows, attributed, max(total - attributed, 0)
 
 
-def _entry(path: Path | None) -> dict[str, Any]:
+def _entry(
+    path: Path | None, seen: set[tuple[int, int]] | None = None, *, skip: tuple[Path, ...] = ()
+) -> dict[str, Any]:
     if path is None:
         return {"path": None, "bytes": 0, "files": 0, "mib": 0.0}
-    size, files = _walk_size(path)
+    size, files = _walk_size(path, seen, skip=skip)
     return {"path": str(path), "bytes": size, "files": files, "mib": round(size / MIB, 1)}
 
 
@@ -146,25 +158,34 @@ def _python_home(env: Path) -> Path | None:
 
 
 def measure(
-    tool_env: Path,
+    env_dir: Path,
     *,
     runtime: Path | None = None,
     python: Path | None = None,
     cache: Path | None = None,
     top: int = 15,
 ) -> dict[str, Any]:
-    env = _entry(tool_env)
-    runtime_entry = _entry(runtime) if runtime is not None else _entry(None)
-    if runtime is not None:
-        runtime_entry["uv"] = _entry(runtime / "bin")["bytes"]
-        runtime_entry["wheels"] = _entry(runtime / "wheels")["bytes"]
-    python_dir = python if python is not None else _python_home(tool_env)
+    python_dir = python if python is not None else _python_home(env_dir)
     if python_dir is not None:
         # uv points venvs at a minor-version link (cpython-3.12-…) to the patch-version folder
         python_dir = python_dir.resolve()
-    python_entry = _entry(python_dir)
-    python_entry["managed_by_uv"] = python_dir is not None and "uv" in python_dir.parts
-    site = site_packages(tool_env)
+    # One inode set for the parts of the installation, so a file is counted in one part only; the
+    # environment, the interpreter and the components live inside runtime/ and are left out of its rest.
+    seen: set[tuple[int, int]] = set()
+    env = _entry(env_dir, seen)
+    python_entry = _entry(python_dir, seen)
+    python_entry["managed_by_uv"] = python_dir is not None and (
+        "uv" in python_dir.parts or (runtime is not None and _inside(python_dir, runtime))
+    )
+    components = runtime / "components" if runtime is not None else None
+    components_entry = _entry(components if components is not None and components.is_dir() else None, seen)
+    runtime_entry = _entry(None)
+    if runtime is not None:
+        skip = tuple(p for p in (env_dir, runtime / "python", python_dir, components) if p is not None)
+        runtime_entry = _entry(runtime, seen, skip=skip)
+        runtime_entry["uv"] = _entry(runtime / "bin")["bytes"]
+        runtime_entry["wheels"] = _entry(runtime / "wheels")["bytes"]
+    site = site_packages(env_dir)
     rows: list[dict[str, Any]] = []
     attributed = unattributed = 0
     if site is not None:
@@ -175,18 +196,20 @@ def measure(
     footprint = core + python_entry["bytes"]
     return {
         "definition": (
-            "core = uv tool environment of orange-cli + ORANGE_HOME/runtime (uv, release wheels); "
-            "python = the interpreter the environment runs on (reported separately); "
-            "footprint = core + python; cache = uv download cache (not part of the installation). "
+            "core = Orange's environment (ORANGE_HOME/runtime/env) + the rest of ORANGE_HOME/runtime "
+            "(uv, release wheels); python = the interpreter the environment runs on (reported separately); "
+            "footprint = core + python; components = optional components (in neither); "
+            "cache = uv download cache (not part of the installation). "
             "Apparent sizes, symlinks not followed, each inode once; MiB."
         ),
         "core_bytes": core,
         "core_mib": round(core / MIB, 1),
         "footprint_bytes": footprint,
         "footprint_mib": round(footprint / MIB, 1),
-        "tool_env": env,
+        "env": env,
         "runtime": runtime_entry,
         "python": python_entry,
+        "components": components_entry,
         "cache": _entry(cache) if cache is not None else _entry(None),
         "site_packages": str(site) if site else None,
         "distributions": len(rows),
@@ -197,10 +220,18 @@ def measure(
     }
 
 
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        path.resolve().relative_to(folder.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def render(report: dict[str, Any]) -> str:
     lines = [
-        f"core: {report['core_mib']} MiB (tool environment {report['tool_env']['mib']} MiB"
-        f" + runtime {report['runtime']['mib']} MiB)",
+        f"core: {report['core_mib']} MiB (environment {report['env']['mib']} MiB"
+        f" + rest of runtime {report['runtime']['mib']} MiB)",
         f"python: {report['python']['mib']} MiB ({report['python']['path']})",
         f"footprint: {report['footprint_mib']} MiB; uv cache: {report['cache']['mib']} MiB",
         f"{report['distributions']} distributions; not listed in any RECORD (bytecode caches):"
@@ -219,10 +250,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "| part | MiB | files |",
         "|---|---:|---:|",
-        f"| **core** (tool environment + runtime) | **{report['core_mib']}** | |",
-        f"| tool environment | {report['tool_env']['mib']} | {report['tool_env']['files']} |",
-        f"| runtime (uv, release wheels) | {report['runtime']['mib']} | {report['runtime']['files']} |",
+        f"| **core** (environment + rest of runtime) | **{report['core_mib']}** | |",
+        f"| environment (`runtime/env`) | {report['env']['mib']} | {report['env']['files']} |",
+        f"| rest of runtime (uv, release wheels) | {report['runtime']['mib']} | {report['runtime']['files']} |",
         f"| Python interpreter | {report['python']['mib']} | {report['python']['files']} |",
+        f"| optional components (not in core) | {report['components']['mib']} | {report['components']['files']} |",
         f"| footprint (core + Python) | {report['footprint_mib']} | |",
         f"| uv cache (not installed; `uv cache clean`) | {report['cache']['mib']} | {report['cache']['files']} |",
         "",
@@ -238,7 +270,9 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tool-env", type=Path, required=True, help="uv tool environment of orange-cli")
+    parser.add_argument(
+        "--env", "--tool-env", dest="env", type=Path, required=True, help="Orange's environment (runtime/env)"
+    )
     parser.add_argument("--runtime", type=Path, help="ORANGE_HOME/runtime")
     parser.add_argument("--python", type=Path, help="interpreter prefix (default: from pyvenv.cfg)")
     parser.add_argument("--cache", type=Path, help="uv cache folder")
@@ -246,10 +280,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", type=Path, help="write a Markdown section here")
     parser.add_argument("--top", type=int, default=15)
     args = parser.parse_args(argv)
-    if not args.tool_env.is_dir():
-        print(f"measure_install: {args.tool_env} is not a folder", file=sys.stderr)
+    if not args.env.is_dir():
+        print(f"measure_install: {args.env} is not a folder", file=sys.stderr)
         return 2
-    report = measure(args.tool_env, runtime=args.runtime, python=args.python, cache=args.cache, top=args.top)
+    report = measure(args.env, runtime=args.runtime, python=args.python, cache=args.cache, top=args.top)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.markdown:

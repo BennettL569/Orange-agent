@@ -1,11 +1,11 @@
-"""Project commands: ``init``, ``web``, ``server``, ``config``, ``doctor``, ``export``, ``self``
-(``import`` / ``migrate`` / ``cache`` / ``history`` / ``rollback``: :mod:`orange_cli.commands.maintenance`)."""
+"""Project commands: ``init``, ``web``, ``server``, ``config``, ``doctor``, ``export``
+(``import`` / ``migrate`` / ``cache`` / ``history`` / ``rollback``: :mod:`orange_cli.commands.maintenance`;
+``self check|update|backup``: :mod:`orange_cli.commands.selfcmd`)."""
 
 from __future__ import annotations
 
 import json
 import os
-import shlex
 import stat
 import webbrowser
 from pathlib import Path
@@ -19,7 +19,6 @@ from orange_core.paths import orange_home
 from rich.table import Table
 from rich.text import Text
 
-from orange_cli import __version__
 from orange_cli.commands.common import human_bytes
 from orange_cli.export import EXCLUDED_PATTERNS, default_export_path, export_workspace
 from orange_cli.render import cell
@@ -51,23 +50,15 @@ __all__ = [
     "export_cmd",
     "init_cmd",
     "parse_value",
-    "self_app",
     "server_app",
     "web_cmd",
 ]
 
 server_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 config_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
-self_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 #: Indirection so tests can intercept the browser.
 open_browser = webbrowser.open
-
-#: How to upgrade (README "Updates"): run the installer again. ``uv tool upgrade`` would re-resolve the
-#: original install source (a release wheel) and keep the same version.
-UPDATE_COMMAND = "sh packaging/install.sh --force"
-#: What to run after an update (plan §5.16): migrate every registered workspace, each backed up first.
-MIGRATE_ALL_COMMAND = "orange migrate --all"
 
 
 # ============================================================================================
@@ -845,7 +836,7 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
 
 
 # ============================================================================================
-# export / self update
+# export
 # ============================================================================================
 
 
@@ -876,38 +867,5 @@ def export_cmd(
         state.text(msg("cli.export.excluded", patterns=", ".join(EXCLUDED_PATTERNS)), style="dim")
         if result.skipped_symlinks:
             state.text(msg("cli.export.symlinks", count=len(result.skipped_symlinks)), style="yellow")
-
-    state.result(payload, show)
-
-
-@self_app.command("update", cls=LocalizedCommand)
-@cli_command
-def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")] = False) -> None:
-    from orange_core.mirrors import installer_args, read_install_record
-
-    state = get_state(ctx)
-    # the mirror settings packaging/install.sh remembered (runtime/install.toml), repeated explicitly so the
-    # command also works with a fresh copy of the installer
-    mirror_args = installer_args(read_install_record())
-    command = " ".join([UPDATE_COMMAND, *(shlex.quote(a) for a in mirror_args)])
-    command += " --version VERSION" if beta else ""
-    payload = {
-        "current_version": __version__,
-        "channel": "beta" if beta else "stable",
-        "command": command,
-        "mirror_args": mirror_args,
-        # plan §5.16: after an update, workspaces in an older format are migrated (backup first)
-        "migrate_command": MIGRATE_ALL_COMMAND,
-    }
-
-    def show() -> None:
-        state.text(msg("cli.self.current", version=__version__))
-        state.text(msg("cli.self.never_auto"))
-        state.text(f"  {command}", style="bold cyan")
-        if mirror_args:
-            state.text(msg("cli.self.mirrors", args=" ".join(mirror_args)), style="dim")
-        if beta:
-            state.text(msg("cli.self.beta_hint"), style="dim")
-        state.text(msg("cli.self.after_update"), style="dim")
 
     state.result(payload, show)
