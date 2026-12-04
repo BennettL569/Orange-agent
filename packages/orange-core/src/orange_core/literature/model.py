@@ -553,3 +553,6 @@ class RetractionStatus(BaseModel):
     checked_via: str | None = None
     error: str | None = None
     """Error code when a service failed and the answer is therefore unknown."""
+    fetched_at: datetime | None = None
+    """When the oldest service answer this status relies on was fetched (a cached answer keeps the time
+    it was fetched); ``None`` when unknown."""

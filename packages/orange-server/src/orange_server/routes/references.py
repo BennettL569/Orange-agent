@@ -21,8 +21,9 @@
 * ``POST …/references/{citekey}/fulltext`` ``{prefer?: auto|source|pdf, refresh?}`` → ``{entry,
   fulltext}``: downloads the open-access full text (arXiv LaTeX source, else a PDF) into
   ``references/pdf`` / ``references/parsed``. Refused in demo mode and with literature access off (409
-  ``references.offline``, ``details.reason`` ``demo`` / ``external_search_off``); full text there already
-  → 409 ``references.fulltext_exists``; nothing open-access → 404 ``references.no_open_access``;
+  ``references.offline``, ``details.reason`` ``demo`` / ``external_search_off``); a retracted work → 409
+  ``references.fulltext_retracted``; full text there already → 409 ``references.fulltext_exists``;
+  nothing open-access → 404 ``references.no_open_access``;
 * ``GET …/references/{citekey}/fulltext`` → ``{citekey, path, text, truncated, origin}`` (≤ 512 KiB).
 
 The paper routes use :func:`reference_service` too: ``cite-check`` and ``mark`` (``mark_submittable``)

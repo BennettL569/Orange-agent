@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
+import { createMockBackend } from '../mocks/backend';
+import { MOCK_FULLTEXTS, entry } from '../mocks/referenceFixtures';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 afterEach(() => localStorage.removeItem(LOCALE_STORAGE_KEY));
@@ -113,6 +115,43 @@ describe('reference library page', () => {
     const text = await within(dialog).findByTestId('fulltext-text');
     expect(text.tagName).toBe('PRE'); // third-party text is never rendered as Markdown or HTML
     expect(text.textContent).toContain('# Fourier Neural Operator for Parametric Partial Differential Equations');
+  });
+
+  it('offers no full-text download for a retracted work, but keeps an earlier text readable', async () => {
+    const backend = createMockBackend();
+    backend.state.references.push(
+      entry({
+        citekey: 'hopper2020gone',
+        key: 'doi:10.1000/gone',
+        title: 'Fabricated results on protein folding',
+        doi: '10.1000/gone',
+        arxiv: '2001.00001',
+        status: 'retracted',
+        verified: false,
+        citable: false,
+        retracted: true,
+        retraction_checkable: true,
+        retraction_checked_at: '2026-11-20T09:00:00Z',
+        fulltext: {
+          origin: 'arxiv_source',
+          parsed: 'references/parsed/hopper2020gone.md',
+          pdf: null,
+          source_dir: 'references/parsed/hopper2020gone.source',
+          chars: 4200,
+          hidden_removed: {},
+        },
+        fulltext_available: true,
+      }),
+    );
+    MOCK_FULLTEXTS.hopper2020gone = '# RETRACTED: Fabricated results on protein folding\n\n> RETRACTED: this work has been retracted.\n';
+    const { user } = renderApp(wsPath('/references'), { backend });
+    const gone = await within(await library()).findByTestId('reference-hopper2020gone');
+    expect(within(gone).getByText('Retracted')).toBeTruthy();
+    expect(within(gone).queryByRole('button', { name: /^Fetch the full text of hopper2020gone/ })).toBeNull();
+    await user.click(within(gone).getByRole('button', { name: 'Read the full text of hopper2020gone' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Full text of hopper2020gone' });
+    expect((await within(dialog).findByTestId('fulltext-text')).textContent).toContain('# RETRACTED: Fabricated results');
+    expect(requestsTo(backend, 'POST', /\/references\/hopper2020gone\/fulltext$/)).toHaveLength(0);
   });
 
   it('removes an entry after asking', async () => {

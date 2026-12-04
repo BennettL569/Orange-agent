@@ -425,7 +425,8 @@ def ref_fetch(
     refresh: Annotated[bool, typer.Option("--refresh")] = False,
 ) -> None:
     """One entry after the other; a failure of one (its localized error is printed) does not stop the
-    others. Exit 1 when any failed. ``--json``: ``{items: [{citekey, ok, fulltext?, error?}]}``."""
+    others. Exit 1 when any failed. ``--all``: the entries without full text, except retracted works
+    (Orange does not fetch those). ``--json``: ``{items: [{citekey, ok, fulltext?, error?}]}``."""
     state = get_state(ctx)
     keys = list(dict.fromkeys(k.strip() for k in citekeys or [] if k.strip()))
     if bool(keys) == all_missing:
@@ -436,7 +437,10 @@ def ref_fetch(
         keys = [
             render.s(row.get("citekey"))
             for row in listing.get("items") or []
-            if isinstance(row, dict) and row.get("citekey") and not row.get("fulltext_available")
+            if isinstance(row, dict)
+            and row.get("citekey")
+            and not row.get("fulltext_available")
+            and row.get("retracted") is not True
         ]
         if not keys and not state.json_output:
             state.text(msg("cli.ref.fetch.nothing"), style="yellow")

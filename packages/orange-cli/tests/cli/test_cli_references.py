@@ -206,12 +206,15 @@ def test_fetch_one_several_and_all(server: FakeServer) -> None:
     assert t("cli.ref.fetched_hidden", "en", count=2) in result.output
 
     server.error("POST", server.wpath("/references/hopper1987handbook/fulltext"), "references.no_open_access", 404, reason="none")
-    listing = {"items": [ENTRY, {**UNVERIFIED, "fulltext_available": False}], "counts": {}}
+    gone = {**ENTRY, "citekey": "hopper2020gone", "status": "retracted", "retracted": True, "citable": False}
+    gone_route = server.error("POST", server.wpath("/references/hopper2020gone/fulltext"), "references.fulltext_retracted", 409)
+    listing = {"items": [ENTRY, {**UNVERIFIED, "fulltext_available": False}, gone], "counts": {}}
     server.json("GET", server.wpath("/references"), listing)
     result = run_cli(["ref", "fetch", "--all", "--refresh"])
     assert result.exit_code == 1  # one of the two failed; the other was still fetched
     assert body(ok) == {"prefer": "auto", "refresh": True}
     assert t("cli.ref.fetch.summary", "en", fetched=1, failed=1) in result.output
+    assert gone_route.call_count == 0  # retracted works are skipped, not counted as failures
     result = run_cli(["ref", "fetch", "lovelace2021attention", "hopper1987handbook", "--json"])
     items = json.loads(result.output)["items"]
     assert [(i["citekey"], i["ok"]) for i in items] == [("lovelace2021attention", True), ("hopper1987handbook", False)]

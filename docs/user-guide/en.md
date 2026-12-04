@@ -1638,22 +1638,33 @@ orange ref remove hopper1987handbook
   added and Orange shows why and the works that came close. `--allow-unverified` (web: "keep it as
   unverified") keeps it anyway, but it cannot be cited until you **confirm it by hand** with a note
   saying what you checked — for books, reports, theses or papers no database knows. A retracted work
-  can never be confirmed.
+  can never be confirmed. Adding a work that is already in the library (also under another identifier,
+  for example the DOI of a preprint you added by its arXiv id) leaves the existing entry as it is.
 - **Works your research points name** — the closest works found while screening novelty, the work
   that refuted a point, the papers you gave — are added with `orange ref from-point` (up to 20 points)
   or, on the paper page, with "Add the works this paper's points name". Each is verified again.
 - **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
   Crossref and OpenAlex again (only the DOIs are sent; works checked in the last day are skipped unless
-  you add `--force`). A newly retracted work is no longer citable and the citation check reports it.
+  you add `--force`, which also asks the services afresh instead of using answers Orange saved up to a
+  day ago — except when the literature access is off, where only saved answers exist). The time shown
+  as "checked" is when the services gave the answer. A newly retracted work is no longer citable and the
+  citation check reports it. If you fetched its full text earlier, the text stays, but it is marked
+  "RETRACTED" in its title, its first heading and a line under it, so every passage the agents find in it
+  says so.
   `orange paper cite-check` and marking a paper ready to submit do this for the cited works
   automatically. Preprints without a journal DOI cannot be checked; their retraction status stays
   "unknown" (a warning, not an error). If the check cannot reach the services, the stored status is
   kept and the error is shown.
 - **Full text** is downloaded only when you ask (`orange ref fetch`, the web's "Fetch full text"), and
   only from open-access sources: for arXiv papers the LaTeX source first (turned into clean text),
-  else the arXiv PDF, else a free PDF that OpenAlex knows. Nothing behind a paywall is fetched.
-  Hidden text — LaTeX comments, white or tiny text, `\iffalse` blocks — is removed and counted, so a
-  paper cannot slip instructions to the agents. The files go into `references/pdf/` and
+  else the arXiv PDF, else a free PDF that OpenAlex knows. Nothing behind a paywall is fetched, and
+  nothing for a retracted work (`--all` skips them; the web offers no "Fetch full text" for them).
+  Hidden text is removed and counted: LaTeX comments and excluded comment environments, white, tiny,
+  zero-size or phantom text, conditional branches that are never typeset (`\iffalse`, `\if0`,
+  `\ifnum0=1`, `\newif` switches that are never turned on) and the arguments of macros that typeset
+  nothing (`\newcommand{\hide}[1]{}`, `\todo` with `todonotes` disabled). This is a best effort: LaTeX is
+  a programming language, and a source can still hide text in ways Orange does not evaluate. It makes
+  planted instructions to the agents harder, not impossible. The files go into `references/pdf/` and
   `references/parsed/`; they stay on this computer: they are never committed to git, exported or packed
   into a writing package. The agents can search them (13). Downloads are refused in demo mode and when
   the project's literature access is off (`orange config set literature.external_search off`).

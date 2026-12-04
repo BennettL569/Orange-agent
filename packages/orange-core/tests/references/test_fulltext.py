@@ -23,7 +23,7 @@ from orange_core.references.errors import (
     NoOpenAccess,
     ReferencesOffline,
 )
-from orange_core.references.fulltext import file_stem
+from orange_core.references.fulltext import file_stem, mark_retracted, parsed_document
 from orange_core.references.service import ReferenceService
 from orange_core.references.view import reference_json
 from orange_core.workspace import GITIGNORE_LINES, Workspace
@@ -265,3 +265,63 @@ async def test_full_texts_stay_out_of_git_and_exports(
     assert not any("references/pdf/" in n or "references/parsed/" in n for n in names)
     assert refs.get(entry.citekey).fulltext is not None  # linked in library.json (committed) …
     assert "references/parsed/" in (workspace.root / "references/library.json").read_text(encoding="utf-8")
+
+
+def test_file_stems_are_safe_short_and_distinct() -> None:
+    assert file_stem("lovelace2021attention") == "lovelace2021attention"
+    assert file_stem("a" * 120) == "a" * 120
+    long_x, long_y = file_stem("a" * 130 + "x"), file_stem("a" * 130 + "y")
+    assert long_x != long_y and len(long_x) <= 120 and len(long_y) <= 120
+    assert long_x.startswith("a" * 100)
+    unsafe_x, unsafe_y = file_stem("a:" * 70 + "x"), file_stem("a:" * 70 + "y")
+    assert unsafe_x != unsafe_y and len(unsafe_x) <= 120
+    assert set(unsafe_x) <= set("abcdefghijklmnopqrstuvwxyz0123456789_-")
+    # a citekey cannot take the stem of another: one that looks hashed is hashed too
+    unsafe = file_stem("smith:2020")
+    assert unsafe.startswith("smith_2020-") and file_stem(unsafe) != unsafe
+    assert file_stem(long_x) != long_x
+    assert file_stem(".hidden") != ".hidden" and not file_stem(".hidden").startswith(".")
+
+
+@pytest.mark.parametrize("with_heading", [True, False])
+def test_mark_retracted_round_trip(tmp_path: Path, with_heading: bool) -> None:
+    path = tmp_path / "w.md"
+    body = "# Sparse transformers\n\n## Introduction\n\nBody." if with_heading else "Body without a heading."
+    original = parsed_document({"title": "Sparse transformers", "citekey": "b2024", "key": "doi:10.1/x"}, body)
+    path.write_text(original, encoding="utf-8")
+
+    assert mark_retracted(path, True, notice="10.1/notice", checked_at="2026-11-03T10:00:00Z")
+    marked = path.read_text(encoding="utf-8")
+    meta = _front_matter(path)
+    assert meta["retracted"] is True and meta["title"] == "RETRACTED: Sparse transformers"
+    assert meta["retraction_notice"] == "10.1/notice" and meta["retraction_checked_at"] == "2026-11-03T10:00:00Z"
+    notice = (
+        "> RETRACTED: this work has been retracted (Orange retraction check of 2026-11-03; notice 10.1/notice)."
+        " Do not rely on its claims or cite it."
+    )
+    if with_heading:
+        assert "# RETRACTED: Sparse transformers\n\n" + notice + "\n\n## Introduction" in marked
+    else:
+        assert notice + "\n\nBody without a heading." in marked
+    # idempotent; a later check updates the notice line in place
+    assert not mark_retracted(path, True, notice="10.1/notice", checked_at="2026-11-03T10:00:00Z")
+    assert mark_retracted(path, True, notice=None, checked_at="2026-11-05T10:00:00Z")
+    again = path.read_text(encoding="utf-8")
+    assert again.count("RETRACTED: this work") == 1 and "RETRACTED: RETRACTED" not in again
+    assert "retraction_notice" not in _front_matter(path)
+    # not retracted any more: exactly the marks go
+    assert mark_retracted(path, False)
+    assert path.read_text(encoding="utf-8") == original
+    assert not mark_retracted(path, False)
+
+
+def test_mark_retracted_never_writes_through_a_link(tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere.md"
+    target.write_text("# Not Orange's\n", encoding="utf-8")
+    link = tmp_path / "w.md"
+    link.symlink_to(target)
+    with pytest.raises(FulltextFileLink):
+        mark_retracted(link, True, checked_at="2026-11-03T10:00:00Z")
+    assert target.read_text(encoding="utf-8") == "# Not Orange's\n"
+    with pytest.raises(FileNotFoundError):
+        mark_retracted(tmp_path / "gone.md", True)

@@ -309,6 +309,8 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   const [dialog, setDialog] = useState<'confirm' | 'remove' | 'read' | null>(null);
   const href = entry.doi ? safeHttpUrl(`https://doi.org/${entry.doi}`) : entry.arxiv ? safeHttpUrl(`https://arxiv.org/abs/${entry.arxiv}`) : null;
   const canConfirm = !entry.verified && entry.retracted !== true;
+  // Orange does not fetch the full text of a retracted work (a text fetched earlier stays readable)
+  const canFetch = entry.retracted !== true;
   const checked = entry.retraction_checked_at;
 
   const runFetch = (refresh: boolean) =>
@@ -371,20 +373,22 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
             {t('web.references.confirm.button')}
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-sm"
-          disabled={fetch.isPending}
-          aria-busy={fetch.isPending}
-          onClick={() => runFetch(entry.fulltext_available)}
-          aria-label={t(entry.fulltext_available ? 'web.references.fulltext.refetch_aria' : 'web.references.fulltext.fetch_aria', { citekey: entry.citekey })}
-        >
-          {fetch.isPending
-            ? t('web.references.fulltext.fetching')
-            : entry.fulltext_available
-              ? t('web.references.fulltext.refetch')
-              : t('web.references.fulltext.fetch')}
-        </button>
+        {canFetch && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={fetch.isPending}
+            aria-busy={fetch.isPending}
+            onClick={() => runFetch(entry.fulltext_available)}
+            aria-label={t(entry.fulltext_available ? 'web.references.fulltext.refetch_aria' : 'web.references.fulltext.fetch_aria', { citekey: entry.citekey })}
+          >
+            {fetch.isPending
+              ? t('web.references.fulltext.fetching')
+              : entry.fulltext_available
+                ? t('web.references.fulltext.refetch')
+                : t('web.references.fulltext.fetch')}
+          </button>
+        )}
         {entry.fulltext_available && (
           <button
             type="button"

@@ -336,16 +336,27 @@ class CrossrefSource:
         msg, fetched_at = await self._get_message(value)
         return work_from_crossref(msg, retrieved_at=fetched_at) if msg else None
 
-    async def retraction_status(self, doi: str) -> RetractionStatus | None:
-        """Retraction status from Crossref (``None`` when Crossref does not know the DOI)."""
-        msg, _ = await self._get_message(doi, max_age=RETRACTION_MAX_AGE)
+    async def retraction_status(
+        self, doi: str, *, max_age: timedelta | None = None
+    ) -> RetractionStatus | None:
+        """Retraction status from Crossref (``None`` when Crossref does not know the DOI). A cached
+        answer is used when it is at most ``max_age`` old (default :data:`RETRACTION_MAX_AGE`;
+        ``timedelta(0)``: ask again); its ``fetched_at`` is when Crossref gave it."""
+        msg, fetched_at = await self._get_message(
+            doi, max_age=RETRACTION_MAX_AGE if max_age is None else max_age
+        )
         if msg is None:
             return None
         pulled, concerns = retraction_from_crossref(msg)
         title = _first_text(msg.get("title")) or ""
         retracted = _is_retracted(msg, pulled, title)
         return RetractionStatus(
-            doi=doi, retracted=retracted, notices=pulled, concerns=concerns, checked_via=self.name
+            doi=doi,
+            retracted=retracted,
+            notices=pulled,
+            concerns=concerns,
+            checked_via=self.name,
+            fetched_at=fetched_at,
         )
 
     async def search(self, query: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:

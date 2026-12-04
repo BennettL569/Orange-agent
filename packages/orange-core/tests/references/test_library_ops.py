@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from orange_core.literature import Library
-from orange_core.literature.errors import InvalidIdentifier, LibraryEntryNotFound
+from orange_core.literature import Library, WorkIds
+from orange_core.literature.errors import InvalidIdentifier, LibraryEntryNotFound, SourceUnavailable
+from orange_core.literature.service import VerificationMethod, VerificationRecord
 from orange_core.literature.testing import FakeLiteratureService
 from orange_core.points import PointService
 from orange_core.points.service import PointNotFound
@@ -22,7 +23,7 @@ from orange_core.references.service import MAX_POINTS, ReferenceService
 from orange_core.references.view import reference_json
 from orange_core.workspace import Workspace
 
-from .conftest import ATTENTION, PREPRINT, USER
+from .conftest import ATTENTION, PREPRINT, USER, work
 
 
 def _events(workspace: Workspace, prefix: str = "reference.") -> list[str]:
@@ -58,6 +59,73 @@ async def test_add_by_arxiv_and_by_title(refs: ReferenceService) -> None:
     assert by_title["created"] and by_title["entry"].citable
     assert by_title["entry"].key == ATTENTION.key
     assert by_title["verification"]["method"] != "none"
+
+
+@pytest.mark.parametrize("allow_unverified", [True, False])
+async def test_a_title_add_never_downgrades_an_entry_already_there(
+    refs: ReferenceService,
+    make_refs: Callable[..., ReferenceService],
+    workspace: Workspace,
+    allow_unverified: bool,
+) -> None:
+    first = (await refs.add(text="doi:10.1000/attn", actor=USER))["entry"]
+    assert first.citable
+    # Crossref and OpenAlex fail: the title lookup still finds the work, but its retraction status
+    # cannot be checked, so the new lookup is unverified
+    down = SourceUnavailable("down")
+    failing = make_refs(FakeLiteratureService([ATTENTION], failures={"crossref": down, "openalex": down}))
+    out = await failing.add(
+        text="Attention over molecular graphs",
+        authors=["Ada Lovelace"],
+        year=2021,
+        allow_unverified=allow_unverified,
+        actor=USER,
+    )
+    assert out["created"] is False and out["entry"].citekey == first.citekey
+    assert out["verification"] is None
+    stored = failing.get(first.citekey)
+    assert stored.verified and stored.citable
+    assert stored.revision == first.revision and stored.verification == first.verification
+    assert len(failing.list()) == 1
+    assert _events(workspace) == ["reference.added"]
+
+
+async def test_a_work_known_under_another_identifier_is_left_untouched(
+    refs: ReferenceService, lit: FakeLiteratureService, workspace: Workspace
+) -> None:
+    preprint = (await refs.add(text="arXiv:2401.00002", actor=USER))["entry"]
+    # the published version: a DOI whose record carries the preprint's arXiv id
+    lit.add(
+        work(
+            "Sparse transformers for long documents",
+            doi="10.1000/sparse",
+            arxiv="2401.00002",
+            year=2024,
+            family="Babbage",
+        )
+    )
+    for allow_unverified in (False, True):
+        out = await refs.add(text="10.1000/sparse", allow_unverified=allow_unverified, actor=USER)
+        assert out["created"] is False and out["entry"].citekey == preprint.citekey
+        stored = refs.get(preprint.citekey)
+        assert stored.revision == preprint.revision and stored.verification == preprint.verification
+    assert len(refs.list()) == 1
+    assert _events(workspace) == ["reference.added"]
+
+
+def test_library_add_can_keep_an_existing_entry(workspace: Workspace) -> None:
+    library = Library.for_workspace(workspace)
+    entry = library.add(ATTENTION)
+    raw = library.path.read_bytes()
+    again = library.add(
+        ATTENTION.model_copy(update={"ids": WorkIds(doi="10.1000/attn", openalex="W4000000001")}),
+        verification=VerificationRecord(
+            verified=False, exists=True, method=VerificationMethod.DOI, work_key=ATTENTION.key
+        ),
+        keep_existing=True,
+    )
+    assert again == entry
+    assert library.path.read_bytes() == raw
 
 
 async def test_unverifiable_work_is_not_added(refs: ReferenceService, workspace: Workspace) -> None:
@@ -203,6 +271,22 @@ async def test_from_points_adds_verified_works_only(refs: ReferenceService, work
         await refs.add_from_points([], actor=USER)
     with pytest.raises(InvalidIdentifier):
         await refs.add_from_points([p1.id], keys=["nonsense"], actor=USER)
+
+
+async def test_from_points_leaves_an_entry_known_under_another_identifier(
+    refs: ReferenceService, lit: FakeLiteratureService, workspace: Workspace
+) -> None:
+    entry = (await refs.add(text="10.1000/attn", actor=USER))["entry"]
+    # OpenAlex knows the work under its W id too; the library entry does not have it
+    lit.add(ATTENTION.model_copy(update={"ids": WorkIds(doi="10.1000/attn", openalex="W4000000001")}))
+    point = PointService(workspace).add_user_point("Attention", papers=["https://openalex.org/W4000000001"])
+    out = await refs.add_from_points([point.id], actor=USER)
+    assert [(r["key"], r["outcome"], r.get("citekey")) for r in out["items"]] == [
+        ("openalex:W4000000001", "already", entry.citekey)
+    ]
+    stored = refs.get(entry.citekey)
+    assert stored.revision == entry.revision and stored.verification == entry.verification
+    assert _events(workspace) == ["reference.added"]
 
 
 async def test_from_points_reports_service_errors(

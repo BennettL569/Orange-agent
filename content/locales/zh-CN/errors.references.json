@@ -6,6 +6,7 @@
   "errors.references.too_many": "一次请求的条目太多（最多 {limit} 个）。",
   "errors.references.already_verified": "这条参考文献已经验证过了。",
   "errors.references.retracted": "这篇文献已被撤稿，不能手动确认。",
+  "errors.references.fulltext_retracted": "这篇文献已被撤稿。Orange 不获取已撤稿文献的全文。",
   "errors.references.offline": "无法下载：{reason}。",
   "errors.references.offline.reason.external_search_off": "本项目的文献检索已关闭（设置 → 文献）",
   "errors.references.offline.reason.demo": "演示模式从不联网",

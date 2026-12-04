@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import yaml
 
 from orange_core.clock import format_ts, utcnow
 from orange_core.errors import ReadOnlyWorkspace
@@ -35,6 +36,7 @@ from orange_core.literature.service import (
     VerificationIssue,
     VerificationResult,
 )
+from orange_core.literature.sources.crossref import RETRACTION_MAX_AGE
 from orange_core.references import events as rev
 from orange_core.references.arxiv_source import unpack_eprint
 from orange_core.references.download import Resolver, download
@@ -43,6 +45,7 @@ from orange_core.references.errors import (
     FulltextFileLink,
     FulltextNotFound,
     FulltextNotPdf,
+    FulltextRetracted,
     FulltextUnreadable,
     NoOpenAccess,
     ReferenceAlreadyVerified,
@@ -60,6 +63,7 @@ from orange_core.references.fulltext import (
     ORIGIN_OA_PDF,
     atomic_write_text,
     file_stem,
+    mark_retracted,
     move_into_place,
     parsed_document,
     remove_path,
@@ -200,6 +204,16 @@ class ReferenceService:
     def json(self, entry: LibraryEntry, *, csl: bool = False) -> dict[str, Any]:
         return reference_json(entry, self.ws.root, csl=csl)
 
+    def _existing_entry(self, work: Work | None) -> LibraryEntry | None:
+        """The library entry of ``work`` under any of its identifiers (``None``: not there)."""
+        if work is None:
+            return None
+        for alias in work.aliases():
+            entry = self.library.find(alias)
+            if entry is not None:
+                return entry
+        return None
+
     # --- queries ------------------------------------------------------------------------------
     def list(self, status: str = "all") -> list[LibraryEntry]:
         """Entries in file order; ``status``: ``all``, ``citable``, ``unverified`` (not verified, not
@@ -304,12 +318,18 @@ class ReferenceService:
             result = await self.literature.verify_reference(
                 title=v_title, doi=doi, arxiv=arxiv, authors=v_authors or None, year=v_year, dblp=dblp
             )
+        # The work found may be in the library already under another identifier (a title lookup, a DOI
+        # whose record carries the arXiv id of a preprint entry): that entry is returned untouched — a
+        # new lookup (possibly unverified) never replaces its verification.
+        existing = self._existing_entry(result.work)
+        if existing is not None:
+            return {"entry": existing, "created": False, "verification": None}
         if not result.verified and not allow_unverified:
             raise _not_verified(result)
 
         before = {k.casefold() for k in self.library.citekeys()}
         if result.work is not None:
-            entry = self.library.add(result.work, citekey=citekey, verification=result)
+            entry = self.library.add(result.work, citekey=citekey, verification=result, keep_existing=True)
         elif parsed is not None:
             if not title:
                 raise ReferenceTitleRequired(
@@ -322,7 +342,7 @@ class ReferenceService:
                 authors=[Author.parse(n) for n in names],
                 year=year,
             )
-            entry = self.library.add(work, citekey=citekey, verification=result)
+            entry = self.library.add(work, citekey=citekey, verification=result, keep_existing=True)
         else:
             entry, _ = self.library.add_unidentified(
                 title=str(title), authors=[Author.parse(n) for n in names], year=year, citekey=citekey
@@ -417,8 +437,16 @@ class ReferenceService:
                 issues = [i.code.value for i in result.issues] if result is not None else ["not_found"]
                 row.update(outcome="not_verified", issues=issues)
                 continue
+            # the work may be in the library under another identifier (an openalex: key resolved to a
+            # DOI already there): left untouched
+            existing = self._existing_entry(result.work)
+            if existing is not None:
+                row.update(outcome="already", citekey=existing.citekey)
+                for alias in entry_keys(existing):
+                    index.setdefault(alias, existing)
+                continue
             before = {k.casefold() for k in self.library.citekeys()}
-            entry = self.library.add(result.work, verification=result)
+            entry = self.library.add(result.work, verification=result, keep_existing=True)
             for alias in entry_keys(entry):
                 index.setdefault(alias, entry)
             if entry.citekey.casefold() not in before:
@@ -539,7 +567,10 @@ class ReferenceService:
     ) -> RetractionReport:
         """Ask again whether the works are retracted (only their DOIs are sent). ``citekeys``: these
         entries (``None``: the whole library); ``older_than``: skip entries checked more recently
-        (``None`` forces). The answers are stored in the library (:meth:`Library.set_retraction`)."""
+        (``None`` forces, and then no cached service answer is used either — except offline, where
+        only the cache answers; otherwise cached answers at most a day old are used). The answers
+        are stored in the library (:meth:`Library.set_retraction`) with the time they were given as
+        ``checked_at``."""
         self._writable()
         report = RetractionReport(offline=self.literature.settings.external_search == "off")
         if citekeys is None:
@@ -557,6 +588,7 @@ class ReferenceService:
                 else:
                     entries.append(entry)
         now = utcnow()
+        max_age = timedelta(0) if older_than is None else RETRACTION_MAX_AGE
         for entry in entries:
             doi = entry_doi(entry)
             if doi is None:
@@ -568,15 +600,20 @@ class ReferenceService:
                 continue
             report.checked.append(entry.citekey)
             try:
-                status, issues = await self.literature.recheck_retraction(doi)
+                status, issues = await self.literature.recheck_retraction(doi, max_age=max_age)
             except LiteratureError as exc:
                 report.errors.append({"citekey": entry.citekey, "code": exc.code})
                 continue
             was_retracted = entry.retracted is True
-            self.library.set_retraction(entry.citekey, status, issues, checked_at=utcnow())
+            answered = utcnow()
+            if status.fetched_at is not None:
+                answered = min(answered, status.fetched_at)
+            entry = self.library.set_retraction(entry.citekey, status, issues, checked_at=answered)
             if retraction_check_failed(status, issues):
                 report.errors.append({"citekey": entry.citekey, "code": status.error or "no_source"})
                 continue
+            if status.retracted is not None:
+                self._mark_fulltext(entry, retracted=status.retracted)
             if status.retracted is True:
                 report.retracted.append(entry.citekey)
                 if not was_retracted:
@@ -591,6 +628,29 @@ class ReferenceService:
         if report.checked:
             self._record(rev.REFERENCE_RETRACTIONS_CHECKED, actor, None, report.event_data())
         return report
+
+    def _mark_fulltext(self, entry: LibraryEntry, *, retracted: bool) -> None:
+        """Make the RETRACTED marks of the entry's parsed full text (if any) match a definitive
+        retraction answer (:func:`~orange_core.references.fulltext.mark_retracted`). A file that cannot
+        be rewritten (gone, a link, unreadable) is logged and left alone."""
+        rel = (entry.fulltext or {}).get("parsed")
+        if not isinstance(rel, str) or not rel:
+            return
+        path = self.ws.root / rel
+        if not self._inside_references(path):
+            return
+        retraction = entry.retraction or {}
+        try:
+            mark_retracted(
+                path,
+                retracted,
+                notice=retraction.get("notice") or None,
+                checked_at=str(retraction.get("checked_at") or ""),
+            )
+        except (OSError, ValueError, ReferencesError, yaml.YAMLError) as exc:
+            log.warning(
+                "could not mark the full text of %s (retracted=%s): %r", entry.citekey, retracted, exc
+            )
 
     # --- full text ----------------------------------------------------------------------------
     def _check_downloads_allowed(self) -> None:
@@ -622,12 +682,17 @@ class ReferenceService:
     ) -> dict[str, Any]:
         """Download the open-access full text of an entry and parse it (``docs/dev/REFERENCES.md`` §4):
         ``auto`` tries the arXiv LaTeX source, then the arXiv PDF, then the open-access PDF the literature
-        services know; ``source`` / ``pdf`` force one kind. Returns ``{entry, fulltext}``."""
+        services know; ``source`` / ``pdf`` force one kind. Returns ``{entry, fulltext}``. A retracted
+        work is refused (:class:`FulltextRetracted`)."""
         self._writable()
         if prefer not in ("auto", "source", "pdf"):
             raise ReferenceInputInvalid(f"unknown preference {prefer!r}", details={"field": "prefer"})
         self._check_downloads_allowed()
         entry = self.library.require(citekey)
+        if entry.retracted is True:
+            raise FulltextRetracted(
+                f"{citekey} is retracted; its full text is not fetched", details={"citekey": citekey}
+            )
         _, parsed_path, _ = self._fulltext_paths(citekey)
         if (
             entry.fulltext

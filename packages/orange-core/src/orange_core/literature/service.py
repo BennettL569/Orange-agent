@@ -38,7 +38,7 @@ import logging
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
@@ -1019,17 +1019,21 @@ class LiteratureService:
         """Crossref or OpenAlex is enabled (the services that know retractions)."""
         return self.source("crossref") is not None or self.source("openalex") is not None
 
-    async def _retraction_status(self, norm: str, trace: list[SourceQuery] | None = None) -> RetractionStatus:
+    async def _retraction_status(
+        self, norm: str, trace: list[SourceQuery] | None = None, *, max_age: timedelta | None = None
+    ) -> RetractionStatus:
         """Crossref (Retraction Watch data), then OpenAlex ``is_retracted`` / ``is_pulled``. Any service
         saying "retracted" wins, so a Crossref "not retracted" is cross-checked with OpenAlex (a free
-        singleton, usually cached)."""
+        singleton, usually cached). ``max_age``: cached answers older than this are not used (Crossref
+        defaults to a day, OpenAlex to its cache lifetime; ``timedelta(0)`` asks both again — offline,
+        the cache still answers). ``fetched_at`` of the result is the time of the oldest answer used."""
         error: str | None = None
         sent = f"doi:{norm}"
         crossref_status: RetractionStatus | None = None
         crossref = self.source("crossref")
         if isinstance(crossref, CrossrefSource) and not is_arxiv_doi(norm):
             try:
-                status = await crossref.retraction_status(norm)
+                status = await crossref.retraction_status(norm, max_age=max_age)
             except LiteratureError as exc:
                 error = exc.code
                 _trace(trace, "crossref", sent, error=exc.code)
@@ -1041,7 +1045,10 @@ class LiteratureService:
         openalex = self.source("openalex")
         if openalex is not None:
             try:
-                work = await openalex.get(KeyScheme.DOI, norm)
+                if isinstance(openalex, OpenAlexSource):
+                    work = await openalex.get(KeyScheme.DOI, norm, max_age=max_age)
+                else:
+                    work = await openalex.get(KeyScheme.DOI, norm)
             except LiteratureError as exc:
                 _trace(trace, "openalex", sent, error=exc.code)
                 if crossref_status is not None:
@@ -1049,6 +1056,10 @@ class LiteratureService:
                 error = exc.code
             else:
                 _trace(trace, "openalex", sent, count=0 if work is None else 1)
+                seen = _oldest(
+                    crossref_status.fetched_at if crossref_status else None,
+                    work.retrieved_at if work is not None else None,
+                )
                 if work is not None and work.retracted is True:
                     notices = [
                         *(crossref_status.notices if crossref_status else []),
@@ -1060,11 +1071,14 @@ class LiteratureService:
                         notices=notices,
                         concerns=list(crossref_status.concerns) if crossref_status else [],
                         checked_via="openalex",
+                        fetched_at=seen,
                     )
                 if crossref_status is not None:
-                    return crossref_status
+                    return crossref_status.model_copy(update={"fetched_at": seen})
                 if work is not None and work.retracted is False:
-                    return RetractionStatus(doi=norm, retracted=False, checked_via="openalex")
+                    return RetractionStatus(
+                        doi=norm, retracted=False, checked_via="openalex", fetched_at=seen
+                    )
         if crossref_status is not None:
             return crossref_status
         return RetractionStatus(doi=norm, retracted=None, error=error)
@@ -1074,14 +1088,16 @@ class LiteratureService:
         return (await self.retraction_status(doi)).retracted
 
     async def recheck_retraction(
-        self, doi: str, trace: list[SourceQuery] | None = None
+        self, doi: str, trace: list[SourceQuery] | None = None, *, max_age: timedelta | None = None
     ) -> tuple[RetractionStatus, list[VerificationIssue]]:
         """A fresh retraction check of a stored reference's DOI (``orange ref check-retractions``, the
         citation gate before submission): the status and the issues :meth:`verify_reference` would
         record for it — ``retracted`` (blocking), ``retraction_unchecked`` (blocking when a service
         failed or both are disabled, a warning when neither knows the DOI), ``expression_of_concern``.
         Only the DOI is sent; with ``external_search = "off"`` only the cache answers. An arXiv DOI has
-        nothing to check (``retracted=None``, no issues)."""
+        nothing to check (``retracted=None``, no issues). ``max_age``: the oldest cached answer to use
+        (``timedelta(0)``: ask the services again; offline the cache still answers); the status's
+        ``fetched_at`` says when the answer was given."""
         norm = normalize_doi(doi)
         if norm is None:
             raise InvalidIdentifier(f"not a DOI: {doi!r}", details={"value": doi})
@@ -1089,7 +1105,7 @@ class LiteratureService:
             return RetractionStatus(doi=norm, retracted=None), []
         with self._scope():
             if self.can_check_retractions():
-                status = await self._retraction_status(norm, trace)
+                status = await self._retraction_status(norm, trace, max_age=max_age)
             else:
                 status = RetractionStatus(doi=norm, retracted=None)
         _, issues = _retraction_findings(status, None, can_check=self.can_check_retractions())
@@ -1403,6 +1419,11 @@ def _trace(
 ) -> None:
     if trace is not None:
         trace.append(SourceQuery(source=source, query=query, count=count, error=error))
+
+
+def _oldest(*times: datetime | None) -> datetime | None:
+    known = [t for t in times if t is not None]
+    return min(known) if known else None
 
 
 def _graph_id(work: Work) -> tuple[KeyScheme, str] | None:

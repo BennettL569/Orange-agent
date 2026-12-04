@@ -601,6 +601,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(e);
     }
     if (rest === '/fulltext' && method === 'POST') {
+      if (e.retracted === true) {
+        return error(409, 'references.fulltext_retracted', `${ck} is retracted; its full text is not fetched.`, { citekey: ck });
+      }
       if (!e.arxiv && !e.oa_pdf_url) {
         return error(404, 'references.no_open_access', `No open-access full text is known for ${ck}.`, { citekey: ck, reason: 'none' });
       }

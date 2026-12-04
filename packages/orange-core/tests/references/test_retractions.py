@@ -245,3 +245,26 @@ async def test_offline_mode_uses_cached_answers_only(make_refs: Callable[..., Re
     refs = make_refs(offline)
     report = await refs.recheck_retractions(actor=USER)
     assert report.offline is True and report.checked == []
+
+
+async def test_a_forced_recheck_asks_again_and_stores_the_answer_time(
+    refs: ReferenceService, lit: FakeLiteratureService
+) -> None:
+    from orange_core.literature.sources.crossref import RETRACTION_MAX_AGE
+
+    with frozen_clock(T0) as clock:
+        entry = (await refs.add(text="10.1000/attn", actor=USER))["entry"]
+        lit.retraction_checks.clear()
+        clock.advance(RECHECK_AFTER + timedelta(hours=1))
+        await refs.recheck_retractions(actor=USER)
+        assert lit.retraction_checks == [("10.1000/attn", RETRACTION_MAX_AGE)]
+        # a forced re-check uses no cached answer; checked_at is when the answer was given
+        answered = T0 + timedelta(hours=20)
+        lit.retraction_fetched_at = answered
+        await refs.recheck_retractions(older_than=None, actor=USER)
+        assert lit.retraction_checks[-1] == ("10.1000/attn", timedelta(0))
+        assert retraction_checked_at(refs.get(entry.citekey)) == answered
+        # never later than now
+        lit.retraction_fetched_at = clock() + timedelta(days=3)
+        await refs.recheck_retractions(older_than=None, actor=USER)
+        assert retraction_checked_at(refs.get(entry.citekey)) == clock()

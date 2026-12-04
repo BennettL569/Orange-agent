@@ -563,9 +563,14 @@ class Library:
         *,
         citekey: str | None = None,
         verification: VerificationResult | VerificationRecord | None = None,
+        keep_existing: bool = False,
     ) -> LibraryEntry:
         """Add ``work`` (or return the existing entry for the same work, updating its verification if
         one is given). A generated citekey is unique; an explicit one must be free.
+
+        ``keep_existing``: an existing entry for the same work (any alias) is returned **unchanged** —
+        its verification is not replaced (the reference library's own add paths: adding a work that is
+        there already must never downgrade it; the check is made under the library lock).
 
         Raises :class:`VerificationMismatch` when a *verified* record belongs to another work (its
         ``work_key`` is not one of the identifiers of ``work`` or of the existing entry)."""
@@ -575,7 +580,7 @@ class Library:
             items = self._read()
             for idx, item in enumerate(items):
                 if _item_aliases(item) & aliases:
-                    if record is not None:
+                    if record is not None and not keep_existing:
                         items[idx] = _with_verification(item, record, work)
                         self._write(items)
                     return LibraryEntry.from_item(items[idx])

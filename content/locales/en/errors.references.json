@@ -6,6 +6,7 @@
   "errors.references.too_many": "Too many items in one request (at most {limit}).",
   "errors.references.already_verified": "This reference is verified already.",
   "errors.references.retracted": "This work was retracted, so it cannot be confirmed by hand.",
+  "errors.references.fulltext_retracted": "This work was retracted. Orange does not fetch the full text of retracted works.",
   "errors.references.offline": "Nothing can be downloaded: {reason}.",
   "errors.references.offline.reason.external_search_off": "the project's literature access is off (Settings → Literature)",
   "errors.references.offline.reason.demo": "demo mode never connects to the internet",

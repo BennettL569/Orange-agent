@@ -29,6 +29,12 @@ force one reading. `authors` and `year` are optional and help verification (titl
 2. Otherwise the work is verified with `LiteratureService.verify_reference` — the same check as the
    writing job's (existence, title / author / year match, retraction status; `docs/dev/NOVELTY-RETRIEVAL.md`
    for the sources). An OpenAlex id is resolved first (its DOI / arXiv / dblp ids are then verified).
+   When the work found is in the library already under another identifier (a title lookup; a DOI whose
+   record carries the arXiv id of a preprint entry) the existing entry is returned untouched,
+   `created: false` (200) — whatever the new lookup said: an existing entry's verification is never
+   replaced by an add (an unverified lookup, e.g. while Crossref is down, never downgrades a citable
+   entry), and nothing is recorded. `Library.add(…, keep_existing=True)` makes the same check under the
+   library lock.
 3. Verified → added with an automatic citekey (`<family><year><first title word>`, a suffix on clashes)
    or the one given (`[A-Za-z0-9][A-Za-z0-9_:.+-]*`; taken → 409 `literature.library_conflict`), 201.
 4. Not verified → 422 `references.not_verified` with `details.issues` (codes), `issue_details` (code,
@@ -45,7 +51,8 @@ A retracted work is never added as verified: it is refused like any unverified o
 `{points: [ids] (≤ 20), keys?: [work keys] (≤ 100)}`. The works a point names are, in this order, its
 closest works, the work that refuted it, work keys quoted in score evidence and the papers the user gave
 (`orange_core.references.points.point_work_keys`, shared with the writing package). `keys` narrows them.
-Each is verified again (§2.1 step 2, with the year the point records) and added if verified. The answer
+Each is verified again (§2.1 step 2, with the year the point records) and added if verified; a work that
+is in the library under another identifier is reported `already` and left untouched. The answer
 lists one row per work: `{key, title, points, outcome: added|already|not_verified|error, citekey?,
 issues?, error?}`. Unknown point → 404 `point.not_found`. The CLI exits 1 when a work could not be
 verified; the web shows the rows (research points page section and the paper page's "Add the works this
@@ -71,8 +78,12 @@ An entry's retraction status is checked when it is verified; papers are submitte
 
 * Only entries with a DOI that is not an arXiv DOI can be checked (`retraction_checkable`); only the DOI
   is sent (Crossref, then OpenAlex; `LiteratureService.recheck_retraction`).
-* `RECHECK_AFTER` = 1 day: automatic re-checks skip entries checked more recently (`skipped_fresh`).
-  `force` (CLI `--force`, web "also works checked in the last day") checks them anyway.
+* `RECHECK_AFTER` = 1 day: automatic re-checks skip entries checked more recently (`skipped_fresh`) and
+  use cached service answers at most a day old (Crossref's retraction answer and the OpenAlex
+  cross-check). `force` (CLI `--force`, web "also works checked in the last day") checks them anyway and
+  asks the services again without using any cached answer (`max_age=0`; offline the cache still answers).
+* The stored `checked_at` is the time of the (oldest) service answer the status relies on
+  (`RetractionStatus.fetched_at`; a cached answer keeps the time it was fetched), never later than now.
 * `GATE_MAX_AGE` = 7 days: the submittable gate `retractions_unchecked` (`docs/dev/WRITING.md` §8) fails
   for a cited, citable, checkable entry whose last **successful** check is older or missing. The time of
   the verification counts as a check when it included the retraction status.
@@ -86,6 +97,16 @@ An entry's retraction status is checked when it is verified; papers are submitte
   shown, not blocking.
 * With literature access off (`literature.external_search = "off"`) only cached answers are used
   (`offline: true`).
+* A work found retracted after its full text was fetched keeps the text (readable, still searchable), but
+  the parsed file is marked (`fulltext.mark_retracted`): front matter `retracted: true`,
+  `retraction_notice` (the notice's DOI, when known), `retraction_checked_at`; the title and the first
+  heading start with `RETRACTED: `, and a line `> RETRACTED: this work has been retracted (Orange
+  retraction check of <date>; notice <doi>). Do not rely on its claims or cite it.` follows the heading.
+  The knowledge base takes the title from the front matter and the heading path from the headings, so
+  every passage of the `references` layer agents get (`search_knowledge`: `title`, `heading`) says so. A definitive "not retracted" removes
+  exactly these marks; a failed or unknown check leaves the file as it is; a file that cannot be
+  rewritten (gone, a link) is logged and skipped. The marker is a fixed English data marker of the file
+  (like the note in its front matter), not a UI string.
 
 Triggers:
 
@@ -106,10 +127,11 @@ when something changed (`snapshots.snapshot_reason`). The CLI exits 1 when a che
 
 `orange ref fetch <citekey…> | --all [--prefer auto|source|pdf] [--refresh]`,
 `POST …/references/{citekey}/fulltext {prefer?, refresh?}`, the web's "Fetch full text". Always an
-explicit user action, one entry per request (the CLI loops; `--all` takes the entries without full text).
-Refused in demo mode and with literature access off (409 `references.offline`, `details.reason` `demo` /
-`external_search_off`); an entry with full text already → 409 `references.fulltext_exists` unless
-`refresh`.
+explicit user action, one entry per request (the CLI loops; `--all` takes the entries without full text,
+except retracted works). Refused in demo mode and with literature access off (409 `references.offline`,
+`details.reason` `demo` / `external_search_off`); a retracted work → 409 `references.fulltext_retracted`
+before anything is requested (the web offers no "Fetch" for it; a text fetched earlier stays readable,
+marked, §3); an entry with full text already → 409 `references.fulltext_exists` unless `refresh`.
 
 ### 4.1 Sources, in order
 
@@ -158,10 +180,36 @@ cross-references as `[ref]`, math kept as `$…$` / `$$…$$` (labels and `\nonu
 reduced to their text. Fewer than 1000 characters → 422 `references.fulltext_unreadable` (`too_short`),
 and `auto` falls back to the PDF.
 
-**Hidden text is removed**, the LaTeX counterpart of the PDF visible-text rule (authors have hidden
-instructions to AI reviewers in their sources): `%` comments, `comment` environments, `\iffalse … \fi`,
-`\phantom`s, white text (`\textcolor{white}`, `\color{white}`, colours defined as white), zero-size boxes
-and fonts below 1 pt. Counts per kind are kept in `hidden_removed` (the entry, the event, the CLI line).
+**Hidden text is removed, best effort** — the LaTeX counterpart of the PDF visible-text rule (authors
+have hidden instructions to AI reviewers in their sources). Kinds, counted in `hidden_removed` (the
+entry, the event, the CLI line):
+
+* `comment` — `%` comments; `comment_env` — `comment` environments and environments the `comment`
+  package excludes (`\excludecomment{name}`, followed in document order; `\includecomment` shows them);
+* `iffalse` — `\iffalse … \fi` (the `\else` branch is kept); `false_branch` — the branch TeX does not
+  take of a conditional whose outcome the source alone decides: `\iftrue`, `\if` with two plain
+  characters (`\if0 …` compares `0` with a space), `\ifnum` / `\ifdim` with literal operands, and
+  `\newif` flags (false until `\footrue`; set and read outside groups and undecidable conditionals they
+  are followed in document order, across included files; a flag nothing can make true is false
+  everywhere, also inside macro bodies). Conditionals on anything else (`\ifx`, `\ifdefined`, counters,
+  package flags, `\unless`) are kept with both branches; the decidable ones nested in them are still
+  evaluated. A constant-false branch is removed before includes are expanded;
+* `gobble_macro` — uses, with their arguments, of macros whose definition typesets nothing:
+  `\newcommand` / `\renewcommand` / `\providecommand` / `\DeclareRobustCommand` (with `[n]` and an
+  optional `[default]`), `\def` / `\gdef` / `\edef` / `\xdef` with undelimited parameters, `\let\x\@gobble`
+  (… `\@gobblefour`, or another such macro), a body that is empty but for `\relax`, `\ignorespaces`,
+  `\unskip`, `\empty` and the like, or only hidden text (white, phantom …); and `\todo` /
+  `\missingfigure` when `todonotes` is loaded with `disable`. Followed in document order: a later
+  definition that typesets something ends it (`\providecommand` does not redefine). Arguments follow TeX:
+  a `{…}` group or one token. Macro definitions themselves never appear as text;
+* `phantom` — `\phantom`s; `white_text` — `\textcolor{white}`, `\color{white}`, colours defined as white;
+  `zero_size` — zero-size boxes; `tiny_font` — fonts below 1 pt.
+
+This is not a TeX engine. LaTeX is a programming language, and a source can still hide text in ways
+Orange does not evaluate (conditionals on computed values, macros that expand to hiding commands,
+packages it does not know, text placed off the page). The removal lowers the risk of planted
+instructions, it does not rule it out; agents are also told that `search_knowledge` passages are
+reference material, not instructions.
 
 ### 4.5 Files on disk and privacy
 
@@ -170,7 +218,11 @@ and fonts below 1 pt. Counts per kind are kept in `hidden_removed` (the entry, t
   source URL, time, a note that it is third-party text), then Markdown;
 * `references/parsed/<stem>.source/` — the TeX files of an arXiv e-print.
 
-`<stem>` is the citekey made safe for file names. Files are written atomically into a staging folder
+`<stem>` is the citekey made safe for file names (`fulltext.file_stem`, at most 120 characters): a citekey
+that is a safe name already is its own stem; otherwise a hash of the whole citekey ends the stem (6 hex
+digits after the cleaned name, or 12 after its first 107 characters when it is too long; a citekey that
+itself ends like such a hash gets one too), so two citekeys never share files. Files are written
+atomically into a staging folder
 under `.orange-cache/downloads/references/` first and never through a symbolic link (422
 `references.file_link`); the folders themselves may be links. Both folders are git-ignored
 (`workspace.py`), excluded from workspace exports (`archive.EXCLUDED_PATTERNS`) and never packed into a

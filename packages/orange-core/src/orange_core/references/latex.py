@@ -3,18 +3,30 @@
 Deterministic, standard library only, and deliberately simple: the goal is the *text a reader of the
 paper sees* — sections, paragraphs, lists, captions, citations and math — not a faithful rendering.
 
-**Hidden text is removed** (the LaTeX counterpart of the knowledge base's visible-text rule for PDFs,
-``docs/dev/KNOWLEDGE.md`` §4: authors have hidden instructions to AI reviewers in their sources). What a
-reader of the compiled paper cannot see never reaches the Markdown, and each kind is counted in
+**Hidden text is removed, best effort** (the LaTeX counterpart of the knowledge base's visible-text
+rule for PDFs, ``docs/dev/KNOWLEDGE.md`` §4: authors have hidden instructions to AI reviewers in their
+sources). Orange removes the hiding constructs below and counts each kind in
 :attr:`LatexDocument.hidden_removed`:
 
-* ``comment`` — ``%`` comments (not ``\\%``) with text; ``comment_env`` — ``comment`` environments;
-* ``iffalse`` — ``\\iffalse … \\fi`` blocks (their ``\\else`` branch is kept);
+* ``comment`` — ``%`` comments (not ``\\%``) with text; ``comment_env`` — ``comment`` environments and
+  the environments the ``comment`` package excludes (``\\excludecomment{name}``);
+* ``iffalse`` — ``\\iffalse … \\fi`` blocks (their ``\\else`` branch is kept); ``false_branch`` — the
+  branch TeX does not take of other conditionals whose outcome the source alone decides: ``\\iftrue``,
+  ``\\if`` with two plain characters (``\\if0 …``), ``\\ifnum`` / ``\\ifdim`` with literal operands, and
+  ``\\newif`` flags followed in document order;
+* ``gobble_macro`` — uses, with their arguments, of macros whose definition typesets nothing
+  (``\\newcommand{\\hide}[1]{}``, ``\\def\\x#1{}``, ``\\let\\x\\@gobble``, a body of white text …) and
+  ``\\todo`` / ``\\missingfigure`` of ``todonotes`` loaded with ``disable``;
 * ``phantom`` — ``\\phantom``, ``\\hphantom``, ``\\vphantom``;
 * ``white_text`` — ``\\textcolor{white}{…}``, ``\\color{white}`` up to the end of its group, and the same
   for colours defined as white (``\\definecolor{x}{rgb}{1,1,1}``, ``\\colorlet{x}{white}`` …);
 * ``zero_size`` — ``\\scalebox{0}{…}``, ``\\resizebox{0pt}{…}{…}``; ``tiny_font`` — ``\\fontsize`` below
   1 pt up to the end of its group.
+
+This is not a TeX engine: LaTeX is a programming language, and a source can still hide text in ways
+Orange does not evaluate (conditionals on computed values, macros that expand to hiding commands,
+packages Orange does not know, text drawn outside the page …). Conditionals Orange cannot decide are
+kept with both branches. Macro definitions themselves never appear as text.
 
 Includes (``\\input``, ``\\include``, ``\\subfile``, ``\\import``, ``\\subimport``) are expanded from the
 source folder only (no absolute paths, nothing outside it, no links), at most :data:`MAX_DEPTH` deep,
@@ -95,6 +107,29 @@ def _group_end(text: str, i: int, open_c: str = "{", close_c: str = "}") -> int:
                 return j + 1
         j += 1
     return n
+
+
+def _closed_group(text: str, i: int) -> tuple[str | None, int]:
+    """Like :func:`_read_group`, but ``(None, i)`` for a group that is never closed (a definition or an
+    argument Orange removes must not take the rest of the document with it)."""
+    j = _skip_ws(text, i)
+    if j >= len(text) or text[j] != "{":
+        return None, i
+    depth = 0
+    k = j
+    while k < len(text):
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[j + 1 : k], k + 1
+        k += 1
+    return None, i
 
 
 def _read_group(text: str, i: int) -> tuple[str | None, int]:
@@ -205,9 +240,20 @@ def _comment_start(line: str) -> int | None:
 
 
 _COMMENT_ENV_RE = re.compile(r"\\begin\s*\{comment\}.*?(?:\\end\s*\{comment\}|\Z)", re.DOTALL)
-_IF_TOKEN_RE = re.compile(r"\\(if[A-Za-z@]*|fi|else|newif)(?![A-Za-z@])")
 #: ``\if…`` names that do not open a conditional (no ``\fi``)
 _NOT_CONDITIONALS = frozenset({"iff", "ifthenelse"})
+#: a control word, a control symbol or a brace (``\\`` is one token, so ``\\iffalse`` is not ``\iffalse``)
+_TOKEN_RE = re.compile(r"\\([A-Za-z@]+)|\\.|[{}]", re.DOTALL)
+_NEWIF_RE = re.compile(r"\s*\\if([A-Za-z@]+)")
+_LET_RE = re.compile(r"\s*\\([A-Za-z@]+)\s*=?\s*(\\[A-Za-z@]+|\\.|[^\s\\])", re.DOTALL)
+#: characters ``\if`` compares as themselves (no control sequences, groups, active or special characters)
+_IF_PLAIN = frozenset(chr(c) for c in range(33, 127)) - set("\\{}%#$&^_~")
+_IFNUM_RE = re.compile(r"\s*((?:[+-]\s*)*)(\d+)\s*([<=>])\s*((?:[+-]\s*)*)(\d+)")
+_IFDIM_RE = re.compile(
+    r"\s*([+-]?)\s*(\d*\.?\d+)\s*(pt|mm|cm|in|bp|em|ex)\s*([<=>])\s*([+-]?)\s*(\d*\.?\d+)\s*(pt|mm|cm|in|bp|em|ex)",
+    re.IGNORECASE,
+)
+_PT_PER_UNIT = {"pt": 1.0, "bp": 72.27 / 72, "in": 72.27, "cm": 72.27 / 2.54, "mm": 72.27 / 25.4}
 
 
 def _strip_comment_envs(text: str, counts: dict[str, int]) -> str:
@@ -218,49 +264,254 @@ def _strip_comment_envs(text: str, counts: dict[str, int]) -> str:
     return _COMMENT_ENV_RE.sub(repl, text)
 
 
-def _strip_iffalse(text: str, counts: dict[str, int]) -> str:
-    """Remove ``\\iffalse … (\\else …) \\fi``, keeping the ``\\else`` branch; nested ``\\if…`` counted."""
+_COMMENT_DECL_RE = re.compile(r"\\(excludecomment|includecomment)\s*\{([^{}]*)\}|\\begin\s*\{([^{}]*)\}")
+
+
+def _strip_excluded_envs(text: str, counts: dict[str, int]) -> str:
+    """Remove the environments the ``comment`` package excludes (``\\excludecomment{name}``; a later
+    ``\\includecomment{name}`` shows them again), in document order; counted as ``comment_env``."""
+    if "excludecomment" not in text:
+        return text
+    excluded: set[str] = set()
     out: list[str] = []
-    pos = 0
-    tokens = list(_IF_TOKEN_RE.finditer(text))
-    k = 0
-    while k < len(tokens):
-        tok = tokens[k]
-        if tok.start() < pos or tok.group(1) != "iffalse":
-            k += 1
+    pos = i = 0
+    while (m := _COMMENT_DECL_RE.search(text, i)) is not None:
+        i = m.end()
+        if m.group(1):
+            name = m.group(2).strip()
+            if m.group(1) == "excludecomment":
+                excluded.add(name)
+            else:
+                excluded.discard(name)
             continue
-        if k > 0 and tokens[k - 1].group(1) == "newif" and tokens[k - 1].end() == tok.start():
-            k += 1
+        env = m.group(3).strip()
+        if env not in excluded:
             continue
-        depth = 1
-        else_at: int | None = None
-        end_at: int | None = None
-        m = k + 1
-        while m < len(tokens):
-            t = tokens[m]
-            name = t.group(1)
-            if name == "newif":
-                m += 2  # "\newif\iffoo" defines, does not open
-                continue
-            if name.startswith("if") and name not in _NOT_CONDITIONALS:
+        close = re.compile(r"\\end\s*\{" + re.escape(env) + r"\}").search(text, m.end())
+        stop = len(text) if close is None else close.end()
+        out.append(text[pos : m.start()])
+        _count(counts, "comment_env")
+        pos = i = stop
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _flag_names(text: str) -> frozenset[str]:
+    """Flags declared with ``\\newif\\iffoo`` (or ``\\let\\iffoo\\iftrue`` / ``\\iffalse``)."""
+    names = {m.group(1) for m in re.finditer(r"\\newif\s*\\if([A-Za-z@]+)", text)}
+    names |= {
+        m.group(1)
+        for m in re.finditer(r"\\let\s*\\if([A-Za-z@]+)\s*=?\s*\\if(?:true|false)(?![A-Za-z@])", text)
+    }
+    return frozenset(names - {"true", "false"})
+
+
+def _flag_may_be_true(text: str, flag: str) -> bool:
+    """Whether anything in the source can make ``\\if<flag>`` true: ``\\<flag>true`` (also spelt out for
+    ``\\csname``), ``\\let\\if<flag>`` to anything but ``\\iffalse``, or a redefinition."""
+    name = re.escape(flag)
+    return bool(
+        re.search(name + r"true(?![A-Za-z@])", text)
+        or re.search(r"\\let\s*\\if" + name + r"(?![A-Za-z@])\s*=?\s*(?!\\iffalse(?![A-Za-z@]))", text)
+        or re.search(
+            r"\\(?:[gex]?def|(?:re|provide)?newcommand\*?|providecommand\*?|DeclareRobustCommand\*?)\s*\{?\s*\\if"
+            + name
+            + r"(?![A-Za-z@])",
+            text,
+        )
+    )
+
+
+def _eval_if(text: str, i: int) -> tuple[bool | None, int]:
+    """``\\if<a><b>`` with two plain characters (a space or line end after ``<a>`` is a space token)."""
+    n = len(text)
+    j = i
+    while j < n and text[j] in " \t":
+        j += 1
+    if j < n and text[j] == "\n":  # one line end after a control word is skipped too
+        j += 1
+        while j < n and text[j] in " \t":
+            j += 1
+    if j + 1 >= n or text[j] not in _IF_PLAIN:
+        return None, i
+    a, b = text[j], text[j + 1]
+    if b in " \t\n":
+        b = " "
+    elif b not in _IF_PLAIN:
+        return None, i
+    return a == b, j + 2
+
+
+def _signed(signs: str, digits: str) -> int:
+    value = int(digits)
+    return -value if signs.count("-") % 2 else value
+
+
+def _compare(a: float, rel: str, b: float) -> bool:
+    return a < b if rel == "<" else a > b if rel == ">" else a == b
+
+
+def _eval_ifnum(text: str, i: int) -> tuple[bool | None, int]:
+    """``\\ifnum`` with two literal integers. A number followed by a control sequence other than
+    ``\\relax`` might go on (a macro can expand to more digits): unknown."""
+    m = _IFNUM_RE.match(text, i)
+    if m is None:
+        return None, i
+    end = m.end()
+    if end < len(text):
+        c = text[end]
+        if c in " \n":
+            end += 1  # the optional space after a number
+        elif c == "\\":
+            relax = re.compile(r"\\relax(?![A-Za-z@])").match(text, end)
+            if relax is None:
+                return None, i
+            end = relax.end()
+    a, b = _signed(m.group(1), m.group(2)), _signed(m.group(4), m.group(5))
+    return _compare(a, m.group(3), b), end
+
+
+def _eval_ifdim(text: str, i: int) -> tuple[bool | None, int]:
+    """``\\ifdim`` with two literal lengths (``pt``, ``bp``, ``in``, ``cm``, ``mm``; ``em`` / ``ex`` only
+    against the same unit)."""
+    m = _IFDIM_RE.match(text, i)
+    if m is None:
+        return None, i
+    u1, u2 = m.group(3).lower(), m.group(7).lower()
+    if (u1 in ("em", "ex") or u2 in ("em", "ex")) and u1 != u2:
+        return None, i
+    a = float(m.group(2)) * _PT_PER_UNIT.get(u1, 1.0) * (-1 if m.group(1) == "-" else 1)
+    b = float(m.group(6)) * _PT_PER_UNIT.get(u2, 1.0) * (-1 if m.group(5) == "-" else 1)
+    end = m.end()
+    if end < len(text) and text[end] in " \n":
+        end += 1
+    return _compare(round(a * 65536), m.group(4), round(b * 65536)), end
+
+
+def _branch_end(text: str, i: int) -> tuple[str, int, int]:
+    """The ``\\else`` or ``\\fi`` ending the conditional branch that starts at ``i`` (nested
+    conditionals skipped): ``(kind, start, end)``, kind ``else`` / ``fi`` / ``end`` (never closed)."""
+    nest = 0
+    while (m := _TOKEN_RE.search(text, i)) is not None:
+        i = m.end()
+        name = m.group(1)
+        if not name:
+            continue
+        if name in ("newif", "let"):
+            d = (_NEWIF_RE if name == "newif" else _LET_RE).match(text, i)
+            if d is not None:
+                i = d.end()  # "\newif\iffoo" and "\let\x\iffalse" define, they do not open
+            continue
+        if name == "fi":
+            if nest == 0:
+                return "fi", m.start(), m.end()
+            nest -= 1
+        elif name == "else":
+            if nest == 0:
+                return "else", m.start(), m.end()
+        elif name.startswith("if") and name not in _NOT_CONDITIONALS:
+            nest += 1
+    return "end", len(text), len(text)
+
+
+def _strip_conditionals(text: str, counts: dict[str, int], *, flags: bool = True) -> str:
+    """Remove the branches of conditionals TeX does not take when their outcome is known from the source
+    alone; keep the other branch without the ``\\if…``, ``\\else`` and ``\\fi``. Known: ``\\iffalse``
+    (counted ``iffalse``), ``\\iftrue``, ``\\if`` with two plain characters, ``\\ifnum`` / ``\\ifdim``
+    with literal operands and, with ``flags``, ``\\newif`` flags (counted ``false_branch``, one per
+    removed branch with text). A flag is false until ``\\footrue``; it is followed in document order
+    when it is set and read outside groups and outside conditionals Orange cannot evaluate, and treated
+    as unknown otherwise — unless nothing can ever make it true. Unknown conditionals are kept as they
+    are (the conditionals nested in them are still evaluated)."""
+    names = _flag_names(text) if flags else frozenset()
+    constant = frozenset(f for f in names if not _flag_may_be_true(text, f))
+    state: dict[str, bool | None] = {}
+    frames: list[bool] = []  # open conditionals: True evaluated (its \else and \fi are removed), False not
+    out: list[str] = []
+    pos = i = depth = 0
+    last = ""
+    while (m := _TOKEN_RE.search(text, i)) is not None:
+        i = m.end()
+        name = m.group(1)
+        prev, last = last, name or ""
+        if not name:
+            if m.group(0) == "{":
                 depth += 1
-            elif name == "fi":
-                depth -= 1
-                if depth == 0:
-                    end_at = m
-                    break
-            elif name == "else" and depth == 1 and else_at is None:
-                else_at = m
-            m += 1
-        _count(counts, "iffalse")
-        out.append(text[pos : tok.start()])
-        if end_at is None:  # never closed: everything after it is skipped by TeX too
-            pos = len(text)
-            break
-        if else_at is not None:
-            out.append(text[tokens[else_at].end() : tokens[end_at].start()])
-        pos = tokens[end_at].end()
-        k = end_at + 1
+            elif m.group(0) == "}":
+                depth = max(0, depth - 1)
+            continue
+        certain = depth == 0 and all(frames)
+        if name == "newif":
+            d = _NEWIF_RE.match(text, i)
+            if d is not None:
+                i = d.end()
+                if d.group(1) in names:
+                    state[d.group(1)] = False if certain else None
+            continue
+        if name == "let":
+            d = _LET_RE.match(text, i)
+            if d is not None:
+                i = d.end()
+                target, value = d.group(1), d.group(2)
+                if target.startswith("if") and target[2:] in names:
+                    known = value in ("\\iftrue", "\\iffalse") and certain
+                    state[target[2:]] = (value == "\\iftrue") if known else None
+            continue
+        if names and name.endswith(("true", "false")):
+            flag = name[:-4] if name.endswith("true") else name[:-5]
+            if flag in names:
+                state[flag] = name.endswith("true") if certain else None
+                continue
+        if name == "fi":
+            if frames and frames.pop():
+                out.append(text[pos : m.start()])
+                pos = i
+            continue
+        if name == "else":
+            if frames and frames[-1]:  # the then-branch of a true conditional ends: skip the rest
+                frames.pop()
+                out.append(text[pos : m.start()])
+                _kind, start, end = _branch_end(text, i)
+                if text[i:start].strip():
+                    _count(counts, "false_branch")
+                pos = i = end
+            continue
+        if not name.startswith("if") or name in _NOT_CONDITIONALS:
+            continue
+        value: bool | None = None
+        after = i
+        if prev == "unless":
+            value = None
+        elif name == "iffalse":
+            value = False
+        elif name == "iftrue":
+            value = True
+        elif name == "if":
+            value, after = _eval_if(text, i)
+        elif name == "ifnum":
+            value, after = _eval_ifnum(text, i)
+        elif name == "ifdim":
+            value, after = _eval_ifdim(text, i)
+        elif name[2:] in constant:
+            value = False
+        elif name[2:] in names and depth == 0:
+            value = state.get(name[2:])
+        if value is None:
+            frames.append(False)
+            continue
+        out.append(text[pos : m.start()])
+        if value:
+            pos = i = after
+            frames.append(True)
+            continue
+        kind, start, end = _branch_end(text, after)
+        if name == "iffalse":
+            _count(counts, "iffalse")
+        elif text[after:start].strip():
+            _count(counts, "false_branch")
+        pos = i = end
+        if kind == "else":
+            frames.append(True)
     out.append(text[pos:])
     return "".join(out)
 
@@ -324,7 +575,8 @@ class _Expander:
         text = _decode(path.read_bytes())
         text = strip_comments(text, self.counts)
         text = _strip_comment_envs(text, self.counts)
-        return _strip_iffalse(text, self.counts)
+        # constant conditionals only: \newif flags are followed across files (convert_latex)
+        return _strip_conditionals(text, self.counts, flags=False)
 
     def expand(self, path: Path, depth: int, stack: tuple[Path, ...]) -> str:
         rel = path.relative_to(self.root).as_posix()
@@ -430,8 +682,8 @@ def _is_white(text: str, i: int, names: set[str]) -> tuple[bool, int]:
     return name in names or name.startswith("white!100"), k
 
 
-def _strip_hidden(text: str, counts: dict[str, int]) -> str:
-    names = _white_names(text)
+def _strip_hidden(text: str, counts: dict[str, int], names: set[str] | None = None) -> str:
+    names = _white_names(text) if names is None else names
     out: list[str] = []
     i = 0
     n = len(text)
@@ -495,6 +747,177 @@ def _strip_hidden(text: str, counts: dict[str, int]) -> str:
                 continue
         out.append(text[i:j])
         i = j
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------------------------
+# macros that produce nothing
+# --------------------------------------------------------------------------------------------
+
+_NEWCOMMANDS = frozenset({"newcommand", "renewcommand", "providecommand", "DeclareRobustCommand"})
+_TEX_DEFS = frozenset({"def", "gdef", "edef", "xdef"})
+#: LaTeX's argument-eating macros: ``\let\x\@gobble`` makes ``\x`` eat one argument
+_GOBBLE_PRIMITIVES = {"@gobble": 1, "@gobbletwo": 2, "@gobblethree": 3, "@gobblefour": 4}
+_NEWCOMMAND_RE = re.compile(r"\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))\s*(?:\[\s*([0-9])\s*\])?")
+_DEF_NAME_RE = re.compile(r"\s*\\([A-Za-z@]+)")
+_DEF_PARAMS_RE = re.compile(r"\s*((?:#[1-9])*)")
+#: what an "empty" macro body may still hold: it typesets nothing
+_NOTHING_RE = re.compile(
+    r"\\(?:relax|ignorespaces|unskip|empty|@empty|leavevmode|@bsphack|@esphack|null)(?![A-Za-z@])|\s+|\{\}"
+)
+_MAX_DEF_PARAMS = 64
+
+Shape = tuple[int, bool]
+"""A macro's arguments: how many, and whether the first is optional (``[…]``)."""
+
+
+def _produces_nothing(body: str, white: set[str]) -> bool:
+    """Whether a macro body typesets nothing: empty but for spacing commands, or only hidden text."""
+    body = _strip_hidden(body, {}, white)
+    previous = None
+    while previous != body:
+        previous, body = body, _NOTHING_RE.sub("", body)
+    return not body
+
+
+def _parse_newcommand(text: str, i: int) -> tuple[str, str, Shape, int] | None:
+    """``{\\name}[n][default]{body}`` after ``\\newcommand`` and friends: ``(name, body, shape, end)``."""
+    d = _NEWCOMMAND_RE.match(text, i)
+    if d is None:
+        return None
+    nargs = int(d.group(3) or 0)
+    j = d.end()
+    optional = False
+    if d.group(3) is not None:
+        default, k = _read_optional(text, j)
+        if default is not None:
+            optional, j = True, k
+    body, end = _closed_group(text, j)
+    if body is None:
+        return None
+    return d.group(1) or d.group(2), body, (nargs, optional), end
+
+
+def _parse_def(text: str, i: int) -> tuple[str, str, Shape | None, int] | None:
+    """``\\name#1#2{body}`` after ``\\def`` and friends: ``(name, body, shape, end)``; the shape is
+    ``None`` for delimited parameters (``\\def\\x#1.{…}``), which Orange does not follow."""
+    d = _DEF_NAME_RE.match(text, i)
+    if d is None:
+        return None
+    brace = text.find("{", d.end(), d.end() + _MAX_DEF_PARAMS + 1)
+    if brace < 0 or "}" in text[d.end() : brace]:
+        return None
+    body, end = _closed_group(text, brace)
+    if body is None:
+        return None
+    params = _DEF_PARAMS_RE.fullmatch(text, d.end(), brace)
+    shape: Shape | None = None
+    if params is not None:
+        numbers = [int(c) for c in params.group(1)[1::2]]
+        if numbers == list(range(1, len(numbers) + 1)):
+            shape = (len(numbers), False)
+    return d.group(1), body, shape, end
+
+
+def _todonotes_disabled(text: str, i: int) -> bool:
+    """``\\usepackage[…disable…]{todonotes}`` at ``i`` (after ``\\usepackage``)?"""
+    options, j = _read_optional(text, i)
+    packages, _ = _read_group(text, j)
+    return (
+        options is not None
+        and packages is not None
+        and "todonotes" in {p.strip() for p in packages.split(",")}
+        and "disable" in {o.strip() for o in options.split(",")}
+    )
+
+
+def _skip_args(text: str, i: int, shape: Shape) -> int:
+    """End of the arguments of a use of a macro with ``shape`` (TeX: an undelimited argument is a
+    ``{…}`` group or one token, spaces before it skipped)."""
+    nargs, optional = shape
+    n = len(text)
+    if optional:
+        nargs -= 1
+        _, i = _read_optional(text, i)
+    for _ in range(max(0, nargs)):
+        j = _skip_ws(text, i)
+        if j >= n or text[j] == "}":
+            break
+        if text[j] == "{":
+            arg, end = _closed_group(text, j)
+            if arg is None:  # never closed: left as it is
+                break
+            i = end
+        elif text[j] == "\\":
+            m = _CMD_RE.match(text, j)
+            i = m.end() if m is not None else j + 1
+        else:
+            i = j + 1
+    return i
+
+
+def _strip_gobbled(text: str, counts: dict[str, int], white: set[str]) -> str:
+    """Remove macro definitions (they typeset nothing themselves) and the uses, with their arguments, of
+    the macros whose definition typesets nothing — ``\\newcommand{\\hide}[1]{}``, ``\\def\\x#1{}``,
+    ``\\let\\x\\@gobble``, ``\\todo`` of a ``todonotes`` loaded with ``disable`` … (counted
+    ``gobble_macro`` when a use had arguments). Definitions are followed in document order: a later
+    definition that typesets something ends it. ``\\providecommand`` does not redefine."""
+    gobbles: dict[str, Shape] = {}
+    defined: set[str] = set()
+    out: list[str] = []
+    pos = i = 0
+    while (j := text.find("\\", i)) >= 0:
+        m = _CMD_RE.match(text, j)
+        if m is None:  # pragma: no cover - "\\" at the very end
+            break
+        name = m.group(1)
+        i = m.end()
+        base = name[:-1] if name.endswith("*") else name
+        found: tuple[str, str, Shape | None, int] | None = None
+        if base in _NEWCOMMANDS:
+            found = _parse_newcommand(text, i)
+            if found is not None and base == "providecommand" and found[0] in defined:
+                out.append(text[pos:j])
+                pos = i = found[3]
+                continue
+        elif name in _TEX_DEFS:
+            found = _parse_def(text, i)
+        elif name == "let":
+            d = _LET_RE.match(text, i)
+            if d is not None:
+                target, value = d.group(1), d.group(2)[1:]
+                if value in _GOBBLE_PRIMITIVES:
+                    gobbles[target] = (_GOBBLE_PRIMITIVES[value], False)
+                elif value in gobbles:
+                    gobbles[target] = gobbles[value]
+                else:
+                    gobbles.pop(target, None)
+                defined.add(target)
+                out.append(text[pos:j])
+                pos = i = d.end()
+            continue
+        elif name in ("usepackage", "RequirePackage"):
+            if _todonotes_disabled(text, i):
+                gobbles.update(todo=(2, True), missingfigure=(2, True))
+            continue
+        elif name in gobbles:
+            end = _skip_args(text, i, gobbles[name])
+            if text[i:end].strip():
+                _count(counts, "gobble_macro")
+            out.append(text[pos:j])
+            pos = i = end
+            continue
+        if found is None:
+            continue
+        macro, body, shape, end = found
+        defined.add(macro)
+        if shape is not None and _produces_nothing(body, white):
+            gobbles[macro] = shape
+        else:
+            gobbles.pop(macro, None)
+        out.append(text[pos:j])
+        pos = i = end
+    out.append(text[pos:])
     return "".join(out)
 
 
@@ -569,6 +992,9 @@ _DROP_ARGS = {
     "providecommand": 2,
     "newcommand*": 2,
     "renewcommand*": 2,
+    "providecommand*": 2,
+    "DeclareRobustCommand": 2,
+    "DeclareRobustCommand*": 2,
     "DeclareMathOperator": 2,
     "newenvironment": 3,
     "renewenvironment": 3,
@@ -991,7 +1417,11 @@ def _with_bbl(expanded: str, main: Path, expander: _Expander) -> str:
 def convert_latex(text: str, counts: dict[str, int] | None = None) -> tuple[str, str]:
     """``(title, markdown body)`` of an expanded LaTeX document (comments already stripped)."""
     counts = counts if counts is not None else {}
-    text = _strip_hidden(text, counts)
+    text = _strip_excluded_envs(text, counts)
+    text = _strip_conditionals(text, counts)
+    white = _white_names(text)
+    text = _strip_gobbled(text, counts, white)
+    text = _strip_hidden(text, counts, white)
     conv = _Converter()
     protected = conv.protect_math(text)
     title = conv.restore(_title(protected, conv.convert))

@@ -11,6 +11,7 @@ __all__ = [
     "FulltextFileLink",
     "FulltextNotFound",
     "FulltextNotPdf",
+    "FulltextRetracted",
     "FulltextTooLarge",
     "FulltextUnreadable",
     "HostRefused",
@@ -67,6 +68,12 @@ class ReferenceRetracted(ConflictError):
     """A retracted work cannot be confirmed by hand."""
 
     code = "references.retracted"
+
+
+class FulltextRetracted(ConflictError):
+    """The work is retracted: Orange does not fetch its full text."""
+
+    code = "references.fulltext_retracted"
 
 
 class ReferencesOffline(ConflictError):

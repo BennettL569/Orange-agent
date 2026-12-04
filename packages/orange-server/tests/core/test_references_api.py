@@ -163,6 +163,33 @@ def test_add_list_get_confirm_remove(api: Any, ws_id: str, lit: FakeLiteratureSe
     err(api.delete(f"{base}/{entry['citekey']}"), 404, "literature.entry_not_found")
 
 
+@pytest.mark.parametrize("allow_unverified", [False, True])
+def test_a_title_add_of_a_work_already_there_leaves_it_untouched(
+    api: Any, ws_id: str, ow: Any, state: Any, lit: FakeLiteratureService, allow_unverified: bool
+) -> None:
+    base = _base(ws_id)
+    first = api.post(base, {"text": "10.1000/attn"}).json()["entry"]
+    # the services fail: a new lookup of the same work by title cannot check its retraction status
+    down = SourceUnavailable("down")
+    failing = FakeLiteratureService([ATTN], failures={"crossref": down, "openalex": down})
+    state.extras["references.literature"] = lambda st, ow: failing
+    again = api.post(
+        base,
+        {
+            "text": "Attention over molecular graphs",
+            "authors": ["Ada Lovelace"],
+            "year": 2021,
+            "allow_unverified": allow_unverified,
+        },
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["created"] is False and again.json()["entry"]["citekey"] == first["citekey"]
+    stored = api.get(f"{base}/{first['citekey']}").json()
+    assert stored["status"] == "verified" and stored["citable"] and stored["revision"] == first["revision"]
+    added = [e for e in ow.workspace.events.read_all() if e.type == "reference.added"]
+    assert len(added) == 1
+
+
 def test_mutations_need_the_client_header(
     api: Any, client: Any, ws_id: str, lit: FakeLiteratureService, err: Any
 ) -> None:
@@ -301,3 +328,13 @@ def test_fetch_is_refused_offline_and_in_demo_mode(
     web[EPRINT] = httpx.Response(200, content=_eprint())
     refused = err(api.post(f"{base}/{citekey}/fulltext", {}), 409, "references.offline")
     assert refused["details"]["reason"] == "demo"
+
+
+def test_fetch_of_a_retracted_work_is_refused(
+    api: Any, ws_id: str, lit: FakeLiteratureService, web: dict[str, httpx.Response], err: Any
+) -> None:
+    base = _base(ws_id)
+    gone = api.post(base, {"text": "10.1000/gone", "allow_unverified": True}).json()["entry"]
+    assert gone["status"] == "retracted"
+    refused = err(api.post(f"{base}/{gone['citekey']}/fulltext", {}), 409, "references.fulltext_retracted")
+    assert refused["details"]["citekey"] == gone["citekey"]

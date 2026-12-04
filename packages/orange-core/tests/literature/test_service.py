@@ -1034,3 +1034,39 @@ async def test_retraction_status_unknown_to_every_registry_is_a_warning(tmp_path
     assert [(i.code, i.blocking, i.details["reason"]) for i in r.issues] == [(IssueCode.RETRACTION_UNCHECKED, False, "unknown")]
     assert "Neither Crossref nor OpenAlex" in r.issues[0].message("en")
     assert "都没有收录" in r.issues[0].message("zh-CN")
+
+
+@respx.mock
+async def test_recheck_retraction_can_refuse_cached_answers(tmp_path: Path) -> None:
+    """A forced re-check (``max_age=timedelta(0)``) asks Crossref and OpenAlex again; otherwise cached
+    answers are used, and ``fetched_at`` is when the (oldest) answer was given. Offline the cache still
+    answers."""
+    from datetime import UTC, datetime, timedelta
+
+    from orange_core.clock import frozen_clock
+
+    cr = respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(200, json=cvpr_message()))
+    oa = respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(200, json=load("openalex.work.by_doi.json")))
+    t0 = datetime(2026, 11, 20, 9, tzinfo=UTC)
+    with frozen_clock(t0) as clock:
+        svc = service(tmp_path)
+        first, _ = await svc.recheck_retraction(CVPR)
+        assert first.retracted is False and first.fetched_at == t0
+        assert (cr.call_count, oa.call_count) == (1, 1)
+        clock.advance(timedelta(hours=3))
+        cached, _ = await svc.recheck_retraction(CVPR)
+        assert (cr.call_count, oa.call_count) == (1, 1)  # both from the cache
+        assert cached.retracted is False and cached.fetched_at == t0
+        clock.advance(timedelta(hours=1))
+        fresh, _ = await svc.recheck_retraction(CVPR, max_age=timedelta(0))
+        assert (cr.call_count, oa.call_count) == (2, 2)  # asked again
+        assert fresh.retracted is False and fresh.fetched_at == t0 + timedelta(hours=4)
+        # OpenAlex fails: the Crossref answer alone, and its time
+        clock.advance(timedelta(hours=1))
+        oa.mock(return_value=httpx.Response(503))
+        cr_fresh, _ = await svc.recheck_retraction(CVPR, max_age=timedelta(hours=0.5))
+        assert (cr.call_count, oa.call_count) == (3, 3) and cr_fresh.fetched_at == t0 + timedelta(hours=5)
+        # offline: the cache answers whatever its age; the older (OpenAlex) answer dates the status
+        offline, _ = await service(tmp_path, "off").recheck_retraction(CVPR, max_age=timedelta(0))
+        assert (cr.call_count, oa.call_count) == (3, 3)
+        assert offline.retracted is False and offline.fetched_at == t0 + timedelta(hours=4)
