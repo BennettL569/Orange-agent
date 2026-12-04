@@ -93,12 +93,16 @@ def rescore_plan(points: Iterable[ResearchPoint], ids: Sequence[str] | None = No
 
 def median_charge(charges: Iterable[Any], role: str, stages: Iterable[str]) -> tuple[float | None, int]:
     """Median USD cost of the last :data:`RECENT` charges of ``role`` at ``stages`` (only charges with
-    a known cost) and how many were read; ``None`` below :data:`MIN_SAMPLES`."""
+    a known cost, and not answers from the LLM request cache — ``cached``, cost 0 — which no real call
+    would get) and how many were read; ``None`` below :data:`MIN_SAMPLES`."""
     wanted = set(stages)
     costs = [
         float(c.cost_usd)
         for c in charges
-        if c.role == role and (c.stage or "") in wanted and c.cost_usd is not None
+        if c.role == role
+        and (c.stage or "") in wanted
+        and c.cost_usd is not None
+        and not getattr(c, "cached", False)
     ][-RECENT:]
     if len(costs) < MIN_SAMPLES:
         return None, len(costs)

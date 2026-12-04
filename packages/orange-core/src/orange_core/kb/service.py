@@ -177,6 +177,13 @@ MAX_SOURCE_BYTES = 256 * 1024 * 1024
 _RACY_SECONDS = 3.0
 
 
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 def _retry_delay(attempts: int) -> float:
     return min(REFRESH_RETRY_MAX_S, REFRESH_RETRY_MIN_S * 2 ** max(0, min(attempts, 32) - 1))
 
@@ -443,9 +450,23 @@ class KnowledgeBase:
                 embedder=self.embedder,
                 fts_backend=self.fts_backend,
                 chunking=self.chunking,
+                check_open=self._check_open if self.workspace is not None else None,
             )
             self._retrievers[layer] = retriever
         return retriever
+
+    def _check_open(self) -> None:
+        """Raise ``workspace.closed`` once the workspace was closed: a refresh stops at its next step
+        instead of writing into a cache folder that may be moved or rolled back meanwhile (every layer
+        stops — the knowledge base of the reopened workspace refreshes them again)."""
+        ws = self.workspace
+        if ws is not None and ws.closed:
+            from orange_core.workspace import WorkspaceClosed
+
+            raise WorkspaceClosed(
+                "this workspace was closed (it was reopened by Orange); try again",
+                details={"path": str(ws.root)},
+            )
 
     def _writable_root(self, scope: KbScope | str) -> tuple[KbLayer, Path]:
         layer = KbScope(scope).layer
@@ -797,7 +818,9 @@ class KnowledgeBase:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                log.warning(
+                closed = getattr(exc, "code", None) == "workspace.closed"  # stopped on purpose (_check_open)
+                log.log(
+                    logging.INFO if closed else logging.WARNING,
                     "refreshing the %s knowledge index failed: %s",
                     layer.value,
                     getattr(exc, "message", None) or exc,
@@ -833,6 +856,7 @@ class KnowledgeBase:
     async def _refresh_layer(self, layer: KbLayer, report: RefreshReport, *, rebuild: bool) -> SyncReport | None:
         """Scan and sync one layer (scan problems and ``embedder_missing`` go to ``report``); ``None``
         when there was nothing to do or the layer was skipped."""
+        self._check_open()
         scan = await asyncio.to_thread(self._scan, layer)
         report.problems.extend(scan.problems)
         retriever = self.retriever(layer)
@@ -917,6 +941,26 @@ class KnowledgeBase:
         """A background refresh (:meth:`refresh_if_needed`) is running."""
         task = self._refresh_task
         return task is not None and not task.done()
+
+    def wait_refreshes(self, timeout: float) -> bool:
+        """Block (in a thread other than the event loop's) until no refresh of this knowledge base or of
+        its session views runs; ``False`` when ``timeout`` seconds ran out first. Once the workspace is
+        closed, a refresh stops at its next step (:meth:`_check_open`; a file being read or an embedding
+        request is abandoned, only a write in progress is finished), so this is how the server makes sure
+        nothing writes into the cache folder before it moves the folder or rolls the workspace back."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                views = (self, *self._sessions.values())
+            except RuntimeError:  # the views changed while being listed (the loop thread): look again
+                time.sleep(0.001)
+                continue
+            if all(view._refresh_task is None or view._refresh_task.done() for view in views):
+                return True
+            loop = self._refresh_loop
+            if (loop is not None and _running_loop() is loop) or time.monotonic() >= deadline:
+                return False  # still running (and on this very thread's loop it cannot end while we wait)
+            time.sleep(0.02)
 
     async def _run_refresh(
         self,
@@ -1008,6 +1052,8 @@ class KnowledgeBase:
         refreshes its parent."""
         loop = asyncio.get_running_loop()
         deadline = None if wait_s is None else loop.time() + max(0.0, wait_s)
+        if self.workspace is not None and self.workspace.closed:
+            return None  # the reopened workspace's knowledge base refreshes it
         try:
             if self._parent is not None:
                 await self._parent.refresh_if_needed(wait_s=wait_s, settle_s=settle_s, retries=retries)
@@ -1208,8 +1254,8 @@ class KnowledgeBase:
     def _maybe_write_lock(self, problems: list[KbProblem] | None = None) -> bool:
         """Best effort: the operation that called it already succeeded (index updated, event
         committed), so a lock failure is logged and reported, never raised."""
-        if self.workspace is None or self.workspace.read_only:
-            return False
+        if self.workspace is None or self.workspace.read_only or self.workspace.closed:
+            return False  # closed: the workspace may be rolled back meanwhile; its reopened instance writes it
         try:
             return self.write_lock(problems)
         except (OSError, OrangeError) as exc:

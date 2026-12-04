@@ -74,6 +74,7 @@ class _Charge:
     role: str
     stage: str | None
     cost_usd: float | None
+    cached: bool = False
 
 
 def test_rescore_plan_and_estimate(workspace: Workspace) -> None:
@@ -88,6 +89,9 @@ def test_rescore_plan_and_estimate(workspace: Workspace) -> None:
     charges = [_Charge("judge", "score", 0.02), _Charge("judge", "rescore", 0.04), _Charge("judge", "score", 0.03)]
     assert median_charge(charges, "judge", {"score", "rescore"}) == (0.03, 3)
     assert median_charge(charges, "novelty_critic", {"verify"}) == (None, 0)
+    # answers from the LLM request cache (cost 0) say nothing about what a real call costs
+    replayed = [*charges, *(_Charge("judge", "score", 0.0, cached=True) for _ in range(5))]
+    assert median_charge(replayed, "judge", {"score", "rescore"}) == (0.03, 3)
     est = estimate_rescore(charges, 2, judges=3, catalog_price=lambda role, i, o: 0.01)
     assert est.basis == {"judge": "ledger", "novelty_critic": "catalog"}
     assert est.per_point_usd == pytest.approx(0.03 * 3 + 0.01) and est.usd == pytest.approx(0.2)

@@ -174,8 +174,15 @@ Moving the cache and rolling back must not run while this process has the worksp
   ledger is active or the job host is starting or running one (`host_active_jobs`), then closes the
   `Workspace` object. Writers that were waiting for the lock get `workspace.closed`, and SSE streams of the
   old object end. The web client reconnects with `?since=`;
-* runs the `on_close` callbacks, calls `operation(root)`, and reopens the workspace in `finally`, also
-  when the operation failed. The `on_open` callbacks run again (point views, snapshots, the job host's
+* runs the `on_close` callbacks, then waits for the knowledge-base refreshes of the workspace to stop
+  (`orange_server.knowledge.stop_indexing`): the watcher indexes into the cache folder, and a refresh
+  that kept running would write a stray index into the old folder (or into a rolled-back one). A closed
+  workspace makes every refresh stop at its next step (`KnowledgeBase._check_open`: before the index
+  folder is created, between files, between embedding requests, before the write; a file being read by
+  tier 1 or an embedding request is abandoned, only a write in progress is finished). When one has not
+  stopped after `KB_STOP_TIMEOUT_S` (60 s) the maintenance is given up with 409 `workspace.kb_busy`;
+* calls `operation(root)`, and reopens the workspace in `finally`, also when the operation (or one of
+  the steps above) failed. The `on_open` callbacks run again (point views, snapshots, the job host's
   watcher).
 
 ## 7. API
@@ -183,10 +190,10 @@ Moving the cache and rolling back must not run while this process has the worksp
 | Method & path | Purpose |
 |---|---|
 | GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
-| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
+| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
 | GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
-| POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active`, 503 `workspace.busy` |
+| POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `workspace.kb_busy`, 503 `workspace.busy` |
 
 Events: `workspace.imported`, `workspace.migrated`, `workspace.rolled_back`. The web invalidates every
 query of the workspace on each of them.

@@ -4,6 +4,7 @@
   "errors.workspace.busy": "Orange is moving or restoring this workspace right now. Try again in a moment.",
   "errors.workspace.jobs_active": "Stop or finish the active jobs first ({ids}).",
   "errors.workspace.chat_active": "A chat answer is still being written in this workspace. Wait until it has finished, then try again.",
+  "errors.workspace.kb_busy": "Orange is still stopping the indexing of this workspace's knowledge base. Try again in a moment.",
   "errors.cache.already_there": "The cache is already there.",
   "errors.cache.in_use": "The cache folder on this computer belongs to another copy of this workspace ({workspace_root}).",
   "errors.cache.move_failed": "The cache could not be moved; the old cache is still in use.",

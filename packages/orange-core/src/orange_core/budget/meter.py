@@ -12,8 +12,9 @@ runtime wraps every model of the chat chain so that
 * **after every model request** :meth:`RequestMeter.charge` commits one ``budget.charged`` with that
   request's usage and the model that answered, built by
   :func:`~orange_core.budget.metered.build_charge` exactly like :class:`MeteredRuntime` builds it
-  (pinned snapshot, runtime or catalog price, prompt reference, call parameters), plus the chat's
-  ``conversation_id``.
+  (pinned snapshot, runtime or catalog price, prompt reference, call parameters, the provenance of
+  what was added to the prompt — ``context``, e.g. the project briefing's sources and hash), plus the
+  chat's ``conversation_id``.
 
 Charges have no idempotency key: foreground requests are never replayed. Requests that raised are not
 charged (the contract gives no usage for them, as in :class:`MeteredRuntime`).
@@ -45,7 +46,9 @@ log = logging.getLogger(__name__)
 class RequestMeter:
     """Budget check + ledger entry per model request for one attribution (see the module docstring).
 
-    ``params`` are the call parameters recorded with every charge (``ChargeData.params``);
+    ``params`` are the call parameters recorded with every charge (``ChargeData.params``); ``context`` the
+    provenance of what was added to the instructions (``ChargeData.context``: ``briefing`` — sources and
+    hash — like :class:`~orange_core.agent_context.AgentContextRuntime` records for background calls);
     ``catalog`` defaults to :func:`~orange_core.budget.metered.default_catalog` (bound to
     ``app_config`` when given). Safe to share between concurrent tasks and threads.
     """
@@ -57,6 +60,7 @@ class RequestMeter:
         attribution: CallAttribution,
         prompt_ref: str | None,
         params: dict[str, Any] | None = None,
+        context: dict[str, Any] | None = None,
         conversation_id: str | None = None,
         budget: BudgetService | None = None,
         catalog: ModelCatalog | None = None,
@@ -66,6 +70,7 @@ class RequestMeter:
         self.attribution = attribution
         self.prompt_ref = prompt_ref
         self.params = dict(params) if params else None
+        self.context = dict(context) if context else None
         self.conversation_id = conversation_id
         self.budget = budget if budget is not None else BudgetService(workspace)
         if catalog is None:
@@ -104,6 +109,7 @@ class RequestMeter:
             prompt_ref=self.prompt_ref,
             trace_id=trace_id,
             duration_s=duration_s,
+            context=self.context,
             params=self.params,
             conversation_id=self.conversation_id,
         )

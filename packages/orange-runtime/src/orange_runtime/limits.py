@@ -4,7 +4,11 @@ Provider 分别限流。多个工作空间共用这些配额).
 Every model request Orange sends — background jobs of every open workspace (one
 :class:`~orange_runtime.runtime.PydanticAIRuntime` per server) and foreground chat turns
 (:mod:`orange_runtime.chat`) — goes through :class:`RateLimitedModel`, which holds a slot of the
-provider's :class:`ProviderLimiter` for the duration of the request:
+provider's :class:`ProviderLimiter` for the duration of the request. The knowledge base's requests hold
+a slot of the same limiter themselves: embedding batches
+(:class:`~orange_runtime.embeddings.PydanticAIEmbedder`), the vector-size probe
+(:func:`~orange_runtime.embeddings.probe_dimensions`) and rerank requests
+(:class:`~orange_runtime.rerankers.HttpReranker`). The limits:
 
 * ``max_concurrent`` — at most this many requests to the provider in flight at once;
 * ``requests_per_minute`` — at most this many request *starts* in any rolling window of

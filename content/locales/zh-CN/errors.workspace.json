@@ -4,6 +4,7 @@
   "errors.workspace.busy": "Orange 正在移动或恢复此工作空间，请稍后重试。",
   "errors.workspace.jobs_active": "请先停止正在进行的作业，或等它们完成（{ids}）。",
   "errors.workspace.chat_active": "此工作空间中还有一条对话回复正在生成，请等它完成后再试。",
+  "errors.workspace.kb_busy": "Orange 仍在停止此工作空间知识库的索引，请稍后再试。",
   "errors.cache.already_there": "缓存已经在那里了。",
   "errors.cache.in_use": "本机上的缓存文件夹属于此工作空间的另一个副本（{workspace_root}）。",
   "errors.cache.move_failed": "无法移动缓存，仍在使用原来的缓存。",

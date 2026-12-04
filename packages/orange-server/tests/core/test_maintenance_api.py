@@ -142,6 +142,58 @@ def test_maintenance_is_refused_while_a_chat_answer_is_written(
         state.workspaces.begin_chat(ow)
 
 
+def test_moving_the_cache_stops_the_knowledge_base_indexing(
+    api: Any, state: Any, ws_id: str, ow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A knowledge-base refresh running in the background (files just added) is stopped before the cache
+    is moved: it must not write a stray index into the old folder (an iCloud / external drive)."""
+    from orange_core.kb import retriever as kb_retriever
+
+    real_ingest = kb_retriever.ingest_file
+    reading = threading.Event()
+
+    def slow_ingest(*args: Any, **kwargs: Any) -> Any:  # a tier-1 parser reading a long PDF
+        reading.set()
+        time.sleep(0.3)
+        return real_ingest(*args, **kwargs)
+
+    monkeypatch.setattr(kb_retriever, "ingest_file", slow_ingest)
+    for i in range(20):
+        (ow.workspace.paths.knowledge / f"n{i}.md").write_text(f"# Note {i}\n\nKirchhoff plates {i}.\n", encoding="utf-8")
+    assert api.post("/api/kb/refresh", {"workspace": ws_id}).status_code == 202
+    assert reading.wait(10)
+    kb = ow.kb.current()
+    assert kb.refreshing
+
+    moved = api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"})
+    assert moved.status_code == 200, moved.text
+    assert not kb.refreshing
+    time.sleep(0.5)  # the abandoned read ends meanwhile: nothing is written after it
+    assert not (ow.root / ".orange-cache").exists()
+    home_cache = home_paths().workspace_cache(ws_id)
+    assert not (home_cache / "index" / "kb" / "chunks_project.meta.json").exists()
+
+    # the reopened workspace indexes into the new place
+    monkeypatch.setattr(kb_retriever, "ingest_file", real_ingest)
+    refreshed = api.post("/api/kb/refresh", {"workspace": ws_id, "wait": True})
+    assert refreshed.status_code == 200, refreshed.text
+    assert (home_cache / "index" / "kb" / "chunks_project.meta.json").is_file()
+    assert not (ow.root / ".orange-cache").exists()
+
+
+def test_maintenance_is_given_up_when_the_indexing_does_not_stop(
+    api: Any, state: Any, ws_id: str, ow: Any, err: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_server import knowledge
+
+    ow.kb.current()  # a knowledge base was built for the workspace
+    monkeypatch.setattr(knowledge, "stop_indexing", lambda ow, timeout: False)
+    err(api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"}), 409, "workspace.kb_busy")
+    reopened = state.workspaces.get(ws_id)
+    assert reopened is not ow and reopened.workspace.paths.cache_dir == ow.root / ".orange-cache"
+    assert api.get(f"/api/workspaces/{ws_id}/cache").json()["location"] == "workspace"
+
+
 def test_requests_during_maintenance_get_busy_and_the_workspace_reopens(
     api: Any, state: Any, ws_id: str, ow: Any, err: Any
 ) -> None:

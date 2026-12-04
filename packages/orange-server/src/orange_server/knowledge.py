@@ -53,6 +53,7 @@ import asyncio
 import json
 import logging
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +77,7 @@ __all__ = [
     "kb_settings",
     "kb_watch_loop",
     "knowledge_base_for",
+    "stop_indexing",
     "watch_once",
     "wiring_json",
 ]
@@ -397,9 +399,22 @@ def _entry(ow: OpenWorkspace, state: AppState) -> _KbEntry:
                 auto_refresh=True,
                 on_embedder_missing="rebuild" if wiring.embedder_state == "unset" else "skip",
             )
+            # every instance, also one replaced by a configuration change whose refresh still runs
+            ow.__dict__.setdefault("_kb_instances", weakref.WeakSet()).add(kb)
         entry = _KbEntry(signature=signature, wiring=wiring, kb=kb)
         ow.__dict__["_kb_entry"] = entry
         return entry
+
+
+def stop_indexing(ow: OpenWorkspace, timeout: float) -> bool:
+    """Once ``ow``'s workspace is closed (``WorkspaceManager.maintenance``): wait until none of its
+    knowledge bases refreshes any more, ``False`` when ``timeout`` seconds ran out first. A refresh stops
+    at its next step once the workspace is closed (:meth:`~orange_core.kb.service.KnowledgeBase.wait_refreshes`),
+    so it never writes into the cache folder being moved or rolled back. Call it from a worker thread."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    with ow.lock:
+        instances = list(ow.__dict__.get("_kb_instances", ()))
+    return all(kb.wait_refreshes(deadline - time.monotonic()) for kb in instances)
 
 
 def knowledge_base_for(ow: OpenWorkspace, state: AppState) -> KnowledgeBase:

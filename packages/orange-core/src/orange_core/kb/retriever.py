@@ -25,10 +25,11 @@ it changes or tier 1 is installed again), (b) the built-in reader is wanted and 
 (MinerU was removed or ``[components] pdf_parser = "pypdf"``), (c) it was indexed by an older built-in
 version (every version before ``visible-1`` indexed text a reader cannot see:
 :func:`~orange_core.kb.ingest.pdf_text_changed`), or (d) tier 1 read it without today's hidden-text
-check (:func:`~orange_core.kb.ingest.tier1_checked`; read again even while tier 1 is unusable). The others
-are only stamped. When tier 1 is wanted but **unusable right now** (its circuit breaker is open: the
-worker could not start, the component vanished meanwhile…; ``orange_core.components.pdf``), neither (a)
-nor (b) applies — PDFs MinerU read keep their MinerU text — and new or changed PDFs are read with the
+check (:func:`~orange_core.kb.ingest.tier1_checked`; read again even while tier 1 is unusable). (c) and
+(d) are decided before (a), so a PDF whose current text was never checked for hidden text is not left
+as it is when tier 1 fails during the sync. The others are only stamped. When tier 1 is wanted but
+**unusable right now** (its circuit breaker is open: the worker could not start, the component vanished
+meanwhile…; ``orange_core.components.pdf``), neither (a) nor (b) applies — PDFs MinerU read keep their MinerU text — and new or changed PDFs are read with the
 built-in reader without a failure mark, so they are read with tier 1 once it works again; if tier 1
 becomes unusable during a sync, the files queued only for a tier-1 re-read keep their entry. A configuration difference (another embedding model, chunker, schema,
 backend) makes the index ``needs_rebuild`` and the next :meth:`LanceRetriever.sync` rebuilds it from
@@ -103,8 +104,9 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -162,6 +164,8 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
+
 INDEX_SCHEMA_VERSION = 1
 RRF_K = 60
 EMBED_BATCH = 32
@@ -171,6 +175,8 @@ FTS_LANCE = "lance-icu"
 FTS_PYTHON = "python-bm25"
 FtsBackend = Literal["auto", "lance", "python"]
 _LOCK_TIMEOUT_S = 300.0
+#: How often a sync waiting for a file to be read or for an embedding request asks ``check_open``.
+_STOP_POLL_S = 0.25
 _DELETE_BATCH = 200
 _COLUMNS = [
     "chunk_id",
@@ -409,7 +415,11 @@ class LanceRetriever:
     or ``"python"``. ``pdf_tier1`` / ``pdf_metadata``: the tier-1 PDF parser and the PDF metadata
     source; ``"auto"`` (default) resolves them at every :meth:`sync` from the app settings and the
     installed optional components (``orange_core.components.pdf.tier1_pdf_parser``,
-    ``orange_core.components.grobid.pdf_metadata_source``), ``None`` disables them.
+    ``orange_core.components.grobid.pdf_metadata_source``), ``None`` disables them. ``check_open``: called
+    before every step of :meth:`sync` that writes the index folder (and between the files and embedding
+    requests of a sync); it raises to stop the sync there. The knowledge base passes one that raises
+    ``workspace.closed`` once its workspace was closed: the folder may be moved or rolled back meanwhile
+    (``orange_server`` maintenance).
     """
 
     def __init__(
@@ -423,6 +433,7 @@ class LanceRetriever:
         chunking: ChunkingOptions | None = None,
         pdf_tier1: Tier1Parser | Literal["auto"] | None = "auto",
         pdf_metadata: PdfMetadataSource | Literal["auto"] | None = "auto",
+        check_open: Callable[[], None] | None = None,
     ) -> None:
         self.db_dir = Path(db_dir)
         self.layer = KbLayer(layer)
@@ -432,6 +443,7 @@ class LanceRetriever:
         self.chunking = chunking or ChunkingOptions()
         self.pdf_tier1 = pdf_tier1
         self.pdf_metadata = pdf_metadata
+        self.check_open = check_open
         self.base_name = f"chunks_{self.layer.value}"
         self.meta_path = self.db_dir / f"{self.base_name}.meta.json"
         self.lock_path = self.db_dir / f"{self.base_name}.lock"
@@ -444,6 +456,28 @@ class LanceRetriever:
 
     def __repr__(self) -> str:
         return f"<LanceRetriever {self.layer.value} at {self.db_dir}>"
+
+    def _check_open(self) -> None:
+        if self.check_open is not None:
+            self.check_open()
+
+    async def _unless_stopped(self, awaitable: Awaitable[_T]) -> _T:
+        """Await ``awaitable`` — a step that writes nothing to the index folder (reading a file, an
+        embedding request) — and abandon it as soon as ``check_open`` raises: a tier-1 parse can take
+        minutes, and whoever closed the workspace waits for the sync to stop. An abandoned worker thread
+        runs to its end but its result is dropped."""
+        if self.check_open is None:
+            return await awaitable
+        task = asyncio.ensure_future(awaitable)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=_STOP_POLL_S)
+                if done:
+                    return task.result()
+                self._check_open()
+        except BaseException:
+            task.cancel()
+            raise
 
     def _pdf_readers(self) -> tuple[Tier1Parser | None, PdfMetadataSource | None]:
         """The tier-1 parser and metadata source of this sync (never raises: the built-in reader is
@@ -484,18 +518,23 @@ class LanceRetriever:
         """Why an unchanged PDF, read by another reader than the one wanted now, is read again (module
         docstring, rules ``"a"`` to ``"d"``), ``None`` when it is not (``tier1_down``: tier 1 is wanted but
         unusable right now). Only ``"a"`` (a tier-1 re-read) may be dropped when tier 1 fails during the
-        sync: the others replace text that must not stay (hidden text) or a reader that is not wanted."""
+        sync: the others replace text that must not stay (hidden text) or a reader that is not wanted.
+        So ``"d"`` and ``"c"`` are decided first: a PDF whose current text was not checked for hidden text
+        is never queued as a droppable ``"a"``, even when tier 1 has not tried it yet."""
         if is_tier1_reader(old.pdf_text) and not tier1_checked(old.pdf_text):
             return "d"  # tier 1's text, not chosen by today's hidden-text check
+        if (
+            not is_tier1_reader(old.pdf_text)
+            and old.pdf_text != PDF_TEXT_VERSION
+            and await asyncio.to_thread(pdf_text_changed, src.path, old.pdf_text)
+        ):
+            return "c"  # an older built-in version (every one before visible-1 indexed hidden text)
         if tier1 is not None:
             if not tier1_down and old.pdf_tier1_failed != tier1_attempt_id(tier1):
                 return "a"  # tier 1 has not tried this file (with this installation) yet
         elif is_tier1_reader(old.pdf_text):
             return "b"  # back to the built-in reader
-        if is_tier1_reader(old.pdf_text) or old.pdf_text == PDF_TEXT_VERSION:
-            return None
-        # (c) an older built-in version (every one before visible-1 indexed hidden text)
-        return "c" if await asyncio.to_thread(pdf_text_changed, src.path, old.pdf_text) else None
+        return None
 
     # --- metadata -----------------------------------------------------------------------------
     def read_meta(self) -> IndexMeta | None:
@@ -724,8 +763,9 @@ class LanceRetriever:
         and the error."""
         out: list[list[float] | None] = []
         for start in range(0, len(texts), EMBED_BATCH):
+            self._check_open()
             try:
-                out.extend(await self._embed_batch(texts[start : start + EMBED_BATCH], kind))
+                out.extend(await self._unless_stopped(self._embed_batch(texts[start : start + EMBED_BATCH], kind)))
             except KbIndexError as exc:
                 self._embed_down_until = time.monotonic() + EMBED_COOLDOWN_S
                 out.extend([None] * (len(texts) - start))
@@ -747,6 +787,7 @@ class LanceRetriever:
         work (ingestion, LanceDB writes) runs in worker threads."""
         from filelock import Timeout
 
+        self._check_open()  # before _locked() creates the index folder
         lock = self._locked()
         try:
             # Waiting happens in a worker thread: a second sync of the same layer in this event
@@ -758,6 +799,7 @@ class LanceRetriever:
                 details={"lock": str(self.lock_path)},
             ) from exc
         try:
+            self._check_open()
             return await self._sync_locked(sources, rebuild=rebuild)
         finally:
             lock.release()
@@ -846,6 +888,7 @@ class LanceRetriever:
         rows: list[dict[str, Any]] = []
         chunks_all: list[Chunk] = []
         for src in todo:
+            self._check_open()  # reading a file can take minutes (tier 1): stop between them
             if tier1_down and src.relpath in reread_only:
                 # tier 1 became unusable during this sync: reading it with the built-in reader again
                 # would change nothing (or downgrade an older tier-1 text); keep its entry
@@ -853,18 +896,21 @@ class LanceRetriever:
                 report.unchanged += 1
                 continue
             try:
-                document, chunks = await asyncio.to_thread(
-                    ingest_file,
-                    src.path,
-                    layer=self.layer,
-                    relpath=src.relpath,
-                    content_sha256=src.content_sha256,
-                    pack_id=src.pack_id,
-                    options=self.chunking,
-                    tier1=tier1,
-                    metadata=pdf_metadata,
+                document, chunks = await self._unless_stopped(
+                    asyncio.to_thread(
+                        ingest_file,
+                        src.path,
+                        layer=self.layer,
+                        relpath=src.relpath,
+                        content_sha256=src.content_sha256,
+                        pack_id=src.pack_id,
+                        options=self.chunking,
+                        tier1=tier1,
+                        metadata=pdf_metadata,
+                    )
                 )
-            except Exception as exc:  # one bad file must never abort the layer
+            except Exception as exc:  # one bad file must never abort the layer...
+                self._check_open()  # ...but a stopped sync stops
                 problem = _ingest_problem(self.layer, src.relpath, exc)
                 log.warning("cannot index %s: %s", src.path, problem.message)
                 report.failed[src.relpath] = problem
@@ -996,6 +1042,7 @@ class LanceRetriever:
         """Apply a sync to storage; the meta file is written last (the commit point)."""
         import pyarrow as pa
 
+        self._check_open()  # the last chance before writing, in the thread that writes
         name = self._table_of(meta)
         schema = self._schema(meta.embedder_dimensions)
         try:

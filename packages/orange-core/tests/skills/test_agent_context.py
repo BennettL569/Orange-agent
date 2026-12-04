@@ -255,7 +255,9 @@ async def test_the_briefing_and_skills_of_a_call_are_recorded_in_its_ledger_entr
     skills = {s["name"]: s for s in context["skills"]}
     assert "research-point-card" in skills and skills["research-point-card"]["content_sha256"]
     assert skills["research-point-card"]["mode"] == "offered"
+    # the model was offered load_skill (added under the meter): params.tools lists it (plan §5.20)
+    assert charged.data["params"]["tools"] == ["load_skill"]
     # a call that got nothing added keeps the ordinary ledger shape
     await MeteredRuntime(inner, workspace).run(_call(None))
     last = [e for e in workspace.events.iter_events() if e.type == "budget.charged"][-1]
-    assert "context" not in last.data
+    assert "context" not in last.data and "tools" not in last.data.get("params", {})

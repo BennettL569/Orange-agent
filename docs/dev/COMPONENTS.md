@@ -324,6 +324,16 @@ the licence files inside the wheels.
   a CPU). Set `[components] pdf_parser = "pypdf"` to keep the built-in reader.
 * **Hidden text and tier 1 work per page** (§5): a PDF with hidden text keeps MinerU's text only on pages
   away from it, and OCR text of scanned pages is not checked against anything.
+* **Trimmed figures count as hidden text for tier 1 (deliberately conservative).** A figure included
+  with `\includegraphics[trim=…,clip]` (common in LaTeX papers) leaves text outside its clip inside a
+  form XObject (`clipped_figure`). The index does not report it (it is not a sign of hiding on purpose,
+  `FIGURE_REASONS`), but the per-page guard treats it like any hidden glyph: MinerU reads the text layer
+  without the clip, so the trimmed-away text can reach its Markdown; the page and both its neighbours get
+  the built-in reader's text. A paper with trimmed figures spread over its pages can therefore end up
+  with few or no MinerU pages (all of them guarded: MinerU is not run and `pdf_tier1_failed` is
+  recorded; only the log says why). Relaxing this — guarding only the figure's own page, or trusting
+  MinerU's image regions — would weaken the hidden-text guarantee (plan §5.17 item 7) and needs the
+  per-page reasons the visible-text report does not keep yet; it is left for a deliberate decision.
 * **MinerU's models are hashed at install only.** MinerU chooses its own model files, so Orange records
   their SHA-256 in `component.json` but cannot compare them with a pinned value.
 * **torch on Linux is large.** On Linux x86_64 the locks include torch's CUDA wheels, several GB that

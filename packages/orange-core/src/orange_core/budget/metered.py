@@ -19,7 +19,8 @@ For every call:
 4. pin the served model id (:meth:`~orange_core.models.catalog.ModelCatalog.pin`): the ledger
    records the exact snapshot id plus ``model_pinning`` / ``model_release_date`` (plan §5.9);
 5. record the call parameters (``params``: temperature, max_output_tokens, max_requests, timeout_s,
-   output_language, fallbacks, allow_needs_input, tools; plan §5.20) and whether the answer came from
+   output_language, fallbacks, allow_needs_input, tools — also those a decorator under the meter added,
+   ``added_tools`` in the result's metadata; plan §5.20) and whether the answer came from
    the LLM request cache (``cached``, :mod:`orange_core.llm_cache`);
 6. commit ``budget.charged``.
 
@@ -346,6 +347,17 @@ def _context(result: AgentResult[Any]) -> dict[str, Any] | None:
     return context or None
 
 
+def _params(call: AgentCall[Any], result: AgentResult[Any]) -> dict[str, Any]:
+    """:func:`call_params` plus the tools a decorator under the meter added to the call (``added_tools``
+    in the result's metadata: ``load_skill``, :class:`~orange_core.agent_context.AgentContextRuntime`), so
+    ``params.tools`` lists every tool the model was offered."""
+    params = call_params(call)
+    added = (getattr(result, "metadata", None) or {}).get("added_tools")
+    if isinstance(added, list) and added:
+        params["tools"] = sorted({*params.get("tools", ()), *(str(name) for name in added)})
+    return params
+
+
 class MeteredRuntime:
     """:class:`~orange_core.runtime_api.AgentRuntime` decorator that enforces budgets and writes the ledger.
 
@@ -472,7 +484,7 @@ class MeteredRuntime:
             trace_id=result.trace_id,
             duration_s=result.duration_s,
             context=_context(result),
-            params=call_params(call),
+            params=_params(call, result),
             cached=result.cached,
         )
 

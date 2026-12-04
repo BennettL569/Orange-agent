@@ -207,8 +207,10 @@ module; it is the source of truth). Key rules:
   `docs/dev/KNOWLEDGE.md` §5.
   Task-level routing (the `models` job parameter) is applied by `ExploreServices.for_task` at the
   start of each pipeline; it is checked against the routing rules when the job is started.
-* The server's stack is `MeteredRuntime(CachingRuntime(PydanticAIRuntime))`; the cache layer exists
-  only when `ORANGE_LLM_CACHE` is set. Per-provider rate limits live in the runtime
+* The server's stack is `MeteredRuntime(AgentContextRuntime(CachingRuntime(PydanticAIRuntime)))`; the
+  cache layer exists only when `ORANGE_LLM_CACHE` is set. The briefing and the skills are added above the
+  cache, so they are part of the request key: editing `ORANGE.md`, the memory or a skill changes the key
+  of every request that carries them (a `replay` recording then misses with `runtime.cache_miss`). Per-provider rate limits live in the runtime
   (`orange_runtime.limits`) and are shared by every workspace, job and the chat. Details:
   `docs/dev/MODEL-RUNTIME.md`.
 

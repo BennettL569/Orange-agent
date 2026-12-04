@@ -7,8 +7,12 @@ paying for the same calls again (``reuse``). Nothing turns it on by default; the
 only through ``ORANGE_LLM_CACHE`` (and says so at start-up and in ``orange doctor``).
 
 :class:`CachingRuntime` wraps an :class:`~orange_core.runtime_api.AgentRuntime`. The wrap order is
-``MeteredRuntime(CachingRuntime(real runtime))``: the budget pre-check still runs, and a cached answer
-is written to the ledger with ``cached=true``, zero requests and zero cost.
+``MeteredRuntime(AgentContextRuntime(CachingRuntime(real runtime)))`` (``build_services``): the budget
+pre-check still runs, and a cached answer is written to the ledger with ``cached=true``, zero requests
+and zero cost. The project briefing and the stage's skills
+(:class:`~orange_core.agent_context.AgentContextRuntime`) are added above the cache, so they are part of
+the request key: editing ``ORANGE.md``, the memory or a skill changes the key of every request that
+carries them (a ``replay`` recording made before then misses).
 
 Modes (:data:`LlmCacheMode`):
 

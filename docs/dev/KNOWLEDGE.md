@@ -103,6 +103,16 @@ Refreshes are single-flight per knowledge base and shielded from cancellation. `
 `POST /kb/refresh` and `orange kb refresh`) queues behind a refresh that is already running instead of
 failing.
 
+**Stopping for maintenance.** Moving the cache or rolling the workspace back closes the workspace
+(`WorkspaceManager.maintenance`, `docs/dev/WORKSPACE.md` §6). A refresh of a closed workspace stops at its
+next step (`KnowledgeBase._check_open`, passed to every retriever as `check_open`: before the index folder
+is created, after the writer lock, between files, between embedding requests and before the write; a file
+being read — a MinerU parse can take minutes — or an embedding request in flight is abandoned, only a
+write already started is finished) and raises `workspace.closed`; no new refresh starts on it and
+`kb.lock.json` is not rewritten. The server waits for that (`orange_server.knowledge.stop_indexing`, every
+knowledge-base instance the workspace had) before the operation touches the folder, so no stray index is
+written into the old cache folder; the reopened workspace indexes again in the new place.
+
 **Back-off** (`KnowledgeBase`, `REFRESH_RETRY_MIN_S` = 30 s doubling to `REFRESH_RETRY_MAX_S` = 1 h).
 Layers are refreshed independently: one that raises does not stop the others, and the first error is
 raised at the end to a caller that waits. A failed layer is not retried for the same folder fingerprint

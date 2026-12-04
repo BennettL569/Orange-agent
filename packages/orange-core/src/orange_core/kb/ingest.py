@@ -405,7 +405,9 @@ def _markdown_title(pages: list[str]) -> str:
 def _guarded_pages(visible: PdfText) -> set[int]:
     """1-based pages whose text must be the built-in reader's when tier 1 reads the file: every page with
     glyphs the visible-text check removed, and the pages next to it (module docstring, "Hidden text").
-    Every page when hidden glyphs were found but not where."""
+    Every page when hidden glyphs were found but not where. Figure trims (``clipped_figure``, not reported
+    as hidden text) count too, deliberately: tier 1 reads the text layer without the clip
+    (``docs/dev/COMPONENTS.md``, "Trimmed figures count as hidden text for tier 1")."""
     hidden = visible.hidden
     count = len(visible.pages)
     if hidden is None or not hidden.pieces:

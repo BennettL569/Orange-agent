@@ -183,6 +183,7 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any
     prompt = _prompts(ow).render(CHAT_PROMPT_ID)
     session_id = _session_id(conversation_id)
     tools = _tools(state, ow, session_id)
+    instructions, context = _chat_instructions(ow, session_id, base=prompt.text)
     meter = RequestMeter(
         ow.workspace,
         attribution=attribution,
@@ -195,6 +196,7 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any
                 "tools": sorted(spec.name for spec in tools),
             }
         ),
+        context=context,
         conversation_id=conversation_id,
         catalog=_catalog(state, ow),
     )
@@ -207,7 +209,7 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any
         resolver=resolver,
         tools=tools,
         skill_dirs=skill_dirs(ow.workspace),
-        instructions=chat_instructions(ow, session_id, base=prompt.text),
+        instructions=instructions,
         output_language=config.locale.agent_language,
         attribution=attribution,
         model_factory=state.extras.get("chat_model_factory"),
@@ -220,13 +222,24 @@ def chat_instructions(ow: Any, thread_id: str | None = None, *, base: str | None
     """The chat prompt (``base``: the rendered ``orchestrator.chat`` prompt; by default rendered here)
     plus the project briefing and, when files are attached to the conversation, a paragraph naming
     them. Reading either never fails a run (logged)."""
+    return _chat_instructions(ow, thread_id, base=base)[0]
+
+
+def _chat_instructions(
+    ow: Any, thread_id: str | None = None, *, base: str | None = None
+) -> tuple[str, dict[str, Any] | None]:
+    """:func:`chat_instructions` and the provenance of the briefing read for them (``{"briefing":
+    {"sources", "sha256"}}``, the ``context`` of the turn's ``budget.charged`` events, as background calls
+    record it; ``None`` without a briefing)."""
     parts = [base if base is not None else _prompts(ow).render(CHAT_PROMPT_ID).text]
+    context: dict[str, Any] | None = None
     try:
         from orange_core.briefing import project_briefing
 
         briefing = project_briefing(ow.workspace)
         if briefing.text:
             parts.append(briefing.text)
+            context = {"briefing": {"sources": briefing.sources, "sha256": briefing.sha256}}
     except Exception as exc:
         log.warning("cannot read the project briefing: %s", redact(str(exc))[:200])
     if thread_id is not None:
@@ -234,7 +247,7 @@ def chat_instructions(ow: Any, thread_id: str | None = None, *, base: str | None
             parts.append(_attachments_note(ow, thread_id))
         except Exception as exc:
             log.warning("cannot list the chat attachments: %s", redact(str(exc))[:200])
-    return "\n\n".join(p for p in parts if p)
+    return "\n\n".join(p for p in parts if p), context
 
 
 def _attachments_note(ow: Any, thread_id: str) -> str:

@@ -14,6 +14,9 @@ its optional component instead: ``orange_core.components.local_models.LocalReran
 :class:`~orange_core.runtime_api.ProviderResolver` and credential rules as every other model: its
 ``base_url`` (an OpenAI-protocol server, e.g. ``http://127.0.0.1:8000/v1``) and API key — never the
 environment. Anthropic and Gemini have no rerank API (``ModelUnavailable``, reason ``no_rerank``).
+Every request holds a slot of the provider's process-wide request limiter (:mod:`orange_runtime.limits`:
+``[providers.<id>] max_concurrent`` / ``requests_per_minute``), shared with the chat and embedding models
+of the same provider.
 
 Every failure raises :class:`~orange_core.runtime_api.ModelUnavailable`; the knowledge base then keeps
 its fused order (:meth:`orange_core.kb.service.KnowledgeBase.search`).
@@ -34,6 +37,8 @@ from orange_core.runtime_api import (
 )
 from orange_core.secrets import redact
 
+from orange_runtime.limits import ProviderLimiterRegistry, global_provider_limiters
+
 __all__ = ["HttpReranker", "check_rerank_provider"]
 
 _TIMEOUT_S = 30.0
@@ -52,7 +57,8 @@ def check_rerank_provider(ref: ModelRef, provider: ResolvedProvider) -> None:
 class HttpReranker:
     """:class:`~orange_core.runtime_api.Reranker` over ``POST {base_url}/rerank`` (module docstring).
 
-    ``transport``: an ``httpx`` transport (tests pass ``httpx.MockTransport``)."""
+    ``transport``: an ``httpx`` transport (tests pass ``httpx.MockTransport``); ``limiters``: per-provider
+    request limiters (default: the process-wide registry)."""
 
     def __init__(
         self,
@@ -61,27 +67,30 @@ class HttpReranker:
         *,
         timeout_s: float = _TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
+        limiters: ProviderLimiterRegistry | None = None,
     ) -> None:
         self.model_ref = model
         self.model_id = model.ref
         self._resolver = resolver
         self._timeout_s = timeout_s
         self._transport = transport
+        self._limiters = limiters or global_provider_limiters()
 
-    def _endpoint(self) -> tuple[str, dict[str, str]]:
+    def _endpoint(self) -> tuple[str, dict[str, str], ResolvedProvider]:
         provider = self._resolver.resolve(self.model_ref.provider)
         check_rerank_provider(self.model_ref, provider)
         assert provider.base_url is not None
         headers = {"Content-Type": "application/json", **dict(provider.headers)}
         if provider.api_key:
             headers["Authorization"] = f"Bearer {provider.api_key}"
-        return provider.base_url.rstrip("/") + "/rerank", headers
+        return provider.base_url.rstrip("/") + "/rerank", headers, provider
 
     async def rerank(self, query: str, documents: list[str]) -> list[float]:
         """One relevance score per document (in the order given)."""
         if not documents:
             return []
-        url, headers = self._endpoint()
+        url, headers, provider = self._endpoint()
+        limiter = self._limiters.for_provider(provider)  # the provider's current limits (config.toml)
         body = {
             "model": self.model_ref.model,
             "query": query,
@@ -89,9 +98,12 @@ class HttpReranker:
             "top_n": len(documents),
         }
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout_s, transport=self._transport, trust_env=False, follow_redirects=False
-            ) as client:
+            async with (
+                limiter.slot(),
+                httpx.AsyncClient(
+                    timeout=self._timeout_s, transport=self._transport, trust_env=False, follow_redirects=False
+                ) as client,
+            ):
                 response = await client.post(url, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise ModelUnavailable(

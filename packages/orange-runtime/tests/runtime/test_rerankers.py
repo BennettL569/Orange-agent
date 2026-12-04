@@ -9,6 +9,7 @@ import pytest
 import respx
 from orange_core.runtime_api import ApiProtocol, ModelRef, ModelUnavailable, Reranker, ResolvedProvider
 from orange_runtime.embeddings import HashEmbeddingModel, probe_dimensions
+from orange_runtime.limits import ProviderLimiterRegistry
 from orange_runtime.rerankers import HttpReranker, check_rerank_provider
 from orange_runtime.testing import FakeResolver
 
@@ -123,3 +124,56 @@ async def test_probe_dimensions_of_a_local_model_sends_nothing() -> None:
 async def test_probe_dimensions_reports_an_unreachable_provider() -> None:
     with pytest.raises(ModelUnavailable):
         await probe_dimensions(ModelRef.parse("absent:e"), _resolver(), model_factory=lambda r, p: HashEmbeddingModel(8))
+
+
+def _limited_resolver() -> FakeResolver:
+    return FakeResolver(
+        {
+            "vllm": ResolvedProvider(
+                id="vllm",
+                protocol=ApiProtocol.OPENAI_CHAT,
+                base_url="http://127.0.0.1:8001/v1",
+                api_key=SECRET,
+                max_concurrent=2,
+                requests_per_minute=60,
+            )
+        },
+        allow_any=False,
+    )
+
+
+@respx.mock
+async def test_a_rerank_request_holds_a_slot_of_the_provider_limiter() -> None:
+    """``[providers.<id>]`` limits cover rerank requests too (shared with the provider's other models)."""
+    registry = ProviderLimiterRegistry()
+    in_flight: list[int] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        limiter = registry.get("vllm")
+        in_flight.append(limiter.in_flight if limiter is not None else -1)
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 1.0}]})
+
+    respx.post("http://127.0.0.1:8001/v1/rerank").mock(side_effect=answer)
+    reranker = HttpReranker(ModelRef.parse("vllm:r"), _limited_resolver(), limiters=registry)
+    assert await reranker.rerank("q", ["a"]) == [1.0]
+    limiter = registry.get("vllm")
+    assert limiter is not None and (limiter.max_concurrent, limiter.requests_per_minute) == (2, 60)
+    assert in_flight == [1] and limiter.in_flight == 0
+
+
+async def test_the_vector_size_probe_holds_a_slot_of_the_provider_limiter() -> None:
+    registry = ProviderLimiterRegistry()
+    in_flight: list[int] = []
+
+    class Recording(HashEmbeddingModel):
+        async def embed(self, *args: object, **kwargs: object) -> object:
+            limiter = registry.get("vllm")
+            in_flight.append(limiter.in_flight if limiter is not None else -1)
+            return await super().embed(*args, **kwargs)  # type: ignore[arg-type]
+
+    dims = await probe_dimensions(
+        ModelRef.parse("vllm:e"), _limited_resolver(), model_factory=lambda r, p: Recording(8), limiters=registry
+    )
+    limiter = registry.get("vllm")
+    assert dims == 8 and in_flight == [1]
+    assert limiter is not None and limiter.max_concurrent == 2 and limiter.in_flight == 0

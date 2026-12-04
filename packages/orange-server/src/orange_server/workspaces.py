@@ -36,7 +36,10 @@ keeps writing its conversation and budget markers into the cache folder it found
 :meth:`WorkspaceManager.begin_chat`); otherwise the workspace is taken out of service (requests get
 ``workspace.busy``, 503), closed (views, snapshots and the job host's subscription are dropped; SSE streams
 end so clients reconnect; writes through a stale reference raise ``workspace.closed``), the operation runs on
-the folder, and the workspace is opened again - also when the operation failed.
+the folder, and the workspace is opened again - also when the operation failed. Before the operation runs,
+the knowledge-base refreshes of the workspace (``orange_server.knowledge``) are stopped and waited for: they
+write the index into the cache folder; a refresh that does not stop within :data:`KB_STOP_TIMEOUT_S` gives
+the maintenance up (``workspace.kb_busy``, 409).
 """
 
 from __future__ import annotations
@@ -77,11 +80,13 @@ if TYPE_CHECKING:
     from orange_server.state import AppState
 
 __all__ = [
+    "KB_STOP_TIMEOUT_S",
     "DuplicateWorkspaceId",
     "OpenWorkspace",
     "ServiceFactories",
     "WorkspaceBusy",
     "WorkspaceChatActive",
+    "WorkspaceKbBusy",
     "WorkspaceManager",
     "WorkspacePathNotAbsolute",
     "optional_import",
@@ -120,6 +125,17 @@ class WorkspaceChatActive(ConflictError):
     """Maintenance was refused: a chat answer is still being written (:meth:`WorkspaceManager.begin_chat`)."""
 
     code = "workspace.chat_active"
+
+
+class WorkspaceKbBusy(ConflictError):
+    """Maintenance was given up: a knowledge-base refresh of the workspace did not stop within
+    :data:`KB_STOP_TIMEOUT_S` (it was writing its index); nothing was changed."""
+
+    code = "workspace.kb_busy"
+
+
+#: How long maintenance waits for the knowledge-base refreshes of the closed workspace to stop.
+KB_STOP_TIMEOUT_S = 60.0
 
 
 def optional_import(module: str, attr: str | None = None) -> Any:
@@ -679,7 +695,8 @@ class WorkspaceManager:
         """Run ``operation(root)`` with the workspace closed in this process (see the module docstring)
         and return its result. Raises ``workspace.jobs_active`` (409) while a job is active,
         ``workspace.chat_active`` (409) while a chat answer is being written and ``workspace.busy`` (503)
-        when another maintenance of the workspace runs."""
+        when another maintenance of the workspace runs, ``workspace.kb_busy`` (409) when a knowledge-base
+        refresh did not stop in time (module docstring)."""
         ow = self.get(ws_id)
         with self._lock:
             if ws_id in self._maintenance:
@@ -711,12 +728,26 @@ class WorkspaceManager:
                     except Exception:
                         log.exception("workspace on_close callback %r failed", callback)
                 ow.close()
+                self._stop_indexing(ow)
                 return operation(ow.root)
             finally:
                 self._reopen(ws_id, ow.root)
         finally:
             with self._lock:
                 self._maintenance.pop(ws_id, None)
+
+    def _stop_indexing(self, ow: OpenWorkspace) -> None:
+        """Wait for the knowledge-base refreshes of the closed ``ow`` to stop (they write into the cache
+        folder the operation moves or rolls back); ``workspace.kb_busy`` when one does not in time."""
+        if "_kb_instances" not in ow.__dict__:
+            return  # no knowledge base was ever built for it
+        from orange_server.knowledge import stop_indexing
+
+        if not stop_indexing(ow, KB_STOP_TIMEOUT_S):
+            raise WorkspaceKbBusy(
+                "the knowledge base of this workspace is still writing its index; try again in a moment",
+                details={"workspace_id": ow.id},
+            )
 
     def _reopen(self, ws_id: str, root: Path) -> None:
         """Open the workspace again after maintenance (``on_open`` callbacks run again). A failure is

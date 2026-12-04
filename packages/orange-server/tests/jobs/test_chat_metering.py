@@ -73,6 +73,28 @@ async def test_a_chat_turn_is_charged_with_its_prompt_and_parameters(jobs_server
     assert any(row.key == "chat" and row.calls == 1 for row in summary.rows)
 
 
+async def test_a_chat_charge_records_the_briefing_it_was_given(jobs_server: Any) -> None:
+    """Like background calls, chat charges carry the provenance of the briefing added to the prompt
+    (``context.briefing``), so the ledger tells which ORANGE.md shaped an answer."""
+    ws = await jobs_server.new_workspace()
+    orange_md = jobs_server.ows(ws).workspace.paths.orange_md
+    use_script(jobs_server, lambda turn: text("Noted."))
+
+    r = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+    assert r.status_code == 200, r.text
+    assert ChargeData.model_validate(charges(jobs_server, ws)[-1]).context is None  # the template says nothing
+
+    hashes = []
+    for note in ("Our lab calls it the Kirchhoff plate.", "We switched to Mindlin plates."):
+        orange_md.write_text(f"# Notes\n\n{note}\n", encoding="utf-8")
+        r = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+        assert r.status_code == 200, r.text
+        context = ChargeData.model_validate(charges(jobs_server, ws)[-1]).context
+        assert context is not None and context["briefing"]["sources"] == ["ORANGE.md"]
+        hashes.append(context["briefing"]["sha256"])
+    assert len(set(hashes)) == 2 and all(len(h) == 64 for h in hashes)
+
+
 async def test_every_model_request_of_a_turn_is_charged(jobs_server: Any) -> None:
     ws = await jobs_server.new_workspace()
 

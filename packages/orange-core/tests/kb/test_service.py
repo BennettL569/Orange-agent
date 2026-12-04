@@ -582,3 +582,40 @@ async def test_refresh_and_search_work_off_the_event_loop(
     monkeypatch.setattr(KnowledgeBase, "_maybe_write_lock", lock)
     await KnowledgeBase(workspace).refresh()
     assert seen["scan"] != loop_thread and seen["lock"] != loop_thread
+
+
+async def test_closing_the_workspace_stops_a_refresh_before_it_writes(
+    workspace: Workspace, write: Callable[..., Path]
+) -> None:
+    """The server closes a workspace to move its cache or roll it back: a refresh running then stops at its
+    next step (an embedding request in flight is abandoned) and writes nothing more into the cache folder;
+    ``wait_refreshes`` (called from a worker thread) returns once it has stopped."""
+    import asyncio
+
+    from orange_core.workspace import WorkspaceClosed
+
+    for i in range(3):
+        write(workspace.paths.knowledge / f"n{i}.md", f"# Note {i}\n\nKirchhoff plates and shells {i}.\n")
+    embedding = asyncio.Event()
+
+    class SlowEmbedder(HashEmbedder):
+        async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+            embedding.set()
+            await asyncio.sleep(60)  # a cloud embedder answering slowly
+            return await super().embed(texts, kind=kind)
+
+    kb = KnowledgeBase(workspace, embedder=SlowEmbedder(), auto_refresh=True)
+    assert await kb.refresh_if_needed(wait_s=0) is None
+    await asyncio.wait_for(embedding.wait(), 10)
+    assert kb.refreshing
+    workspace.close()
+    assert await asyncio.wait_for(asyncio.to_thread(kb.wait_refreshes, 10), 15)
+    assert not kb.refreshing and "closed" in (kb.last_error or "")
+    index = workspace.paths.index / "kb"
+    assert not (index / "chunks_project.meta.json").exists()
+    assert not list(index.glob("chunks_project_*.lance"))
+    # nothing starts on the closed workspace any more, and a direct refresh is refused
+    assert await kb.refresh_if_needed(wait_s=None) is None and not kb.refreshing
+    with pytest.raises(WorkspaceClosed):
+        await kb.refresh(["project"])
+    assert not (index / "chunks_project.meta.json").exists()

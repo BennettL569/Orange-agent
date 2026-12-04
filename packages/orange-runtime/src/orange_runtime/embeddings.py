@@ -199,11 +199,16 @@ class PydanticAIEmbedder:
 
 
 async def probe_dimensions(
-    model: ModelRef, resolver: ProviderResolver, *, model_factory: EmbeddingModelFactory | None = None
+    model: ModelRef,
+    resolver: ProviderResolver,
+    *,
+    model_factory: EmbeddingModelFactory | None = None,
+    limiters: ProviderLimiterRegistry | None = None,
 ) -> int:
-    """The vector size ``model`` returns, found by embedding one short text (one API request). Raises
-    :class:`ModelUnavailable` when the model cannot be reached or returns no vector. Orange's own local
-    models (``local:…``) know their size: no request, nothing started."""
+    """The vector size ``model`` returns, found by embedding one short text (one API request, holding a
+    slot of the provider's request limiter like every other request: ``limiters``, default the
+    process-wide registry). Raises :class:`ModelUnavailable` when the model cannot be reached or returns
+    no vector. Orange's own local models (``local:…``) know their size: no request, nothing started."""
     if is_local_ref(model):
         size = local_model(model, kind="embedding").dimensions
         if not size:  # pragma: no cover - every local embedding model declares its size
@@ -211,10 +216,12 @@ async def probe_dimensions(
         return size
     provider = resolver.resolve(model.provider)
     embedding_model = (model_factory or build_embedding_model)(model, provider)
+    limiter = (limiters or global_provider_limiters()).for_provider(provider)
     try:
-        result = await _PAIEmbedder(embedding_model, instrument=False).embed(
-            ["dimension probe"], input_type="document"
-        )
+        async with limiter.slot():
+            result = await _PAIEmbedder(embedding_model, instrument=False).embed(
+                ["dimension probe"], input_type="document"
+            )
     except ModelAPIError as exc:
         raise ModelUnavailable(
             f"embedding request to {model.ref} failed ({type(exc).__name__})",

@@ -323,6 +323,11 @@ async def test_unchecked_tier1_text_is_always_read_again(tmp_path: Path) -> None
     assert await LanceRetriever._pdf_reread(src, checked, tier1, tier1_down=True) is None
     assert await LanceRetriever._pdf_reread(src, checked, None) == "b"
     assert await LanceRetriever._pdf_reread(src, old_builtin, tier1) == "c"  # pre-visible text never stays
+    # ... also when tier 1 has not tried it yet: "c", not the droppable "a"
+    for version in (None, "pypdf-2"):
+        untried = old_builtin.model_copy(update={"pdf_text": version, "pdf_tier1_failed": None})
+        assert await LanceRetriever._pdf_reread(src, untried, tier1) == "c"
+        assert await LanceRetriever._pdf_reread(src, untried, tier1, tier1_down=True) == "c"
     newer = FakeTier1("mineru-10.0.0")
     assert await LanceRetriever._pdf_reread(src, checked, newer) == "a"
 
@@ -674,6 +679,31 @@ async def test_tier1_failing_mid_sync_keeps_the_queued_rereads(
     fixed = FakeTier1()
     r2 = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=fixed, pdf_metadata=None)
     assert sorted((await r2.sync(_sources(root))).updated) == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+async def test_tier1_failing_mid_sync_still_rereads_pre_visible_text(
+    tmp_path: Path, make_pdf: Callable[..., bytes]
+) -> None:
+    """A PDF indexed by a built-in version older than visible-1 (hidden text included) that tier 1 has
+    not tried yet is read again even when tier 1 becomes unusable during the sync: with the built-in
+    reader, never kept as it is."""
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a", "b", "c")
+    db = tmp_path / "db"
+    builtin = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=None, pdf_metadata=None)
+    await builtin.sync(_sources(root))
+    meta = builtin.read_meta()
+    assert meta is not None
+    for rel, doc in list(meta.docs.items()):  # as indexed before the upgrade
+        meta.docs[rel] = doc.model_copy(update={"pdf_text": "pypdf-2", "pdf_tier1_failed": None})
+    builtin._write_meta(meta)
+    failing = FakeTier1(unavailable=True)
+    r = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=failing, pdf_metadata=None)
+    report = await r.sync(_sources(root))
+    assert sorted(report.updated) == ["a.pdf", "b.pdf", "c.pdf"] and failing.down
+    meta = r.read_meta()
+    assert meta is not None
+    assert {(d.pdf_text, d.pdf_tier1_failed) for d in meta.docs.values()} == {(PDF_TEXT_VERSION, None)}
 
 
 async def test_reinstalling_mineru_does_not_send_pdfs_back_to_the_builtin_reader(

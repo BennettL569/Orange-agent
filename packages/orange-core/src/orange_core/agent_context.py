@@ -11,9 +11,11 @@ background pipelines (explore, verification, venue fit, writing, reviewing) gets
   through the ``load_skill`` tool.
 
 Both are appended to ``AgentCall.instructions`` and recorded in ``AgentCall.metadata`` and in the
-result's ``AgentResult.metadata`` (``briefing``: sources and hash; ``skills``: name, layer, hash, how).
-The meter above copies them into the call's ``budget.charged`` event (``context``), so the event log
-shows which briefing and which skill versions went into every card and section. Reading them never
+result's ``AgentResult.metadata`` (``briefing``: sources and hash; ``skills``: name, layer, hash, how;
+``added_tools``: the names of the tools added to the call, i.e. ``load_skill``). The meter above copies
+them into the call's ``budget.charged`` event (``context``; the added tools into ``params.tools``, which
+lists every tool the model was offered), so the event log shows which briefing and which skill versions
+went into every card and section. Reading them never
 fails a call: a problem is logged and the call goes on without them.
 """
 
@@ -101,6 +103,8 @@ class AgentContextRuntime:
                 }
             )
         result = await self.inner.run(call)
+        if extra and tools:
+            metadata = {**metadata, "added_tools": sorted(t.name for t in tools)}
         if metadata:  # provenance for the ledger (the meter sees the result, not this call)
             result = result.model_copy(update={"metadata": {**result.metadata, **metadata}})
         return result

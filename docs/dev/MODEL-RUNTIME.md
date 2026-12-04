@@ -8,11 +8,17 @@ evaluations).
 ## 1. The stack
 
 ```
-background jobs   MeteredRuntime ─▶ CachingRuntime (only with ORANGE_LLM_CACHE) ─▶ PydanticAIRuntime
-                  (orange_core.budget)  (orange_core.llm_cache)                    (orange_runtime.runtime)
+background jobs   MeteredRuntime ─▶ AgentContextRuntime ─▶ CachingRuntime (only with ORANGE_LLM_CACHE) ─▶ PydanticAIRuntime
+                  (orange_core.budget)  (orange_core.agent_context) (orange_core.llm_cache)           (orange_runtime.runtime)
 web chat          build_chat_agent(meter=RequestMeter) ─▶ MeteredChatModel ─▶ RateLimitedModel ─▶ provider
                   (orange_runtime.chat)                                       (orange_runtime.limits)
 ```
+
+`AgentContextRuntime` adds the project briefing and the stage's skills (and the `load_skill` tool) to the
+call *above* the cache, so they are part of the request key (§4): editing `ORANGE.md`,
+the memory or a skill changes the key of every request that carries them, and a `replay` recording made
+before the edit misses with `runtime.cache_miss`. The meter sees what it added in the result's metadata
+(`context.briefing` / `context.skills`, and `added_tools` merged into `params.tools`).
 
 `pydantic_ai` is imported only in `orange_runtime` (import-linter contract). `orange_core` sees
 `AgentRuntime`, `AgentCall`, `AgentResult` and the `RequestMeter` duck type; the chat model wrapper
@@ -24,8 +30,9 @@ lives in the runtime package.
   `requests_per_minute` (default: none) in `config.toml`; `ResolvedProvider` carries both, and
   `GET /providers` reports them.
 * One `ProviderLimiterRegistry` per process (`global_provider_limiters()`), keyed by provider id.
-  `PydanticAIRuntime` (one per server, all workspaces), the embedding client and the chat model all
-  take their slot there, so the limit is shared by every workspace, job and chat turn.
+  `PydanticAIRuntime` (one per server, all workspaces), the embedding client (`PydanticAIEmbedder` and
+  the vector-size probe `probe_dimensions`), the rerank client (`HttpReranker`) and the chat model all
+  take their slot there, so the limit is shared by every workspace, job, chat turn and knowledge search.
 * `rate_limited(model, provider, registry)` wraps a pydantic-ai model in `RateLimitedModel`; a slot is
   held for the duration of one model request (streams included). The limits are re-applied every
   time a model is obtained, so `orange config set --app providers.<id>.max_concurrent N` takes
@@ -41,14 +48,16 @@ Every charge (`budget.charged`, `ChargeData`) now also records:
 | field | what |
 |---|---|
 | `prompt_ref` | `<prompt id>@<version>#<hash>` of the versioned prompt (unchanged, now also for chat: `orchestrator.chat@1#…`) |
-| `params` | the call parameters that shape the answer, from `budget.metered.call_params`: `output_language`, `temperature`, `max_output_tokens`, `max_requests`, `fallbacks`, `tools` (sorted names), `allow_needs_input`; empty / default values are left out (`clean_params`) |
+| `params` | the call parameters that shape the answer, from `budget.metered.call_params`: `output_language`, `temperature`, `max_output_tokens`, `max_requests`, `fallbacks`, `tools` (sorted names of every tool the model was offered, `load_skill` added by `AgentContextRuntime` included), `allow_needs_input`; empty / default values are left out (`clean_params`) |
+| `context` | what was added to the instructions: `briefing` (sources and SHA-256 of `ORANGE.md` / memory) and, for background calls, `skills` (name, layer, hash, inlined or offered) |
 | `cached` | `true` when the answer came from the LLM request cache (cost 0, `requests` 0) |
 | `conversation_id` | the chat thread (AG-UI `threadId`), for chat charges |
 
 **Chat (`routes/chat.py`).** The orchestrator instructions are the versioned prompt
 `content/prompts/orchestrator/chat.md` (`orchestrator.chat`), loaded through the workspace's
 `PromptRegistry`. Each turn builds a `RequestMeter` (`orange_core.budget.meter`) with stage `chat`,
-role `orchestrator`, the prompt ref, the params and the conversation id. Before the agent runs,
+role `orchestrator`, the prompt ref, the params, the briefing's provenance (`context`) and the
+conversation id. Before the agent runs,
 `meter.check()` enforces the project budget and read-only mode (402 `budget.exceeded` / 423, before
 any model call). `MeteredChatModel` then checks before every model request and charges after it with
 the request's own usage and duration. A stream that is abandoned or fails after it was opened is
