@@ -929,7 +929,9 @@ def remove_views(ws: Workspace, point: ResearchPoint | str) -> bool:
 def subscribe_views(ws: Workspace, *, composites: CompositesResolver | None = None) -> Callable[[], None]:
     """Keep views current: after each commit, rewrite the views of the points the new events touched
     (and remove those of purged points). ``composites`` is passed to :func:`set_composites_resolver`.
-    Returns the unsubscribe function."""
+    Returns the unsubscribe function, which also removes that resolver (unless another one replaced it
+    since): a resolver usually holds the workspace (a bound ``PointService.composites``), so a kept one
+    would keep a closed workspace alive."""
     if composites is not None:
         set_composites_resolver(ws, composites)
 
@@ -947,4 +949,11 @@ def subscribe_views(ws: Workspace, *, composites: CompositesResolver | None = No
             if pid not in purged and pid in state.points:
                 write_views(ws, pid)
 
-    return ws.subscribe(on_events)
+    unsubscribe_events = ws.subscribe(on_events)
+
+    def unsubscribe() -> None:
+        unsubscribe_events()
+        if composites is not None and _COMPOSITES.get(ws) is composites:
+            set_composites_resolver(ws, None)
+
+    return unsubscribe

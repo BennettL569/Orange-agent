@@ -89,10 +89,18 @@ export function isStaleConflict(error: unknown): error is ApiError {
   return isApiError(error) && error.isConflict;
 }
 
+/** Error codes whose `details.reason` is a stable code, worded by `<prefix>.<reason>`. */
+const REASON_TEXTS: Readonly<Record<string, string>> = {
+  'point.invalid_transition': 'points.transition_error',
+  'point.score_review_refused': 'points.score_review_error',
+};
+
 /**
  * Localized text for an API error:
  * 1. network failure / stale-revision `conflict` → web messages;
- * 2. `point.invalid_transition` → `points.transition_error.<details.reason>`;
+ * 2. an error whose `details.reason` is a stable code (`REASON_TEXTS`) → its worded reason, e.g.
+ *    `point.invalid_transition` → `points.transition_error.<reason>`,
+ *    `point.score_review_refused` → `points.score_review_error.<reason>`;
  * 3. `errors.<code>` formatted with the envelope's `details`;
  * 4. the server's own message (also when a placeholder value is missing).
  */
@@ -103,8 +111,9 @@ export function useErrorText(): (error: unknown) => string {
       if (error.isNetwork) return t('web.error.network');
       if (error.isConflict) return t('web.error.conflict');
       const values = detailValues(error.details);
-      if (error.code === 'point.invalid_transition' && typeof error.details.reason === 'string') {
-        const reason = tryT(`points.transition_error.${error.details.reason}`, values);
+      const reasonPrefix = REASON_TEXTS[error.code];
+      if (reasonPrefix && typeof error.details.reason === 'string') {
+        const reason = tryT(`${reasonPrefix}.${error.details.reason}`, values);
         if (reason) return reason;
       }
       const text = tryT(`errors.${error.code}`, values) ?? tryT(`web.error.code.${error.code}`, values);

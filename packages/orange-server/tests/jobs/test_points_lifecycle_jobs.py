@@ -115,3 +115,28 @@ async def test_rescore_dry_run_then_job(demo_server: Any) -> None:
 
 def _rescore_jobs(server: Any, ws: str) -> list[Any]:
     return [j for j in server.ows(ws).jobs.list() if getattr(j.kind, "value", j.kind) == "rescore"]
+
+
+def test_rescore_estimate_with_an_unrouted_role_is_unknown_not_an_error() -> None:
+    """A routing problem only makes the estimate unknown: here the judge panel resolves but the
+    ``novelty_critic`` role is unset (the catalog price runs later, inside ``estimate_rescore``)."""
+    from types import SimpleNamespace
+
+    from orange_core.models.errors import RoleUnset
+    from orange_server.routes.jobs import _rescore_estimate
+
+    class _Services:
+        catalog = SimpleNamespace(estimate_usd=lambda ref, input_tokens, output_tokens: 0.01)
+
+        def judge_panel(self) -> list[str]:
+            return ["openai:gpt-5", "anthropic:claude", "deepseek:v3"]
+
+        def route(self, role: str) -> Any:
+            raise RoleUnset(f"no model for {role}")
+
+    budget = SimpleNamespace(charges=lambda: [], to_currency=lambda usd: usd * 7, currency="CNY")
+    ow = SimpleNamespace(services=_Services(), budget=budget)
+    estimate = _rescore_estimate(None, ow, 2)
+    assert estimate["amount"] is None and estimate["per_point"] is None
+    assert estimate["basis"] == {"judge": "catalog", "novelty_critic": "unknown"}
+    assert estimate["points"] == 2 and estimate["judges"] == 3 and estimate["currency"] == "CNY"

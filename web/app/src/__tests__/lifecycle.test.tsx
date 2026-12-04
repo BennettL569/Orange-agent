@@ -50,6 +50,26 @@ describe('work-stage actions (plan §5.2)', () => {
     });
   });
 
+  it('asks before marking a point completed (it never returns to a work stage)', async () => {
+    const { user, backend } = renderApp(wsPath('/points/P0006'));
+    await screen.findByRole('heading', { level: 1 });
+    await user.click(screen.getByRole('button', { name: /Start working on P0006/ }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/points\/P0006\/start_work$/)).toHaveLength(1));
+
+    await user.click(await screen.findByRole('button', { name: /Mark P0006 completed/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Mark P0006 as completed' });
+    expect(within(dialog).getByText(/cannot go back/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requestsTo(backend, 'POST', /\/points\/P0006\/complete$/)).toHaveLength(0);
+
+    await user.click(screen.getByRole('button', { name: /Mark P0006 completed/ }));
+    const again = await screen.findByRole('dialog', { name: 'Mark P0006 as completed' });
+    expect(requestsTo(backend, 'POST', /\/points\/P0006\/complete$/)).toHaveLength(0);
+    await user.click(within(again).getByRole('button', { name: 'Mark completed' }));
+    await waitFor(() => expect(requestsTo(backend, 'POST', /\/points\/P0006\/complete$/)).toHaveLength(1));
+  });
+
   it('deletes an archived point only after the id is typed, then leaves the page', async () => {
     const { user, backend, router } = renderApp(wsPath('/points/P0008'));
     await screen.findByRole('heading', { level: 1 });

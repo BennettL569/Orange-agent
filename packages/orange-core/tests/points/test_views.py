@@ -284,6 +284,38 @@ def test_subscribe_views_keeps_files_current(svc: PointService, workspace: Works
         unsubscribe()
 
 
+def test_unsubscribe_views_drops_the_composites_resolver(tmp_path: Path, orange_home: Path) -> None:
+    """The resolver (a bound ``PointService.composites``) holds the workspace: the unsubscribe function
+    removes it, so a closed workspace is not kept alive by the module-level registry."""
+    import gc
+    import weakref
+
+    from orange_core.points import views
+    from orange_core.workspace import init_workspace
+
+    ws = init_workspace(tmp_path / "other", name="Other workspace", git=False, strict_reducers=True)
+    unsubscribe = subscribe_views(ws, composites=PointService(ws).composites)
+    assert ws in views._COMPOSITES
+    unsubscribe()
+    assert ws not in views._COMPOSITES
+
+    # an older subscription's unsubscribe leaves a resolver registered after it alone
+    old = subscribe_views(ws, composites=PointService(ws).composites)
+    newer = PointService(ws).composites
+    views.set_composites_resolver(ws, newer)
+    old()
+    assert views._COMPOSITES.get(ws) is newer
+    views.set_composites_resolver(ws, None)
+
+    unsubscribe = subscribe_views(ws, composites=PointService(ws).composites)
+    unsubscribe()
+    ws.close()
+    ref = weakref.ref(ws)
+    del ws, unsubscribe, old, newer
+    gc.collect()
+    assert ref() is None  # nothing keeps the closed workspace alive
+
+
 # --- sync -------------------------------------------------------------------------------------
 
 

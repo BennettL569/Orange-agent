@@ -42,6 +42,5 @@
   "errors.cli.paper.outline.one_action": "--confirm 和 --revise 只能二选一。",
   "errors.cli.paper.outline.note_required": "--revise 需要附上说明，写明要改什么。",
   "errors.cli.budget.job_or_point": "--job 和 --point 只能给一个。",
-  "errors.cli.point.nothing_to_rescore": "没有需要重新评分的研究点：只有用旧版评分规则评过分、未归档、也不在验证中的研究点才能重新评分。",
   "errors.cli.point.review_note_required": "请用 --note 写一句理由，说明为什么确定这个分数。"
 }

@@ -33,6 +33,9 @@ describe('useErrorText', () => {
             new ApiError(0, 'network', 'Failed to fetch'),
             new ApiError(409, 'question.not_open', 'x'),
             new ApiError(422, 'papers.file_link', 'x', { file: 'sections/method.tex', reason: 'link', paper: 'W0001' }),
+            // a score review refusal says why (details.reason), not only "cannot be reviewed"
+            new ApiError(409, 'point.score_review_refused', 'x', { reason: 'legacy_scores' }),
+            new ApiError(409, 'point.score_review_refused', 'x', { reason: 'no_such_reason' }),
           ]}
         />
       </I18nProvider>,
@@ -47,5 +50,7 @@ describe('useErrorText', () => {
     expect(screen.getByTestId('e7').textContent).toBe('This question was already answered or cancelled.');
     // a link in the paper folder is named as such, not "not a section" or "no outline is waiting"
     expect(screen.getByTestId('e8').textContent).toMatch(/^sections\/method\.tex is a link, or lies outside the paper folder\./);
+    expect(screen.getByTestId('e9').textContent).toBe('The scores use an older rubric: re-score the point first.');
+    expect(screen.getByTestId('e10').textContent).toBe('This score cannot be reviewed.');
   });
 });

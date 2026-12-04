@@ -24,7 +24,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
@@ -116,6 +116,7 @@ __all__ = [
     "explore_pipeline",
     "idea_fields",
     "idea_vocabulary",
+    "lookup_failed",
     "n_anchors",
     "new_works",
     "novelty_lookup",
@@ -1036,9 +1037,27 @@ async def _card_literature(
                 "queries": list(found.sent.values()),
                 "errors": dict(found.errors),
                 "citation_lookups": list(found.citation_lookups),
+                "answered": found.answered,
             }
     await _record_literature_use(s, calls, usage)
     return result
+
+
+def lookup_failed(lit: Mapping[str, Any]) -> bool:
+    """True when a recorded literature lookup (the result of :func:`_card_literature`) got no answer at
+    all: the lookup itself failed (``errors["*"]``), or no work came back and no search was answered
+    while some failed (every source of every query failed: offline, rate-limited, blocked). A lookup
+    where at least one search was answered, even with no works, is a valid check. A result recorded
+    before ``answered`` existed counts as failed when it has no works and some error."""
+    errors = lit.get("errors") or {}
+    if errors.get("*"):
+        return True
+    if lit.get("works"):
+        return False
+    answered = lit.get("answered")
+    if answered is None:
+        return bool(errors)
+    return int(answered) == 0 and bool(errors)
 
 
 async def _scan_literature(
@@ -3188,7 +3207,7 @@ async def _watch_point(run: _Run, item: dict[str, Any], tag: str) -> str:
         _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", "literature_watch", pid),
     )
-    if (lit.get("errors") or {}).get("*"):
+    if lookup_failed(lit):
         return "error"  # no answer from the literature services: checked next time
     fresh = new_works(lit["works"], item.get("known") or [], item.get("since_year"))
     payload: dict[str, Any] = {"new_keys": [w["key"] for w in fresh], "collided": False}

@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from orange_core.config import VenueTarget
+from orange_core.config import LiteratureSection, VenueTarget
 from orange_core.errors import BudgetExceeded
 from orange_core.events import Actor
 from orange_core.explore.contracts import RescoreParams, VerifyParams
@@ -17,6 +17,7 @@ from orange_core.explore.pipelines import (
     _literature_watch,
     _Run,
     _watch_point,
+    lookup_failed,
     new_works,
     point_budget_exhausted,
     rescore_pipeline,
@@ -27,7 +28,10 @@ from orange_core.explore.rescore import estimate_rescore, median_charge, rescore
 from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobState
 from orange_core.literature import Work
+from orange_core.literature.errors import SourceUnavailable
+from orange_core.literature.http import SERVICES
 from orange_core.literature.model import WorkIds
+from orange_core.literature.testing import FakeLiteratureService
 from orange_core.points import Action, PointStatus
 from orange_core.points.scoring import RUBRIC_VERSION
 from orange_core.shared_types import Dimension, EvidenceType
@@ -351,3 +355,64 @@ async def test_literature_watch_point_budget_skips_only_that_point(workspace: Wo
     assert "new_literature" in s.points.get(rich).flags.stale_reasons
 
 
+def test_lookup_failed_needs_an_answer_to_count_as_a_check() -> None:
+    down = "literature.source_unavailable"
+    assert lookup_failed({"works": [], "errors": {"*": down}})  # the lookup itself failed
+    # every search that was tried failed (each query's error is kept under the query)
+    assert lookup_failed({"works": [], "errors": {"kelp radar": down, "kelp canopy": down}, "answered": 0})
+    # one search was answered (with nothing): a valid check, even if others failed
+    assert not lookup_failed({"works": [], "errors": {"kelp radar": down}, "answered": 1})
+    assert not lookup_failed({"works": [], "errors": {}, "answered": 3})
+    assert not lookup_failed({"works": [{"key": "doi:10.1/x"}], "errors": {"kelp radar": down}, "answered": 1})
+    assert not lookup_failed({"works": [], "errors": {}, "answered": 0})  # nothing was sent at all
+    # recorded before the answered count existed: no works and an error is a failure
+    assert lookup_failed({"works": [], "errors": {"kelp radar": down}})
+    assert not lookup_failed({"works": [], "errors": {}})
+
+
+async def test_literature_watch_without_any_answer_is_not_a_check(workspace: Workspace) -> None:
+    """OpenAlex and the other sources cannot be reached: every query fails, no work comes back. The
+    point is not recorded as checked (it is looked at again next time), and nothing is flagged."""
+    calls: list[str] = []
+    down = FakeLiteratureService(
+        [_fresh_work()],
+        LiteratureSection(external_search="keywords_only"),
+        failures={name: SourceUnavailable(f"{name} cannot be reached") for name in SERVICES},
+    )
+    s = _services(workspace, runtime=FakeRuntime(default=_screening(calls)), literature=down)
+    pid = _verified(s)
+    assert await _watch_point(_watch_run(s), {"id": pid, "since_year": 2025, "known": []}, f"watch:0:{pid}") == "error"
+    later = datetime.now(UTC) + timedelta(days=60)
+    await _literature_watch(_watch_run(s, watch_points=3, watch_days=30, start_round=1), later)
+    point = s.points.get(pid)
+    assert point.literature_checked_at is None and not point.flags.stale
+    assert calls == []
+    assert not [e for e in workspace.events.iter_events(0) if e.type == "point.literature_checked"]
+    # still due at the next exploration
+    picked = watch_candidates(s.points.all(), later, limit=3, days=30)
+    assert [p["id"] for p in picked] == [pid]
+
+
+class _FirstSearchFails(FakeLiteratureService):
+    """The first search fails at every source; the later ones are answered."""
+
+    def __init__(self, works: list[Work]) -> None:
+        super().__init__(works, LiteratureSection(external_search="keywords_only"))
+        self.searches = 0
+
+    async def search(self, query: str, **kwargs: Any) -> Any:  # type: ignore[override]
+        self.searches += 1
+        if self.searches == 1:
+            raise SourceUnavailable("every source failed", details={"outgoing_query": self.outgoing_query(query)})
+        return await super().search(query, **kwargs)
+
+
+async def test_literature_watch_partial_failure_is_still_a_check(workspace: Workspace) -> None:
+    calls: list[str] = []
+    flaky = _FirstSearchFails([])
+    s = _services(workspace, runtime=FakeRuntime(default=_screening(calls)), literature=flaky)
+    pid = _verified(s)
+    assert await _watch_point(_watch_run(s), {"id": pid, "since_year": 2025, "known": []}, f"watch:0:{pid}") == "clear"
+    assert flaky.searches > 1 and calls == []
+    point = s.points.get(pid)
+    assert point.literature_checked_at is not None and not point.flags.stale

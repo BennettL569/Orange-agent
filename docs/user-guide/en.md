@@ -541,12 +541,14 @@ orange point purge P0009                       # archived points only; asks firs
 ```
 
 The stages are planning, experimenting, analyzing, writing and reviewing. The board shows the stage
-on each card in progress, and the point page has the same buttons. `purge` deletes an archived point
+on each card in progress, and the point page has the same buttons (**Mark completed** asks first, as
+the CLI does: a completed point can be archived but never returns to a work stage). `purge` deletes an archived point
 for good: its folder and its row disappear, but the event log keeps its history. It cannot be
 undone, so it always asks (`--yes` skips the question).
 
 **Disputed scores.** When the judges' scores for one dimension are more than 1 point apart, the
-dimension is marked "± judges disagree" and the point is not ranked on it until you settle it:
+dimension is marked "± judges disagree" and the point cannot be recommended until you settle it
+(it is still ranked by the judges' mean):
 
 ```sh
 orange point review-score P0007 C --note "the metric is defined in the appendix"           # keep the mean
@@ -618,7 +620,10 @@ When the money runs out the job pauses (reason: budget); add budget and resume i
 Each verification of a point also has its own limit, `budget.per_point_verify` (default 10). When
 a point reaches it, only that point pauses (the board shows ‖ and the point page says why); the
 job goes on with the others. `orange budget raise <amount> --point P0012` lifts the pause, and the
-next verification takes the point again (`orange point verify P0012` starts one at once).
+next verification takes the point again (`orange point verify P0012` starts one at once). Changing
+`budget.per_point_verify` itself (in `orange.toml` or the web Settings) does not lift a pause: it is
+the default for every point, and since the judges score against it, points with a verification
+result are marked stale.
 
 If Orange is killed in the middle of a model call (`kill -9`, a crash of the process), the provider
 usually still bills that request. When the job recovers it makes the call again, and both are

@@ -472,6 +472,9 @@ class NoveltyCandidates(BaseModel):
     """The any-term queries that were sent (``match="any"``)."""
     citation_lookups: list[str] = Field(default_factory=list)
     """Citation-graph lookups as sent (``openalex:<what>``, identifiers only)."""
+    answered: int = 0
+    """Searches of the call that at least one source answered (with works or with none): ``0`` with
+    ``errors`` set means no search got an answer (every source failed, or every query was refused)."""
 
 
 def _keyword_sources(service: Any, sources: Sequence[str] | None) -> list[str] | None:
@@ -608,6 +611,7 @@ async def cheap_novelty_candidates(
             return None
         if match != "semantic":
             spend(names)
+        result.answered += 1
         note_sent(res.outgoing_query, label, match, retry)
         ranks: Mapping[str, Mapping[str, int]] = getattr(res, "ranks", None) or {}
         take(

@@ -212,6 +212,9 @@ def test_point_review_score_input_checks(server: FakeServer) -> None:
     result = run_cli(["point", "review-score", "6", "S", "--note", "x"])
     assert result.exit_code == 1
     assert t("errors.point.score_review_refused", "en") in result.output
+    # the stable reason code is worded (not shown raw), and the server's English message is not repeated
+    assert t("points.score_review_error.not_flagged", "en") in " ".join(result.output.split())
+    assert "not_flagged" not in result.output and "not flagged" not in result.output
 
 
 # --- re-scoring ------------------------------------------------------------------------------------------

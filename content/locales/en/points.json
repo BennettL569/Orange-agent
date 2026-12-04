@@ -274,10 +274,7 @@
   "points.view.not_assessed": "not assessed",
   "points.view.reviewed_by_you": "reviewed by you",
   "points.view.human_review_line": "Reviewed by you on {date}: {previous} → {value}. {note}",
-  "points.pause_reason.budget": "its point budget is used up",
   "points.score_review_error.not_scored": "This dimension has no score yet.",
   "points.score_review_error.legacy_scores": "The scores use an older rubric: re-score the point first.",
-  "points.score_review_error.not_flagged": "The judges agree on this score; only scores flagged “needs human review” are reviewed.",
-  "points.transition_reason.verify_mode_auto_started": "Verification started automatically (verify_mode = auto)",
-  "points.literature_watch.collided": "A newly published paper may collide with this point: {work}"
+  "points.score_review_error.not_flagged": "The judges agree on this score; only scores flagged “needs human review” are reviewed."
 }

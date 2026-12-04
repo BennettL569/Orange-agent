@@ -57,8 +57,10 @@ Each round `r`:
    `novelty_critic/screen` call. A collision records `point.literature_checked {new_keys,
    collided: true, work}` (work = the key), flags the point `stale` (`new_literature`) and adds a
    `literature_collision` finding naming the paper; otherwise the check date moves on. The point's
-   own budget running out or a literature / model failure skips that point; a job or project budget
-   pauses the job.
+   own budget running out or a literature / model failure skips that point without recording a check
+   (it stays due); a lookup counts as failed when no work came back and no search was answered
+   (`lookup_failed`: every source of every query failed — offline, rate-limited, blocked), while one
+   answered search, even an empty one, is a valid check. A job or project budget pauses the job.
 1. `ctx.checkpoint()`; stop checks (code): time window (`ctx.now()` vs start + hours), budget
    (`BudgetService.check`), `max_rounds`, `idle_rounds >= idle_rounds_stop`. Round verdict follows
    the /goal contract: `done | continue | blocked | paused | wait` (blocked = waiting on a

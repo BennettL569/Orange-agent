@@ -16,14 +16,15 @@ type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinn
 };
 
 /** Actions that open a dialog first instead of running at once. */
-const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_stage', 'purge']);
+const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_stage', 'complete', 'purge']);
 
 /**
  * Point action buttons → `POST /workspaces/{ws}/points/{pid}/{action}` with the point's `revision`.
  * - a stale revision (409 `conflict`) says "changed elsewhere" and offers a refresh;
  * - any other refusal (409 `point.invalid_transition` …) shows the real reason;
  * - `select` first asks the user to confirm the direction and pick the primary target (plan §5.2);
- * - `advance_stage` asks for the stage (going back needs a reason), `purge` for the point id.
+ * - `advance_stage` asks for the stage (going back needs a reason), `complete` for a confirmation
+ *   (completed is final: the point cannot return to a work stage), `purge` for the point id.
  */
 export function PointActions({
   ws,
@@ -141,6 +142,9 @@ export function PointActions({
           onClose={() => setDialog(null)}
           onConfirm={(stage, reason) => run('advance_stage', reason ? { stage, reason } : { stage })}
         />
+      )}
+      {dialog === 'complete' && (
+        <CompleteDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('complete')} />
       )}
       {dialog === 'purge' && (
         <PurgeDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('purge', { confirm: true })} />
@@ -316,6 +320,30 @@ export function StageDialog({
           />
         </div>
       </form>
+    </Dialog>
+  );
+}
+
+/** in_progress → completed asks first, like `orange point complete`: a completed point never returns to a work stage. */
+export function CompleteDialog({ point, busy, onClose, onConfirm }: { point: ActionPoint; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  const { t } = useT();
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.points.complete.title', { id: point.id })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={onConfirm}>
+            {t('web.points.complete.submit')}
+          </button>
+        </>
+      }
+    >
+      <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>{t('web.points.complete.body', { id: point.id, title: point.title })}</p>
     </Dialog>
   );
 }

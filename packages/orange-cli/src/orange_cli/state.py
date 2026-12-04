@@ -384,6 +384,11 @@ def _scalar_args(details: dict[str, Any]) -> dict[str, Any]:
 #: Errors whose English detail names the offending value and what is allowed (a Pydantic message
 #: such as "explore.max_rounds: Input should be >= 1"): it is shown in every language.
 _DETAIL_CODES = frozenset({"validation_failed", "config.invalid", "config.parse_error"})
+#: Error codes whose ``details.reason`` is a stable code, worded by ``<prefix>.<reason>``.
+_REASON_TEXTS: dict[str, str] = {
+    "point.invalid_transition": "points.transition_error",
+    "point.score_review_refused": "points.score_review_error",
+}
 
 
 def _is_untranslated(code: str, message: str) -> bool:
@@ -445,6 +450,16 @@ def fail(
             soft_wrap=True,
         )
         transition = code == "point.invalid_transition"
+        reason = details.get("reason")
+        if transition and reason == "not_allowed":
+            reason = None  # the generic reason only repeats the message
+        prefix = _REASON_TEXTS.get(code)
+        if prefix and isinstance(reason, str) and reason:
+            worded = label(f"{prefix}.{reason}", "")
+            if worded:
+                reason = worded
+                if not transition:
+                    show_message = False  # the worded reason says what the server's message says
         point_status = details.get("status") if transition else None
         if isinstance(point_status, str) and point_status:
             # the localized status says what the server's English message ("action 'request_verify' is
@@ -472,20 +487,14 @@ def fail(
                         highlight=False,
                         soft_wrap=True,
                     )
-        reason = details.get("reason")
-        if transition and reason == "not_allowed":
-            reason = None  # the generic reason only repeats the message
-        if isinstance(reason, str) and reason:
-            if transition:  # a stable code (points.transition_error.<reason>)
-                reason = label(f"points.transition_error.{reason}", reason)
-            if reason != text:
-                state.err.print(
-                    f"  {msg('cli.error.reason', reason=reason)}",
-                    style="dim",
-                    markup=False,
-                    highlight=False,
-                    soft_wrap=True,
-                )
+        if isinstance(reason, str) and reason and reason != text:
+            state.err.print(
+                f"  {msg('cli.error.reason', reason=reason)}",
+                style="dim",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
         hint_key = f"cli.hint.{code}"
         hint = t(hint_key, **_scalar_args(details))
         if hint != hint_key:

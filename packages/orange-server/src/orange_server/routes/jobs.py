@@ -202,8 +202,12 @@ def _rescore_estimate(state: Any, ow: Any, n_points: int) -> dict[str, Any]:
         def catalog_price(role: str, tokens_in: int, tokens_out: int) -> float | None:
             if catalog is None:
                 return None
-            refs = services.judge_panel() if role == "judge" else [services.route(role).require_primary()]
-            prices = [catalog.estimate_usd(ref, input_tokens=tokens_in, output_tokens=tokens_out) for ref in refs]
+            try:  # runs later, inside estimate_rescore: an unrouted role leaves only that price unknown
+                refs = services.judge_panel() if role == "judge" else [services.route(role).require_primary()]
+                prices = [catalog.estimate_usd(ref, input_tokens=tokens_in, output_tokens=tokens_out) for ref in refs]
+            except Exception as exc:
+                log.info("rescore estimate: no catalog price for %s: %s", role, redact(str(exc))[:200])
+                return None
             known = [p for p in prices if p is not None]
             return sum(known) / len(known) if known and len(known) == len(prices) else None
     except Exception as exc:  # no engine / no routing: the ledger alone, or unknown

@@ -234,7 +234,7 @@ export interface PointFlags {
   open_blocking_questions?: string[];
   /** Codes (`points.stale_reason.<code>`) or free text. */
   stale_reasons?: string[];
-  /** Why the point is paused: `budget` (its point budget is used up; `points.pause_reason.budget`) or free text. */
+  /** Why the point is paused: `budget` (its point budget is used up; `web.point.paused_budget` explains how to continue) or free text. */
   paused_reason?: string | null;
 }
 
