@@ -181,12 +181,14 @@ def build_charge(
     prompt_ref: str | None,
     trace_id: str | None = None,
     duration_s: float | None = None,
+    context: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     cached: bool = False,
     conversation_id: str | None = None,
 ) -> ChargeData:
     """The ``budget.charged`` payload of one finished model call: the model pinned to its exact
-    snapshot, priced by the runtime or the catalog, with its call parameters. Shared by
+    snapshot, priced by the runtime or the catalog, with its call parameters and the provenance of the
+    briefing and skills added to its instructions (``context``). Shared by
     :class:`MeteredRuntime` and the chat's :class:`~orange_core.budget.meter.RequestMeter`."""
     cost, estimated = price_usage(served, usage, catalog)
     pin = pin_model(catalog, served)
@@ -215,6 +217,7 @@ def build_charge(
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_tokens=usage.cache_write_tokens,
         duration_s=duration_s,
+        context=context,
         params=params,
         cached=cached,
         conversation_id=conversation_id,
