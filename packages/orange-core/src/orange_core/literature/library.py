@@ -97,6 +97,7 @@ _CSL_TYPES: dict[WorkType, str] = {
     WorkType.BOOK_CHAPTER: "chapter",
     WorkType.DISSERTATION: "thesis",
     WorkType.DATASET: "dataset",
+    WorkType.SOFTWARE: "software",
     WorkType.REPORT: "report",
     WorkType.REVIEW: "review",
     WorkType.OTHER: "document",
@@ -119,6 +120,7 @@ _BIB_TYPES: dict[WorkType, tuple[str, str]] = {
     WorkType.BOOK_CHAPTER: ("incollection", "booktitle"),
     WorkType.DISSERTATION: ("phdthesis", "school"),
     WorkType.DATASET: ("misc", "howpublished"),
+    WorkType.SOFTWARE: ("misc", "howpublished"),
     WorkType.REPORT: ("techreport", "institution"),
     WorkType.OTHER: ("misc", "howpublished"),
 }
@@ -236,6 +238,8 @@ def work_to_csl(work: Work, citekey: str) -> dict[str, Any]:
         item["number"] = f"arXiv:{work.ids.arxiv}"
     if work.ids.doi:
         item["DOI"] = work.ids.doi
+    if work.ids.pmid:
+        item["PMID"] = work.ids.pmid
     if work.url:
         item["URL"] = work.url
     if work.abstract:
@@ -264,7 +268,13 @@ def csl_to_work(item: dict[str, Any]) -> Work | None:
     """Rebuild a :class:`Work` from a CSL item (``None`` when it carries no identifier)."""
     meta = _orange(item)
     raw_ids = meta.get("ids") if isinstance(meta.get("ids"), dict) else {}
-    ids = WorkIds(**{**raw_ids, "doi": raw_ids.get("doi") or item.get("DOI")})
+    ids = WorkIds(
+        **{
+            **raw_ids,
+            "doi": raw_ids.get("doi") or item.get("DOI"),
+            "pmid": raw_ids.get("pmid") or (str(item["PMID"]) if item.get("PMID") else None),
+        }
+    )
     if ids.key() is None:
         for candidate in (item.get("URL"), item.get("number")):
             parsed = parse_identifier(str(candidate)) if candidate else None

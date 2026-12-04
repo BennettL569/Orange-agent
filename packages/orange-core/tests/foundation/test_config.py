@@ -46,7 +46,8 @@ def test_project_defaults():
     assert (b.currency, b.usd_to_cny, b.project_limit) == ("CNY", 7.2, None)
     assert (b.explore_window, b.per_point_verify, b.contract_approval_over) == (50.0, 10.0, 20.0)
     assert (cfg.mve.wall_clock_hours, cfg.mve.gpu_hours, cfg.mve.llm_cost_per_point) == (2, 1, 10.0)
-    assert cfg.literature.sources == ["openalex", "crossref", "arxiv", "dblp"]
+    assert cfg.literature.sources == ["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc"]
+    assert cfg.literature.doi_cross_check is True
     assert cfg.literature.mailto is None
     assert cfg.literature.external_search == "keywords_only"
     assert cfg.privacy.local_models_only is False

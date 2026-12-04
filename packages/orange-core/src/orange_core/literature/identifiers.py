@@ -5,9 +5,12 @@ Canonical keys (see :class:`orange_core.shared_types.WorkRef`) look like ``<sche
 * ``doi:<lower-cased DOI>`` — e.g. ``doi:10.1016/s0140-6736(97)11096-0``;
 * ``arxiv:<id without version>`` — e.g. ``arxiv:1706.03762``, ``arxiv:hep-th/9711200``;
 * ``openalex:<W id>`` — e.g. ``openalex:W2626778328``;
-* ``dblp:<record key>`` — e.g. ``dblp:conf/nips/VaswaniSPUJGKP17``.
+* ``dblp:<record key>`` — e.g. ``dblp:conf/nips/VaswaniSPUJGKP17``;
+* ``pmid:<PubMed id>`` — e.g. ``pmid:32015507`` (Europe PMC / PubMed records without a DOI);
+* ``openreview:<forum id>`` — e.g. ``openreview:gbxhesw4UH`` (OpenReview submissions without a DOI).
 
-Precedence when a work has several identifiers: DOI > arXiv > OpenAlex > dblp. One exception: the
+Precedence when a work has several identifiers: DOI > arXiv > OpenAlex > dblp > PMID > OpenReview. A bare
+number is never taken for a PMID (``pmid:`` keys and PubMed / Europe PMC URLs are). One exception: the
 DataCite DOI that arXiv mints for every preprint (``10.48550/arXiv.<id>``) is an *alias* of the arXiv
 id, so it canonicalises to ``arxiv:<id>``. Otherwise the same preprint would get ``doi:`` from
 OpenAlex and ``arxiv:`` from the arXiv API.
@@ -28,12 +31,15 @@ __all__ = [
     "arxiv_id_from_doi",
     "canonical_key",
     "is_arxiv_doi",
+    "is_openreview_url",
     "make_key",
     "normalize_arxiv_id",
     "normalize_dblp_key",
     "normalize_doi",
     "normalize_openalex_id",
+    "normalize_openreview_id",
     "normalize_orcid",
+    "normalize_pmid",
     "parse_identifier",
     "parse_key",
     "split_arxiv_version",
@@ -47,6 +53,8 @@ class KeyScheme(StrEnum):
     ARXIV = "arxiv"
     OPENALEX = "openalex"
     DBLP = "dblp"
+    PMID = "pmid"
+    OPENREVIEW = "openreview"
 
 
 # --- DOI ------------------------------------------------------------------------------------
@@ -182,6 +190,47 @@ def normalize_dblp_key(value: str | None) -> str | None:
     return text if _DBLP_KEY_RE.match(text) else None
 
 
+# --- PubMed / OpenReview ---------------------------------------------------------------------
+
+_PMID_RE = re.compile(r"^[1-9]\d{0,8}$")
+_PMID_PREFIX_RE = re.compile(
+    r"^(?:pmid\s*:?\s*|(?:https?://)?(?:www\.)?(?:pubmed\.ncbi\.nlm\.nih\.gov/|ncbi\.nlm\.nih\.gov/pubmed/"
+    r"|europepmc\.org/(?:article|abstract)/med/))",
+    re.IGNORECASE,
+)
+
+
+def normalize_pmid(value: str | None) -> str | None:
+    """PubMed id (digits, no leading zero) from ``PMID: 123``, ``pmid:123``, a PubMed or Europe PMC
+    (``/article/MED/<id>``) URL, or the bare digits; ``None`` otherwise."""
+    if not value:
+        return None
+    text = _PMID_PREFIX_RE.sub("", value.strip()).strip().rstrip("/").split("?", 1)[0].split("#", 1)[0]
+    return text if _PMID_RE.match(text) else None
+
+
+_OPENREVIEW_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{5,32}$")
+_OPENREVIEW_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?openreview\.net/(?:forum|pdf|attachment)\?(?:.*&)?id=([^&#\s]+)", re.IGNORECASE
+)
+
+
+def normalize_openreview_id(value: str | None) -> str | None:
+    """OpenReview forum id (``gbxhesw4UH``) from the id or an ``openreview.net/forum?id=…`` /
+    ``/pdf?id=…`` URL; ``None`` otherwise. Ids are case-sensitive."""
+    if not value:
+        return None
+    text = value.strip()
+    m = _OPENREVIEW_URL_RE.match(text)
+    if m:
+        text = unquote(m.group(1))
+    return text if _OPENREVIEW_ID_RE.match(text) else None
+
+
+def is_openreview_url(value: str | None) -> bool:
+    return bool(value) and _OPENREVIEW_URL_RE.match(value.strip()) is not None  # type: ignore[union-attr]
+
+
 _ORCID_RE = re.compile(r"(\d{4}-\d{4}-\d{4}-\d{3}[\dX])$", re.IGNORECASE)
 
 
@@ -219,13 +268,24 @@ def _normalize(scheme: KeyScheme, value: str) -> str | None:
         return normalize_arxiv_id(value)
     if scheme is KeyScheme.OPENALEX:
         return normalize_openalex_id(value)
+    if scheme is KeyScheme.PMID:
+        return normalize_pmid(value)
+    if scheme is KeyScheme.OPENREVIEW:
+        return normalize_openreview_id(value)
     return normalize_dblp_key(value)
 
 
 def canonical_key(
-    *, doi: str | None = None, arxiv: str | None = None, openalex: str | None = None, dblp: str | None = None
+    *,
+    doi: str | None = None,
+    arxiv: str | None = None,
+    openalex: str | None = None,
+    dblp: str | None = None,
+    pmid: str | None = None,
+    openreview: str | None = None,
 ) -> str | None:
-    """Canonical key by precedence DOI > arXiv > OpenAlex > dblp (arXiv DataCite DOIs count as arXiv)."""
+    """Canonical key by precedence DOI > arXiv > OpenAlex > dblp > PMID > OpenReview (arXiv DataCite DOIs
+    count as arXiv)."""
     ndoi = normalize_doi(doi)
     narxiv = normalize_arxiv_id(arxiv) or arxiv_id_from_doi(ndoi)
     if ndoi and not is_arxiv_doi(ndoi):
@@ -236,6 +296,10 @@ def canonical_key(
         return f"openalex:{nid}"
     if nkey := normalize_dblp_key(dblp):
         return f"dblp:{nkey}"
+    if npmid := normalize_pmid(pmid):
+        return f"pmid:{npmid}"
+    if nor := normalize_openreview_id(openreview):
+        return f"openreview:{nor}"
     return None
 
 
@@ -259,7 +323,8 @@ def parse_key(key: str) -> tuple[KeyScheme, str]:
 def parse_identifier(text: str) -> tuple[KeyScheme, str] | None:
     """Detect what kind of identifier ``text`` is (key, URL or bare id); ``None`` if unrecognised.
 
-    Order: explicit ``scheme:`` keys, DOI (URLs and bare ``10.x/y``), arXiv, OpenAlex ``W`` ids, dblp keys.
+    Order: explicit ``scheme:`` keys, DOI (URLs and bare ``10.x/y``), arXiv, OpenAlex ``W`` ids, dblp keys,
+    PubMed / Europe PMC URLs and ``PMID: …``, OpenReview URLs. A bare number is not taken for a PMID.
     """
     value = text.strip()
     if not value:
@@ -277,9 +342,15 @@ def parse_identifier(text: str) -> tuple[KeyScheme, str] | None:
         return KeyScheme.ARXIV, arx
     if oa := normalize_openalex_id(value):
         return KeyScheme.OPENALEX, oa
+    if is_openreview_url(value):
+        if orid := normalize_openreview_id(value):
+            return KeyScheme.OPENREVIEW, orid
+        return None
     if "dblp" in value.lower() or value.split("/", 1)[0] in _DBLP_ROOTS:
         if key := normalize_dblp_key(value):
             return KeyScheme.DBLP, key
+    if not value.isdigit() and (pmid := normalize_pmid(value)):
+        return KeyScheme.PMID, pmid
     return None
 
 

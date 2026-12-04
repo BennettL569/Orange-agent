@@ -1,0 +1,66 @@
+{
+ "paperId": "a5de30adc5c22bc86e8cfabe7fbd07c052d196a8",
+ "externalIds": {
+  "PubMedCentral": "4221854",
+  "ArXiv": "1304.1068",
+  "MAG": "2159974629",
+  "DOI": "10.1038/nature12373",
+  "CorpusId": 4314121,
+  "PubMed": "23903748"
+ },
+ "url": "https://www.semanticscholar.org/paper/a5de30adc5c22bc86e8cfabe7fbd07c052d196a8",
+ "title": "Nanometer scale thermometry in a living cell",
+ "venue": "Nature",
+ "year": 2013,
+ "citationCount": 1850,
+ "openAccessPdf": {
+  "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC4221854/",
+  "status": "GREEN",
+  "license": null,
+  "disclaimer": "Notice: Paper or abstract available at https://arxiv.org/abs/1304.1068, which is subject to the license by the author or copyright owner provided with this content. Please go to the source to verify the license and copyright information for your use."
+ },
+ "publicationTypes": [
+  "JournalArticle"
+ ],
+ "publicationDate": "2013-04-03",
+ "journal": {
+  "name": "Nature",
+  "pages": "54 - 58",
+  "volume": "500"
+ },
+ "authors": [
+  {
+   "authorId": "4301543",
+   "name": "G. Kucsko"
+  },
+  {
+   "authorId": "47762783",
+   "name": "P. Maurer"
+  },
+  {
+   "authorId": "4138853",
+   "name": "N. Yao"
+  },
+  {
+   "authorId": "2068210745",
+   "name": "Michael Kubo"
+  },
+  {
+   "authorId": "2250179130",
+   "name": "H. Noh"
+  },
+  {
+   "authorId": "47472726",
+   "name": "Peggy Lo"
+  },
+  {
+   "authorId": "9236657",
+   "name": "Hongkun Park"
+  },
+  {
+   "authorId": "145572474",
+   "name": "M. Lukin"
+  }
+ ],
+ "abstract": "Sensitive probing of temperature variations on nanometre scales is an outstanding challenge in many areas of modern science and technology. In particular, a thermometer capable of subdegree temperature resolution over a large range of temperatures as well as integration within a living system could provide a powerful new tool in many areas of biological, physical and chemical research. Possibiliti"
+}

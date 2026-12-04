@@ -705,6 +705,14 @@ export const config: ProjectConfig = {
       { id: 'cas-q2', priority: 'fallback' },
     ],
   },
+  literature: {
+    sources: ['openalex', 'crossref', 'arxiv', 'dblp', 'openreview', 'europepmc'],
+    mailto: null,
+    external_search: 'keywords_only',
+    dblp_keyword_search: false,
+    doi_cross_check: true,
+    query_expansion: true,
+  },
 };
 
 export const venues: VenuesResponse = {
@@ -818,9 +826,72 @@ export const routing: ModelRouting = {
   providers,
 };
 
+/** One literature service as `GET /apis` lists it (status of 2026-11-27, 10:15 UTC). */
+function literatureApi(
+  kind: string,
+  label: string,
+  role: 'source' | 'helper',
+  interval: number,
+  extra: Partial<ApiInfo> = {},
+  status: Partial<NonNullable<ApiInfo['rate_limit']>> = {},
+): ApiInfo {
+  const requests = status.requests_today ?? 0;
+  return {
+    id: kind,
+    kind,
+    label,
+    role,
+    opt_in: false,
+    terms: null,
+    configured: false,
+    key_present: false,
+    mailto: null,
+    enabled: true,
+    ready: true,
+    accepts_key: false,
+    accepts_mailto: false,
+    usage_today: requests,
+    daily_limit: null,
+    credits: null,
+    ...extra,
+    rate_limit: {
+      service: kind,
+      state: requests > 0 ? 'ok' : 'idle',
+      requests_today: requests,
+      rate_limited_today: 0,
+      errors_today: 0,
+      interval_s: interval,
+      ...status,
+    },
+  };
+}
+
 export const apis: ApiInfo[] = [
-  { id: 'openalex', kind: 'openalex', label: 'OpenAlex', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true, usage_today: 312, daily_limit: 100000 },
-  { id: 'crossref', kind: 'crossref', label: 'Crossref', configured: true, key_present: false, mailto: 'me@example.edu', enabled: true },
+  literatureApi(
+    'openalex',
+    'OpenAlex',
+    'source',
+    0.15,
+    { configured: true, mailto: 'me@example.edu', accepts_key: true, key_optional: true, accepts_mailto: true, credits: { used: 1240, remaining: 98760, limit: 100000 } },
+    { requests_today: 312, credits_used: 1240, credits_remaining: 98760, credits_limit: 100000 },
+  ),
+  literatureApi('crossref', 'Crossref', 'source', 0.1, { configured: true, mailto: 'me@example.edu', accepts_mailto: true }, { requests_today: 61 }),
+  literatureApi('arxiv', 'arXiv', 'source', 3, {}, { requests_today: 58 }),
+  literatureApi('dblp', 'dblp', 'source', 1),
+  literatureApi(
+    'openreview',
+    'OpenReview',
+    'source',
+    3,
+    {},
+    { state: 'backing_off', requests_today: 14, rate_limited_today: 1, retry_after_s: 42, until: '2026-11-27T10:16:00Z', last_limited_at: '2026-11-27T10:15:18Z' },
+  ),
+  literatureApi('europepmc', 'Europe PMC (PubMed)', 'source', 0.5, {}, { requests_today: 9, remaining: 18, limit: 20, window_s: 60 }),
+  literatureApi('semantic_scholar', 'Semantic Scholar', 'source', 3, { opt_in: true, terms: 'non_commercial', enabled: false, ready: false, accepts_key: true, key_optional: true }, { state: 'off' }),
+  literatureApi('doi', 'doi.org (DOI registration agencies)', 'helper', 0.5, {}, { requests_today: 3 }),
+  literatureApi('datacite', 'DataCite', 'helper', 0.5),
+  literatureApi('opencitations', 'OpenCitations', 'helper', 1, { accepts_key: true, key_optional: true }),
+  literatureApi('unpaywall', 'Unpaywall', 'helper', 1, { ready: false, accepts_mailto: true, mailto_required: true, daily_limit: 100000 }),
 ];
 
 /** `GET /compute/backends`: this computer + one SSH GPU server (execution is planned, not built). */

@@ -267,3 +267,17 @@ def test_authors_compatible() -> None:
     assert authors_compatible(a, W(ids={"doi": "10.1000/c"}))  # no authors: nothing to compare
     assert authors_compatible(a, W(ids={"doi": "10.1000/d"}, authors=[{"family": "Parmar"}, {"family": "Shazeer"}]))
     assert not authors_compatible(a, W(ids={"doi": "10.1000/e"}, authors=[{"family": "Smith"}, {"family": "Jones"}]))
+
+
+
+def test_ids_conflict_of_pmids_and_openreview_ids() -> None:
+    a = W(ids={"pmid": "32015507"})
+    assert ids_conflict(a, W(ids={"pmid": "32015508"}))  # one record per PubMed article
+    assert not ids_conflict(a, W(ids={"pmid": "32015507", "doi": "10.1038/s41586-020-2012-7"}))
+    assert same_work(a, W(ids={"pmid": "32015507"}, title="Other spelling"))  # shared PMID
+    # different OpenReview forums: two works, unless one of them is a preprint record
+    paper = W(ids={"openreview": "gbxhesw4UH"}, type="conference-paper")
+    other = W(ids={"openreview": "wFILOtxmxU"}, type="conference-paper")
+    assert ids_conflict(paper, other)
+    preprint = W(ids={"openreview": "wFILOtxmxU", "arxiv": "1706.03762"}, type="preprint")
+    assert not ids_conflict(paper, preprint)

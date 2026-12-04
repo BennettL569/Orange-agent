@@ -41,7 +41,7 @@ from pydantic import BaseModel
 
 from orange_core.config import AppConfig, LiteratureSection, ModelsSection
 from orange_core.literature import LiteratureHttp, LiteratureService, Work, WorkIds
-from orange_core.literature.http import SERVICES, record_literature_call
+from orange_core.literature.http import CORE_SOURCES, record_literature_call
 from orange_core.literature.sources.base import SourceSearch
 from orange_core.literature.testing import CorpusSource, FakeLiteratureService
 from orange_core.runtime_api import AgentCall, AgentResult, NeedsInput, QuestionCategory
@@ -687,7 +687,7 @@ def demo_works() -> list[Work]:
         if not work.title or work.retracted or "retracted" in title_key or title_key in seen:
             continue
         seen.add(title_key)
-        out.append(work.model_copy(update={"sources_seen": list(SERVICES)}))
+        out.append(work.model_copy(update={"sources_seen": list(CORE_SOURCES)}))
     if not out:
         for arxiv_id, title, year, venue in _EMBEDDED:
             out.append(
@@ -696,7 +696,7 @@ def demo_works() -> list[Work]:
                     title=title,
                     year=year,
                     venue=venue,
-                    sources_seen=list(SERVICES),
+                    sources_seen=list(CORE_SOURCES),
                 )
             )
     return out
@@ -749,7 +749,9 @@ class _DemoCorpusSource(CorpusSource):
 class _DemoLiterature(FakeLiteratureService):
     def __init__(self, works: list[Work], *, latency_s: float = 0.0, trace: DemoTrace | None = None) -> None:
         self.works = list(works)
-        self.corpus_sources = {name: _DemoCorpusSource(name, self.works) for name in SERVICES}
+        self.registries = {}
+        self.unregistered = set()
+        self.corpus_sources = {name: _DemoCorpusSource(name, self.works) for name in CORE_SOURCES}
         for source in self.corpus_sources.values():
             source.latency_s = max(0.0, float(latency_s))
             source.trace = trace

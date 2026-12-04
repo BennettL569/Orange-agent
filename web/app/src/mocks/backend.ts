@@ -845,9 +845,18 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (path === '/apis' && method === 'GET') return json({ items: state.apis });
     if (path === '/apis' && method === 'POST') {
-      const b = body as { id: string; kind: string; api_key?: string; mailto?: string };
+      const b = body as { id: string; kind: string; api_key?: string; mailto?: string; enabled?: boolean };
       const existing = state.apis.find((a) => a.id === b.id);
-      const next = { ...(existing ?? { id: b.id, kind: b.kind, enabled: true, key_present: false }), configured: true, mailto: b.mailto ?? existing?.mailto ?? null, key_present: Boolean(b.api_key) || Boolean(existing?.key_present) };
+      const enabled = b.enabled ?? (existing?.configured ? existing.enabled : !existing?.opt_in);
+      const status = existing?.rate_limit;
+      const next = {
+        ...(existing ?? { id: b.id, kind: b.kind, enabled: true, key_present: false }),
+        configured: true,
+        enabled,
+        mailto: b.mailto ?? existing?.mailto ?? null,
+        key_present: Boolean(b.api_key) || Boolean(existing?.key_present),
+        rate_limit: status ? { ...status, state: enabled ? (status.state === 'off' ? ('idle' as const) : status.state) : ('off' as const) } : status,
+      };
       state.apis = [...state.apis.filter((a) => a.id !== b.id), next];
       return json(next);
     }

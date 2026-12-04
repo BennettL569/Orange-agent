@@ -175,7 +175,8 @@ TOOLS: tuple[ToolInfo, ...] = (
         "get_work",
         "literature",
         literature_tools.get_work,
-        "Look up one work by key, DOI, arXiv id, OpenAlex id or dblp key and return its details and abstract.",
+        "Look up one work by key, DOI, arXiv id, OpenAlex id, dblp key or PubMed id and return its details "
+        "and abstract.",
         needs=("literature",),
     ),
     # --- knowledge ----------------------------------------------------------------------------------

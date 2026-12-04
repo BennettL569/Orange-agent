@@ -162,3 +162,72 @@ async def test_outages_are_reported_not_raised(ctx: ToolContext) -> None:
     assert out["items"] == [] and out["error"] == "literature.source_unavailable"
     assert out["query_sent"] == keywords_only(IDEA) and "cannot be reached" in out["note"]
     assert work["found"] is False and work["error"] == "literature.source_unavailable"
+
+
+
+# --- PubMed ids and OpenReview ids (p07a) ---------------------------------------------------------
+
+EPMC_ARTICLE = "https://www.ebi.ac.uk/europepmc/webservices/rest/article/MED/32015507"
+ZHOU_DOI = "10.1038/s41586-020-2012-7"
+ZHOU_TITLE = "A pneumonia outbreak associated with a new coronavirus of probable bat origin"
+
+
+def epmc_article() -> dict[str, Any]:
+    """Europe PMC's ``/article/MED/<pmid>`` answer, trimmed (handmade after the recorded one)."""
+    return {
+        "hitCount": 1,
+        "result": {
+            "id": "32015507",
+            "source": "MED",
+            "pmid": "32015507",
+            "doi": ZHOU_DOI,
+            "title": ZHOU_TITLE + ".",
+            "pubYear": "2020",
+            "authorList": {"author": [{"lastName": "Zhou", "firstName": "Peng"}]},
+            "journalInfo": {"journal": {"title": "Nature"}},
+            "pubTypeList": {"pubType": ["Journal Article"]},
+        },
+    }
+
+
+def crossref_zhou() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "message-type": "work",
+        "message": {
+            "DOI": ZHOU_DOI,
+            "title": [ZHOU_TITLE],
+            "author": [{"family": "Zhou", "given": "Peng"}],
+            "issued": {"date-parts": [[2020]]},
+            "published": {"date-parts": [[2020]]},
+            "type": "journal-article",
+            "container-title": ["Nature"],
+        },
+    }
+
+
+def pubmed_literature(tmp_path: Path) -> LiteratureService:
+    from orange_core.config import LiteratureSection
+
+    section = LiteratureSection(sources=["crossref", "europepmc"])
+    return LiteratureService(make_test_http(tmp_path / "pubmed", max_retries=0), section)
+
+
+async def test_verify_reference_by_pmid_and_get_work_of_an_openreview_id(
+    services: ToolServices, tmp_path: Path
+) -> None:
+    ctx = tool_context(ToolServices.wrap(services, literature=pubmed_literature(tmp_path)))
+    with respx.mock() as router:
+        router.get(EPMC_ARTICLE).mock(return_value=httpx.Response(200, json=epmc_article()))
+        router.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
+            return_value=httpx.Response(200, json=crossref_zhou())
+        )
+        ok = await tools.verify_reference(ctx, pmid="32015507", title=ZHOU_TITLE, authors=["Zhou"], year=2020)
+        unsupported = await tools.get_work(ctx, "openreview:gbxhesw4UH")
+        uncheckable = await tools.verify_reference(ctx, openreview="gbxhesw4UH")
+    assert_json_safe(ok, tmp_path)
+    assert ok["verified"] and ok["method"] == "pmid" and ok["work"]["key"] == f"doi:{ZHOU_DOI}"
+    assert unsupported["found"] is False and unsupported["error"] == "literature.lookup_unsupported"
+    assert "title" in unsupported["note"]
+    assert not uncheckable["verified"]
+    assert [i["code"] for i in uncheckable["issues"]] == ["identifier_uncheckable"]

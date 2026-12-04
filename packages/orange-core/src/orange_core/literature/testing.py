@@ -25,7 +25,7 @@ from pathlib import Path
 from orange_core.config import LiteratureSection
 from orange_core.literature.errors import LiteratureError
 from orange_core.literature.http import (
-    SERVICES,
+    CORE_SOURCES,
     LiteratureHttp,
     OpenAlexUsageStore,
     RateLimiterRegistry,
@@ -35,6 +35,8 @@ from orange_core.literature.identifiers import KeyScheme
 from orange_core.literature.matching import CandidateCheck, check_candidate, title_similarity
 from orange_core.literature.model import Author, RetractionNotice, RetractionStatus, Work
 from orange_core.literature.service import (
+    DoiConfirmation,
+    DoiRegistration,
     LiteratureService,
     LiteratureSettings,
     SourceQuery,
@@ -42,6 +44,7 @@ from orange_core.literature.service import (
     VerificationMethod,
 )
 from orange_core.literature.sources.base import SourceSearch
+from orange_core.literature.usage import LiteratureUsageStore
 
 __all__ = ["CorpusSource", "FakeLiteratureService", "FakeTimer", "make_test_http"]
 
@@ -75,7 +78,8 @@ def make_test_http(
     max_retry_after: float = 60.0,
 ) -> LiteratureHttp:
     """A :class:`LiteratureHttp` with its own limiter registry (driven by ``timer``), instant sleeps,
-    a cache under ``tmp_path / "http"`` and a usage file under ``tmp_path``."""
+    a cache under ``tmp_path / "http"`` and usage files (OpenAlex credits, per-service usage) under
+    ``tmp_path``."""
     timer = timer or FakeTimer()
     return LiteratureHttp(
         mailto=mailto,
@@ -87,6 +91,7 @@ def make_test_http(
         max_retries=max_retries,
         max_retry_after=max_retry_after,
         usage_store=OpenAlexUsageStore(tmp_path / "openalex_usage.json"),
+        service_usage=LiteratureUsageStore(tmp_path / "literature_usage.json"),
     )
 
 
@@ -103,7 +108,7 @@ _TITLE_METHODS: dict[str, VerificationMethod] = {
 
 
 def _seen_by(work: Work) -> list[str]:
-    return [s for s in work.sources_seen if s in SERVICES] or ["openalex"]
+    return [s for s in work.sources_seen if s in CORE_SOURCES] or ["openalex"]
 
 
 class CorpusSource:
@@ -155,9 +160,13 @@ class CorpusSource:
                 scored.append((score, w.cited_by or 0, w))
         scored.sort(key=lambda s: (-s[0], -s[1]))
         works = [w for _, _, w in scored[:limit]]
-        return SourceSearch(source=self.name, works=works, query="fake-any:" + " ".join(terms), total=len(scored))
+        return SourceSearch(
+            source=self.name, works=works, query="fake-any:" + " ".join(terms), total=len(scored)
+        )
 
-    async def semantic_search(self, text: str, *, limit: int = 20, year_from: int | None = None) -> SourceSearch:
+    async def semantic_search(
+        self, text: str, *, limit: int = 20, year_from: int | None = None
+    ) -> SourceSearch:
         """A stand-in for OpenAlex's semantic search: works sharing any word of ``text`` (longer than
         three letters), most shared first. Recorded as ``semantic:<text>``."""
         self.queries.append("semantic:" + text)
@@ -192,7 +201,12 @@ class FakeLiteratureService(LiteratureService):
     and retraction status comes from ``Work.retracted`` (``None`` counts as checked and not
     retracted; failing both Crossref and OpenAlex makes it unknown, which blocks verification).
     ``failures`` maps a source name to the error that source raises (to test degraded behaviour);
-    ``registries`` maps a DOI that no source knows to its registration agency (``CNKI`` …).
+    ``registries`` maps a DOI that no source knows to its registration agency (``CNKI`` …). The corpus
+    has the four core sources (:data:`~orange_core.literature.http.CORE_SOURCES`).
+
+    DOI cross-check: a corpus DOI counts as registered (and its corpus work as the registry's record)
+    unless it is in ``unregistered`` (an aggregator's wrong DOI); a DOI in ``registries`` is registered
+    with that agency; any other DOI does not exist.
     """
 
     def __init__(
@@ -202,12 +216,14 @@ class FakeLiteratureService(LiteratureService):
         *,
         failures: Mapping[str, LiteratureError] | None = None,
         registries: Mapping[str, str] | None = None,
+        unregistered: Iterable[str] = (),
     ) -> None:
         self.works: list[Work] = list(works)
         self.registries = {k.lower(): v for k, v in (registries or {}).items()}
+        self.unregistered = {d.lower() for d in unregistered}
         failures = dict(failures or {})
         self.corpus_sources = {
-            name: CorpusSource(name, self.works, error=failures.get(name)) for name in SERVICES
+            name: CorpusSource(name, self.works, error=failures.get(name)) for name in CORE_SOURCES
         }
         super().__init__(LiteratureHttp(use_cache=False, offline=True), config, sources=self.corpus_sources)
 
@@ -243,12 +259,24 @@ class FakeLiteratureService(LiteratureService):
             [],
         )
 
-    async def _registration_agency(self, doi: str, trace: list[SourceQuery] | None = None) -> str | None:
-        """``registries`` maps a DOI unknown to the corpus to its (non-Crossref) registration agency."""
+    async def _doi_registry(self, doi: str, trace: list[SourceQuery] | None = None) -> DoiRegistration:
+        """``registries`` maps a DOI unknown to the corpus to its (non-Crossref) registration agency; a
+        corpus DOI is Crossref's (unless ``unregistered``); any other DOI does not exist."""
         agency = self.registries.get(doi.lower())
         if agency is not None and trace is not None:
             trace.append(SourceQuery(source="fake", query=f"ra:{doi}", count=1))
-        return agency
+        if agency is not None:
+            return DoiRegistration(agency=agency, exists=True)
+        if doi.lower() not in self.unregistered and any(w.ids.doi == doi.lower() for w in self.works):
+            return DoiRegistration(agency="Crossref", exists=True)
+        return DoiRegistration(exists=False)
+
+    async def _confirm_doi(self, work: Work, trace: list[SourceQuery] | None = None) -> DoiConfirmation:
+        """A DOI in ``unregistered`` is not registered; every other DOI of the found work is."""
+        doi = work.ids.doi or ""
+        if doi.lower() in self.unregistered:
+            return DoiConfirmation(doi=doi, confirmed=False, reason="not_registered", via="fake")
+        return DoiConfirmation(doi=doi, confirmed=True, reason="registered", via="fake")
 
     async def _retraction_status(self, norm: str, trace: list[SourceQuery] | None = None) -> RetractionStatus:
         """The corpus is the truth: a corpus work is retracted iff ``Work.retracted is True``. Unknown

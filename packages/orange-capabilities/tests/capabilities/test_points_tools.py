@@ -317,3 +317,70 @@ def test_request_verification(
     services.points.transition(other.id, Action.ARCHIVE, reason="not now")
     with pytest.raises(InvalidTransition):
         tools.request_verification(ctx, other.id)
+
+
+
+async def test_closest_work_by_pubmed_id_and_openreview_id(services: ToolServices, tmp_path: Path) -> None:
+    """A PubMed id is verified through Europe PMC; an OpenReview id cannot be looked up anonymously."""
+    from orange_capabilities.testing import tool_context
+    from orange_core.config import LiteratureSection
+    from orange_core.literature import LiteratureService
+    from orange_core.literature.testing import make_test_http
+
+    title = "A pneumonia outbreak associated with a new coronavirus of probable bat origin"
+    doi = "10.1038/s41586-020-2012-7"
+    literature = LiteratureService(
+        make_test_http(tmp_path / "pubmed", max_retries=0), LiteratureSection(sources=["crossref", "europepmc"])
+    )
+    ctx = tool_context(ToolServices.wrap(services, literature=literature))
+    article = {
+        "hitCount": 1,
+        "result": {
+            "id": "32015507",
+            "source": "MED",
+            "pmid": "32015507",
+            "doi": doi,
+            "title": title + ".",
+            "pubYear": "2020",
+            "authorList": {"author": [{"lastName": "Zhou", "firstName": "Peng"}]},
+            "pubTypeList": {"pubType": ["Journal Article"]},
+        },
+    }
+    crossref = {
+        "status": "ok",
+        "message-type": "work",
+        "message": {
+            "DOI": doi,
+            "title": [title],
+            "author": [{"family": "Zhou", "given": "Peng"}],
+            "issued": {"date-parts": [[2020]]},
+            "type": "journal-article",
+        },
+    }
+    point = services.points.add_user_point("Bat coronavirus idea")
+    with respx.mock() as router:
+        router.get("https://www.ebi.ac.uk/europepmc/webservices/rest/article/MED/32015507").mock(
+            return_value=httpx.Response(200, json=article)
+        )
+        router.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
+            return_value=httpx.Response(200, json=crossref)
+        )
+        out = await tools.update_point(
+            ctx,
+            point.id,
+            PointPatch(closest_work=[ClosestWorkInput(key="pmid:32015507")]),
+            expected_revision=point.revision,
+        )
+    assert out["changed"] == ["closest_work"]
+    stored = services.points.get(point.id).closest_work
+    assert [(w.key, w.verified) for w in stored] == [(f"doi:{doi}", True)]
+    revision = services.points.get(point.id).revision
+    with pytest.raises(ReferenceNotVerified) as err:
+        await tools.update_point(
+            ctx,
+            point.id,
+            PointPatch(closest_work=[ClosestWorkInput(key="openreview:gbxhesw4UH")]),
+            expected_revision=revision,
+        )
+    assert err.value.details["issues"] == ["identifier_uncheckable"]
+    assert services.points.get(point.id).revision == revision

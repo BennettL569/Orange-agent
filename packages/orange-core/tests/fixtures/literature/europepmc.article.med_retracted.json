@@ -1,0 +1,96 @@
+{
+ "version": "6.9",
+ "hitCount": 1,
+ "request": {
+  "id": "9500320",
+  "source": "MED",
+  "resultType": "CORE"
+ },
+ "result": {
+  "id": "9500320",
+  "source": "MED",
+  "pmid": "9500320",
+  "doi": "10.1016/s0140-6736(97)11096-0",
+  "title": "Ileal-lymphoid-nodular hyperplasia, non-specific colitis, and pervasive developmental disorder in children.",
+  "authorString": "Wakefield AJ, Murch SH, Anthony A, Linnell J, Casson DM, Malik M, Berelowitz M, Dhillon AP, Thomson MA, Harvey P, Valentine A, Davies SE, Walker-Smith JA.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Wakefield AJ",
+     "firstName": "A J",
+     "lastName": "Wakefield",
+     "initials": "AJ"
+    },
+    {
+     "fullName": "Murch SH",
+     "firstName": "S H",
+     "lastName": "Murch",
+     "initials": "SH"
+    },
+    {
+     "fullName": "Anthony A",
+     "firstName": "A",
+     "lastName": "Anthony",
+     "initials": "A"
+    },
+    {
+     "fullName": "Linnell J",
+     "firstName": "J",
+     "lastName": "Linnell",
+     "initials": "J"
+    },
+    {
+     "fullName": "Casson DM",
+     "firstName": "D M",
+     "lastName": "Casson",
+     "initials": "DM"
+    },
+    {
+     "fullName": "Malik M",
+     "firstName": "M",
+     "lastName": "Malik",
+     "initials": "M"
+    }
+   ]
+  },
+  "pubYear": "1998",
+  "firstPublicationDate": "1998-02-01",
+  "journalInfo": {
+   "yearOfPublication": 1998,
+   "printPublicationDate": "1998-02-01",
+   "volume": "351",
+   "issue": "9103",
+   "journal": {
+    "title": "Lancet (London, England)",
+    "isoabbreviation": "Lancet",
+    "medlineAbbreviation": "Lancet",
+    "issn": "0140-6736",
+    "essn": "1474-547X"
+   }
+  },
+  "pubTypeList": {
+   "pubType": [
+    "Retracted Publication",
+    "Research Support, Non-U.S. Gov't",
+    "Journal Article"
+   ]
+  },
+  "abstractText": "<h4>Background</h4>We investigated a consecutive series of children with chronic enterocolitis and regressive developmental disorder.<h4>Methods</h4>12 children (mean age 6 years [range 3-10], 11 boys) were referred to a paediatric gastroenterology unit with a history of normal development followed by loss of acquired skills, including language, together with diarrhoea and abdominal pain. Children",
+  "citedByCount": 1210,
+  "isOpenAccess": "N",
+  "inEPMC": "N",
+  "inPMC": "N",
+  "hasPDF": "N",
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1016/s0140-6736(97)11096-0"
+    }
+   ]
+  }
+ }
+}

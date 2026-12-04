@@ -38,6 +38,11 @@ describe('work key links', () => {
     expect(workKeyUrl('arXiv:2010.08895v2')).toBe('https://arxiv.org/abs/2010.08895v2');
     expect(workKeyUrl('openalex:W2963403868')).toBe('https://openalex.org/W2963403868');
     expect(workKeyUrl('dblp:conf/iclr/LiKALBSA21')).toBe('https://dblp.org/rec/conf/iclr/LiKALBSA21');
+    expect(workKeyUrl('pmid:31452104')).toBe('https://pubmed.ncbi.nlm.nih.gov/31452104/');
+    expect(workKeyUrl('31452104')).toBeNull(); // a bare number is not a PubMed id
+    expect(workKeyUrl('pmid:0123')).toBeNull();
+    expect(workKeyUrl('openreview:YicbFdNTTy')).toBe('https://openreview.net/forum?id=YicbFdNTTy');
+    expect(workKeyUrl('openreview:a&b=c')).toBeNull();
     expect(workKeyUrl('javascript:alert(1)')).toBeNull();
     expect(workKeyUrl('just a title')).toBeNull();
   });

@@ -284,14 +284,37 @@ def test_api_list_add_test(bare_server: FakeServer, lang: str) -> None:
                     "mailto": "me@example.org",
                     "enabled": True,
                     "usage_today": 12,
-                    "daily_limit": 100000,
-                }
+                    "daily_limit": None,
+                    "credits": {"used": 120, "remaining": 99880, "limit": 100000},
+                    "rate_limit": {"state": "ok", "requests_today": 12},
+                },
+                {
+                    "id": "openreview",
+                    "kind": "openreview",
+                    "key_present": False,
+                    "enabled": True,
+                    "usage_today": 3,
+                    "rate_limit": {"state": "backing_off", "retry_after_s": 42.4, "requests_today": 3},
+                },
+                {
+                    "id": "semantic_scholar",
+                    "kind": "semantic_scholar",
+                    "enabled": False,
+                    "terms": "non_commercial",
+                    "rate_limit": {"state": "off"},
+                },
+                {"id": "unpaywall", "kind": "unpaywall", "enabled": True, "usage_today": 7, "daily_limit": 100000},
             ]
         },
     )
     result = run_cli(["api", "list", "--lang", lang])
     assert result.exit_code == 0, result.output
-    assert "me@example.org" in result.output and "12/100000" in result.output
+    out = " ".join(result.output.split())
+    assert "me@example.org" in out and "99880/100000" in out and "7/100000" in out
+    assert t("literature.api_status.ok", lang) in out
+    assert t("literature.api_status.backing_off", lang, seconds=42) in out
+    assert t("literature.api_status.off", lang) in out
+    assert " ".join(t("literature.api_status.semantic_scholar_terms", lang).split()) in out
     save = bare_server.json("POST", "/apis", {"id": "s2", "kind": "semantic_scholar", "key_present": True})
     result = run_cli(
         ["api", "add", "s2", "--kind", "semantic_scholar", "--key-stdin", "--lang", lang], input=SECRET
@@ -306,6 +329,24 @@ def test_api_list_add_test(bare_server: FakeServer, lang: str) -> None:
     assert (
         t("cli.test.ok", lang, id="s2", latency=80) in run_cli(["api", "test", "s2", "--lang", lang]).output
     )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_api_enable_disable(bare_server: FakeServer, lang: str) -> None:
+    save = bare_server.json(
+        "POST", "/apis", {"id": "semantic_scholar", "kind": "semantic_scholar", "enabled": True, "terms": "non_commercial"}
+    )
+    result = run_cli(["api", "enable", "semantic_scholar", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(save) == {"id": "semantic_scholar", "enabled": True}
+    out = " ".join(result.output.split())
+    assert t("cli.api.enabled", lang, id="semantic_scholar") in out
+    assert " ".join(t("literature.api_status.semantic_scholar_terms", lang).split()) in out
+    bare_server.json("POST", "/apis", {"id": "europepmc", "kind": "europepmc", "enabled": False})
+    result = run_cli(["api", "disable", "europepmc", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(save) == {"id": "europepmc", "enabled": False}
+    assert t("cli.api.disabled", lang, id="europepmc") in result.output
 
 
 def test_json_output_never_contains_secrets(bare_server: FakeServer) -> None:

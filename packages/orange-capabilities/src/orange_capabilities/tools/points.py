@@ -432,12 +432,21 @@ async def _verified_ref(literature: Any, item: ClosestWorkInput) -> WorkRef:
             scheme, value = KeyScheme.ARXIV, work.ids.arxiv
         elif work.ids.dblp:
             scheme, value = KeyScheme.DBLP, work.ids.dblp
+        elif work.ids.pmid:
+            scheme, value = KeyScheme.PMID, work.ids.pmid
         else:
             raise ReferenceNotVerified(
-                f"work {item.key} has no DOI, arXiv id or dblp key to verify it by",
+                f"work {item.key} has no DOI, arXiv id, dblp key or PubMed id to verify it by",
                 details={"key": item.key, "issues": ["unverifiable"]},
             )
-    claim = {KeyScheme.DOI: "doi", KeyScheme.ARXIV: "arxiv", KeyScheme.DBLP: "dblp"}[scheme]
+    claims = {KeyScheme.DOI: "doi", KeyScheme.ARXIV: "arxiv", KeyScheme.DBLP: "dblp", KeyScheme.PMID: "pmid"}
+    claim = claims.get(scheme)
+    if claim is None:  # an OpenReview id: OpenReview has no anonymous lookup by id
+        raise ReferenceNotVerified(
+            f"work {item.key} cannot be verified by its OpenReview id; cite the published version's DOI "
+            "or the arXiv id instead (search_literature finds them)",
+            details={"key": item.key, "issues": ["identifier_uncheckable"]},
+        )
     result = await literature.verify_reference(**{claim: value})
     if not result.verified or result.work is None:
         issues = [i.code.value for i in result.blocking_issues] or ["not_found"]

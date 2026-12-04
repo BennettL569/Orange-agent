@@ -27,7 +27,8 @@ from typing import Any, Literal
 import httpx
 from orange_core import __version__ as orange_core_version
 from orange_core.literature import LiteratureHttp, LiteratureService, LiteratureSettings, RateLimiterRegistry
-from orange_core.literature.http import RATE_INTERVALS, SERVICES, OpenAlexUsageStore
+from orange_core.literature.http import CORE_SOURCES, RATE_INTERVALS, OpenAlexUsageStore
+from orange_core.literature.usage import LiteratureUsageStore
 
 from orange_evals import adapters
 from orange_evals.datasets import EVALS_DIR, load_set
@@ -204,7 +205,7 @@ class EvalLiterature:
         return out
 
     def describe(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"mode": self.mode, "privacy": self.privacy, "sources": list(SERVICES)}
+        out: dict[str, Any] = {"mode": self.mode, "privacy": self.privacy, "sources": list(CORE_SOURCES)}
         if self.store is not None:
             out["fixture"] = str(self.store.path)
             out["fixture_recorded"] = self.store.header.get("recorded")
@@ -298,9 +299,11 @@ def open_literature(
         sleep=sleep,
         max_retries=retries,
         usage_store=usage or OpenAlexUsageStore(scratch / "openalex_usage.json"),
+        # replayed and recorded requests never count as the user's usage today
+        service_usage=LiteratureUsageStore(scratch / "literature_usage.json"),
     )
     service = LiteratureService(
-        http, LiteratureSettings(sources=list(sources or SERVICES), external_search=privacy)
+        http, LiteratureSettings(sources=list(sources or CORE_SOURCES), external_search=privacy)
     )
     return EvalLiterature(
         service=service,

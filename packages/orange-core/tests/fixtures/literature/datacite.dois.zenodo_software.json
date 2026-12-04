@@ -1,0 +1,89 @@
+{
+ "data": {
+  "id": "10.5281/zenodo.595738",
+  "type": "dois",
+  "attributes": {
+   "doi": "10.5281/zenodo.595738",
+   "titles": [
+    {
+     "title": "scipy/scipy: SciPy 1.18.1"
+    }
+   ],
+   "creators": [
+    {
+     "name": "Ralf Gommers",
+     "nameType": "Personal",
+     "familyName": "Ralf Gommers",
+     "affiliation": [
+      "Quansight"
+     ],
+     "nameIdentifiers": []
+    },
+    {
+     "name": "Pauli Virtanen",
+     "nameType": "Personal",
+     "familyName": "Pauli Virtanen",
+     "nameIdentifiers": [],
+     "affiliation": []
+    },
+    {
+     "name": "Matt Haberland",
+     "nameType": "Personal",
+     "familyName": "Matt Haberland",
+     "nameIdentifiers": [],
+     "affiliation": []
+    },
+    {
+     "name": "Evgeni Burovski",
+     "nameType": "Personal",
+     "familyName": "Evgeni Burovski",
+     "nameIdentifiers": [],
+     "affiliation": []
+    }
+   ],
+   "publisher": "Zenodo",
+   "publicationYear": 2026,
+   "types": {
+    "ris": "COMP",
+    "bibtex": "misc",
+    "citeproc": "article",
+    "schemaOrg": "SoftwareSourceCode",
+    "resourceType": "",
+    "resourceTypeGeneral": "Software"
+   },
+   "url": "https://zenodo.org/doi/10.5281/zenodo.595738",
+   "descriptions": [
+    {
+     "description": "SciPy 1.18.1 Release Notes\n\nSciPy 1.18.1 is a bug-fix release with no new features\ncompared to 1.18.0. This release includes binaries on\nPyPI for Python 3.15, and the minimum required version\nof the GCC toolchain has been increased to 10.3.0.\n\nAuthors\n\n\n\nName (commits)\n\nWasim Akram (2) +\n\nJake Bowha",
+     "descriptionType": "Abstract"
+    }
+   ],
+   "container": {},
+   "dates": [
+    {
+     "date": "2026-08-21",
+     "dateType": "Issued"
+    }
+   ],
+   "state": "findable",
+   "relatedIdentifiers": [
+    {
+     "relationType": "IsSupplementTo",
+     "relatedIdentifier": "https://github.com/scipy/scipy/tree/v1.18.1",
+     "resourceTypeGeneral": "Software",
+     "relatedIdentifierType": "URL"
+    },
+    {
+     "relationType": "HasVersion",
+     "relatedIdentifier": "10.5281/zenodo.14458780",
+     "relatedIdentifierType": "DOI"
+    },
+    {
+     "relationType": "HasVersion",
+     "relatedIdentifier": "10.5281/zenodo.1560146",
+     "relatedIdentifierType": "DOI"
+    }
+   ]
+  }
+ }
+}

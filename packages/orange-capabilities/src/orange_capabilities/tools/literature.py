@@ -18,7 +18,7 @@ from orange_core.literature import (
     SourceUnavailable,
     Work,
 )
-from orange_core.literature.errors import LiteratureError
+from orange_core.literature.errors import LiteratureError, LookupUnsupported
 from orange_core.runtime_api import ToolContext
 from pydantic import Field
 
@@ -150,10 +150,12 @@ async def verify_reference(
     arxiv: Annotated[str, Field(max_length=100)] | None = None,
     authors: Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_length=50)] | None = None,
     year: Annotated[int, Field(ge=1500, le=2100)] | None = None,
+    pmid: Annotated[str, Field(max_length=100)] | None = None,
+    openreview: Annotated[str, Field(max_length=300)] | None = None,
 ) -> dict[str, Any]:
-    """Check that a reference really exists and matches (citation gate): the DOI / arXiv id must
-    resolve, the title must match, author surnames must overlap and the year must be within one.
-    Only cite works with "verified": true.
+    """Check that a reference really exists and matches (citation gate): the DOI / arXiv id / PubMed id
+    must resolve, the title must match, author surnames must overlap and the year must be within one.
+    An OpenReview id is checked through the title (give both). Only cite works with "verified": true.
 
     Args:
         title: Claimed title.
@@ -161,11 +163,13 @@ async def verify_reference(
         arxiv: Claimed arXiv id.
         authors: Claimed author names (surnames are enough).
         year: Claimed publication year.
+        pmid: Claimed PubMed id.
+        openreview: Claimed OpenReview id or forum URL (needs the title too).
     """
     literature = require(services_of(ctx), "literature")
     try:
         result = await literature.verify_reference(
-            title=title, doi=doi, arxiv=arxiv, authors=authors, year=year
+            title=title, doi=doi, arxiv=arxiv, authors=authors, year=year, pmid=pmid, openreview=openreview
         )
     except _OUTAGES as exc:
         return {"verified": False, "exists": False, "issues": []} | _outage(exc)
@@ -194,8 +198,9 @@ async def verify_reference(
 async def get_work(
     ctx: ToolContext, key: Annotated[str, Field(min_length=1, max_length=300)]
 ) -> dict[str, Any]:
-    """Look up one work by key or identifier ("doi:…", "arxiv:…", "openalex:W…", "dblp:…", a DOI or
-    an arXiv URL) and return its details with a longer abstract.
+    """Look up one work by key or identifier ("doi:…", "arxiv:…", "openalex:W…", "dblp:…", "pmid:…", a
+    DOI or an arXiv / PubMed URL) and return its details with a longer abstract. OpenReview ids cannot
+    be looked up: search for the paper's title instead.
 
     Args:
         key: Work key or identifier.
@@ -203,6 +208,13 @@ async def get_work(
     literature = require(services_of(ctx), "literature")
     try:
         work = await literature.get(key.strip())
+    except LookupUnsupported as exc:
+        return {
+            "found": False,
+            "key": key.strip(),
+            "error": exc.code,
+            "note": "OpenReview ids cannot be looked up; use search_literature with the paper's title.",
+        }
     except _OUTAGES as exc:
         return {"found": False, "key": key.strip()} | _outage(exc)
     if work is None:

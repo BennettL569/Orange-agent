@@ -1,0 +1,126 @@
+{
+ "version": "6.9",
+ "hitCount": 1,
+ "request": {
+  "id": "32015507",
+  "source": "MED",
+  "resultType": "CORE"
+ },
+ "result": {
+  "id": "32015507",
+  "source": "MED",
+  "pmid": "32015507",
+  "pmcid": "PMC7095418",
+  "doi": "10.1038/s41586-020-2012-7",
+  "title": "A pneumonia outbreak associated with a new coronavirus of probable bat origin.",
+  "authorString": "Zhou P, Yang XL, Wang XG, Hu B, Zhang L, Zhang W, Si HR, Zhu Y, Li B, Huang CL, Chen HD, Chen J, Luo Y, Guo H, Jiang RD, Liu MQ, Chen Y, Shen XR, Wang X, Zheng XS, Zhao K, Chen QJ, Deng F, Liu LL, Yan B, Zhan FX, Wang YY, Xiao GF, Shi ZL.",
+  "authorList": {
+   "author": [
+    {
+     "fullName": "Zhou P",
+     "firstName": "Peng",
+     "lastName": "Zhou",
+     "initials": "P",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0001-9863-4201"
+     }
+    },
+    {
+     "fullName": "Yang XL",
+     "firstName": "Xing-Lou",
+     "lastName": "Yang",
+     "initials": "XL",
+     "authorId": {
+      "type": "ORCID",
+      "value": "0000-0002-5317-8983"
+     }
+    },
+    {
+     "fullName": "Wang XG",
+     "firstName": "Xian-Guang",
+     "lastName": "Wang",
+     "initials": "XG"
+    },
+    {
+     "fullName": "Hu B",
+     "firstName": "Ben",
+     "lastName": "Hu",
+     "initials": "B"
+    },
+    {
+     "fullName": "Zhang L",
+     "firstName": "Lei",
+     "lastName": "Zhang",
+     "initials": "L"
+    },
+    {
+     "fullName": "Zhang W",
+     "firstName": "Wei",
+     "lastName": "Zhang",
+     "initials": "W"
+    }
+   ]
+  },
+  "pubYear": "2020",
+  "firstPublicationDate": "2020-02-03",
+  "journalInfo": {
+   "yearOfPublication": 2020,
+   "printPublicationDate": "2020-03-01",
+   "volume": "579",
+   "issue": "7798",
+   "journal": {
+    "title": "Nature",
+    "isoabbreviation": "Nature",
+    "medlineAbbreviation": "Nature",
+    "issn": "0028-0836",
+    "essn": "1476-4687"
+   }
+  },
+  "pubTypeList": {
+   "pubType": [
+    "research-article",
+    "Journal Article"
+   ]
+  },
+  "abstractText": "Since the outbreak of severe acute respiratory syndrome (SARS) 18 years ago, a large number of SARS-related coronaviruses (SARSr-CoVs) have been discovered in their natural reservoir host, bats<sup>1-4</sup>. Previous studies have shown that some bat SARSr-CoVs have the potential to infect humans<sup>5-7</sup>. Here we report the identification and characterization of a new coronavirus (2019-nCoV)",
+  "citedByCount": 15033,
+  "isOpenAccess": "Y",
+  "inEPMC": "Y",
+  "inPMC": "Y",
+  "hasPDF": "Y",
+  "fullTextUrlList": {
+   "fullTextUrl": [
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Unpaywall",
+     "url": "https://repositorio.unal.edu.co/handle/unal/81628"
+    },
+    {
+     "availability": "Subscription required",
+     "availabilityCode": "S",
+     "documentStyle": "doi",
+     "site": "DOI",
+     "url": "https://doi.org/10.1038/s41586-020-2012-7"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "html",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC7095418"
+    },
+    {
+     "availability": "Open access",
+     "availabilityCode": "OA",
+     "documentStyle": "pdf",
+     "site": "Europe_PMC",
+     "url": "https://europepmc.org/articles/PMC7095418?pdf=render"
+    }
+   ]
+  },
+  "electronicPublicationDate": "2020-02-03"
+ }
+}

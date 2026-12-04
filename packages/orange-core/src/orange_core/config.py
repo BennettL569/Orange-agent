@@ -282,8 +282,13 @@ class ModelsSection(_Section):
 class LiteratureSection(_Section):
     """``[literature]`` — literature sources (plan §5.8)."""
 
-    sources: list[str] = Field(default_factory=lambda: ["openalex", "crossref", "arxiv", "dblp"])
-    """Enabled sources, queried in this order."""
+    sources: list[str] = Field(
+        default_factory=lambda: ["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc"]
+    )
+    """Enabled search sources, queried in this order: ``openalex``, ``crossref``, ``arxiv``, ``dblp``,
+    ``openreview``, ``europepmc`` and — opt-in, non-commercial terms — ``semantic_scholar`` (used only
+    when an ``[apis.<id>]`` entry of that kind is enabled too). A project created before OpenReview and
+    Europe PMC existed keeps the list it has; add them here to use them."""
     mailto: str | None = None
     """Contact e-mail for polite pools (OpenAlex / Crossref / Unpaywall); falls back to the app-level API config."""
     external_search: Literal["off", "keywords_only", "full"] = "keywords_only"
@@ -291,6 +296,10 @@ class LiteratureSection(_Section):
     dblp_keyword_search: bool = False
     """Also send keyword searches to dblp's SPARQL endpoint. Off by default: multi-term SPARQL filters
     time out server-side; exact-title lookups for citation checks always use dblp."""
+    doi_cross_check: bool = True
+    """Before a reference is verified, confirm a DOI that only an aggregator (OpenAlex, Europe PMC,
+    Semantic Scholar, dblp) reported with its registry (Crossref, else doi.org and DataCite). A DOI no
+    registry holds fails a reference that cites it, and is dropped from a work found by its title."""
     query_expansion: bool = True
     """Before the quick verification of a point that has no search queries (one you added), ask the
     ``literature_scout`` model for keyword queries in the field's vocabulary. The model sees the card

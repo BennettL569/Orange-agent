@@ -286,6 +286,7 @@ Exact-title equality is brittle (case and punctuation). For citation checks, nor
 - Rate headers: `ratelimit-policy: 20;w=60` (search, groups) and `180;w=60` (notes), plus `x-ratelimit-remaining`/`-reset`.
 - `openreview-py` 2.9.4 (MIT, PyPI) has `Client(baseurl, username, password, token)` with `OPENREVIEW_USERNAME`/`PASSWORD` env vars and MFA support. Its source has no `ChallengeRequiredError` handling. Whether a **logged-in** token avoids the challenge is **UNVERIFIED** (no account was used). Bulk-review reuse terms are still unchecked, as the plan says.
 - Orange plan: (a) anonymous `/notes/search` for spot lookups; (b) calibration downloads only with the user's OpenReview login, behind a setting.
+- **2026-12-04 re-check (anonymous):** `GET /notes?id=<forum>` on **v2 and v1** (`api.openreview.net`) still gives 403 `ChallengeRequiredError` (`ratelimit-policy: 180;w=60`). `GET /notes/search?term=<forum id>&source=forum` gives **200 `{"notes":[],"count":0}`**: the search does not match ids. `GET /notes/search?term=retrieval%20augmented%20generation&source=forum&limit=3` gives 200, `count` 10000, notes with `id`, `forum`, `content.{title, authors, authorids, abstract, venue, venueid, paperhash, html}` (values wrapped as `{"value": …}`), `cdate` / `pdate` / `mdate` in ms, `license`; `ratelimit-policy: 20;w=60`. Orange therefore never sends an id lookup: an OpenReview id is checked through a title search whose hits must include that forum (`docs/dev/LITERATURE.md` §6).
 
 ---
 
@@ -414,5 +415,63 @@ agent.run_sync("Is 10.1016/S0140-6736(97)11096-0 retracted?").output
 - dblp: whether an API allow-list or token exists for the Anubis-gated search API; a GET of the 1 GB XML dump; the SPARQL endpoint's usage policy.
 - Unpaywall: the daily limit and whether placeholder emails get throttled.
 - OpenReview: whether a logged-in token bypasses `ChallengeRequiredError`; the reuse terms for review data.
+- Europe PMC: a numeric rate limit. OpenCitations: the limit without an access token. DataCite: the 3,000 / 5 min limit live. Semantic Scholar: behaviour with an API key (§13).
 - CCF PDF: row counts are verified (§10); a full diff against ccf-deadlines and OpenAlex beyond the AI ICLR/IJCAI check is still open (the download reports tier conflicts and unconfirmed entries for each user).
 - models.dev: the FX basis for CN-provider prices; whether `?type=all` adds more models than the default.
+
+
+---
+
+## 13. Services added in M1 (probed 2026-12-04)
+
+Probed live on **2026-12-04** (UTC 13:29–13:34) from one IP, no keys, User-Agent `Orange-research-agent/0.1` without a contact e-mail, one request per 3 s. Raw bodies and headers were kept in the session scratchpad (`probes/`); the test fixtures under `packages/orange-core/tests/fixtures/literature/` are trimmed copies or hand-made after them.
+
+### 13.1 Europe PMC (`https://www.ebi.ac.uk/europepmc/webservices/rest`, covers PubMed)
+
+| Request | Result |
+|---|---|
+| `GET /search?query=TITLE_ABS:(retrieval augmented generation)&format=json&resultType=core&pageSize=2` | 200, `version` `6.9`, `hitCount` 1987, `resultList.result[]` with `id, source, pmid?, doi?, title, authorString, authorList.author[] {fullName, firstName, lastName, initials, authorId?}, pubYear, abstractText, pubTypeList.pubType[], journalInfo?, fullTextUrlList, isOpenAccess, citedByCount, firstPublicationDate`. `source` is `MED` (PubMed), `PMC`, `PPR` (preprints) and others |
+| `… query=TITLE_ABS:("graph neural" OR transformer) AND PUB_YEAR:[2024 TO 3000]` | 200: phrases, `OR` and a year range work in one query |
+| `GET /article/MED/32015507?format=json&resultType=core` | 200, `result` is the record (PMID 32015507, DOI `10.1038/s41586-020-2012-7`) |
+| `GET /article/MED/999999999?…` | **200** with `hitCount: 0` and `result: {}` (not a 404) |
+| `GET /article/MED/9500320?…` (the retracted Wakefield paper) | 200, `pubTypeList.pubType` contains **`"Retracted Publication"`** |
+
+- No rate-limit headers, no key, no documented per-second limit (EBI asks for moderate use: UNVERIFIED in numbers). Orange paces 0.5 s and caches 7 days.
+- Only `Content-Type` comes back; no `Retry-After` was seen.
+
+### 13.2 OpenCitations (`https://api.opencitations.net`, CC0)
+
+| Request | Result |
+|---|---|
+| `GET /index/v2/references/doi:10.1038/nature12373` | 200, a JSON list of 30 citation records `{oci, citing, cited, creation, timespan, journal_sc, author_sc}`; `citing` / `cited` hold space-separated ids (`omid:br/… doi:… pmid:… openalex:W…`) |
+| `GET /index/v2/citations/doi:10.1038/nature12373` | 200, 1806 records |
+| `GET /index/v2/references/doi:10.9999/does-not-exist` | **200 `[]`** (no 404 for an unknown DOI) |
+| `GET /meta/v1/metadata/doi:A__doi:B__doi:C` (C unknown) | 200, one record per **known** DOI (`id, title, author, pub_date, venue, volume, issue, page, type, publisher, editor`; `author` is `"Family, Given [orcid:…]; …"`, `venue` `"Name [issn:…]"`); unknown ids are silently left out |
+
+- Headers: `Access-Control-Max-Age`, `X-Cache` / `X-Redis-Cache` (HIT / MISS); no rate-limit headers. An access token is optional (`authorization` header); the limit without one is not published (UNVERIFIED). Orange paces 1 s, batches 25 DOIs per Meta request.
+
+### 13.3 DataCite (`https://api.datacite.org`) and doi.org's registration-agency lookup
+
+| Request | Result |
+|---|---|
+| `GET https://doi.org/ra/10.5281/zenodo.595738` | 200 `[{"DOI": "10.5281/zenodo.595738", "RA": "DataCite"}]` |
+| `GET https://doi.org/ra/10.9999/does-not-exist-xyz` | **200** `[{"DOI": "…", "status": "DOI does not exist"}]` (not a 404) |
+| `GET /dois/10.5281/zenodo.595738` | 200 JSON:API `data.attributes` with `doi, titles[], creators[] {name, nameType, givenName?, familyName?, affiliation, nameIdentifiers[]}, publisher, publicationYear, types {resourceTypeGeneral: "Software", bibtex: "misc", citeproc, schemaOrg}, descriptions[], container, dates[], relatedIdentifiers[], url, state: "findable"` and many counters; `x-anonymous-consumer: true` |
+| `GET /dois/…?fields[dois]=doi,titles,creators,…` | 200, only the listed attributes (smaller answers; Orange uses this) |
+| `GET /dois/10.5281/zenodo.0000000001` | 404 `{"errors":[{"status":"404","title":"The resource you are looking for doesn't exist."}]}` |
+
+- No rate-limit headers on these answers. DataCite documents 3,000 requests per 5 minutes per IP (UNVERIFIED live). doi.org answered with `Content-Type` only.
+- In this Zenodo software record every creator is `Personal` with the **full name in `familyName`** and no `givenName` (`"Ralf Gommers"`): the connector then parses the whole name (`Author.parse`), so author matching still works.
+
+### 13.4 Semantic Scholar Graph API (`https://api.semanticscholar.org/graph/v1`, licence: non-commercial)
+
+| Request | Result |
+|---|---|
+| `GET /paper/DOI:10.1038/nature12373?fields=paperId,externalIds,title,authors,year,venue,abstract,citationCount,publicationTypes,openAccessPdf,url,publicationDate,journal` | 200, `externalIds {DOI, ArXiv, PubMed, PubMedCentral, MAG, CorpusId}`, `publicationTypes ["JournalArticle"]` |
+| `GET /paper/search?query=retrieval augmented generation&limit=2&year=2020-&fields=…` (twice, about 50 s apart) | **429** both times, `{"message": "Too Many Requests. Please wait and try again or apply for a key …", "code": "429"}`, `x-amzn-ErrorType: TooManyRequestsException`, **no `Retry-After`** |
+
+- The keyless pool is shared by every anonymous client and was exhausted during the probe: keyless search is unreliable. Orange paces 3 s without a key (1 s with one), backs off exponentially on 429, and keeps Semantic Scholar opt-in (its licence allows non-commercial use only). Behaviour **with** a key (1 request / s documented) is UNVERIFIED.
+
+### 13.5 Not probed again
+
+Unpaywall (§6) and the four core services (§2–§5) were not probed again; the M1 connectors use the shapes recorded there.

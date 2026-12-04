@@ -286,9 +286,7 @@ def is_spelling_variant(a: str, b: str) -> bool:
     return min(len(a), len(b)) >= 4 and _is_indel_or_swap(a, b)
 
 
-def _match_compounds(
-    words: list[str], left: list[int], other: list[str], other_left: list[int]
-) -> None:
+def _match_compounds(words: list[str], left: list[int], other: list[str], other_left: list[int]) -> None:
     """Match an unmatched word of ``other`` with 2-3 consecutive unmatched words of ``words`` that spell
     it (``pretraining`` = ``pre`` + ``training``); matched indices are removed from the ``*left`` lists."""
     for j in list(other_left):
@@ -568,7 +566,9 @@ def check_candidate(
         else:
             check.years = accepted
             check.year_delta = preferred - year
-            if abs(check.year_delta) > year_tolerance and not any(abs(y - year) <= year_tolerance for y in accepted):
+            if abs(check.year_delta) > year_tolerance and not any(
+                abs(y - year) <= year_tolerance for y in accepted
+            ):
                 check.failures.append("year")
             elif work.year is not None and abs(work.year - year) > year_tolerance:
                 # passes, but not on the record's own year (another service's, or the record's year is
@@ -585,8 +585,8 @@ def _is_preprint_record(work: Work) -> bool:
 
 
 def ids_conflict(a: Work, b: Work) -> bool:
-    """Two records cannot be the same work: different real DOIs, different arXiv ids, or — when
-    neither is a preprint record — different OpenAlex ids or different dblp keys.
+    """Two records cannot be the same work: different real DOIs, different arXiv ids, different PMIDs,
+    or — when neither is a preprint record — different OpenAlex ids, dblp keys or OpenReview forum ids.
 
     A service keeps one record per published work, so two published records with different ids of the
     same scheme are two works (``Deep learning`` by LeCun et al. 2015 vs. Goodfellow et al. 2016). A
@@ -598,9 +598,13 @@ def ids_conflict(a: Work, b: Work) -> bool:
         return True
     if a.ids.arxiv and b.ids.arxiv and a.ids.arxiv != b.ids.arxiv:
         return True
+    if a.ids.pmid and b.ids.pmid and a.ids.pmid != b.ids.pmid:
+        return True
     if _is_preprint_record(a) or _is_preprint_record(b):
         return False
     if a.ids.openalex and b.ids.openalex and a.ids.openalex != b.ids.openalex:
+        return True
+    if a.ids.openreview and b.ids.openreview and a.ids.openreview != b.ids.openreview:
         return True
     return bool(a.ids.dblp and b.ids.dblp and a.ids.dblp != b.ids.dblp)
 

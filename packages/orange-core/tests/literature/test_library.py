@@ -496,3 +496,38 @@ def test_bib_verbatim_fields_cannot_unbalance_braces(lib: Library) -> None:
         assert entry.count("{") == entry.count("}"), entry
     assert "url = {https://example.org/a%7Db%7Bc%5Cd}" in bib
     assert "doi = {10.1000/x%7By}" in bib
+
+
+
+def test_csl_pmid_software_and_openreview_round_trip() -> None:
+    from orange_core.literature.model import WorkIds, WorkType
+
+    software = Work(
+        ids=WorkIds(doi="10.5281/zenodo.595738", pmid="32015507"),
+        title="scipy/scipy: SciPy 1.18.1",
+        year=2026,
+        venue="Zenodo",
+        type=WorkType.SOFTWARE,
+    )
+    item = work_to_csl(software, "scipy2026")
+    assert item["type"] == "software" and item["PMID"] == "32015507"
+    back = csl_to_work(item)
+    assert back is not None and back.ids.pmid == "32015507" and back.type is WorkType.SOFTWARE
+    # a CSL item from elsewhere: the PMID variable alone identifies the work
+    other = csl_to_work({"type": "article-journal", "title": "X", "PMID": "32015507"})
+    assert other is not None and other.key == "pmid:32015507"
+    assert "@misc{scipy2026," in render_bibtex([item])
+    review = Work(
+        ids=WorkIds(openreview="gbxhesw4UH"),
+        title="RESCUE: Retrieval Augmented Secure Code Generation",
+        year=2026,
+        url="https://openreview.net/forum?id=gbxhesw4UH",
+    )
+    item2 = work_to_csl(review, "shi2026")
+    assert item2["URL"] == "https://openreview.net/forum?id=gbxhesw4UH"
+    back2 = csl_to_work(item2)
+    assert back2 is not None and back2.key == "openreview:gbxhesw4UH"
+    # without Orange's own ids block the OpenReview URL still identifies it
+    plain = {k: v for k, v in item2.items() if k != "custom"}
+    found = csl_to_work(plain)
+    assert found is not None and found.key == "openreview:gbxhesw4UH"
