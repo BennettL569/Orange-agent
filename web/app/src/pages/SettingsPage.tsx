@@ -1115,7 +1115,7 @@ function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                       label={t('web.settings.routing.select_aria', { role: roleLabel(r.role) })}
                       value={valueAt(r)}
                       models={modelsForKind(models.data ?? [], r.kind)}
-                      providers={routing.data.providers.filter((p) => p.enabled).map((p) => p.id)}
+                      providers={[...routing.data.providers.filter((p) => p.enabled).map((p) => p.id), LOCAL_PROVIDER]}
                       disabled={put.isPending}
                       onChange={(m) => change(r.role, m)}
                       inheritLabel={scope === 'project' ? t('web.settings.routing.inherit_app') : t('web.settings.routing.unset')}
@@ -1147,6 +1147,9 @@ function modelsForKind(models: ModelInfo[], kind: string | undefined): ModelInfo
   if (kind === 'embedding' || kind === 'reranking') return models.filter((m) => m.type === kind);
   return models.filter((m) => !NON_CHAT_TYPES.has(m.type ?? ''));
 }
+
+/** The provider id Orange reserves for its own local models (optional components): always available, never in `/providers`. */
+const LOCAL_PROVIDER = 'local';
 
 /** `<select>` value of the "Other model…" entry (never a model id: those always contain `:`). */
 const OTHER_MODEL = '__other__';
@@ -1219,7 +1222,7 @@ function ModelSelect({
           <optgroup key={provider} label={providers.includes(provider) ? provider : `${provider} ✕`}>
             {list.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.id}
+                {m.installed === false ? `${m.id} (${t('web.settings.routing.not_installed')})` : m.id}
               </option>
             ))}
           </optgroup>

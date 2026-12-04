@@ -329,14 +329,24 @@ describe('model routing: embedding and reranking roles', () => {
       Array.from((select as HTMLSelectElement).options)
         .map((o) => o.value)
         .filter((v) => v && v !== '__other__'); // "Other model…" is not a model
-    expect(options(await screen.findByLabelText('Model for Embedder'))).toEqual(['local:bge-m3']);
-    expect(options(screen.getByLabelText('Model for Reranker'))).toEqual(['local:bge-reranker-v2-m3']);
+    expect(options(await screen.findByLabelText('Model for Embedder'))).toEqual(['ollama:bge-m3', 'local:qwen3-embedding-0.6b']);
+    expect(options(screen.getByLabelText('Model for Reranker'))).toEqual(['ollama:bge-reranker-v2-m3', 'local:qwen3-reranker-0.6b']);
     const chat = options(screen.getByLabelText('Model for Explorer'));
-    expect(chat).toContain('local:qwen3-8b');
-    expect(chat).not.toContain('local:bge-m3');
-    expect(chat).not.toContain('local:bge-reranker-v2-m3');
+    expect(chat).toContain('ollama:qwen3-8b');
+    expect(chat).not.toContain('ollama:bge-m3');
+    expect(chat).not.toContain('ollama:bge-reranker-v2-m3');
+    expect(chat).not.toContain('local:qwen3-embedding-0.6b');
     expect(screen.getByTestId('route-hint-embedder').textContent).toMatch(/only embedding models are listed/);
     expect(screen.queryByTestId('route-hint-explorer')).toBeNull();
+  });
+
+  it("lists Orange's own local models under their reserved provider and says which are not installed", async () => {
+    renderApp(wsPath('/settings'));
+    const reranker = await screen.findByLabelText('Model for Reranker');
+    const group = within(reranker).getByRole('group', { name: 'local' }); // always available: no "✕"
+    expect(within(group).getByRole('option', { name: 'local:qwen3-reranker-0.6b (not installed)' })).toBeTruthy();
+    const embedder = screen.getByLabelText('Model for Embedder');
+    expect(within(embedder).getByRole('option', { name: 'local:qwen3-embedding-0.6b' })).toBeTruthy();
   });
 
   it('takes a local model the catalog does not list through "Other model…"', async () => {
@@ -353,11 +363,11 @@ describe('model routing: embedding and reranking roles', () => {
     expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)).toHaveLength(0);
 
     await user.clear(input);
-    await user.type(input, ' ollama:bge-m3 ');
+    await user.type(input, ' ollama:nomic-embed-text ');
     await user.click(within(screen.getByTestId('route-embedder-other')).getByRole('button', { name: 'Use' }));
     await waitFor(() => expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)).toHaveLength(1));
-    expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ scope: 'project', roles: { embedder: 'ollama:bge-m3' } });
-    await waitFor(() => expect((screen.getByLabelText('Model for Embedder') as HTMLSelectElement).value).toBe('ollama:bge-m3'));
+    expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ scope: 'project', roles: { embedder: 'ollama:nomic-embed-text' } });
+    await waitFor(() => expect((screen.getByLabelText('Model for Embedder') as HTMLSelectElement).value).toBe('ollama:nomic-embed-text'));
     expect(screen.queryByTestId('route-embedder-other')).toBeNull();
   });
 });

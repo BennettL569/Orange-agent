@@ -784,7 +784,7 @@ export const providers: ProviderInfo[] = [
   { id: 'deepseek', label: 'DeepSeek', kind: 'openai-compatible', base_url: 'https://api.deepseek.com', configured: true, key_present: true, enabled: true, region: 'cn', preset: 'deepseek', locality: 'remote' },
   { id: 'anthropic', label: 'Anthropic', kind: 'anthropic-compatible', base_url: 'https://api.anthropic.com', configured: true, key_present: true, enabled: true, region: 'intl', preset: 'anthropic' },
   { id: 'qwen', label: 'Qwen (DashScope)', kind: 'openai-compatible', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', configured: true, key_present: false, enabled: true, region: 'cn', preset: 'dashscope' },
-  { id: 'local', label: 'Local (Ollama)', kind: 'local', base_url: 'http://127.0.0.1:11434/v1', configured: true, key_present: false, enabled: true, region: null, local: true, locality: 'this_machine' },
+  { id: 'ollama', label: 'Local (Ollama)', kind: 'local', base_url: 'http://127.0.0.1:11434/v1', configured: true, key_present: false, enabled: true, region: null, local: true, locality: 'this_machine', preset: 'ollama' },
 ];
 
 export const models: ModelInfo[] = [
@@ -793,9 +793,12 @@ export const models: ModelInfo[] = [
   { id: 'anthropic:claude-sonnet-4-5-20250929', provider: 'anthropic', name: 'Claude Sonnet 4.5', family: 'claude', protocol: 'anthropic-messages' },
   { id: 'anthropic:claude-haiku-4-5-20251001', provider: 'anthropic', name: 'Claude Haiku 4.5', family: 'claude', protocol: 'anthropic-messages' },
   { id: 'qwen:qwen3-max-2025-09-23', provider: 'qwen', name: 'Qwen3 Max', family: 'qwen', protocol: 'openai-chat' },
-  { id: 'local:qwen3-8b', provider: 'local', name: 'Qwen3 8B (local)', family: 'qwen', protocol: 'openai-chat' },
-  { id: 'local:bge-m3', provider: 'local', name: 'BGE-M3 (local embeddings)', family: 'bge', protocol: 'openai-chat', type: 'embedding' },
-  { id: 'local:bge-reranker-v2-m3', provider: 'local', name: 'BGE reranker v2 M3 (local)', family: 'bge', protocol: 'openai-chat', type: 'reranking' },
+  { id: 'ollama:qwen3-8b', provider: 'ollama', name: 'Qwen3 8B (local)', family: 'qwen', protocol: 'openai-chat' },
+  { id: 'ollama:bge-m3', provider: 'ollama', name: 'BGE-M3 (local embeddings)', family: 'bge', protocol: 'openai-chat', type: 'embedding' },
+  { id: 'ollama:bge-reranker-v2-m3', provider: 'ollama', name: 'BGE reranker v2 M3 (local)', family: 'bge', protocol: 'openai-chat', type: 'reranking' },
+  // Orange's own local models (the reserved provider `local`, optional components; GET /models lists them last)
+  { id: 'local:qwen3-embedding-0.6b', provider: 'local', name: 'qwen3-embedding-0.6b', family: 'qwen3', protocol: null, type: 'embedding', component: 'qwen3-embedding', installed: true, dimensions: 1024 },
+  { id: 'local:qwen3-reranker-0.6b', provider: 'local', name: 'qwen3-reranker-0.6b', family: 'qwen3', protocol: null, type: 'reranking', component: 'qwen3-reranker', installed: false, dimensions: null },
 ];
 
 export const routing: ModelRouting = {
@@ -809,7 +812,7 @@ export const routing: ModelRouting = {
     { role: 'venue_assessor', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
     { role: 'experiment_designer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
     { role: 'reviewer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
-    { role: 'embedder', model: 'local:bge-m3', source: 'app', fallbacks: [], app: 'local:bge-m3', project: null, kind: 'embedding' },
+    { role: 'embedder', model: 'ollama:bge-m3', source: 'app', fallbacks: [], app: 'ollama:bge-m3', project: null, kind: 'embedding' },
     { role: 'reranker', model: null, source: 'unset', fallbacks: [], app: null, project: null, kind: 'reranking' },
   ],
   providers,

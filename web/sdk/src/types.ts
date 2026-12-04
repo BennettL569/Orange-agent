@@ -1210,6 +1210,12 @@ export interface ModelInfo {
   context_window?: number | null;
   /** Catalog type: `embedding`, `reranking`, … (`null` / absent: a chat model). */
   type?: string | null;
+  /** Orange's own local models (provider `local`, served by an optional component): the component id. */
+  component?: string | null;
+  /** Orange's own local models: whether their component is installed (`orange component install`). */
+  installed?: boolean | null;
+  /** Orange's own local embedding models: the vector size. */
+  dimensions?: number | null;
 }
 
 /** Body of PUT /providers/{id}/key (core `ProviderService.set_api_key`): set or replace the key. */

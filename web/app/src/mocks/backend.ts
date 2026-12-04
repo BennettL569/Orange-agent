@@ -803,6 +803,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (path === '/providers' && method === 'GET') return json({ items: state.providers });
     if (path === '/providers' && method === 'POST') {
       const b = body as { id: string; label?: string; kind: ProviderKind; base_url?: string; region?: 'cn' | 'intl'; api_key?: string };
+      if (b.id === 'local') {
+        // reserved for Orange's own local models (optional components), as on the server
+        return error(422, 'models.reserved_provider_id', 'provider id local is reserved', { provider: b.id, reason: 'reserved' });
+      }
       if (state.providers.some((p) => p.id === b.id)) {
         return error(409, 'models.provider_exists', `provider ${b.id} already exists`, { provider: b.id });
       }
