@@ -6,18 +6,17 @@ time on this computer, across all projects. A job that waits for the user's answ
 orphaned holds no slot.
 
 * :func:`~orange_server.jobs.workflows.run_job` acquires a slot after the workspace gate and **before**
-  the job is marked running, so a queued job stays ``pending`` and nothing is written to the event log
-  while it waits (a recovered or resumed run that waits records nothing either). The slot is released
-  in the workflow's ``finally``.
+  a new job is marked running. A resumed run or one continuing after an answer may already show
+  running while queued. No events are written during the wait. The workflow releases its slot in
+  its ``finally``.
 * :meth:`~orange_server.jobs.context.DbosJobContext.wait_for_answer` releases the slot once a wait
   really starts and acquires one again after the answer arrived, before the pipeline continues.
 * Slot handling is plain asyncio on the host's loop (every workflow runs there): never a DBOS step, so
   the recorded step sequence — and therefore replay — is unchanged.
 * The limit is read from the current app config at every check (and waiters re-check it every
   :data:`POLL_S` seconds), so a changed ``max_running`` applies without a restart.
-* A queued job is ``pending``: a cancel ends it at once (the control route stops its execution, the
-  waiting ``acquire`` is cancelled); a pause is cooperative like for any pending job — it is honoured at
-  the job's first checkpoint once it got its slot (``orange_server.jobs.runner``).
+* Pause and cancel stop a queued workflow immediately through the control route. Executing jobs
+  observe control at durable checkpoints. Queue timing never selects a branch of the step sequence.
 
 Why not DBOS queue concurrency: a queue slot is held for the whole workflow, and an Orange workflow
 may wait days or weeks for an answer in the inbox (``DBOS.recv``) — it would block every other job

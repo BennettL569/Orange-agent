@@ -154,7 +154,7 @@ def test_app_scope_compute_and_telemetry(catalog: ModelCatalog) -> None:
     ssh = _entry(report, "compute.ssh.gpu")
     assert ssh.endpoints == ["gpu.lab.example.org", "bastion.example.org"] and ssh.when == "on_request"
     crash = _entry(report, "telemetry.crash_reports")
-    assert crash.status == "active" and crash.reason == "kept_locally" and crash.endpoints == []
+    assert crash.status == "local" and crash.reason == "kept_locally" and crash.endpoints == []
     assert _entry(report, "telemetry.usage").status == "off"
     tests = _entry(report, "connections.provider_test")
     assert set(tests.endpoints) == {"api.deepseek.com", "api.openai.com"}  # not the local Ollama

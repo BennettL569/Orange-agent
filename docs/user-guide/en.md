@@ -689,15 +689,17 @@ web Workspaces page shows them too.
 **Who started a job, and did it do its job?** Every job records how it was started — by you, by the
 chat agent, by automatic verification, after one of your answers, or through the API — and a short
 list of acceptance criteria for its kind (for an exploration: the report was written, every point that
-waits for input has an open question, the budget held). When the job ends, Orange checks each
+waits for input has an open question, the budget held). When the job completes, fails or is cancelled, Orange checks each
 criterion against the workspace and keeps the result as the job's *acceptance check*: met, not met, or
 not applicable (a cancelled job had no obligation to finish). A criterion that is not met does not
 change the job's state; it tells you what to look at. `orange explore status` and the web job page
-show both; `GET …/jobs?via=chat` lists only the jobs the chat agent started.
+show both. A failed job cannot pass its acceptance check. Older jobs may show “No receipt recorded”.
+`GET …/jobs?via=chat` lists only the jobs the chat agent started.
 
 **How many jobs run at once.** At most `jobs.max_running` jobs (app setting, default 4) run at the same
-time on this computer, across all projects. A further job waits as "queued" (it stays pending and costs
-nothing) until a slot is free. A job that waits for your answer does not hold a slot. Change it with
+time on this computer, across all projects. A new job waiting for a slot shows “pending”. After a resume or an answer, a job
+can show “running” and “queued” together. You can pause or cancel a queued job immediately.
+A job waiting for your answer releases its slot. Change it with
 `orange config set --app jobs.max_running 2`; it applies without a restart.
 
 ## 8. Managing research points
@@ -851,12 +853,14 @@ A code rule decides whether a question blocks; the setting `points.ask_policy` i
 `strict`. Direction-level questions (such as the research scope) block the exploration. A point-level
 question blocks only that point.
 
-**Assumptions instead of questions.** For a small gap (a default parameter, a wording, an ordering)
-Orange may record an assumption and keep working instead of asking — but only with a basis it can
+**Assumptions instead of questions.** Only when Orange fills in the card of a point you added (`explorer.complete_card`) can
+it record an assumption about wording, ordering or a cheap-to-reverse default. It needs a basis it can
 check: a paper it was given, one of your earlier answers, a project setting, or a note of yours. When
 the basis cannot be checked, or the category must never be assumed (hypothesis, metric, dataset, venue,
 budget, ethics), or `points.ask_policy` is `strict`, it asks you instead. Each assumption is listed on
-the point (`orange point show`, the web point page) with its basis; the inbox header counts them.
+the point (`orange point show`, the web point page) with its basis. The inbox header counts them.
+Other agents ask questions. Under `balanced`, minor questions can stay open while work continues.
+Other steps may support sourced assumptions in the future.
 
 ## 10. Budget and costs
 
@@ -1021,14 +1025,14 @@ Two project modes restrict where prompts may go:
 - `privacy.zdr_only = true`: additionally cloud providers you marked as having a zero-data-retention
   agreement: `orange provider zdr deepseek` (undo with `--off`; web: the provider's "Mark zero data
   retention" button). This is your statement about your account; Orange cannot verify it. The
-  provider list shows each vendor's own data-retention statement with its source and the date it was
-  checked.
+  provider table shows training use, whether the vendor specifies a retention period and the date
+  checked. Follow the source link for the policy wording.
 
 A role whose models are all refused stops with an error instead of using another model; fallbacks
 that are refused are skipped. Before you turn a mode on, the web settings show which roles would be
 left without a model.
 
-Crash reports are off by default. With `orange config set --app telemetry.crash_reports true` an
+Crash reports are off by default. When enabled, the data-flow panel labels them “Stays on this computer”. With `orange config set --app telemetry.crash_reports true` an
 unexpected error writes a small report to `~/.orange/crash-reports/` — error type, code location and
 versions only, never prompts, points, papers, literature or paths. Nothing is sent: look at them with
 `orange privacy crash-reports list` / `show ID`, delete them with `orange privacy crash-reports clear`
@@ -1049,17 +1053,27 @@ in the inbox). Choose a mode:
 
 ```sh
 orange permissions show                       # mode, rules, and each tool's decision
-orange permissions mode accept_edits          # this project (--app: all projects)
+orange permissions mode accept_edits --app    # set the default for all projects
 orange permissions rule add start_exploration deny
 orange permissions rule add update_point ask --resource "P00*"
 orange permissions rule remove 1
-orange permissions reviewer auto_review       # or: user
+orange permissions reviewer auto_review --app # or: user
 ```
 
 A rule names a tool, a group (`group:points`) or `*`, and optionally what the call acts on (a point id
 or pattern, `new`, `explore`). Rules apply before the mode; when several match, deny beats ask and ask
 beats allow. A rule with an unknown tool name is refused; if one reaches the configuration anyway,
 every tool that changes something is refused until it is fixed.
+
+By default, even a shared project's `orange.toml` can only tighten your app permissions. The stricter
+mode wins, from `read_only` through `default`, `accept_edits` and `bypass`. Project deny and ask
+rules apply. Project allow rules are ignored. A project can require your approval, and can request
+automatic review only if your app already uses it. Settings and `orange permissions show` list
+ignored settings, as do the commands that edit project permissions. To let all projects relax these
+settings, enable **Let projects relax permissions** under **All projects (default)** or run
+`orange config set --app permissions.project_may_relax true`. Projects can then override the mode
+and reviewer and add allow rules. App rules still apply. The decision for adding a point uses
+the resource `new`, and the decision for starting an exploration uses `explore`.
 
 When the agent needs approval, the chat shows an approval card. With `auto_review` a model of the
 `approval_reviewer` role decides first; when it cannot decide (no model set, budget used up, a

@@ -101,6 +101,7 @@ from orange_core.papers.scaffold import outline_md, section_file, section_title
 from orange_core.papers.service import OUTLINE_STAGE_PREFIX, REPORTS_DIR, PaperService, outline_question
 from orange_core.papers.states import InvalidPaperTransition, PaperStatus
 from orange_core.papers.writing_schemas import LatexFix, OutlineDraft, SectionDraft, WriteParams, WriteResult
+from orange_core.prompts import fence
 from orange_core.runtime_api import QuestionCategory
 
 __all__ = [
@@ -150,9 +151,6 @@ _CONFIRM_WORDS = frozenset(
 )  # fmt: skip
 #: Errors of the recorder check (and an engine without one): never handed to a model.
 _RECORDER_CODES = frozenset({*RECORDER_CODES.values(), "inputs_unverified"})
-#: Anything a model could read as the start or end of a data block: ``<name>``, ``</name>``, also with
-#: spaces (``</ materials >``, ``< /materials>``) and hyphens (``</current-text>``).
-_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z_][\w-]*)\s*>")
 
 
 class _Blocked(Exception):
@@ -171,18 +169,6 @@ class _StepFailed(OrangeError):
 # ============================================================================================
 # pure helpers
 # ============================================================================================
-
-
-def fence(text: str | None, *, limit: int | None = None, empty: str = "none") -> str:
-    """Untrusted text for a prompt's data block: tag-like ``<name>`` / ``</name>`` sequences (also
-    with spaces or hyphens) are defused (``‹name›``) so the text can never close or open a block, and
-    it is cut at ``limit``."""
-    value = (text or "").strip()
-    if not value:
-        return empty
-    if limit is not None and len(value) > limit:
-        value = value[:limit] + " …"
-    return _TAG_RE.sub(lambda m: f"‹{m.group(1)}{m.group(2)}›", value)
 
 
 def _confirm_word(text: str) -> bool:

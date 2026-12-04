@@ -8,9 +8,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from orange_cli import sdk
+from orange_cli.state import cli_command
 from orange_cli.testing import FakeServer, make_workspace, run_cli
+from orange_core.config import load_app_config, save_app_config
+from orange_core.errors import OrangeError
 from orange_core.i18n import t
+from orange_core.privacy.crash import list_crash_reports
+from typer.testing import CliRunner
 
 LOCALES = ["en", "zh-CN"]
 
@@ -51,8 +57,17 @@ REPORT: dict[str, Any] = {
     "local_models_only": False,
     "zdr_only": True,
     "telemetry": "none",
-    "crash_reports": False,
+    "crash_reports": True,
     "entries": [
+        {
+            "feature": "telemetry.crash_reports",
+            "group": "telemetry",
+            "endpoints": [],
+            "sends": ["nothing"],
+            "when": "never",
+            "status": "local",
+            "reason": "kept_locally",
+        },
         {
             "feature": "model.explorer",
             "group": "models",
@@ -101,7 +116,8 @@ REPORT: dict[str, Any] = {
 
 
 @pytest.mark.parametrize("lang", LOCALES)
-def test_privacy_dataflow_in_project(server: FakeServer, lang: str) -> None:
+def test_privacy_dataflow_in_project(server: FakeServer, lang: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "220")
     route = server.json("GET", "/privacy/dataflow", {**REPORT, "workspace": server.ws})
     result = run_cli(["privacy", "dataflow", "--lang", lang])
     assert result.exit_code == 0, result.output
@@ -110,6 +126,7 @@ def test_privacy_dataflow_in_project(server: FakeServer, lang: str) -> None:
     assert t("cli.privacy.telemetry_none", lang) in flat
     assert t("cli.privacy.mode.zdr_only", lang) in flat
     assert "deepseek:deepseek-v4-pro" in flat and "api.openalex.org" in flat
+    assert t("privacy.status.local", lang) in flat
     assert t("privacy.status.refused", lang) in flat
     assert "grobid" in flat  # (table cells wrap in the narrow test terminal)
     assert t("cli.privacy.hidden_unrouted", lang, count=1) in flat
@@ -215,3 +232,32 @@ def test_point_show_lists_assumptions(server: FakeServer, lang: str) -> None:
     flat = " ".join(result.output.split())
     assert t("cli.point.assumptions", lang) in flat
     assert "A0001" in flat and "Report results over 3 seeds." in flat and "Q0002" in flat
+
+
+@pytest.mark.parametrize(
+    ("enabled", "error", "count"),
+    [
+        (True, RuntimeError("unexpected"), 1),
+        (False, RuntimeError("unexpected"), 0),
+        (True, typer.Exit(1), 0),
+        (True, typer.BadParameter("invalid"), 0),
+        (True, OrangeError("expected"), 0),
+    ],
+)
+def test_cli_crash_producer(orange_home: Path, enabled: bool, error: Exception, count: int) -> None:
+    config = load_app_config()
+    config.telemetry.crash_reports = enabled
+    save_app_config(config)
+    app = typer.Typer()
+
+    @app.command()
+    @cli_command
+    def probe(ctx: typer.Context) -> None:
+        raise error
+
+    result = CliRunner().invoke(app, [], prog_name="probe")
+    assert result.exit_code != 0
+    reports = list_crash_reports(home=orange_home)
+    assert len(reports) == count
+    if reports:
+        assert reports[0].where.kind == "cli" and reports[0].where.command == "probe"

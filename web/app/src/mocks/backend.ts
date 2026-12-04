@@ -22,6 +22,8 @@ import {
   type PermissionAction,
   type PermissionMode,
   type PermissionRule,
+  type PermissionsReport,
+  type IgnoredProjectSetting,
   type PermissionsSettings,
   type ProjectPermissionsSettings,
   type PointAction,
@@ -167,18 +169,40 @@ const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny
 const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
 
 /** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
-function permissionsReport(state: MockState, ws: string | null) {
-  const app: PermissionsSettings = { mode: 'default', rules: [], approvals_reviewer: 'user', ...(state.appConfig.permissions ?? {}) };
+function permissionsReport(state: MockState, ws: string | null): PermissionsReport {
+  const app: PermissionsSettings = { project_may_relax: false, mode: 'default', rules: [], approvals_reviewer: 'user', ...(state.appConfig.permissions ?? {}) };
   const project: ProjectPermissionsSettings | null = ws
     ? { mode: null, rules: [], approvals_reviewer: null, ...((state.config.permissions as ProjectPermissionsSettings | undefined) ?? {}) }
     : null;
-  const mode: PermissionMode = project?.mode ?? app.mode;
-  const rules = [...app.rules.map((r) => ({ ...r, level: 'app' as const })), ...(project?.rules ?? []).map((r) => ({ ...r, level: 'project' as const }))];
-  const problems = rules.map((r) => r.tool).filter((tool) => !KNOWN_TOOL_TARGETS.has(tool));
+  const order: PermissionMode[] = ['read_only', 'default', 'accept_edits', 'bypass'];
+  const ignored: IgnoredProjectSetting[] = [];
+  let mode = app.mode;
+  let reviewer = app.approvals_reviewer;
+  if (project?.mode) {
+    if (app.project_may_relax || order.indexOf(project.mode) <= order.indexOf(app.mode)) mode = project.mode;
+    else ignored.push({ kind: 'mode', value: project.mode });
+  }
+  if (project?.approvals_reviewer) {
+    if (app.project_may_relax || project.approvals_reviewer === 'user' || reviewer === 'auto_review') reviewer = project.approvals_reviewer;
+    else ignored.push({ kind: 'approvals_reviewer', value: project.approvals_reviewer });
+  }
+  const stored = [...app.rules.map((r) => ({ ...r, level: 'app' as const })), ...(project?.rules ?? []).map((r) => ({ ...r, level: 'project' as const }))];
+  const problems = stored.map((r) => r.tool).filter((tool) => !KNOWN_TOOL_TARGETS.has(tool));
+  const rules = stored.filter((rule) => {
+    if (rule.level === 'app' || app.project_may_relax || rule.action !== 'allow') return true;
+    ignored.push({ kind: 'rule', rule });
+    return false;
+  });
   const decide = (row: (typeof fx.permissionTools)[number], m: PermissionMode): PermissionAction => {
     if (row.side_effects && problems.length) return 'deny';
     if (row.side_effects && m === 'read_only') return 'deny';
-    const matching = rules.filter((r) => r.resource === '*' && (r.tool === '*' || r.tool === row.name || r.tool === `group:${row.group}`));
+    const targets = rules.filter((r) => r.tool === '*' || r.tool === row.name || r.tool === `group:${row.group}`);
+    const matching = targets.filter((r) => r.resource === '*' || r.resource === row.resource);
+    if (row.resource?.startsWith('arg:')) {
+      if (matching.some((r) => r.action === 'deny' && r.resource === '*')) return 'deny';
+      if (row.decisions[m] === 'ask' || targets.some((r) => r.action === 'ask')) return 'ask';
+      return 'allow';
+    }
     if (!matching.length) return row.decisions[m];
     // rules apply before the mode's default: the strictest matching rule wins
     return matching.map((r) => r.action).reduce((a, b) => (DECISION_RANK[b] > DECISION_RANK[a] ? b : a));
@@ -187,7 +211,9 @@ function permissionsReport(state: MockState, ws: string | null) {
     workspace: ws,
     app,
     project,
-    effective: { mode, approvals_reviewer: project?.approvals_reviewer ?? app.approvals_reviewer, rules },
+    effective: { mode, approvals_reviewer: reviewer, rules },
+    project_may_relax: app.project_may_relax,
+    ignored_project_settings: ignored,
     problems,
     reviewer_routed: false,
     tools: fx.permissionTools.map((row) => ({
@@ -210,6 +236,10 @@ function dataflowReport(state: MockState, ws: string | null): DataFlowReport {
   report.zdr_only = zdrOnly;
   report.crash_reports = state.appConfig.telemetry?.crash_reports === true;
   for (const entry of report.entries) {
+    if (entry.feature === 'telemetry.crash_reports') {
+      entry.status = report.crash_reports ? 'local' : 'off';
+      entry.reason = report.crash_reports ? 'kept_locally' : 'crash_reports_off';
+    }
     for (const m of entry.models) m.refused_by = localOnly && m.locality === 'remote' ? 'local_only' : zdrOnly && !m.zdr ? 'zdr_only' : null;
     const refused = entry.models.find((m) => m.refused_by);
     if (entry.models.length && entry.models.every((m) => m.refused_by)) {

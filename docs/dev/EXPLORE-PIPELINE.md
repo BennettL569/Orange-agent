@@ -182,7 +182,10 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
 * Point-level questions never block the job; direction-level (scope) questions block it via
   `ctx.wait_for_answer(qid)` (DBOS.recv in production).
 * Non-blocking assumptions require a basis (`QuestionService.record_assumption`), else a question.
-* **Sourced assumptions from `explorer.complete_card`** (prompt v2): the card may list
+* **Sourced assumptions from `explorer.complete_card`** (prompt v2). This is the only producer.
+  When completing a user-added point, it may propose wording, ordering or cheap-to-revert default
+  parameters. Other agents ask questions, which the code can mark non-blocking under `balanced`.
+  Further producers may be added later. The card may list
   `assumptions: [{text, category, basis_kind, basis_ref, question, options}]` (`SourcedAssumption`,
   `runtime_api.py`). `_record_card_assumptions` checks each basis in code, failing closed
   (`_basis_checked`: `paper` ∈ the papers the call was given, `config` an existing `orange.toml` key
@@ -190,7 +193,7 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   question), then `QuestionService.assume_or_ask` records it (idempotent per index) or asks its
   question (blocking by the code rule). The point's detail lists them (`assumptions`); the finding
   `explore.finding.assumption` reports each in the job report. `docs/dev/PRIVACY.md` §6.
-* **Job contracts**: every job carries acceptance criteria and, once it ended itself, a verification
+* **Job contracts**: every job carries acceptance criteria and, when completed, failed or cancelled, a verification
   receipt checked against the workspace (`orange_core/explore/acceptance.py`; `ARCHITECTURE.md` §6
   "Job contracts"). A check is a fact of the workspace, never a model judgement; adding a job kind
   means adding its criteria (the test `test_every_kind_has_criteria_with_a_check_and_a_label`).

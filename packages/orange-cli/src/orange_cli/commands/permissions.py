@@ -93,7 +93,29 @@ def _render(state: AppState, data: dict[str, Any]) -> None:
         state.text(msg("cli.permissions.reviewer_not_routed"), style="yellow")
     for problem in data.get("problems") or []:
         state.text(msg("cli.permissions.problem", tool=render.s(problem)), style="bold red")
-    rules = [r for r in effective.get("rules") or [] if isinstance(r, dict)]
+    # project settings the app's ceiling left out ([permissions] project_may_relax = false)
+    ignored = [i for i in data.get("ignored_project_settings") or [] if isinstance(i, dict)]
+    if ignored:
+        state.text(msg("cli.permissions.ignored"), style="yellow")
+        for item in ignored:
+            kind = render.s(item.get("kind"))
+            if kind == "rule" and isinstance(item.get("rule"), dict):
+                rule = item["rule"]
+                state.text(
+                    f"  {_rule_target(render.s(rule.get('tool')))}  {render.s(rule.get('resource'))}  "
+                    f"{_decision(rule.get('action')).plain}"
+                )
+            elif kind in ("mode", "approvals_reviewer"):
+                value = render.s(item.get("value"))
+                key = "mode" if kind == "mode" else "reviewer"
+                text = label(f"cli.permissions.{key}.{value}", value)
+                state.text("  " + msg(f"cli.permissions.{key}", **{key: text}))
+    # Number all stored rules, including ignored ones, as 'rule remove N' does.
+    rules = [
+        {**rule, "level": level}
+        for level in ("app", "project")
+        for rule in (data.get(level) or {}).get("rules", [])
+    ]
     if rules:
         table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
         for col in ("n", "level", "tool", "resource", "action"):

@@ -85,7 +85,7 @@ __all__ = [
 FlowGroup = Literal[
     "models", "knowledge", "literature", "venues", "components", "connections", "compute", "telemetry"
 ]
-FlowStatus = Literal["active", "off", "refused"]
+FlowStatus = Literal["active", "off", "refused", "local"]
 FlowWhen = Literal[
     "when_you_chat", "while_jobs_run", "knowledge", "during_verification", "on_request", "never"
 ]
@@ -145,8 +145,10 @@ class DataFlowEntry(BaseModel):
     """What is sent: keys of ``privacy.sends.*``."""
     when: FlowWhen
     status: FlowStatus = "active"
+    """``active`` (sends data), ``off``, ``refused`` (by a project privacy mode) or ``local`` (on, but
+    kept on this computer: crash reports)."""
     reason: str | None = None
-    """Why the feature is ``off`` / ``refused`` (key of ``privacy.reason.*``)."""
+    """Why the feature is ``off`` / ``refused`` / ``local`` (key of ``privacy.reason.*``)."""
     contact_email: bool = False
     """The user's contact e-mail travels in the User-Agent (literature polite pools)."""
     role: str | None = None
@@ -533,7 +535,7 @@ def _telemetry_entries(app: AppConfig) -> list[DataFlowEntry]:
             group="telemetry",
             sends=["nothing"],
             when="never",
-            status="active" if app.telemetry.crash_reports else "off",
+            status="local" if app.telemetry.crash_reports else "off",
             reason="kept_locally" if app.telemetry.crash_reports else "crash_reports_off",
         ),
     ]

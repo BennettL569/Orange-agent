@@ -6,7 +6,7 @@ forwards control requests; the pipelines themselves record state changes and pro
 
 State machine (``JobState``)::
 
-    pending → running | cancelled | failed
+    pending → running | paused | cancelled | failed
     running → waiting_input | paused | completed | failed | cancelled | orphaned
     waiting_input → running | paused | completed | failed | cancelled | orphaned
     paused → running | cancelled | failed | orphaned
@@ -80,6 +80,7 @@ def delegation_entry(actor: Actor, delegation: Mapping[str, Any] | None = None) 
             out[key] = value.strip()[:200]
     return out
 
+
 JOB_PREFIX = "J"
 
 #: Jobs that are not finished: they hold "the" exploration of a workspace and the points they verify.
@@ -89,7 +90,7 @@ ACTIVE_STATES: frozenset[JobState] = frozenset(
 TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
 _ALLOWED: dict[JobState, frozenset[JobState]] = {
-    JobState.PENDING: frozenset({JobState.RUNNING, JobState.CANCELLED, JobState.FAILED}),
+    JobState.PENDING: frozenset({JobState.RUNNING, JobState.PAUSED, JobState.CANCELLED, JobState.FAILED}),
     JobState.RUNNING: frozenset(
         {
             JobState.WAITING_INPUT,

@@ -23,9 +23,11 @@ download sources, compute servers), so the report cannot drift from the code:
 | `components`, `connections`, `compute` | installs, connection tests and SSH checks: only when the user starts them |
 | `telemetry` | usage statistics: never; crash reports: kept locally (§4) |
 
-Each entry has `status` `active` / `off` / `refused` and a stable `reason` key; labels come from the
+Each entry has `status` `active` / `off` / `refused` / `local` and a stable `reason` key; labels come from the
 `privacy` locale catalog. Surfaces: `GET /api/privacy/dataflow?workspace=`, `orange privacy dataflow`,
-web Settings → Privacy.
+web Settings → Privacy. An enabled crash-report entry has status `local`, reason `kept_locally`
+and no endpoint. The provider table localizes whether the vendor states a retention period and links
+to the policy source for details.
 
 `egress_allowlist(app, project)` derives the hosts Orange may contact from the same registry: the
 enabled providers' hosts (not loopback), the enabled literature services unless `external_search =
@@ -88,12 +90,21 @@ allow / ask / deny rules):
   allowed, run asks), `read_only` (every side-effect tool denied; AgentScope's EXPLORE, renamed because
   "explore" is Orange's job kind), `bypass` (nothing asked; budget limits and deny rules still hold);
 * rules `{tool, resource, action}` — tool is a name, `group:<group>` or `*`, resource an `fnmatch`
-  pattern — apply before the mode; deny beats ask beats allow. App rules and project rules both apply;
-  the project overrides mode and reviewer;
+  pattern. Explicit rules take precedence over mode defaults, with deny before ask before allow.
+  Tool offering, the decision table and the call itself use each fixed resource, including `new`
+  for `add_point` and `explore` for `start_exploration`. Argument-dependent resources are resolved per call;
 * **fail closed**: role limits come first and are never widened (a background role never gets a tool
   that changes anything); an unknown tool is denied; a rule naming an unknown tool or group makes the
   whole policy invalid and every side-effect tool is denied until it is fixed (`problems` in
   `GET /api/permissions`); the server refuses such a rule on PATCH (`permissions.unknown_tool`).
+
+The app sets the permission ceiling for shared or cloned workspaces. By default the stricter mode
+wins, in order `read_only`, `default`, `accept_edits`, `bypass`. Project deny and ask rules apply.
+Project allow rules are ignored. A project may choose a human reviewer. It may choose automatic
+review only if the app already uses it. With the app-only `permissions.project_may_relax = true`,
+projects may override mode and reviewer and contribute allow rules. App rules still apply.
+`GET /api/permissions` reports the flag and each ignored project setting. The CLI and web display
+those settings alongside the effective decisions.
 
 Enforcement: `toolset_for_role(..., policy=)` leaves out denied tools and wraps every call with a per-call
 decision (`ToolSpec.approval`); `ask` raises pydantic-ai's `ApprovalRequired` unless the call was
@@ -102,7 +113,9 @@ they keep their fixed tool sets and the inbox (`ask_user` → question, `DBOS.re
 
 **Approval reviewer.** With `approvals_reviewer = "auto_review"` each approval request goes first to a
 model of the `approval_reviewer` role (prompt `approval_reviewer.review`) through the metered runtime;
-every verdict is appended as `approval.reviewed`. It fails closed: role not routed, refused by a privacy
+the server redacts, fences and bounds the tool arguments, resource, description and user request
+before rendering the prompt. Quotes in attributes are neutralized. Every verdict is appended as
+`approval.reviewed`, an audit event consumed by the web SSE client. It fails closed: role not routed, refused by a privacy
 mode, budget exhausted, timeout or invalid output → the request comes to the user. A call never runs
 without an approval.
 
@@ -111,8 +124,10 @@ Settings → Agent permissions.
 
 ## 6. Assumptions with a basis (plan §5.6)
 
-An explorer may fill a gap of a research card with an assumption instead of a question, but only with a
-basis that is checked in code, failing closed (`orange_core/explore/pipelines.py`, `_basis_checked`):
+Only `explorer.complete_card`, when filling a research point added by the user, can propose sourced
+assumptions. They cover wording, ordering and cheap-to-revert default parameters. Other agents ask
+questions. Under `balanced`, the code rule lets qualifying questions remain non-blocking. Further
+assumption producers may be added later. Each proposed basis is checked in code, failing closed (`orange_core/explore/pipelines.py`, `_basis_checked`):
 `paper` must be one of the papers the call was given, `config` an existing `orange.toml` key,
 `user_note` a source of the project briefing, `prior_answer` an answered question of the inbox. A
 blocked category, `ask_policy = "strict"` or a failed basis turns it into a question (blocking or not by

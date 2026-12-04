@@ -322,7 +322,12 @@ def test_explore_status_panel(server: FakeServer, lang: str) -> None:
 @pytest.mark.parametrize("lang", LOCALES)
 def test_explore_status_shows_delegation_queue_and_receipt(server: FakeServer, lang: str) -> None:
     """Job contracts (plan D1′): who started the job, a queued job, and the verification receipt."""
-    queued = {**JOB, "state": "pending", "queued": True, "delegation": {"via": "answer", "question_id": "Q0004"}}
+    queued = {
+        **JOB,
+        "state": "running",
+        "queued": True,
+        "delegation": {"via": "answer", "question_id": "Q0004"},
+    }
     server.json("GET", server.wpath("/jobs/J0001"), queued)
     out = run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
     assert t("jobs.via.answer", lang, question="Q0004") in out
@@ -345,7 +350,13 @@ def test_explore_status_shows_delegation_queue_and_receipt(server: FakeServer, l
     assert t("jobs.criterion.within_budget", lang) in out
     assert t("jobs.criterion.report_written", lang) not in out
     server.json("GET", server.wpath("/jobs/J0001"), {**done, "receipt": {**receipt, "passed": True}})
-    assert t("jobs.receipt.passed", lang) in run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
+    assert (
+        t("jobs.receipt.passed", lang) in run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
+    )
+    server.json("GET", server.wpath("/jobs/J0001"), {**JOB, "state": "failed"})
+    assert (
+        t("jobs.receipt.missing", lang) in run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
+    )
 
 
 def test_explore_status_by_job_id(server: FakeServer) -> None:

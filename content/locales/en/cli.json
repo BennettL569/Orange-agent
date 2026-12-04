@@ -1303,6 +1303,7 @@
   "cli.permissions.reviewer_not_routed": "The approval_reviewer role has no model, so every request comes to you. Set one with: orange model set approval_reviewer <provider:model>",
   "cli.permissions.problem": "Unknown tool or group in a rule: {tool}. Every tool that changes something is refused until the rule is fixed.",
   "cli.permissions.no_rules": "No rules: the mode decides.",
+  "cli.permissions.ignored": "These project settings are ignored: a project can only make the chat agent stricter than your app settings. To let projects relax them: orange config set --app permissions.project_may_relax true",
   "cli.permissions.all_tools": "all tools",
   "cli.permissions.group": "group {group}",
   "cli.permissions.col.n": "#",

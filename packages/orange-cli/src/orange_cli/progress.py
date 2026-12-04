@@ -231,7 +231,7 @@ def render_job_panel(view: JobView) -> RenderableType:
     grid.add_column(style="bold", no_wrap=True)
     grid.add_column()
     state_cell = styled_job_state(view.state)
-    if view.queued and view.state == "pending":
+    if view.queued and not view.terminal:
         state_cell = Text.assemble(state_cell, ("  " + msg("jobs.queued_short"), "yellow"))
     grid.add_row(msg("cli.explore.state"), state_cell)
     started = started_by_text(view.delegation)
@@ -293,6 +293,8 @@ def render_job_panel(view: JobView) -> RenderableType:
         grid.add_row(msg("cli.explore.open_questions"), q_text)
     if view.receipt is not None:
         grid.add_row(msg("jobs.receipt.title"), receipt_text(view.receipt))
+    elif view.terminal:
+        grid.add_row(msg("jobs.receipt.title"), Text(msg("jobs.receipt.missing"), style="dim"))
     parts: list[RenderableType] = [grid]
     problem = reason_text(view)
     style = "red" if view.state == "failed" else "yellow"
@@ -349,6 +351,8 @@ def render_job_line(view: JobView) -> str:
     """One-line progress for non-terminal output (logs, pipes)."""
     p = view.progress
     pieces = [view.id, job_state_label(view.state)]
+    if view.queued and not view.terminal:
+        pieces.append(msg("jobs.queued_short"))
     if p.get("round") is not None and _rounds_shown(view):
         pieces.append(
             msg("cli.explore.round_short", round=s_int(p.get("round")), max=s_int(p.get("max_rounds")))

@@ -54,6 +54,7 @@ from orange_core.questions.model import (
 )
 
 __all__ = [
+    "APPROVAL_REVIEWED",
     "ASSUMPTION_RECORDED",
     "EVENT_TYPES",
     "QUESTION_ANSWERED",
@@ -74,6 +75,8 @@ QUESTION_ANSWERED = "question.answered"
 QUESTION_CANCELLED = "question.cancelled"
 QUESTION_RELEASED = "question.released"
 QUESTION_REMINDED = "question.reminded"
+# Audit-only event: the inbox has no state to project for approval reviews.
+APPROVAL_REVIEWED = "approval.reviewed"
 ASSUMPTION_RECORDED = "assumption.recorded"
 
 EVENT_TYPES: tuple[str, ...] = (

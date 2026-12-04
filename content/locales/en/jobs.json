@@ -30,5 +30,6 @@
   "jobs.via.answer": "started after your answer to {question}",
   "jobs.via.api": "started through the API",
   "jobs.queued": "queued: waits for a free slot (at most {limit} jobs run at the same time on this computer)",
-  "jobs.queued_short": "queued"
+  "jobs.queued_short": "queued",
+  "jobs.receipt.missing": "No receipt recorded"
 }

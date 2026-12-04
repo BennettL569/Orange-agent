@@ -89,13 +89,16 @@ def get_permissions(
     policy = workspace_policy(app, project)
     project_section = project.permissions if project is not None else None
     reviewer_routed = bool(
-        (project is not None and project.models.roles.get(REVIEWER_ROLE)) or app.models.roles.get(REVIEWER_ROLE)
+        (project is not None and project.models.roles.get(REVIEWER_ROLE))
+        or app.models.roles.get(REVIEWER_ROLE)
     )
     return {
         "workspace": workspace,
         "app": app.permissions.model_dump(mode="json"),
         "project": project_section.model_dump(mode="json") if project_section is not None else None,
         "effective": policy.as_json(),
+        "project_may_relax": app.permissions.project_may_relax,
+        "ignored_project_settings": list(policy.ignored),
         "problems": list(policy.problems),
         "reviewer_routed": reviewer_routed,
         "tools": tool_table(policy, role="chat"),

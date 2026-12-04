@@ -22,6 +22,8 @@ from typing import Any
 
 from fastapi.concurrency import run_in_threadpool
 from orange_core.events import Actor, NewEvent
+from orange_core.prompts import fence
+from orange_core.questions.events import APPROVAL_REVIEWED
 from orange_core.runtime_api import ApprovalRequest, ApprovalReviewer, ApprovalVerdict, CallAttribution
 from orange_core.secrets import redact
 
@@ -38,7 +40,6 @@ log = logging.getLogger(__name__)
 
 REVIEWER_ROLE = "approval_reviewer"
 REVIEW_PROMPT_ID = "approval_reviewer.review"
-APPROVAL_REVIEWED = "approval.reviewed"
 REVIEW_TIMEOUT_S = 60.0
 MAX_ARGUMENT_CHARS = 2000
 MAX_REQUEST_CHARS = 2000
@@ -56,8 +57,10 @@ def workspace_policy(app_config: Any, project_config: Any = None) -> Any:
     return PermissionPolicy.from_config(app_config, project_config)
 
 
-def _bounded(text: str, limit: int) -> str:
-    text = redact(text)
+def _bounded(text: str, limit: int, *, attribute: bool = False) -> str:
+    text = fence(redact(text), empty="").replace("<", "‹").replace(">", "›")
+    if attribute:
+        text = text.replace('"', "”")
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -96,7 +99,9 @@ def build_approval_reviewer(
         try:
             await run_in_threadpool(_record, request, verdict, model)
         except Exception:  # an unrecorded verdict is not acted on
-            log.warning("could not record the approval verdict for %s; asking the user", request.tool, exc_info=True)
+            log.warning(
+                "could not record the approval verdict for %s; asking the user", request.tool, exc_info=True
+            )
             return None
         return verdict
 
@@ -112,13 +117,13 @@ def build_approval_reviewer(
             REVIEWER_ROLE,
             REVIEW_PROMPT_ID,
             {
-                "tool": request.tool,
-                "description": info.description if info is not None else "",
-                "resource": resource,
+                "tool": _bounded(request.tool, 200, attribute=True),
+                "description": _bounded(info.description if info is not None else "", MAX_ARGUMENT_CHARS),
+                "resource": _bounded(resource, MAX_ARGUMENT_CHARS, attribute=True),
                 "arguments": _bounded(arguments, MAX_ARGUMENT_CHARS),
                 "request": _bounded(user_request.strip() or "(no message)", MAX_REQUEST_CHARS),
                 "mode": policy.mode,
-                "rules": _rules_text(policy),
+                "rules": _bounded(_rules_text(policy), MAX_ARGUMENT_CHARS),
                 "budget": _budget_text(services),
             },
             ApprovalVerdict,

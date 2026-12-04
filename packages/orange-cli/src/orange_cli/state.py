@@ -18,6 +18,7 @@ from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 from orange_core.paths import orange_home
 from rich.console import Console
 from typer.core import TyperCommand, TyperGroup
+from typer.exceptions import TyperException
 
 from orange_cli.sdk import OrangeApiError, OrangeClient, ServerIncompatible, ServerUnavailable, ensure_server
 
@@ -532,7 +533,7 @@ def cli_command(fn: F) -> F:
         state = get_state(ctx) if ctx is not None else AppState()
         try:
             return fn(*args, **kwargs)
-        except (typer.Exit, typer.Abort):
+        except (typer.Exit, typer.Abort, TyperException):
             raise
         except (ServerUnavailable, ServerIncompatible) as exc:
             fail(

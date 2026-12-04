@@ -367,6 +367,9 @@ class PermissionsSection(_Section):
     Agent roles keep their fixed tool sets whatever this says (a background role never gets a tool
     that changes anything); these settings only narrow or widen approvals inside those limits."""
 
+    project_may_relax: bool = False
+    """Allow projects to increase tool access or delegate human approvals to a model."""
+
     mode: PermissionMode = "default"
     """``default``: the agent may change your project records (add points, queue verification) but asks
     before editing a point's card and before starting work that spends money; ``accept_edits``: it also
@@ -381,7 +384,7 @@ class PermissionsSection(_Section):
 
 
 class ProjectPermissionsSection(_Section):
-    """``[permissions]`` of a project: overrides the app's mode / reviewer; rules add to the app's."""
+    """``[permissions]`` of a project: tightens the app policy unless the app allows projects to relax it."""
 
     mode: PermissionMode | None = None
     """This project's mode (see the app config); empty = the app's."""

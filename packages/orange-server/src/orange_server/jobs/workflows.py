@@ -45,7 +45,6 @@ from typing import Any
 
 from dbos import DBOS
 from dbos import error as dbos_error
-from orange_core.clock import utcnow
 from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.jobs import Control, JobCancelled, JobKind, JobPaused, JobState
 from orange_core.privacy.crash import record_crash
@@ -56,6 +55,7 @@ from orange_server.jobs.context import AnswerStatus, DbosJobContext
 from orange_server.jobs.errors import InvalidJobKind, InvalidJobParams
 from orange_server.jobs.host import SYSTEM_ACTOR, TERMINAL_STATES, JobHost, get_host
 from orange_server.jobs.orphans import OrphanRegistry
+from orange_server.jobs.receipts import record_receipt
 from orange_server.jobs.runtime_select import job_services
 
 __all__ = [
@@ -482,6 +482,7 @@ def settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) ->
         registry.remove(ows.id, job_id)
     if decision == "abandon":
         _release_questions(ows, job_id)
+        record_receipt(host, ows, job_id)
 
 
 def _release_questions(ows: Any, job_id: str) -> None:
@@ -534,30 +535,6 @@ def _crash_report(host: JobHost, exc: BaseException, kind: str) -> None:
         record_crash(exc, enabled=enabled, home=host.state.settings.home, kind="job", job_kind=kind)
     except Exception:  # pragma: no cover - never fail the job's bookkeeping over a report
         log.debug("crash report skipped", exc_info=False)
-
-
-def _record_receipt(host: JobHost, ows: Any, job_id: str) -> None:
-    """The verification receipt of a job that ended ``completed`` / ``cancelled``
-    (:mod:`orange_core.explore.acceptance`): its acceptance criteria checked against the workspace
-    state, appended once as ``job.receipt_recorded`` (idempotency key ``<job_id>:receipt``). Outside
-    the DBOS step sequence like the other bookkeeping: a replay of a finished job records nothing new.
-    Never fails the job — an evaluation error is logged and recorded as a receipt with status
-    ``error``."""
-    from orange_core.explore.acceptance import Receipt, evaluate_receipt
-
-    try:
-        job = ows.jobs.get(job_id)
-        if job.receipt is not None:
-            return
-        try:
-            services = job_services(host.state, ows)
-            receipt = evaluate_receipt(services, job)
-        except Exception as exc:
-            log.warning("job %s: the acceptance criteria could not be checked (%s)", job_id, type(exc).__name__)
-            receipt = Receipt(state=job.state.value, checked_at=utcnow(), status="error")
-        ows.jobs.record_receipt(job_id, receipt.model_dump(mode="json"))
-    except Exception:  # pragma: no cover - bookkeeping must never fail the job
-        log.warning("job %s: cannot record its verification receipt", job_id, exc_info=True)
 
 
 def _dump_result(result: Any) -> dict[str, Any] | None:
@@ -654,8 +631,8 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             return final
 
         final = await asyncio.to_thread(finish)
-        if final in (JobState.COMPLETED, JobState.CANCELLED):
-            await asyncio.to_thread(_record_receipt, host, ows, job_id)
+        if final in TERMINAL_STATES:
+            await asyncio.to_thread(record_receipt, host, ows, job_id)
         return {
             "outcome": getattr(result, "outcome", None) or state.value,
             "state": final.value,

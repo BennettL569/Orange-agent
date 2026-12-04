@@ -56,6 +56,7 @@ import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Sect
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
+import { safeHttpUrl } from '../lib/safeUrl';
 import { OneTimeSecret } from '../lib/secret';
 import { usePageTitle } from '../lib/usePageTitle';
 import { PermissionsSettings } from './settings/PermissionsSettings';
@@ -1419,22 +1420,21 @@ function ProviderWhere({ provider: p }: { provider: ProviderInfo }) {
 function ProviderDataPolicyNote({ provider: p }: { provider: ProviderInfo }) {
   const { t, label } = useT();
   const policy = p.data_policy;
+  const source = safeHttpUrl(policy?.source_url);
   return (
     <div className="muted mt-0.5" data-testid={`data-policy-${p.id}`}>
       {policy && policy.basis === 'local_inference' && p.local ? (
         <span className="block">{label('models.data_policy.local_inference')}</span>
       ) : policy ? (
         <>
-          <span className="block">
-            {label(`models.training_use.${policy.training_use}`)}
-            {policy.retention ? ` · ${policy.retention}` : ''}
-          </span>
-          {policy.source_url && (
-            <span className="block">
+          <span className="block">{label(`models.training_use.${policy.training_use}`)}</span>
+          {policy.retention && <span className="block">{t('models.data_policy.retention_stated')}</span>}
+          {source && (
+            <a className="block underline" href={source} target="_blank" rel="noreferrer">
               {policy.checked_at
                 ? t('models.data_policy.checked', { date: policy.checked_at, source: policy.source_url })
                 : t('models.data_policy.unchecked', { source: policy.source_url })}
-            </span>
+            </a>
           )}
         </>
       ) : null}

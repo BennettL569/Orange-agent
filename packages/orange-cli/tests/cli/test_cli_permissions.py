@@ -141,3 +141,35 @@ def test_unknown_tool_error_is_shown(server: FakeServer) -> None:
     result = run_cli(["permissions", "rule", "add", "rm_rf", "allow"])
     assert result.exit_code == 1
     assert t("errors.permissions.unknown_tool", "en") in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["show"],
+        ["mode", "bypass"],
+        ["reviewer", "auto_review"],
+        ["rule", "add", "start_exploration", "allow"],
+    ],
+)
+def test_ignored_project_settings_notice(server: FakeServer, args: list[str]) -> None:
+    server.json("PATCH", server.wpath("/config"), {})
+    server.json(
+        "GET",
+        "/permissions",
+        _data(
+            ignored_project_settings=[
+                {"kind": "mode", "value": "bypass"},
+                {"kind": "approvals_reviewer", "value": "auto_review"},
+                {
+                    "kind": "rule",
+                    "rule": {"tool": "start_exploration", "resource": "explore", "action": "allow"},
+                },
+            ]
+        ),
+    )
+    result = run_cli(["permissions", *args, "--lang", "en"])
+    assert result.exit_code == 0, result.output
+    flat = " ".join(result.output.split())
+    assert t("cli.permissions.ignored", "en") in flat
+    assert t("cli.permissions.mode", "en", mode=t("cli.permissions.mode.bypass", "en")) in flat

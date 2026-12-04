@@ -52,7 +52,7 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
   const at = settingsAt(data, scope);
   const effective = data.effective;
 
-  const save = (permissions: Partial<{ mode: PermissionMode | null; rules: PermissionRule[]; approvals_reviewer: ApprovalsReviewer | null }>) => {
+  const save = (permissions: Partial<{ project_may_relax: boolean; mode: PermissionMode | null; rules: PermissionRule[]; approvals_reviewer: ApprovalsReviewer | null }>) => {
     const callbacks = {
       onSuccess: () => {
         toast.push({ kind: 'success', message: t('web.settings.saved') });
@@ -78,6 +78,27 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
         ))}
       </div>
 
+      {scope === 'app' && (
+        <label className="mb-3 block text-sm">
+          <input type="checkbox" className="mr-2" checked={data.project_may_relax} disabled={busy}
+            onChange={(e) => save({ project_may_relax: e.target.checked })} />
+          {t('web.settings.permissions.project_may_relax')}
+          <span className="muted block text-xs">{t('web.settings.permissions.project_may_relax_hint')}</span>
+        </label>
+      )}
+      {data.ignored_project_settings.length > 0 && (
+        <div className="mb-3 text-sm" role="status" data-testid="ignored-permissions">
+          <p>{t('privacy.permissions.ignored')}</p>
+          <ul className="ml-5 list-disc">
+            {data.ignored_project_settings.map((item, index) => (
+              <li key={index}>
+                {item.kind === 'rule' ? <RuleText rule={item.rule} target={item.rule.tool} /> :
+                  item.kind === 'mode' ? t(`web.settings.permissions.mode.${item.value}`) : t(`web.settings.permissions.reviewer.${item.value}`)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {data.problems.length > 0 && (
         <p role="alert" className="mb-3 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">
           {t('web.settings.permissions.problems', { tools: data.problems.join(', ') })}

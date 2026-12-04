@@ -49,6 +49,7 @@ describe.skipIf(!fs.existsSync(core))('KNOWN_EVENT_TYPES vs core', () => {
 
   it('lists every event type core emits', () => {
     const types = coreEventTypes();
+    expect(types.has('approval.reviewed')).toBe(true);
     expect(types.size).toBeGreaterThan(35);
     const missing = [...types].filter((t) => !(KNOWN_EVENT_TYPES as readonly string[]).includes(t));
     expect(missing).toEqual([]);

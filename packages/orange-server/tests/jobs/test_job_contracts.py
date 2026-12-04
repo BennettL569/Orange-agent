@@ -7,12 +7,16 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+from orange_core.errors import OrangeError
 from orange_core.events import Actor
 from orange_core.explore.contracts import ExploreResult
+from orange_core.privacy.crash import list_crash_reports
 from orange_server.jobs.capacity import CapacityController
 from orange_server.jobs.host import get_host
+from orange_server.jobs.receipts import record_receipt
 from orange_server.jobs.runner import start_job
-from orange_server.jobs.workflows import _record_receipt, set_pipeline_override
+from orange_server.jobs.workflows import set_pipeline_override
 
 from .test_jobs_api import answer, start
 
@@ -53,7 +57,9 @@ def _setup(server: Any, max_running: int) -> None:
     HOLD = asyncio.Event()  # a fresh event on this test's loop
     set_pipeline_override("explore", dispatch_pipeline)
     state = server.state
-    state.edit_app_config(lambda cfg: cfg.model_copy(update={"jobs": cfg.jobs.model_copy(update={"max_running": max_running})}))
+    state.edit_app_config(
+        lambda cfg: cfg.model_copy(update={"jobs": cfg.jobs.model_copy(update={"max_running": max_running})})
+    )
     host = get_host()
     assert host is not None
     host.capacity._poll_s = 0.05  # fast re-checks in tests
@@ -83,7 +89,7 @@ async def test_receipt_recorded_once_with_the_contract(jobs_server: Any) -> None
     assert by_id["needs_input_asked"]["status"] == "passed"
     # bookkeeping again (a replay of the finished run): nothing new is recorded
     host = get_host()
-    await asyncio.to_thread(_record_receipt, host, jobs_server.ows(ws), job["id"])
+    await asyncio.to_thread(record_receipt, host, jobs_server.ows(ws), job["id"])
     assert len(await _receipts(jobs_server, ws, job["id"])) == 1
 
 
@@ -136,6 +142,27 @@ async def test_waiting_for_an_answer_frees_the_slot(jobs_server: Any) -> None:
     await jobs_server.wait_state(ws1, a, "completed")
 
 
+async def test_cancel_while_reacquiring_slot_after_answer(jobs_server: Any) -> None:
+    _setup(jobs_server, 1)
+    ws = await jobs_server.new_workspace("asking")
+    holder = await jobs_server.new_workspace("busy")
+    BEHAVIOUR[ws] = "ask"
+    BEHAVIOUR[holder] = "hold"
+    jid = (await start(jobs_server, ws))["id"]
+    await jobs_server.wait_state(ws, jid, "waiting_input")
+    other = (await start(jobs_server, holder))["id"]
+    await jobs_server.wait_state(holder, other, "running")
+    question = await jobs_server.wait_question(ws, jid)
+    await answer(jobs_server, ws, question["id"], "A", option_index=0)
+    await jobs_server.wait_job(ws, jid, lambda j: j["queued"])
+    response = await asyncio.wait_for(jobs_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/cancel"), 3)
+    assert response.status_code == 200 and response.json()["state"] == "cancelled"
+    assert response.json()["has_report"] and response.json()["receipt"]["state"] == "cancelled"
+    assert (await jobs_server.job(holder, other))["state"] == "running"
+    HOLD.set()
+    await jobs_server.wait_state(holder, other, "completed")
+
+
 async def test_queued_job_can_be_cancelled_or_paused_and_the_limit_resized(jobs_server: Any) -> None:
     _setup(jobs_server, 1)
     ws1 = await jobs_server.new_workspace("one")
@@ -154,18 +181,23 @@ async def test_queued_job_can_be_cancelled_or_paused_and_the_limit_resized(jobs_
 
     c = (await start(jobs_server, ws3))["id"]
     await jobs_server.wait_job(ws3, c, lambda j: j["queued"] is True)
-    # a pause of a queued (pending) job is cooperative: recorded now, honoured once it has a slot
+    # Pause and resume while A still holds the only slot.
     r = await jobs_server.client.post(f"/api/workspaces/{ws3}/jobs/{c}/pause")
     assert r.status_code == 200, r.text
-    assert r.json()["state"] == "pending" and r.json()["control"] == "pause"
-
-    # a larger limit applies without a restart: the job gets a slot next to the held one and pauses
-    r = await jobs_server.client.patch("/api/config", json={"jobs": {"max_running": 2}})
-    assert r.status_code == 200, r.text
-    await jobs_server.wait_state(ws3, c, "paused")
+    assert r.json()["state"] == "paused"
     r = await jobs_server.client.post(f"/api/workspaces/{ws3}/jobs/{c}/resume")
     assert r.status_code == 200, r.text
-    await jobs_server.wait_state(ws3, c, "completed")
+    await jobs_server.wait_job(ws3, c, lambda j: j["queued"] and j["state"] == "running")
+    r = await asyncio.wait_for(jobs_server.client.post(f"/api/workspaces/{ws3}/jobs/{c}/cancel"), 3)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "cancelled" and r.json()["has_report"]
+    assert r.json()["receipt"]["state"] == "cancelled" and ws3 not in STARTED
+
+    d = (await start(jobs_server, ws3))["id"]
+    await jobs_server.wait_job(ws3, d, lambda j: j["queued"])
+    r = await jobs_server.client.patch("/api/config", json={"jobs": {"max_running": 2}})
+    assert r.status_code == 200, r.text
+    await jobs_server.wait_state(ws3, d, "completed")
     assert (await jobs_server.job(ws1, a))["state"] == "running"
     HOLD.set()
     await jobs_server.wait_state(ws1, a, "completed")
@@ -220,3 +252,38 @@ async def test_capacity_controller_unit() -> None:
     assert cap.running == 1
     # a broken limit falls back to the default
     assert CapacityController(lambda: int("x")).limit() == 4
+
+
+async def test_cancel_during_inbox_wait_records_receipt(jobs_server: Any) -> None:
+    _setup(jobs_server, 1)
+    ws = await jobs_server.new_workspace()
+    BEHAVIOUR[ws] = "ask"
+    jid = (await start(jobs_server, ws))["id"]
+    await jobs_server.wait_state(ws, jid, "waiting_input")
+    r = await jobs_server.client.post(f"/api/workspaces/{ws}/jobs/{jid}/cancel")
+    assert r.json()["receipt"]["state"] == "cancelled"
+    assert len(await _receipts(jobs_server, ws, jid)) == 1
+
+
+@pytest.mark.parametrize(
+    ("enabled", "error", "count"), [(True, RuntimeError, 1), (False, RuntimeError, 0), (True, OrangeError, 0)]
+)
+async def test_failed_job_receipt_and_crash_report(
+    jobs_server: Any, enabled: bool, error: type[Exception], count: int
+) -> None:
+    async def fail(ctx: Any, services: Any, params: Any) -> None:
+        raise error("sample failure")
+
+    set_pipeline_override("explore", fail)
+    ws = await jobs_server.new_workspace()
+    r = await jobs_server.client.patch("/api/config", json={"telemetry": {"crash_reports": enabled}})
+    assert r.status_code == 200
+    jid = (await start(jobs_server, ws))["id"]
+    done = await jobs_server.wait_job(ws, jid, lambda j: j.get("receipt") is not None)
+    assert done["state"] == done["receipt"]["state"] == "failed"
+    assert not done["receipt"]["passed"]
+    assert len(await _receipts(jobs_server, ws, jid)) == 1
+    reports = list_crash_reports(home=jobs_server.state.settings.home)
+    assert len(reports) == count
+    if reports:
+        assert reports[0].where.kind == "job" and reports[0].where.job_kind == "explore"

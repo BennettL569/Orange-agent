@@ -803,7 +803,7 @@ export type CriterionStatus = 'passed' | 'failed' | 'not_applicable' | 'error';
 
 export interface JobReceipt {
   contract_version?: number;
-  /** The job's state when the receipt was made (`completed` / `cancelled`). */
+  /** The job's state when the receipt was made (`completed`, `failed` or `cancelled`). */
   state: string;
   criteria: { id: string; status: CriterionStatus; evidence?: Record<string, unknown> }[];
   passed: boolean;
@@ -1207,6 +1207,7 @@ export interface PermissionRule {
 }
 
 export interface PermissionsSettings {
+  project_may_relax: boolean;
   mode: PermissionMode;
   rules: PermissionRule[];
   approvals_reviewer: ApprovalsReviewer;
@@ -1231,7 +1232,14 @@ export interface PermissionToolRow {
   decisions: Record<PermissionMode, PermissionAction>;
 }
 
+export type IgnoredProjectSetting =
+  | { kind: 'mode'; value: PermissionMode }
+  | { kind: 'approvals_reviewer'; value: ApprovalsReviewer }
+  | { kind: 'rule'; rule: PermissionRule };
+
 export interface PermissionsReport {
+  project_may_relax: boolean;
+  ignored_project_settings: IgnoredProjectSetting[];
   workspace: WorkspaceId | null;
   app: PermissionsSettings;
   project: ProjectPermissionsSettings | null;
@@ -1248,7 +1256,7 @@ export interface PermissionsReport {
 // ---------------------------------------------------------------------------------------------
 
 export type FlowGroup = 'models' | 'knowledge' | 'literature' | 'venues' | 'components' | 'connections' | 'compute' | 'telemetry';
-export type FlowStatus = 'active' | 'off' | 'refused';
+export type FlowStatus = 'active' | 'off' | 'refused' | 'local';
 export type FlowWhen = 'when_you_chat' | 'while_jobs_run' | 'knowledge' | 'during_verification' | 'on_request' | 'never';
 
 export interface DataFlowModel {
@@ -2198,7 +2206,7 @@ export const KNOWN_EVENT_TYPES = [
   'point.aged',
   'point.score_reviewed',
   'point.literature_checked',
-  // questions
+  // questions, assumptions and approval reviews
   'question.created',
   'question.reasked',
   'question.answered',
@@ -2206,6 +2214,7 @@ export const KNOWN_EVENT_TYPES = [
   'question.released',
   'question.reminded',
   'assumption.recorded',
+  'approval.reviewed',
   // budget
   'budget.charged',
   'budget.limit_set',

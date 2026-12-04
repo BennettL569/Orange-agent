@@ -286,12 +286,13 @@ Rules (DBOS determinism, plan §D5):
   scan — `scan_written`, `scope_question_asked`; analyze — `direction_analyzed`; write —
   `outline_confirmed`, `sections_written`, `build_attempted`, `within_budget`; review —
   `review_round_recorded`, `within_budget`.
-* *Verification receipt.* When a run ends itself as `completed` or `cancelled`, `run_job` evaluates the
-  criteria (`evaluate_receipt`) and appends `job.receipt_recorded` with idempotency key
+* *Verification receipt.* A workflow, control route or recovery operation ending a job as
+  `completed`, `cancelled` or `failed` evaluates its criteria (`evaluate_receipt`) and appends `job.receipt_recorded` with idempotency key
   `<job_id>:receipt` (recorded once; a replay or a second run of the bookkeeping writes nothing).
   Each criterion is `passed` / `failed` / `not_applicable` (a cancelled job had no obligation to
   finish: unmet criteria are not applicable) / `error` (the check raised; the job is not affected).
-  `passed` = no criterion failed or errored. The receipt never changes the job's state: it tells the
+  A failed job always has `passed: false`, even if its outputs meet every criterion. Otherwise
+  `passed` means no criterion failed or errored. Older terminal jobs may have no receipt. The receipt never changes the job's state: it tells the
   user what to look at. It is bookkeeping outside the pipeline (no step), like the state changes.
 * *Delegation ledger.* `job.created` carries `created_by` (actor) and `delegation: {via, conversation_id?,
   question_id?}` — `via` ∈ `user` (CLI / web), `chat` (the chat agent's `start_exploration`),
@@ -299,13 +300,14 @@ Rules (DBOS determinism, plan §D5):
   `api`. `GET …/jobs?via=` filters on it.
 * *Capacity controller.* `[jobs] max_running` (app config, default 4, 1–64) jobs *execute* at the same
   time on this computer, across all projects (`orange_server/jobs/capacity.py`). `run_job` takes a
-  slot after the workspace gate and before the job is marked `running`; a job waiting for a slot stays
-  `pending` with `queued: true` in the API and records nothing. `wait_for_answer` gives the slot back
+  slot after the workspace gate. A new job waits as `pending`. A resumed job or a job continuing
+  after an answer may already be `running`. The transient `queued: true` flag identifies any slot wait. `wait_for_answer` gives the slot back
   while it waits and takes one again before continuing, so a job waiting days for an answer blocks
   nobody (the reason DBOS queue concurrency is not used: a queue slot is held for the whole
   workflow). Slots are plain asyncio state on the host's loop, never steps, so replay is unchanged.
   The limit is read at every check (a changed `max_running` applies without a restart). A queued job
-  can be cancelled at once; a pause is cooperative and honoured once it has a slot.
+  can be paused or cancelled immediately through the control route. This includes the transition
+  `pending → paused`. Executing pipelines observe controls at their durable checkpoints.
 
 **Demo mode.** With `ORANGE_RUNTIME=demo` (read by the server at start-up), `orange_server.jobs.runtime_select`
 runs every pipeline on `orange_core.explore.demo`: a deterministic `FakeRuntime` that dispatches on
@@ -367,9 +369,9 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | PUT `/providers/{id}/zero_data_retention` | `{zero_data_retention}`: the user's statement that their account has a zero-data-retention agreement (Orange cannot verify it); `[privacy] zdr_only` then accepts the provider (`zdr` in the provider JSON; local providers count too). The provider JSON also carries the preset's `data_policy` (training use, retention, source, checked date) |
-| GET `/privacy/dataflow?workspace=` | data-flow report (`orange_core.privacy.dataflow`, `docs/dev/PRIVACY.md`): every feature that can contact something outside this computer — hosts, what is sent, when, status `active` / `off` / `refused` (by a project privacy mode) with a reason; models per role with locality, data policy and `refused_by` |
+| GET `/privacy/dataflow?workspace=` | data-flow report (`orange_core.privacy.dataflow`, `docs/dev/PRIVACY.md`): every feature that can contact something outside this computer — hosts, what is sent, when, status `active` / `off` / `refused` (by a project privacy mode) / `local` (kept on this computer: enabled crash reports) with a reason; models per role with locality, data policy and `refused_by` |
 | GET/DELETE `/crash-reports`, GET `/crash-reports/{id}` | the scrubbed local crash reports (`[telemetry] crash_reports`, off by default); never sent anywhere |
-| GET `/permissions?workspace=` | the chat agent's permission settings (`[permissions]`): app and project levels, the effective policy, `problems` (rules naming unknown tools), `reviewer_routed` and every tool's decision per mode. Edits go through PATCH `/config` / PATCH `…/config` (`permissions`); a rule naming an unknown tool or group → 422 `permissions.unknown_tool` |
+| GET `/permissions?workspace=` | the chat agent's permission settings (`[permissions]`): app and project levels, the effective policy, the app-only `project_may_relax` flag, `ignored_project_settings` (kind and requested value or rule), `problems` (rules naming unknown tools), `reviewer_routed` and every tool's decision per mode. Edits go through PATCH `/config` / PATCH `…/config` (`permissions`); a rule naming an unknown tool or group → 422 `permissions.unknown_tool` |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
 | GET `/compute/backends`, PUT/DELETE `/compute/backends/{id}`, POST `…/test` | compute servers (`[compute.backends.<id>]`, never a password or key); the test is an SSH connection check (`docs/dev/COMPUTE.md`) |
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |

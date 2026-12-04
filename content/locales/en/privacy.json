@@ -68,5 +68,7 @@
   "privacy.crash.kind.server_request": "server request",
   "privacy.crash.kind.job": "background job",
   "privacy.crash.kind.cli": "command line",
-  "privacy.crash.kind.other": "other"
+  "privacy.crash.kind.other": "other",
+  "privacy.permissions.ignored": "These project settings are ignored: a project can only make the chat agent stricter than your app settings. To let projects relax them, turn on “Let projects relax permissions” under All projects (default).",
+  "privacy.status.local": "Stays on this computer"
 }

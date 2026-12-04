@@ -599,12 +599,14 @@ orange explore report            # 默认看最近一次；也可以指定作业
 
 **作业是谁启动的，完成得怎么样？** 每个作业都会记录它的启动方式——由你、由对话助手、由自动验证、在你回答某个问题之后，
 或者通过 API——以及这类作业的一小组验收标准（例如探索：写出了报告、每个等待输入的研究点都有待回答的问题、没有超出预算）。
-作业结束时，Orange 会逐条对照工作空间检查这些标准，并把结果保存为作业的“验收检查”：满足、未满足或不适用（被取消的
+作业完成、失败或被取消时，Orange 都会逐条对照工作空间检查这些标准，并把结果保存为作业的“验收检查”：满足、未满足或不适用（被取消的
 作业没有必须完成的义务）。未满足的标准不会改变作业状态，只是提示你该去看哪里。`orange explore status` 和网页的作业页面
-都会显示这两项；`GET …/jobs?via=chat` 只列出由对话助手启动的作业。
+都会显示这两项。失败的作业无法通过验收检查。旧作业可能显示“未记录验收回执”。
+`GET …/jobs?via=chat` 只列出由对话助手启动的作业。
 
 **同时运行几个作业。** 这台电脑上（所有项目合计）最多同时运行 `jobs.max_running` 个作业（全局设置，默认 4）。
-更多的作业会以“排队中”等待空位（保持 pending 状态，不产生费用）。等待你回答的作业不占名额。用
+新作业等待空位时处于 pending 状态。恢复作业或回答问题后，作业可能同时显示“运行中”和“排队中”。
+你可以立即暂停或取消排队中的作业。等待你回答的作业不占名额。用
 `orange config set --app jobs.max_running 2` 修改，无需重启即可生效。
 
 ## 8. 管理研究点
@@ -720,10 +722,10 @@ orange answer Q0003 --option 1 "补充说明……"     # 选项加备注
 是否阻塞由代码规则决定（设置项 `points.ask_policy`：`balanced` 或 `strict`）。方向级问题（例如研究范围）会阻塞
 整个探索；研究点级问题只阻塞那个点。
 
-**用假设代替提问。** 对于小缺口（默认参数、措辞、顺序），Orange 可以记录一条假设然后继续工作，而不是提问——但前提是
-有一条它能核对的依据：它拿到的某篇论文、你以前的某次回答、某个项目设置，或者你写的笔记。依据无法核对、类别不允许假设
+**用假设代替提问。** 只有在补全你添加的研究点卡片（`explorer.complete_card`）时，Orange 才能针对措辞、顺序或易于撤销的默认参数记录假设并继续工作。
+每条假设都需要可以核对的依据：它拿到的某篇论文、你以前的某次回答、某个项目设置，或者你写的笔记。依据无法核对、类别不允许假设
 （假设本身、指标、数据集、目标期刊会议、预算、伦理），或者 `points.ask_policy` 为 `strict` 时，它会改为向你提问。
-每条假设都会连同依据显示在研究点上（`orange point show`、网页的研究点页面）；收件箱顶部会统计数量。
+每条假设都会连同依据显示在研究点上（`orange point show`、网页的研究点页面）；收件箱顶部会统计数量。其他智能体会提出问题。在 `balanced` 模式下，代码规则允许部分问题保持待回答，工作仍可继续。未来其他步骤也可能支持有依据的假设。
 
 ## 10. 预算与费用
 
@@ -859,12 +861,12 @@ orange privacy dataflow --all    # 也列出没有设置模型的角色
 - `privacy.local_models_only = true`：只用这台电脑上的模型，或者你标记为自己服务器上的模型（4.4）；
 - `privacy.zdr_only = true`：此外还允许你标记为签有零数据保留协议的云端提供方：`orange provider zdr deepseek`
   （用 `--off` 撤销；网页：提供方的“标记为零数据保留”按钮）。这是你对自己账户的声明，Orange 无法核实。
-  提供方列表会显示各厂商自己的数据保留说明，以及来源和核对日期。
+  提供方列表显示训练用途、厂商是否规定了数据保留期限，以及核对日期。点开来源链接即可查看厂商政策原文。
 
 如果某个角色的模型全部被拒绝，它会报错停止，而不会改用别的模型；被拒绝的备用模型会被跳过。开启模式之前，
 网页设置会列出哪些角色将没有可用模型。
 
-崩溃报告默认关闭。执行 `orange config set --app telemetry.crash_reports true` 后，意外错误会在
+崩溃报告默认关闭。开启后，数据流面板会标为“仅保存在本机”。执行 `orange config set --app telemetry.crash_reports true` 后，意外错误会在
 `~/.orange/crash-reports/` 写一份小报告——只有错误类型、代码位置和版本，绝不包含提示词、研究点、论文、文献或路径。
 报告不会发送：用 `orange privacy crash-reports list` / `show 编号` 查看，用 `orange privacy crash-reports clear` 删除
 （网页：设置 → 隐私）；需要时你可以自己把某份报告附到问题反馈里。
@@ -883,16 +885,23 @@ orange privacy dataflow --all    # 也列出没有设置模型的角色
 
 ```sh
 orange permissions show                       # 模式、规则，以及每个工具的决定
-orange permissions mode accept_edits          # 本项目（--app：所有项目）
+orange permissions mode accept_edits --app    # 所有项目的默认设置
 orange permissions rule add start_exploration deny
 orange permissions rule add update_point ask --resource "P00*"
 orange permissions rule remove 1
-orange permissions reviewer auto_review       # 或：user
+orange permissions reviewer auto_review --app # 或：user
 ```
 
 规则指定一个工具、一个工具组（`group:points`）或 `*`，还可以指定调用作用的对象（研究点编号或模式、`new`、`explore`）。
 规则先于模式生效；多条规则匹配时，拒绝优先于询问，询问优先于允许。引用未知工具的规则会被拒绝；如果这样的规则仍然进入了
 配置，在修正之前所有会做出更改的工具都会被拒绝。
+
+默认情况下，共享项目的 `orange.toml` 也只能收紧应用权限。模式取更严格的一项，严格程度依次为 `read_only`、`default`、
+`accept_edits`、`bypass`。项目的拒绝和询问规则始终有效，允许规则会被忽略。项目可以要求由你审批；只有应用已启用自动审批时，
+项目才能选择自动审批。网页设置、`orange permissions show` 和修改项目权限的命令都会列出被忽略的设置。
+若希望所有项目都可放宽权限，在“所有项目（默认）”中开启“允许项目放宽权限”，或执行
+`orange config set --app permissions.project_may_relax true`。此时项目可以覆盖模式和审批方、添加允许规则，应用规则仍然有效。
+添加研究点的权限决定使用资源 `new`，启动探索的权限决定使用 `explore`。
 
 助手需要审批时，对话里会出现审批卡片。选择 `auto_review` 时先由 `approval_reviewer` 角色的模型决定；它无法决定时
 （没有设置模型、预算用完、被隐私模式拒绝、出错），请求会交给你——没有审批就不会执行。网页上在“设置 → 助手权限”中有同样的设置。

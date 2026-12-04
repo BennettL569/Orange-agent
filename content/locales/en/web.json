@@ -1151,5 +1151,7 @@
   "web.point.section.assumptions": "Assumptions",
   "web.point.assumptions.intro": "Orange recorded these instead of asking you, each with its basis, and continued. Disagree in the inbox or edit the card.",
   "web.point.assumptions.basis": "Basis: {kind} {ref} · recorded by {by}",
-  "web.point.assumptions.you": "you"
+  "web.point.assumptions.you": "you",
+  "web.settings.permissions.project_may_relax": "Let projects relax permissions",
+  "web.settings.permissions.project_may_relax_hint": "All projects, including shared projects you open, can then allow more tools or choose automatic approval."
 }

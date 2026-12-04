@@ -1303,6 +1303,7 @@
   "cli.permissions.reviewer_not_routed": "approval_reviewer 角色没有配置模型，所有请求都会交给你。可用以下命令设置：orange model set approval_reviewer <provider:model>",
   "cli.permissions.problem": "规则中有未知的工具或工具组：{tool}。在修正该规则之前，所有会修改内容的工具都会被拒绝。",
   "cli.permissions.no_rules": "没有规则：由模式决定。",
+  "cli.permissions.ignored": "以下项目设置未生效：项目只能让对话助手比应用设置更严格。若要允许项目放宽权限，请执行：orange config set --app permissions.project_may_relax true",
   "cli.permissions.all_tools": "所有工具",
   "cli.permissions.group": "工具组 {group}",
   "cli.permissions.col.n": "#",

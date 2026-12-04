@@ -23,7 +23,7 @@ privacy_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 crash_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 privacy_app.add_typer(crash_app, name="crash-reports")
 
-_STATUS_STYLE = {"active": "yellow", "off": "dim", "refused": "green"}
+_STATUS_STYLE = {"local": "cyan", "active": "yellow", "off": "dim", "refused": "green"}
 
 
 def _status(entry: dict[str, Any]) -> Text:

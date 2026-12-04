@@ -6,12 +6,12 @@
   each is deterministic and checkable from the workspace state after the run.
 * :func:`evaluate_receipt` — checks the criteria of a finished job against the workspace state (pure
   apart from reading it) and returns the receipt the job host appends as ``job.receipt_recorded``
-  (``<job_id>:receipt``) once the job ended ``completed`` (or ``cancelled``: a partial receipt, where
+  (``<job_id>:receipt``) once the job ended ``completed`` / ``failed`` (or ``cancelled``: a partial receipt, where
   unmet criteria are ``not_applicable``). A criterion whose check raises is ``error``; the receipt
   never fails the job.
 
 Statuses: ``passed`` | ``failed`` | ``not_applicable`` | ``error``. ``passed`` of the receipt is true
-when no criterion failed or errored.
+when the job did not fail and no criterion failed or errored.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ class Receipt(BaseModel):
 
     contract_version: int = CONTRACT_VERSION
     state: str
-    """The job's final state (``completed`` or ``cancelled``)."""
+    """The job's final state (``completed``, ``failed`` or ``cancelled``)."""
     criteria: list[CriterionResult] = Field(default_factory=list)
     passed: bool = False
     checked_at: datetime
@@ -308,5 +308,5 @@ def evaluate_receipt(services: Any, job: Any, *, now: datetime | None = None) ->
         if state == "cancelled" and status == "failed":
             status = "not_applicable"  # a cancelled job had no obligation to finish its work
         results.append(CriterionResult(id=criterion.id, status=status, evidence=evidence))
-    passed = all(r.status in ("passed", "not_applicable") for r in results)
+    passed = state != "failed" and all(r.status in ("passed", "not_applicable") for r in results)
     return Receipt(state=state, criteria=results, passed=passed, checked_at=now or utcnow())

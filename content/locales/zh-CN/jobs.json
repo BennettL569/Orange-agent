@@ -30,5 +30,6 @@
   "jobs.via.answer": "在你回答 {question} 之后启动",
   "jobs.via.api": "通过 API 启动",
   "jobs.queued": "排队中：等待空闲名额（本机最多同时运行 {limit} 个任务）",
-  "jobs.queued_short": "排队中"
+  "jobs.queued_short": "排队中",
+  "jobs.receipt.missing": "未记录验收回执"
 }

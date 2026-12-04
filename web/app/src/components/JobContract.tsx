@@ -1,4 +1,4 @@
-import type { Job } from '@orange/sdk';
+import { ACTIVE_JOB_STATES, type Job } from '@orange/sdk';
 import { useAppConfig } from '../api/hooks';
 import { useT } from '../i18n/useT';
 import { Badge, TONE_CLASSES } from './ui';
@@ -17,11 +17,11 @@ export function StartedBy({ job }: { job: Job }) {
   );
 }
 
-/** A pending job that waits for a free slot of `[jobs] max_running` (machine-wide). */
+/** A job that waits for a free slot of `[jobs] max_running` (machine-wide). */
 export function JobQueuedNotice({ job }: { job: Job }) {
   const { label } = useT();
   const app = useAppConfig();
-  if (!job.queued || job.state !== 'pending') return null;
+  if (!job.queued || !ACTIVE_JOB_STATES.includes(job.state)) return null;
   const limit = app.data?.jobs?.max_running ?? 4;
   return (
     <p role="status" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.info}`} data-testid="job-queued">
@@ -39,11 +39,12 @@ export function JobContractPanel({ job }: { job: Job }) {
   const { t, label } = useT();
   const criteria = job.contract?.acceptance_criteria ?? [];
   const receipt = job.receipt;
-  if (!criteria.length && !receipt) return null;
+  const terminal = !ACTIVE_JOB_STATES.includes(job.state);
+  if (!criteria.length && !receipt && !terminal) return null;
   const results = new Map((receipt?.criteria ?? []).map((c) => [c.id, c.status] as const));
   const ids = criteria.length ? criteria.map((c) => c.id) : [...results.keys()];
   const summary = !receipt
-    ? label('jobs.receipt.pending')
+    ? label(terminal ? 'jobs.receipt.missing' : 'jobs.receipt.pending')
     : receipt.status === 'error'
       ? label('jobs.receipt.error')
       : receipt.passed
@@ -60,7 +61,7 @@ export function JobContractPanel({ job }: { job: Job }) {
           const status = results.get(id);
           return (
             <li key={id} className="flex flex-wrap items-baseline gap-2">
-              {status ? <Badge tone={STATUS_TONE[status]}>{label(`jobs.receipt.status.${status}`)}</Badge> : <Badge>{t('web.explore.criterion_open')}</Badge>}
+              {status ? <Badge tone={STATUS_TONE[status]}>{label(`jobs.receipt.status.${status}`)}</Badge> : terminal ? null : <Badge>{t('web.explore.criterion_open')}</Badge>}
               <span>{label(`jobs.criterion.${id}`)}</span>
             </li>
           );

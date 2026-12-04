@@ -106,7 +106,8 @@ def test_project_overrides_mode_and_adds_rules() -> None:
             "approvals_reviewer": "auto_review",
         },
     )
-    assert policy.mode == "accept_edits" and policy.approvals_reviewer == "auto_review"
+    assert policy.mode == "accept_edits" and policy.approvals_reviewer == "user"
+    assert policy.ignored == ({"kind": "approvals_reviewer", "value": "auto_review"},)
     assert [r.level for r in policy.rules] == ["app", "project"]
     assert policy.decide("add_point", "new") == "ask"
     assert policy.decide("update_point", "P0002") == "deny"
@@ -206,3 +207,53 @@ def test_per_call_approval_predicate() -> None:
     assert plain.approval is None
     [update] = toolset(services, names=["update_point"])  # no policy: the static flag as before
     assert update.requires_approval and update.approval is None
+
+
+@pytest.mark.parametrize(
+    ("tool", "resource", "action"),
+    [
+        ("start_exploration", "explore", "deny"),
+        ("start_exploration", "explore", "allow"),
+        ("add_point", "new", "deny"),
+        ("add_point", "new", "ask"),
+    ],
+)
+def test_constant_resources_agree_on_offering_and_decision(tool: str, resource: str, action: str) -> None:
+    policy = _policy(
+        rules=[
+            {"tool": tool, "resource": resource, "action": action},
+            {"tool": tool, "resource": "other", "action": "ask"},
+        ]
+    )
+    assert policy.decide(tool, resource) == policy.static_decision(tool) == action
+    assert (tool in policy.may_ask()) == (action == "ask")
+    offered = toolset(_Services(), names=[tool], policy=policy, role="chat", available_only=False)
+    assert (tool in {s.name for s in offered}) == (action != "deny")
+    assert next(t for t in tool_table(policy) if t["name"] == tool)["decision"] == action
+
+
+@pytest.mark.parametrize(("app_mode", "project_mode"), [("default", "accept_edits"), ("read_only", "bypass")])
+@pytest.mark.parametrize("relax", [True, False])
+def test_app_trust_boundary(app_mode: str, project_mode: str, relax: bool) -> None:
+    app = AppConfig.model_validate({"permissions": {"mode": app_mode, "project_may_relax": relax}})
+    project = ProjectConfig.model_validate(
+        {
+            "permissions": {
+                "mode": project_mode,
+                "approvals_reviewer": "auto_review",
+                "rules": [
+                    {"tool": "*", "action": "allow"},
+                    {"tool": "add_point", "action": "ask"},
+                    {"tool": "get_point", "action": "deny"},
+                ],
+            }
+        }
+    )
+    policy = PermissionPolicy.from_config(app, project)
+    assert policy.mode == (project_mode if relax else app_mode)
+    assert policy.approvals_reviewer == ("auto_review" if relax else "user")
+    assert [r.action for r in policy.rules] == (["allow"] if relax else []) + ["ask", "deny"]
+    assert [r["kind"] for r in policy.ignored] == ([] if relax else ["mode", "approvals_reviewer", "rule"])
+    app.permissions.approvals_reviewer = "auto_review"
+    project.permissions.approvals_reviewer = "user"
+    assert PermissionPolicy.from_config(app, project).approvals_reviewer == "user"

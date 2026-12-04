@@ -8,7 +8,7 @@ import { useT } from '../../i18n/useT';
 type Mode = 'local_models_only' | 'zdr_only';
 
 const GROUP_ORDER: FlowGroup[] = ['models', 'knowledge', 'literature', 'venues', 'components', 'connections', 'compute', 'telemetry'];
-const STATUS_TONE: Record<FlowStatus, 'warning' | 'neutral' | 'danger'> = { active: 'warning', off: 'neutral', refused: 'danger' };
+const STATUS_TONE: Record<FlowStatus, 'warning' | 'neutral' | 'danger'> = { local: 'neutral', active: 'warning', off: 'neutral', refused: 'danger' };
 
 /** Whether a project privacy mode would refuse `m` (the server's rule: `orange_core.models.routing.privacy_violation`). */
 function refusedBy(m: DataFlowModel, mode: Mode): boolean {

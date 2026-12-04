@@ -66,6 +66,7 @@ export function ExplorePage() {
                       </span>
                       <JobStateBadge state={j.state} />
                     </span>
+                    {j.queued && ACTIVE_JOB_STATES.includes(j.state) && <span className="mr-2 text-xs">{t('jobs.queued_short')}</span>}
                     <span className="muted text-xs">{formatDate(j.created_at)}</span>
                   </NavLink>
                 </li>

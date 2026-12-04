@@ -36,7 +36,9 @@ def test_every_kind_has_criteria_with_a_check_and_a_label() -> None:
 
     labels: dict[str, dict[str, str]] = {}
     for loc in ("en", "zh-CN"):
-        labels[loc] = json.loads(Path(content_root(), "locales", loc, "jobs.json").read_text(encoding="utf-8"))
+        labels[loc] = json.loads(
+            Path(content_root(), "locales", loc, "jobs.json").read_text(encoding="utf-8")
+        )
     for kind in JobKind:
         assert CRITERIA.get(kind), kind
         for criterion in CRITERIA[kind]:
@@ -71,7 +73,10 @@ def test_delegation_entry() -> None:
 def test_created_job_records_contract_and_delegation(workspace: Workspace) -> None:
     s = _services(workspace)
     job = s.jobs.create(
-        "verify", {"ids": ["P0001"]}, actor=Actor.agent("chat"), delegation={"via": "chat", "conversation_id": "t1"}
+        "verify",
+        {"ids": ["P0001"]},
+        actor=Actor.agent("chat"),
+        delegation={"via": "chat", "conversation_id": "t1"},
     )
     view = s.jobs.get(job.id)
     assert [c["id"] for c in view.contract["acceptance_criteria"]] == [c.id for c in CRITERIA[JobKind.VERIFY]]
@@ -81,7 +86,13 @@ def test_created_job_records_contract_and_delegation(workspace: Workspace) -> No
     assert [j.id for j in s.jobs.list(via="chat")] == [job.id]
     assert s.jobs.list(via="user") == []
     # the receipt is recorded once (idempotency key <job_id>:receipt) and projected
-    receipt = {"state": "completed", "criteria": [], "passed": True, "status": "ok", "checked_at": "2026-12-04T00:00:00Z"}
+    receipt = {
+        "state": "completed",
+        "criteria": [],
+        "passed": True,
+        "status": "ok",
+        "checked_at": "2026-12-04T00:00:00Z",
+    }
     assert s.jobs.record_receipt(job.id, receipt) is True
     assert s.jobs.record_receipt(job.id, receipt) is False
     assert s.jobs.get(job.id).receipt["passed"] is True
@@ -92,7 +103,9 @@ async def test_demo_verification_passes_its_criteria(workspace: Workspace) -> No
     s = _services(workspace)
     point = s.points.add_user_point("Graph surrogates for crack growth", papers=["doi:10.1000/demo-paper"])
     job = s.jobs.create("verify", {"point_ids": [point.id]}, actor=Actor.user())
-    await verify_pipeline(AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[point.id]))
+    await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[point.id])
+    )
     receipt = evaluate_receipt(s, s.jobs.get(job.id))
     by_id = {c.id: c for c in receipt.criteria}
     assert receipt.passed, receipt
@@ -138,7 +151,10 @@ def test_scan_and_analyze_criteria_fail_without_their_output(workspace: Workspac
     s = _services(workspace)
     scan = s.jobs.create("scan", {}, actor=Actor.user())
     receipt = evaluate_receipt(s, s.jobs.get(scan.id))
-    assert {c.id: c.status for c in receipt.criteria} == {"scan_written": "failed", "scope_question_asked": "failed"}
+    assert {c.id: c.status for c in receipt.criteria} == {
+        "scan_written": "failed",
+        "scope_question_asked": "failed",
+    }
     analyze = s.jobs.create("analyze", {}, actor=Actor.user())
     receipt = evaluate_receipt(s, s.jobs.get(analyze.id))
     assert [c.status for c in receipt.criteria] == ["failed"]
@@ -149,3 +165,12 @@ def test_scan_and_analyze_criteria_fail_without_their_output(workspace: Workspac
         "sections_written": "not_applicable",
         "build_attempted": "not_applicable",
     }
+
+
+def test_failed_job_cannot_pass_even_when_no_criterion_failed(workspace: Workspace) -> None:
+    s = _services(workspace)
+    job = s.jobs.create("write", {}, actor=Actor.user())
+    s.jobs.set_state(job.id, JobState.FAILED, actor=Actor.user(), reason="internal")
+    receipt = evaluate_receipt(s, s.jobs.get(job.id))
+    assert {c.status for c in receipt.criteria} <= {"passed", "not_applicable"}
+    assert receipt.state == "failed" and not receipt.passed

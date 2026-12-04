@@ -47,6 +47,7 @@ log = logging.getLogger(__name__)
 
 Decision = Literal["allow", "ask", "deny"]
 MODES: tuple[str, ...] = ("default", "accept_edits", "read_only", "bypass")
+MODE_ORDER = ("read_only", "default", "accept_edits", "bypass")  # strictest first
 ACTIONS: tuple[str, ...] = ("read", "edit", "run")
 #: ``ToolInfo.group`` values: the targets of ``group:<group>`` rules.
 TOOL_GROUPS: frozenset[str] = frozenset(t.group for t in TOOLS)
@@ -102,6 +103,9 @@ class PermissionPolicy:
     problems: tuple[str, ...] = field(default=())
     """Rule targets that name no tool or group: while there is any, side-effect tools are denied."""
 
+    ignored: tuple[dict[str, Any], ...] = ()
+    """Project settings excluded by the app trust boundary, for display alongside effective settings."""
+
     @classmethod
     def from_config(cls, app: Any, project: Any = None) -> PermissionPolicy:
         """From ``AppConfig.permissions`` and ``ProjectConfig.permissions`` (either may be ``None``)."""
@@ -109,11 +113,31 @@ class PermissionPolicy:
         project_section = getattr(project, "permissions", None)
         mode = getattr(app_section, "mode", None) or "default"
         reviewer = getattr(app_section, "approvals_reviewer", None) or "user"
-        if project_section is not None:
-            mode = getattr(project_section, "mode", None) or mode
-            reviewer = getattr(project_section, "approvals_reviewer", None) or reviewer
-        rules = (*_rules(app_section, "app"), *_rules(project_section, "project"))
-        problems = tuple(unknown_rule_targets(r.tool for r in rules))
+        relax = getattr(app_section, "project_may_relax", False) is True
+        ignored: list[dict[str, Any]] = []
+        requested_mode = getattr(project_section, "mode", None)
+        requested_reviewer = getattr(project_section, "approvals_reviewer", None)
+        if requested_mode:
+            if relax or requested_mode not in MODES:
+                mode = requested_mode
+            elif mode in MODES and MODE_ORDER.index(requested_mode) <= MODE_ORDER.index(mode):
+                mode = requested_mode
+            else:
+                ignored.append({"kind": "mode", "value": requested_mode})
+        if requested_reviewer:
+            if relax or requested_reviewer == "user" or requested_reviewer == reviewer:
+                reviewer = requested_reviewer
+            else:
+                ignored.append({"kind": "approvals_reviewer", "value": requested_reviewer})
+        app_rules = _rules(app_section, "app")
+        project_rules = _rules(project_section, "project")
+        problems = tuple(unknown_rule_targets(r.tool for r in (*app_rules, *project_rules)))
+        rules = list(app_rules)
+        for rule in project_rules:
+            if relax or rule.action != "allow":
+                rules.append(rule)
+            else:
+                ignored.append({"kind": "rule", "rule": rule.as_json()})
         if mode not in MODES:  # cannot happen through the config models; fail closed anyway
             problems = (*problems, f"mode:{mode}")
             mode = "read_only"
@@ -122,7 +146,13 @@ class PermissionPolicy:
                 "permission rules name unknown tools or groups (%s): every tool with side effects is denied",
                 ", ".join(problems),
             )
-        return cls(mode=mode, rules=rules, approvals_reviewer=reviewer, problems=problems)
+        return cls(
+            mode=mode,
+            rules=tuple(rules),
+            approvals_reviewer=reviewer,
+            problems=problems,
+            ignored=tuple(ignored),
+        )
 
     @property
     def valid(self) -> bool:
@@ -170,6 +200,8 @@ class PermissionPolicy:
         info = TOOLS_BY_NAME.get(tool)
         if info is None:
             return "deny"
+        if not info.resource.startswith("arg:"):
+            return self.decide(tool, info.resource, role=role, mode=mode)
         if self.decide(tool, "*", role=role, mode=mode) == "deny" and (
             any(r.action == "deny" and r.resource == "*" and r.targets(info) for r in self.rules)
             or self.decide(tool, "\x00no-such-resource", role=role, mode=mode) == "deny"
@@ -183,6 +215,10 @@ class PermissionPolicy:
         """Tools for which at least one call may need approval (baseline ask or a matching ask rule)."""
         out: set[str] = set()
         for info in TOOLS:
+            if not info.resource.startswith("arg:"):
+                if self.decide(info.name, info.resource, mode=mode) == "ask":
+                    out.add(info.name)
+                continue
             if info.side_effects and (self.problems or (mode or self.mode) == "read_only"):
                 continue
             if self.baseline(info, mode) == "ask" or any(

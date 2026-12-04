@@ -5,9 +5,12 @@ import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 describe('privacy settings (plan §5.18)', () => {
   it('shows the data flow: telemetry none, hosts, what is sent, and hides roles without a model', async () => {
-    const { user } = renderApp(wsPath('/settings'));
+    const backend = createMockBackend();
+    backend.state.appConfig.telemetry = { crash_reports: true };
+    const { user } = renderApp(wsPath('/settings'), { backend });
     const flow = await screen.findByTestId('dataflow');
     expect(await within(flow).findByText(/No usage statistics are sent/)).toBeTruthy();
+    expect(within(flow).getByText('Stays on this computer')).toBeTruthy();
     expect(within(flow).getByText('External literature search: keywords only')).toBeTruthy();
     const orchestrator = within(flow).getByText('Orchestrator').closest('tr')!;
     expect(orchestrator.textContent).toContain('api.anthropic.com');
@@ -74,10 +77,12 @@ describe('privacy settings (plan §5.18)', () => {
 
   it('records a zero-data-retention statement for a provider and shows its data policy', async () => {
     const backend = createMockBackend();
-    backend.state.providers[1] = { ...backend.state.providers[1]!, locality: 'remote', data_policy: { basis: 'vendor_policy', training_use: 'no', source_url: 'https://example.com/policy', checked_at: '2026-11-01' } };
+    backend.state.providers[1] = { ...backend.state.providers[1]!, locality: 'remote', data_policy: { basis: 'vendor_policy', training_use: 'no', retention: 'Thirty days for moderation', source_url: 'https://example.com/policy', checked_at: '2026-11-01' } };
     const { user } = renderApp(wsPath('/settings'), { backend });
     const section = await screen.findByRole('region', { name: 'Model providers' });
     const row = (await within(section).findByText('Anthropic')).closest('tr')!;
+    expect(within(row).getByText('The vendor specifies a retention period. See the policy source.')).toBeTruthy();
+    expect(row.textContent).not.toContain('Thirty days');
     expect(within(row).getByText('Not used for training')).toBeTruthy();
     expect(within(row).getByText('Checked on 2026-11-01 against https://example.com/policy')).toBeTruthy();
     await user.click(within(row).getByRole('button', { name: 'Mark zero data retention' }));
@@ -118,6 +123,26 @@ describe('agent permissions (plan D1′)', () => {
     await waitFor(() => expect(requestsTo(backend, 'PATCH', /^\/config$/)[1]?.body).toEqual({ permissions: { rules: [] } }));
   });
 
+  it('shows ignored project settings and applies them after app-level opt-in', async () => {
+    const backend = createMockBackend();
+    backend.state.appConfig.permissions = { mode: 'read_only', rules: [], approvals_reviewer: 'user', project_may_relax: false };
+    backend.state.config.permissions = { mode: 'bypass', approvals_reviewer: 'auto_review', rules: [{ tool: 'start_exploration', resource: 'explore', action: 'allow' }] };
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Agent permissions' });
+    const notice = await within(section).findByTestId('ignored-permissions');
+    expect(within(notice).getAllByRole('listitem')).toHaveLength(3);
+    expect(notice.textContent).toContain('start_exploration');
+    const tool = within(section).getByTestId('permission-tools');
+    const decision = () => within(tool).getByText('start_exploration').closest('tr')!;
+    expect(within(decision()).getByText('deny')).toBeTruthy();
+    expect(within(section).queryByRole('checkbox', { name: /Let projects relax permissions/ })).toBeNull();
+    await user.click(within(section).getByRole('radio', { name: 'All projects (default)' }));
+    await user.click(within(section).getByRole('checkbox', { name: /Let projects relax permissions/ }));
+    await waitFor(() => expect(within(section).queryByTestId('ignored-permissions')).toBeNull());
+    expect(requestsTo(backend, 'PATCH', /^\/config$/)[0]?.body).toEqual({ permissions: { project_may_relax: true } });
+    expect(within(decision()).getByText('allow')).toBeTruthy();
+  });
+
   it('warns about a rule naming an unknown tool (side-effect tools are refused)', async () => {
     const backend = createMockBackend();
     backend.state.config.permissions = { mode: null, approvals_reviewer: null, rules: [{ tool: 'no_such_tool', resource: '*', action: 'allow' }] };
@@ -143,12 +168,21 @@ describe('job contracts and assumptions', () => {
 
   it('shows a queued job and the pending check of a running one', async () => {
     const backend = createMockBackend();
-    backend.state.jobs[0] = { ...backend.state.jobs[0]!, state: 'pending', queued: true };
+    backend.state.jobs[0] = { ...backend.state.jobs[0]!, state: 'running', queued: true };
     renderApp(wsPath('/explore/J0003'), { backend });
     expect((await screen.findByTestId('job-queued')).textContent).toContain('at most 4 jobs');
     const receipt = screen.getByTestId('job-receipt');
     expect(within(receipt).getByText('Not checked yet (the job has not ended)')).toBeTruthy();
     expect(within(receipt).getByText("The job's report was written")).toBeTruthy();
+  });
+
+  it('shows an explicit missing receipt for a terminal job from an older workspace', async () => {
+    const backend = createMockBackend();
+    backend.state.jobs[0] = { ...backend.state.jobs[0]!, state: 'failed', receipt: null, queued: false };
+    renderApp(wsPath('/explore/J0003'), { backend });
+    const receipt = await screen.findByTestId('job-receipt');
+    expect(within(receipt).getByText('No receipt recorded')).toBeTruthy();
+    expect(receipt.textContent).not.toContain('Not checked yet');
   });
 
   it('lists the assumptions of a point with their basis', async () => {

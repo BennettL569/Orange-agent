@@ -134,5 +134,6 @@
   "models.role.citation_reviewer.description": "Pre-submission self-check of the citations: checks each citation's use against the cited work's metadata and abstract, and flags unverified, retracted or missing references. Reads only; must use a different model family from the writer and the section writer.",
   "models.warning.zdr_only_dropped": "Fallback {ref} was skipped because this project allows only zero-data-retention providers.",
   "models.role.approval_reviewer.name": "Approval reviewer",
-  "models.role.approval_reviewer.description": "Decides the chat agent's approval requests for you when the automatic reviewer is on; when it cannot decide, the request comes back to you."
+  "models.role.approval_reviewer.description": "Decides the chat agent's approval requests for you when the automatic reviewer is on; when it cannot decide, the request comes back to you.",
+  "models.data_policy.retention_stated": "The vendor specifies a retention period. See the policy source."
 }

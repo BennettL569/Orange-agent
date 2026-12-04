@@ -1151,5 +1151,7 @@
   "web.point.section.assumptions": "假设",
   "web.point.assumptions.intro": "Orange 没有向你提问，而是记录了这些假设（各附依据）并继续工作。如有异议，可在收件箱中回应或编辑卡片。",
   "web.point.assumptions.basis": "依据：{kind} {ref} · 由{by}记录",
-  "web.point.assumptions.you": "你"
+  "web.point.assumptions.you": "你",
+  "web.settings.permissions.project_may_relax": "允许项目放宽权限",
+  "web.settings.permissions.project_may_relax_hint": "启用后，所有项目（包括你打开的共享项目）都可以放宽工具权限或选择自动审批。"
 }

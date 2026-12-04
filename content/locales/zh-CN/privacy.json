@@ -68,5 +68,7 @@
   "privacy.crash.kind.server_request": "服务器请求",
   "privacy.crash.kind.job": "后台任务",
   "privacy.crash.kind.cli": "命令行",
-  "privacy.crash.kind.other": "其他"
+  "privacy.crash.kind.other": "其他",
+  "privacy.permissions.ignored": "以下项目设置未生效：项目只能让对话助手比应用设置更严格。若要允许项目放宽权限，请在“所有项目（默认）”中开启“允许项目放宽权限”。",
+  "privacy.status.local": "仅保存在本机"
 }
