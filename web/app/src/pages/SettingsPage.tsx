@@ -677,6 +677,7 @@ function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                       disabled={put.isPending}
                       onChange={(m) => change(r.role, m)}
                       inheritLabel={scope === 'project' ? t('web.settings.routing.inherit_app') : t('web.settings.routing.unset')}
+                      otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
                     />
                   </td>
                   <td className="text-xs">
@@ -705,6 +706,11 @@ function modelsForKind(models: ModelInfo[], kind: string | undefined): ModelInfo
   return models.filter((m) => !NON_CHAT_TYPES.has(m.type ?? ''));
 }
 
+/** `<select>` value of the "Other model…" entry (never a model id: those always contain `:`). */
+const OTHER_MODEL = '__other__';
+/** `provider:model` with both parts present. */
+const MODEL_REF = /^[^:\s]+:\S.*$/;
+
 function ModelSelect({
   id,
   label,
@@ -714,6 +720,7 @@ function ModelSelect({
   disabled,
   onChange,
   inheritLabel,
+  otherFor,
 }: {
   id: string;
   label: string;
@@ -723,24 +730,91 @@ function ModelSelect({
   disabled?: boolean;
   onChange: (model: string) => void;
   inheritLabel: string;
+  /** Role label: offer "Other model…" for a name the catalog does not list (a local server's model). */
+  otherFor?: string;
 }) {
+  const { t } = useT();
+  const [other, setOther] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
   const groups = new Map<string, ModelInfo[]>();
   for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
   const known = models.some((m) => m.id === value);
+
+  const pick = (next: string) => {
+    if (next === OTHER_MODEL) {
+      setOther(value && !known ? value : '');
+      setInvalid(false);
+      return;
+    }
+    setOther(null);
+    onChange(next);
+  };
+  const submitOther = (e: FormEvent) => {
+    e.preventDefault();
+    const name = (other ?? '').trim();
+    if (!MODEL_REF.test(name)) {
+      setInvalid(true);
+      return;
+    }
+    setOther(null);
+    onChange(name);
+  };
+
   return (
-    <select id={id} aria-label={label} className="input font-mono text-xs" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{inheritLabel}</option>
-      {value && !known && <option value={value}>{value}</option>}
-      {[...groups.entries()].map(([provider, list]) => (
-        <optgroup key={provider} label={providers.includes(provider) ? provider : `${provider} ✕`}>
-          {list.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.id}
-            </option>
-          ))}
-        </optgroup>
-      ))}
-    </select>
+    <div className="flex flex-col gap-1.5">
+      <select
+        id={id}
+        aria-label={label}
+        className="input font-mono text-xs"
+        value={other !== null ? OTHER_MODEL : value}
+        disabled={disabled}
+        onChange={(e) => pick(e.target.value)}
+      >
+        <option value="">{inheritLabel}</option>
+        {value && !known && <option value={value}>{value}</option>}
+        {[...groups.entries()].map(([provider, list]) => (
+          <optgroup key={provider} label={providers.includes(provider) ? provider : `${provider} ✕`}>
+            {list.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+        {otherFor !== undefined && <option value={OTHER_MODEL}>{t('web.settings.routing.other')}</option>}
+      </select>
+      {otherFor !== undefined && other !== null && (
+        <form className="flex flex-wrap items-center gap-1.5" onSubmit={submitOther} data-testid={`${id}-other`}>
+          <input
+            className="input min-w-0 flex-1 font-mono text-xs"
+            aria-label={t('web.settings.routing.other_aria', { role: otherFor })}
+            aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? errorId : undefined}
+            placeholder="provider:model"
+            spellCheck={false}
+            autoComplete="off"
+            value={other}
+            disabled={disabled}
+            onChange={(e) => {
+              setOther(e.target.value);
+              setInvalid(false);
+            }}
+          />
+          <button type="submit" className="btn btn-sm btn-primary" disabled={disabled}>
+            {t('web.settings.routing.other_use')}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => setOther(null)}>
+            {t('web.settings.routing.other_cancel')}
+          </button>
+          {invalid && (
+            <p id={errorId} role="alert" className="w-full text-xs text-red-700 dark:text-red-300">
+              {t('web.settings.routing.other_invalid')}
+            </p>
+          )}
+        </form>
+      )}
+    </div>
   );
 }
 

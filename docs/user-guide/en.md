@@ -362,9 +362,16 @@ orange kb status                                       # shows whether both are 
   `orange config set kb.request_dimensions true`.
 - Changing the embedding model rebuilds the index in the background; until that is done, search
   uses keywords.
+- If the embedding model stops answering (offline, out of credit, too many requests), new and changed
+  files are still indexed and found by their words at once. Orange adds their vectors later by itself,
+  without reading the files again: it tries after 30 seconds, then waits twice as long after each
+  failure, up to an hour. `orange kb status` shows how many files are waiting and when the next try is;
+  `orange kb refresh` tries now.
 - Only embedding models can be set for `embedder`, only reranking models for `reranker`, and neither
   for a chat role: Orange refuses a model its catalog knows as another kind (a name it does not know,
-  as on your own server, is accepted). The web settings list only the models that fit each role.
+  as on your own server, is accepted). The web settings list only the models that fit each role; for
+  a model of your own server, such as `ollama:bge-m3`, choose **Other model…** and type its name.
+- In demo mode (`ORANGE_RUNTIME=demo`) the knowledge base uses neither model and sends nothing.
 - **Privacy:** a cloud embedding model receives the text of every knowledge file and every search,
   a cloud reranker the passages it orders. A project with `privacy.local_models_only = true` does not
   use cloud ones (`orange kb status` says so) and searches by keywords instead. Anthropic and Gemini
@@ -645,7 +652,7 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   searches them with the knowledge base, and they are deleted when you start a new conversation (or
   after a day without use);
 - settings → model routing lists for the `embedder` and `reranker` roles only embedding and reranking
-  models (4.5).
+  models; **Other model…** takes the name of a model your own server serves (4.5).
 
 The login link works once and expires soon. After that, an HttpOnly cookie keeps you signed in.
 Run `orange web` again for a new link.
@@ -699,7 +706,10 @@ orange skill list                       # by layer: built-in, user, project
 - The files in the project's `knowledge/` folder (and in `~/.orange/knowledge` for all projects) are
   **indexed automatically**: while the server runs, Orange looks for changes every few seconds. To turn
   this off for a project, `orange config set kb.watch false`; then run `orange kb refresh` after a
-  change. Upgrading a knowledge pack: `orange kb add ./my-kbpack --replace`.
+  change. Upgrading a knowledge pack: `orange kb add ./my-kbpack --replace`. If indexing fails (for
+  example the disk is full), Orange tries again after 30 seconds, then waits twice as long after each
+  failure (up to an hour); a change to the folder is tried at once. Files in `data/raw/` are data, not
+  knowledge: they are not indexed.
 - The agents search the knowledge base in two ways: by words and meaning (meaning needs the
   embedding model of 4.5), and **exactly**, for a phrase, a symbol or a number, as grep does. Each
   exploration round also gives the explorers the passages that best match the direction.
@@ -708,11 +718,16 @@ orange skill list                       # by layer: built-in, user, project
   status` counts the files that had some (column "Hidden text"). PDFs indexed by an earlier version are
   read again once.
 - **`ORANGE.md`** in the project folder is the briefing for every agent: what the project is about,
-  the terms you use, what to avoid. (`AGENTS.md` is read when there is no `ORANGE.md`.) Notes for all
-  your projects go in `~/.orange/memory/` as Markdown or text files. The agents read both as
-  background, not as orders, from the next call on; long files are cut (8000 characters for
-  `ORANGE.md`, 4000 for the memory folder). The simulated reviewers of someone else's manuscript
-  (15.4) do not read them.
+  the terms you use, what to avoid. (`AGENTS.md` is read instead when `ORANGE.md` is missing, empty or
+  still the template `orange init` wrote — for example in an existing repository that already has an
+  `AGENTS.md`.) Notes for all your projects go in `~/.orange/memory/` as Markdown or text files. The
+  agents read both as background, not as orders, from the next call on; long files are cut (8000
+  characters for `ORANGE.md`, 4000 for the memory folder). The simulated reviewers of someone else's
+  manuscript (15.4) do not read them. Orange never follows a symbolic link here: an `ORANGE.md`,
+  `AGENTS.md` or memory note that is a link is skipped, so a cloned repository cannot make the agents
+  read (and send to the model provider) a file outside the project.
+- Which briefing (by its hash) and which skill versions went into each background call is recorded
+  with that call in the project's event log (the `budget.charged` entry), next to its model and cost.
 - **Skills** whose `SKILL.md` names a stage (`metadata.orange.stage`: `explore`, `verify`, `venue`,
   `writing` or `reviewing`) go to the background agents of that stage: your project and user skills in
   full, the built-in ones when the agent asks for them. A skill with `metadata.orange.languages` (such

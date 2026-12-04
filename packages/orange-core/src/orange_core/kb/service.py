@@ -32,6 +32,12 @@ nearest enclosing pack) and loose Markdown / text / PDF files. Hidden files and 
   single-flight: concurrent callers share one refresh. The server polls it for every open workspace
   (``orange_server.knowledge``); with ``auto_refresh=True`` search and grep call it first (waiting at
   most :data:`AUTO_REFRESH_WAIT_S` seconds, then searching the index as it is).
+* **Back-off.** Layers are refreshed independently. A layer whose refresh failed is not retried for the
+  same folder state before :data:`REFRESH_RETRY_MIN_S` seconds, doubling with every failure up to
+  :data:`REFRESH_RETRY_MAX_S` (a change in the folder is retried at once). When the embedding model
+  fails, the files are indexed without vectors (keyword-searchable) and adding their vectors is retried
+  on the same schedule (:attr:`KnowledgeBase.next_retry_at`). Search and grep never wait for a layer that
+  is backing off, nor for such a vector retry; :meth:`KnowledgeBase.refresh_now` ignores the back-off.
 
 With a workspace, mutations are recorded as ``kb.*`` events (:mod:`orange_core.kb.events`) and
 ``.orange/kb.lock.json`` (:mod:`orange_core.kb.lock`) is kept up to date. A read-only workspace
@@ -67,6 +73,7 @@ import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -132,6 +139,8 @@ __all__ = [
     "AUTO_REFRESH_WAIT_S",
     "LAYER_BOOST",
     "MAX_SOURCE_BYTES",
+    "REFRESH_RETRY_MAX_S",
+    "REFRESH_RETRY_MIN_S",
     "RERANK_CANDIDATES",
     "RERANK_MAX_CHARS",
     "KnowledgeBase",
@@ -157,11 +166,31 @@ RERANK_CANDIDATES = 20
 RERANK_MAX_CHARS = 4000
 #: ``auto_refresh``: how long a search waits for a pending refresh before using the index as it is.
 AUTO_REFRESH_WAIT_S = 15.0
+#: First retry of a failed layer refresh (or of vectors the embedding model did not return), in seconds;
+#: doubled with every further failure up to :data:`REFRESH_RETRY_MAX_S`.
+REFRESH_RETRY_MIN_S = 30.0
+REFRESH_RETRY_MAX_S = 3600.0
 #: Session views kept per knowledge base (:meth:`KnowledgeBase.with_session`).
 _SESSION_VIEWS = 32
 #: Source files larger than this are not indexed (reported as a problem).
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 _RACY_SECONDS = 3.0
+
+
+def _retry_delay(attempts: int) -> float:
+    return min(REFRESH_RETRY_MAX_S, REFRESH_RETRY_MIN_S * 2 ** max(0, min(attempts, 32) - 1))
+
+
+@dataclass
+class _Retry:
+    """A layer to retry later: its refresh ``failed`` (for folder state ``fingerprint``), or it was
+    indexed but some of its ``vectors`` are missing (the embedding model failed)."""
+
+    kind: Literal["failed", "vectors"]
+    fingerprint: str
+    attempts: int
+    at: float
+    """``time.time()`` of the next attempt."""
 
 
 def builtin_kb_root() -> Path | None:
@@ -238,6 +267,7 @@ class RefreshReport(BaseModel):
             *(p for r in self.layers for p in r.failed.values()),
             *(p for r in self.layers for p in r.partly_unreadable.values()),
             *(p for r in self.layers for p in r.hidden_text.values()),
+            *(r.embed_failed for r in self.layers if r.embed_failed is not None),
         ]
 
     def localized_problems(self, locale: str | None = None) -> list[str]:
@@ -296,6 +326,9 @@ class KnowledgeBase:
         self._fingerprints: dict[KbLayer, str] = {}
         self._refresh_task: asyncio.Task[RefreshReport | None] | None = None
         self._refresh_loop: asyncio.AbstractEventLoop | None = None
+        self._refresh_retry_only = False
+        """The running refresh only retries vectors (no folder changed): searches do not wait for it."""
+        self._retries: dict[KbLayer, _Retry] = {}
         #: The last background refresh (:meth:`refresh_if_needed`): report, finish time, error.
         self.last_report: RefreshReport | None = None
         self.last_refresh_at: float | None = None
@@ -727,66 +760,104 @@ class KnowledgeBase:
         Unchanged files (same SHA-256) are skipped; an index built with another embedder or chunker
         is rebuilt (``rebuild=True`` forces it). A layer whose index has vectors while this knowledge
         base has no embedder is **skipped** with an ``embedder_missing`` problem (``rebuild=True``
-        or ``on_embedder_missing="rebuild"`` rebuilds it keyword-only). Writes ``kb.indexed`` for
-        every layer that changed (never for the session layer) and refreshes ``kb.lock.json`` when a
-        workspace is present (a lock failure is a problem, not an error).
+        or ``on_embedder_missing="rebuild"`` rebuilds it keyword-only). A failing embedding model does
+        not fail the refresh: the files are indexed without vectors (``embed_failed`` problem). Writes
+        ``kb.indexed`` for every layer that changed (never for the session layer) and refreshes
+        ``kb.lock.json`` when a workspace is present (a lock failure is a problem, not an error). The
+        layers are refreshed independently: when one fails, the others are still refreshed and the
+        first error is raised at the end.
         """
+        report, errors = await self._refresh_layers(layers, rebuild=rebuild, actor=actor)
+        if errors:
+            raise next(iter(errors.values()))
+        return report
+
+    async def _refresh_layers(
+        self,
+        layers: Iterable[KbLayer | str] | None,
+        *,
+        rebuild: bool,
+        actor: Actor | None,
+    ) -> tuple[RefreshReport, dict[KbLayer, Exception]]:
+        """:meth:`refresh` without raising: the report of the layers that were refreshed and the error
+        of each layer that failed."""
         wanted = {KbLayer(layer) for layer in layers} if layers is not None else set(self._own_layers())
         report = RefreshReport()
+        errors: dict[KbLayer, Exception] = {}
         for layer in self.layers():
             if layer not in wanted:
                 continue
-            scan = await asyncio.to_thread(self._scan, layer)
-            report.problems.extend(scan.problems)
-            retriever = self.retriever(layer)
-            meta = await asyncio.to_thread(retriever.read_meta)
-            if not scan.sources and meta is None:
-                continue  # nothing to index and no index to clean up
             try:
-                try:
-                    result = await retriever.sync(scan.sources, rebuild=rebuild)
-                except KbEmbedderMissing:
-                    if self.on_embedder_missing != "rebuild":
-                        raise
-                    log.info("rebuilding the %s knowledge index without vectors", layer.value)
-                    result = await retriever.sync(scan.sources, rebuild=True)
-            except KbEmbedderMissing as exc:
-                log.warning("not refreshing the %s knowledge index: %s", layer.value, exc.message)
-                report.problems.append(
-                    KbProblem(
-                        code=KbProblemCode.EMBEDDER_MISSING,
-                        layer=layer,
-                        args={"model_id": str(exc.details.get("model_id") or "")},
-                        message=exc.message,
-                    )
+                result = await self._refresh_layer(layer, report, rebuild=rebuild)
+                if result is None:
+                    continue
+                report.layers.append(result)
+                if result.changed and layer is not KbLayer.SESSION:
+                    self._commit(self._indexed_event(layer, result, actor))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning(
+                    "refreshing the %s knowledge index failed: %s",
+                    layer.value,
+                    getattr(exc, "message", None) or exc,
                 )
-                continue
-            report.layers.append(result)
-            if result.changed and layer is not KbLayer.SESSION:
-                self._commit(
-                    NewEvent(
-                        type=KB_INDEXED,
-                        actor=actor or self.actor,
-                        subject=layer.value,
-                        data={
-                            "layer": layer.value,
-                            "added": len(result.added),
-                            "updated": len(result.updated),
-                            "removed": len(result.removed),
-                            "unchanged": result.unchanged,
-                            "failed": len(result.failed),
-                            "docs": result.docs,
-                            "chunks": result.chunks,
-                            "rebuilt": result.rebuilt,
-                            "rebuild_reasons": list(result.rebuild_reasons),
-                            "fts_backend": result.fts_backend,
-                            "embedder_model_id": result.embedder_model_id,
-                        },
-                    )
-                )
+                errors[layer] = exc
         if any(layer is not KbLayer.SESSION for layer in wanted):
             report.lock_written = await asyncio.to_thread(self._maybe_write_lock, report.problems)
-        return report
+        return report, errors
+
+    def _indexed_event(self, layer: KbLayer, result: SyncReport, actor: Actor | None) -> NewEvent:
+        return NewEvent(
+            type=KB_INDEXED,
+            actor=actor or self.actor,
+            subject=layer.value,
+            data={
+                "layer": layer.value,
+                "added": len(result.added),
+                "updated": len(result.updated),
+                "removed": len(result.removed),
+                "unchanged": result.unchanged,
+                "failed": len(result.failed),
+                "docs": result.docs,
+                "chunks": result.chunks,
+                "rebuilt": result.rebuilt,
+                "rebuild_reasons": list(result.rebuild_reasons),
+                "fts_backend": result.fts_backend,
+                "embedder_model_id": result.embedder_model_id,
+                "vectors_added": len(result.vectors_added),
+                "vectors_pending": len(result.vectors_pending),
+            },
+        )
+
+    async def _refresh_layer(self, layer: KbLayer, report: RefreshReport, *, rebuild: bool) -> SyncReport | None:
+        """Scan and sync one layer (scan problems and ``embedder_missing`` go to ``report``); ``None``
+        when there was nothing to do or the layer was skipped."""
+        scan = await asyncio.to_thread(self._scan, layer)
+        report.problems.extend(scan.problems)
+        retriever = self.retriever(layer)
+        meta = await asyncio.to_thread(retriever.read_meta)
+        if not scan.sources and meta is None:
+            return None  # nothing to index and no index to clean up
+        try:
+            try:
+                return await retriever.sync(scan.sources, rebuild=rebuild)
+            except KbEmbedderMissing:
+                if self.on_embedder_missing != "rebuild":
+                    raise
+                log.info("rebuilding the %s knowledge index without vectors", layer.value)
+                return await retriever.sync(scan.sources, rebuild=True)
+        except KbEmbedderMissing as exc:
+            log.warning("not refreshing the %s knowledge index: %s", layer.value, exc.message)
+            report.problems.append(
+                KbProblem(
+                    code=KbProblemCode.EMBEDDER_MISSING,
+                    layer=layer,
+                    args={"model_id": str(exc.details.get("model_id") or "")},
+                    message=exc.message,
+                )
+            )
+            return None
 
     # --- refresh on change --------------------------------------------------------------------
     def _fingerprint(self, layer: KbLayer) -> tuple[str, float]:
@@ -808,16 +879,23 @@ class KnowledgeBase:
             newest = max(newest, st.st_mtime)
         return digest.hexdigest(), newest
 
-    def _stale(self, settle_s: float = 0.0) -> dict[KbLayer, str]:
-        """Own layers whose folder changed since their last refresh → their fingerprint now. With
+    def _stale(self, settle_s: float = 0.0, *, retries: bool = True) -> dict[KbLayer, str]:
+        """Own layers to refresh → their fingerprint now: the folder changed since the last refresh
+        (except a failed folder state whose retry time has not come — module docstring, back-off),
+        and with ``retries`` the layers whose missing vectors are due for another try. With
         ``settle_s``, a layer with a file modified less than ``settle_s`` seconds ago waits (a copy may
         still be running)."""
         out: dict[KbLayer, str] = {}
         now = time.time()
         for layer in self._own_layers():
             fingerprint, newest = self._fingerprint(layer)
+            retry = self._retries.get(layer)
             if self._fingerprints.get(layer) == fingerprint:
+                if retries and retry is not None and retry.kind == "vectors" and now >= retry.at:
+                    out[layer] = fingerprint
                 continue
+            if retry is not None and retry.kind == "failed" and retry.fingerprint == fingerprint and now < retry.at:
+                continue  # this folder state just failed: back off
             if settle_s > 0 and now - newest < settle_s:
                 continue
             out[layer] = fingerprint
@@ -825,8 +903,14 @@ class KnowledgeBase:
 
     def stale_layers(self) -> list[KbLayer]:
         """Layers this instance indexes whose folder changed since their last refresh (all of them
-        before the first one)."""
-        return list(self._stale())
+        before the first one), except those backing off after a failure."""
+        return list(self._stale(retries=False))
+
+    @property
+    def next_retry_at(self) -> float | None:
+        """``time.time()`` of the next retry of a failed layer refresh or of missing vectors (``None``:
+        nothing to retry)."""
+        return min((r.at for r in self._retries.values()), default=None)
 
     @property
     def refreshing(self) -> bool:
@@ -842,22 +926,38 @@ class KnowledgeBase:
         actor: Actor | None = None,
         after: asyncio.Task[RefreshReport | None] | None = None,
     ) -> RefreshReport | None:
-        """The body of the single-flight refresh task. Failures are recorded (:attr:`last_error`) and
-        raised to whoever awaits the task (:meth:`refresh_now`); :meth:`refresh_if_needed` swallows them."""
+        """The body of the single-flight refresh task. The layers that succeeded are recorded; a failed
+        layer and missing vectors are retried after a back-off (module docstring). Failures are recorded
+        (:attr:`last_error`) and raised to whoever awaits the task (:meth:`refresh_now`);
+        :meth:`refresh_if_needed` swallows them."""
         if after is not None and not after.done():
             with contextlib.suppress(Exception):
                 await asyncio.shield(after)  # one refresh at a time per knowledge base
-        try:
-            report = await self.refresh(list(stale), rebuild=rebuild, actor=actor)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # the next poll retries (the fingerprints are not recorded)
-            log.warning("knowledge base refresh failed: %s", exc)
+        report, errors = await self._refresh_layers(list(stale), rebuild=rebuild, actor=actor)
+        now = time.time()
+        synced = {r.layer: r for r in report.layers}
+        for layer, fingerprint in stale.items():
+            previous = self._retries.get(layer)
+            if layer in errors:  # not recorded as done: retried for this folder state after a back-off
+                attempts = 1
+                if previous is not None and previous.kind == "failed" and previous.fingerprint == fingerprint:
+                    attempts = previous.attempts + 1
+                self._retries[layer] = _Retry("failed", fingerprint, attempts, now + _retry_delay(attempts))
+                continue
+            self._fingerprints[layer] = fingerprint
+            result = synced.get(layer)
+            if result is not None and result.embed_failed is not None and result.vectors_pending:
+                attempts = previous.attempts + 1 if previous is not None and previous.kind == "vectors" else 1
+                self._retries[layer] = _Retry("vectors", fingerprint, attempts, now + _retry_delay(attempts))
+            else:
+                self._retries.pop(layer, None)
+        if len(errors) < len(stale):
+            self.last_report = report
+            self.last_refresh_at = now
+        if errors:
+            exc = next(iter(errors.values()))
             self.last_error = str(getattr(exc, "message", None) or exc)[:500]
-            raise
-        self._fingerprints.update(stale)
-        self.last_report = report
-        self.last_refresh_at = time.time()
+            raise exc
         self.last_error = None
         return report
 
@@ -872,6 +972,9 @@ class KnowledgeBase:
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
         self._refresh_task = task
         self._refresh_loop = loop
+        self._refresh_retry_only = not kwargs.get("rebuild") and all(
+            self._fingerprints.get(layer) == fingerprint for layer, fingerprint in stale.items()
+        )
         return task
 
     async def refresh_now(
@@ -893,26 +996,38 @@ class KnowledgeBase:
         return None
 
     async def refresh_if_needed(
-        self, *, wait_s: float | None = None, settle_s: float = 0.0
+        self, *, wait_s: float | None = None, settle_s: float = 0.0, retries: bool = True
     ) -> RefreshReport | None:
         """Refresh the layers whose folder changed (:meth:`stale_layers`), sharing one refresh between
         concurrent callers. ``wait_s``: wait at most that long (``None``: until done; ``0``: start it
-        and return). Returns the report of the refresh waited for, ``None`` when nothing changed, the
-        wait ran out or the refresh failed (logged; never raises except on cancellation — the refresh
-        itself is shielded from it). A session view first refreshes its parent."""
+        and return). ``retries``: also retry missing vectors that are due (the watcher); without, a
+        running refresh that only retries vectors is not waited for (search). Layers backing off after
+        a failure are left alone (module docstring). Returns the report of the refresh waited for,
+        ``None`` when nothing changed, the wait ran out or the refresh failed (logged; never raises
+        except on cancellation — the refresh itself is shielded from it). A session view first
+        refreshes its parent."""
         loop = asyncio.get_running_loop()
         deadline = None if wait_s is None else loop.time() + max(0.0, wait_s)
         try:
             if self._parent is not None:
-                await self._parent.refresh_if_needed(wait_s=wait_s, settle_s=settle_s)
+                await self._parent.refresh_if_needed(wait_s=wait_s, settle_s=settle_s, retries=retries)
             task = self._refresh_task
-            if task is None or task.done() or self._refresh_loop is not loop:
-                stale = await asyncio.to_thread(self._stale, settle_s)
+            running = task is not None and not task.done() and self._refresh_loop is loop
+            if running and not retries and self._refresh_retry_only:
+                # only missing vectors are being retried: the index is searchable as it is. A folder
+                # change is indexed after that retry, without making this caller wait for the retry.
+                stale = await asyncio.to_thread(self._stale, settle_s, retries=False)
+                if stale and self._refresh_task is task:
+                    self._start(loop, stale)
+                return None
+            if not running:
+                stale = await asyncio.to_thread(self._stale, settle_s, retries=retries)
                 if not stale:
                     return None
                 task = self._refresh_task
                 if task is None or task.done() or self._refresh_loop is not loop:
                     task = self._start(loop, stale)
+            assert task is not None
             if deadline is None:
                 return await asyncio.shield(task)
             remaining = deadline - loop.time()
@@ -936,7 +1051,7 @@ class KnowledgeBase:
     # --- search -------------------------------------------------------------------------------
     async def _before_read(self) -> None:
         if self.auto_refresh:
-            await self.refresh_if_needed(wait_s=AUTO_REFRESH_WAIT_S)
+            await self.refresh_if_needed(wait_s=AUTO_REFRESH_WAIT_S, retries=False)
         if self._session_id is not None and self.workspace is not None:
             await asyncio.to_thread(touch_session, self.workspace, self._session_id)
 

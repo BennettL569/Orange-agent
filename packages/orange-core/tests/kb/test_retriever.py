@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.ingest import ChunkingOptions
-from orange_core.kb.model import KbLayer, MediaType
+from orange_core.kb.model import KbLayer, KbProblemCode, MediaType
 from orange_core.kb.retriever import (
     FTS_LANCE,
     FTS_PYTHON,
@@ -310,29 +310,110 @@ class BadEmbedder:
         return [[float("nan")] * 8 for _ in texts]
 
 
+def _count_ingests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from orange_core.kb import retriever as retriever_mod
+
+    real = retriever_mod.ingest_file
+    seen: list[str] = []
+
+    def counting(path: Path, **kwargs: Any) -> Any:
+        seen.append(path.name)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(retriever_mod, "ingest_file", counting)
+    return seen
+
+
 @pytest.mark.parametrize("mode", ["count", "dims", "nan"])
-async def test_embedder_failure_keeps_previous_index(tmp_path: Path, mode: str) -> None:
+async def test_a_failing_embedder_indexes_new_files_without_vectors(
+    tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     lay = Layer(tmp_path)
     lay.write("a.md", "stable content about solvers")
     good = lay.retriever(embedder=HashEmbedder(model_id="test:bad", dimensions=8))
     await good.sync(lay.sources())
     lay.write("b.md", "new content about multigrid")
     bad = lay.retriever(embedder=BadEmbedder(mode))
-    with pytest.raises(KbIndexError):
-        await bad.sync(lay.sources())
+    rep = await bad.sync(lay.sources())  # never raises for the model: keyword rows are written
+    assert rep.added == ["b.md"] and rep.vectors_pending == ["b.md"] and rep.changed
+    assert rep.embed_failed is not None and rep.embed_failed.code is KbProblemCode.EMBED_FAILED
+    assert rep.embed_failed.args == {"model_id": "test:bad", "count": 1}
+    assert "1 file (This project)" in rep.embed_failed.localized("en")
+    assert bad.status().vectors_pending == 1 and bad.status().docs == 2
     keep = lay.retriever(embedder=HashEmbedder(model_id="test:bad", dimensions=8))
     assert (await keep.search("solvers", 2))[0].doc_id == "project:a.md"
-    assert all(h.doc_id != "project:b.md" for h in await keep.search("multigrid", 2))
+    found = {h.doc_id: h for h in await keep.search("multigrid", 2)}
+    assert found["project:b.md"].matched_by == ["bm25"]  # searchable at once, by keywords
+    # the model answers again: its vectors are added from the stored rows, the file is not read again
+    ingested = _count_ingests(monkeypatch)
+    rep2 = await keep.sync(lay.sources())
+    assert rep2.vectors_added == ["b.md"] and rep2.vectors_pending == [] and rep2.embed_failed is None
+    assert rep2.changed and not rep2.added and not rep2.updated and ingested == []
+    assert keep.status().vectors_pending == 0 and keep.status().chunks == 2
+    found = {h.doc_id: h for h in await keep.search("multigrid", 2)}
+    assert "vector" in found["project:b.md"].matched_by
+    assert len(_chunk_ids(keep)) == len(set(_chunk_ids(keep))) == 2
+    assert not (await keep.sync(lay.sources())).changed  # nothing left to do
 
 
-async def test_failed_rebuild_keeps_old_index(tmp_path: Path) -> None:
+async def test_a_rebuild_with_a_failing_embedder_stays_keyword_searchable(tmp_path: Path) -> None:
     lay = Layer(tmp_path)
     lay.write("a.md", "content about solvers")
     await lay.retriever().sync(lay.sources())
     bad = lay.retriever(embedder=BadEmbedder("dims"))
-    with pytest.raises(KbIndexError):
-        await bad.sync(lay.sources())  # full rebuild (embedder changed) fails before dropping
+    rep = await bad.sync(lay.sources())  # full rebuild (embedder changed): rows without vectors
+    assert rep.rebuilt and rep.vectors_pending == ["a.md"] and rep.embed_failed is not None
+    meta = bad.read_meta()
+    assert meta is not None and meta.embedder_model_id == "test:bad" and meta.docs["a.md"].vectors_pending
+    assert (await bad.search("solvers", 1))[0].doc_id == "project:a.md"
     assert (await lay.retriever().search("solvers", 1))[0].doc_id == "project:a.md"
+
+
+async def test_rows_lost_by_an_interrupted_write_are_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lay = Layer(tmp_path)
+    lay.write("a.md", "content about solvers")
+    emb = HashEmbedder(model_id="test:flaky", dimensions=8)
+    real_embed = emb.embed
+
+    async def down(texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        raise ConnectionError("offline")
+
+    emb.embed = down  # type: ignore[method-assign]
+    r = lay.retriever(embedder=emb)
+    assert (await r.sync(lay.sources())).vectors_pending == ["a.md"]
+    table = r._open_table()
+    assert table is not None
+    table.delete("doc_id = 'project:a.md'")  # as if a catch-up stopped between delete and add
+    emb.embed = real_embed  # type: ignore[method-assign]
+    ingested = _count_ingests(monkeypatch)
+    rep = await r.sync(lay.sources())
+    assert rep.updated == ["a.md"] and ingested == ["a.md"] and rep.vectors_pending == []
+    assert (await r.search("solvers", 1))[0].doc_id == "project:a.md"
+
+
+async def test_embedding_stops_at_the_first_failing_batch(tmp_path: Path) -> None:
+    from orange_core.kb.retriever import EMBED_BATCH
+
+    lay = Layer(tmp_path)
+    for i in range(6):
+        paragraphs = (f"Paragraph {j} of document {i} about solvers." for j in range(EMBED_BATCH))
+        lay.write(f"d{i}.md", "\n\n".join(paragraphs))
+    emb = HashEmbedder(model_id="test:flaky", dimensions=8)
+    calls: list[int] = []
+
+    async def down(texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        calls.append(len(texts))
+        raise TimeoutError("rate limited")
+
+    emb.embed = down  # type: ignore[method-assign]
+    r = lay.retriever(embedder=emb, chunking=ChunkingOptions(max_tokens=32, overlap_tokens=0))
+    rep = await r.sync(lay.sources())
+    assert len(calls) == 1 and rep.vectors_pending == [f"d{i}.md" for i in range(6)]
+    assert r.status().chunks > EMBED_BATCH
+    # for a while, search does not call the model that just failed
+    assert (await r.search("solvers", 2)) and len(calls) == 1
 
 
 async def test_icu_index_failure_falls_back_to_python(
@@ -613,7 +694,8 @@ async def test_bm25_cache_follows_a_rebuild_by_another_retriever(tmp_path: Path)
 
 
 async def test_embedder_errors_are_wrapped(tmp_path: Path) -> None:
-    """Regression: a ConnectionError from the embedder escaped sync() unwrapped."""
+    """Regression: a ConnectionError from the embedder escaped sync() unwrapped. Its text (which may
+    hold an endpoint or a key) never reaches a problem or an error."""
     lay = Layer(tmp_path)
     lay.write("a.md", "hello world")
     emb = HashEmbedder(model_id="test:down", dimensions=8)
@@ -623,11 +705,19 @@ async def test_embedder_errors_are_wrapped(tmp_path: Path) -> None:
 
     emb.embed = down  # type: ignore[method-assign]
     r = lay.retriever(embedder=emb)
+    rep = await r.sync(lay.sources())
+    problem = rep.embed_failed
+    assert problem is not None and problem.args == {"model_id": "test:down", "count": 1}
+    assert "ConnectionError" in problem.message
+    for text in (problem.message, problem.localized("en"), problem.localized("zh-CN")):
+        assert "secret" not in text
+    meta = r.read_meta()
+    assert meta is not None and meta.docs["a.md"].vectors_pending
     with pytest.raises(KbIndexError) as info:
-        await r.sync(lay.sources())
+        await r._embed(["hello"], "query")
     assert info.value.code == "kb.index_failed"
     assert info.value.details == {"model_id": "test:down", "error": "ConnectionError"}
-    assert "secret" not in info.value.message and r.read_meta() is None
+    assert "secret" not in info.value.message
 
 
 async def test_sync_and_search_do_not_block_the_event_loop(

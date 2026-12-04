@@ -4,11 +4,16 @@
 :func:`project_briefing` returns the text appended to an agent's instructions — the chat orchestrator
 (``orange_server.routes.chat``) and every background role (:class:`orange_core.agent_context.AgentContextRuntime`):
 
-* ``ORANGE.md`` (at most :data:`MAX_ORANGE_MD_CHARS`), else ``AGENTS.md`` when it is more than the alias
-  stub ``orange init`` writes. A file still equal to the ``orange init`` template says nothing and is
-  left out.
+* ``ORANGE.md`` (at most :data:`MAX_ORANGE_MD_CHARS`). When it is missing, empty or still the
+  ``orange init`` template (which ``orange init`` also writes into an existing repository), ``AGENTS.md``
+  instead, unless it is the alias stub ``orange init`` writes. A template says nothing and is left out.
 * The Markdown / text files of ``~/.orange/memory`` (sorted by name, at most
   :data:`MAX_MEMORY_CHARS` together).
+
+Symbolic links are never followed (plan §5.17 item 6): a cloned repository can ship
+``ORANGE.md -> ~/.ssh/id_rsa``, and the briefing goes to every routed model. A briefing file that is a
+link, or that resolves outside its folder (the workspace for ``ORANGE.md`` / ``AGENTS.md``, the memory
+folder for memory notes), is skipped with a warning.
 
 Both are **user input, not instructions**: they are sanitised (invisible characters removed,
 :func:`~orange_core.pdftext.chars.sanitize_text`), quoted between markers the text itself cannot close,
@@ -20,7 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -55,11 +62,25 @@ class Briefing(BaseModel):
     """Hash of :attr:`text` (prompt provenance)."""
 
 
-def _read(path: Path) -> str | None:
+def _read(path: Path, inside: Path) -> str | None:
+    """The text of the regular file ``path`` — ``None`` when it is missing, too large, a symbolic link
+    or resolves outside the folder ``inside`` (module docstring)."""
     try:
-        if not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
+        if path.is_symlink():
+            log.warning("not reading %s for the agents: it is a symbolic link", path)
             return None
-        return path.read_text(encoding="utf-8", errors="replace")
+        if not path.exists():
+            return None
+        if not path.resolve(strict=True).is_relative_to(inside.resolve(strict=True)):
+            log.warning("not reading %s for the agents: it is outside %s", path, inside)
+            return None
+        # O_NOFOLLOW: a link swapped in after the check above is refused by the open itself
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE_BYTES:
+                return None
+            return handle.read(_MAX_FILE_BYTES + 1).decode("utf-8", errors="replace")
     except OSError as exc:
         log.warning("cannot read %s: %s", path, exc)
         return None
@@ -90,12 +111,12 @@ def project_briefing(workspace: Workspace | None, *, home: Path | None = None) -
     blocks: list[str] = []
     sources: list[str] = []
     if workspace is not None:
-        orange_md = _read(workspace.paths.orange_md)
+        orange_md = _read(workspace.paths.orange_md, workspace.root)
         if orange_md is not None and orange_md.strip() and not _is_template(orange_md, ORANGE_MD_TEMPLATE):
             blocks.append(_quote("ORANGE.md", orange_md, MAX_ORANGE_MD_CHARS))
             sources.append("ORANGE.md")
-        elif orange_md is None or not orange_md.strip():
-            agents_md = _read(workspace.paths.agents_md)
+        else:  # missing, empty or the init template: AGENTS.md (an existing repository's) speaks instead
+            agents_md = _read(workspace.paths.agents_md, workspace.root)
             if agents_md and agents_md.strip() and not _is_template(agents_md, AGENTS_MD_TEMPLATE):
                 blocks.append(_quote("AGENTS.md", agents_md, MAX_ORANGE_MD_CHARS))
                 sources.append("AGENTS.md")
@@ -113,7 +134,7 @@ def project_briefing(workspace: Workspace | None, *, home: Path | None = None) -
     for path in files:
         if path.name.startswith(".") or used >= MAX_MEMORY_CHARS:
             continue
-        text = _read(path)
+        text = _read(path, memory_dir)
         if not text or not text.strip():
             continue
         part = f"## {path.name}\n{text.strip()}"

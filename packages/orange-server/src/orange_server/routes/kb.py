@@ -205,6 +205,8 @@ async def kb_status(
         "stale": [layer.value for layer in await run_in_threadpool(kb.stale_layers)] if workspace else [],
         "last_refresh_at": getattr(kb, "last_refresh_at", None),
         "last_error": getattr(kb, "last_error", None),
+        # next automatic retry of a failed layer or of vectors the embedding model did not return
+        "retry_at": getattr(kb, "next_retry_at", None),
         "last_report": _report_json(kb.last_report, loc) if getattr(kb, "last_report", None) else None,
     }
     from orange_server.knowledge import home_wiring, wiring_for, wiring_json

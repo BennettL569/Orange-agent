@@ -160,9 +160,11 @@ module; it is the source of truth). Key rules:
 * Role → model resolution happens **before** the call (`orange_core.models.routing`); the
   runtime receives concrete `ModelRef`s and resolves credentials through `ProviderResolver`.
 * `orange_core.agent_context.AgentContextRuntime` (inside `MeteredRuntime`, built by `build_services`) adds
-  the project briefing (`ORANGE.md`, else `AGENTS.md`, plus `~/.orange/memory/`) and the skills of the
-  call's stage to `AgentCall.instructions`, quoted as data; not for `review_external` (someone else's
-  manuscript). Details in `docs/dev/KNOWLEDGE.md` §5.
+  the project briefing (`ORANGE.md`, else `AGENTS.md`, plus `~/.orange/memory/`; symbolic links never
+  followed) and the skills of the call's stage to `AgentCall.instructions`, quoted as data; not for
+  `review_external` (someone else's manuscript). What it added is returned in `AgentResult.metadata` and
+  recorded by the meter in the call's `budget.charged` event (`context`). Details in
+  `docs/dev/KNOWLEDGE.md` §5.
 
 ## 6. Durable jobs contract (`orange_core/jobs.py`)
 

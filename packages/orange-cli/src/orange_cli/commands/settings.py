@@ -530,11 +530,13 @@ def _kb_workspace(state: AppState) -> str | None:
 
 
 def _model_line(kind: str, info: Any) -> str:
-    """``Embedding model: <model> — <state>`` (``kind``: ``embedder`` / ``reranker``)."""
+    """``Embedding model: <model> — <state>`` (``kind``: ``embedder`` / ``reranker``). A missing or
+    unusable reranker leaves search hybrid (results are only not reranked): its own texts."""
     info = info if isinstance(info, dict) else {}
     state_value = str(info.get("state") or "unset")
     reason = info.get("reason")
-    status = label(f"cli.kb.state.{state_value}", state_value)
+    states = "cli.kb.rerank_state" if kind == "reranker" else "cli.kb.state"
+    status = label(f"{states}.{state_value}", state_value)
     if reason:
         status = f"{status} ({label(f'cli.kb.reason.{reason}', str(reason))})"
     model = info.get("model") or msg("cli.kb.no_model")
@@ -595,6 +597,16 @@ def kb_status(ctx: typer.Context) -> None:
             state.text(msg("cli.kb.status.last", time=when), style="dim")
         if data.get("last_error"):
             state.text(msg("cli.kb.status.failed", error=str(data["last_error"])), style="red")
+        retry = data.get("retry_at")
+        retry_time = "—"
+        if isinstance(retry, (int, float)):
+            retry_time = datetime.fromtimestamp(retry).strftime("%Y-%m-%d %H:%M:%S")
+        layers = [layer for layer in data.get("layers") or [] if isinstance(layer, dict)]
+        pending = sum(int(layer.get("vectors_pending") or 0) for layer in layers)
+        if pending:
+            state.text(msg("cli.kb.status.vectors_pending", count=pending, time=retry_time), style="yellow")
+        elif data.get("last_error") and isinstance(retry, (int, float)):
+            state.text(msg("cli.kb.status.retry", time=retry_time), style="dim")
         for line in _problem_lines(data.get("last_report")):
             state.text(f"- {line}", style="yellow")
 

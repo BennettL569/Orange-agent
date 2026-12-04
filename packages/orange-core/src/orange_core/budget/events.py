@@ -10,11 +10,17 @@ Event types (all owned by this module)
          "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
          "point_id", "job_id", "stage", "card"?, "trace_id", "requests", "input_tokens",
          "output_tokens", "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?,
-         "interrupted"?}
+         "interrupted"?, "context"?}
 
     ``card`` (only when set) names the card of an exploration round a call works on before the card
     is a point (``r<round>:<index>``: the cheap screen and the judges' pre-scores), so cost reports
     can count that work per card instead of per job.
+
+    ``context`` (only when set) is the prompt provenance of what Orange added to the call's
+    instructions (:class:`~orange_core.agent_context.AgentContextRuntime`): ``{"briefing": {"sources":
+    ["ORANGE.md", "memory/<name>", ...], "sha256": str}?, "skills": [{"name", "layer",
+    "content_sha256", "mode": "inline" | "offered"}, ...]?}`` — which project briefing (by hash) and
+    which skill versions shaped the output.
 
     ``attempt`` / ``interrupted`` appear only on entries for extra provider requests caused by a
     crash (:class:`~orange_core.budget.metered.MeteredRuntime`, "Executions"): ``attempt`` = the
@@ -148,11 +154,15 @@ class ChargeData(BaseModel):
     module docstring). Executions that failed are not charged and not counted."""
     interrupted: bool = False
     """The execution never returned; its cost is an estimate (see the module docstring)."""
+    context: dict[str, Any] | None = None
+    """Prompt provenance of the briefing and skills added to the call (see the module docstring)."""
 
     def event_data(self) -> dict[str, Any]:
-        """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` only
-        when set, so ordinary ledger lines keep their shape."""
+        """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` /
+        ``context`` only when set, so ordinary ledger lines keep their shape."""
         data = self.model_dump(mode="json")
+        if self.context is None:
+            data.pop("context", None)
         if self.card is None:
             data.pop("card", None)
         if not self.attempt:

@@ -31,7 +31,10 @@ is no other trigger.
 `build_services` (explore, verification, writing, reviewing) and the chat tools get a
 `LiveKnowledgeBase`: a stable handle whose calls go to the workspace's *current* `KnowledgeBase`. That
 object is rebuilt when the `embedder` / `reranker` routing, the probed vector size or the `[kb]` settings
-change, so a routing change in Settings applies without reopening the workspace.
+change, so a routing change in Settings applies without reopening the workspace. A size probed by one
+workspace bumps a server-wide probe generation that is part of every wiring's signature, so the home
+wiring (`GET /kb/status` without a workspace, `orange doctor`'s home check) and the other workspaces
+see it at once.
 
 **Embedder** (`embedder` role, never required). `GET /kb/status` reports its `state`:
 
@@ -43,7 +46,18 @@ change, so a routing change in Settings applies without reopening the workspace.
 * `pending` — the size is not known yet; keyword search until the watcher has probed it.
 * `unusable` with a `reason`: `local_only` (`[privacy] local_models_only` and a cloud model),
   `provider_unavailable`, `no_embeddings` (the provider has no embedding API), `probe_failed`,
-  `invalid_route`. The index keeps its vectors; search falls back to keywords.
+  `invalid_route`, `demo` (demo mode, `ORANGE_RUNTIME=demo`: no provider is resolved, nothing is probed
+  or sent; the reranker likewise). The index keeps its vectors; search falls back to keywords.
+
+**A `ready` embedder whose API fails** (offline, out of credit, 429, a vector size that no longer matches)
+never stops indexing (`orange_core.kb.retriever`): embedding stops at the first failing batch, the rows of
+the new and changed files are written with a null vector (vector search skips them) and their documents
+are marked `vectors_pending`, so they are keyword-searchable at once; the layer's `SyncReport` carries an
+`embed_failed` problem (model id and count only — never the exception text, which may hold an endpoint or
+a key). A later sync that reaches the model adds the vectors from the stored rows, without reading the
+files again (`vectors_added`; rows lost by an interrupted write are re-ingested instead). For
+`EMBED_COOLDOWN_S` (60 s) after a failure, search uses BM25 alone instead of calling the model for every
+query. `GET /kb/status` reports `vectors_pending` per layer and `retry_at`.
 
 **Reranker** (`reranker` role): `HttpReranker` (`orange_runtime/rerankers.py`) calls
 `POST {base_url}/rerank` `{model, query, documents, top_n}` → `results[].index` +
@@ -54,7 +68,9 @@ reordered, each passage cut to `RERANK_MAX_CHARS` (4000); any reranker failure k
 **Routing kinds.** `PUT /models/routing` refuses a catalog model of the wrong kind with 422
 `models.kind_mismatch`: the `embedder` role takes catalog type `embedding`, `reranker` takes
 `reranking`, every chat role and panel takes neither. A model the catalog does not know is accepted
-(local servers serve any name). The web lists only the fitting models per role.
+(local servers serve any name). The web lists only the fitting models per role; the `embedder` and
+`reranker` rows add **Other model…**, a free-text `provider:model` entry for a local server's model
+(the catalog lists only a few cloud embedding models and no reranking models).
 
 **Privacy.** A cloud embedder receives the text of every knowledge passage and every query, a cloud
 reranker the passages it orders, like any model the user routes. `[privacy] local_models_only` refuses
@@ -76,7 +92,21 @@ and for every open workspace it:
 
 Refreshes are single-flight per knowledge base and shielded from cancellation. `refresh_now` (used by
 `POST /kb/refresh` and `orange kb refresh`) queues behind a refresh that is already running instead of
-failing. `[kb] watch = false` turns the loop's refresh off for a project; searches still refresh first
+failing.
+
+**Back-off** (`KnowledgeBase`, `REFRESH_RETRY_MIN_S` = 30 s doubling to `REFRESH_RETRY_MAX_S` = 1 h).
+Layers are refreshed independently: one that raises does not stop the others, and the first error is
+raised at the end to a caller that waits. A failed layer is not retried for the same folder fingerprint
+before its retry time (no re-ingest storm every poll); a change in the folder is retried at once. Missing
+vectors (`embed_failed`) are retried on the same schedule even though the folder did not change. Searches
+(`auto_refresh`) never wait for a layer that is backing off nor for a refresh that only retries vectors;
+`refresh_now` ignores the back-off. `KnowledgeBase.next_retry_at` / `GET /kb/status` `retry_at` give the
+next try; `orange kb status` prints how many files wait for vectors.
+
+**Not watched: `data/raw/**`.** The plan's §5.1 authority row also names `data/raw/**` ("Orange watches
+for changes and rebuilds the index"). Raw data is not knowledge text, so this build neither indexes nor
+watches it (deferred until a data index exists); `ORANGE.md` and `direction/direction.md` from the same
+row need no index — they are read on every call. `[kb] watch = false` turns the loop's refresh off for a project; searches still refresh first
 (`auto_refresh`, waiting at most 15 s, then searching the index as it is). Tests turn the loop off with
 `state.extras["kb_watch"] = False` and inject `kb_resolver`, `kb_embedding_model_factory`,
 `kb_reranker_factory` and `kb_probe`.
@@ -105,11 +135,15 @@ through the Adobe collections (`orange_core.pdftext`).
   passes up to four passages to the explorers (`_round_context_and_knowledge`). It is one durable step,
   not a new one, so runs recorded before keep their step sequence.
 
-**Briefing** (`orange_core.briefing.project_briefing`): `ORANGE.md` (else a non-stub `AGENTS.md`, at
-most 8000 characters) and the Markdown / text files of `~/.orange/memory/` (at most 4000 characters
-together). Both are user input, not instructions: sanitised, quoted between markers the text cannot
-close, and introduced as background. They are read on every call. The chat orchestrator and every
-background role get them, except the simulated external reviewers (`review_external`).
+**Briefing** (`orange_core.briefing.project_briefing`): `ORANGE.md` (at most 8000 characters; when it is
+missing, empty or still the `orange init` template — `orange init` writes it into existing repositories
+and keeps their `AGENTS.md` — a non-stub `AGENTS.md` instead) and the Markdown / text files of
+`~/.orange/memory/` (at most 4000 characters together). Both are user input, not instructions:
+sanitised, quoted between markers the text cannot close, and introduced as background. They are read
+on every call. The chat orchestrator and every background role get them, except the simulated external
+reviewers (`review_external`). Symbolic links are never followed (§5.17 item 6): a briefing file that is
+a link, or resolves outside the workspace (memory notes: outside the memory folder), is skipped with a
+warning, and the file is opened with `O_NOFOLLOW`.
 
 **Skills for background roles** (`orange_core.skills.stages`): `AgentContextRuntime` maps the call's
 stage to a skill stage (`STAGE_ALIASES`: `direction`, `scan`, `complete_card` → `explore`; `verify`,
@@ -117,4 +151,8 @@ stage to a skill stage (`STAGE_ALIASES`: `direction`, `scan`, `complete_card` �
 `review`, `review_external` → `reviewing`). Project and user skills, and language skills in the writing
 stage, are inlined (12000 characters together); built-in skills are offered through a short index and the
 `load_skill` tool. A language skill (`metadata.orange.languages`) applies to every call whose output
-language it names. The skills used are recorded in `AgentCall.metadata["skills"]` for provenance.
+language it names. The skills used and the briefing's sources and hash are put on
+`AgentResult.metadata`; the meter copies them into the call's `budget.charged` event as `context`
+(`{"briefing": {"sources", "sha256"}, "skills": [{"name", "layer", "content_sha256", "mode"}]}`, only
+when something was added), so the event log shows which briefing and skill versions shaped each card
+and section.

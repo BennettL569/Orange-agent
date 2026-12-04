@@ -7,7 +7,11 @@ Event types (written by :class:`~orange_core.kb.service.KnowledgeBase` when it h
     kb.files_added  subject=<layer>    data={layer, files: [relpath, ...], count}
     kb.indexed      subject=<layer>    data={layer, added, updated, removed, unchanged, failed,
                                              docs, chunks, rebuilt: bool, rebuild_reasons: [str],
-                                             fts_backend, embedder_model_id: str | None}
+                                             fts_backend, embedder_model_id: str | None,
+                                             vectors_added, vectors_pending}
+
+``vectors_added`` counts files indexed earlier without vectors (the embedding model had failed) whose
+vectors this refresh added; ``vectors_pending`` the files still found by keywords only.
 
 ``path`` / ``files`` are relative to the layer root (``<workspace>/knowledge`` or
 ``~/.orange/knowledge``); counts are integers. ``kb.indexed`` is only written when an index

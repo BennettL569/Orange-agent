@@ -156,6 +156,10 @@ class AgentResult(BaseModel, Generic[T]):
     prompt_ref: str
     trace_id: str
     duration_s: float = 0.0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    """Provenance added by runtime decorators (``briefing`` / ``skills`` from
+    :class:`~orange_core.agent_context.AgentContextRuntime`); recorded with the call's
+    ``budget.charged`` event (``context``)."""
 
     def require_output(self) -> T:
         if self.output is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -413,6 +414,43 @@ def test_kb_status(server: FakeServer, lang: str) -> None:
     assert t("cli.kb.index.rebuild", lang, reasons="embedder") in output
     assert "Hidden text removed." in output
     assert t("cli.kb.status.stale", lang, layers=t("cli.layer.project", lang)) in output
+    # a missing reranker does not make search keyword-only (review finding): its own text
+    unset = t("cli.kb.rerank_state.unset", lang)
+    reranker_line = t("cli.kb.status.reranker", lang, model=t("cli.kb.no_model", lang), status=unset)
+    assert reranker_line in output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_kb_status_vectors_pending_and_reranker(server: FakeServer, lang: str) -> None:
+    server.json(
+        "GET",
+        "/kb/status",
+        {
+            "workspace": server.ws,
+            "layers": [
+                {"layer": "project", "label": "Project", "exists": True, "docs": 5, "chunks": 5, "failed": 0,
+                 "hidden_text": 0, "vectors_pending": 2, "needs_rebuild": False, "reasons": []},
+                {"layer": "session", "exists": True, "docs": 1, "chunks": 1, "failed": 0, "hidden_text": 0,
+                 "vectors_pending": 1, "needs_rebuild": False, "reasons": []},
+            ],
+            "embedder": {"state": "ready", "model": "ollama:bge-m3", "reason": None},
+            "reranker": {"state": "unusable", "model": "anthropic:claude", "reason": "no_rerank"},
+            "watch": True,
+            "refreshing": False,
+            "stale": [],
+            "retry_at": 1764800000.0,
+            "last_error": None,
+        },
+    )  # fmt: skip
+    result = run_cli(["kb", "status", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    unusable = f"{t('cli.kb.rerank_state.unusable', lang)} ({t('cli.kb.reason.no_rerank', lang)})"
+    assert t("cli.kb.status.reranker", lang, model="anthropic:claude", status=unusable) in output
+    assert t("cli.kb.state.unusable", lang) not in output  # never "keyword search only" for the reranker
+    when = datetime.fromtimestamp(1764800000.0).strftime("%Y-%m-%d %H:%M:%S")
+    assert t("cli.kb.status.vectors_pending", lang, count=3, time=when) in output
+    assert t("cli.layer.session", lang) in output
 
 
 @pytest.mark.parametrize("lang", LOCALES)

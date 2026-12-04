@@ -74,6 +74,47 @@ def test_a_long_orange_md_is_cut_and_agents_md_is_the_fallback(workspace: Worksp
     assert project_briefing(workspace).sources == ["AGENTS.md"]
 
 
+def test_agents_md_speaks_when_orange_md_is_still_the_template(workspace: Workspace) -> None:
+    """Review finding: `orange init` writes the ORANGE.md template into an existing repository and keeps
+    its AGENTS.md; the briefing then said nothing."""
+    from orange_core.workspace import ORANGE_MD_TEMPLATE
+
+    workspace.paths.orange_md.write_text(ORANGE_MD_TEMPLATE.format(name="lab"), encoding="utf-8")
+    workspace.paths.agents_md.write_text("This lab works on Kirchhoff plates.", encoding="utf-8")
+    brief = project_briefing(workspace)
+    assert brief.sources == ["AGENTS.md"] and "Kirchhoff plate" in brief.text
+    workspace.paths.orange_md.write_text("Use SI units.", encoding="utf-8")  # a real ORANGE.md wins
+    assert project_briefing(workspace).sources == ["ORANGE.md"]
+
+
+def test_briefing_files_are_never_read_through_symbolic_links(
+    workspace: Workspace, orange_home: Path, tmp_path: Path
+) -> None:
+    """Review finding: a cloned repository could ship ORANGE.md -> ../outside/id_rsa, and its content went
+    to every model call (plan §5.17 item 6)."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "id_rsa"
+    secret.write_text("SECRET-MATERIAL", encoding="utf-8")
+    workspace.paths.orange_md.unlink()
+    workspace.paths.orange_md.symlink_to(secret)
+    workspace.paths.agents_md.unlink()
+    workspace.paths.agents_md.symlink_to(secret)
+    memory = orange_home / "memory"
+    memory.mkdir()
+    (memory / "keys.md").symlink_to(secret)
+    (memory / "style.md").write_text("Prefer British spelling.", encoding="utf-8")
+    brief = project_briefing(workspace)
+    assert "SECRET-MATERIAL" not in brief.text
+    assert brief.sources == ["memory/style.md"]
+    # a link inside the workspace is refused too: links are never followed
+    inner = workspace.root / "notes.md"
+    inner.write_text("Linked notes.", encoding="utf-8")
+    workspace.paths.orange_md.unlink()
+    workspace.paths.orange_md.symlink_to(inner)
+    assert "Linked notes." not in project_briefing(workspace).text
+
+
 # --- stage skills ------------------------------------------------------------------------------
 
 
@@ -198,3 +239,23 @@ async def test_a_broken_skill_library_never_fails_a_call(
     inner = FakeRuntime(default=lambda call: _Out())
     await AgentContextRuntime(inner, workspace).run(_call("writing"))
     assert inner.calls[-1].instructions == "Base instructions."
+
+
+async def test_the_briefing_and_skills_of_a_call_are_recorded_in_its_ledger_entry(workspace: Workspace) -> None:
+    """Review finding: the provenance was only put on the inner call and never stored. The meter now
+    records it in the call's ``budget.charged`` event (``context``)."""
+    from orange_core.budget import MeteredRuntime
+
+    workspace.paths.orange_md.write_text("Our cluster: 4 A100.", encoding="utf-8")
+    inner = FakeRuntime(default=lambda call: _Out())
+    await MeteredRuntime(AgentContextRuntime(inner, workspace), workspace).run(_call("complete_card"))
+    [charged] = [e for e in workspace.events.iter_events() if e.type == "budget.charged"]
+    context = charged.data["context"]
+    assert context["briefing"]["sources"] == ["ORANGE.md"] and len(context["briefing"]["sha256"]) == 64
+    skills = {s["name"]: s for s in context["skills"]}
+    assert "research-point-card" in skills and skills["research-point-card"]["content_sha256"]
+    assert skills["research-point-card"]["mode"] == "offered"
+    # a call that got nothing added keeps the ordinary ledger shape
+    await MeteredRuntime(inner, workspace).run(_call(None))
+    last = [e for e in workspace.events.iter_events() if e.type == "budget.charged"][-1]
+    assert "context" not in last.data

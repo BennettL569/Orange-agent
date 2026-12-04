@@ -10,9 +10,11 @@ background pipelines (explore, verification, venue fit, writing, reviewing) gets
 * the **skills** of its stage (:func:`orange_core.skills.stages.select_skills`): inlined, or offered
   through the ``load_skill`` tool.
 
-Both are appended to ``AgentCall.instructions`` and recorded in ``AgentCall.metadata`` (``briefing``:
-sources and hash; ``skills``: name, layer, hash, how) for prompt provenance. Reading them never fails a
-call: a problem is logged and the call goes on without them.
+Both are appended to ``AgentCall.instructions`` and recorded in ``AgentCall.metadata`` and in the
+result's ``AgentResult.metadata`` (``briefing``: sources and hash; ``skills``: name, layer, hash, how).
+The meter above copies them into the call's ``budget.charged`` event (``context``), so the event log
+shows which briefing and which skill versions went into every card and section. Reading them never
+fails a call: a problem is logged and the call goes on without them.
 """
 
 from __future__ import annotations
@@ -98,4 +100,7 @@ class AgentContextRuntime:
                     "metadata": {**call.metadata, **metadata},
                 }
             )
-        return await self.inner.run(call)
+        result = await self.inner.run(call)
+        if metadata:  # provenance for the ledger (the meter sees the result, not this call)
+            result = result.model_copy(update={"metadata": {**result.metadata, **metadata}})
+        return result

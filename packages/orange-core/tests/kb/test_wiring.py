@@ -11,10 +11,11 @@ from pathlib import Path
 
 import pytest
 from orange_core.errors import NotFoundError, ValidationFailed
-from orange_core.kb.errors import KbNoWorkspace
+from orange_core.kb import service as service_mod
+from orange_core.kb.errors import KbIndexError, KbNoWorkspace
 from orange_core.kb.ingest import load_source, read_pdf
 from orange_core.kb.model import KbLayer, KbProblemCode
-from orange_core.kb.service import RERANK_CANDIDATES, KnowledgeBase
+from orange_core.kb.service import REFRESH_RETRY_MIN_S, RERANK_CANDIDATES, KnowledgeBase
 from orange_core.kb.session import (
     MAX_SESSION_FILES,
     SessionAttachmentRejected,
@@ -105,7 +106,7 @@ async def test_concurrent_callers_share_one_refresh(
     (folder / "a.md").write_text("# A\n\nalpha\n", encoding="utf-8")
     kb = KnowledgeBase(workspace, fts_backend="python")
     calls = 0
-    real = kb.refresh
+    real = kb._refresh_layers
 
     async def counted(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         nonlocal calls
@@ -113,7 +114,7 @@ async def test_concurrent_callers_share_one_refresh(
         await asyncio.sleep(0.05)
         return await real(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(kb, "refresh", counted)
+    monkeypatch.setattr(kb, "_refresh_layers", counted)
     results = await asyncio.gather(*(kb.refresh_if_needed() for _ in range(5)))
     assert calls == 1 and len({id(r) for r in results}) == 1
     assert await kb.refresh_if_needed(wait_s=0) is None
@@ -129,20 +130,172 @@ async def test_auto_refresh_makes_search_see_new_files(workspace: Workspace) -> 
     assert hits and hits[0].doc_id == "project:v.md"
 
 
-async def test_a_failed_refresh_is_retried(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+class _Clock:
+    """``time`` of :mod:`orange_core.kb.service`, moved forward by the test (the back-off)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.offset = 0.0
+        monkeypatch.setattr(service_mod, "time", self)
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+    def advance(self, seconds: float) -> None:
+        self.offset += seconds
+
+
+async def test_a_failed_refresh_backs_off_and_a_change_is_retried_at_once(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     folder = workspace.paths.knowledge
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "a.md").write_text("alpha", encoding="utf-8")
+    clock = _Clock(monkeypatch)
     kb = KnowledgeBase(workspace, fts_backend="python")
-    real = kb.refresh
+    real = kb._refresh_layer
+    calls: list[KbLayer] = []
 
-    async def boom(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+    async def boom(layer: KbLayer, report: object, *, rebuild: bool) -> None:
+        calls.append(layer)
         raise OSError("disk full")
 
-    monkeypatch.setattr(kb, "refresh", boom)
+    monkeypatch.setattr(kb, "_refresh_layer", boom)
     assert await kb.refresh_if_needed() is None and kb.last_error == "disk full"
-    monkeypatch.setattr(kb, "refresh", real)
-    assert await kb.refresh_if_needed() is not None and kb.last_error is None
+    tried = len(calls)
+    assert KbLayer.PROJECT in calls and kb.next_retry_at is not None
+    # the same folder state is not tried again before its retry time (no retry storm)
+    for _ in range(3):
+        assert await kb.refresh_if_needed() is None
+    assert len(calls) == tried and kb.stale_layers() == []
+    # a change in the folder is tried at once
+    (folder / "b.md").write_text("beta", encoding="utf-8")
+    assert await kb.refresh_if_needed() is None and calls[tried:] == [KbLayer.PROJECT]
+    # after the back-off it is retried, and succeeds
+    monkeypatch.setattr(kb, "_refresh_layer", real)
+    assert await kb.refresh_if_needed() is None  # still backing off
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    report = await kb.refresh_if_needed()
+    assert report is not None and report.totals()["added"] == 2
+    assert kb.last_error is None and kb.next_retry_at is None
+
+
+async def test_one_failing_layer_does_not_stop_the_others(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = workspace.paths.knowledge
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.md").write_text("# A\n\nalpha\n", encoding="utf-8")
+    kb = KnowledgeBase(workspace, fts_backend="python")
+    real = kb._refresh_layer
+
+    async def user_fails(layer: KbLayer, report: object, *, rebuild: bool) -> object:
+        if layer is KbLayer.USER:
+            raise KbIndexError("the knowledge index is busy (another Orange process is indexing)")
+        return await real(layer, report, rebuild=rebuild)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(kb, "_refresh_layer", user_fails)
+    with pytest.raises(KbIndexError):
+        await kb.refresh_now()
+    assert (await kb.search("alpha", k=1))[0].doc_id == "project:a.md"
+    assert kb.stale_layers() == [] and kb.last_report is not None and kb.last_error is not None
+
+
+class _FlakyEmbedder(HashEmbedder):
+    """A ``ready`` embedder whose API is down (offline, out of credit, 429) until ``down`` is cleared."""
+
+    def __init__(self) -> None:
+        super().__init__(model_id="test:flaky", dimensions=16)
+        self.down = True
+        self.failures = 0
+
+    async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        if self.down:
+            self.failures += 1
+            raise ConnectionError("https://embeddings.example/v1: 429 Too Many Requests")
+        return await super().embed(texts, kind=kind)
+
+
+def _count_ingests(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from orange_core.kb import retriever as retriever_mod
+
+    real = retriever_mod.ingest_file
+    seen: list[str] = []
+
+    def counting(path: Path, **kwargs: object) -> object:
+        seen.append(path.name)
+        return real(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(retriever_mod, "ingest_file", counting)
+    return seen
+
+
+async def test_embedder_down_new_files_are_searchable_and_nothing_is_read_again(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding: with a 'ready' embedder whose API fails, every poll and every search re-read every
+    changed file and re-sent every embedding batch, and the new files were not even keyword-searchable."""
+    folder = workspace.paths.knowledge
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        (folder / f"n{i}.md").write_text(f"# Note {i}\n\nalpha note number {i}.\n", encoding="utf-8")
+    clock = _Clock(monkeypatch)
+    ingested = _count_ingests(monkeypatch)
+    emb = _FlakyEmbedder()
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    first = await kb.refresh_if_needed()
+    assert first is not None and len(ingested) == 5 and emb.failures == 1
+    assert [p.code for p in first.all_problems()] == [KbProblemCode.EMBED_FAILED]
+    assert "429" not in first.all_problems()[0].localized("en")
+    status = {s.layer: s for s in kb.status()}
+    assert status[KbLayer.PROJECT].vectors_pending == 5 and status[KbLayer.PROJECT].docs == 5
+    for _ in range(3):  # watcher rounds and searches
+        assert await kb.refresh_if_needed() is None
+        hits = await kb.search("alpha note", k=10)
+        assert len(hits) == 5 and all(h.matched_by == ["bm25"] for h in hits)
+    assert len(ingested) == 5 and emb.failures == 1  # no re-ingest, no new embedding request
+    assert kb.next_retry_at is not None and kb.stale_layers() == []
+    # the retry time comes and the model is still down: one more request, the files are not read again
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    assert await kb.refresh_if_needed() is not None
+    assert len(ingested) == 5 and emb.failures == 2
+    clock.advance(REFRESH_RETRY_MIN_S + 1)  # the back-off doubled
+    assert await kb.refresh_if_needed() is None and emb.failures == 2
+    # the model answers again: the next retry adds the vectors from the stored rows
+    emb.down = False
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    report = await kb.refresh_if_needed()
+    assert report is not None and report.layers[0].vectors_added == [f"n{i}.md" for i in range(5)]
+    assert len(ingested) == 5 and kb.next_retry_at is None and report.all_problems() == []
+    assert {s.layer: s for s in kb.status()}[KbLayer.PROJECT].vectors_pending == 0
+    hits = await kb.search("alpha note", k=10)
+    assert len(hits) == 5 and any("vector" in h.matched_by for h in hits)
+
+
+async def test_search_does_not_wait_for_a_vector_retry(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = workspace.paths.knowledge
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "a.md").write_text("# A\n\nalpha beta\n", encoding="utf-8")
+    clock = _Clock(monkeypatch)
+    emb = _FlakyEmbedder()
+    kb = KnowledgeBase(workspace, embedder=emb, fts_backend="python", auto_refresh=True)
+    await kb.refresh_if_needed()
+    gate = asyncio.Event()
+
+    async def slow(texts: list[str], *, kind: str = "document") -> list[list[float]]:
+        await gate.wait()
+        raise ConnectionError("still offline")
+
+    emb.embed = slow  # type: ignore[method-assign]
+    clock.advance(REFRESH_RETRY_MIN_S + 1)
+    assert await kb.refresh_if_needed(wait_s=0) is None and kb.refreshing  # the watcher's retry
+    hits = await asyncio.wait_for(kb.search("alpha", k=1), timeout=5)
+    assert hits[0].doc_id == "project:a.md"
+    gate.set()
+    task = kb._refresh_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=10)
 
 
 async def test_refresh_now_queues_behind_a_running_refresh(
@@ -152,7 +305,7 @@ async def test_refresh_now_queues_behind_a_running_refresh(
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "a.md").write_text("# A\n\nalpha\n", encoding="utf-8")
     kb = KnowledgeBase(workspace, fts_backend="python")
-    real = kb.refresh
+    real = kb._refresh_layers
     active = 0
     overlaps: list[int] = []
     rebuilds: list[bool] = []
@@ -168,7 +321,7 @@ async def test_refresh_now_queues_behind_a_running_refresh(
         finally:
             active -= 1
 
-    monkeypatch.setattr(kb, "refresh", tracked)
+    monkeypatch.setattr(kb, "_refresh_layers", tracked)
     background = await kb.refresh_if_needed(wait_s=0)  # started, not waited for
     assert background is None and kb.refreshing
     report = await kb.refresh_now(rebuild=True)
@@ -178,7 +331,7 @@ async def test_refresh_now_queues_behind_a_running_refresh(
     async def boom(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
         raise OSError("disk full")
 
-    monkeypatch.setattr(kb, "refresh", boom)
+    monkeypatch.setattr(kb, "_refresh_layer", boom)
     with pytest.raises(OSError):
         await kb.refresh_now()  # waited for: the failure is raised
     assert kb.last_error == "disk full"

@@ -68,6 +68,7 @@ def test_without_an_embedder_the_knowledge_base_is_keyword_only(api: Any, ws_id:
     status = _status(api, ws_id)
     assert status["embedder"]["state"] == "unset" and status["reranker"]["state"] == "unset"
     assert {"project", "user"} <= {item["layer"] for item in status["layers"]}
+    assert status["retry_at"] is None and all(item["vectors_pending"] == 0 for item in status["layers"])
     kb = ow.kb.current()
     assert kb.embedder is None and kb.reranker is None
     assert kb.index_dir("user").name == "keyword"
@@ -94,6 +95,47 @@ def test_a_routed_embedder_is_probed_once_then_used(
     (ow.workspace.paths.knowledge / "plates.md").write_text("# Plates\n\nKirchhoff plate theory.\n", encoding="utf-8")
     hits = asyncio.run(kb.search("Kirchhoff plate", k=3))
     assert hits and "vector" in hits[0].matched_by
+
+
+def test_a_probed_vector_size_reaches_the_home_wiring(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    """Review finding: the home (no-workspace) wiring kept saying 'pending' after a workspace probed."""
+    _offline_models(state, dims=20)
+    response = api.put("/api/models/routing", {"scope": "app", "roles": {"embedder": "local:qwen3-embedding"}})
+    assert response.status_code == 200, response.text
+    assert _status(api)["embedder"]["state"] == "pending"
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    assert _status(api, ws_id)["embedder"]["state"] == "ready"
+    home = _status(api)["embedder"]
+    assert home["state"] == "ready" and home["dimensions"] == 20
+    assert knowledge.home_knowledge_base(state).index_dir("user").name != "keyword"
+
+
+def test_demo_mode_never_uses_a_real_embedder_or_reranker(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    """Review finding: in demo mode (no network, no real model) the watcher probed and embedded with
+    the user's routed cloud embedder."""
+    used: list[Any] = []
+
+    async def probe(ref: Any) -> int:
+        used.append(ref)
+        return 16
+
+    state.extras["kb_resolver"] = FakeResolver()
+    state.extras["kb_embedding_model_factory"] = lambda ref, provider: used.append(ref) or HashEmbeddingModel(16)
+    state.extras["kb_reranker_factory"] = lambda ref: used.append(ref) or LengthReranker()
+    state.extras["kb_probe"] = probe
+    _save(ow, kb={"embedding_dimensions": 16})
+    _route(api, ws_id, embedder="openai:text-embedding-3-small", reranker="local:qwen3-reranker")
+    state.settings.runtime_mode = "demo"
+    knowledge.invalidate(ow)
+    (ow.workspace.paths.knowledge / "n.md").write_text("Shell elements.\n", encoding="utf-8")
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    status = _status(api, ws_id)
+    assert status["embedder"]["state"] == "unusable" and status["embedder"]["reason"] == "demo"
+    assert status["reranker"] == {"state": "unusable", "model": "local:qwen3-reranker", "reason": "demo"}
+    kb = ow.kb.current()
+    assert kb.embedder is None and kb.reranker is None and used == []
+    assert asyncio.run(ow.kb.search("shell", k=1))  # keyword search, nothing sent anywhere
+    assert used == []
 
 
 def test_a_configured_vector_size_needs_no_probe(api: Any, ws_id: str, ow: Any, state: Any) -> None:

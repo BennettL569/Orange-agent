@@ -11,11 +11,17 @@ indexed (plan §5.8, §5.7, §D8, §5.1 "Orange watches knowledge/ and rebuilds 
 * ``pending`` — the size is not known yet: keyword-only until :func:`kb_watch_loop` has probed it.
 * ``unusable`` — routed but not usable now (``reason``: ``local_only`` — the project allows only local
   models; ``provider_unavailable``; ``no_embeddings`` — the provider has no embedding API;
-  ``probe_failed``). The index keeps its vectors (``embedder_missing`` problem) and search falls back
-  to keywords until the model is usable again.
+  ``probe_failed``; ``demo`` — demo mode, ``ORANGE_RUNTIME=demo``, uses no real model and sends
+  nothing). The index keeps its vectors (``embedder_missing`` problem) and search falls back to
+  keywords until the model is usable again.
+
+A ``ready`` embedder whose API fails (offline, out of credit, rate-limited) does not stop indexing: the
+files are indexed without vectors and the vectors are retried with a back-off
+(:class:`~orange_core.kb.service.KnowledgeBase`, ``GET /kb/status`` ``retry_at``).
 
 **Reranker** (``reranker`` role): an :class:`~orange_runtime.rerankers.HttpReranker` when a model is
-routed to a provider with a ``/rerank`` endpoint; otherwise none (the fused order stands).
+routed to a provider with a ``/rerank`` endpoint; otherwise none (the fused order stands; ``unusable``
+with reason ``demo`` in demo mode).
 
 Privacy: a cloud embedder receives the text of every knowledge passage and every query, a cloud
 reranker the passages it orders — like any model the user routes; ``[privacy] local_models_only``
@@ -23,7 +29,8 @@ refuses both (``local_only``).
 
 :class:`LiveKnowledgeBase` is the stable handle the services capture (``ExploreServices.kb``,
 ``ToolServices.kb``): every call goes to the workspace's *current* :class:`KnowledgeBase`, rebuilt when
-the routing, the vector size or the ``[kb]`` settings change. :func:`kb_watch_loop` runs in the app
+the routing, a probed vector size (any workspace's: :func:`_probe_generation`) or the ``[kb]`` settings
+change. :func:`kb_watch_loop` runs in the app
 lifespan — not a durable (DBOS) job: indexing is a cache rebuild that is cheap to redo, has no
 side effects outside the index and must keep running while no job does. Every
 :data:`WATCH_INTERVAL_S` seconds it probes pending vector sizes, refreshes the changed layers of every
@@ -78,6 +85,7 @@ SETTLE_S = 2.0
 SWEEP_EVERY_S = 3600.0
 
 _PROBE_CACHE = "embedders.json"
+_PROBE_GENERATION = "_kb_probe_generation"
 
 
 @dataclass
@@ -161,6 +169,20 @@ def _write_probe_cache(ref: str, dims: int) -> None:
         log.warning("cannot remember the vector size of %s: %s", ref, exc)
 
 
+def _probe_generation(state: AppState) -> int:
+    """Bumped when a probe result changes (remembered, failed or expired): part of every wiring's
+    signature, so the home wiring and the other workspaces see a size probed by one workspace."""
+    return int(state.extras.get(_PROBE_GENERATION, 0))
+
+
+def _bump_probe_generation(state: AppState) -> None:
+    state.extras[_PROBE_GENERATION] = _probe_generation(state) + 1
+
+
+def _is_demo(state: AppState) -> bool:
+    return getattr(state.settings, "runtime_mode", "real") == "demo"
+
+
 # --- building ---------------------------------------------------------------------------------
 
 
@@ -186,6 +208,10 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
     resolver = state.extras.get("kb_resolver") or state.provider_resolver
     emb_ref, emb_problem = _plan("embedder", state, project_config)
     rr_ref, rr_problem = _plan("reranker", state, project_config)
+    if _is_demo(state):
+        # demo mode promises no real model and no network: keyword-only, nothing resolved or probed
+        emb_problem = emb_problem or ("demo" if emb_ref is not None else None)
+        rr_problem = rr_problem or ("demo" if rr_ref is not None else None)
     wiring = KbWiring(key=(), watch=watch)
 
     # embedder
@@ -252,14 +278,20 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
 
 @dataclass
 class _KbEntry:
-    signature: tuple[int, int, int]
+    signature: tuple[int, int, int, int]
     wiring: KbWiring
     kb: KnowledgeBase
 
 
-def _signature(state: AppState, ow: OpenWorkspace) -> tuple[int, int, int]:
-    """Identity of the configuration objects (replaced on every change) and of the probe results."""
-    return id(state.app_config), id(ow.workspace.config), int(ow.__dict__.get("_kb_generation", 0))
+def _signature(state: AppState, ow: OpenWorkspace) -> tuple[int, int, int, int]:
+    """Identity of the configuration objects (replaced on every change) and of the probe results (this
+    workspace's and everyone's)."""
+    return (
+        id(state.app_config),
+        id(ow.workspace.config),
+        int(ow.__dict__.get("_kb_generation", 0)),
+        _probe_generation(state),
+    )
 
 
 def _entry(ow: OpenWorkspace, state: AppState) -> _KbEntry:
@@ -311,7 +343,7 @@ def home_wiring(state: AppState) -> KbWiring:
 
 
 def _home_entry(state: AppState) -> _KbEntry:
-    signature = (id(state.app_config), 0, 0)
+    signature = (id(state.app_config), 0, 0, _probe_generation(state))
     entry: _KbEntry | None = state.extras.get("_kb_home_entry")
     if entry is not None and entry.signature == signature:
         return entry
@@ -411,6 +443,7 @@ async def watch_once(ow: OpenWorkspace, state: AppState, *, wait: bool = False) 
                 ow.__dict__.setdefault("_kb_probe_failed", {})[ref.ref] = time.time()
             else:
                 await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
+                _bump_probe_generation(state)  # the home wiring and other workspaces use it too
             invalidate(ow)
             entry = await asyncio.to_thread(_entry, ow, state)
         failed: dict[str, float] = ow.__dict__.get("_kb_probe_failed", {})

@@ -320,6 +320,8 @@ class KbProblemCode(StrEnum):
     BUILTIN_UNVERIFIED = "builtin_unverified"  # an L0 file not covered by the manifest
     # a PDF was indexed without text a reader cannot see (args: pieces, pages, reasons)
     HIDDEN_TEXT_REMOVED = "hidden_text_removed"
+    # the embedding model failed: files indexed without vectors, keyword-only for now (args: model_id, count)
+    EMBED_FAILED = "embed_failed"
 
 
 class KbProblem(BaseModel):
@@ -333,7 +335,8 @@ class KbProblem(BaseModel):
     """Path relative to the layer root (posix), when the problem concerns one file or pack."""
     args: dict[str, Any] = Field(default_factory=dict)
     """Code-specific values: ``reason`` (ingest_failed: a ``kb.ingest.reason.<reason>`` key),
-    ``max_bytes`` (too_large), ``model_id`` (embedder_missing), ``glyphs`` / ``pages`` / ``fonts``
+    ``max_bytes`` (too_large), ``model_id`` (embedder_missing, embed_failed), ``count`` (embed_failed:
+    files without vectors), ``glyphs`` / ``pages`` / ``fonts``
     (partly_unreadable: the count, the 1-based pages as ``1–3, 7``, the font names)."""
     message: str = ""
 
