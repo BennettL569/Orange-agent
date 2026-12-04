@@ -32,5 +32,7 @@
   "server.doctor.msg.schema_ok": "Format version {schema_version}.",
   "server.doctor.msg.state_mirror_ok": "The state cache matches the event log.",
   "server.doctor.msg.orphaned_jobs_ok": "No orphaned jobs.",
-  "server.doctor.msg.storage_ok": "The workspace is on a local disk."
+  "server.doctor.msg.storage_ok": "The workspace is on a local disk.",
+  "server.doctor.components": "Optional components",
+  "server.doctor.msg.components_ok": "Local components in use or being installed: {names}."
 }

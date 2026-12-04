@@ -1,0 +1,246 @@
+# Optional components (plan §5.16, D8, D10)
+
+Orange's base installation stays small (about 530 MB, §1 of the user guide). The heavy parts that only
+some users need are **optional components**. Nothing about them is downloaded until the user asks:
+
+| id | provides | what it is | how it runs | licence |
+|---|---|---|---|---|
+| `qwen3-embedding` | `embedder` | Qwen3-Embedding-0.6B through sentence-transformers 6.3.0 / torch 2.15.0 | its own uv environment, a long-lived worker process | Apache-2.0 (code and weights) |
+| `qwen3-reranker` | `reranker` | Qwen3-Reranker-0.6B (a cross-encoder) through the same stack | as above | Apache-2.0 |
+| `mineru` | `pdf_parser` | MinerU 4.2.3, the tier-1 PDF parser (pipeline backend, models of the `basic` tier) | its own uv environment, a worker process | `LicenseRef-MinerU-Open-Source-License`: needs explicit acceptance |
+| `grobid` | `pdf_metadata` | GROBID 0.9.1 (CRF image, amd64 + arm64), title / authors / DOI / references of PDFs | a Docker container on the loopback interface | Apache-2.0 |
+| `texlive` | `tex` | the TeX Live image the safe paper build uses when no TeX is installed (`docs/dev/WRITING.md`) | the existing Docker engine of `orange_core.papers.engine` | TeX Live's free licences |
+
+The code is in `orange_core.components` (framework-free, part of orange-core); the REST routes in
+`orange_server.routes.components`; the CLI in `orange_cli.commands.components`; the embedder and
+reranker factories in `orange_runtime.embeddings`.
+
+## 1. Definitions and pins
+
+`orange_core/components/definitions.py` defines the five components. Everything is pinned:
+
+* **Python packages:** `content/components/locks/<id>.txt` is a hash lock (`uv pip compile --universal
+  --generate-hashes --exclude-newer <cutoff>` over the component's requirements). It is installed with
+  `uv pip sync --require-hashes`, so a mirror cannot substitute a package. The cutoff is the workspace's
+  `[tool.uv] exclude-newer` (`EXCLUDE_NEWER`; a test keeps it ≤ the root one), and installs also set
+  `UV_EXCLUDE_NEWER`. `scripts/lock_components.py` writes the locks; `--check` (CI-safe, no network)
+  verifies that every lock still matches its definition (header with requirements, cutoff, sha256).
+  Locks resolve for `darwin-arm64` and `linux-x86_64`, the two platforms the uv components support.
+* **Model files:** a Hugging Face revision and a ModelScope revision per model (the same bytes, checked on
+  2026-12-04), and the SHA-256 of every file Orange loads. The runner's `download` mode fetches the
+  revision; Orange then hashes the files itself, and a mismatch fails the install
+  (`components.model_hash_mismatch`) before anything is used. MinerU downloads its own models
+  (`mineru-kit models download --tier basic`); Orange records their sizes and SHA-256 in
+  `component.json` but cannot pin them in advance (see §7).
+* **Docker images:** GROBID by digest (`grobid/grobid:0.9.1-crf@sha256:…`); TeX Live by tag
+  (`texlive/texlive:TL2025-historic`, a frozen historic release), overridable with
+  `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper build does (a test keeps the two equal).
+* **Fingerprint:** `locks.fingerprint(spec)` hashes the definition (requirements and lock hash, model
+  revisions and hashes, image and digest, runner protocol). An installed component whose record has
+  another fingerprint is shown as `outdated` (it still works); reinstalling updates it.
+
+## 2. Layout and states
+
+`<ORANGE_HOME>/runtime/components/<id>/` holds everything of a component:
+
+```
+env/                     the component's uv environment (Python 3.12, uv-managed interpreter)
+models/<name>/           Qwen model files (revision-pinned, hash-checked)
+home/ hf/ modelscope/    MinerU's home and the hub caches
+cache/                   uv's package cache for this component, torch / matplotlib / XDG caches
+logs/install.log         every install step's output, redacted (secrets, URL credentials), progress
+                         bars collapsed to their last state
+logs/worker.log          stderr of the worker (started afresh when it grows past 5 MB)
+install-state.json       while installing, and after a failed / cancelled / interrupted attempt
+component.json           the InstallRecord (schemas/components/component-record.schema.json),
+                         written atomically and LAST: a component is installed exactly when it exists
+```
+
+States (`ComponentView.state`): `not_installed`, `installing` (also when another Orange process holds
+the component's install lock), `installed`, `outdated`, `failed` (with the error, the step and the
+log tail; an install stopped because Orange exited is `components.install_interrupted`), and
+`unavailable` (no build for this platform, or Docker missing / not running for a Docker component).
+
+Install steps run in one background thread, one installation at a time (`components.install_running`
+otherwise), each step an argv list (no shell):
+
+* uv: `prepare` (disk space check: download size × 1.5, free space reported in MB) → `python`
+  (`uv venv --managed-python --python 3.12`) → `packages` (`uv pip sync --require-hashes`) → `models` →
+  `verify` (the runner's `selftest`: loads the model offline, in the network sandbox, and checks real
+  output: unit-norm embeddings, a relevant document ranked above an irrelevant one, a parsed one-page
+  PDF) → `done`;
+* docker: `prepare` → `pull` (`docker pull image@digest`) → `verify` (`docker image inspect`) → `done`.
+
+Cancel (`POST …/cancel`, Ctrl-C in `orange component install`) kills the running step's process group.
+Model files that a failed or repeated install finds intact are kept, so a retry does not download them
+again. `remove` deletes the folder (Docker: `docker image rm`); it refuses while an install runs.
+
+## 3. Privacy and isolation
+
+* **Downloads only on request.** The only code path that downloads is `ComponentManager.install`, reached
+  from `POST /components/{id}/install` (CLI `orange component install`). Tests never download: the
+  `FakeRunner` (`orange_core.components.testing`) records argv and plays the steps, and the runner's
+  `--backend fake` stands in for the models.
+* **Clean environments** (`orange_core.components.env`): component processes start from `PATH`, `HOME`,
+  user, locale and temp dir only. No `ORANGE_*`, no `ORANGE_SECRET_*`, no API keys. Telemetry switches
+  are always set (`HF_HUB_DISABLE_TELEMETRY`, `HF_HUB_DISABLE_IMPLICIT_TOKEN`, `DO_NOT_TRACK`,
+  `DISABLE_TELEMETRY`, `MINERU_TELEMETRY_DISABLED`, `ANONYMIZED_TELEMETRY=False`,
+  `SCARF_NO_ANALYTICS`), and every cache points inside the component folder.
+* **Install** environments add the effective `[mirrors]` (`orange_core.mirrors.component_env`:
+  `UV_DEFAULT_INDEX`, `UV_PYTHON_INSTALL_MIRROR`, `HF_ENDPOINT`, `MODELSCOPE_ENDPOINT`,
+  `MINERU_MODEL_SOURCE`), the user's proxy and CA settings, `UV_EXCLUDE_NEWER` and `UV_NO_CONFIG=1`.
+  Qwen models come from Hugging Face (`mirrors.hf_endpoint`), and with `mirrors.model_source = auto`
+  from ModelScope when that fails; `modelscope` or `huggingface` uses only that hub. MinerU gets the
+  same choice through `MINERU_MODEL_SOURCE`. A component never sees a Hugging Face token
+  (`HF_HUB_DISABLE_IMPLICIT_TOKEN`).
+* **Run time** is offline: `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `MINERU_MODEL_SOURCE=local`,
+  `NO_PROXY=*`, and the worker runs in a network sandbox where the OS has one: macOS `sandbox-exec` with
+  `(deny network-outbound (remote ip))`, Linux `unshare -rn` (probed once; some distributions restrict
+  unprivileged user namespaces, and then only the environment switches apply; `orange component status`
+  shows which isolation is in effect).
+* **GROBID** runs with `--pull never` (only `install` pulls), `-p 127.0.0.1::8070` (loopback, random host
+  port), `--cap-drop ALL`, `--security-opt no-new-privileges`, `--memory 4g`, and with **consolidation
+  off**, so it never sends a paper's metadata to Crossref. Orange talks to it with `httpx`
+  (`trust_env=False`, no proxy) and parses the TEI with ElementTree (a DOCTYPE is refused). The
+  container starts on first use, stops after `[components] worker_idle_s` and when Orange exits; a
+  container a previous Orange left behind (same home label) is removed first. After a start failure,
+  GROBID is not retried for 10 minutes (the KB simply indexes without it).
+* **Workers** (`orange_core.components.worker`) speak JSON lines on stdin / stdout. The runner points file
+  descriptor 1 at stderr before importing any library and writes the protocol to a duplicate, so a
+  library's prints cannot corrupt it. A timeout, crash or malformed answer kills the process group;
+  the next request starts a fresh worker. Idle workers stop after `worker_idle_s` (default 300 s); all
+  stop at server shutdown and at exit, and a worker exits when its stdin closes (no orphans).
+
+## 4. The `local` provider (D8: embeddings and reranking on this machine)
+
+`local` is a reserved provider id (`models.reserved_provider_id`: no configured provider may use it).
+Its models are listed by `GET /models` (and `orange model list`) with `installed` and `component`:
+
+| model | type | dimensions |
+|---|---|---|
+| `local:qwen3-embedding-0.6b` | embedding | 1024; `dimensions=n` truncates (Matryoshka, n ≥ 32, re-normalised) and the embedder's `model_id` becomes `local:qwen3-embedding-0.6b@<n>` |
+| `local:qwen3-reranker-0.6b` | reranking | scores are sigmoid(logit) of the cross-encoder |
+
+`provider_locality("local")` is `this_machine`, so `[privacy] local_models_only` accepts them. The role
+wiring (another work package; today the server's `KnowledgeBase` is still built without an embedder)
+calls the factories in `orange_runtime.embeddings`:
+
+```python
+from orange_runtime.embeddings import build_embedder, build_reranker
+
+embedder = build_embedder(app_config.models.roles["embedder"], resolver, dimensions=None)
+reranker = build_reranker(app_config.models.roles["reranker"], resolver)
+```
+
+* `build_embedder(ref, resolver=None, *, dimensions=None)`: a `local:` ref gives a `LocalEmbedder`
+  (`orange_core.components.local_models`) after checking the component is installed
+  (`components.not_installed` otherwise, with the install command in the message); `dimensions` picks a
+  Matryoshka size (the routing ref itself carries no size). Any other provider gives the existing `PydanticAIEmbedder`, which needs a resolver and
+  the dimensions (`ModelUnavailable` with `reason` `no_resolver` / `dimensions_unknown`).
+* `build_reranker(ref, resolver=None)`: a `local:` ref gives a `LocalReranker` (the `Reranker` protocol of
+  `orange_core.runtime_api`: `rerank(query, documents) -> list[float]`, higher is more relevant). Other
+  providers raise `ModelUnavailable` with `reason: no_reranking_api` (no hosted reranking API is wired yet).
+
+`embed` and `rerank` are `async` and run the blocking worker call in a thread. Query embeddings use the model's query
+prompt (`kind="query"`), documents none (the Qwen3-Embedding recipe). Changing the embedding model (or
+its dimensions) changes the index's `embedder_model_id`, which makes the KB index `needs_rebuild`
+(plan D8).
+
+## 5. Tier-1 PDF parsing and GROBID in the knowledge base (D8)
+
+`orange_core.components.pdf`:
+
+* `tier1_pdf_parser(config, manager)` returns a `MinerUParser` when `[components] pdf_parser = "auto"`
+  and `mineru` is installed, else `None`. `pdf_parser = "pypdf"` keeps the built-in reader.
+* `orange_core.components.grobid.pdf_metadata_source(config, manager)` returns the GROBID service when
+  `[components] pdf_metadata = "auto"`, `grobid` is installed and Docker runs.
+* `orange_core.kb.ingest.read_pdf(path, tier1=, metadata=)` reads with tier 1 and falls back to the
+  built-in reader when tier 1 fails (the failure is logged and recorded, never raised). Title
+  precedence: the PDF's own metadata title, then GROBID's title, then the first Markdown heading of the
+  tier-1 text, then the built-in heuristics. `read_pdf_best(path)` resolves both itself; it is the entry
+  point for other callers (for example parsing reference PDFs).
+* `LanceRetriever(…, pdf_tier1="auto", pdf_metadata="auto")` resolves them at every `sync`. The index
+  records per PDF which reader produced its text (`pdf_text`: `mineru-4.2.3` or the built-in version)
+  and `pdf_tier1_failed`. An unchanged PDF is read again when (a) tier 1 is wanted and has not already
+  failed on it, (b) the built-in reader is wanted and tier 1 had read it, or (c) an older built-in
+  version would read it differently. A file tier 1 cannot read is not retried until it changes or the
+  tier-1 version changes.
+
+The server's KB construction is unchanged: the default `"auto"` picks the components up by itself.
+
+## 6. Configuration, API, CLI
+
+`[components]` in `~/.orange/config.toml` (`orange_core.config.ComponentsSection`):
+
+| key | default | values |
+|---|---|---|
+| `pdf_parser` | `auto` | `auto` (MinerU when installed) / `pypdf` (always the built-in reader) |
+| `pdf_metadata` | `auto` | `auto` (GROBID when installed and Docker runs) / `off` |
+| `device` | `auto` | `auto` (CUDA, then Apple MPS, then CPU) / `cpu` |
+| `worker_idle_s` | `300` | 30 to 86400: idle seconds before a worker or the GROBID container stops |
+
+REST (all under `/api`, bearer or cookie, `X-Orange-Client` on mutations): `GET /components`,
+`GET /components/{id}`, `POST /components/{id}/install {accept_license?}` → 202, `POST …/cancel`,
+`DELETE /components/{id}` → 204, `POST …/check`. Errors are `components.*`
+(`content/locales/*/errors.components.json`). `GET /doctor` has a `components` row (info when none is
+installed, warn when one failed or is outdated).
+
+CLI: `orange component list | status <id> [--check] | install <id> [--accept-license] [--no-follow] |
+cancel <id> | remove <id>`, all with `--json`. `install` shows the sources, licence and size, asks for
+confirmation (`--yes` skips it; a licence needing review is asked separately unless
+`--accept-license`), then follows the progress until done; Ctrl-C cancels the install on the server.
+
+## 7. Licences (D1′, D12; `docs/dev/CI.md` §3)
+
+The components are **not** Orange dependencies: their packages are not in `uv.lock` and are never
+shipped with Orange. uv downloads them from PyPI (or the user's mirror) into the component's own
+environment on the user's machine, and Orange talks to them only through a subprocess pipe (JSON lines)
+or HTTP to a container: nothing is imported, vendored or linked. `scripts/check_licenses.py` therefore
+does not cover them; this section is their review, done on 2026-12-04 from PyPI's JSON metadata of
+every locked version (156 distinct pins across the three locks) and, where the metadata was missing,
+the licence files inside the wheels.
+
+* **MinerU 4.2.3**: `LicenseRef-MinerU-Open-Source-License` (Apache-2.0 plus additional terms; releases
+  before 2.x were AGPL-3.0). Because of the additional terms the user must accept it explicitly
+  (`license_review`; `components.license_not_accepted` otherwise), and the acceptance is recorded in
+  `component.json` (`license_accepted: {license, at}`). Orange never imports MinerU.
+* **Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B, GROBID**: Apache-2.0.
+* **TeX Live image**: TeX Live's own free-software licences (`https://tug.org/texlive/copying.html`).
+* **Locked Python packages** (`mineru.txt` 130 pins, `qwen3-embedding.txt` / `qwen3-reranker.txt` 75 each):
+  * permissive, almost all: MIT (about 70), BSD-2/3-Clause (about 40), Apache-2.0 (about 30), PSF-2.0,
+    ISC, MIT-0, MIT-CMU, Zlib, CNRI-Python, 0BSD, CC0-1.0 parts;
+  * MPL-2.0 (file-level copyleft, fine unmodified): `certifi`, `tqdm` (MPL-2.0 AND MIT), `orjson`
+    (MPL-2.0 AND (Apache-2.0 OR MIT));
+  * GPL with the GCC runtime library exception (fine: the exception covers exactly this use): the
+    `libgfortran` / `libgcc` bundled inside the Linux wheels of `numpy` and `mineru-llama-cpp` (MIT);
+  * **NVIDIA proprietary** (CUDA runtime, cuBLAS, cuDNN, NCCL…: 16 `nvidia-*` and `cuda-toolkit` wheels,
+    Linux x86_64 only, pulled in by torch 2.15.0). Their wheels carry NVIDIA's EULA, which allows
+    installing and using them; users download them from PyPI themselves and Orange redistributes
+    nothing. macOS installs do not get them;
+  * no metadata: `resvg-py` (its wheel's LICENSE is MIT, read by hand);
+  * no GPL, AGPL, LGPL (without exception), SSPL, non-commercial or RAIL licence.
+
+  Re-check when a lock changes (`uv run python scripts/lock_components.py` rewrites the locks; the diff
+  shows the new pins).
+
+## 8. Known limitations
+
+* **First index update after installing MinerU is slow.** The KB syncs lazily (on refresh or search),
+  so the first sync after `orange component install mineru` reads every PDF again through MinerU, in the
+  request that triggered it (1.6 s per page on an Apple M4 with MPS in `PDF-PARSER-BENCH.md`; slower on
+  a CPU). Set `[components] pdf_parser = "pypdf"` to keep the built-in reader.
+* **Hidden text.** Text that is invisible on the page (white, zero-size or clipped) is not filtered out by
+  tier 1 either; MinerU's text goes to the index as it reads it.
+* **MinerU's models are hashed at install only.** MinerU chooses its own model files, so Orange records
+  their SHA-256 in `component.json` but cannot compare them with a pinned value.
+* **torch on Linux is large.** On Linux x86_64 the locks include torch's CUDA wheels, several GB that
+  macOS does not download, so the download there can be well above the estimate `orange component list`
+  shows (the disk-space check still applies).
+* **GROBID container network.** Docker's default bridge network gives the container outbound network
+  access (a published port needs it). Consolidation is off, so GROBID itself sends nothing; the
+  remaining trust is in the pinned image.
+* **Not executed in tests:** the real backends (sentence-transformers, MinerU, the GROBID image) were
+  never run by the test suite; tests use the runner's fake backend and a fake command runner. The pins,
+  hashes and revisions were checked against the registries on 2026-12-04.
+* The uv-managed Python 3.12 interpreter is shared with uv's other environments (uv's own Python folder,
+  `UV_PYTHON_INSTALL_DIR` respected); removing a component does not remove it.

@@ -58,7 +58,9 @@ orange-core, `orange_core.pdftext` (reading PDF text with pypdf where pypdf alon
 fonts without `/ToUnicode` decoded through Adobe's character collections, U+FFFD and a report for the
 rest, the tables as package data) is shared by knowledge-base ingestion (`orange_core.kb.ingest`) and the
 review stage's visible text (`orange_core.papers.visible`); it imports neither, and `orange_core.kb` never
-imports `orange_core.papers` (which imports kb), both as contracts.
+imports `orange_core.papers` (which imports kb), both as contracts. `orange_core.components` (optional
+components: install, workers, the `local` models, MinerU and GROBID; `docs/dev/COMPONENTS.md`) imports
+neither kb nor papers (a contract); kb reaches it only lazily, for the tier-1 PDF parser and metadata.
 `content/` is located at runtime by `orange_core.resources.content_root()` (`ORANGE_CONTENT_ROOT`
 override → installed wheel `orange_core/_content` → repo checkout `content/`).
 
@@ -103,7 +105,9 @@ routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token
 `server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path),
 `jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
 `memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server),
-`runtime/` (uv and release wheels downloaded by `packaging/install.sh`).
+`runtime/` (uv and release wheels downloaded by `packaging/install.sh`; `runtime/components/<id>/`: an
+installed optional component with its own uv environment, models, caches, logs and `component.json`,
+`docs/dev/COMPONENTS.md`).
 
 Generated point views (§5.1): while a workspace is open, the server subscribes
 `orange_core.points.views.subscribe_views`, so every point change rewrites
@@ -262,7 +266,8 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/budget/report?job=&since=` | cost baseline (M0 P1-4): P50 / P90 of tokens, cost and literature requests (per service) per point, per point all in, per verification and per stage; median verification cost vs `[budget] verify_cost_target` (`docs/dev/COST-BASELINE.md`) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
-| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
+| GET `/models`, GET/PUT `/models/routing` | catalog (plus Orange's own `local:` models, with `installed` and `component`); routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
+| GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent) / self-test (`docs/dev/COMPONENTS.md`) |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
@@ -311,3 +316,7 @@ Origin must equal the server origin for browser requests; `X-Orange-Client` on m
 0600; one-time code → cookie; real-path containment for file endpoints; subprocesses get a clean
 env; keys only in keyring (or passphrase-encrypted file on headless Linux; `ORANGE_SECRET_<ID>`
 env override for CI); zero telemetry (DBOS conductor/OTLP, HF, LanceDB, Logfire all off).
+Optional components download only on an explicit install (hash-locked packages, SHA-256-checked
+models, digest-pinned GROBID image) and run offline: a clean env without keys or proxy, telemetry
+switches, and a no-network sandbox where the OS has one (macOS `sandbox-exec`, Linux `unshare -rn`);
+GROBID listens on 127.0.0.1 only with consolidation off (`docs/dev/COMPONENTS.md` §3).

@@ -48,5 +48,8 @@
   "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision ({ids}): resume or cancel.",
   "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk.",
   "errors.workspace.path_not_absolute": "The folder path must be absolute, for example /Users/me/research/x or ~/research/x.",
-  "errors.config.unknown_key": "“{key}” is not an Orange setting."
+  "errors.config.unknown_key": "“{key}” is not an Orange setting.",
+  "errors.doctor.components_none": "No optional components are installed.",
+  "errors.doctor.components_attention": "Optional components need attention: {names} (a failed installation, or an update is available). See “orange component status”.",
+  "errors.doctor.components_unreadable": "Could not read the component status ({error})."
 }

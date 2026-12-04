@@ -102,9 +102,9 @@ Good to know:
 - A mirror only sees which public packages you download. It gets no personal data and nothing about your
   research. Orange has no telemetry.
 
-**Mirrors for optional components.** The optional components (local embedding models, MinerU, GROBID;
-not released yet) download models from Hugging Face or ModelScope. They read `[mirrors]` in the app
-settings:
+**Mirrors for optional components.** The optional components (§1.2: local embedding and reranking
+models, MinerU, GROBID, TeX Live) download Python packages from PyPI and models from Hugging Face or
+ModelScope. They read `[mirrors]` in the app settings:
 
 ```sh
 orange config set --app mirrors.hf_endpoint https://hf-mirror.com
@@ -126,6 +126,66 @@ Keys you leave unset follow the installer's remembered settings. After `--mirror
 through hf-mirror.com and models come from ModelScope first. Mirror URLs cannot contain a user name or
 password, because the settings file is plain text. These settings do not change Orange's model or
 literature requests.
+
+### 1.2 Optional components
+
+Some parts of Orange are large and only useful to some users, so they are not part of the installation.
+You install them when you want them, one by one:
+
+| Component | What it adds | Download (approx.) |
+|---|---|---|
+| `qwen3-embedding` | a local embedding model (Qwen3-Embedding-0.6B) for the `embedder` role: text vectors computed on this computer | 2.3 GB |
+| `qwen3-reranker` | a local reranking model (Qwen3-Reranker-0.6B) | 2.3 GB |
+| `mineru` | MinerU, a PDF parser with layout analysis (reading order, formulas, tables, scanned pages) for the knowledge base | 2.1 GB |
+| `grobid` | GROBID in Docker: titles, authors and references of PDFs | 0.5 GB |
+| `texlive` | the TeX Live Docker image, for paper builds when TeX is not installed | 2.6 GB |
+
+```sh
+orange component list                           # what is available and what is installed
+orange component install qwen3-embedding        # shows the sources, licence, size and path, then asks
+orange component install mineru --accept-license
+orange component status mineru                  # details, the last error and the end of the install log
+orange component status mineru --check          # run its self-test
+orange component remove mineru
+```
+
+`install` shows its progress until it is done (`--no-follow` returns at once; `orange component status`
+shows the progress later). Ctrl-C cancels the installation. A cancelled or failed component counts as
+not installed; the next attempt starts over but keeps the model files that were already downloaded and
+checked, so it does not download them again.
+
+Good to know:
+
+- **What goes over the network.** Only the installation downloads, from the sources it shows (PyPI or
+  your PyPI mirror, Hugging Face / ModelScope or their mirrors from §1.1, Docker Hub). Every package is
+  checked against a hash pinned in Orange, and every model file of the Qwen models against its pinned
+  SHA-256. Afterwards the components run **offline**: their processes get no proxy and no API keys, run in
+  a no-network sandbox where the system offers one (macOS, most Linux systems), and have their telemetry
+  switched off. GROBID runs on this computer with its online lookups (Crossref) switched off.
+- **Where they go.** Each component gets its own folder under `~/.orange/runtime/components/<id>/`, with
+  its own Python environment, models, caches and logs (`logs/install.log`). Removing it frees all of it.
+  Docker components (`grobid`, `texlive`) are Docker images instead; they need Docker Desktop or the
+  Docker engine running.
+- **Platforms.** The local models and MinerU are available on macOS (Apple silicon) and Linux (x86_64).
+  On Linux the download is larger (torch's CUDA libraries). `[components] device = "cpu"` keeps them off
+  the GPU.
+- **MinerU's licence.** MinerU uses the "MinerU Open Source License" (Apache-2.0 with additional terms).
+  Read it (`orange component status mineru` shows the link) and accept it with `--accept-license`, or
+  answer the question `install` asks.
+- **What changes once installed:**
+  - `mineru`: the knowledge base reads PDFs with MinerU instead of the built-in reader. The next index
+    update reads your existing PDFs again, which takes a while for many PDFs (about 1.6 s per page on an
+    Apple M4). If MinerU cannot read a file, the built-in reader takes over for that file. To keep the
+    built-in reader: `orange config set --app components.pdf_parser pypdf`.
+  - `grobid`: PDFs that the knowledge base reads from then on (new or changed files) get GROBID's title
+    when the PDF itself has none. `components.pdf_metadata off` switches it off.
+  - `qwen3-embedding` / `qwen3-reranker`: the models `local:qwen3-embedding-0.6b` and
+    `local:qwen3-reranker-0.6b` appear in `orange model list` and can be routed to the `embedder` and
+    `reranker` roles (§4.2).
+  - `texlive`: paper builds can use TeX Live in Docker (§15.1).
+- `orange doctor` has an **Optional components** row: which are installed, and which need attention (a
+  failed installation, or an installed version that Orange would now install differently: install it
+  again to update).
 
 ## 2. Demo mode: the whole flow in ten minutes
 
@@ -282,6 +342,12 @@ orange model set --app venue_assessor      dashscope:qwen-max
 
 Routing has three levels: task > project (`orange model set` without `--app`, written to
 `orange.toml`) > app (`--app`, written to `~/.orange/config.toml`).
+
+The `embedder` and `reranker` roles can also run on this computer: install the optional component (§1.2),
+then `orange model set --app embedder local:qwen3-embedding-0.6b` and `orange model set --app reranker
+local:qwen3-reranker-0.6b`. `orange model list --provider local` shows whether they are installed. In this
+version the knowledge base does not use these roles yet (it searches by keywords); once it does, changing
+the embedding model rebuilds its index.
 
 ### 4.3 The judge panel
 
@@ -662,6 +728,10 @@ indexes their real text. Glyphs Orange still cannot read (a font that gives no U
 indexed as “�”, never as made-up characters, and the refresh reports the file as **partly unreadable**
 with the fonts and pages: searches cannot find what those places say, so read them in the PDF.
 
+With the optional **MinerU** component installed (§1.2), the knowledge base reads PDFs with layout
+analysis instead: reading order, formulas as LaTeX, tables and scanned pages. With **GROBID** it also
+takes a paper's title from GROBID when the PDF has none.
+
 ### 13.1 Compare PDF parsers on your own papers
 
 The knowledge base reads PDFs with a fast built-in parser (tier 0). To see how well it does on the
@@ -923,8 +993,8 @@ orange paper mark W1 submittable                # only when every check passes
   which files BibTeX, biber and the PDF converter of XeLaTeX (xdvipdfmx) would read: anything outside
   the build folder and the TeX installation stops the build and deletes its files, and so does a
   record of a pass that Orange cannot check. Orange uses TeX
-  Live on this computer, else a TeX Live Docker image you pulled yourself (Orange never downloads
-  it). Tectonic is recognized but not used: it cannot show which files it read. Errors and warnings
+  Live on this computer, else the TeX Live Docker image (`orange component install texlive`, §1.2;
+  a build never downloads it). Tectonic is recognized but not used: it cannot show which files it read. Errors and warnings
   are shown with file and line. On Ubuntu or Debian these packages are enough (the set Orange's own
   tests compile with): `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`,
   and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`.

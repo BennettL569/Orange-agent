@@ -12,6 +12,11 @@
   process (BLAKE2b, not Python's salted ``hash``).
 * :class:`HashEmbeddingModel` - the same vectors as a ``pydantic_ai`` ``EmbeddingModel`` (to test
   :class:`PydanticAIEmbedder` without a network).
+* :func:`build_embedder` / :func:`build_reranker` - the factories the ``embedder`` / ``reranker`` routing
+  roles call: a ``local:…`` reference (Orange's own local models, run by an installed optional
+  component: :mod:`orange_core.components.local_models`) gives a ``LocalEmbedder`` / ``LocalReranker``;
+  any other reference an embedder of :class:`PydanticAIEmbedder` (no provider's reranking API is
+  supported yet).
 
 ``model_id`` is stored next to an index; changing it triggers a rebuild (plan §D8).
 """
@@ -25,11 +30,14 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from typing import Literal
 
+from orange_core.components.local_models import LocalEmbedder, LocalReranker, is_local_ref
 from orange_core.runtime_api import (
     ApiProtocol,
+    Embedder,
     ModelRef,
     ModelUnavailable,
     ProviderResolver,
+    Reranker,
     ResolvedProvider,
     RuntimeFailure,
 )
@@ -47,7 +55,9 @@ __all__ = [
     "HashEmbedder",
     "HashEmbeddingModel",
     "PydanticAIEmbedder",
+    "build_embedder",
     "build_embedding_model",
+    "build_reranker",
     "hash_embedding",
 ]
 
@@ -167,6 +177,56 @@ class PydanticAIEmbedder:
                     )
                 vectors.append([float(x) for x in vector])
         return vectors
+
+
+# --- factories of the embedder / reranker roles -------------------------------------------------------
+
+
+def build_embedder(
+    ref: ModelRef | str,
+    resolver: ProviderResolver | None = None,
+    *,
+    dimensions: int | None = None,
+    request_dimensions: bool = False,
+    batch_size: int = 64,
+    model_factory: EmbeddingModelFactory | None = None,
+) -> Embedder:
+    """The :class:`~orange_core.runtime_api.Embedder` for ``ref`` (the ``embedder`` role's model).
+
+    ``local:…`` → ``LocalEmbedder`` (``dimensions``: optional Matryoshka truncation; raises
+    ``components.not_installed`` when its component is missing — nothing is ever downloaded here);
+    any other provider → :class:`PydanticAIEmbedder`, which needs ``dimensions`` and a ``resolver``."""
+    model = ModelRef.parse(ref) if isinstance(ref, str) else ref
+    if is_local_ref(model):
+        return LocalEmbedder(model, dimensions=dimensions)
+    if resolver is None or dimensions is None:
+        raise ModelUnavailable(
+            f"embedding model {model.ref} needs a provider resolver and its vector size",
+            details={"model": model.ref, "reason": "no_resolver" if dimensions is not None else "dimensions_unknown"},
+        )
+    return PydanticAIEmbedder(
+        model,
+        resolver,
+        dimensions=dimensions,
+        request_dimensions=request_dimensions,
+        batch_size=batch_size,
+        model_factory=model_factory,
+    )
+
+
+def build_reranker(ref: ModelRef | str, resolver: ProviderResolver | None = None) -> Reranker:
+    """The :class:`~orange_core.runtime_api.Reranker` for ``ref`` (the ``reranker`` role's model):
+    ``local:…`` → ``LocalReranker`` (``components.not_installed`` when its component is missing);
+    other providers raise :class:`ModelUnavailable` with ``details.reason = "no_reranking_api"`` for now
+    (``resolver`` is accepted for the day one is supported)."""
+    del resolver
+    model = ModelRef.parse(ref) if isinstance(ref, str) else ref
+    if is_local_ref(model):
+        return LocalReranker(model)
+    raise ModelUnavailable(
+        f"provider {model.provider!r} offers no reranking API Orange can use; use local:qwen3-reranker-0.6b",
+        details={"model": model.ref, "provider": model.provider, "reason": "no_reranking_api"},
+    )
 
 
 # --- hash embeddings --------------------------------------------------------------------------------

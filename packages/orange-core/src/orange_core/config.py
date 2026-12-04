@@ -45,6 +45,7 @@ __all__ = [
     "ApiConfig",
     "AppConfig",
     "BudgetSection",
+    "ComponentsSection",
     "ComputeBackendConfig",
     "ComputeSection",
     "ConfigConflict",
@@ -569,6 +570,24 @@ class MirrorsSection(_Section):
         return None if value is None else check_mirror_url(value)
 
 
+class ComponentsSection(_Section):
+    """``[components]`` — how Orange uses the optional components (plan §5.16; ``docs/dev/COMPONENTS.md``).
+
+    Components are only downloaded by ``orange component install <id>``; these keys never trigger a
+    download, they only say whether an installed component is used."""
+
+    pdf_parser: Literal["auto", "pypdf"] = "auto"
+    """Knowledge-base PDF text: ``auto`` = MinerU (tier 1) when the ``mineru`` component is installed,
+    else the built-in pypdf reader; ``pypdf`` = always the built-in reader."""
+    pdf_metadata: Literal["auto", "off"] = "auto"
+    """PDF titles and references: ``auto`` = GROBID when the ``grobid`` component is installed and Docker
+    runs; ``off`` = never start GROBID."""
+    device: Literal["auto", "cpu"] = "auto"
+    """Where local models run: ``auto`` = GPU when the component finds one (CUDA, Apple MPS), else CPU."""
+    worker_idle_s: int = Field(300, ge=30, le=86400)
+    """Seconds an unused component process (local model, MinerU, GROBID container) stays loaded."""
+
+
 class AppConfig(_Section):
     """``~/.orange/config.toml`` — machine-wide defaults."""
 
@@ -590,6 +609,8 @@ class AppConfig(_Section):
     """Opt-in diagnostics; everything is off by default."""
     mirrors: MirrorsSection = Field(default_factory=MirrorsSection)
     """Download mirrors for optional components (PyPI, Python builds, Hugging Face, ModelScope)."""
+    components: ComponentsSection = Field(default_factory=ComponentsSection)
+    """Use of the installed optional components (tier-1 PDF parser, GROBID, local models)."""
 
 
 # ============================================================================================

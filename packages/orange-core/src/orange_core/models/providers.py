@@ -51,6 +51,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orange_core.components.definitions import LOCAL_PROVIDER_ID
 from orange_core.config import AppConfig, ProviderConfig
 from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.hosts import host_of_url
@@ -63,6 +64,7 @@ from orange_core.models.errors import (
     ProviderKeyMissing,
     ProviderNotConfigured,
     ProviderNotFound,
+    ReservedProviderId,
     SelfHostedInvalid,
 )
 from orange_core.models.presets import (
@@ -496,6 +498,11 @@ class ProviderResolverImpl:
         if not pid or not PROVIDER_ID_RE.match(pid):
             raise InvalidProviderId(
                 f"provider id must match {PROVIDER_ID_RE.pattern}, got {pid!r}", details={"provider": pid}
+            )
+        if pid == LOCAL_PROVIDER_ID:
+            raise ReservedProviderId(
+                f"provider id {pid!r} is reserved for Orange's own local models (optional components)",
+                details={"provider": pid, "reason": "reserved"},
             )
         preset_obj = get_preset(preset, self._presets) if preset else None
         kind = kind or (preset_obj.kind if preset_obj else None)

@@ -110,15 +110,25 @@ def model_list(
         )
         for m in items:
             ctx_window = m.get("context_window")
+            if m.get("component"):  # Orange's own local model (provider "local"), run by a component
+                where = (
+                    Text(msg("cli.model.local_installed"), style="green")
+                    if m.get("installed")
+                    else Text(msg("cli.model.local_missing", component=render.s(m.get("component"))), style="yellow")
+                )
+            else:
+                where = render.cell(label(f"models.protocol.{m.get('protocol')}", render.s(m.get("protocol"))))
             table.add_row(
                 render.cell(m.get("id")),
                 render.cell(m.get("name")),
                 render.cell(m.get("family")),
                 f"{int(ctx_window):,}" if isinstance(ctx_window, (int, float)) else "—",
-                render.cell(label(f"models.protocol.{m.get('protocol')}", render.s(m.get("protocol")))),
+                where,
             )
         state.print(table)
         state.text(msg("cli.model.count", count=len(items)), style="dim")
+        if any(m.get("component") and not m.get("installed") for m in items):
+            state.text(msg("cli.model.local_hint"), style="dim")
 
     state.result({"items": items}, show)
 

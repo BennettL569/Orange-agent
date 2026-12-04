@@ -470,8 +470,8 @@ the result of the build it ran. A user's builds (no key) are each recorded, as b
 `latexmk` the engine and BibTeX / biber are run directly, a BibTeX warning exit does not stop the
 passes), searched on `PATH` and in `/Library/TeX/texbin`, `/usr/local/texlive/<year>/bin/*`. Then a
 pinned TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic`;
-used only when `docker version` answers and the image is already present — Orange never pulls it;
-the digest is reported). Then Tectonic (`-X compile --untrusted --only-cached`; BibTeX templates
+used only when `docker version` answers and the image is already present — the build never pulls it;
+`orange component install texlive` does, on request, `docs/dev/COMPONENTS.md`; the digest is reported). Then Tectonic (`-X compile --untrusted --only-cached`; BibTeX templates
 only). None → `papers.tex_not_found` (424, `details.tried`). The Docker and Tectonic paths are built
 and unit-tested (argv), not exercised against a real image or binary here. **Tectonic builds are
 refused** (`inputs_unverified`, stage `compile`, before TeX runs): Tectonic writes no recorder file

@@ -12,11 +12,16 @@ One LanceDB database per location and one current table per layer:
 ``chunks_<layer>.meta.json`` records the index configuration (schema version, chunker fingerprint,
 full-text backend, **embedder model id and dimensions**), the name of the current table, a random
 ``index_id`` per full build and, per source file, its SHA-256, chunk count, the glyphs of a PDF whose
-text could not be decoded (``partly_unreadable``) and the PDF text version
-(:data:`~orange_core.kb.ingest.PDF_TEXT_VERSION`). Re-indexing is incremental by content hash; a PDF
-indexed by an older PDF text version is read again only when the new version reads it differently (it
-has a font that version decodes, :func:`~orange_core.kb.ingest.pdf_text_changed`), the others are only
-stamped. A configuration difference (another embedding model, chunker, schema,
+text could not be decoded (``partly_unreadable``) and the reader of a PDF's text (``pdf_text``: the
+built-in reader's :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION`, or a tier-1 parser such as
+``mineru-4.2.3`` when the optional MinerU component is installed — ``orange_core.components.pdf``).
+Re-indexing is incremental by content hash; an unchanged PDF read by another reader than the one
+wanted now is read again when (a) tier 1 is wanted and has not already failed on it
+(``pdf_tier1_failed``: a file tier 1 cannot read is not retried on every update, only after it changes
+or with another tier-1 version), (b) the built-in reader is wanted and tier 1 had read it (MinerU was
+removed or ``[components] pdf_parser = "pypdf"``), or (c) it was indexed by an older built-in version
+that reads it differently (it has a font that version decodes,
+:func:`~orange_core.kb.ingest.pdf_text_changed`); the others are only stamped. A configuration difference (another embedding model, chunker, schema,
 backend) makes the index ``needs_rebuild`` and the next :meth:`LanceRetriever.sync` rebuilds it from
 scratch (plan §D8: "换嵌入模型会触发重建索引"). Supplying **no** embedder is not a model change: an
 index with vectors is then left alone (``sync`` raises :class:`~orange_core.kb.errors.KbEmbedderMissing`
@@ -88,13 +93,21 @@ from orange_core.clock import format_ts, utcnow
 from orange_core.kb.bm25 import BM25Index
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.files import atomic_write_text
-from orange_core.kb.ingest import PDF_TEXT_VERSION, ChunkingOptions, ingest_file, pdf_text_changed
+from orange_core.kb.ingest import (
+    PDF_TEXT_VERSION,
+    ChunkingOptions,
+    ingest_file,
+    is_tier1_reader,
+    pdf_text_changed,
+)
 from orange_core.kb.model import INGEST_REASONS, Chunk, Hit, KbLayer, KbProblem, KbProblemCode, MediaType
 from orange_core.pdftext.fonts import UndecodableFont
 from orange_core.runtime_api import Embedder
 
 if TYPE_CHECKING:
     import pyarrow as pa
+
+    from orange_core.components.pdf import PdfMetadataSource, Tier1Parser
 
 __all__ = [
     "FTS_LANCE",
@@ -196,8 +209,11 @@ class IndexedDoc(BaseModel):
     undecodable: list[UndecodableFont] = Field(default_factory=list)
     """A PDF whose text is incomplete: the fonts whose glyphs could not be decoded, with their pages."""
     pdf_text: str | None = None
-    """The :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` a PDF was read with (``None``: before
-    versions were recorded, or not a PDF)."""
+    """The reader a PDF was read with: a built-in :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` or a
+    tier-1 parser id (``mineru-4.2.3``) (``None``: before versions were recorded, or not a PDF)."""
+    pdf_tier1_failed: str | None = None
+    """The tier-1 parser that failed on this PDF (its text is the built-in reader's; not retried until the
+    file or the tier-1 version changes)."""
 
 
 class IndexMeta(BaseModel):
@@ -328,7 +344,10 @@ class LanceRetriever:
     ``root`` is the layer's source directory (hits resolve ``source_path`` against it, so an index
     survives the workspace being moved). ``embedder`` adds a vector column; without one the index is
     BM25-only. ``fts_backend``: ``"auto"`` (ICU in LanceDB, falling back to Python BM25), ``"lance"``
-    or ``"python"``.
+    or ``"python"``. ``pdf_tier1`` / ``pdf_metadata``: the tier-1 PDF parser and the PDF metadata
+    source; ``"auto"`` (default) resolves them at every :meth:`sync` from the app settings and the
+    installed optional components (``orange_core.components.pdf.tier1_pdf_parser``,
+    ``orange_core.components.grobid.pdf_metadata_source``), ``None`` disables them.
     """
 
     def __init__(
@@ -340,6 +359,8 @@ class LanceRetriever:
         embedder: Embedder | None = None,
         fts_backend: FtsBackend = "auto",
         chunking: ChunkingOptions | None = None,
+        pdf_tier1: Tier1Parser | Literal["auto"] | None = "auto",
+        pdf_metadata: PdfMetadataSource | Literal["auto"] | None = "auto",
     ) -> None:
         self.db_dir = Path(db_dir)
         self.layer = KbLayer(layer)
@@ -347,6 +368,8 @@ class LanceRetriever:
         self.embedder = embedder
         self.fts_backend: FtsBackend = fts_backend
         self.chunking = chunking or ChunkingOptions()
+        self.pdf_tier1 = pdf_tier1
+        self.pdf_metadata = pdf_metadata
         self.base_name = f"chunks_{self.layer.value}"
         self.meta_path = self.db_dir / f"{self.base_name}.meta.json"
         self.lock_path = self.db_dir / f"{self.base_name}.lock"
@@ -357,6 +380,52 @@ class LanceRetriever:
 
     def __repr__(self) -> str:
         return f"<LanceRetriever {self.layer.value} at {self.db_dir}>"
+
+    def _pdf_readers(self) -> tuple[Tier1Parser | None, PdfMetadataSource | None]:
+        """The tier-1 parser and metadata source of this sync (never raises: the built-in reader is
+        always there)."""
+        tier1 = self.pdf_tier1
+        metadata = self.pdf_metadata
+        if tier1 == "auto" or metadata == "auto":
+            try:
+                from orange_core.components.manager import default_manager
+
+                manager = default_manager()
+                config = manager.app_config()
+            except Exception as exc:
+                log.warning("cannot check the optional PDF components: %s", exc)
+                return (None if tier1 == "auto" else tier1), (None if metadata == "auto" else metadata)  # type: ignore[return-value]
+            if tier1 == "auto":
+                try:
+                    from orange_core.components.pdf import tier1_pdf_parser
+
+                    tier1 = tier1_pdf_parser(config, manager)
+                except Exception as exc:
+                    log.warning("cannot use the tier-1 PDF parser: %s", exc)
+                    tier1 = None
+            if metadata == "auto":
+                try:
+                    from orange_core.components.grobid import pdf_metadata_source
+
+                    metadata = pdf_metadata_source(config, manager)
+                except Exception as exc:
+                    log.warning("cannot use the PDF metadata source: %s", exc)
+                    metadata = None
+        return tier1, metadata  # type: ignore[return-value]
+
+    @staticmethod
+    async def _pdf_reread(src: SourceFile, old: IndexedDoc, tier1: Tier1Parser | None) -> bool:
+        """Whether an unchanged PDF, read by another reader than the one wanted now, is read again
+        (module docstring, rules (a) to (c))."""
+        if tier1 is not None:
+            if old.pdf_tier1_failed != tier1.reader_id:
+                return True  # (a) tier 1 has not tried this file yet
+        elif is_tier1_reader(old.pdf_text):
+            return True  # (b) back to the built-in reader
+        if is_tier1_reader(old.pdf_text) or old.pdf_text == PDF_TEXT_VERSION:
+            return False
+        # (c) an older built-in version: again only if this version reads it differently
+        return await asyncio.to_thread(pdf_text_changed, src.path, old.pdf_text)
 
     # --- metadata -----------------------------------------------------------------------------
     def read_meta(self) -> IndexMeta | None:
@@ -621,6 +690,8 @@ class LanceRetriever:
 
         by_rel = {s.relpath: s for s in sources}
         report.removed = sorted(rel for rel in meta.docs if rel not in by_rel)
+        tier1, pdf_metadata = await asyncio.to_thread(self._pdf_readers)
+        wanted = tier1.reader_id if tier1 is not None else PDF_TEXT_VERSION
         todo: list[SourceFile] = []
         for rel in sorted(by_rel):
             src = by_rel[rel]
@@ -631,13 +702,13 @@ class LanceRetriever:
             elif old.content_sha256 != src.content_sha256 or old.pack_id != src.pack_id:
                 report.updated.append(rel)
                 todo.append(src)
-            elif old.error is None and old.media_type is MediaType.PDF and old.pdf_text != PDF_TEXT_VERSION:
-                # read by an older PDF text version: again only if this version reads it differently
-                if await asyncio.to_thread(pdf_text_changed, src.path, old.pdf_text):
+            elif old.error is None and old.media_type is MediaType.PDF and old.pdf_text != wanted:
+                if await self._pdf_reread(src, old, tier1):
                     report.updated.append(rel)
                     todo.append(src)
                 else:
-                    meta.docs[rel] = old.model_copy(update={"pdf_text": PDF_TEXT_VERSION})
+                    if not is_tier1_reader(old.pdf_text) and old.pdf_text != PDF_TEXT_VERSION:
+                        meta.docs[rel] = old.model_copy(update={"pdf_text": PDF_TEXT_VERSION})
                     report.unchanged += 1
             else:
                 report.unchanged += 1
@@ -656,6 +727,8 @@ class LanceRetriever:
                     content_sha256=src.content_sha256,
                     pack_id=src.pack_id,
                     options=self.chunking,
+                    tier1=tier1,
+                    metadata=pdf_metadata,
                 )
             except Exception as exc:  # one bad file must never abort the layer
                 problem = _ingest_problem(self.layer, src.relpath, exc)
@@ -675,7 +748,8 @@ class LanceRetriever:
                 title=document.title,
                 chunks=len(chunks),
                 undecodable=document.undecodable,
-                pdf_text=PDF_TEXT_VERSION if document.media_type is MediaType.PDF else None,
+                pdf_text=(document.pdf_text or PDF_TEXT_VERSION) if document.media_type is MediaType.PDF else None,
+                pdf_tier1_failed=document.pdf_tier1_failed,
             )
             if document.undecodable:
                 problem = _partly_unreadable_problem(self.layer, src.relpath, document.undecodable)

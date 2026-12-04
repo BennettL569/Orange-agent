@@ -31,6 +31,7 @@ __all__ = [
     "ProviderKeyMissing",
     "ProviderNotConfigured",
     "ProviderNotFound",
+    "ReservedProviderId",
     "RoleUnknown",
     "RoleUnset",
     "RoleWithoutModel",
@@ -149,6 +150,12 @@ class PresetUnknown(ValidationFailed):
 
 class InvalidProviderId(ValidationFailed):
     code = "models.invalid_provider_id"
+
+
+class ReservedProviderId(InvalidProviderId):
+    """``local`` names Orange's own local models (optional components); no configured provider may use it."""
+
+    code = "models.reserved_provider_id"
 
 
 class ProviderExists(ConflictError):

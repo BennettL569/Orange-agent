@@ -220,6 +220,16 @@ class Embedder(Protocol):
         ...
 
 
+@runtime_checkable
+class Reranker(Protocol):
+    """Scores documents against a query (the ``reranker`` role, plan D8): one score per document, same
+    order, higher = more relevant. Local Qwen3-Reranker scores are probabilities in 0..1."""
+
+    model_id: str
+
+    async def rerank(self, query: str, documents: list[str]) -> list[float]: ...
+
+
 # --- errors -----------------------------------------------------------------------------------
 
 

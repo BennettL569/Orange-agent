@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
+from orange_core.components import LOCAL_PROVIDER_ID, local_model_entries
 from orange_core.config import ModelsSection
 from orange_core.errors import ValidationFailed
 from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
@@ -20,6 +21,7 @@ from orange_core.runtime_api import ModelRef
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, StateDep, items
+from orange_server.routes.components import component_manager
 from orange_server.routes.providers import provider_json
 from orange_server.state import AppState
 from orange_server.workspaces import OpenWorkspace
@@ -80,12 +82,15 @@ def list_models(
     ] = False,
     include_deprecated: Annotated[bool, Query()] = False,
 ) -> dict[str, Any]:
-    """Catalog models of the configured providers (and keyless / keyed presets), ``provider:model`` ids."""
+    """Catalog models of the configured providers (and keyless / keyed presets), ``provider:model`` ids,
+    then Orange's own local models (provider ``local``: ``component``, ``installed``)."""
     catalog = catalog_for(state)
     providers = [provider] if provider else _provider_ids(state, include_presets)
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for pid in providers:
+        if pid == LOCAL_PROVIDER_ID:
+            continue
         for info in catalog.models(pid):
             if info.deprecated and not include_deprecated:
                 continue
@@ -93,7 +98,38 @@ def list_models(
             if data["id"] not in seen:
                 seen.add(data["id"])
                 out.append(data)
+    if provider in (None, LOCAL_PROVIDER_ID):
+        out.extend(local_models_json(state))
     return items(out, total=len(out))
+
+
+def local_models_json(state: AppState) -> list[dict[str, Any]]:
+    """Orange's own local models (``local:…``), served by optional components."""
+    out: list[dict[str, Any]] = []
+    for entry in local_model_entries(component_manager(state)):
+        out.append(
+            {
+                "id": entry["ref"],
+                "provider": LOCAL_PROVIDER_ID,
+                "model": entry["model"],
+                "name": entry["model"],
+                "family": "qwen3",
+                "protocol": None,
+                "context_window": None,
+                "max_output": None,
+                "cost": None,
+                "release_date": None,
+                "status": None,
+                "deprecated": False,
+                "type": entry["type"],
+                "open_weights": True,
+                "capabilities": {},
+                "component": entry["component"],
+                "installed": entry["installed"],
+                "dimensions": entry["dimensions"],
+            }
+        )
+    return out
 
 
 def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:

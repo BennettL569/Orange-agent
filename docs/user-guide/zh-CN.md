@@ -92,8 +92,8 @@ sh packaging/install.sh --mirror cn --pypi-mirror https://mirrors.aliyun.com/pyp
 - 带用户名或密码的镜像地址只在这次安装中使用：不会写进文件，屏幕上也只显示成 `***`。
 - 镜像只能看到你下载了哪些公开的软件包，收不到你的个人信息或研究内容。Orange 没有任何遥测。
 
-**可选组件的镜像。** 本地嵌入模型、MinerU、GROBID 等可选组件（还没有发布）需要从 Hugging Face 或 ModelScope
-下载模型。它们读取全局设置里的 `[mirrors]`：
+**可选组件的镜像。** 可选组件（见 1.2：本地嵌入和重排模型、MinerU、GROBID、TeX Live）要从 PyPI 下载 Python 包，
+从 Hugging Face 或 ModelScope 下载模型。它们读取全局设置里的 `[mirrors]`：
 
 ```sh
 orange config set --app mirrors.hf_endpoint https://hf-mirror.com
@@ -113,6 +113,55 @@ orange doctor                                                 # “下载镜像�
 
 没设置的键沿用安装脚本记下的设置；用 `--mirror cn` 安装时，Hugging Face 默认走 hf-mirror.com，模型优先从
 ModelScope 下载。镜像地址不能带用户名或密码（设置文件是明文）。这些设置不影响 Orange 调用大模型和文献检索的请求。
+
+### 1.2 可选组件
+
+Orange 有些部分体积大、只对一部分用户有用，所以不随安装一起下载。需要时再逐个安装：
+
+| 组件 | 用途 | 下载量（约） |
+|---|---|---|
+| `qwen3-embedding` | 本地嵌入模型（Qwen3-Embedding-0.6B），供 `embedder` 角色使用：在本机计算文本向量 | 2.3 GB |
+| `qwen3-reranker` | 本地重排模型（Qwen3-Reranker-0.6B） | 2.3 GB |
+| `mineru` | MinerU：带版面分析的 PDF 解析器（阅读顺序、公式、表格、扫描页），供知识库使用 | 2.1 GB |
+| `grobid` | Docker 中的 GROBID：读出 PDF 的标题、作者和参考文献 | 0.5 GB |
+| `texlive` | TeX Live 的 Docker 镜像：本机没有安装 TeX 时用来编译论文 | 2.6 GB |
+
+```sh
+orange component list                           # 有哪些组件、装了哪些
+orange component install qwen3-embedding        # 先列出下载源、许可、大小和安装路径，确认后再安装
+orange component install mineru --accept-license
+orange component status mineru                  # 详细信息、最近一次错误和安装日志的末尾
+orange component status mineru --check          # 运行自检
+orange component remove mineru
+```
+
+`install` 会一直显示进度直到完成（加 `--no-follow` 则立即返回，之后用 `orange component status` 查看进度）。
+按 Ctrl-C 会取消安装。取消或失败的组件算作未安装；再次安装会从头开始，但已经下载并校验过的模型文件会保留，不必重新下载。
+
+需要了解的几点：
+
+- **哪些内容会联网。** 只有安装时会下载，来源就是安装前列出的那些（PyPI 或你的 PyPI 镜像、Hugging Face / ModelScope
+  或 1.1 节里设置的镜像、Docker Hub）。每个软件包都要和 Orange 锁定的哈希值一致，Qwen 模型的每个文件也要和锁定的
+  SHA-256 一致。装好之后组件**离线运行**：它们的进程拿不到代理设置和任何 API 密钥；系统支持时（macOS、大多数 Linux）
+  还会在禁止联网的沙箱里运行；它们的遥测全部关闭。GROBID 在本机运行，它的联网查询（Crossref）是关闭的。
+- **装在哪里。** 每个组件在 `~/.orange/runtime/components/<id>/` 下有自己的文件夹，里面是它自己的 Python 环境、模型、
+  缓存和日志（`logs/install.log`）。移除组件会把这些全部删掉。Docker 组件（`grobid`、`texlive`）则是 Docker 镜像，
+  需要 Docker Desktop 或 Docker Engine 在运行。
+- **支持的平台。** 本地模型和 MinerU 支持 macOS（Apple 芯片）和 Linux（x86_64）。Linux 上的下载量更大（torch 的 CUDA 库）。
+  设置 `[components] device = "cpu"` 可以不用 GPU。
+- **MinerU 的许可。** MinerU 采用“MinerU Open Source License”（Apache-2.0 加上附加条款）。请先阅读条款
+  （`orange component status mineru` 里有链接），再用 `--accept-license` 表示同意，或者回答 `install` 提出的问题。
+- **装好之后有什么变化：**
+  - `mineru`：知识库改用 MinerU 读取 PDF，不再用内置读取器。下次更新索引时会重新读取已有的 PDF，PDF 多时需要一段时间
+    （在 Apple M4 上每页约 1.6 秒）。MinerU 读不了的文件会自动改用内置读取器。想继续用内置读取器：
+    `orange config set --app components.pdf_parser pypdf`。
+  - `grobid`：此后知识库读取的 PDF（新增或改动的文件）如果本身没有标题信息，会使用 GROBID 读出的标题。
+    `components.pdf_metadata off` 可以关掉。
+  - `qwen3-embedding` / `qwen3-reranker`：`orange model list` 里会出现 `local:qwen3-embedding-0.6b` 和
+    `local:qwen3-reranker-0.6b`，可以指定给 `embedder` 和 `reranker` 角色（见 4.2）。
+  - `texlive`：编译论文时可以使用 Docker 中的 TeX Live（见 15.1）。
+- `orange doctor` 有一行 **可选组件**：列出已安装的组件，以及需要处理的组件（安装失败，或者已安装的版本和 Orange
+  现在要安装的不一样：重新安装即可更新）。
 
 ## 2. 演示模式：十分钟走完全流程
 
@@ -261,6 +310,11 @@ orange model set --app venue_assessor      dashscope:qwen-max
 
 路由分三级：任务级 > 项目级（`orange model set` 不加 `--app`，写进 `orange.toml`）> 全局（`--app`，写进
 `~/.orange/config.toml`）。
+
+`embedder` 和 `reranker` 两个角色也可以在本机运行：先安装对应的可选组件（见 1.2），再运行
+`orange model set --app embedder local:qwen3-embedding-0.6b` 和 `orange model set --app reranker local:qwen3-reranker-0.6b`。
+`orange model list --provider local` 会显示它们是否已安装。这个版本的知识库还没有用到这两个角色（目前按关键词检索）；
+用上之后，更换嵌入模型会重建知识库索引。
 
 ### 4.3 评审团
 
@@ -571,6 +625,9 @@ orange skill list                       # 按层级列出：内置、用户、�
 显示为“�”，绝不会变成凭空猜出来的字符；刷新知识库时会把这个文件报为**部分无法读取**，并写明字体和页码：检索找不到这些位置的
 内容，请在 PDF 里阅读。
 
+安装可选组件 **MinerU** 之后（见 1.2），知识库改用版面分析读取 PDF：阅读顺序、LaTeX 形式的公式、表格和扫描页。
+安装 **GROBID** 之后，PDF 本身没有标题信息时，知识库会使用 GROBID 读出的标题。
+
 ### 13.1 用自己的论文比较 PDF 解析器
 
 知识库导入 PDF 时用的是内置的快速解析（第 0 层）。想知道它对你领域的论文效果如何，或者想看看 MinerU、
@@ -791,7 +848,7 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   时间（`--timeout`，默认 180 秒）的情况下运行 LaTeX。Orange 会检查 TeX 在每一遍编译中读写了哪些文件，并在
   BibTeX、biber 和 XeLaTeX 的 PDF 转换程序（xdvipdfmx）运行之前检查它们将要读取哪些文件：只要碰到编译文件夹和
   TeX 安装之外的文件，编译就会停止，编译文件也会删除；某一遍编译的记录无法核查时也是如此。Orange 依次使用本机的 TeX Live、
-  你自己拉取的 TeX Live Docker 镜像（Orange 不会替你下载）。Tectonic 能识别但不会用来编译，因为它无法说明读取了
+  TeX Live 的 Docker 镜像（用 `orange component install texlive` 安装，见 1.2；编译时不会自动下载）。Tectonic 能识别但不会用来编译，因为它无法说明读取了
   哪些文件。错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
   `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`；写中文论文还要加上
   `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`。

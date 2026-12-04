@@ -76,6 +76,12 @@ source_modules = ["orange_core.pdftext"]
 forbidden_modules = ["orange_core.kb", "orange_core.papers"]
 
 [[tool.importlinter.contracts]]
+name = "Optional components import neither kb nor papers (kb uses components)"
+type = "forbidden"
+source_modules = ["orange_core.components"]
+forbidden_modules = ["orange_core.kb", "orange_core.papers"]
+
+[[tool.importlinter.contracts]]
 name = "The knowledge base does not import papers (papers imports kb)"
 type = "forbidden"
 source_modules = ["orange_core.kb"]

@@ -106,6 +106,9 @@ COMPUTE_TEST_TIMEOUT = 660.0
 #: ``POST …/runs:import`` copies and hashes up to 4 GiB before it answers: no read timeout (the
 #: server bounds the work by its import limits); connecting still times out after 5 s.
 IMPORT_TIMEOUT = httpx.Timeout(None, connect=5.0)
+#: ``POST /components/{id}/check`` loads a model (or starts GROBID) before it answers; the server bounds
+#: it (``orange_core.components.manager.STEP_TIMEOUTS["verify"]``, 30 min).
+COMPONENT_CHECK_TIMEOUT = httpx.Timeout(1900.0, connect=5.0)
 SERVER_MODULE = "orange_server"
 #: Held by a running server for its whole life (``orange_server.lifecycle.lock_path``).
 SERVER_LOCK_NAME = "server.lock"
@@ -911,6 +914,30 @@ class OrangeClient:
 
     def set_default_compute_backend(self, ws: str, backend_id: str) -> dict[str, Any]:
         return self.request("PUT", f"/workspaces/{_seg(ws)}/compute/default", json_body={"backend": backend_id})
+
+    # --- optional components ---------------------------------------------------------------------
+    def list_components(self) -> list[dict[str, Any]]:
+        """``GET /components`` → every optional component with its state."""
+        return unwrap_items(self._get("/components"))
+
+    def get_component(self, component_id: str) -> dict[str, Any]:
+        """``GET /components/{id}`` → state, progress, last error, log tail, install record."""
+        return self._get(f"/components/{_seg(component_id)}")
+
+    def install_component(self, component_id: str, *, accept_license: bool = False) -> dict[str, Any]:
+        """``POST /components/{id}/install`` → 202 + the view; the download runs on the server."""
+        return self._post(f"/components/{_seg(component_id)}/install", {"accept_license": accept_license})
+
+    def cancel_component_install(self, component_id: str) -> dict[str, Any]:
+        return self._post(f"/components/{_seg(component_id)}/cancel")
+
+    def remove_component(self, component_id: str) -> None:
+        self.request("DELETE", f"/components/{_seg(component_id)}")
+
+    def check_component(self, component_id: str) -> dict[str, Any]:
+        """``POST /components/{id}/check`` → ``{ok, component, details}``; loads the model, so it can take
+        minutes (:data:`COMPONENT_CHECK_TIMEOUT`)."""
+        return self._post(f"/components/{_seg(component_id)}/check", timeout=COMPONENT_CHECK_TIMEOUT)
 
     # --- experiments & runs ----------------------------------------------------------------------
     def list_experiments(self, ws: str) -> list[dict[str, Any]]:

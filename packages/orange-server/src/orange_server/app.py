@@ -27,6 +27,7 @@ from orange_server import API_VERSION, __version__
 from orange_server.auth import AuthState
 from orange_server.errors import InternalErrorMiddleware, install_error_handlers
 from orange_server.routes import api_routers
+from orange_server.routes.components import attach as attach_components
 from orange_server.security import SecurityMiddleware
 from orange_server.settings import ServerSettings, apply_privacy_env
 from orange_server.state import AppState
@@ -96,6 +97,7 @@ def create_app(
         demo = _demo_runtime_factory(state)
         if demo is not None:
             state.runtime_factory = demo
+    attach_components(state)  # the server's component manager; its processes stop at shutdown
 
     extra_routers: list[Any] = []
     jobs_lifespan: Callable[[AppState], Any] | None = None

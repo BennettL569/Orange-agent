@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/components/component-record.schema.json",
+  "$comment": "Generated from orange_core.components.model.InstallRecord by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "InstalledImage": {
+      "properties": {
+        "image": {
+          "title": "Image",
+          "type": "string"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        }
+      },
+      "required": [
+        "image"
+      ],
+      "title": "InstalledImage",
+      "type": "object"
+    },
+    "InstalledModel": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "huggingface",
+            "modelscope",
+            "mineru"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "files": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelFile"
+          },
+          "title": "Files",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "source"
+      ],
+      "title": "InstalledModel",
+      "type": "object"
+    },
+    "LicenseAcceptance": {
+      "properties": {
+        "license": {
+          "title": "License",
+          "type": "string"
+        },
+        "at": {
+          "title": "At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "license",
+        "at"
+      ],
+      "title": "LicenseAcceptance",
+      "type": "object"
+    },
+    "ModelFile": {
+      "properties": {
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        }
+      },
+      "required": [
+        "size"
+      ],
+      "title": "ModelFile",
+      "type": "object"
+    }
+  },
+  "description": "``component.json``: what an installation put on disk (written last, atomically).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "uv",
+        "docker"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "fingerprint": {
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "installed_at": {
+      "title": "Installed At",
+      "type": "string"
+    },
+    "orange_version": {
+      "title": "Orange Version",
+      "type": "string"
+    },
+    "python": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Python"
+    },
+    "uv_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Uv Version"
+    },
+    "lock_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lock Sha256"
+    },
+    "packages": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Packages",
+      "type": "object"
+    },
+    "models": {
+      "items": {
+        "$ref": "#/$defs/InstalledModel"
+      },
+      "title": "Models",
+      "type": "array"
+    },
+    "docker": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InstalledImage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "mirrors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Mirrors",
+      "type": "object"
+    },
+    "license_accepted": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LicenseAcceptance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "version",
+    "fingerprint",
+    "installed_at",
+    "orange_version"
+  ],
+  "title": "Orange optional component install record (component.json)",
+  "type": "object"
+}

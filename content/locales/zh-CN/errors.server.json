@@ -48,5 +48,8 @@
   "errors.doctor.orphaned_jobs": "有 {count} 个孤儿作业需要处理（{ids}）：恢复或取消。",
   "errors.doctor.storage_unsafe": "此工作空间位于同步盘或网络文件系统上，文件可能被损坏。请把它移到本地磁盘。",
   "errors.workspace.path_not_absolute": "文件夹路径必须是绝对路径，例如 /Users/me/research/x 或 ~/research/x。",
-  "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。"
+  "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。",
+  "errors.doctor.components_none": "尚未安装可选组件。",
+  "errors.doctor.components_attention": "这些可选组件需要处理：{names}（安装失败，或有可用更新）。请运行“orange component status”查看。",
+  "errors.doctor.components_unreadable": "无法读取组件状态（{error}）。"
 }
