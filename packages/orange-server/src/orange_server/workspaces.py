@@ -9,6 +9,8 @@ jobs. Domain services are built once per workspace:
   projects) — always available;
 * ``jobs`` / ``direction`` — from the exploration engine (``orange_core.explore.jobs`` /
   ``.direction``); ``None`` while that engine is not installed;
+* ``kb`` — the knowledge base (:mod:`orange_server.knowledge`: embedder / reranker roles, kept
+  indexed), passed to ``services`` and so to the agents' knowledge tools;
 * ``services`` — :func:`orange_core.explore.services.build_services` with the server's runtime,
   built lazily on first use (raises ``server.feature_unavailable`` without the engine) and rebuilt
   after every app-config change (:meth:`OpenWorkspace.invalidate_services`): the bundle captures the
@@ -133,6 +135,7 @@ class ServiceFactories:
                     app_config=state.app_config,
                     secrets=state.secrets,
                     venues=open_ws.venues,
+                    kb=open_ws.kb,
                 )
 
         return cls(jobs=job_service, direction=direction_service, services=services)
@@ -254,6 +257,21 @@ class OpenWorkspace:
                 if self._services_gen == generation:  # not invalidated while building
                     self._services = value
             return value
+
+    @property
+    def kb(self) -> Any:
+        """The knowledge base of this workspace (:class:`orange_server.knowledge.LiveKnowledgeBase`: a
+        stable handle on the knowledge base built from the current ``embedder`` / ``reranker`` routing)."""
+        handle = self.__dict__.get("_kb_handle")
+        if handle is None:
+            from orange_server.knowledge import LiveKnowledgeBase
+
+            with self.lock:
+                handle = self.__dict__.get("_kb_handle")
+                if handle is None:
+                    handle = LiveKnowledgeBase(self, self._manager.app_state)
+                    self.__dict__["_kb_handle"] = handle
+        return handle
 
     def cached_service(self, name: str, build: Callable[[], Any]) -> Any:
         """A bundle derived from the app config, built once by ``build()`` and cached under ``name``

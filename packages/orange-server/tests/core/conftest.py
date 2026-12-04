@@ -111,12 +111,15 @@ def factories() -> ServiceFactories:
 
 @pytest.fixture
 def app(settings: ServerSettings, fake_runtime: FakeRuntime, factories: ServiceFactories) -> Any:
-    return create_app(
+    app = create_app(
         settings,
         runtime_factory=lambda: fake_runtime,
         enable_jobs=False,
         workspaces=WorkspaceManager(factories=factories),
     )
+    # no background knowledge-base polling: tests run one round explicitly (knowledge.watch_once)
+    app.state.orange.extras["kb_watch"] = False
+    return app
 
 
 @pytest.fixture

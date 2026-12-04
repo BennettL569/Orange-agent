@@ -358,6 +358,79 @@ def test_kb_add_missing_path(server: FakeServer, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+def test_kb_add_files(server: FakeServer, tmp_path: Path, lang: str) -> None:
+    a, b = tmp_path / "a.md", tmp_path / "papers"
+    a.write_text("# A\n", encoding="utf-8")
+    b.mkdir()
+    add = server.json("POST", "/kb", {"kind": "files", "layer": "project", "files": ["notes/a.md"], "indexing": True})
+    result = run_cli(["kb", "add", str(a), str(b), "--subdir", "notes", "--overwrite", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(add, -2) == {
+        "path": str(a.resolve()),
+        "scope": "project",
+        "workspace": server.ws,
+        "subdir": "notes",
+        "overwrite": True,
+    }
+    assert body(add)["path"] == str(b.resolve())
+    scope = t("cli.layer.project", lang)
+    assert t("cli.kb.added_files", lang, count=1, path=str(a.resolve()), scope=scope) in result.output
+    assert t("cli.kb.index_note", lang) in result.output
+    as_json = run_cli(["--json", "kb", "add", str(a), str(b)])
+    assert as_json.exit_code == 0 and len(json.loads(as_json.stdout)["items"]) == 2
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_kb_status(server: FakeServer, lang: str) -> None:
+    status = server.json(
+        "GET",
+        "/kb/status",
+        {
+            "workspace": server.ws,
+            "layers": [
+                {"layer": "project", "label": "Project", "exists": True, "docs": 3, "chunks": 12, "failed": 0,
+                 "hidden_text": 1, "needs_rebuild": False, "reasons": []},
+                {"layer": "user", "label": "User", "exists": True, "docs": 1, "chunks": 2, "failed": 1,
+                 "hidden_text": 0, "needs_rebuild": True, "reasons": ["embedder"]},
+            ],
+            "embedder": {"state": "unusable", "model": "openai:text-embedding-3-small", "reason": "local_only"},
+            "reranker": {"state": "unset", "model": None, "reason": None},
+            "watch": True,
+            "refreshing": False,
+            "stale": ["project"],
+            "last_refresh_at": 1764800000.0,
+            "last_error": None,
+            "last_report": {"problems": [{"code": "hidden_text_removed", "message": "Hidden text removed."}]},
+        },
+    )  # fmt: skip
+    result = run_cli(["kb", "status", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert status.calls.last.request.url.params["workspace"] == server.ws
+    assert status.calls.last.request.url.params["locale"] == lang
+    output = " ".join(result.output.split())
+    assert "openai:text-embedding-3-small" in output
+    assert t("cli.kb.reason.local_only", lang) in output and t("cli.kb.state.unset", lang) in output
+    assert t("cli.kb.index.rebuild", lang, reasons="embedder") in output
+    assert "Hidden text removed." in output
+    assert t("cli.kb.status.stale", lang, layers=t("cli.layer.project", lang)) in output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_kb_refresh(server: FakeServer, lang: str) -> None:
+    refresh = server.json("POST", "/kb/refresh", {"started": True})
+    result = run_cli(["kb", "refresh", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(refresh) == {"workspace": server.ws, "rebuild": False, "wait": False, "locale": lang}
+    assert t("cli.kb.refresh_started", lang) in " ".join(result.output.split())
+
+    server.json("POST", "/kb/refresh", {"changed": True, "summary": "2 added", "problems": []})
+    result = run_cli(["kb", "refresh", "--rebuild", "--wait", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(refresh)["rebuild"] is True and body(refresh)["wait"] is True
+    assert t("cli.kb.refreshed", lang, summary="2 added") in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 def test_skill_add_and_list(server: FakeServer, tmp_path: Path, lang: str) -> None:
     folder = tmp_path / "lit-review"
     folder.mkdir()

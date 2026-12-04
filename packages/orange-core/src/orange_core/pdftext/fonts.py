@@ -1,6 +1,6 @@
-"""The text of Type 0 (CID-keyed) PDF fonts that pypdf cannot decode by itself — shared by the review
-stage's visible text (:mod:`orange_core.papers.visible`) and knowledge-base ingestion
-(:mod:`orange_core.kb.ingest`); ``docs/dev/WRITING.md`` part 3 §2.
+"""The text of Type 0 (CID-keyed) PDF fonts that pypdf cannot decode by itself — used by the visible
+text of a PDF (:mod:`orange_core.pdftext.visible`), which serves the review stage and knowledge-base
+ingestion (:mod:`orange_core.kb.ingest`); ``docs/dev/WRITING.md`` part 3 §2.
 
 **CID-keyed fonts without ``/ToUnicode``** (XeLaTeX + ctex with the Fandol fonts writes Adobe-GB1-5
 fonts with ``Identity-H`` and no ``/ToUnicode``): readers find their text through the character

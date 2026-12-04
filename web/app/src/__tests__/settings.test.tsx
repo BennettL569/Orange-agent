@@ -153,3 +153,21 @@ describe('language', () => {
     expect(requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/)[0]?.body).toEqual({ locale: { ui_locale: 'zh-CN' } });
   });
 });
+
+describe('model routing: embedding and reranking roles', () => {
+  it('lists only the models of the kind a role takes', async () => {
+    renderApp(wsPath('/settings'));
+    const options = (select: HTMLElement) =>
+      Array.from((select as HTMLSelectElement).options)
+        .map((o) => o.value)
+        .filter(Boolean);
+    expect(options(await screen.findByLabelText('Model for Embedder'))).toEqual(['local:bge-m3']);
+    expect(options(screen.getByLabelText('Model for Reranker'))).toEqual(['local:bge-reranker-v2-m3']);
+    const chat = options(screen.getByLabelText('Model for Explorer'));
+    expect(chat).toContain('local:qwen3-8b');
+    expect(chat).not.toContain('local:bge-m3');
+    expect(chat).not.toContain('local:bge-reranker-v2-m3');
+    expect(screen.getByTestId('route-hint-embedder').textContent).toMatch(/only embedding models are listed/);
+    expect(screen.queryByTestId('route-hint-explorer')).toBeNull();
+  });
+});

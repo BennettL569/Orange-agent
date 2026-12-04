@@ -56,9 +56,12 @@ content/             prompts, skills, kb-venues (venue profiles), catalog (model
 Enforced by import-linter (`uv run lint-imports`, contracts in root `pyproject.toml`). Inside
 orange-core, `orange_core.pdftext` (reading PDF text with pypdf where pypdf alone gets it wrong: Type 0
 fonts without `/ToUnicode` decoded through Adobe's character collections, U+FFFD and a report for the
-rest, the tables as package data) is shared by knowledge-base ingestion (`orange_core.kb.ingest`) and the
-review stage's visible text (`orange_core.papers.visible`); it imports neither, and `orange_core.kb` never
-imports `orange_core.papers` (which imports kb), both as contracts.
+rest, the tables as package data) also holds the visible text of a PDF (`orange_core.pdftext.visible`:
+hidden text — white, tiny, clipped, off-page, invisible render mode — dropped and reported). Both
+knowledge-base ingestion (`orange_core.kb.ingest`) and the review stage read PDFs through it
+(`orange_core.papers.visible` re-exports it for the review stage); it imports neither, and `orange_core.kb`
+never imports `orange_core.papers` (which imports kb), both as contracts. How the knowledge base is wired
+into the services, indexed in the background and searched: `docs/dev/KNOWLEDGE.md`.
 `content/` is located at runtime by `orange_core.resources.content_root()` (`ORANGE_CONTENT_ROOT`
 override → installed wheel `orange_core/_content` → repo checkout `content/`).
 
@@ -156,6 +159,10 @@ module; it is the source of truth). Key rules:
   decorator around any runtime — runtimes themselves don't know about budgets.
 * Role → model resolution happens **before** the call (`orange_core.models.routing`); the
   runtime receives concrete `ModelRef`s and resolves credentials through `ProviderResolver`.
+* `orange_core.agent_context.AgentContextRuntime` (inside `MeteredRuntime`, built by `build_services`) adds
+  the project briefing (`ORANGE.md`, else `AGENTS.md`, plus `~/.orange/memory/`) and the skills of the
+  call's stage to `AgentCall.instructions`, quoted as data; not for `review_external` (someone else's
+  manuscript). Details in `docs/dev/KNOWLEDGE.md` §5.
 
 ## 6. Durable jobs contract (`orange_core/jobs.py`)
 
@@ -261,8 +268,9 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
 | GET `/workspaces/{ws}/budget/report?job=&since=` | cost baseline (M0 P1-4): P50 / P90 of tokens, cost and literature requests (per service) per point, per point all in, per verification and per stage; median verification cost vs `[budget] verify_cost_target` (`docs/dev/COST-BASELINE.md`) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
-| POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
-| GET `/models`, GET/PUT `/models/routing` | catalog; routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
+| POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts); the instructions carry the project briefing and the names of the conversation's attached files, and its knowledge tools also search those files (`threadId`) |
+| GET/POST/DELETE `/workspaces/{ws}/chat/{thread}/attachments`, DELETE `…/attachments/{name}` | files attached to one conversation (the `session` knowledge layer): list with `limits` / add `{name, content_base64}` or `{path}` (`overwrite?`; 422 `kb.session_attachment_rejected` with `details.reason` `unsupported`, `too_large`, `too_many`, `exists`, …) / remove one / drop them all (the web does this on "New conversation"); `thread` must match `[A-Za-z0-9][A-Za-z0-9_-]{0,127}` |
+| GET `/models`, GET/PUT `/models/routing` | catalog (each model with its catalog `type`); routing per scope `app|project` (`roles` with their `kind`: `chat`, `embedding`, `reranking`, `none`; `fallbacks`, `panels`); a catalog model of the wrong kind for a role → 422 `models.kind_mismatch` (models the catalog does not know are accepted); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
@@ -276,7 +284,9 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `…/papers/{pid}/build/log`, GET `…/papers/{pid}/sections`, GET `…/papers/{pid}/sections/{name}`, GET `…/papers/{pid}/ai-use` | read-only views for the web paper page: the end of `build/main.log` of the last build (`log: null` when TeX did not run); the section files; one section's LaTeX source (not a section of the paper, or a link → 422 `papers.section_invalid`); the AI-use ledger with the statement the next build typesets (`docs/dev/WRITING.md` §9) |
 | POST `…/papers/{pid}/write`, GET/POST/PUT `…/papers/{pid}/outline`, GET `…/papers/{pid}/references`, POST `…/papers/{pid}/references/{rid}/{accept,dismiss}` | start the `write` job `{sections?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.ai_text_prohibited`, `papers.writing_running`); the outline `{markdown, outline, status, question_id, sha256}` / confirm or revise it `{action, note?}` (answers the job's blocking question) / the user's own edit `{markdown, sha256}` before it is confirmed (stale `sha256` → 409 `conflict`, confirmed → 409 `papers.outline_not_pending`); proposed references (verified candidates) / accept one into the library `{candidate}` or dismiss it (`docs/dev/WRITING.md` part 2) |
 | POST `…/papers/{pid}/review`, GET `…/papers/{pid}/reviews`, GET `…/papers/{pid}/reviews/{round\|latest}`, POST `…/papers/{pid}/review/accept`, POST `…/papers:review-external` | start the `review` job `{rounds?, revise?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.review_running`); the pre-submission self-check rounds / one round with its Markdown and response; accept the latest round's open blockers or waive the self-check `{reason, items?}`; review someone else's manuscript `{path, out?, confirm_remote?}` (409 `papers.external_review_remote` unless every reviewer is local or the run is confirmed; results only under `~/.orange/reviews/external/` or `out`) (`docs/dev/WRITING.md` part 3) |
-| GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
+| GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer; POST `/kb` `{path, scope, workspace?, kind: auto\|pack\|files, subdir?, overwrite?, replace?}` adds a pack or Markdown / text / PDF files and folders, indexed in the background when a workspace is given (`indexing: true`) |
+| GET `/kb/status?workspace=&locale=` | index health per layer (files, passages, failures, hidden text, rebuild reasons), the embedder / reranker wiring (`state`: `unset`, `ready`, `pending`, `unusable` with a `reason`), `watch`, the running / last background refresh |
+| POST `/kb/refresh` | `{workspace?, rebuild?, wait?, locale?}`: index changed files now (`rebuild`: from scratch); `wait` returns the report, else 202 while it runs in the background (behind a refresh already running) |
 | GET `/doctor` | health checks |
 
 Route ownership: `routes/jobs.py` serves every endpoint that starts or controls a job, including

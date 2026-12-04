@@ -2,9 +2,15 @@
 
 Layers (nearest first) and their source folders:
 
+* ``session`` (L4) — files attached to one chat conversation (:mod:`orange_core.kb.session`; only in the
+  view :meth:`KnowledgeBase.with_session` returns; no events, not in ``kb.lock.json``)
 * ``project`` (L3) — ``<workspace>/knowledge`` (only when the knowledge base has a workspace)
 * ``user`` (L2)    — ``~/.orange/knowledge``
 * ``builtin`` (L0) — ``content/kb`` shipped with Orange (none in build v0.1; read-only)
+
+Index folders: the project layer's under the workspace cache (``.orange-cache/index/kb``); the user and
+builtin layers' under ``~/.orange/cache/index/kb/<embedder>/`` — one folder per embedder
+(``keyword`` without one), so workspaces with different embedders never rebuild each other's index.
 
 A layer folder holds *knowledge packs* (any folder containing ``kbpack.toml``; a file belongs to the
 nearest enclosing pack) and loose Markdown / text / PDF files. Hidden files and folders are ignored.
@@ -16,7 +22,16 @@ nearest enclosing pack) and loose Markdown / text / PDF files. Hidden files and 
   built with another embedder / chunker.
 * :meth:`KnowledgeBase.search` queries every layer and merges the rank-based scores, multiplying them by
   :data:`LAYER_BOOST` so the nearest layer wins close calls; identical passages found in several
-  layers are returned once (nearest copy).
+  layers are returned once (nearest copy). With a ``reranker`` (the ``reranker`` role) the best
+  :data:`RERANK_CANDIDATES` fused hits are reordered by it (plan §D8: BM25 + vectors + RRF + rerank);
+  a reranker failure keeps the fused order.
+* :meth:`KnowledgeBase.grep` finds passages that contain a phrase literally (the "ripgrep" half of
+  §D8), in the indexed — visible — text.
+* :meth:`KnowledgeBase.refresh_if_needed` re-indexes only when a layer folder changed (a stat-only
+  fingerprint: paths, sizes, modification times — no new dependency, no file-system watcher). It is
+  single-flight: concurrent callers share one refresh. The server polls it for every open workspace
+  (``orange_server.knowledge``); with ``auto_refresh=True`` search and grep call it first (waiting at
+  most :data:`AUTO_REFRESH_WAIT_S` seconds, then searching the index as it is).
 
 With a workspace, mutations are recorded as ``kb.*`` events (:mod:`orange_core.kb.events`) and
 ``.orange/kb.lock.json`` (:mod:`orange_core.kb.lock`) is kept up to date. A read-only workspace
@@ -40,16 +55,20 @@ lock run in worker threads.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 import shutil
 import tempfile
 import time
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -102,15 +121,19 @@ from orange_core.kb.retriever import (
     SourceFile,
     SyncReport,
 )
+from orange_core.kb.session import session_files_dir, session_index_dir, touch_session, validate_session_id
 from orange_core.paths import home_paths
-from orange_core.runtime_api import Embedder
+from orange_core.runtime_api import Embedder, Reranker
 
 if TYPE_CHECKING:
     from orange_core.workspace import Workspace
 
 __all__ = [
+    "AUTO_REFRESH_WAIT_S",
     "LAYER_BOOST",
     "MAX_SOURCE_BYTES",
+    "RERANK_CANDIDATES",
+    "RERANK_MAX_CHARS",
     "KnowledgeBase",
     "RefreshReport",
     "builtin_kb_root",
@@ -122,7 +145,20 @@ log = logging.getLogger(__name__)
 
 #: Multiplier applied to each layer's RRF scores when layers are merged (nearest layer boosted).
 #: With RRF's k=60, a project hit at rank ≤ 3 outranks a user hit at rank 1.
-LAYER_BOOST: dict[KbLayer, float] = {KbLayer.PROJECT: 1.10, KbLayer.USER: 1.05, KbLayer.BUILTIN: 1.0}
+LAYER_BOOST: dict[KbLayer, float] = {
+    KbLayer.SESSION: 1.15,
+    KbLayer.PROJECT: 1.10,
+    KbLayer.USER: 1.05,
+    KbLayer.BUILTIN: 1.0,
+}
+#: With a reranker, at least this many fused hits (and at least ``2 × k``) are reordered by it.
+RERANK_CANDIDATES = 20
+#: Characters of a passage sent to the reranker.
+RERANK_MAX_CHARS = 4000
+#: ``auto_refresh``: how long a search waits for a pending refresh before using the index as it is.
+AUTO_REFRESH_WAIT_S = 15.0
+#: Session views kept per knowledge base (:meth:`KnowledgeBase.with_session`).
+_SESSION_VIEWS = 32
 #: Source files larger than this are not indexed (reported as a problem).
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
 _RACY_SECONDS = 3.0
@@ -201,6 +237,7 @@ class RefreshReport(BaseModel):
             *self.problems,
             *(p for r in self.layers for p in r.failed.values()),
             *(p for r in self.layers for p in r.partly_unreadable.values()),
+            *(p for r in self.layers for p in r.hidden_text.values()),
         ]
 
     def localized_problems(self, locale: str | None = None) -> list[str]:
@@ -218,9 +255,15 @@ class KnowledgeBase:
     """Layered knowledge base for one workspace (or none: user + builtin layers only).
 
     ``embedder`` (an :class:`~orange_core.runtime_api.Embedder`) enables hybrid BM25 + vector search;
-    its ``model_id`` is stored with every index and in ``kb.lock.json``. ``fts_backend`` and
+    its ``model_id`` is stored with every index and in ``kb.lock.json``. ``reranker`` (a
+    :class:`~orange_core.runtime_api.Reranker`) reorders the fused hits. ``fts_backend`` and
     ``chunking`` are passed to each layer's :class:`~orange_core.kb.retriever.LanceRetriever`.
     ``builtin_root`` overrides ``content/kb`` (tests). ``actor`` is recorded on events.
+    ``auto_refresh``: search and grep first bring changed layers up to date
+    (:meth:`refresh_if_needed`). ``on_embedder_missing``: what a refresh does with an index that has
+    vectors while this knowledge base has no embedder — ``"skip"`` it (an ``embedder_missing``
+    problem; the embedder is configured but not usable right now) or ``"rebuild"`` it keyword-only
+    (the user removed the embedder on purpose).
     """
 
     def __init__(
@@ -228,19 +271,35 @@ class KnowledgeBase:
         workspace: Workspace | None = None,
         *,
         embedder: Embedder | None = None,
+        reranker: Reranker | None = None,
         fts_backend: FtsBackend = "auto",
         chunking: ChunkingOptions | None = None,
         builtin_root: Path | None = None,
         actor: Actor | None = None,
+        auto_refresh: bool = False,
+        on_embedder_missing: Literal["skip", "rebuild"] = "skip",
     ) -> None:
         self.workspace = workspace
         self.embedder = embedder
+        self.reranker = reranker
         self.fts_backend: FtsBackend = fts_backend
         self.chunking = chunking or ChunkingOptions()
         self._builtin_root = builtin_root
         self.actor = actor or Actor.system("kb")
+        self.auto_refresh = auto_refresh
+        self.on_embedder_missing: Literal["skip", "rebuild"] = on_embedder_missing
         self._retrievers: dict[KbLayer, LanceRetriever] = {}
         self._hash_cache: dict[tuple[str, int, int], str] = {}
+        self._parent: KnowledgeBase | None = None
+        self._session_id: str | None = None
+        self._sessions: OrderedDict[str, KnowledgeBase] = OrderedDict()
+        self._fingerprints: dict[KbLayer, str] = {}
+        self._refresh_task: asyncio.Task[RefreshReport | None] | None = None
+        self._refresh_loop: asyncio.AbstractEventLoop | None = None
+        #: The last background refresh (:meth:`refresh_if_needed`): report, finish time, error.
+        self.last_report: RefreshReport | None = None
+        self.last_refresh_at: float | None = None
+        self.last_error: str | None = None
 
     def __repr__(self) -> str:
         ws = self.workspace.root if self.workspace is not None else None
@@ -251,9 +310,24 @@ class KnowledgeBase:
         """Layers available to this knowledge base, nearest first."""
         return [layer for layer in KB_LAYERS_NEAREST_FIRST if self.layer_root(layer) is not None]
 
+    def _own_layers(self) -> list[KbLayer]:
+        """The layers this instance indexes itself (a session view: only its session layer)."""
+        if self._parent is not None:
+            return [KbLayer.SESSION]
+        return [layer for layer in self.layers() if layer is not KbLayer.SESSION]
+
+    @property
+    def session_id(self) -> str | None:
+        """The chat session of a :meth:`with_session` view (``None`` otherwise)."""
+        return self._session_id
+
     def layer_root(self, layer: KbLayer | str) -> Path | None:
         """Source folder of ``layer`` (may not exist yet); ``None`` when the layer is unavailable."""
         layer = KbLayer(layer)
+        if layer is KbLayer.SESSION:
+            if self.workspace is None or self._session_id is None:
+                return None
+            return session_files_dir(self.workspace, self._session_id)
         if layer is KbLayer.PROJECT:
             return self.workspace.paths.knowledge if self.workspace is not None else None
         if layer is KbLayer.USER:
@@ -261,17 +335,67 @@ class KnowledgeBase:
         return self._builtin_root if self._builtin_root is not None else builtin_kb_root()
 
     def index_dir(self, layer: KbLayer | str) -> Path:
-        """LanceDB directory holding ``layer``'s table (project: workspace cache; others: Orange home)."""
+        """LanceDB directory holding ``layer``'s table (project: workspace cache; session: the session
+        folder; user / builtin: Orange home, one folder per embedder — :meth:`embedder_slug`)."""
         layer = KbLayer(layer)
+        if layer is KbLayer.SESSION:
+            if self.workspace is None or self._session_id is None:
+                raise KbNoWorkspace("the session layer needs a workspace and a session")
+            return session_index_dir(self.workspace, self._session_id)
         if layer is KbLayer.PROJECT:
             if self.workspace is None:
                 raise KbNoWorkspace("the project layer needs a workspace")
             return self.workspace.paths.index / "kb"
-        return home_paths().cache / "index" / "kb"
+        return home_paths().cache / "index" / "kb" / self.embedder_slug()
+
+    def embedder_slug(self) -> str:
+        """Folder name for the shared (user / builtin) indexes of this embedder: ``keyword`` without
+        one, else a readable part of its ``model_id`` and a hash of it."""
+        if self.embedder is None:
+            return "keyword"
+        model_id = str(self.embedder.model_id)
+        readable = re.sub(r"[^A-Za-z0-9._-]+", "-", model_id).strip("-.")[:40] or "embedder"
+        return f"{readable}-{hashlib.sha256(model_id.encode('utf-8')).hexdigest()[:8]}"
+
+    def with_session(self, session_id: str) -> KnowledgeBase:
+        """A view of this knowledge base with the ``session`` layer (L4) of chat session ``session_id``
+        added (files attached to that conversation, :mod:`orange_core.kb.session`). The other layers
+        are shared with this instance (same retrievers, same refreshes). Needs a workspace."""
+        root = self._parent or self
+        if root.workspace is None:
+            raise KbNoWorkspace("the session layer needs a workspace")
+        validate_session_id(session_id)
+        view = root._sessions.get(session_id)
+        if view is not None:
+            root._sessions.move_to_end(session_id)
+            return view
+        view = KnowledgeBase(
+            root.workspace,
+            embedder=root.embedder,
+            reranker=root.reranker,
+            fts_backend=root.fts_backend,
+            chunking=root.chunking,
+            builtin_root=root._builtin_root,
+            actor=root.actor,
+            auto_refresh=root.auto_refresh,
+            on_embedder_missing="rebuild",  # a session index is temporary: never keep stale vectors
+        )
+        view._parent = root
+        view._session_id = session_id
+        root._sessions[session_id] = view
+        while len(root._sessions) > _SESSION_VIEWS:
+            root._sessions.popitem(last=False)
+        return view
+
+    def forget_session(self, session_id: str) -> None:
+        """Drop the cached view of a session (after its files were deleted)."""
+        (self._parent or self)._sessions.pop(session_id, None)
 
     def retriever(self, layer: KbLayer | str) -> LanceRetriever:
-        """The (cached) per-layer retriever."""
+        """The (cached) per-layer retriever (a session view shares its parent's for the other layers)."""
         layer = KbLayer(layer)
+        if self._parent is not None and layer is not KbLayer.SESSION:
+            return self._parent.retriever(layer)
         retriever = self._retrievers.get(layer)
         if retriever is None:
             root = self.layer_root(layer)
@@ -437,6 +561,8 @@ class KnowledgeBase:
         """
         packs: list[PackInfo] = []
         for layer in self.layers():
+            if layer is KbLayer.SESSION:
+                continue  # attachments are loose files, never packs (and never locked)
             for pack in self._scan_packs(layer):
                 if with_hash:
                     pack.content_sha256 = self._pack_hash_or_none(pack)
@@ -595,18 +721,20 @@ class KnowledgeBase:
         rebuild: bool = False,
         actor: Actor | None = None,
     ) -> RefreshReport:
-        """Bring the indexes of ``layers`` (default: all available) up to date with their folders.
+        """Bring the indexes of ``layers`` (default: all this instance indexes — a session view: its
+        session layer) up to date with their folders.
 
         Unchanged files (same SHA-256) are skipped; an index built with another embedder or chunker
         is rebuilt (``rebuild=True`` forces it). A layer whose index has vectors while this knowledge
         base has no embedder is **skipped** with an ``embedder_missing`` problem (``rebuild=True``
-        rebuilds it keyword-only). Writes ``kb.indexed`` for every layer that changed and refreshes
-        ``kb.lock.json`` when a workspace is present (a lock failure is a problem, not an error).
+        or ``on_embedder_missing="rebuild"`` rebuilds it keyword-only). Writes ``kb.indexed`` for
+        every layer that changed (never for the session layer) and refreshes ``kb.lock.json`` when a
+        workspace is present (a lock failure is a problem, not an error).
         """
-        wanted = {KbLayer(layer) for layer in layers} if layers is not None else None
+        wanted = {KbLayer(layer) for layer in layers} if layers is not None else set(self._own_layers())
         report = RefreshReport()
         for layer in self.layers():
-            if wanted is not None and layer not in wanted:
+            if layer not in wanted:
                 continue
             scan = await asyncio.to_thread(self._scan, layer)
             report.problems.extend(scan.problems)
@@ -615,7 +743,13 @@ class KnowledgeBase:
             if not scan.sources and meta is None:
                 continue  # nothing to index and no index to clean up
             try:
-                result = await retriever.sync(scan.sources, rebuild=rebuild)
+                try:
+                    result = await retriever.sync(scan.sources, rebuild=rebuild)
+                except KbEmbedderMissing:
+                    if self.on_embedder_missing != "rebuild":
+                        raise
+                    log.info("rebuilding the %s knowledge index without vectors", layer.value)
+                    result = await retriever.sync(scan.sources, rebuild=True)
             except KbEmbedderMissing as exc:
                 log.warning("not refreshing the %s knowledge index: %s", layer.value, exc.message)
                 report.problems.append(
@@ -628,7 +762,7 @@ class KnowledgeBase:
                 )
                 continue
             report.layers.append(result)
-            if result.changed:
+            if result.changed and layer is not KbLayer.SESSION:
                 self._commit(
                     NewEvent(
                         type=KB_INDEXED,
@@ -650,8 +784,146 @@ class KnowledgeBase:
                         },
                     )
                 )
-        report.lock_written = await asyncio.to_thread(self._maybe_write_lock, report.problems)
+        if any(layer is not KbLayer.SESSION for layer in wanted):
+            report.lock_written = await asyncio.to_thread(self._maybe_write_lock, report.problems)
         return report
+
+    # --- refresh on change --------------------------------------------------------------------
+    def _fingerprint(self, layer: KbLayer) -> tuple[str, float]:
+        """Stat-only fingerprint of a layer folder (relpaths, sizes, modification times of the files
+        a refresh would look at) and the newest modification time."""
+        root = self.layer_root(layer)
+        if root is None or not root.is_dir():
+            return "", 0.0
+        digest = hashlib.sha256()
+        newest = 0.0
+        for rel, path in iter_tree(root):
+            if path.name != MANIFEST_FILE and media_type_for(path) is None:
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            digest.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8", "surrogatepass"))
+            newest = max(newest, st.st_mtime)
+        return digest.hexdigest(), newest
+
+    def _stale(self, settle_s: float = 0.0) -> dict[KbLayer, str]:
+        """Own layers whose folder changed since their last refresh → their fingerprint now. With
+        ``settle_s``, a layer with a file modified less than ``settle_s`` seconds ago waits (a copy may
+        still be running)."""
+        out: dict[KbLayer, str] = {}
+        now = time.time()
+        for layer in self._own_layers():
+            fingerprint, newest = self._fingerprint(layer)
+            if self._fingerprints.get(layer) == fingerprint:
+                continue
+            if settle_s > 0 and now - newest < settle_s:
+                continue
+            out[layer] = fingerprint
+        return out
+
+    def stale_layers(self) -> list[KbLayer]:
+        """Layers this instance indexes whose folder changed since their last refresh (all of them
+        before the first one)."""
+        return list(self._stale())
+
+    @property
+    def refreshing(self) -> bool:
+        """A background refresh (:meth:`refresh_if_needed`) is running."""
+        task = self._refresh_task
+        return task is not None and not task.done()
+
+    async def _run_refresh(
+        self,
+        stale: dict[KbLayer, str],
+        *,
+        rebuild: bool = False,
+        actor: Actor | None = None,
+        after: asyncio.Task[RefreshReport | None] | None = None,
+    ) -> RefreshReport | None:
+        """The body of the single-flight refresh task. Failures are recorded (:attr:`last_error`) and
+        raised to whoever awaits the task (:meth:`refresh_now`); :meth:`refresh_if_needed` swallows them."""
+        if after is not None and not after.done():
+            with contextlib.suppress(Exception):
+                await asyncio.shield(after)  # one refresh at a time per knowledge base
+        try:
+            report = await self.refresh(list(stale), rebuild=rebuild, actor=actor)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the next poll retries (the fingerprints are not recorded)
+            log.warning("knowledge base refresh failed: %s", exc)
+            self.last_error = str(getattr(exc, "message", None) or exc)[:500]
+            raise
+        self._fingerprints.update(stale)
+        self.last_report = report
+        self.last_refresh_at = time.time()
+        self.last_error = None
+        return report
+
+    def _start(
+        self, loop: asyncio.AbstractEventLoop, stale: dict[KbLayer, str], **kwargs: Any
+    ) -> asyncio.Task[RefreshReport | None]:
+        previous = self._refresh_task if self._refresh_loop is loop else None
+        task = loop.create_task(
+            self._run_refresh(stale, after=previous, **kwargs), name="orange-kb-refresh"
+        )
+        # a refresh nobody waits for must not log "exception was never retrieved"
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        self._refresh_task = task
+        self._refresh_loop = loop
+        return task
+
+    async def refresh_now(
+        self, *, rebuild: bool = False, wait_s: float | None = None, actor: Actor | None = None
+    ) -> RefreshReport | None:
+        """Refresh every layer this instance indexes now (``rebuild``: from scratch), in the same
+        single-flight slot as :meth:`refresh_if_needed` (it starts after a running refresh). ``wait_s``
+        as there; when waited for until the end, a failure is raised."""
+        loop = asyncio.get_running_loop()
+        if self._parent is not None:
+            await self._parent.refresh_if_needed(wait_s=wait_s)
+        stale = {layer: (await asyncio.to_thread(self._fingerprint, layer))[0] for layer in self._own_layers()}
+        task = self._start(loop, stale, rebuild=rebuild, actor=actor)
+        if wait_s is None:
+            return await asyncio.shield(task)
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, wait_s)) if wait_s > 0 else (set(), set())
+        if task in done and not task.cancelled() and task.exception() is None:
+            return task.result()
+        return None
+
+    async def refresh_if_needed(
+        self, *, wait_s: float | None = None, settle_s: float = 0.0
+    ) -> RefreshReport | None:
+        """Refresh the layers whose folder changed (:meth:`stale_layers`), sharing one refresh between
+        concurrent callers. ``wait_s``: wait at most that long (``None``: until done; ``0``: start it
+        and return). Returns the report of the refresh waited for, ``None`` when nothing changed, the
+        wait ran out or the refresh failed (logged; never raises except on cancellation — the refresh
+        itself is shielded from it). A session view first refreshes its parent."""
+        loop = asyncio.get_running_loop()
+        deadline = None if wait_s is None else loop.time() + max(0.0, wait_s)
+        try:
+            if self._parent is not None:
+                await self._parent.refresh_if_needed(wait_s=wait_s, settle_s=settle_s)
+            task = self._refresh_task
+            if task is None or task.done() or self._refresh_loop is not loop:
+                stale = await asyncio.to_thread(self._stale, settle_s)
+                if not stale:
+                    return None
+                task = self._refresh_task
+                if task is None or task.done() or self._refresh_loop is not loop:
+                    task = self._start(loop, stale)
+            if deadline is None:
+                return await asyncio.shield(task)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return None
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            return task.result() if task in done else None
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # the failure is logged and kept in last_error by _run_refresh
+            return None
 
     def status(self) -> list[IndexStatus]:
         """Index status of every available layer (nearest first)."""
@@ -662,24 +934,86 @@ class KnowledgeBase:
         return any(s.needs_rebuild for s in self.status())
 
     # --- search -------------------------------------------------------------------------------
+    async def _before_read(self) -> None:
+        if self.auto_refresh:
+            await self.refresh_if_needed(wait_s=AUTO_REFRESH_WAIT_S)
+        if self._session_id is not None and self.workspace is not None:
+            await asyncio.to_thread(touch_session, self.workspace, self._session_id)
+
     async def search(self, query: str, k: int = 8, filters: SearchFilters | None = None) -> list[Hit]:
         """Search every available layer (or ``filters.layers``) and merge: score × :data:`LAYER_BOOST`,
-        identical passages kept once (nearest layer), best first."""
+        identical passages kept once (nearest layer), best first; then the reranker, if any."""
         if k <= 0 or not query.strip():
             return []
+        await self._before_read()
+        per_layer = max(2 * k, RERANK_CANDIDATES) if self.reranker is not None else k
         order = {layer: i for i, layer in enumerate(KB_LAYERS_NEAREST_FIRST)}
         merged: dict[str, Hit] = {}
         for layer in self.layers():
             if filters is not None and filters.layers is not None and layer not in filters.layers:
                 continue
-            for hit in await self.retriever(layer).search(query, k, filters):
+            for hit in await self.retriever(layer).search(query, per_layer, filters):
                 boosted = hit.model_copy(update={"score": hit.score * LAYER_BOOST[layer]})
                 key = hashlib.sha256(" ".join(hit.text.split()).encode("utf-8")).hexdigest()
                 current = merged.get(key)
                 if current is None or (boosted.score, -order[layer]) > (current.score, -order[current.layer]):
                     merged[key] = boosted
         ranked = sorted(merged.values(), key=lambda h: (-h.score, order[h.layer], h.chunk_id))
+        if self.reranker is not None and ranked:
+            ranked = await self._rerank(query, ranked[:per_layer])
         return ranked[:k]
+
+    async def _rerank(self, query: str, hits: list[Hit]) -> list[Hit]:
+        """``hits`` reordered by the reranker (stable for ties); the fused order when it fails."""
+        assert self.reranker is not None
+        try:
+            scores = [
+                float(x) for x in await self.reranker.rerank(query, [h.text[:RERANK_MAX_CHARS] for h in hits])
+            ]
+            if len(scores) != len(hits):
+                raise ValueError(f"{len(scores)} scores for {len(hits)} passages")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # a failing reranker must never break search
+            log.warning("reranker unavailable (%s); keeping the fused order", exc)
+            return hits
+        safe = [x if math.isfinite(x) else -math.inf for x in scores]
+        order = sorted(range(len(hits)), key=lambda i: (-safe[i], i))
+        return [
+            hits[i].model_copy(
+                update={
+                    "rerank_score": scores[i] if math.isfinite(scores[i]) else None,
+                    "matched_by": [*hits[i].matched_by, "rerank"],
+                }
+            )
+            for i in order
+        ]
+
+    async def grep(
+        self,
+        text: str,
+        *,
+        case_sensitive: bool = False,
+        limit: int = 20,
+        filters: SearchFilters | None = None,
+    ) -> list[Hit]:
+        """Passages that contain ``text`` literally (whitespace-insensitive, no regular expressions),
+        nearest layer first, then by file and position (:meth:`LanceRetriever.grep`)."""
+        if limit <= 0 or not text.strip():
+            return []
+        await self._before_read()
+        out: list[Hit] = []
+        for layer in self.layers():
+            if filters is not None and filters.layers is not None and layer not in filters.layers:
+                continue
+            out.extend(
+                await self.retriever(layer).grep(
+                    text, case_sensitive=case_sensitive, limit=limit - len(out), filters=filters
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out[:limit]
 
     # --- lock & events ------------------------------------------------------------------------
     def lock(self, problems: list[KbProblem] | None = None) -> KbLock:

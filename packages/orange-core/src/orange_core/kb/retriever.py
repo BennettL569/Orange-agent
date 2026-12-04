@@ -89,7 +89,16 @@ from orange_core.kb.bm25 import BM25Index
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.files import atomic_write_text
 from orange_core.kb.ingest import PDF_TEXT_VERSION, ChunkingOptions, ingest_file, pdf_text_changed
-from orange_core.kb.model import INGEST_REASONS, Chunk, Hit, KbLayer, KbProblem, KbProblemCode, MediaType
+from orange_core.kb.model import (
+    INGEST_REASONS,
+    Chunk,
+    HiddenTextSummary,
+    Hit,
+    KbLayer,
+    KbProblem,
+    KbProblemCode,
+    MediaType,
+)
 from orange_core.pdftext.fonts import UndecodableFont
 from orange_core.runtime_api import Embedder
 
@@ -198,6 +207,8 @@ class IndexedDoc(BaseModel):
     pdf_text: str | None = None
     """The :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` a PDF was read with (``None``: before
     versions were recorded, or not a PDF)."""
+    hidden: HiddenTextSummary | None = None
+    """A PDF indexed without text a reader cannot see: what was removed (counts and pages only)."""
 
 
 class IndexMeta(BaseModel):
@@ -229,6 +240,8 @@ class IndexStatus(BaseModel):
     failed: int = 0
     partly_unreadable: int = 0
     """Indexed PDFs whose text is incomplete (glyphs that could not be decoded)."""
+    hidden_text: int = 0
+    """Indexed PDFs from which text a reader cannot see was removed (figure trims not counted)."""
     fts_backend: str | None = None
     embedder_model_id: str | None = None
     embedder_missing: bool = False
@@ -254,6 +267,9 @@ class SyncReport(BaseModel):
     partly_unreadable: dict[str, KbProblem] = Field(default_factory=dict)
     """Files ingested in this sync whose text is incomplete: relpath → :class:`KbProblem`
     (``partly_unreadable``: PDF glyphs that could not be decoded, indexed as U+FFFD)."""
+    hidden_text: dict[str, KbProblem] = Field(default_factory=dict)
+    """PDFs ingested in this sync without text a reader cannot see: relpath → :class:`KbProblem`
+    (``hidden_text_removed``; a possible prompt injection, plan §5.17 item 7)."""
     docs: int = 0
     chunks: int = 0
     rebuilt: bool = False
@@ -264,6 +280,10 @@ class SyncReport(BaseModel):
     @property
     def changed(self) -> bool:
         return bool(self.added or self.updated or self.removed or self.rebuilt)
+
+
+#: Characters of context on each side of an exact match (:meth:`LanceRetriever.grep`).
+GREP_CONTEXT = 150
 
 
 # --- fusion -----------------------------------------------------------------------------------
@@ -442,6 +462,11 @@ class LanceRetriever:
             chunks=sum(d.chunks for d in meta.docs.values()),
             failed=sum(1 for d in meta.docs.values() if d.error is not None),
             partly_unreadable=sum(1 for d in meta.docs.values() if d.error is None and d.undecodable),
+            hidden_text=sum(
+                1
+                for d in meta.docs.values()
+                if d.error is None and d.hidden is not None and d.hidden.blocking_pieces()
+            ),
             fts_backend=meta.fts_backend,
             embedder_model_id=meta.embedder_model_id,
             needs_rebuild=bool(reasons),
@@ -676,7 +701,12 @@ class LanceRetriever:
                 chunks=len(chunks),
                 undecodable=document.undecodable,
                 pdf_text=PDF_TEXT_VERSION if document.media_type is MediaType.PDF else None,
+                hidden=document.hidden,
             )
+            if document.hidden is not None and document.hidden.blocking_pieces():
+                problem = _hidden_text_problem(self.layer, src.relpath, document.hidden)
+                log.warning("indexed %s without hidden text: %s", src.path, problem.message)
+                report.hidden_text[src.relpath] = problem
             if document.undecodable:
                 problem = _partly_unreadable_problem(self.layer, src.relpath, document.undecodable)
                 log.warning("indexed %s with text missing: %s", src.path, problem.message)
@@ -888,6 +918,62 @@ class LanceRetriever:
             hits.append(self._hit(rows[chunk_id], score, rankers))
         return hits
 
+    def _grep_rows(self) -> list[dict[str, Any]]:
+        """Every indexed row (cached with the BM25 rows); [] without an index."""
+        for attempt in range(2):
+            meta = self.read_meta()
+            if meta is None:
+                return []
+            table = self._open_table(self._table_of(meta))
+            if table is None:
+                return []
+            try:
+                _, rows = self._bm25_rows(table, meta)
+                return list(rows.values())
+            except Exception:
+                latest = self.read_meta()
+                if attempt == 0 and latest is not None and self._table_of(latest) != self._table_of(meta):
+                    continue
+                raise
+        return []  # pragma: no cover
+
+    async def grep(
+        self,
+        text: str,
+        *,
+        case_sensitive: bool = False,
+        limit: int = 20,
+        filters: SearchFilters | None = None,
+    ) -> list[Hit]:
+        """Passages containing ``text`` literally (whitespace runs match any whitespace; no regular
+        expressions), in document order. ``Hit.text`` is a snippet around the first match;
+        ``matched_by`` is ``["exact"]``. Searches the indexed text, so hidden PDF text never matches."""
+        needle = " ".join(text.split())
+        if limit <= 0 or not needle:
+            return []
+        if filters is not None and (
+            filters.is_empty_match() or (filters.layers is not None and self.layer not in filters.layers)
+        ):
+            return []
+        rows = await asyncio.to_thread(self._grep_rows)
+        pattern = re.compile(
+            r"\s+".join(re.escape(part) for part in needle.split(" ")), 0 if case_sensitive else re.IGNORECASE
+        )
+        found: list[tuple[tuple[str, int], Hit]] = []
+        for row in rows:
+            if not _row_matches(row, filters):
+                continue
+            body = row.get("text") or ""
+            match = pattern.search(body)
+            if match is None:
+                continue
+            start, end = max(0, match.start() - GREP_CONTEXT), min(len(body), match.end() + GREP_CONTEXT)
+            snippet = ("…" if start else "") + body[start:end] + ("…" if end < len(body) else "")
+            hit = self._hit({**row, "text": snippet}, 1.0, ["exact"])
+            found.append(((str(row.get("relpath") or ""), int(row.get("ordinal") or 0)), hit))
+        found.sort(key=lambda item: item[0])
+        return [hit for _, hit in found[:limit]]
+
     def _hit(self, row: dict[str, Any], score: float, rankers: list[str]) -> Hit:
         try:
             heading = json.loads(row.get("heading") or "[]")
@@ -933,6 +1019,22 @@ def _partly_unreadable_problem(layer: KbLayer, relpath: str, fonts: list[Undecod
         layer=layer,
         path=relpath,
         args={"glyphs": glyphs, "pages": pages, "fonts": names},
+        message=message[:500],
+    )
+
+
+def _hidden_text_problem(layer: KbLayer, relpath: str, hidden: HiddenTextSummary) -> KbProblem:
+    """A PDF indexed without text a reader cannot see, as a localizable problem (counts only: the
+    hidden text itself is never repeated)."""
+    pieces = hidden.blocking_pieces()
+    pages = _page_ranges(hidden.pages) or "-"
+    reasons = hidden.blocking_reasons()
+    message = f"{pieces} piece(s) of hidden text removed on page(s) {pages} ({', '.join(reasons)})"
+    return KbProblem(
+        code=KbProblemCode.HIDDEN_TEXT_REMOVED,
+        layer=layer,
+        path=relpath,
+        args={"pieces": pieces, "pages": pages, "reasons": reasons},
         message=message[:500],
     )
 

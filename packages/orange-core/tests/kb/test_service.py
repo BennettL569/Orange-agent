@@ -65,8 +65,14 @@ def test_layers_and_paths(workspace: Workspace, orange_home: Path, tmp_path: Pat
     assert kb.layer_root(KbLayer.PROJECT) == workspace.paths.knowledge
     assert kb.layer_root("user") == orange_home / "knowledge"
     assert kb.index_dir(KbLayer.PROJECT) == workspace.paths.index / "kb"
-    assert kb.index_dir(KbLayer.USER) == orange_home / "cache" / "index" / "kb"
+    # the shared layers keep one index folder per embedder ("keyword" without one)
+    assert kb.index_dir(KbLayer.USER) == orange_home / "cache" / "index" / "kb" / "keyword"
+    hashed = KnowledgeBase(workspace, embedder=HashEmbedder())
+    assert hashed.index_dir(KbLayer.USER).parent == orange_home / "cache" / "index" / "kb"
+    assert hashed.index_dir(KbLayer.USER).name.startswith("test-hash-embedder-v1-")
+    assert hashed.index_dir(KbLayer.PROJECT) == workspace.paths.index / "kb"
     assert kb.retriever(KbLayer.USER) is kb.retriever("user")
+    assert KbLayer.SESSION not in kb.layers()  # only a session view has it
     bare = KnowledgeBase(builtin_root=tmp_path / "builtin")
     assert bare.layers() == [KbLayer.USER, KbLayer.BUILTIN]
     assert bare.layer_root(KbLayer.BUILTIN) == tmp_path / "builtin"

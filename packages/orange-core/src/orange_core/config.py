@@ -54,6 +54,7 @@ __all__ = [
     "ExecutorsSection",
     "ExploreSection",
     "GitSection",
+    "KbSection",
     "LiteratureSection",
     "LocaleSection",
     "MirrorsSection",
@@ -286,6 +287,20 @@ class LiteratureSection(_Section):
     model is routed to ``literature_scout``."""
 
 
+class KbSection(_Section):
+    """``[kb]`` — the knowledge base (plan §5.8, §D8). In ``orange.toml`` a key overrides the app's."""
+
+    embedding_dimensions: int | None = Field(None, ge=1, le=65536)
+    """Vector size of the model routed to the ``embedder`` role. Unset: Orange asks the model once (one
+    short request) and remembers the answer."""
+    request_dimensions: bool = False
+    """Ask the embedding API for ``embedding_dimensions`` (models that can shorten their vectors, such
+    as ``text-embedding-3-*`` or Qwen3-Embedding). Off: the model's own size must equal it."""
+    watch: bool = True
+    """Re-index ``knowledge/`` automatically when its files change (the server checks every few
+    seconds). Off: run ``orange kb refresh`` after a change (searches still refresh first)."""
+
+
 class PrivacySection(_Section):
     """``[privacy]`` (plan §5.18)."""
 
@@ -340,6 +355,8 @@ class ProjectConfig(_Section):
     """Project-level model routing (overrides the app defaults)."""
     literature: LiteratureSection = Field(default_factory=LiteratureSection)
     """Literature sources and what may be sent to them."""
+    kb: KbSection = Field(default_factory=KbSection)
+    """Knowledge-base settings of this project (override the app's)."""
     privacy: PrivacySection = Field(default_factory=PrivacySection)
     """Privacy restrictions for this project."""
     git: GitSection = Field(default_factory=GitSection)
@@ -590,6 +607,8 @@ class AppConfig(_Section):
     """Opt-in diagnostics; everything is off by default."""
     mirrors: MirrorsSection = Field(default_factory=MirrorsSection)
     """Download mirrors for optional components (PyPI, Python builds, Hugging Face, ModelScope)."""
+    kb: KbSection = Field(default_factory=KbSection)
+    """Knowledge-base defaults (embedding vector size, automatic re-indexing)."""
 
 
 # ============================================================================================

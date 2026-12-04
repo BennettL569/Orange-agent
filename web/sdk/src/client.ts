@@ -19,11 +19,14 @@ import type {
   ApiInfo,
   AppConfig,
   AppConfigPatch,
+  AttachChatFileRequest,
   BuildLog,
   BuildResultResponse,
   BudgetReport,
   BudgetReportQuery,
   BudgetSummary,
+  ChatAttachment,
+  ChatAttachmentsResponse,
   ComputeBackend,
   ComputeBackendsResponse,
   ComputeCheckReport,
@@ -475,6 +478,19 @@ export function createClient(options: ClientOptions = {}) {
           query: { experiment: query.experiment, point: query.point, mark: query.mark },
         }),
       ),
+
+    // -- chat attachments (the conversation's own knowledge layer) -----------------------------
+    /** Files attached to one conversation (`thread` = the AG-UI `threadId`), with the server's limits. */
+    listChatAttachments: (id: WorkspaceId, thread: string) =>
+      request<ChatAttachmentsResponse>('GET', `${ws(id)}/chat/${seg(thread)}/attachments`),
+    /** Attach a Markdown / text / PDF file; indexed in the background for that conversation's agent. */
+    attachChatFile: (id: WorkspaceId, thread: string, body: AttachChatFileRequest) =>
+      request<ChatAttachment & { indexing?: boolean }>('POST', `${ws(id)}/chat/${seg(thread)}/attachments`, { body }),
+    removeChatAttachment: (id: WorkspaceId, thread: string, name: string) =>
+      request<void>('DELETE', `${ws(id)}/chat/${seg(thread)}/attachments/${seg(name)}`),
+    /** End the conversation's knowledge: every attached file and its index are deleted. */
+    dropChatAttachments: (id: WorkspaceId, thread: string) =>
+      request<void>('DELETE', `${ws(id)}/chat/${seg(thread)}/attachments`),
 
     // -- URLs for non-JSON transports (SSE: see sse.ts) ----------------------------------------
     /** AG-UI endpoint for `@ag-ui/client` `HttpAgent`. */

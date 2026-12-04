@@ -220,6 +220,18 @@ class Embedder(Protocol):
         ...
 
 
+@runtime_checkable
+class Reranker(Protocol):
+    """Relevance model the knowledge base uses to reorder its fused hits (the ``reranker`` role, plan
+    §D8: BM25 + vectors + RRF, then a reranker). Optional: without one the fused order stands."""
+
+    model_id: str
+
+    async def rerank(self, query: str, documents: list[str]) -> list[float]:
+        """One relevance score per document, in the order given (higher is more relevant)."""
+        ...
+
+
 # --- errors -----------------------------------------------------------------------------------
 
 

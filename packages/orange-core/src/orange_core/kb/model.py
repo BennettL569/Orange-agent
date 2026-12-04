@@ -20,8 +20,9 @@
   (:class:`KbProblemCode`) localized as ``kb.problem.<code>``.
 
 Layers (plan §5.8): ``builtin`` (L0, shipped with Orange, read-only), ``user`` (L2,
-``~/.orange/knowledge``) and ``project`` (L3, ``<workspace>/knowledge``). L1 (organisation) and L4
-(session) are not implemented in build v0.1. Enum values are stable English keys.
+``~/.orange/knowledge``), ``project`` (L3, ``<workspace>/knowledge``) and ``session`` (L4: files attached
+to one chat conversation, kept under the workspace cache and dropped when the session ends,
+:mod:`orange_core.kb.session`). L1 (organisation) is planned for M3. Enum values are stable English keys.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ __all__ = [
     "BilingualText",
     "Chunk",
     "Document",
+    "HiddenTextSummary",
     "Hit",
     "KbLayer",
     "KbProblem",
@@ -72,10 +74,16 @@ class KbLayer(StrEnum):
     BUILTIN = "builtin"  # L0
     USER = "user"  # L2
     PROJECT = "project"  # L3
+    SESSION = "session"  # L4: files attached to one chat conversation (temporary)
 
 
 #: Layers ordered from nearest to farthest (search boost order).
-KB_LAYERS_NEAREST_FIRST: tuple[KbLayer, ...] = (KbLayer.PROJECT, KbLayer.USER, KbLayer.BUILTIN)
+KB_LAYERS_NEAREST_FIRST: tuple[KbLayer, ...] = (
+    KbLayer.SESSION,
+    KbLayer.PROJECT,
+    KbLayer.USER,
+    KbLayer.BUILTIN,
+)
 
 
 class KbScope(StrEnum):
@@ -199,8 +207,35 @@ class PackInfo(BaseModel):
         return self.manifest.version
 
 
+class HiddenTextSummary(BaseModel):
+    """What the visible-text extraction of a PDF left out (plan §5.17 item 7), without the hidden text
+    itself: :class:`~orange_core.pdftext.visible.HiddenTextReport` minus its samples."""
+
+    pieces: dict[str, int] = Field(default_factory=dict)
+    """Reason → pieces of shown text with hidden glyphs (reasons of
+    :data:`~orange_core.pdftext.visible.HIDDEN_REASONS`)."""
+    glyphs: dict[str, int] = Field(default_factory=dict)
+    """Reason → glyphs removed."""
+    characters: dict[str, int] = Field(default_factory=dict)
+    """Kind → invisible characters removed (``format``, ``control`` …)."""
+    pages: list[int] = Field(default_factory=list)
+    """1-based pages with hidden text."""
+
+    def blocking_pieces(self) -> int:
+        """Pieces hidden for a reason that can be a sign of hiding on purpose (figure trims excluded)."""
+        from orange_core.pdftext.visible import blocking_pieces
+
+        return blocking_pieces(self.pieces)
+
+    def blocking_reasons(self) -> list[str]:
+        from orange_core.pdftext.visible import FIGURE_REASONS
+
+        return sorted(r for r, n in self.pieces.items() if n and r not in FIGURE_REASONS)
+
+
 class Document(BaseModel):
-    """One source file after loading (text extracted, hidden control characters removed)."""
+    """One source file after loading (text extracted, hidden control characters removed; PDFs: only
+    the visible text, :func:`orange_core.kb.ingest.read_pdf`)."""
 
     doc_id: str
     """``<layer>:<relpath>`` — stable while the file stays at the same place."""
@@ -218,6 +253,8 @@ class Document(BaseModel):
     undecodable: list[UndecodableFont] = Field(default_factory=list)
     """PDF fonts whose glyphs could not be decoded, with their pages (U+FFFD stands there in ``text``
     and in the chunks): the text of the source is incomplete (:func:`orange_core.kb.ingest.read_pdf`)."""
+    hidden: HiddenTextSummary | None = None
+    """PDFs: what was removed because a reader cannot see it (``None``: nothing, or not a PDF)."""
 
 
 class Chunk(BaseModel):
@@ -262,7 +299,10 @@ class Hit(BaseModel):
     page_end: int | None = None
     media_type: MediaType | None = None
     matched_by: list[str] = Field(default_factory=list)
-    """Which rankers returned the chunk: ``"bm25"`` and/or ``"vector"``."""
+    """Which rankers returned the chunk: ``"bm25"`` and/or ``"vector"``, plus ``"rerank"`` when the
+    reranker ordered it."""
+    rerank_score: float | None = None
+    """The reranker's relevance score (``None`` without a reranker)."""
 
 
 class KbProblemCode(StrEnum):
@@ -278,6 +318,8 @@ class KbProblemCode(StrEnum):
     LOCK_FAILED = "lock_failed"  # kb.lock.json could not be written
     BUILTIN_TAMPERED = "builtin_tampered"  # an L0 file differs from content/kb/SHA256SUMS.json
     BUILTIN_UNVERIFIED = "builtin_unverified"  # an L0 file not covered by the manifest
+    # a PDF was indexed without text a reader cannot see (args: pieces, pages, reasons)
+    HIDDEN_TEXT_REMOVED = "hidden_text_removed"
 
 
 class KbProblem(BaseModel):
@@ -309,10 +351,27 @@ class KbProblem(BaseModel):
             if reason not in INGEST_REASONS:
                 reason = "error"
             args["reason"] = t(f"kb.ingest.reason.{reason}", locale)
+        elif self.code is KbProblemCode.HIDDEN_TEXT_REMOVED:
+            reasons = self.args.get("reasons") or []
+            if isinstance(reasons, str):
+                reasons = [reasons]
+            sep = "、" if locale and locale.lower().startswith("zh") else ", "
+            args["reasons"] = sep.join(t(f"kb.hidden_reason.{r}", locale) for r in reasons)
         layer = t(f"kb.layer.{self.layer.value}", locale) if self.layer is not None else ""
         return t(f"kb.problem.{self.code.value}", locale, layer=layer, path=self.path or "", **args)
 
 
 #: Stable ``reason`` values of ingest failures (``KbIngestError.details["reason"]``), localized as
 #: ``kb.ingest.reason.<reason>``.
-INGEST_REASONS = frozenset({"encrypted", "invalid_pdf", "not_utf8", "io_error", "unsupported", "error"})
+INGEST_REASONS = frozenset(
+    {
+        "encrypted",
+        "invalid_pdf",
+        "not_utf8",
+        "io_error",
+        "unsupported",
+        "too_large",
+        "too_many_pages",
+        "error",
+    }
+)

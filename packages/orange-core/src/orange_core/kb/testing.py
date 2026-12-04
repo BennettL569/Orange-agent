@@ -14,7 +14,7 @@ import math
 
 from orange_core.kb.bm25 import tokenize
 
-__all__ = ["HashEmbedder"]
+__all__ = ["HashEmbedder", "LexicalReranker"]
 
 
 class HashEmbedder:
@@ -42,3 +42,19 @@ class HashEmbedder:
     async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
         self.calls.append((kind, len(texts)))
         return [self.vector(t) for t in texts]
+
+
+class LexicalReranker:
+    """Deterministic offline :class:`~orange_core.runtime_api.Reranker` for tests and dry runs: the
+    share of the query's terms a passage contains."""
+
+    def __init__(self, model_id: str = "test:lexical-reranker") -> None:
+        self.model_id = model_id
+        self.calls: list[int] = []
+
+    async def rerank(self, query: str, documents: list[str]) -> list[float]:
+        self.calls.append(len(documents))
+        terms = set(tokenize(query))
+        if not terms:
+            return [0.0] * len(documents)
+        return [len(terms & set(tokenize(doc))) / len(terms) for doc in documents]

@@ -20,6 +20,7 @@ __all__ = [
     "InvalidModelRef",
     "InvalidProviderId",
     "LocalOnlyViolation",
+    "ModelKindMismatch",
     "PanelSingleFamily",
     "PanelTooSmall",
     "PanelUnset",
@@ -76,6 +77,14 @@ class InvalidModelRef(RoutingError):
     """A configured value is not ``provider:model``."""
 
     code = "models.invalid_ref"
+
+
+class ModelKindMismatch(RoutingError):
+    """A model the catalog knows does not fit the role's kind: an embedding role needs an embedding
+    model, a reranking role a reranking model, a chat role neither (``details``: ``role``, ``ref``,
+    ``model_type``, ``expected``)."""
+
+    code = "models.kind_mismatch"
 
 
 class PanelUnset(RoutingError):

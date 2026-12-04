@@ -8,9 +8,24 @@ from pathlib import Path
 import pytest
 from orange_core.kb.testing import HashEmbedder
 
+#: How :func:`build_pdf` draws a hidden line: white on the white page, render mode 3 (invisible), a
+#: 0.5 pt font, or far outside the page box.
+HIDDEN_STYLES = {
+    "white": b"1 1 1 rg ",
+    "invisible": b"3 Tr ",
+    "tiny": b"/F1 0.5 Tf ",
+    "offpage": b"1 0 0 1 2000 2000 Tm ",
+}
 
-def build_pdf(pages: list[list[str]], *, title: str | None = None) -> bytes:
-    """A valid PDF with one Helvetica text line per entry (latin-1 text only)."""
+
+def build_pdf(
+    pages: list[list[str]],
+    *,
+    title: str | None = None,
+    hidden: list[list[tuple[str, str]]] | None = None,
+) -> bytes:
+    """A valid PDF with one Helvetica text line per entry (latin-1 text only). ``hidden[i]``: extra
+    ``(text, style)`` lines on page ``i`` drawn so that a reader cannot see them (:data:`HIDDEN_STYLES`)."""
     objs: list[bytes] = []
     n = len(pages)
     first_page_obj = 4 if title is None else 5
@@ -26,6 +41,9 @@ def build_pdf(pages: list[list[str]], *, title: str | None = None) -> bytes:
             esc = line.encode("latin-1").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
             content += b"(" + esc + b") Tj T*\n"
         content += b"ET"
+        for text, style in hidden[i] if hidden is not None and i < len(hidden) else []:
+            esc = text.encode("latin-1").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+            content += b"\nq BT /F1 12 Tf 72 400 Td " + HIDDEN_STYLES[style] + b"(" + esc + b") Tj ET Q"
         objs.append(
             (
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "

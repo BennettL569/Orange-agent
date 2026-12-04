@@ -8,6 +8,7 @@ description: >-
 metadata:
   orange:
     stage: writing
+    languages: ["zh"]
     min-version: "0.1.0"
     version: "1"
 ---

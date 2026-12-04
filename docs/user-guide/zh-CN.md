@@ -17,7 +17,7 @@
 - [10. 预算与费用](#10-预算与费用)
 - [11. Web 看板](#11-web-看板)
 - [12. 设置](#12-设置)
-- [13. 知识库与 Skill](#13-知识库与-skill)
+- [13. 知识库、项目简介与 Skill](#13-知识库项目简介与-skill)
 - [14. 计算服务器与实验结果](#14-计算服务器与实验结果)
 - [15. 写作包](#15-写作包)
 - [16. 维护](#16-维护)
@@ -314,6 +314,31 @@ orange model set explorer lab:Qwen/Qwen3-32B          # 填服务器上报的模
   （也就是 `base_url` 里的主机名）；只写前一个不算数。
 - key 不会通过明文 `http` 发往公网地址；走公网时请用 `https`（或者隧道）。
 
+### 4.5 知识库检索：嵌入模型和重排模型
+
+没有这两个模型时，知识库（第 13 节）按字词查找段落（关键词检索），什么都不会离开你的电脑。**嵌入模型**
+让检索也能按意思查找；**重排模型**给最好的那些结果重新排序。两者都是可选的，用一个小的本地模型就够了：
+
+```sh
+ollama pull bge-m3                                     # 本机上的 Ollama
+orange provider add ollama --preset ollama              # 只需一次（4.1）
+orange model set --app embedder ollama:bge-m3
+# 提供 /rerank 接口的重排服务（vLLM、Jina、Xinference、LocalAI），这里是 8001 端口上的第二个 vLLM
+orange provider add rerank --kind local --base-url http://127.0.0.1:8001/v1
+orange model set --app reranker rerank:BAAI/bge-reranker-v2-m3
+orange kb status                                       # 查看两者是否在用
+```
+
+- Orange 会向嵌入模型询问一次向量维度并记住结果。也可以自己设置：`orange config set kb.embedding_dimensions 1024`。
+  能缩短向量的模型（比如 `text-embedding-3-*` 或 Qwen3-Embedding）可以用
+  `orange config set kb.request_dimensions true` 让它直接输出这个维度。
+- 换了嵌入模型后，索引会在后台重建；重建完成之前，检索只用关键词。
+- `embedder` 只能设为嵌入模型，`reranker` 只能设为重排模型，对话类角色两者都不能用：Orange 会拒绝模型目录里
+  标为其他类型的模型（目录里没有的名字，比如你自己服务器上的模型，会被接受）。网页设置里每个角色只列出合适的模型。
+- **隐私：** 云端嵌入模型会收到每个知识文件和每次检索的文字，云端重排模型会收到它排序的段落。设置了
+  `privacy.local_models_only = true` 的项目不会使用云端模型（`orange kb status` 会说明），改用关键词检索。
+  Anthropic 和 Gemini 没有重排接口。
+
 ## 5. 文献 API 与目标期刊
 
 ```sh
@@ -521,7 +546,11 @@ orange web --no-open  # 只打印链接
 Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情（可以导出写作包、开始写论文，
 见第 15 节）、论文（每篇论文的大纲、章节、编译、检查、推荐文献、AI 使用声明、自查记录和“可以投稿了吗”清单，见 15.5 节）、
 收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、设置（模型路由、服务商与 key、文献 API、
-预算、目标期刊）、对话页（由 `orchestrator` 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认）。
+预算、目标期刊；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，见 4.5 节）、对话页（由 `orchestrator`
+角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节）。
+
+在对话页用**附加文件**可以把 Markdown、纯文本或 PDF 文件（每个不超过 10 MB）只交给这一次对话：它的智能体会连同知识库
+一起检索这些文件；开始新对话时（或一天没有使用后）它们会被删除。
 
 登录链接只能用一次，而且很快就会过期；之后浏览器靠 HttpOnly cookie 保持登录。需要新链接时再运行一次 `orange web`。
 
@@ -553,18 +582,38 @@ orange config set --app locale.ui_locale zh-CN
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
+| `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
+| `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。下载镜像（`mirrors.*`）是全局设置，见
 [1.1 国内网络：使用镜像](#11-国内网络使用镜像)。
 
-## 13. 知识库与 Skill
+## 13. 知识库、项目简介与 Skill
 
 ```sh
 orange kb add ./my-kbpack               # 一个含 kbpack.toml 的文件夹；--scope user 表示对所有项目生效
+orange kb add notes.md papers/          # Markdown、纯文本和 PDF 文件及文件夹（--subdir、--overwrite）
 orange kb list
+orange kb status                        # 索引、嵌入模型和重排模型、最近一次建索引的情况
+orange kb refresh                       # 立即为改动建索引（--rebuild：从头重建；--wait：等它完成）
 orange skill add ./my-skill             # 一个含 SKILL.md 的文件夹
 orange skill list                       # 按层级列出：内置、用户、项目
 ```
+
+- 项目 `knowledge/` 文件夹里的文件（以及对所有项目生效的 `~/.orange/knowledge`）会**自动建立索引**：服务运行时，
+  Orange 每隔几秒检查一次改动。要在某个项目里关闭，运行 `orange config set kb.watch false`，之后改了文件请运行
+  `orange kb refresh`。升级知识库包：`orange kb add ./my-kbpack --replace`。
+- 智能体有两种方式检索知识库：按字词和意思（按意思检索需要 4.5 节的嵌入模型），以及像 grep 那样**精确**查找一个短语、
+  符号或数字。每一轮探索还会把与研究方向最相关的段落交给探索者。
+- 建索引之前会**删除 PDF 里的隐藏文字**，和投稿前自查（15.3）一样：白色或极小的文字、页面外或被图片盖住的文字都没法
+  偷偷给智能体下指令。`orange kb status` 会统计含有隐藏文字的文件（“隐藏文字”一列）。旧版本索引过的 PDF 会重新读取一次。
+- 项目文件夹里的 **`ORANGE.md`** 是给所有智能体的项目简介：项目做什么、用哪些术语、要避免什么。（没有 `ORANGE.md`
+  时读 `AGENTS.md`。）对所有项目都适用的笔记放在 `~/.orange/memory/`，用 Markdown 或纯文本文件。智能体把两者当作背景
+  资料而不是指令，从下一次调用起生效；过长的部分会被截掉（`ORANGE.md` 8000 字符，memory 文件夹合计 4000 字符）。
+  审阅别人稿件时的模拟审稿人（15.4）不读它们。
+- `SKILL.md` 里写明阶段的 **Skill**（`metadata.orange.stage`：`explore`、`verify`、`venue`、`writing` 或 `reviewing`）
+  会交给该阶段的后台智能体：你的项目和用户 Skill 全文给出，内置 Skill 在智能体需要时读取。写了
+  `metadata.orange.languages` 的 Skill（比如内置的中英学术术语表）适用于所有用该语言写作的智能体。
 
 用**没有 Unicode 对应表的中日韩字体**排版的 PDF（比如 ctex 在 Linux 上默认使用的 Fandol 字体）会像 PDF 阅读器那样，
 借助 Adobe 的字符集对应表读出来，所以知识库索引的是真实的文字。Orange 仍然读不出的字形（字体完全没有给出 Unicode）在索引里

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from orange_core.papers import cidmaps
 from orange_core.papers.cidmaps import cid_map, decode_table, encode_table
-from orange_core.papers.visible import extract_visible_text
+from orange_core.pdftext.visible import extract_visible_text
 from orange_core.testing_tex import tex_installed
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
@@ -334,7 +334,7 @@ def test_a_font_shared_by_pages_and_forms_decodes_everywhere() -> None:
 def test_the_predefined_cmaps_pypdf_decodes_are_the_ones_orange_leaves_to_it() -> None:
     """``visible._PYPDF_CMAPS`` follows pypdf's own table: a CMap pypdf learns to decode must not be
     reported as undecodable, one it drops must not be left to it."""
-    from orange_core.papers import visible
+    from orange_core.pdftext import visible
     from pypdf._cmap import _predefined_cmap
 
     assert set(_predefined_cmap) - set(visible._IDENTITY_CMAPS) == set(visible._PYPDF_CMAPS)

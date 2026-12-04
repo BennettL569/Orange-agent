@@ -50,6 +50,7 @@ EXPECTED = {
     "verify_reference",
     "get_work",
     "search_knowledge",
+    "grep_knowledge",
     "list_venue_profiles",
     "get_venue_profile",
     "get_targets",
@@ -82,12 +83,18 @@ def test_catalog_flags() -> None:
 
 def test_toolset_binds_services_and_respects_flags(services: ToolServices) -> None:
     specs = toolset(services)
-    assert {s.name for s in specs} == EXPECTED - {"search_knowledge"}  # kb is None in the fixture
+    assert {s.name for s in specs} == EXPECTED - {
+        "search_knowledge",
+        "grep_knowledge",
+    }  # kb is None in the fixture
     assert all(isinstance(s, ToolSpec) and s.services is services for s in specs)
     by_name = {s.name: s for s in specs}
     assert by_name["update_point"].requires_approval and by_name["update_point"].side_effects
     assert not by_name["get_point"].requires_approval and not by_name["get_point"].side_effects
-    assert {s.name for s in toolset(services, read_only=True)} == READ_ONLY_TOOL_NAMES - {"search_knowledge"}
+    assert {s.name for s in toolset(services, read_only=True)} == READ_ONLY_TOOL_NAMES - {
+        "search_knowledge",
+        "grep_knowledge",
+    }
     assert [s.name for s in toolset(services, names=["get_point", "list_points"])] == [
         "list_points",
         "get_point",
@@ -113,6 +120,7 @@ def test_role_toolsets() -> None:
         "verify_reference",
         "get_work",
         "search_knowledge",
+        "grep_knowledge",
     }
     assert ROLE_TOOLSETS["writer"] == frozenset() and ROLE_TOOLSETS["experiment_engineer"] == frozenset()
     assert tools_for_role("explorer.gap") == ROLE_TOOLSETS["explorer"]
@@ -140,7 +148,7 @@ def test_restrict_to_role_enforces_the_matrix(
     assert "update_point" in caplog.text and "literature_scout" in caplog.text
     assert [s.name for s in restrict_to_role("chat", every)] == [s.name for s in every]
     explorer = {s.name for s in restrict_to_role("explorer.gap", every)}  # sub-role -> base role
-    assert explorer == ROLE_TOOLSETS["explorer"] - {"search_knowledge"}
+    assert explorer == ROLE_TOOLSETS["explorer"] - {"search_knowledge", "grep_knowledge"}
     assert restrict_to_role("writer", every) == []
     assert restrict_to_role("no_such_role", every) == []  # fail closed
 

@@ -7,5 +7,6 @@
   "errors.kb.no_workspace": "使用项目知识库需要先打开一个工作空间。",
   "errors.kb.index_failed": "无法更新知识库索引。",
   "errors.kb.ingest_failed": "无法读取该文件。",
-  "errors.kb.embedder_missing": "知识库索引是用某个嵌入模型建立的，但现在没有配置该模型。请配置它，或不带向量重建索引。"
+  "errors.kb.embedder_missing": "知识库索引是用某个嵌入模型建立的，但现在没有配置该模型。请配置它，或不带向量重建索引。",
+  "errors.kb.session_attachment_rejected": "文件未能附加。一个对话只接受 Markdown、纯文本和 PDF 文件，每个不超过 10 MB，总共最多 20 个、合计 50 MB；同名的另一个文件需选择替换才能附加。"
 }

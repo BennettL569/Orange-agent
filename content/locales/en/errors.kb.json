@@ -7,5 +7,6 @@
   "errors.kb.no_workspace": "Open a workspace to use the project knowledge base.",
   "errors.kb.index_failed": "The knowledge base index could not be updated.",
   "errors.kb.ingest_failed": "The file could not be read.",
-  "errors.kb.embedder_missing": "The knowledge index was built with an embedding model that is not configured now. Configure it, or rebuild the index without vectors."
+  "errors.kb.embedder_missing": "The knowledge index was built with an embedding model that is not configured now. Configure it, or rebuild the index without vectors.",
+  "errors.kb.session_attachment_rejected": "The file was not attached. A conversation takes Markdown, text and PDF files of at most 10 MB each, at most 20 files and 50 MB in all, and no second file with the same name unless you replace it."
 }

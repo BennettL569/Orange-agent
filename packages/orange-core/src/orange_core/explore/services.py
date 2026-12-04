@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from orange_core.agent_context import AgentContextRuntime
 from orange_core.budget import BudgetService, MeteredRuntime, default_catalog
 from orange_core.config import AppConfig
 from orange_core.explore.direction import DirectionService
@@ -258,17 +259,23 @@ def build_services(
     ``http``: the literature transport (default: a cached client in ``.orange-cache/http``); with
     ``[literature] external_search = "off"`` the service only serves the cache (offline).
     ``literature`` / ``catalog`` / ``prompts`` / ``venues`` replace the defaults (tests, demo mode).
-    A runtime that is already a :class:`MeteredRuntime` is not wrapped twice.
+    A runtime that is already a :class:`MeteredRuntime` is not wrapped twice. Under the meter every
+    call gets the project briefing and the skills of its stage
+    (:class:`~orange_core.agent_context.AgentContextRuntime`).
     """
     if catalog is None:
         catalog = default_catalog(app_config)
     budget = BudgetService(workspace)
     if isinstance(runtime, MeteredRuntime):
         metered = runtime
+        if not isinstance(runtime.inner, AgentContextRuntime):
+            runtime.inner = AgentContextRuntime(runtime.inner, workspace)
         inner = runtime.inner
     else:
-        metered = MeteredRuntime(runtime, workspace, budget, catalog, app_config=app_config)
-        inner = runtime
+        inner = (
+            runtime if isinstance(runtime, AgentContextRuntime) else AgentContextRuntime(runtime, workspace)
+        )
+        metered = MeteredRuntime(inner, workspace, budget, catalog, app_config=app_config)
     if literature is None:
         section = workspace.config.literature
         if http is not None:

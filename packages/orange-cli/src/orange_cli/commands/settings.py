@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -455,21 +455,40 @@ def _layer_label(value: Any) -> str:
 @cli_command
 def kb_add(
     ctx: typer.Context,
-    path: Annotated[Path, typer.Argument()],
+    path: Annotated[list[Path], typer.Argument()],
     scope: Annotated[Scope, typer.Option("--scope")] = Scope.project,
+    subdir: Annotated[str | None, typer.Option("--subdir")] = None,
+    overwrite: Annotated[bool, typer.Option("--overwrite")] = False,
+    replace: Annotated[bool, typer.Option("--replace")] = False,
 ) -> None:
     state = get_state(ctx)
-    source = path.expanduser().resolve()
-    if not source.exists():
-        raise CliError("cli.path_missing", f"{source} does not exist", details={"path": str(source)})
+    sources = [p.expanduser().resolve() for p in path]
+    for source in sources:
+        if not source.exists():
+            raise CliError("cli.path_missing", f"{source} does not exist", details={"path": str(source)})
     client = state.client()
-    result = client.add_kb(source, scope.value, workspace=_scope_workspace(state, scope))
+    workspace = _scope_workspace(state, scope)
+    results = [
+        client.add_kb(
+            source, scope.value, workspace=workspace, subdir=subdir, overwrite=overwrite, replace=replace
+        )
+        for source in sources
+    ]
 
     def show() -> None:
-        state.text(msg("cli.kb.added", path=str(source), scope=_layer_label(scope.value)), style="green")
+        for source, result in zip(sources, results, strict=True):
+            files = result.get("files") if isinstance(result, dict) else None
+            if result.get("kind") == "files" and isinstance(files, list):
+                text = msg(
+                    "cli.kb.added_files", count=len(files), path=str(source), scope=_layer_label(scope.value)
+                )
+            else:
+                text = msg("cli.kb.added", path=str(source), scope=_layer_label(scope.value))
+            state.text(text, style="green")
         state.text(msg("cli.kb.index_note"), style="dim")
 
-    state.result(result, show)
+    # one path: the server's answer as it is; several: {"items": [...]}
+    state.result(results[0] if len(results) == 1 else {"items": results}, show)
 
 
 @kb_app.command("list", cls=LocalizedCommand)
@@ -503,6 +522,106 @@ def kb_list(ctx: typer.Context) -> None:
         state.print(table)
 
     state.result({"items": items}, show)
+
+
+def _kb_workspace(state: AppState) -> str | None:
+    """The server id of the current workspace, or ``None`` outside one (user + built-in layers)."""
+    return state.open_on_server() if state.workspace(required=False) is not None else None
+
+
+def _model_line(kind: str, info: Any) -> str:
+    """``Embedding model: <model> — <state>`` (``kind``: ``embedder`` / ``reranker``)."""
+    info = info if isinstance(info, dict) else {}
+    state_value = str(info.get("state") or "unset")
+    reason = info.get("reason")
+    status = label(f"cli.kb.state.{state_value}", state_value)
+    if reason:
+        status = f"{status} ({label(f'cli.kb.reason.{reason}', str(reason))})"
+    model = info.get("model") or msg("cli.kb.no_model")
+    return msg(f"cli.kb.status.{kind}", model=str(model), status=status)
+
+
+def _problem_lines(report: Any) -> list[str]:
+    problems = report.get("problems") if isinstance(report, dict) else None
+    return [str(p.get("message") or p.get("code")) for p in problems or [] if isinstance(p, dict)]
+
+
+@kb_app.command("status", cls=LocalizedCommand)
+@cli_command
+def kb_status(ctx: typer.Context) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    data = client.kb_status(_kb_workspace(state), locale=state.locale)
+
+    def show() -> None:
+        state.text(_model_line("embedder", data.get("embedder")))
+        state.text(_model_line("reranker", data.get("reranker")))
+        if data.get("watch") is False:
+            state.text(msg("cli.kb.status.watch_off"), style="yellow")
+        table = _table(
+            (msg("cli.col.layer"), {}),
+            (msg("cli.kb.col.files"), {"justify": "right"}),
+            (msg("cli.kb.col.chunks"), {"justify": "right"}),
+            (msg("cli.kb.col.failed"), {"justify": "right"}),
+            (msg("cli.kb.col.hidden"), {"justify": "right"}),
+            (msg("cli.kb.col.index"), {"overflow": "fold"}),
+        )
+        for layer in data.get("layers") or []:
+            if not isinstance(layer, dict):
+                continue
+            if not layer.get("exists"):
+                index = msg("cli.kb.index.none")
+            elif layer.get("needs_rebuild"):
+                index = msg("cli.kb.index.rebuild", reasons=", ".join(map(str, layer.get("reasons") or [])))
+            else:
+                index = msg("cli.kb.index.ok")
+            table.add_row(
+                render.cell(layer.get("label") or _layer_label(layer.get("layer"))),
+                render.cell(layer.get("docs")),
+                render.cell(layer.get("chunks")),
+                render.cell(layer.get("failed")),
+                render.cell(layer.get("hidden_text")),
+                render.cell(index),
+            )
+        state.print(table)
+        stale = [str(s) for s in data.get("stale") or []]
+        if data.get("refreshing"):
+            state.text(msg("cli.kb.status.refreshing"), style="cyan")
+        elif stale:
+            state.text(msg("cli.kb.status.stale", layers=", ".join(_layer_label(s) for s in stale)), style="cyan")
+        at = data.get("last_refresh_at")
+        if isinstance(at, (int, float)):
+            when = datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+            state.text(msg("cli.kb.status.last", time=when), style="dim")
+        if data.get("last_error"):
+            state.text(msg("cli.kb.status.failed", error=str(data["last_error"])), style="red")
+        for line in _problem_lines(data.get("last_report")):
+            state.text(f"- {line}", style="yellow")
+
+    state.result(data, show)
+
+
+@kb_app.command("refresh", cls=LocalizedCommand)
+@cli_command
+def kb_refresh(
+    ctx: typer.Context,
+    rebuild: Annotated[bool, typer.Option("--rebuild")] = False,
+    wait: Annotated[bool, typer.Option("--wait")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _kb_workspace(state)
+    result = client.kb_refresh(workspace, rebuild=rebuild, wait=wait, locale=state.locale)
+
+    def show() -> None:
+        if result.get("started"):
+            state.text(msg("cli.kb.refresh_started"), style="green")
+            return
+        state.text(msg("cli.kb.refreshed", summary=str(result.get("summary") or "")), style="green")
+        for line in _problem_lines(result):
+            state.text(f"- {line}", style="yellow")
+
+    state.result(result, show)
 
 
 @skill_app.command("add", cls=LocalizedCommand)

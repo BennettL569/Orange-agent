@@ -49,6 +49,7 @@ __all__ = [
     "PydanticAIEmbedder",
     "build_embedding_model",
     "hash_embedding",
+    "probe_dimensions",
 ]
 
 EmbeddingModelFactory = Callable[[ModelRef, ResolvedProvider], EmbeddingModel]
@@ -167,6 +168,38 @@ class PydanticAIEmbedder:
                     )
                 vectors.append([float(x) for x in vector])
         return vectors
+
+
+async def probe_dimensions(
+    model: ModelRef, resolver: ProviderResolver, *, model_factory: EmbeddingModelFactory | None = None
+) -> int:
+    """The vector size ``model`` returns, found by embedding one short text (one API request). Raises
+    :class:`ModelUnavailable` when the model cannot be reached or returns no vector."""
+    provider = resolver.resolve(model.provider)
+    embedding_model = (model_factory or build_embedding_model)(model, provider)
+    try:
+        result = await _PAIEmbedder(embedding_model, instrument=False).embed(
+            ["dimension probe"], input_type="document"
+        )
+    except ModelAPIError as exc:
+        raise ModelUnavailable(
+            f"embedding request to {model.ref} failed ({type(exc).__name__})",
+            details={
+                "model": model.ref,
+                "transient": is_transient_api_error(exc),
+                "errors": [api_error_summary(exc)],
+            },
+        ) from exc
+    except UserError as exc:
+        raise ModelUnavailable(
+            f"embedding model {model.ref} is misconfigured: {redact(str(exc))[:300]}",
+            details={"model": model.ref},
+        ) from exc
+    if not result.embeddings or not len(result.embeddings[0]):
+        raise ModelUnavailable(
+            f"embedding model {model.ref} returned no vector", details={"model": model.ref}
+        )
+    return len(result.embeddings[0])
 
 
 # --- hash embeddings --------------------------------------------------------------------------------

@@ -1,0 +1,295 @@
+"""The knowledge base wired into the server (plan §5.8, §5.7, §D8, §5.1): the embedder / reranker roles,
+background indexing, ``/kb/status`` and ``/kb/refresh``, loose files, chat attachments (the session
+layer) and the role-kind check of ``PUT /models/routing``.
+
+No network: the embedder is a ``HashEmbeddingModel`` behind a ``FakeResolver``; the reranker a local
+fake."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from pathlib import Path
+from typing import Any
+
+from orange_core.events import Actor
+from orange_core.kb.session import MAX_SESSION_FILE_BYTES
+from orange_runtime.embeddings import HashEmbeddingModel, PydanticAIEmbedder
+from orange_runtime.testing import FakeResolver
+from orange_server import knowledge
+from orange_server.workspaces import ServiceFactories
+
+
+def _route(api: Any, ws_id: str, **roles: str | None) -> None:
+    response = api.put("/api/models/routing", {"scope": "project", "workspace": ws_id, "roles": roles})
+    assert response.status_code == 200, response.text
+
+
+def _offline_models(state: Any, dims: int = 16) -> None:
+    state.extras["kb_resolver"] = FakeResolver()
+    state.extras["kb_embedding_model_factory"] = lambda ref, provider: HashEmbeddingModel(dims)
+
+
+def _status(api: Any, ws_id: str | None = None) -> dict[str, Any]:
+    params = {"workspace": ws_id} if ws_id else {}
+    response = api.get("/api/kb/status", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _layer(status: dict[str, Any], layer: str) -> dict[str, Any]:
+    return next(item for item in status["layers"] if item["layer"] == layer)
+
+
+def _save(ow: Any, **sections: dict[str, Any]) -> None:
+    ws = ow.workspace
+    update = {name: getattr(ws.config, name).model_copy(update=values) for name, values in sections.items()}
+    ws.save_config(ws.config.model_copy(update=update), actor=Actor.user())
+
+
+class LengthReranker:
+    """Offline reranker: shorter passages first."""
+
+    model_id = "test:length"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def rerank(self, query: str, documents: list[str]) -> list[float]:
+        self.calls += 1
+        return [-float(len(d)) for d in documents]
+
+
+# --- embedder / reranker roles ----------------------------------------------------------------
+
+
+def test_without_an_embedder_the_knowledge_base_is_keyword_only(api: Any, ws_id: str, ow: Any) -> None:
+    status = _status(api, ws_id)
+    assert status["embedder"]["state"] == "unset" and status["reranker"]["state"] == "unset"
+    assert {"project", "user"} <= {item["layer"] for item in status["layers"]}
+    kb = ow.kb.current()
+    assert kb.embedder is None and kb.reranker is None
+    assert kb.index_dir("user").name == "keyword"
+
+
+def test_a_routed_embedder_is_probed_once_then_used(
+    api: Any, ws_id: str, ow: Any, state: Any, orange_home: Path
+) -> None:
+    _offline_models(state, dims=24)
+    _route(api, ws_id, embedder="local:qwen3-embedding")
+    assert _status(api, ws_id)["embedder"]["state"] == "pending"
+    assert ow.kb.current().embedder is None  # keyword-only until the vector size is known
+
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    kb = ow.kb.current()
+    assert isinstance(kb.embedder, PydanticAIEmbedder) and kb.embedder.dimensions == 24
+    cache = json.loads((orange_home / "cache" / "index" / "embedders.json").read_text(encoding="utf-8"))
+    assert cache == {"local:qwen3-embedding": 24}
+    embedder = _status(api, ws_id)["embedder"]
+    assert embedder["state"] == "ready" and embedder["dimensions"] == 24
+    assert kb.index_dir("user").name != "keyword"  # the shared layers: one index per embedder
+
+    # vectors are written and used: a hybrid search finds the note
+    (ow.workspace.paths.knowledge / "plates.md").write_text("# Plates\n\nKirchhoff plate theory.\n", encoding="utf-8")
+    hits = asyncio.run(kb.search("Kirchhoff plate", k=3))
+    assert hits and "vector" in hits[0].matched_by
+
+
+def test_a_configured_vector_size_needs_no_probe(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    _offline_models(state, dims=32)
+    _save(ow, kb={"embedding_dimensions": 32})
+    _route(api, ws_id, embedder="local:qwen3-embedding")
+    embedder = _status(api, ws_id)["embedder"]
+    assert embedder["state"] == "ready" and embedder["dimensions"] == 32
+
+
+def test_local_models_only_makes_a_cloud_embedder_unusable(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    _offline_models(state)
+    _route(api, ws_id, embedder="openai:text-embedding-3-small")
+    _save(ow, privacy={"local_models_only": True})
+    embedder = _status(api, ws_id)["embedder"]
+    assert embedder["state"] == "unusable" and embedder["reason"] == "local_only"
+    assert ow.kb.current().embedder is None
+    (ow.workspace.paths.knowledge / "n.md").write_text("Shell elements.\n", encoding="utf-8")
+    assert asyncio.run(ow.kb.search("shell", k=1))  # keyword search still works
+
+
+def test_a_routed_reranker_reorders_the_hits(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    reranker = LengthReranker()
+    state.extras["kb_resolver"] = FakeResolver()
+    state.extras["kb_reranker_factory"] = lambda ref: reranker
+    _route(api, ws_id, reranker="local:qwen3-reranker")
+    assert _status(api, ws_id)["reranker"] == {"state": "ready", "model": "local:qwen3-reranker", "reason": None}
+    folder = ow.workspace.paths.knowledge
+    (folder / "long.md").write_text("Meshing meshing meshing: " + "a long passage. " * 20 + "\n", encoding="utf-8")
+    (folder / "short.md").write_text("Meshing basics.\n", encoding="utf-8")
+    hits = asyncio.run(ow.kb.search("meshing", k=2))
+    assert reranker.calls == 1 and "rerank" in hits[0].matched_by
+    assert hits[0].source_path.endswith("short.md")
+
+
+def test_the_agents_services_hold_the_workspace_knowledge_base(ow: Any, state: Any) -> None:
+    from orange_server.jobs.runtime_select import build_demo_services
+
+    services = ServiceFactories.default().services(ow, state)
+    assert services.kb is not None and services.kb.current() is ow.kb.current()
+    demo = build_demo_services(ow.workspace, app_config=state.app_config, secrets=state.secrets)
+    assert demo.kb is not None and demo.kb.embedder is None  # the demo never calls a real model
+
+
+# --- routing kinds ------------------------------------------------------------------------------
+
+
+def test_routing_refuses_a_model_of_the_wrong_kind(api: Any, ws_id: str, err: Any) -> None:
+    def put(role: str, ref: str) -> Any:
+        return api.put("/api/models/routing", {"scope": "project", "workspace": ws_id, "roles": {role: ref}})
+
+    error = err(put("embedder", "openai:gpt-4o"), 422, "models.kind_mismatch")
+    assert error["details"]["expected"] == "embedding" and error["details"]["model_type"] == "chat"
+    err(put("orchestrator", "openai:text-embedding-3-small"), 422, "models.kind_mismatch")
+    err(put("reranker", "openai:text-embedding-3-small"), 422, "models.kind_mismatch")
+    assert put("embedder", "openai:text-embedding-3-small").status_code == 200
+    assert put("reranker", "local:qwen3-reranker-0.6b").status_code == 200  # unknown to the catalog
+    error = err(
+        api.put(
+            "/api/models/routing",
+            {"scope": "project", "workspace": ws_id, "fallbacks": {"embedder": ["openai:gpt-4o"]}},
+        ),
+        422,
+        "models.kind_mismatch",
+    )
+    assert error["details"]["role"] == "embedder"
+
+
+# --- indexing -----------------------------------------------------------------------------------
+
+
+def test_one_watch_round_indexes_new_files_and_records_it(ow: Any, state: Any, api: Any, ws_id: str) -> None:
+    (ow.workspace.paths.knowledge / "notes.md").write_text("# Plates\n\nKirchhoff plate theory.\n", encoding="utf-8")
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    assert _layer(_status(api, ws_id), "project")["docs"] == 1
+    indexed = [e for e in ow.workspace.events.read_all() if e.type == "kb.indexed"]
+    assert indexed and indexed[-1].data["layer"] == "project"
+    assert ow.workspace.paths.kb_lock.is_file()
+    status = _status(api, ws_id)
+    assert status["last_report"]["totals"] and status["stale"] == []
+
+    # nothing changed: the next round does not index again
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    assert len([e for e in ow.workspace.events.read_all() if e.type == "kb.indexed"]) == len(indexed)
+
+
+def test_a_skill_edited_by_hand_rewrites_the_lock(ow: Any, state: Any) -> None:
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    lock = ow.workspace.paths.kb_lock
+    before = lock.read_text(encoding="utf-8")
+    skill = ow.workspace.root / ".orange" / "skills" / "lab-style"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: lab-style\ndescription: Our notation.\n---\n\nUse bold vectors.\n", encoding="utf-8"
+    )
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    after = lock.read_text(encoding="utf-8")
+    assert after != before and "lab-style" in after
+
+
+def test_watching_can_be_turned_off(ow: Any, state: Any, api: Any, ws_id: str) -> None:
+    _save(ow, kb={"watch": False})
+    (ow.workspace.paths.knowledge / "notes.md").write_text("Shells.\n", encoding="utf-8")
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))
+    assert _layer(_status(api, ws_id), "project")["docs"] == 0
+    assert _status(api, ws_id)["watch"] is False
+    refreshed = api.post("/api/kb/refresh", {"workspace": ws_id, "wait": True})
+    assert refreshed.status_code == 200, refreshed.text
+    assert _layer(_status(api, ws_id), "project")["docs"] == 1
+
+
+def test_loose_files_are_added_and_indexed(api: Any, ws_id: str, ow: Any, tmp_path: Path) -> None:
+    source = tmp_path / "notes"
+    source.mkdir()
+    (source / "a.md").write_text("# A\n\nTimoshenko beams.\n", encoding="utf-8")
+    (source / "b.txt").write_text("Euler-Bernoulli beams.\n", encoding="utf-8")
+    added = api.post("/api/kb", {"path": str(source), "scope": "project", "workspace": ws_id, "subdir": "beams"})
+    assert added.status_code == 201, added.text
+    body = added.json()
+    assert body["kind"] == "files" and body["indexing"] is True
+    assert sorted(body["files"]) == ["beams/notes/a.md", "beams/notes/b.txt"]  # the folder is kept
+    report = api.post("/api/kb/refresh", {"workspace": ws_id, "wait": True})
+    assert report.status_code == 200, report.text
+    assert _layer(_status(api, ws_id), "project")["docs"] == 2
+    single = tmp_path / "c.md"
+    single.write_text("Mindlin plates.\n", encoding="utf-8")
+    assert api.post("/api/kb", {"path": str(single), "scope": "project", "workspace": ws_id}).json()["files"] == [
+        "c.md"
+    ]
+
+
+def test_refresh_in_the_background_and_rebuild(api: Any, ws_id: str, ow: Any) -> None:
+    (ow.workspace.paths.knowledge / "n.md").write_text("Shells.\n", encoding="utf-8")
+    started = api.post("/api/kb/refresh", {"workspace": ws_id})
+    assert started.status_code == 202 and started.json() == {"started": True}
+    rebuilt = api.post("/api/kb/refresh", {"workspace": ws_id, "rebuild": True, "wait": True})
+    assert rebuilt.status_code == 200, rebuilt.text
+    assert set(rebuilt.json()) >= {"changed", "totals", "summary", "problems"}
+    assert _layer(_status(api, ws_id), "project")["docs"] == 1
+    home = _status(api)
+    assert home["workspace"] is None and home["embedder"]["state"] == "unset"
+    assert [item["layer"] for item in home["layers"]] == ["user", "builtin"]
+
+
+def test_doctor_reports_the_wired_index(api: Any, ws_id: str) -> None:
+    response = api.get("/api/doctor", params={"workspace": ws_id})
+    assert response.status_code == 200, response.text
+    checks = [c for c in response.json()["checks"] if c["id"] == "index"]
+    assert checks and all(c["status"] in ("ok", "warn") for c in checks)
+
+
+# --- chat attachments (session layer) ---------------------------------------------------------
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def test_chat_attachments(api: Any, ws_id: str, ow: Any, tmp_path: Path, err: Any) -> None:
+    base = f"/api/workspaces/{ws_id}/chat/thread-1/attachments"
+    assert api.get(base).json()["items"] == []
+    added = api.post(base, {"name": "draft.md", "content_base64": _b64(b"# Draft\n\nMITC4 shells.\n")})
+    assert added.status_code == 201, added.text
+    assert added.json()["name"] == "draft.md" and added.json()["indexing"] is True
+    listed = api.get(base).json()
+    assert [a["name"] for a in listed["items"]] == ["draft.md"]
+    assert listed["limits"]["file_bytes"] == MAX_SESSION_FILE_BYTES
+
+    error = err(api.post(base, {"name": "draft.md", "content_base64": _b64(b"other")}), 422, "kb.session_attachment_rejected")
+    assert error["details"]["reason"] == "exists"
+    assert api.post(base, {"name": "draft.md", "content_base64": _b64(b"other"), "overwrite": True}).status_code == 201
+
+    local = tmp_path / "paper.txt"
+    local.write_text("A local paper.\n", encoding="utf-8")
+    assert api.post(base, {"path": str(local)}).json()["name"] == "paper.txt"
+
+    err(api.post(base, {"name": "tool.exe", "content_base64": _b64(b"x")}), 422, "kb.session_attachment_rejected")
+    err(api.post(base, {"name": "a.md", "content_base64": "not base64!"}), 422, "validation_failed")
+    err(api.post(base, {"content_base64": _b64(b"x")}), 422, "validation_failed")
+    err(api.post(base, {}), 422, "validation_failed")
+    big = tmp_path / "big.md"
+    big.write_bytes(b"x" * (MAX_SESSION_FILE_BYTES + 1))
+    err(api.post(base, {"path": str(big)}), 422, "kb.session_attachment_rejected")
+    err(api.post(base, {"path": str(tmp_path / "missing.md")}), 422, "validation_failed")
+    err(api.get(f"/api/workspaces/{ws_id}/chat/bad%20id/attachments"), 422, "validation_failed")
+
+    # the session view of the workspace knowledge base finds the attachment; the plain one does not
+    view = ow.kb.with_session("thread-1")
+    assert asyncio.run(view.search("local paper", k=3))[0].layer.value == "session"
+    assert not [h for h in asyncio.run(ow.kb.search("local paper", k=3)) if h.layer.value == "session"]
+
+    # mutations need the client header like every other route
+    refused = api.client.delete(f"{base}/paper.txt", headers=api.headers)
+    err(refused, 403, "security.client_header_missing")
+    assert api.delete(f"{base}/paper.txt").status_code == 204
+    err(api.delete(f"{base}/paper.txt"), 404, "not_found")
+    assert api.delete(base).status_code == 204
+    assert api.get(base).json()["items"] == []
+    assert not (ow.workspace.paths.sessions / "kb" / "thread-1").exists()

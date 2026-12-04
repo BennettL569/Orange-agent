@@ -661,13 +661,18 @@ function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                   <th scope="row" className="font-medium">
                     {roleLabel(r.role)}
                     <div className="muted font-mono text-xs font-normal">{r.role}</div>
+                    {(r.kind === 'embedding' || r.kind === 'reranking') && (
+                      <p className="muted mt-1 max-w-xs text-xs font-normal" data-testid={`route-hint-${r.role}`}>
+                        {t(`web.settings.routing.kind_${r.kind}`)}
+                      </p>
+                    )}
                   </th>
                   <td>
                     <ModelSelect
                       id={`route-${r.role}`}
                       label={t('web.settings.routing.select_aria', { role: roleLabel(r.role) })}
                       value={valueAt(r)}
-                      models={models.data ?? []}
+                      models={modelsForKind(models.data ?? [], r.kind)}
                       providers={routing.data.providers.filter((p) => p.enabled).map((p) => p.id)}
                       disabled={put.isPending}
                       onChange={(m) => change(r.role, m)}
@@ -689,6 +694,15 @@ function RoutingSettings({ ws }: { ws: WorkspaceId }) {
       )}
     </Section>
   );
+}
+
+/** Catalog model types that are not chat models (the server refuses them for chat roles: `models.kind_mismatch`). */
+const NON_CHAT_TYPES = new Set(['embedding', 'reranking']);
+
+/** The models a role of this kind can use: embedding / reranking roles their own type, every other role the rest. */
+function modelsForKind(models: ModelInfo[], kind: string | undefined): ModelInfo[] {
+  if (kind === 'embedding' || kind === 'reranking') return models.filter((m) => m.type === kind);
+  return models.filter((m) => !NON_CHAT_TYPES.has(m.type ?? ''));
 }
 
 function ModelSelect({

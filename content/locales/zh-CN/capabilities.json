@@ -13,6 +13,7 @@
   "capabilities.tool.get_venue_profile": "查看期刊/会议档案",
   "capabilities.tool.get_targets": "查看目标期刊/会议",
   "capabilities.tool.get_direction": "查看研究方向",
+  "capabilities.tool.grep_knowledge": "在知识库中查找原文",
   "capabilities.tool.list_jobs": "列出任务",
   "capabilities.tool.start_exploration": "启动自主探索",
   "capabilities.tool.budget_summary": "查看预算",

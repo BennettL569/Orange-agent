@@ -2,7 +2,7 @@
   "algorithm": "orange-skill-tree-v1",
   "schema_version": 1,
   "skills": {
-    "academic-glossary-zh-en": "e8e66c9b1660bc2efc0e851cd441730b058fc2aed6a4eaa1c0d0e0787b1287b5",
+    "academic-glossary-zh-en": "00cc076f9391a30c925c194f5b50454c39729a61548844c9b3e1198ad4131123",
     "adversarial-self-review": "c59bff8ea9251672db56a83a50f99102d37cdf9ce551ea4838c7cedef90f89dc",
     "experiment-stages": "810ac7a43350e69f8215601582d1b62e94f5915d164a185c06ffcbca6e0cfd98",
     "idea-tournament": "0b1789983e2c70e9c247dc10c23d9f8429808ec2b74dee127bc29e0c0dcb8c78",

@@ -1335,6 +1335,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/kb/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Kb Status */
+        get: operations["kb_status_api_kb_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/kb/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Kb Refresh */
+        post: operations["kb_refresh_api_kb_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/chat/{thread}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Chat Attachments */
+        get: operations["list_chat_attachments_api_workspaces__ws__chat__thread__attachments_get"];
+        put?: never;
+        /** Add Chat Attachment */
+        post: operations["add_chat_attachment_api_workspaces__ws__chat__thread__attachments_post"];
+        /**
+         * Drop Chat Attachments
+         * @description End the session's knowledge: every attached file and its index are deleted.
+         */
+        delete: operations["drop_chat_attachments_api_workspaces__ws__chat__thread__attachments_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/chat/{thread}/attachments/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Chat Attachment */
+        delete: operations["remove_chat_attachment_api_workspaces__ws__chat__thread__attachments__name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skills": {
         parameters: {
             query?: never;
@@ -1587,7 +1660,7 @@ export interface components {
         AddPackRequest: {
             /**
              * Path
-             * @description Pack folder (or its kbpack.toml)
+             * @description A pack folder (or its kbpack.toml), a file, or a folder of files
              */
             path: string;
             /**
@@ -1603,9 +1676,28 @@ export interface components {
             workspace?: string | null;
             /**
              * Replace
+             * @description Packs: replace an installed pack with the same id
              * @default false
              */
             replace?: boolean;
+            /**
+             * Kind
+             * @description auto: a folder with kbpack.toml is a pack, anything else is files
+             * @default auto
+             * @enum {string}
+             */
+            kind?: "auto" | "pack" | "files";
+            /**
+             * Subdir
+             * @description Files: a folder inside the layer
+             */
+            subdir?: string | null;
+            /**
+             * Overwrite
+             * @description Files: replace different files of the same name
+             * @default false
+             */
+            overwrite?: boolean;
         };
         /** AddPointRequest */
         AddPointRequest: {
@@ -1699,6 +1791,27 @@ export interface components {
             option_index?: number | null;
             /** Revision */
             revision?: number | null;
+        };
+        /** AttachRequest */
+        AttachRequest: {
+            /**
+             * Name
+             * @description File name (with content_base64)
+             */
+            name?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Path
+             * @description Or a file on this machine
+             */
+            path?: string | null;
+            /**
+             * Overwrite
+             * @description Replace a different attached file of the same name
+             * @default false
+             */
+            overwrite?: boolean;
         };
         /** AuthorBody */
         AuthorBody: {
@@ -2038,6 +2151,31 @@ export interface components {
              * @description Job / point id for scope job / point
              */
             scope_id?: string | null;
+        };
+        /** RefreshRequest */
+        RefreshRequest: {
+            /**
+             * Workspace
+             * @description Workspace id (else the user and built-in layers)
+             */
+            workspace?: string | null;
+            /**
+             * Rebuild
+             * @description Rebuild every index from scratch
+             * @default false
+             */
+            rebuild?: boolean;
+            /**
+             * Wait
+             * @description Wait for the refresh and return its report
+             * @default false
+             */
+            wait?: boolean;
+            /**
+             * Locale
+             * @description Language of the report's texts
+             */
+            locale?: string | null;
         };
         /** ReviewRequest */
         ReviewRequest: {
@@ -5119,6 +5257,214 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kb_status_api_kb_status_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id (else the user and built-in layers) */
+                workspace?: string | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    kb_refresh_api_kb_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refresh started in the background */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_chat_attachments_api_workspaces__ws__chat__thread__attachments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ws: string;
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_chat_attachment_api_workspaces__ws__chat__thread__attachments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ws: string;
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    drop_chat_attachments_api_workspaces__ws__chat__thread__attachments_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ws: string;
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_chat_attachment_api_workspaces__ws__chat__thread__attachments__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ws: string;
+                thread: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

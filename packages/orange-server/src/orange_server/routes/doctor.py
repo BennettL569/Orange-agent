@@ -127,6 +127,26 @@ def _index_check(kb: KnowledgeBase, layers: list[KbLayer], locale: str, **base: 
     return _check("index", "ok", locale, key="index_ok", indexes=info, **base)
 
 
+def _home_kb(state: AppState) -> KnowledgeBase:
+    """The user + built-in layers with the app-level embedder (their index folder depends on it)."""
+    try:
+        from orange_server.knowledge import home_knowledge_base
+
+        return home_knowledge_base(state)
+    except Exception:
+        log.warning("knowledge base wiring failed; checking the keyword-only index", exc_info=True)
+        return KnowledgeBase(None)
+
+
+def _workspace_kb(ow: OpenWorkspace) -> KnowledgeBase:
+    """The workspace's knowledge base as the agents use it (its embedder decides what is stale)."""
+    try:
+        return ow.kb.current()
+    except Exception:
+        log.warning("knowledge base wiring failed; checking without an embedder", exc_info=True)
+        return KnowledgeBase(ow.workspace)
+
+
 def _pending_orphans(state: AppState) -> list[dict[str, Any]] | None:
     """Undecided entries of the home-level orphan registry, or ``None`` without server-jobs."""
     registry_cls = optional_import(_ORPHANS_MODULE, "OrphanRegistry")
@@ -236,7 +256,7 @@ def machine_checks(
         )
     else:
         out.append(_check("telemetry", "ok", locale, key="telemetry_ok"))
-    out.append(_index_check(KnowledgeBase(None), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
+    out.append(_index_check(_home_kb(state), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
     if orphans is not None:
         waiting = all_orphans(state, orphans)
         if waiting:
@@ -349,7 +369,7 @@ def workspace_checks(
     else:
         out.append(_check("schema", "ok", locale, key="schema_ok", **versions, **base))
     out.append(_state_mirror_check(ow, locale, base))
-    out.append(_index_check(KnowledgeBase(ws), [KbLayer.PROJECT], locale, **base))
+    out.append(_index_check(_workspace_kb(ow), [KbLayer.PROJECT], locale, **base))
     out.append(_orphaned_jobs_check(ow, locale, base, orphans))
     warnings = list(ws.storage_warnings)
     if warnings:

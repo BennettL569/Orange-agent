@@ -128,13 +128,19 @@ def _demo_trace(module: Any) -> Any:
         return None
 
 
-def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any:
+def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any, kb: Any = None) -> Any:
     """``ExploreServices`` for ``workspace`` in demo mode: the scripted runtime, every role routed to
-    the demo models (``demo_app_config``) and the offline demo literature."""
+    the demo models (``demo_app_config``), the offline demo literature and the workspace's knowledge
+    base keyword-only (``kb``; default: a :class:`~orange_core.kb.service.KnowledgeBase` without an
+    embedder — the demo never calls a real model)."""
+    if kb is None:
+        from orange_core.kb.service import KnowledgeBase
+
+        kb = KnowledgeBase(workspace, auto_refresh=True)
     module = _demo_module()
     builder = getattr(module, "build_demo_services", None)
     if callable(builder):  # the engine may provide the whole bundle itself
-        services = _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets)
+        services = _call_flexible(builder, workspace=workspace, app_config=app_config, secrets=secrets, kb=kb)
         services.demo = True
         return services
     from orange_core.explore.services import build_services
@@ -148,7 +154,7 @@ def build_demo_services(workspace: Any, *, app_config: Any, secrets: Any) -> Any
         runtime = provider(runtime, latency_s=delay, trace=trace)
     elif delay > 0:
         runtime = _LatencyRuntime(runtime, delay)
-    kwargs: dict[str, Any] = {"runtime": runtime, "app_config": demo_config, "secrets": secrets}
+    kwargs: dict[str, Any] = {"runtime": runtime, "app_config": demo_config, "secrets": secrets, "kb": kb}
     if hasattr(module, "demo_literature"):
         kwargs["literature"] = _call_flexible(
             module.demo_literature, latency_s=_env_seconds(ENV_DEMO_LITERATURE_LATENCY), trace=trace
