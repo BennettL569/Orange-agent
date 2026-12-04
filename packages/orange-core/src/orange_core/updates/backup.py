@@ -24,15 +24,21 @@ and the event logs are then not being written while they are copied.
 
 Restore: stop the server, unpack ``orange-home.tar.gz`` into the Orange home (``tar -xzf … -C ~/.orange``),
 and ``orange import`` a workspace archive (or unpack it over the workspace folder).
+
+Retention (:func:`prune_update_backups`): ``orange self update`` keeps the newest ``[updates] keep_backups``
+(default 3; 0 keeps all) backups of reason ``update`` and removes older ones together with the workspace
+archives their manifests list. Backups of reason ``manual``, folders without a readable manifest and
+anything else in ``backups/`` are never removed; any backup folder may also be deleted by hand.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import tarfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -51,6 +57,7 @@ __all__ = [
     "BackupManifest",
     "WorkspaceBackup",
     "make_backup",
+    "prune_update_backups",
 ]
 
 BACKUP_FORMAT = 1
@@ -234,3 +241,78 @@ def make_backup(
             details={"step": "workspaces", "workspaces": ", ".join(failed), "path": str(folder)},
         )
     return folder, manifest
+
+
+def _update_backups(backups: Path) -> list[tuple[datetime, Path, BackupManifest]]:
+    """The backup folders of reason ``update`` directly in ``backups`` whose manifest can be read."""
+    try:
+        entries = list(backups.iterdir())
+    except OSError:
+        return []
+    found: list[tuple[datetime, Path, BackupManifest]] = []
+    for folder in entries:
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            manifest = BackupManifest.model_validate_json((folder / MANIFEST_NAME).read_bytes())
+        except (OSError, ValueError):  # no or a broken manifest: not ours to remove
+            continue
+        if manifest.reason != "update":
+            continue
+        created = manifest.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=UTC)
+        found.append((created, folder, manifest))
+    found.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    return found
+
+
+def _remove_workspace_archive(item: WorkspaceBackup) -> None:
+    """Delete a workspace archive a manifest lists, only if it still looks like one: a regular file named
+    ``*.orange.zip`` in a ``backups/`` folder (never a link, never anything else the manifest might name)."""
+    from orange_core.archive import EXPORT_SUFFIX
+
+    if item.status != "ok" or not item.archive:
+        return
+    path = Path(item.archive)
+    try:
+        if (
+            path.is_absolute()
+            and path.name.endswith(EXPORT_SUFFIX)
+            and path.parent.name == "backups"
+            and not path.is_symlink()
+            and path.is_file()
+        ):
+            path.unlink()
+    except OSError:
+        return
+
+
+def prune_update_backups(
+    keep: int, *, home: Path | None = None, keep_folder: Path | None = None
+) -> list[Path]:
+    """Keep the newest ``keep`` backups of reason ``update`` and remove older ones with the workspace
+    archives their manifests list; returns the removed folders. ``keep <= 0`` keeps all. ``keep_folder``
+    (the backup just made) always counts as kept. Backups of reason ``manual``, folders without a readable
+    manifest and other entries are never touched. Never raises: what cannot be removed stays."""
+    if keep <= 0:
+        return []
+    home = (home if home is not None else orange_home(create=False)).absolute()
+    found = _update_backups(HomePaths(home).backups)
+    protected = keep_folder.resolve() if keep_folder is not None else None
+    kept = sum(1 for _, folder, _ in found if folder.resolve() == protected)
+    removed: list[Path] = []
+    for _, folder, manifest in found:
+        if folder.resolve() == protected:
+            continue
+        if kept < keep:
+            kept += 1
+            continue
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            continue
+        for item in manifest.workspaces:
+            _remove_workspace_archive(item)
+        removed.append(folder)
+    return removed

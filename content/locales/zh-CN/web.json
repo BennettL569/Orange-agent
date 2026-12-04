@@ -452,7 +452,7 @@
   "web.settings.updates.latest": "最新版本",
   "web.settings.updates.available": "Orange {version} 已发布。",
   "web.settings.updates.up_to_date": "Orange 已是最新版本。",
-  "web.settings.updates.no_release": "找不到版本发布列表：还没有发布任何 Orange 版本，或者代码仓库是私有的。在此之前，可以从源码目录更新（先 git pull，再运行 sh packaging/install.sh --force），或者使用另一份版本发布列表：orange config set --app updates.feed_url <https 地址或文件>。",
+  "web.settings.updates.no_release": "找不到版本发布列表：还没有发布任何 Orange 版本，或者代码仓库是私有的。在此之前，可以从源码目录更新（先 git pull，再在源码目录里运行 sh packaging/install.sh --source . --force），或者使用另一份版本发布列表：orange config set --app updates.feed_url <https 地址或文件>。",
   "web.settings.updates.check_failed": "上次检查失败（{date}）。请检查网络连接后重试。",
   "web.settings.updates.check_now": "立即检查",
   "web.settings.updates.checking": "正在检查……",

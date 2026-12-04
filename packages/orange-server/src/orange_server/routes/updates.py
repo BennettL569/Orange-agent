@@ -3,7 +3,8 @@
 * ``GET /updates`` — the installed version, the update settings (``[updates]`` of the app config) and the
   cached result of the last check (``<ORANGE_HOME>/cache/update-check.json``). No network.
 * ``POST /updates/check`` — read the release feed now (the web Settings "Check now" button) and answer
-  like ``GET``. Demo mode never touches the network: 409 ``updates.offline``. Feed errors: 502
+  like ``GET``. Demo mode never touches the network: 409 ``updates.offline`` unless the release list is a
+  local file (the same rule as ``orange self check``: ``ensure_feed_allowed``). Feed errors: 502
   ``updates.feed_not_found`` (no release published yet, or a private repository) /
   ``updates.feed_unavailable`` / ``updates.feed_invalid``; a bad ``feed_url``: 422.
 
@@ -24,9 +25,9 @@ from orange_core.clock import utcnow
 from orange_core.updates import (
     FeedLocationInvalid,
     UpdateError,
-    UpdatesOffline,
     auto_check_due,
     check_for_update,
+    ensure_feed_allowed,
     feed_host,
     read_status,
     resolve_feed,
@@ -95,7 +96,8 @@ def updates_json(state: AppState) -> dict[str, Any]:
         },
         "update_available": offer is not None,
         "error": error,
-        "can_check": not _demo(state),
+        # demo mode never touches the network: only a release list in a local file can be read there
+        "can_check": not _demo(state) or (feed_error is None and host is None),
         "update_command": UPDATE_COMMAND,
     }
 
@@ -109,10 +111,9 @@ def get_updates(state: StateDep) -> dict[str, Any]:
 @router.post("/updates/check")
 def post_updates_check(state: StateDep) -> dict[str, Any]:
     """Read the release feed now; the server never installs (``orange self update`` does)."""
-    if _demo(state):
-        raise UpdatesOffline("demo mode never touches the network")
     settings = state.app_config.updates
     feed = resolve_feed(settings.feed_url)
+    ensure_feed_allowed(feed, demo=_demo(state))  # 409 updates.offline for a remote list in demo mode
     check_for_update(__version__, channel=settings.channel, feed=feed, home=state.settings.home)
     return updates_json(state)
 

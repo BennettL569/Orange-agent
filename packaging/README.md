@@ -261,11 +261,16 @@ What it does:
    --version` runs, and only then switches: `env` → `env.old`, `env.new` → `env` (moved back if the second
    step fails), `env.old` removed. A failure anywhere before the switch removes `env.new` and leaves the
    installed Orange exactly as it was; this is what lets `orange self update` run while the old Orange
-   is the program running it (§8). The wheels of other versions are removed after the switch.
+   is the program running it (§8). The wheels of other versions are removed after the switch. After the
+   switch nothing stops the script any more: a step that fails (removing `env.old` or old wheels, the
+   uninstall in step 6, the link in step 7, the record in step 8) only prints a note and the script still
+   exits 0, because a non-zero exit would tell `orange self update` that nothing changed.
 6. With `--force` and an installation of the old layout: `uv tool uninstall orange-cli` (Orange now lives in
    `runtime/env`).
 7. Links `orange` into the bin folder. An existing link into `runtime/` or into an old uv tool is replaced;
    any other file at that path is left alone (the message says so and names the full path of the command).
+   If the link cannot be made (for example the bin folder is read-only), a note names the full path of the
+   command and the `ln -sf` to run.
 8. Writes `~/.orange/runtime/install.toml` (§3.1) after a successful installation.
 9. Prints the next steps in English or Chinese: after a first installation the demo walkthrough and the
    `PATH` line if the bin folder is not on `PATH`; after an upgrade or reinstall `Orange X -> Y`, then
@@ -492,8 +497,8 @@ versions. `beta`: every release (the newest wins, stable or beta). Versions are 
 
 | Command | What it does | Exit |
 |---|---|---|
-| `orange self check [--channel stable\|beta] [--beta]` | reads the release list now; shows the installed version, the newest release of the channel with its date and release page, and whether an update is available; caches the result | 0; 1 when the list cannot be read (`updates.feed_not_found`: no published release or a private repository; `updates.feed_unavailable`; `updates.feed_invalid`), with a hint |
-| `orange self update [--channel …] [--beta] [--version X.Y.Z] [--yes] [--dry-run] [--skip-workspace-backup]` | the update below | 0 when updated or nothing to do; 1 on a refusal or failure |
+| `orange self check [--channel stable\|beta] [--beta]` | reads the release list now; shows the installed version, the newest release of the channel with its date and release page, and whether an update is available; caches the result | 0; 1 when the list cannot be read (`updates.feed_not_found`: no published release or a private repository; `updates.feed_unavailable`; `updates.feed_invalid`) or, in demo mode, is not a local file (`updates.offline`), with a hint |
+| `orange self update [--channel …] [--beta] [--version X.Y.Z] [--yes] [--dry-run] [--skip-workspace-backup]` | the update below | 0 when updated or nothing to do; 1 on a refusal or failure (also `updates.release_file_unavailable`, `updates.installer_unverified`, and an installer that failed after installing the new version) |
 | `orange self backup [--skip-workspaces]` | the backup below, on demand (reason `manual`) | 0; 1 when it failed or the server runs |
 
 `orange self update`:
@@ -506,8 +511,8 @@ versions. `beta`: every release (the newest wins, stable or beta). Versions are 
    `~/.orange/runtime/env` and `install.toml` must exist. Otherwise (a checkout run with `uv run`, an
    installation of the old uv-tool layout) it shows what is new and the manual way: `orange server stop`,
    `orange self backup`, the release's installer command with `--force` (which also moves an old uv-tool
-   installation to `runtime/env`) or, for a checkout, `git pull` and `sh packaging/install.sh --force`, then
-   `orange migrate --all`. Nothing runs.
+   installation to `runtime/env`) or, for a checkout, `git pull` and (in the checkout) `sh packaging/install.sh
+   --source . --force`, then `orange migrate --all`. Nothing runs.
 3. Shows the plan: installed → target version and channel, the release page, what the backup contains and
    where it goes, the installer command, the migration. `--dry-run` stops here.
 4. Refuses while the local server runs (`orange server stop` first: it writes the files the backup copies),
@@ -519,7 +524,12 @@ versions. `beta`: every release (the newest wins, stable or beta). Versions are 
    `sh install.sh --force --version X.Y.Z --source <release folder> <remembered mirror options> --lang
    en|zh`. Each version is thus installed by the installer that knows it. The installer builds the new
    environment next to the running one and switches only once it works (§3, step 5): if it fails, the
-   installed Orange is unchanged and the command says so and names the backup.
+   installed Orange is unchanged and the command says so and names the backup. What decides is the
+   version `runtime/env/bin/orange --version` reports afterwards, not only the installer's exit status: an
+   installer that fails after the switch (an older release's installer, which still stopped there, e.g. on
+   the `orange` link) has installed the new version, so the command says so
+   (`cli.self.installer_incomplete`), migrates as in step 7 and exits 1. A release file that cannot be
+   downloaded (after the backup) is `updates.release_file_unavailable`, not a release-list error.
 7. Runs `orange migrate --all` of the **new** version (`runtime/env/bin/orange`), which migrates every
    registered workspace in an older format, each backed up first. A failed migration is reported with the
    backup folder. Every message after step 6 is prepared before the installer starts, because the running
@@ -541,6 +551,14 @@ not connected) is recorded, a workspace that cannot be archived fails the backup
 server, `tar -xzf orange-home.tar.gz -C ~/.orange`, and `orange import <archive>` for a workspace (or
 unpack the archive over its folder).
 
+**Retention.** Right after its backup (before the installer runs, since the old process cannot import
+anything once the environment is switched), `orange self update` keeps the newest `[updates] keep_backups`
+(default 3; `0` keeps all) backups of reason `update`, the new one always among them, and removes older
+ones with the workspace archives their manifests list (only regular files named `*.orange.zip` in a
+`backups/` folder; never through a link) — `orange_core.updates.prune_update_backups`. Backups of reason
+`manual`, folders without a readable `manifest.json` and anything else in `backups/` are never removed;
+any backup folder may be deleted by hand.
+
 **Reminders, never installs.** `<ORANGE_HOME>/cache/update-check.json` keeps the last check's result
 (and a failed check's error next to the last good result). After any command except `orange self …`,
 in a terminal and without `--json`, the CLI prints one line on stderr when that cached result offers a
@@ -549,7 +567,7 @@ checks are off and the last check (or the installation) is more than 30 days old
 `orange self check` (at most once a week). It reads local files only and never fails a command. The web
 UI shows a banner from the same file (dismissed per version) and an "Updates" section in Settings:
 installed version, channel, automatic checks, reminders, the last result, "Check now" (disabled in demo
-mode) and, when an update exists, the release page and the command `orange self update` (the web UI never
+mode unless the release list is a local file) and, when an update exists, the release page and the command `orange self update` (the web UI never
 installs).
 
 **Settings** (`[updates]` in `~/.orange/config.toml`; `orange config set --app updates.<key> <value>`):
@@ -560,8 +578,15 @@ installs).
 | `auto_check` | `false` | the local server reads the release list about once a day while it runs (first look two minutes after start, then hourly wake-ups that check when the last attempt is a day old; the setting is re-read each time). Off by default: Orange makes no network request on its own. Never in demo mode |
 | `remind` | `true` | the reminder line and the web banner |
 | `feed_url` | unset | another release list (see above) |
+| `keep_backups` | `3` | update backups kept (see Retention); `0` keeps all |
+
+**Demo mode** (`ORANGE_RUNTIME=demo`) never touches the network: there a release list or release folder is
+read only from a local file (`orange_core.updates.ensure_feed_allowed`). `orange self check`, `orange self
+update` (the list, and the release files before the backup) and `POST /api/updates/check` refuse anything
+else with `updates.offline`; the automatic check never runs. The installation test uses a local list in
+demo mode.
 
 Server API: `GET /api/updates` (the settings and the cached result; no network) and `POST
-/api/updates/check` (reads the list now; 409 `updates.offline` in demo mode, 502 for feed errors, 422 for a
-bad `feed_url`). Tests never reach the network: the test fixtures point `ORANGE_UPDATE_FEED` at a local
+/api/updates/check` (reads the list now; 409 `updates.offline` in demo mode unless the list is a local
+file, 502 for feed errors, 422 for a bad `feed_url`). Tests never reach the network: the test fixtures point `ORANGE_UPDATE_FEED` at a local
 file, HTTP is mocked with respx, and the installer and `orange migrate` are fakes.

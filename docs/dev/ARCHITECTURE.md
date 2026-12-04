@@ -361,7 +361,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/cache`, POST `…/cache/move` | cache location `{location, path, size_bytes, storage_warnings}` / move it `{to: home|workspace}` (maintenance, below) |
 | GET `/workspaces/{ws}/history?limit=&skip=`, GET `…/history/{version}`, POST `…/history/{version}/rollback` | saved versions `{status: ok|no_repo|unavailable, items: [{commit, short, at, subject, author_name, by_orange, reasons}], has_more, hide_git, auto_commit}` / rollback preview (`changed_files`, `blockers`, `can_rollback`; changes nothing) / roll back `{confirm: true}` (maintenance, below) |
 | GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`) |
-| GET `/updates`, POST `/updates/check` | installed version, `[updates]` settings (`channel`, `auto_check`, `remind`), `feed_host`, the cached last check (`checked_at`, `latest {version, tag, prerelease, published_at, url}`, `update_available`, `error {code, message, at}`), `can_check`, `update_command` (no network) / read the release list now and answer the same (demo mode → 409 `updates.offline`; feed errors → 502 `updates.feed_not_found` \| `feed_unavailable` \| `feed_invalid`; bad `feed_url` → 422 `updates.feed_location_invalid`). The server never installs (`packaging/README.md` §8) |
+| GET `/updates`, POST `/updates/check` | installed version, `[updates]` settings (`channel`, `auto_check`, `remind`), `feed_host`, the cached last check (`checked_at`, `latest {version, tag, prerelease, published_at, url}`, `update_available`, `error {code, message, at}`), `can_check`, `update_command` (no network) / read the release list now and answer the same (demo mode → 409 `updates.offline` unless the list is a local file, the same rule as `orange self check|update`; feed errors → 502 `updates.feed_not_found` \| `feed_unavailable` \| `feed_invalid`; bad `feed_url` → 422 `updates.feed_location_invalid`). The server never installs (`packaging/README.md` §8) |
 
 Maintenance (`WorkspaceManager.maintenance`, used by the cache move and the rollback): requests for the
 workspace get 503 `workspace.busy` meanwhile. It is refused with 409 `workspace.jobs_active`
@@ -409,7 +409,7 @@ OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on 127.0.
 consolidation off, though Docker leaves its container network access (`docs/dev/COMPONENTS.md` §3, §8).
 Updates (plan §5.16): the release list is read only on request (`orange self check|update`, the web "Check
 now" button) or, with `[updates] auto_check = true` (off by default), about once a day by the running
-server; never in demo mode. The request is one GET (https or a local file; plain http and redirects to http
+server; in demo mode only from a local file (`ensure_feed_allowed`, CLI and server alike). The request is one GET (https or a local file; plain http and redirects to http
 refused) with a generic User-Agent and nothing else about the user. Nothing installs itself: `orange self
 update` asks, backs up, checks the release's `install.sh` against its `SHA256SUMS` and runs it; the server
 and the web UI only remind.

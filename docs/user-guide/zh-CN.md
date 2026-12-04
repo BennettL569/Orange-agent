@@ -1452,9 +1452,11 @@ orange self backup                 # 单独做一次同样的备份
 1. 读取 Orange 的版本发布列表，选出你所在通道的最新版本；
 2. 说明它要做什么并询问你（`--yes` 表示直接同意）。Orange 服务正在运行时它会拒绝执行：请先用 `orange server stop`
    停止服务；
-3. **备份** `~/.orange` 和所有已登记的工作空间（见下文）。备份失败时不会安装任何东西；
+3. **备份** `~/.orange` 和所有已登记的工作空间（见下文）。备份失败时不会安装任何东西。最新三个之外的较早更新备份
+   会被删除（见下文）；
 4. 下载新版本自带的安装脚本，用该版本的校验和核对后运行。新版本装在旧版本旁边，确认能正常运行后才替换旧版本，所以
-   任何一步失败，你的 Orange 都保持原样（提示信息会说明这一点，并给出备份的位置）；
+   任何一步失败，你的 Orange 都保持原样（提示信息会说明这一点，并给出备份的位置）。如果安装脚本在新版本已经就位之后
+   才报告错误（例如无法创建 `orange` 命令的链接），提示信息会说明新版本已经装好，并且照常迁移工作空间；
 5. 运行新版本的 `orange migrate --all`（16.4），它在迁移每个工作空间之前还会再备份一次。
 
 如果 Orange 不是用安装脚本安装的（例如在源码目录里用 `uv run` 运行），`orange self update` 只会告诉你有什么新版本，
@@ -1468,7 +1470,9 @@ orange self backup                 # 单独做一次同样的备份
 读取你电脑上的一个文件；用 `orange config set --app updates.remind false` 关闭。
 
 **自动检查。** 默认关闭：Orange 不会自己发起任何网络请求。运行 `orange config set --app updates.auto_check true`
-（或打开网页设置页里的开关）后，本地服务运行期间大约每天读取一次版本发布列表。演示模式下从不检查。一次检查就是对
+（或打开网页设置页里的开关）后，本地服务运行期间大约每天读取一次版本发布列表。演示模式下从不检查：此时 Orange 只读取
+本地文件中的版本发布列表（`updates.feed_url` 设为一个文件），`orange self check`、`orange self update` 和网页上的
+**立即检查**按钮都会拒绝其他列表。一次检查就是对
 `api.github.com`（或你用 `updates.feed_url` 指定的列表；环境变量 `ORANGE_UPDATE_FEED` 优先）的一个请求，不会发送
 任何关于你或你的研究的信息：没有版本号，没有 ID，只有一个通用的程序名。
 
@@ -1478,6 +1482,7 @@ orange self backup                 # 单独做一次同样的备份
 | `updates.auto_check` | `false` | 让服务大约每天检查一次 |
 | `updates.remind` | `true` | 命令行里的提醒和网页横幅 |
 | `updates.feed_url` | 未设置 | 另一个版本发布列表：格式相同的 `https://` 地址或本地文件，例如比 GitHub 更容易访问的一份副本 |
+| `updates.keep_backups` | `3` | 保留多少个由 `orange self update` 生成的备份；`0` 表示全部保留 |
 
 **备份**是一个文件夹 `~/.orange/backups/<时间>-<update|manual>-<版本>…/`，里面有：
 
@@ -1491,6 +1496,11 @@ orange self backup                 # 单独做一次同样的备份
 
 恢复方法：先停止服务，把 `orange-home.tar.gz` 解压到 `~/.orange`（`tar -xzf orange-home.tar.gz -C ~/.orange`），
 工作空间用 `orange import <归档>` 导回（16.1）。
+
+**旧备份。** 每次更新都会生成新的备份，所以 `orange self update` 只保留它自己生成的最新三个备份
+（`updates.keep_backups`；`0` 表示全部保留），并删除更早的备份以及其 `manifest.json` 中列出的工作空间归档；删除时会
+告诉你。用 `orange self backup` 生成的备份永远不会被删除。不再需要的备份文件夹（`~/.orange/backups/` 里的，以及工作
+空间 `backups/` 文件夹里的归档）也可以自己删除。
 
 **还没有发布版本时**（第一个公开版本之前，或仓库仍是私有的），`orange self check` 会说明找不到版本发布列表，并告诉
 你如何改为从源码目录或版本文件安装。

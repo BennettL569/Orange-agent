@@ -708,10 +708,14 @@ if [ "$dry_run" = 0 ]; then
     if [ -d "$OLD_ENV" ]; then mv "$OLD_ENV" "$ENV_DIR"; fi
     die "could not move ${NEW_ENV} to ${ENV_DIR}" "无法把 ${NEW_ENV} 移动到 ${ENV_DIR}"
   fi
-  rm -rf "$OLD_ENV"
+  # From here on the new version is installed: nothing below may stop the script (a non-zero exit would
+  # tell `orange self update` that nothing changed), so every later step only notes what it could not do.
+  rm -rf "$OLD_ENV" 2>/dev/null ||
+    note "Could not remove the previous environment ${OLD_ENV}; you can delete it." \
+      "无法删除上一个环境 ${OLD_ENV}；可以自行删除它。"
   # the wheels of earlier versions are no longer needed
   for old in "$RUNTIME_DIR"/wheels/*; do
-    if [ -d "$old" ] && [ "$old" != "$wheel_dir" ]; then rm -rf "$old"; fi
+    if [ -d "$old" ] && [ "$old" != "$wheel_dir" ]; then rm -rf "$old" 2>/dev/null || true; fi
   done
 else
   printf '+ %s --version, then rename %s to %s\n' "$NEW_ENV/bin/orange" "$NEW_ENV" "$ENV_DIR"
@@ -738,8 +742,14 @@ elif [ -e "$link" ]; then
   linked=0
 fi
 if [ "$linked" = 1 ]; then
-  if [ "$dry_run" = 0 ]; then mkdir -p "$BIN_DIR"; fi
-  run ln -sf "$target" "$link"
+  # not fatal: the environment is already switched (see above)
+  if { [ "$dry_run" = 1 ] || mkdir -p "$BIN_DIR"; } && run ln -sf "$target" "$link"; then
+    :
+  else
+    linked=0
+    note "Could not link ${link} to ${target}. Run Orange as ${target}, or make the link yourself: ln -sf ${target} ${link}" \
+      "无法创建链接 ${link} -> ${target}。请用 ${target} 运行 Orange，或者自行创建链接：ln -sf ${target} ${link}"
+  fi
 else
   note "${link} exists and is not Orange's link, so it was left alone. Orange is ${target}." \
     "${link} 已存在且不是 Orange 的链接，未做改动。Orange 位于 ${target}。"

@@ -59,7 +59,7 @@ describe('update settings', () => {
     const section = await screen.findByRole('region', { name: 'Updates' });
     await user.click(await within(section).findByRole('button', { name: 'Check now' }));
     const alert = await within(section).findByText(/No release list was found/);
-    expect(alert.textContent).toContain('sh packaging/install.sh --force');
+    expect(alert.textContent).toContain('sh packaging/install.sh --source . --force');
     expect(alert.textContent).toContain('updates.feed_url');
   });
 

@@ -642,6 +642,10 @@ class UpdatesSection(_Section):
     """Where the list of releases comes from: an ``https://`` URL or a local file (``file://`` URL or
     absolute path) in the JSON shape of GitHub's release list. Unset: the GitHub releases of Orange.
     ``ORANGE_UPDATE_FEED`` overrides it."""
+    keep_backups: int = Field(3, ge=0)
+    """How many backups made by ``orange self update`` are kept (``~/.orange/backups/``, with the
+    workspace archives they list); older ones are removed when a new one is made. ``0`` keeps all.
+    Backups made by ``orange self backup`` are never removed."""
 
     @field_validator("feed_url")
     @classmethod

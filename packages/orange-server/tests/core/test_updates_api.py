@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from orange_core.clock import utcnow
 from orange_core.config import AppConfig, save_app_config
@@ -95,14 +96,36 @@ def test_feed_location_is_validated(api: Any, monkeypatch: pytest.MonkeyPatch) -
     assert api.post("/api/updates/check").status_code == 422
 
 
-def test_demo_mode_never_checks(api: Any, state: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("demo mode made a network request")
+
+    monkeypatch.setattr(httpx, "Client", refuse)
+
+
+def test_demo_mode_never_reads_a_remote_release_list(
+    api: Any, state: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(state.settings, "runtime_mode", "demo")
-    _feed("v99.0.0")
-    assert api.get("/api/updates").json()["can_check"] is False
+    monkeypatch.setenv("ORANGE_UPDATE_FEED", "https://releases.example.invalid/orange.json")
+    _no_network(monkeypatch)
+    data = api.get("/api/updates").json()
+    assert data["can_check"] is False and data["feed_host"] == "releases.example.invalid"
     response = api.post("/api/updates/check")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "updates.offline"
     assert asyncio.run(updates_route.update_check_loop(state)) is None  # returns at once
+
+
+def test_demo_mode_reads_a_local_release_list(api: Any, state: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same rule as ``orange self check``: a release list in a local file needs no network."""
+    monkeypatch.setattr(state.settings, "runtime_mode", "demo")
+    _no_network(monkeypatch)
+    _feed("v99.0.0")
+    assert api.get("/api/updates").json()["can_check"] is True
+    response = api.post("/api/updates/check")
+    assert response.status_code == 200, response.text
+    assert response.json()["latest"]["version"] == "99.0.0"
 
 
 def test_check_needs_authentication(client: Any) -> None:

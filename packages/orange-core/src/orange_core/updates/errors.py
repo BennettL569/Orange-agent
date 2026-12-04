@@ -8,6 +8,7 @@ __all__ = [
     "BackupFailed",
     "FeedLocationInvalid",
     "InstallerUnverified",
+    "ReleaseFileUnavailable",
     "ReleaseNotInstallable",
     "UpdateError",
     "UpdateFeedInvalid",
@@ -51,7 +52,8 @@ class FeedLocationInvalid(ValidationFailed):
 
 
 class UpdatesOffline(UpdateError):
-    """Demo mode never touches the network, so the server does not check for updates in it."""
+    """Demo mode never touches the network: a release list or release folder that is not a local file is
+    not read in it (``orange self check|update`` and the server alike; ``feed.ensure_feed_allowed``)."""
 
     code = "updates.offline"
     http_status = 409
@@ -62,6 +64,15 @@ class ReleaseNotInstallable(UpdateError):
 
     code = "updates.release_not_installable"
     http_status = 422
+
+
+class ReleaseFileUnavailable(UpdateError):
+    """A file of the release folder (``SHA256SUMS``, ``install.sh``) could not be downloaded or read,
+    although the release list itself was read (``details``: ``version``, ``file``, ``source``, and
+    ``status`` / ``reason`` / ``error`` of the failed request when known)."""
+
+    code = "updates.release_file_unavailable"
+    http_status = 502
 
 
 class InstallerUnverified(UpdateError):

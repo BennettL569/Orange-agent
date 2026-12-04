@@ -19,7 +19,10 @@ from orange_core.updates import (
     UpdateFeedInvalid,
     UpdateFeedNotFound,
     UpdateFeedUnavailable,
+    UpdatesOffline,
     check_feed_location,
+    demo_runtime,
+    ensure_feed_allowed,
     feed_host,
     fetch_feed,
     parse_feed,
@@ -114,12 +117,28 @@ def test_feed_host():
     assert feed_host("file:///srv/feed.json") is None
 
 
+def test_demo_mode_reads_only_local_release_lists(tmp_path):
+    assert demo_runtime({"ORANGE_RUNTIME": " Demo "})
+    assert not demo_runtime({}) and not demo_runtime({"ORANGE_RUNTIME": "real"})
+    ensure_feed_allowed(DEFAULT_FEED_URL, demo=False)
+    ensure_feed_allowed(str(tmp_path / "feed.json"), demo=True)
+    ensure_feed_allowed((tmp_path / "feed.json").as_uri(), demo=True)
+    with pytest.raises(UpdatesOffline) as info:
+        ensure_feed_allowed(DEFAULT_FEED_URL, demo=True)
+    assert info.value.code == "updates.offline" and info.value.http_status == 409
+    assert info.value.details == {"feed": DEFAULT_FEED_URL}
+
+
 def test_app_config_updates_section():
     config = AppConfig()
     assert config.updates.channel == "stable"
     assert config.updates.auto_check is False  # zero network traffic unless the user turns it on
     assert config.updates.remind is True
     assert config.updates.feed_url is None
+    assert config.updates.keep_backups == 3
+    assert AppConfig.model_validate({"updates": {"keep_backups": 0}}).updates.keep_backups == 0  # keep all
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"updates": {"keep_backups": -1}})
     with pytest.raises(ValidationError):
         AppConfig.model_validate({"updates": {"feed_url": "http://example.org/feed.json"}})
     with pytest.raises(ValidationError):

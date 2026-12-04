@@ -452,7 +452,7 @@
   "web.settings.updates.latest": "Newest release",
   "web.settings.updates.available": "Orange {version} is available.",
   "web.settings.updates.up_to_date": "Orange is up to date.",
-  "web.settings.updates.no_release": "No release list was found: no Orange release has been published yet, or the repository is private. Until then, update from a source checkout (git pull, then sh packaging/install.sh --force), or use another release list: orange config set --app updates.feed_url <https URL or file>.",
+  "web.settings.updates.no_release": "No release list was found: no Orange release has been published yet, or the repository is private. Until then, update from a source checkout (git pull, then, in the checkout, sh packaging/install.sh --source . --force), or use another release list: orange config set --app updates.feed_url <https URL or file>.",
   "web.settings.updates.check_failed": "The last check failed ({date}). Check the network connection and try again.",
   "web.settings.updates.check_now": "Check now",
   "web.settings.updates.checking": "Checking…",

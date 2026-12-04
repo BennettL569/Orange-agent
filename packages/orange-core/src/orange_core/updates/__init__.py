@@ -13,11 +13,12 @@ Modules: :mod:`.versions` (PEP 440 subset), :mod:`.feed` (feed location, parsing
 
 from __future__ import annotations
 
-from orange_core.updates.backup import BackupManifest, WorkspaceBackup, make_backup
+from orange_core.updates.backup import BackupManifest, WorkspaceBackup, make_backup, prune_update_backups
 from orange_core.updates.errors import (
     BackupFailed,
     FeedLocationInvalid,
     InstallerUnverified,
+    ReleaseFileUnavailable,
     ReleaseNotInstallable,
     UpdateError,
     UpdateFeedInvalid,
@@ -28,10 +29,13 @@ from orange_core.updates.errors import (
 from orange_core.updates.feed import (
     DEFAULT_FEED_URL,
     DEFAULT_REPOSITORY,
+    ENV_RUNTIME,
     ENV_UPDATE_FEED,
     Channel,
     Release,
     check_feed_location,
+    demo_runtime,
+    ensure_feed_allowed,
     feed_host,
     fetch_feed,
     parse_feed,
@@ -61,6 +65,7 @@ from orange_core.updates.versions import Version, parse_version
 __all__ = [
     "DEFAULT_FEED_URL",
     "DEFAULT_REPOSITORY",
+    "ENV_RUNTIME",
     "ENV_UPDATE_FEED",
     "BackupFailed",
     "BackupManifest",
@@ -68,6 +73,7 @@ __all__ = [
     "FeedLocationInvalid",
     "InstallerUnverified",
     "Release",
+    "ReleaseFileUnavailable",
     "ReleaseNotInstallable",
     "Reminder",
     "UpdateError",
@@ -82,7 +88,9 @@ __all__ = [
     "check_feed_location",
     "check_for_update",
     "check_releases",
+    "demo_runtime",
     "due_reminder",
+    "ensure_feed_allowed",
     "feed_host",
     "fetch_feed",
     "fetch_verified_installer",
@@ -93,6 +101,7 @@ __all__ = [
     "parse_feed",
     "parse_sha256sums",
     "parse_version",
+    "prune_update_backups",
     "read_status",
     "record_reminder",
     "resolve_feed",

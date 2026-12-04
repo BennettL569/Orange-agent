@@ -18,7 +18,13 @@ import httpx
 
 from orange_core.mirrors import install_record_path
 from orange_core.paths import HomePaths, orange_home
-from orange_core.updates.errors import InstallerUnverified, ReleaseNotInstallable
+from orange_core.updates.errors import (
+    InstallerUnverified,
+    ReleaseFileUnavailable,
+    ReleaseNotInstallable,
+    UpdateFeedNotFound,
+    UpdateFeedUnavailable,
+)
 from orange_core.updates.feed import Release, fetch_release_file
 
 __all__ = [
@@ -61,21 +67,37 @@ def parse_sha256sums(text: str) -> dict[str, str]:
     return sums
 
 
+def _release_file(release: Release, source: str, name: str, client: httpx.Client | None) -> bytes:
+    """One file of the release folder; a failed download is :class:`ReleaseFileUnavailable` (the feed
+    errors that :func:`fetch_release_file` raises would talk about the release list)."""
+    try:
+        return fetch_release_file(source, name, client=client)
+    except (UpdateFeedNotFound, UpdateFeedUnavailable) as exc:
+        details: dict[str, object] = {"version": release.version, "file": name, "source": source}
+        for key in ("status", "reason", "error"):
+            if key in exc.details:
+                details[key] = exc.details[key]
+        raise ReleaseFileUnavailable(
+            f"{name} of release {release.version} could not be read: {exc.message}", details=details
+        ) from exc
+
+
 def fetch_verified_installer(release: Release, dest_dir: Path, *, client: httpx.Client | None = None) -> Path:
     """Download (or copy) the release's ``install.sh`` into ``dest_dir`` after checking it against the
-    release's ``SHA256SUMS``. Raises :class:`ReleaseNotInstallable` / :class:`InstallerUnverified`."""
+    release's ``SHA256SUMS``. Raises :class:`ReleaseNotInstallable` / :class:`ReleaseFileUnavailable` /
+    :class:`InstallerUnverified`."""
     if release.source is None:
         raise ReleaseNotInstallable(
             f"release {release.version} has no {SUMS_NAME}", details={"version": release.version}
         )
-    sums_text = fetch_release_file(release.source, SUMS_NAME, client=client).decode("utf-8", "replace")
+    sums_text = _release_file(release, release.source, SUMS_NAME, client).decode("utf-8", "replace")
     expected = parse_sha256sums(sums_text).get(INSTALLER_NAME)
     if expected is None:
         raise InstallerUnverified(
             f"{INSTALLER_NAME} is not listed in the {SUMS_NAME} of release {release.version}",
             details={"version": release.version, "reason": "not_listed"},
         )
-    body = fetch_release_file(release.source, INSTALLER_NAME, client=client)
+    body = _release_file(release, release.source, INSTALLER_NAME, client)
     actual = hashlib.sha256(body).hexdigest()
     if actual != expected:
         raise InstallerUnverified(

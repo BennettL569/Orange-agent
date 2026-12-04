@@ -11,15 +11,20 @@ import tarfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
+import respx
 from orange_core.mirrors import install_record_path
 from orange_core.paths import HomePaths
 from orange_core.updates import (
     BackupFailed,
+    BackupManifest,
     InstallerUnverified,
     Release,
+    ReleaseFileUnavailable,
     ReleaseNotInstallable,
     UpdateFeedNotFound,
+    UpdateFeedUnavailable,
     UpdateStatus,
     auto_check_due,
     check_for_update,
@@ -29,10 +34,11 @@ from orange_core.updates import (
     is_installer_managed,
     make_backup,
     parse_sha256sums,
+    prune_update_backups,
     read_status,
     record_reminder,
 )
-from orange_core.updates.backup import HOME_ARCHIVE, MANIFEST_NAME
+from orange_core.updates.backup import HOME_ARCHIVE, MANIFEST_NAME, WorkspaceBackup
 from orange_core.updates.status import NUDGE_AFTER, NUDGE_REPEAT, REMIND_REPEAT
 from orange_core.workspace import init_workspace
 
@@ -211,6 +217,99 @@ def test_backup_fails_when_a_workspace_cannot_be_archived(orange_home, tmp_path,
     assert manifest["workspaces"][0]["status"] == "error"
 
 
+# ---------------------------------------------------------------------------------------------- retention
+
+
+def _fake_backup(home: Path, name: str, created: datetime, *, reason: str = "update", archives=()) -> Path:
+    folder = HomePaths(home).backups / name
+    folder.mkdir(parents=True)
+    manifest = BackupManifest(
+        created_at=created,
+        reason=reason,
+        orange_version="0.1.0",
+        home=str(home),
+        workspaces=[
+            WorkspaceBackup(id=f"w{i}", path=str(a.parent), status="ok", archive=str(a))
+            for i, a in enumerate(archives)
+        ],
+    )
+    (folder / MANIFEST_NAME).write_text(manifest.model_dump_json(), encoding="utf-8")
+    return folder
+
+
+def _archive(folder: Path, name: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"zip")
+    return path
+
+
+def test_prune_keeps_the_newest_update_backups(orange_home, tmp_path):
+    ws_backups = tmp_path / "ws" / ".orange-cache" / "backups"
+    archives = [_archive(ws_backups, f"ws-{i}.orange.zip") for i in range(4)]
+    # b0 is the oldest, b3 the newest; the names do not sort like the times
+    folders = [
+        _fake_backup(orange_home, f"b{3 - i}", NOW - timedelta(days=10 - i), archives=[archives[i]])
+        for i in range(4)
+    ]
+    manual_archive = _archive(ws_backups, "manual.orange.zip")
+    manual = _fake_backup(orange_home, "manual", NOW - timedelta(days=30), reason="manual", archives=[manual_archive])
+    backups = HomePaths(orange_home).backups
+    broken = backups / "broken"
+    broken.mkdir()
+    (broken / MANIFEST_NAME).write_text("{oops", encoding="utf-8")
+    bare = backups / "no-manifest"
+    bare.mkdir()
+    note = backups / "notes.txt"
+    note.write_text("mine", encoding="utf-8")
+
+    assert prune_update_backups(0) == []  # 0 keeps all
+    assert all(f.exists() for f in folders)
+    removed = prune_update_backups(2)
+    assert sorted(removed) == sorted(folders[:2])
+    assert [f.exists() for f in folders] == [False, False, True, True]
+    assert [a.exists() for a in archives] == [False, False, True, True]
+    assert manual.exists() and manual_archive.exists()  # never removed
+    assert broken.exists() and bare.exists() and note.exists()  # not ours to remove
+    assert prune_update_backups(2) == []
+
+
+def test_prune_removes_only_workspace_archives(orange_home, tmp_path):
+    """A manifest is a file in the user's home: what it lists is removed only if it is an export archive in a
+    backups folder, never through a link."""
+    precious = tmp_path / "thesis" / "paper.tex"
+    precious.parent.mkdir()
+    precious.write_text("text", encoding="utf-8")
+    elsewhere = _archive(tmp_path / "elsewhere", "ws.orange.zip")
+    real = _archive(tmp_path / "ws" / "backups", "real.orange.zip")
+    link = tmp_path / "ws" / "backups" / "link.orange.zip"
+    link.symlink_to(real)
+    old = _fake_backup(orange_home, "old", NOW - timedelta(days=5), archives=[precious, elsewhere, link])
+    _fake_backup(orange_home, "new", NOW)
+    assert prune_update_backups(1) == [old]
+    assert not old.exists()
+    assert precious.exists() and elsewhere.exists() and link.is_symlink() and real.exists()
+
+
+def test_prune_never_removes_the_backup_just_made(orange_home):
+    later = _fake_backup(orange_home, "later", NOW)  # dated later, e.g. the clock was changed since
+    just_made = _fake_backup(orange_home, "just-made", NOW - timedelta(days=1))
+    assert prune_update_backups(1, keep_folder=just_made) == [later]
+    assert just_made.exists()
+
+
+def test_prune_removes_what_make_backup_made(orange_home, tmp_path):
+    ws = init_workspace(tmp_path / "ws", name="Thesis", git=False)
+    ws.close()
+    first, m1 = make_backup(reason="update", orange_version="0.1.0", target_version="0.2.0", now=NOW - timedelta(days=1))
+    second, m2 = make_backup(reason="update", orange_version="0.2.0", target_version="0.3.0", now=NOW)
+    a1, a2 = Path(m1.workspaces[0].archive), Path(m2.workspaces[0].archive)
+    assert a1 != a2 and a1.is_file() and a1.parent.name == "backups"
+    assert prune_update_backups(1, keep_folder=second) == [first]
+    assert not first.exists() and not a1.exists()
+    assert second.exists() and a2.is_file()
+
+
 # ---------------------------------------------------------------------------------------------- installer
 
 
@@ -253,6 +352,40 @@ def test_unlisted_installer_is_refused(tmp_path):
     with pytest.raises(InstallerUnverified) as info:
         fetch_verified_installer(release, tmp_path / "work")
     assert info.value.details["reason"] == "not_listed"
+
+
+def test_a_release_file_that_cannot_be_read(tmp_path):
+    """Not a feed error: the list was read, a file of the release was not (no "set feed_url" hint)."""
+    release = _release_folder(tmp_path, b"#!/bin/sh\necho ok\n")
+    (Path(release.source) / "install.sh").unlink()
+    with pytest.raises(ReleaseFileUnavailable) as info:
+        fetch_verified_installer(release, tmp_path / "work")
+    assert info.value.code == "updates.release_file_unavailable" and info.value.http_status == 502
+    assert info.value.details == {"version": "0.3.0", "file": "install.sh", "source": release.source}
+    assert isinstance(info.value.__cause__, UpdateFeedNotFound)
+    (Path(release.source) / "SHA256SUMS").unlink()
+    with pytest.raises(ReleaseFileUnavailable) as info:
+        fetch_verified_installer(release, tmp_path / "work")
+    assert info.value.details["file"] == "SHA256SUMS"
+    assert not (tmp_path / "work" / "install.sh").exists()
+
+
+@respx.mock
+def test_release_files_over_https_that_cannot_be_downloaded(tmp_path):
+    body = b"#!/bin/sh\n"
+    sums = f"{hashlib.sha256(body).hexdigest()}  install.sh\n"
+    gone = "https://files.example/gone"
+    respx.get(f"{gone}/SHA256SUMS").mock(return_value=httpx.Response(200, text=sums))
+    respx.get(f"{gone}/install.sh").mock(return_value=httpx.Response(404))
+    with pytest.raises(ReleaseFileUnavailable) as info:
+        fetch_verified_installer(Release(version="0.3.0", tag="v0.3.0", source=gone, has_installer=True), tmp_path)
+    assert info.value.details == {"version": "0.3.0", "file": "install.sh", "source": gone, "status": 404}
+    down = "https://files.example/down"
+    respx.get(f"{down}/SHA256SUMS").mock(side_effect=httpx.ConnectError("offline"))
+    with pytest.raises(ReleaseFileUnavailable) as info:
+        fetch_verified_installer(Release(version="0.3.0", tag="v0.3.0", source=down, has_installer=True), tmp_path)
+    assert info.value.details == {"version": "0.3.0", "file": "SHA256SUMS", "source": down, "error": "ConnectError"}
+    assert isinstance(info.value.__cause__, UpdateFeedUnavailable)
 
 
 def test_release_without_files_is_not_installable(tmp_path):

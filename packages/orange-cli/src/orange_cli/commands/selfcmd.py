@@ -8,14 +8,21 @@ Orange never updates itself in the background; it only reminds. ``orange self up
    an old ``uv tool`` install) it only says what is new and how to update by hand;
 3. shows the plan, asks (``--yes`` skips the question; ``--dry-run`` stops here) and refuses while the local
    server runs;
-4. backs up the Orange home and every registered workspace (``orange_core.updates.make_backup``);
+4. backs up the Orange home and every registered workspace (``orange_core.updates.make_backup``) and
+   removes the update backups beyond ``[updates] keep_backups`` (``prune_update_backups``);
 5. downloads the target release's ``install.sh``, checks it against the release's ``SHA256SUMS`` and runs it
    with ``--force --version --source`` and the remembered mirror options; the installer switches to the new
-   environment only once it works, so a failure leaves the old Orange in place;
+   environment only once it works, so a failure leaves the old Orange in place. What decides is the version
+   ``runtime/env/bin/orange --version`` reports afterwards, not only the installer's exit status: an
+   installer that fails after the switch (an older release's, say, when the ``orange`` link cannot be made)
+   has still installed the new version, which then migrates;
 6. runs ``orange migrate --all`` of the NEW version.
 
 After step 5 this process still runs the old code while ``runtime/env`` already holds the new one, so every
 message shown afterwards is rendered before the installer starts, and only subprocesses run afterwards.
+
+Demo mode (``ORANGE_RUNTIME=demo``) never touches the network: a release list or release folder is then read
+only from a local file (``ensure_feed_allowed``, the same rule as the server's).
 """
 
 from __future__ import annotations
@@ -43,13 +50,16 @@ from orange_core.updates import (
     UpdateError,
     UpdateStatus,
     check_releases,
+    demo_runtime,
     due_reminder,
+    ensure_feed_allowed,
     feed_host,
     fetch_verified_installer,
     installer_command,
     is_installer_managed,
     make_backup,
     parse_version,
+    prune_update_backups,
     read_status,
     record_reminder,
     resolve_feed,
@@ -76,8 +86,9 @@ self_app = typer.Typer(no_args_is_help=True, cls=LocalizedGroup)
 
 #: What to run after an update (plan §5.16): migrate every registered workspace, each backed up first.
 MIGRATE_ALL_COMMAND = "orange migrate --all"
-#: The installer of a checkout, for updates by hand.
-CHECKOUT_INSTALL = "sh packaging/install.sh --force"
+#: The installer of a checkout, for updates by hand (run inside the checkout; without ``--source`` install.sh
+#: would install its default release instead of the checkout).
+CHECKOUT_INSTALL = "sh packaging/install.sh --source . --force"
 
 #: Stands for an exit status in a message rendered before the process that returns it has run.
 _CODE = "\u2063exit\u2063"
@@ -127,6 +138,19 @@ def run_process(
         check=False,
         env={**os.environ, **env} if env else None,
     )
+
+
+def _env_version(env: Path) -> str | None:
+    """The version Orange's environment runs now (``<env>/bin/orange --version`` prints ``orange X.Y.Z``);
+    ``None`` when it does not answer. A subprocess, so it also works once the environment was switched."""
+    try:
+        done = run_process([str(env / "bin" / "orange"), "--version"], capture=True)
+    except OSError:
+        return None
+    words = (done.stdout or "").split()
+    if done.returncode != 0 or len(words) < 2 or words[0] != "orange" or parse_version(words[1]) is None:
+        return None
+    return words[1]
 
 
 def _recorded_version(home: Path) -> str | None:
@@ -271,6 +295,7 @@ def self_check(ctx: typer.Context, channel: ChannelOption = None, beta: BetaOpti
     config = load_app_config()
     selected = _channel(channel, beta, config)
     feed = resolve_feed(config.updates.feed_url)
+    ensure_feed_allowed(feed, demo=demo_runtime())
     status, _ = check_releases(__version__, channel=selected, feed=feed)
     state.result(_status_json(status, selected), lambda: _show_status(state, status, selected))
 
@@ -343,6 +368,7 @@ def self_update(
     feed = resolve_feed(config.updates.feed_url)
     mirror_args = installer_args(read_install_record())
     try:
+        ensure_feed_allowed(feed, demo=demo_runtime())
         status, releases = check_releases(__version__, channel=selected, feed=feed)
     except UpdateError as exc:
         _report_check_error(state, exc, mirror_args)
@@ -439,6 +465,7 @@ def self_update(
 
         state.result({**base, "action": "dry_run", "plan": plan}, show_dry_run)
         return
+    ensure_feed_allowed(target.source, demo=demo_runtime())  # the release files, like the list
     if server_live():
         raise CliError("cli.self.server_running", "stop the server first (orange server stop)")
     if not yes:
@@ -463,6 +490,11 @@ def self_update(
     )
     if not state.json_output:
         _show_backup(state, folder, manifest)
+    # now, not after the installer: this process cannot import anything once the environment is switched
+    keep = config.updates.keep_backups
+    pruned = prune_update_backups(keep, home=paths.root, keep_folder=folder)
+    if pruned and not state.json_output:
+        state.text(msg("cli.self.backup.pruned", count=len(pruned), keep=keep), style="dim")
 
     # 5. the release's own installer, verified against its SHA256SUMS
     workdir = Path(tempfile.mkdtemp(prefix="orange-update-"))
@@ -485,6 +517,9 @@ def self_update(
             "installer_failed": msg(
                 "cli.self.installer_failed", code=_CODE, current=__version__, path=str(folder)
             ),
+            "installer_incomplete": msg(
+                "cli.self.installer_incomplete", code=_CODE, installed=_INSTALLED, path=str(folder)
+            ),
             "migrating": msg("cli.self.migrating", version=target.version),
             "migrate_failed": msg(
                 "cli.self.migrate_failed", code=_CODE, version=target.version, path=str(folder)
@@ -498,6 +533,7 @@ def self_update(
             "action": "update",
             "plan": plan,
             "backup": str(folder),
+            "pruned_backups": [str(p) for p in pruned],
             "installer": {"command": command},
         }
         if not state.json_output:
@@ -506,7 +542,13 @@ def self_update(
         result["installer"]["exit_code"] = installed.returncode
         if state.json_output:
             result["installer"]["output"] = (installed.stdout or "") + (installed.stderr or "")
-        if installed.returncode != 0:
+        # what the environment runs now decides, not only the exit status: an installer that failed after
+        # it switched the environment (e.g. the orange link) has still installed the new version
+        running = _env_version(paths.runtime_env)
+        switched = running is not None and running != __version__
+        result["installer"]["switched"] = switched
+        installer_ok = installed.returncode == 0
+        if not installer_ok and not switched:
             if state.json_output:
                 state.emit_json({**result, "ok": False})
             else:
@@ -518,9 +560,20 @@ def self_update(
                     soft_wrap=True,
                 )
             raise typer.Exit(1)
-        # the installer records what it installed; a release labelled with the wrong version shows here
-        new_version = _recorded_version(paths.root) or target.version
+        # a release labelled with the wrong version shows here (the record is the fallback: the installer
+        # writes it, but not writing it is no error)
+        new_version = running or _recorded_version(paths.root) or target.version
         result["installed_version"] = new_version
+        if not installer_ok and not state.json_output:
+            state.err.print(
+                texts["installer_incomplete"]
+                .replace(_CODE, str(installed.returncode))
+                .replace(_INSTALLED, new_version),
+                style="yellow",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
         if new_version != target.version:
             if not state.json_output:
                 state.err.print(
@@ -545,7 +598,7 @@ def self_update(
                 result["migrate"]["output"] = migrated.stdout
         ok = migrated.returncode == 0
         if state.json_output:
-            state.emit_json({**result, "ok": ok})
+            state.emit_json({**result, "ok": ok and installer_ok})
         elif ok:
             state.console.print(
                 texts["updated"].replace(_INSTALLED, new_version),
@@ -562,7 +615,7 @@ def self_update(
                 highlight=False,
                 soft_wrap=True,
             )
-        if not ok:
+        if not ok or not installer_ok:
             raise typer.Exit(1)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -609,6 +662,8 @@ def maybe_remind(state: AppState, subcommand: str | None) -> None:
             text = msg("cli.update.available", version=str(reminder.version), current=__version__)
         else:
             feed = resolve_feed(config.updates.feed_url)
+            if feed_host(feed) is not None and demo_runtime():
+                return  # `orange self check` would be refused: demo mode never touches the network
             host = feed_host(feed) or msg("cli.self.feed_local")
             text = msg("cli.update.check_hint", days=reminder.days or 0, host=host)
         state.note(text)

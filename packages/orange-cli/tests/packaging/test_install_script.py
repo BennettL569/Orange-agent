@@ -306,6 +306,46 @@ def test_a_failed_upgrade_keeps_the_installed_environment(
     assert record is not None and record.orange_version == VERSION
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write into a read-only folder")
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_nothing_after_the_switch_fails_the_installer(sandbox: dict[str, Path], tmp_path: Path, lang: str) -> None:
+    """Once the new environment is in place, a later step that fails (here the orange link: the user removed
+    it and ~/.local/bin is read-only) only notes it. A non-zero exit would make `orange self update` report
+    the old version as unchanged and skip the migration while the new version is already active."""
+    assert run_installer(sandbox).returncode == 0
+    link = sandbox["bin"] / "orange"
+    link.unlink()
+    sandbox["bin"].chmod(0o555)
+    try:
+        newer = make_dist(tmp_path / "dist-0.2.0", "0.2.0")
+        result = run_installer(
+            sandbox, "--force", "--lang", lang, source=newer, env={"ORANGE_INSTALL_CALLER": "orange-self-update"}
+        )
+    finally:
+        sandbox["bin"].chmod(0o755)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert orange_version(sandbox) == "orange 0.2.0"
+    assert not link.exists() and not (sandbox["runtime"] / "env.old").exists()
+    target = sandbox["env"] / "bin" / "orange"
+    if lang == "en":
+        assert f"Could not link {link} to {target}. Run Orange as {target}" in result.stdout
+        assert f"Orange {VERSION} -> 0.2.0: installed in {sandbox['env']} (command: {target})." in result.stdout
+    else:
+        assert f"无法创建链接 {link} -> {target}。请用 {target} 运行 Orange" in result.stdout
+        assert f"Orange {VERSION} -> 0.2.0：已安装到 {sandbox['env']}（命令：{target}）。" in result.stdout
+    record = read_install_record(sandbox["orange_home"])
+    assert record is not None and record.orange_version == "0.2.0"
+
+
+def test_a_dry_run_still_shows_the_link(sandbox: dict[str, Path]) -> None:
+    result = run_installer(sandbox, "--dry-run")
+    assert result.returncode == 0, result.stderr
+    link, target = sandbox["bin"] / "orange", sandbox["env"] / "bin" / "orange"
+    assert f"+ ln -sf {target} {link}\n" in result.stdout
+    assert "Could not link" not in result.stdout
+    assert not sandbox["bin"].exists()  # nothing made
+
+
 def test_the_old_uv_tool_installation_is_replaced_with_force(sandbox: dict[str, Path]) -> None:
     """Installers before 2026-12 made a uv tool `orange-cli`; --force moves Orange to runtime/env."""
     sandbox["state"].touch()  # the fake uv now lists orange-cli v0.0.9

@@ -1767,10 +1767,12 @@ orange self backup                 # the same backup on its own
 2. shows what it will do and asks (`--yes` answers for you). It refuses while the Orange server is running:
    stop it first with `orange server stop`;
 3. **backs up** `~/.orange` and every registered workspace (below). If the backup fails, nothing is
-   installed;
+   installed. Older update backups beyond the newest three are removed (below);
 4. downloads the new version's own installer, checks it against the release's checksums and runs it. The
    new version is installed next to the one you have and replaces it only once it works, so if anything
-   fails, your Orange stays as it was (the message says so and names the backup);
+   fails, your Orange stays as it was (the message says so and names the backup). If the installer reports
+   an error only after the new version is in place (for example, it could not link the `orange` command),
+   the message says that the new version is installed, and the workspaces are still migrated;
 5. runs `orange migrate --all` of the new version (16.4), which backs up each workspace again before it
    migrates it.
 
@@ -1788,7 +1790,9 @@ only read a file on your computer; turn them off with `orange config set --app u
 
 **Checking automatically.** Off by default: Orange makes no network request on its own. With
 `orange config set --app updates.auto_check true` (or the toggle in the web Settings page), the local
-server reads the release list about once a day while it runs. Never in demo mode. A check is one request to
+server reads the release list about once a day while it runs. Never in demo mode: there Orange reads a
+release list only from a local file (`updates.feed_url` set to a file), and `orange self check`, `orange
+self update` and the web **Check now** button refuse any other list. A check is one request to
 `api.github.com` (or the list you set with `updates.feed_url`; `ORANGE_UPDATE_FEED` overrides it). It sends
 nothing about you or your research: no version, no ID, only a generic program name.
 
@@ -1798,6 +1802,7 @@ nothing about you or your research: no version, no ID, only a generic program na
 | `updates.auto_check` | `false` | let the server check about once a day |
 | `updates.remind` | `true` | the reminder line and the web banner |
 | `updates.feed_url` | unset | another release list: an `https://` address or a local file in the same format, for example a copy that is easier to reach than GitHub |
+| `updates.keep_backups` | `3` | how many backups made by `orange self update` are kept; `0` keeps all |
 
 **The backup** is a folder `~/.orange/backups/<time>-<update|manual>-<version>…/` with:
 
@@ -1814,6 +1819,12 @@ nothing about you or your research: no version, no ID, only a generic program na
 To restore: stop the server, unpack `orange-home.tar.gz` into `~/.orange`
 (`tar -xzf orange-home.tar.gz -C ~/.orange`), and bring a workspace back with
 `orange import <archive>` (16.1).
+
+**Old backups.** Each update makes a new backup, so `orange self update` keeps only the newest three of its
+own backups (`updates.keep_backups`; `0` keeps all) and removes older ones together with the workspace
+archives their `manifest.json` lists; it says when it removed some. Backups made with `orange self backup`
+are never removed. You can delete any backup folder in `~/.orange/backups/` (and the archives in a
+workspace's `backups/` folder) yourself when you no longer need it.
 
 **While no release is published** (before the first public release, or while the repository is private),
 `orange self check` says that no release list was found and how to install from a checkout or from release

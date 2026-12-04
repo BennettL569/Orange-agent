@@ -16,6 +16,9 @@ its files are then in the folder of that asset (:attr:`Release.source`), which i
 
 Channels: ``stable`` offers releases that are neither marked as pre-releases on GitHub nor pre-release
 versions; ``beta`` offers every release (the newest wins, stable or not).
+
+Demo mode (``ORANGE_RUNTIME=demo``) never touches the network: there a release list or release folder is
+read only from a local file (:func:`ensure_feed_allowed`; the CLI and the server apply the same rule).
 """
 
 from __future__ import annotations
@@ -35,16 +38,20 @@ from orange_core.updates.errors import (
     UpdateFeedInvalid,
     UpdateFeedNotFound,
     UpdateFeedUnavailable,
+    UpdatesOffline,
 )
 from orange_core.updates.versions import Version, parse_version
 
 __all__ = [
     "DEFAULT_FEED_URL",
     "DEFAULT_REPOSITORY",
+    "ENV_RUNTIME",
     "ENV_UPDATE_FEED",
     "Channel",
     "Release",
     "check_feed_location",
+    "demo_runtime",
+    "ensure_feed_allowed",
     "feed_host",
     "fetch_feed",
     "fetch_release_file",
@@ -61,6 +68,8 @@ Channel = Literal["stable", "beta"]
 DEFAULT_REPOSITORY = "BennettL569/Orange-agent"
 DEFAULT_FEED_URL = f"https://api.github.com/repos/{DEFAULT_REPOSITORY}/releases?per_page=30"
 ENV_UPDATE_FEED = "ORANGE_UPDATE_FEED"
+#: ``ORANGE_RUNTIME=demo`` selects the demo runtime (the same test as ``orange_server.settings``).
+ENV_RUNTIME = "ORANGE_RUNTIME"
 FEED_TIMEOUT_S = 10.0
 #: The release list of a few dozen releases is far below this; anything larger is not a feed.
 MAX_FEED_BYTES = 4 * 1024 * 1024
@@ -131,6 +140,21 @@ def feed_host(location: str) -> str | None:
     if local_path(location) is not None:
         return None
     return urlsplit(location).hostname
+
+
+def demo_runtime(environ: Mapping[str, str] | None = None) -> bool:
+    """``ORANGE_RUNTIME=demo`` is set (demo mode, which never touches the network)."""
+    return (os.environ if environ is None else environ).get(ENV_RUNTIME, "").strip().lower() == "demo"
+
+
+def ensure_feed_allowed(location: str, *, demo: bool) -> None:
+    """Demo mode never touches the network: there a release list (or a release folder) is read only from a
+    local file. Raises :class:`UpdatesOffline` for any other location in demo mode."""
+    if demo and local_path(location) is None:
+        raise UpdatesOffline(
+            f"demo mode never touches the network, so {feed_host(location) or location} is not contacted",
+            details={"feed": location},
+        )
 
 
 class Release(BaseModel):
