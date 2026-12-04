@@ -17,6 +17,9 @@ commit ``dataset.created`` and regenerate ``data/MANIFEST.sha256`` and ``data/DA
 removes what was copied. **Register** takes a file or folder already under ``data/raw/`` or
 ``data/processed/`` (workspace-relative; links refused). The files of a **raw** dataset are made
 read-only (write bits removed; folders stay writable so git, rollback and import keep working).
+A metadata edit or an unregistration changes no file: it rewrites ``DATASHEET.md`` only and reads no data
+file (with a cold hash cache, regenerating the manifest could mean reading tens of GB under the workspace
+lock).
 
 The data are kept out of the workspace's git history (``data/raw/``, ``data/processed/`` and the staging
 folders are added to ``.gitignore`` before the first import or registration copies or hashes anything:
@@ -60,9 +63,11 @@ from orange_core.datasets.files import (
 )
 from orange_core.datasets.manifest import (
     DATASHEET_NAME,
+    check_files,
     compare_recorded,
     data_root,
     hash_cache,
+    manifest_sha256,
     manifest_status,
     write_atomic,
     write_manifest,
@@ -80,6 +85,9 @@ __all__ = ["DatasetService", "ImportOutcome", "normalize_dataset_id"]
 log = logging.getLogger(__name__)
 
 _STAGING_PREFIX = ".orange-staging-"
+#: :meth:`DatasetService._fingerprint` without reading: a file changed since it was hashed / never hashed here.
+_CHANGED: None = None
+_UNCHECKED = "unchecked"
 _SLUG_MAX = 40
 _CJK_RE = re.compile(r"[　-鿿가-힯豈-﫿]")
 
@@ -144,50 +152,62 @@ class DatasetService:
         return hash_cache(self.ws.paths)
 
     def _abs(self, ds: Dataset) -> Path:
-        return self.ws.paths.root / PurePosixPath(ds.path)
+        return _in_data(self.ws, ds.path)
 
     def _fingerprint(
-        self, path: Path, cache: HashCache, *, hash_changed: bool
+        self, ds_path: str, cache: HashCache, *, hash_changed: bool
     ) -> tuple[str | None, int, int]:
-        """``(fingerprint, files, bytes)`` of the files at ``path``. Without ``hash_changed`` a file whose
-        stat changed since it was hashed gives ``None`` (changed, not read again)."""
-        root = data_root(self.ws.paths)
+        """``(fingerprint, files, bytes)`` of the files of the dataset at ``ds_path`` (``data/…``).
+
+        The paths come from :func:`~orange_core.datasets.manifest.data_root` (``data/`` may be a link to
+        another disk) and the hash-cache key of a file is its path relative to ``data/`` — the key the
+        manifest uses —, never a path inside the dataset (two datasets holding ``README.txt`` must not share
+        a cache entry). With ``hash_changed`` every file the cache cannot vouch for is read. Without it
+        (a status) nothing is read: the fingerprint is ``None``, and :data:`_CHANGED` / :data:`_UNCHECKED`
+        says why (a file whose stat changed since it was hashed / a file never hashed on this computer)."""
+        prefix = PurePosixPath(ds_path).relative_to("data").as_posix()
+        path = _in_data(self.ws, ds_path)
         walk = walk_data(path, path)
         entries: list[tuple[str, int, str]] = []
-        total = 0
+        total = sum(st.st_size for _, _, st in walk.files)
+        single = not path.is_dir()
+        unchecked = False
         for rel, full, st in walk.files:
-            try:
-                key = full.relative_to(root).as_posix()
-            except ValueError:
-                key = rel
+            key = prefix if single else f"{prefix}/{rel}"
             sha = cache.known(key, st)
             if sha is None:
-                if not hash_changed and cache.entries.get(key) is not None:
-                    return None, len(walk.files), sum(s.st_size for _, _, s in walk.files)
+                if not hash_changed:
+                    if cache.entries.get(key) is not None:
+                        return _CHANGED, len(walk.files), total
+                    unchecked = True
+                    continue
                 try:
                     sha = cache.sha256(key, full, st)
                 except OSError as exc:
                     raise DataPathInvalid(
                         f"{rel} cannot be read", details={"path": rel, "reason": "unreadable"}
                     ) from exc
-            name = rel if path.is_dir() else path.name
-            entries.append((name, st.st_size, sha))
-            total += st.st_size
+            entries.append((path.name if single else rel, st.st_size, sha))
+        if unchecked:
+            return _UNCHECKED, len(walk.files), total
         return fingerprint(entries), len(entries), total
 
     def status(self, ds: Dataset, cache: HashCache | None = None) -> dict[str, Any]:
-        """``{status: ok | changed | missing, files_now?, bytes_now?}`` (cheap: unchanged files are not read)."""
+        """``{status: ok | changed | unchecked | missing, files_now?, bytes_now?}``. Reads no file: a file
+        whose stat changed since it was hashed makes it ``changed``; a file never hashed on this computer
+        (a copied workspace, a deleted cache) ``unchecked`` — :meth:`rehash` or :meth:`check_files` read
+        them."""
         path = self._abs(ds)
         if not path.exists() and not path.is_symlink():
             return {"status": "missing"}
         cache = cache or self._cache()
-        try:
-            sha, files, total = self._fingerprint(path, cache, hash_changed=False)
-        except DataPathInvalid:
-            return {"status": "changed"}
-        finally:
-            cache.save()
-        return {"status": "ok" if sha == ds.sha256 else "changed", "files_now": files, "bytes_now": total}
+        sha, files, total = self._fingerprint(ds.path, cache, hash_changed=False)
+        if sha == _UNCHECKED:
+            # other file count or size: changed for sure (the fingerprint covers both), nothing read
+            state = "unchecked" if (files, total) == (ds.files, ds.bytes) else "changed"
+        else:
+            state = "ok" if sha == ds.sha256 else "changed"
+        return {"status": state, "files_now": files, "bytes_now": total}
 
     def list_with_status(self) -> list[dict[str, Any]]:
         cache = self._cache()
@@ -195,6 +215,12 @@ class DatasetService:
 
     def manifest_status(self) -> dict[str, Any]:
         return manifest_status(self.ws.paths, self._cache())
+
+    def check_files(self) -> dict[str, Any]:
+        """Hash every file below ``data/`` the hash cache cannot vouch for (``unchecked`` after copying the
+        workspace to another computer, or a changed stat), then the manifest status. Writes no workspace
+        state (only Orange's cache), so it runs without the lock and in a read-only workspace."""
+        return check_files(self.ws.paths, self._cache())
 
     def check_run(self, recorded: str | None) -> dict[str, Any]:
         return compare_recorded(self.ws.paths, recorded)
@@ -230,17 +256,28 @@ class DatasetService:
         """Regenerate ``MANIFEST.sha256`` and ``DATASHEET.md`` (inside the caller's transaction)."""
         try:
             status = write_manifest(self.ws.paths, cache or self._cache())
-            text = render_datasheet(self.list(), status.get("sha256"), self.ws.config.locale.ui_locale)
+        except OSError as exc:
+            raise storage_error(exc) from exc
+        self._write_datasheet(status.get("sha256"))
+        return status
+
+    def _write_datasheet(self, manifest_sha: str | None) -> None:
+        try:
+            text = render_datasheet(self.list(), manifest_sha, self.ws.config.locale.ui_locale)
             write_atomic(data_root(self.ws.paths) / DATASHEET_NAME, text.encode("utf-8"))
         except OSError as exc:
             raise storage_error(exc) from exc
-        return status
 
-    def _refresh_after_commit(self, warnings: list[str], cache: HashCache | None = None) -> None:
+    def _refresh_after_commit(
+        self, warnings: list[str], cache: HashCache | None = None, *, files: bool = True
+    ) -> None:
         """The change is committed: a manifest that cannot be written is a warning (``orange data manifest
         --refresh`` writes it later), never a failure of the change."""
         try:
-            self._refresh_views(cache)
+            if files:
+                self._refresh_views(cache)
+            else:  # a change of the registry only (edit, unregister): the datasheet, no data file read
+                self._write_datasheet(manifest_sha256(self.ws.paths))
         except (OrangeError, OSError) as exc:
             log.warning("data: cannot regenerate data/MANIFEST.sha256 / DATASHEET.md: %s", exc)
             warnings.append("manifest_not_written")
@@ -331,7 +368,7 @@ class DatasetService:
             with self.ws.transaction():
                 slug, rel = self._target(kind, clean.name)  # type: ignore[arg-type]
                 did = self.ws.allocate_display_id(DATASET_PREFIX)
-                target = self.ws.paths.root / rel
+                target = _in_data(self.ws, rel)
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.rename(staging, target)
@@ -382,9 +419,12 @@ class DatasetService:
                 "hidden files are not registered", details={"path": text, "reason": "hidden"}
             )
         rel = "/".join(parts)
-        full = self.ws.paths.root / rel
-        probe = self.ws.paths.root
-        for part in parts:
+        # data/ itself may be a link (a data folder on another disk, as data_root() allows); raw/ or
+        # processed/ and everything below must not be
+        root = data_root(self.ws.paths)
+        full = root.joinpath(*parts[1:])
+        probe = root
+        for part in parts[1:]:
             probe = probe / part
             if probe.is_symlink():
                 raise DataPathInvalid("the path is or passes a link", details={"path": rel, "reason": "link"})
@@ -392,7 +432,7 @@ class DatasetService:
             raise DataPathInvalid("the path does not exist", details={"path": rel, "reason": "not_found"})
         try:
             real = full.resolve()
-            inside = real.is_relative_to((data_root(self.ws.paths) / parts[1]).resolve())
+            inside = real.is_relative_to((root / parts[1]).resolve())
         except OSError:
             inside = False
         if not inside:
@@ -417,7 +457,7 @@ class DatasetService:
         warnings = [f"symlink_skipped:{x}" for x in walk.links[:50]] + [
             "unsafe_name_skipped" for _ in walk.unsafe[:1]
         ]
-        sha, files, total = self._fingerprint(full, cache, hash_changed=True)
+        sha, files, total = self._fingerprint(rel, cache, hash_changed=True)
         cache.save()
         if not files:
             raise DataPathInvalid("there is no file to register", details={"path": rel, "reason": "empty"})
@@ -479,7 +519,7 @@ class DatasetService:
                     data={"changed": changed},
                 )
             )
-            self._refresh_after_commit([])
+            self._refresh_after_commit([], files=False)  # metadata only: no data file is read
             return self.get(ds.id)
 
     def rehash(self, dataset_id: str, *, actor: Actor | None = None) -> tuple[Dataset, bool]:
@@ -492,7 +532,7 @@ class DatasetService:
                 "the dataset's files are gone", details={"path": ds.path, "reason": "not_found"}
             )
         cache = self._cache()
-        sha, files, total = self._fingerprint(path, cache, hash_changed=True)
+        sha, files, total = self._fingerprint(ds.path, cache, hash_changed=True)
         cache.save()
         with self.ws.transaction():
             ds = self.get(ds.id)
@@ -522,7 +562,7 @@ class DatasetService:
                     data={"path": ds.path},
                 )
             )
-            self._refresh_after_commit([])
+            self._refresh_after_commit([], files=False)  # the files stay: the manifest is unchanged
             return ds
 
     def refresh_manifest(self) -> dict[str, Any]:
@@ -534,6 +574,12 @@ class DatasetService:
     # --- for other modules ---------------------------------------------------------------------
     def registry_json(self) -> list[dict[str, Any]]:
         return [ds.as_json() for ds in self.list()]
+
+
+def _in_data(ws: Workspace, ds_path: str) -> Path:
+    """The real location of ``data/…`` (``ds_path``): below :func:`data_root`, so a ``data`` folder linked
+    to another disk gives the same spelling as the manifest's walk."""
+    return data_root(ws.paths).joinpath(*PurePosixPath(ds_path).relative_to("data").parts)
 
 
 def _rmtree(path: Path) -> None:

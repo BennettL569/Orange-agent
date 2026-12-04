@@ -2093,8 +2093,12 @@ export interface AttachChatFileRequest {
 
 export type DatasetKind = 'raw' | 'processed';
 
-/** How a dataset's files compare with the fingerprint recorded when it was registered or rehashed. */
-export type DatasetFileStatus = 'ok' | 'changed' | 'missing';
+/**
+ * How a dataset's files compare with the fingerprint recorded when it was registered or rehashed. A read
+ * never reads data files: `unchecked` = some file was never hashed on this computer (the project was
+ * copied here, or Orange's cache was deleted); `POST …/data/manifest:check` or a rehash reads them.
+ */
+export type DatasetFileStatus = 'ok' | 'changed' | 'unchecked' | 'missing';
 
 /** One registered dataset (`GET …/datasets`, `GET …/datasets/{did}`), with its file status. */
 export interface Dataset {
@@ -2143,7 +2147,9 @@ export interface DataManifestStatus {
   added: string[];
   changed: string[];
   removed: string[];
-  counts: { added: number; changed: number; removed: number };
+  /** Listed files never hashed on this computer (not read by a status; `checkDataFiles` reads them). */
+  unchecked?: string[];
+  counts: { added: number; changed: number; removed: number; unchecked?: number };
   links: string[];
   unsafe_names: string[];
   written: boolean;

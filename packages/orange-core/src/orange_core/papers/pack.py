@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import io
 import json
 import logging
 import os
@@ -55,7 +54,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import IO, TYPE_CHECKING, Any, Protocol
 
 from orange_core import __version__ as ORANGE_VERSION
 from orange_core.clock import utcnow
@@ -823,15 +822,15 @@ class _Package(Protocol):
     def all_files(self) -> dict[str, bytes]: ...
 
 
-def _zip_bytes(pack: _Package, top: str) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for path, data in pack.all_files().items():
+def _write_zip(fh: IO[bytes], files: Mapping[str, bytes], top: str) -> None:
+    """The package as a zip with one top folder, written straight into ``fh`` (no second copy of the
+    package in memory); fixed dates and modes, so the same files give the same bytes."""
+    with zipfile.ZipFile(fh, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path, data in files.items():
             info = zipfile.ZipInfo(f"{top}/{path}", date_time=_ZIP_TIME)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             zf.writestr(info, data)
-    return buf.getvalue()
 
 
 def write_pack(
@@ -848,11 +847,10 @@ def write_pack(
     try:
         if as_zip:
             top = dest.name[:-4] if dest.name.endswith(".zip") else dest.name
-            data = _zip_bytes(pack, top)
             fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent)
             try:
                 with os.fdopen(fd, "wb") as fh:
-                    fh.write(data)
+                    _write_zip(fh, all_files, top)
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.chmod(tmp, 0o644)

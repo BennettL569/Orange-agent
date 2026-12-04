@@ -1014,6 +1014,7 @@ orange data show D0001
 orange data edit D0001 --license CC-BY-SA-3.0
 orange data rehash D0001          # 改动了 data/processed/ 下的文件之后
 orange data manifest              # 用文件核对 data/MANIFEST.sha256；--refresh 重新生成
+orange data manifest --check      # 读取在这台电脑上还没核对过的文件（见下文）
 orange data remove D0002          # 取消登记；文件保留不动
 ```
 
@@ -1029,10 +1030,15 @@ orange data remove D0002          # 取消登记；文件保留不动
 - 让实验记下它用的是哪份数据：把 `data/MANIFEST.sha256` 的 SHA-256 写进这次运行的 `run.json`，字段名
   `data_manifest_sha256`（`sha256sum data/MANIFEST.sha256` 可以算出）。之后 `orange run show` 会告诉你数据是否还是
   那一份（见 14.2）。
-- 上限：每次导入最多 100 000 个文件、64 GB，并且磁盘上至少要留出 256 MB。链接、`.git` 文件夹和不是普通文件的
-  条目会被跳过并列出来。
+- 上限：每次导入最多 100 000 个文件、64 GB，并且磁盘上至少要留出 256 MB。链接、`.git` 文件夹、不是普通文件的
+  条目，以及隐藏的文件和文件夹（以点开头的名字，比如 `.gitattributes`、`.zenodo.json`；清单里也不包含它们）会被跳过
+  并列出来。
+- 显示数据集或清单时，Orange 从不读取数据文件，只拿文件大小和修改时间与之前计算哈希时的记录比较。把项目复制到另一台
+  电脑之后（或者删除了 Orange 的缓存之后），这些文件会显示为“本机尚未核对”，直到你运行 `orange data manifest
+  --check`（Web 上点“核对文件”）：它会把每个文件读一遍，数据有好几 GB 时需要一些时间。
+- `data/` 本身可以是指向另一块磁盘上文件夹的链接；`data/raw/`、`data/processed/` 以及其中的内容不能是链接。
 - 在 Web 的“数据与图表”页（见第 11 节）上可以看到数据集和清单，也能做同样的操作：“导入数据集…”（填写运行 Orange
-  的那台电脑上的路径）、“登记已有数据…”、“编辑”、“重新计算哈希”、“取消登记”和“写入清单和数据说明”。
+  的那台电脑上的路径）、“登记已有数据…”、“编辑”、“重新计算哈希”、“取消登记”、“写入清单和数据说明”和“核对文件”。
 
 ### 14.4 从账本生成图和表
 
@@ -1077,8 +1083,8 @@ orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
 ```
 
 复现包里是别人重跑你的实验所需要的东西：每次运行的 `run.json`、命令行、指标、日志和账本数值；每个实验的契约、
-配置、环境锁文件，以及——实验的 `code/` 是 git 仓库并且有这次运行的提交时——那个提交的代码快照（`git archive`；
-`--no-code` 则不带）；数据集登记表和 `MANIFEST.sha256`、`DATASHEET.md`；按论文导出时，还有论文的数值、编译记录、
+配置、环境锁文件，以及——实验的 `code/` 是 git 仓库并且有这次运行的提交时——那个提交的代码快照（文件内容和 git 里
+存的完全一样：Orange 直接从 git 读取，不运行仓库配置的任何过滤器，所以 Git LFS 文件仍是指针文件；`--no-code` 则不带）；数据集登记表和 `MANIFEST.sha256`、`DATASHEET.md`；按论文导出时，还有论文的数值、编译记录、
 论文用到的图和表及其来源记录和画图脚本。`README.md` 说明每次运行怎么复现，并如实写出缺了什么（来源信息不完整、
 运行之后数据有变化、导入之后文件有改动、代码没能放进来）。`manifest.json` 和 `CHECKSUMS.sha256`
 （`sha256sum -c CHECKSUMS.sha256`）描述并校验整个包。

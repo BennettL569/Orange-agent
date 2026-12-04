@@ -80,7 +80,8 @@ export function createResultsMock(deps: ResultsMockDeps) {
       added: [],
       changed: [],
       removed: [],
-      counts: { added: 0, changed: 0, removed: 0 },
+      unchecked: [],
+      counts: { added: 0, changed: 0, removed: 0, unchecked: 0 },
       written: true,
     };
   };
@@ -208,7 +209,8 @@ export function createResultsMock(deps: ResultsMockDeps) {
     if ((m = sub.match(/^\/datasets\/([^/:]+)\/rehash$/)) && method === 'POST') {
       const ds = findDataset(m[1]!);
       if (!ds) return notFound(decodeURIComponent(m[1]!));
-      const changed = ds.status !== 'ok';
+      const changed = ds.status !== 'ok' && ds.status !== 'unchecked';
+      if (ds.status === 'unchecked') ds.status = 'ok'; // read now: same fingerprint
       if (changed) {
         ds.files = ds.files_now ?? ds.files;
         ds.bytes = ds.bytes_now ?? ds.bytes;
@@ -224,6 +226,12 @@ export function createResultsMock(deps: ResultsMockDeps) {
     if (sub === '/data/manifest' && method === 'GET') return json(state.manifest);
     if (sub === '/data/manifest' && method === 'POST') {
       rewriteManifest();
+      return json(state.manifest);
+    }
+    if (sub === '/data/manifest:check' && method === 'POST') {
+      // the files never hashed on this computer are read: here they all match
+      for (const d of state.datasets) if (d.status === 'unchecked') d.status = 'ok';
+      state.manifest = { ...state.manifest, unchecked: [], counts: { ...state.manifest.counts, unchecked: 0 }, written: false };
       return json(state.manifest);
     }
     if ((m = sub.match(/^\/runs\/([^/]+)$/)) && method === 'GET') {

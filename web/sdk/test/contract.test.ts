@@ -112,6 +112,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   removeDataset: (c) => c.removeDataset('w1', 'D0001'),
   getDataManifest: (c) => c.getDataManifest('w1'),
   refreshDataManifest: (c) => c.refreshDataManifest('w1'),
+  checkDataFiles: (c) => c.checkDataFiles('w1'),
   listFigures: (c) => c.listFigures('w1'),
   getFigure: (c) => c.getFigure('w1', 'acc.pdf'),
   registerFigure: (c) => c.registerFigure('w1', 'loss.png', { generator: 'code', script: 'analysis/plot.py', runs: ['R0002'] }),

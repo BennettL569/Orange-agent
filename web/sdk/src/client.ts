@@ -593,6 +593,8 @@ export function createClient(options: ClientOptions = {}) {
     getDataManifest: (id: WorkspaceId) => request<DataManifestStatus>('GET', `${ws(id)}/data/manifest`),
     /** Write `data/MANIFEST.sha256` and `data/DATASHEET.md` again (hashes changed files). */
     refreshDataManifest: (id: WorkspaceId) => request<DataManifestStatus>('POST', `${ws(id)}/data/manifest`, { body: {} }),
+    /** Hash the data files never checked on this computer (no manifest rewrite); can take long. */
+    checkDataFiles: (id: WorkspaceId) => request<DataManifestStatus>('POST', `${ws(id)}/data/manifest:check`, { body: {} }),
 
     // -- figures and tables from the ledger (orange figure / table …) -----------------------------
     listFigures: async (id: WorkspaceId) => unwrapList(await request<ListResponse<FigureInfo>>('GET', `${ws(id)}/figures`)),

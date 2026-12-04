@@ -75,6 +75,13 @@ export const useRefreshDataManifest = (ws: WorkspaceId) => {
   return useMutation({ mutationFn: () => client.refreshDataManifest(ws), onSettled: settled });
 };
 
+/** Read the data files never checked on this computer (the datasets' `unchecked` status). */
+export const useCheckDataFiles = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useDatasetsSettled(ws);
+  return useMutation({ mutationFn: () => client.checkDataFiles(ws), onSettled: settled });
+};
+
 // -- figures and tables ---------------------------------------------------------------------------
 
 export const useFigures = (ws: WorkspaceId) => {

@@ -136,6 +136,27 @@ def test_data_rehash_remove_manifest(server: FakeServer) -> None:
 
 
 @pytest.mark.parametrize("lang", LOCALES)
+def test_data_files_never_checked_here_and_the_check(server: FakeServer, lang: str) -> None:
+    unchecked = {**MANIFEST, "stale": False, "links": [], "unchecked": ["raw/mnist/a.bin"],
+                 "counts": {"added": 0, "changed": 0, "removed": 0, "unchecked": 2}}  # fmt: skip
+    server.json("GET", server.wpath("/datasets"), {"items": [{**DATASET, "status": "unchecked"}],
+                                                   "manifest": unchecked, "runs_data_differs": []})  # fmt: skip
+    result = run_cli(["--lang", lang, "data", "list"])
+    assert result.exit_code == 0, result.output
+    assert t("data.status.unchecked", lang) in result.output
+    assert t("cli.data.manifest_unchecked", lang, count=2)[:12] in result.output
+    checked = {**unchecked, "unchecked": [], "counts": {**unchecked["counts"], "unchecked": 0}}
+    post = server.json("POST", server.wpath("/data/manifest:check"), checked)
+    result = run_cli(["--lang", lang, "data", "manifest", "--check"])
+    assert result.exit_code == 0 and len(post.calls) == 1
+    assert t("cli.data.files_checked", lang) in result.output
+    assert t("cli.data.manifest_unchecked", lang, count=2)[:12] not in result.output
+    result = run_cli(["--lang", lang, "data", "manifest", "--check", "--refresh"])
+    assert result.exit_code != 0 and len(post.calls) == 1
+    assert t("errors.cli.data.refresh_or_check", lang)[:12] in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
 def test_figure_chart_list_show_register(server: FakeServer, lang: str) -> None:
     fig = {"name": "acc.pdf", "path": "results/figures/acc.pdf", "status": "ok", "sha256": "e" * 64,
            "provenance": {"generator": "code", "tool": "orange-chart", "script": "orange:chart@1",

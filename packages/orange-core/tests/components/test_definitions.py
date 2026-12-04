@@ -133,13 +133,21 @@ def test_docker_images() -> None:
     assert docker_reference(grobid) == f"grobid/grobid:0.9.1-crf@{grobid.digest}"
     texlive = get_definitions()["texlive"].docker
     assert texlive is not None and texlive.env_override == TEX_DOCKER_IMAGE_ENV
-    assert docker_reference(texlive) == TEX_DOCKER_IMAGE
+    assert texlive.image == TEX_DOCKER_IMAGE
 
 
 def test_tex_image_matches_the_paper_build_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     from orange_core.papers import engine
 
-    assert TEX_DOCKER_IMAGE == engine.DEFAULT_DOCKER_IMAGE
+    # one value: what `orange component install texlive` pulls is what a paper build looks for (also once
+    # the default is pinned by digest, docs/dev/COMPONENTS.md §8)
+    monkeypatch.delenv(TEX_DOCKER_IMAGE_ENV, raising=False)
+    texlive = get_definitions()["texlive"].docker
+    assert (
+        texlive is not None
+        and docker_reference(texlive) == engine.DEFAULT_DOCKER_IMAGE == engine.docker_image()
+    )
+    assert engine.DEFAULT_DOCKER_IMAGE.startswith(TEX_DOCKER_IMAGE)
     assert TEX_DOCKER_IMAGE_ENV == "ORANGE_TEX_DOCKER_IMAGE"
     assert TEX_DOCKER_IMAGE_ENV in Path(engine.__file__).read_text(encoding="utf-8")
     monkeypatch.setenv(TEX_DOCKER_IMAGE_ENV, "registry.example/texlive:mine")

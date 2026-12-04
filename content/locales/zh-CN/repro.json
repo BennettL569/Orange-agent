@@ -41,5 +41,17 @@
   "repro.readme.partial": "来源信息不完整——缺少：{fields}",
   "repro.readme.files_changed": "这些文件在导入之后改过（SHA-256 和 run.json 不一致）：{files}",
   "repro.readme.excluded": "未包含",
+  "repro.readme.reason_missing": "不存在",
+  "repro.readme.reason_link": "是链接（不会跟随）",
+  "repro.readme.reason_outside_workspace": "在项目之外",
+  "repro.readme.reason_not_a_file": "不是普通文件",
+  "repro.readme.reason_too_large": "太大，超出复现包的上限",
+  "repro.readme.reason_unreadable": "无法读取",
+  "repro.readme.reason_too_many": "配置文件太多",
+  "repro.readme.reason_not_found": "没有这个运行",
+  "repro.readme.reason_void": "该运行已作废（不会导出）",
+  "repro.readme.reason_missing_commit": "没有代码快照：实验的代码仓库里没有这个提交",
+  "repro.readme.reason_no_repo": "没有代码快照：实验的 code/ 文件夹不是 git 仓库",
+  "repro.readme.reason_failed": "没有代码快照：git 出错了",
   "repro.readme.verify": "核对文件"
 }

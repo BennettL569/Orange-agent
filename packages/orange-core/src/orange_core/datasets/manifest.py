@@ -10,8 +10,12 @@ what they point to), and so are names a manifest line cannot carry (control char
 A run records the SHA-256 of this file as ``provenance.data_manifest_sha256`` (``run.json``,
 ``docs/dev/COMPUTE.md``); :func:`compare_recorded` says whether a run's recorded hash matches the current
 manifest. Hashes come from the :class:`~orange_core.datasets.files.HashCache`, so unchanged files are not
-read again; :func:`manifest_status` hashes only files the cache does not know (it reports a file whose
-size, modification time or inode changed as changed without reading it).
+read again. :func:`manifest_status` (what ``GET …/data/manifest`` and ``GET …/datasets`` answer) **reads no
+file**: a file whose size, modification time or inode changed since it was hashed is ``changed``, and a file
+the cache never saw (the workspace was copied to another computer, the cache was deleted) is ``unchecked``
+— hashing it there could mean reading tens of GB inside a read request. :func:`check_files` (``POST
+…/data/manifest:check``, ``orange data manifest --check``) hashes every file the cache cannot vouch for,
+without rewriting the manifest; :func:`write_manifest` hashes what it needs.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ __all__ = [
     "DATASHEET_NAME",
     "HASH_CACHE_NAME",
     "MANIFEST_NAME",
+    "check_files",
     "compare_recorded",
     "data_root",
     "hash_cache",
@@ -132,8 +137,27 @@ def write_manifest(paths: WorkspacePaths, cache: HashCache | None = None) -> dic
 
 
 def manifest_status(paths: WorkspacePaths, cache: HashCache | None = None) -> dict[str, Any]:
-    """How the current files compare with the manifest (see the module docstring)."""
+    """How the current files compare with the manifest, without reading any file (see the module
+    docstring)."""
     return _status(paths, cache or hash_cache(paths), written=False)
+
+
+def check_files(paths: WorkspacePaths, cache: HashCache | None = None) -> dict[str, Any]:
+    """Hash every file below ``data/`` whose hash the cache cannot vouch for (never hashed on this computer,
+    or its size, modification time or inode changed), keep the hashes in the cache, and return the
+    manifest status. Writes neither the manifest nor any workspace state; can take long (every such file
+    is read)."""
+    cache = cache or hash_cache(paths)
+    root = data_root(paths)
+    walk = walk_data(root, root, exclude_top=_EXCLUDE_TOP)
+    for rel, path, st in walk.files:
+        if cache.known(rel, st) is None:
+            try:
+                cache.sha256(rel, path, st)
+            except OSError:  # unreadable: stays unchecked / changed in the status
+                continue
+    cache.save()
+    return _status(paths, cache, written=False, walk=walk)
 
 
 def _cap(items: list[str]) -> list[str]:
@@ -148,9 +172,10 @@ def _status(paths: WorkspacePaths, cache: HashCache, *, written: bool, walk: Any
     listed = current[1] if current is not None else {}
     added: list[str] = []
     changed: list[str] = []
+    unchecked: list[str] = []
     on_disk: set[str] = set()
     total = 0
-    for rel, path, st in walk.files:
+    for rel, _path, st in walk.files:
         on_disk.add(rel)
         total += st.st_size
         if rel not in listed:
@@ -158,14 +183,11 @@ def _status(paths: WorkspacePaths, cache: HashCache, *, written: bool, walk: Any
             continue
         known = cache.known(rel, st)
         if known is None and cache.entries.get(rel) is None:
-            try:  # never hashed on this machine (a cache that was deleted): hash it once
-                known = cache.sha256(rel, path, st)
-            except OSError:
-                known = None
+            unchecked.append(rel)  # never hashed on this computer: not read here (check_files reads it)
+            continue
         if known != listed[rel]:
             changed.append(rel)
     removed = sorted(rel for rel in listed if rel not in on_disk)
-    cache.save()
     stale = current is None or bool(added or changed or removed)
     return {
         "exists": current is not None,
@@ -178,7 +200,13 @@ def _status(paths: WorkspacePaths, cache: HashCache, *, written: bool, walk: Any
         "added": _cap(added),
         "changed": _cap(changed),
         "removed": _cap(removed),
-        "counts": {"added": len(added), "changed": len(changed), "removed": len(removed)},
+        "unchecked": _cap(unchecked),
+        "counts": {
+            "added": len(added),
+            "changed": len(changed),
+            "removed": len(removed),
+            "unchecked": len(unchecked),
+        },
         "links": _cap(walk.links),
         "unsafe_names": _cap(walk.unsafe),
         "written": written,

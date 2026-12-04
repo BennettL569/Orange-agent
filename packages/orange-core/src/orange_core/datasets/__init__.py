@@ -22,7 +22,7 @@ from orange_core.datasets.errors import (
     DataStorageFailed,
 )
 from orange_core.datasets.files import DataImportLimits
-from orange_core.datasets.manifest import compare_recorded, manifest_sha256, manifest_status
+from orange_core.datasets.manifest import check_files, compare_recorded, manifest_sha256, manifest_status
 from orange_core.datasets.model import DATASET_PREFIX, Dataset, DatasetMeta, license_known
 from orange_core.datasets.service import (
     DatasetService,
@@ -44,6 +44,7 @@ __all__ = [
     "DatasetNotFound",
     "DatasetService",
     "ImportOutcome",
+    "check_files",
     "compare_recorded",
     "license_known",
     "manifest_sha256",

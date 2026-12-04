@@ -115,8 +115,8 @@ The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.resu
 | Key pattern | Values | Present | Used for |
 |---|---|---|---|
 | `data.kind.<kind>` | raw, processed | ✓ | Dataset kind column |
-| `data.status.<status>` | ok, changed, missing | ✓ | Whether a dataset's files changed since its fingerprint |
-| `data.warning.<code>` | symlink_skipped, dir_skipped, special_file_skipped, unsafe_name_skipped, manifest_not_written (arg `path` from `code:path`) | ✓ | Warnings after an import or registration |
+| `data.status.<status>` | ok, changed, unchecked, missing | ✓ | Whether a dataset's files changed since its fingerprint |
+| `data.warning.<code>` | symlink_skipped, dir_skipped, hidden_skipped, special_file_skipped, unsafe_name_skipped, manifest_not_written (arg `path` from `code:path`) | ✓ | Warnings after an import or registration |
 | `papers.figure.<code>` → `web.results.figure.problem.<code>` | figure_provenance_missing, figure_provenance_invalid, figure_provenance_mismatch, figure_generated; figure_unreadable (web) | ✓ | Why a figure's provenance is not valid (args `figure`, `detail`), worded as the build does |
 | `web.results.warning.<code>` | no_numeric_label, label_ascii_fallback, runs_capped, missing, duplicate_entries (arg `detail`) | ✓ | Chart / table selection warnings (`code:detail`) |
 | `web.results.repro.reason.<reason>` → `repro.readme.snapshot_<reason>` | missing, link, outside_workspace, too_large, unreadable, not_a_file, too_many, not_found, void; code-snapshot reasons | ✓ | What a reproduction package left out |

@@ -41,5 +41,17 @@
   "repro.readme.partial": "Incomplete provenance — missing: {fields}",
   "repro.readme.files_changed": "These files changed since the import (their SHA-256 no longer matches run.json): {files}",
   "repro.readme.excluded": "Left out",
+  "repro.readme.reason_missing": "missing",
+  "repro.readme.reason_link": "a link (not followed)",
+  "repro.readme.reason_outside_workspace": "outside the project",
+  "repro.readme.reason_not_a_file": "not a regular file",
+  "repro.readme.reason_too_large": "too large for the package",
+  "repro.readme.reason_unreadable": "cannot be read",
+  "repro.readme.reason_too_many": "too many configuration files",
+  "repro.readme.reason_not_found": "no such run",
+  "repro.readme.reason_void": "the run is void (never exported)",
+  "repro.readme.reason_missing_commit": "no snapshot: the commit is not in the experiment's repository",
+  "repro.readme.reason_no_repo": "no snapshot: the experiment's code/ folder is not a git repository",
+  "repro.readme.reason_failed": "no snapshot: git failed",
   "repro.readme.verify": "Check the files"
 }

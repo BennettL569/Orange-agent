@@ -1,5 +1,6 @@
 {
   "errors.cli.data.nothing_to_change": "请至少给出一个要修改的字段（--name、--source、--license、--version、--description、--citation）。",
+  "errors.cli.data.refresh_or_check": "--refresh（重新写出清单）和 --check（拿文件和清单比对）只能给一个。",
   "errors.cli.figure.script_or_author": "请给出 --script（项目里的绘图脚本）或 --author（你亲手画的示意图）其中之一。",
   "errors.cli.repro.paper_or_runs": "请给出 --paper 或至少一个 --run。"
 }

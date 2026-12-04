@@ -1,6 +1,6 @@
 """The dataset registry of a workspace (plan §5.10 "数据集登记", ``docs/dev/COMPUTE.md`` §11).
 
-* ``GET …/datasets`` → ``{items: [Dataset + status (ok | changed | missing)], manifest: <manifest status>,
+* ``GET …/datasets`` → ``{items: [Dataset + status (ok | changed | unchecked | missing)], manifest: <manifest status>,
   runs_data_differs: [run ids whose recorded data manifest is not the current one]}``
 * ``GET …/datasets/{did}`` → the dataset plus its status
 * ``POST …/datasets:import`` ``{path, name, kind?, source?, license?, version?, description?, citation?}`` →
@@ -15,6 +15,12 @@
 * ``DELETE …/datasets/{did}`` → 204 (unregistered; the files stay)
 * ``GET …/data/manifest`` → the manifest status; ``POST …/data/manifest`` → regenerates
   ``data/MANIFEST.sha256`` and ``data/DATASHEET.md``, then the status.
+* ``POST …/data/manifest:check`` → hashes every file below ``data/`` the hash cache cannot vouch for
+  (``unchecked`` after copying the workspace to another computer), then the manifest status; writes no
+  workspace state. Clients use no read timeout (it reads the files).
+
+The reads (``GET``) never read a data file: a file never hashed on this computer is ``unchecked`` (a dataset's
+``status`` too), so a read cannot turn into hashing tens of GB.
 
 Bodies forbid unknown fields. Errors name paths, never file contents.
 """
@@ -145,3 +151,9 @@ def get_manifest(ow: WorkspaceDep) -> dict[str, Any]:
 @router.post("/workspaces/{ws}/data/manifest")
 def refresh_manifest(ow: WorkspaceDep) -> dict[str, Any]:
     return ow.datasets.refresh_manifest()
+
+
+@router.post("/workspaces/{ws}/data/manifest:check")
+def check_data_files(ow: WorkspaceDep) -> dict[str, Any]:
+    """Hash the files the hash cache cannot vouch for (see the module docstring)."""
+    return ow.datasets.check_files()

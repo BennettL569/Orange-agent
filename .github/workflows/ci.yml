@@ -144,9 +144,11 @@ jobs:
       # which hyperref's XeTeX driver loads; unicode-data holds ScriptExtensions.txt, without which
       # luaotfload stops at load time. biber: the Chinese template's first choice is biblatex-gb7714-2015
       # with biber (Debian's texlive-bibtex-extra holds biblatex and biblatex-gb7714-2015; the biber
-      # package matches the archive's biblatex); the gbt7714 BibTeX fallback is what the development Mac
-      # uses (its biber does not start) and is covered by the same tests. No poppler-utils: nothing calls
-      # pdftotext (PDF text is read with pypdf).
+      # package matches the archive's biblatex). With biber working every Chinese paper here takes
+      # biblatex-gb7714-2015, so the gbt7714 BibTeX fallback (what users without a working biber get, the
+      # development Mac among them) is compiled by its own test, which makes biber count as broken
+      # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run). No
+      # poppler-utils: nothing calls pdftotext (PDF text is read with pypdf).
       - name: Install TeX Live (apt, minimal)
         run: |
           sudo rm -f /var/lib/man-db/auto-update  # no man-db trigger run for TeX's man pages

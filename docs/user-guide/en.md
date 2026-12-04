@@ -1201,6 +1201,7 @@ orange data show D0001
 orange data edit D0001 --license CC-BY-SA-3.0
 orange data rehash D0001          # after you changed files under data/processed/
 orange data manifest              # data/MANIFEST.sha256 against the files; --refresh rewrites it
+orange data manifest --check      # read the files never checked on this computer (see below)
 orange data remove D0002          # unregister; the files stay
 ```
 
@@ -1219,11 +1220,18 @@ orange data remove D0002          # unregister; the files stay
 - Have your experiment record which data it used: put the SHA-256 of `data/MANIFEST.sha256` into the run's
   `run.json` as `data_manifest_sha256` (`sha256sum data/MANIFEST.sha256` gives it). `orange run show` then
   tells whether the data are still the same (14.2).
-- Limits: 100 000 files and 64 GB per import, and 256 MB must stay free on the disk. Links, `.git` folders and
-  files that are not regular files are skipped and listed.
+- Limits: 100 000 files and 64 GB per import, and 256 MB must stay free on the disk. Links, `.git` folders,
+  files that are not regular files and hidden files and folders (names that start with a dot, such as
+  `.gitattributes` or `.zenodo.json`; the manifest leaves them out too) are skipped and listed.
+- Showing the datasets or the manifest never reads your data files: Orange compares sizes and dates with
+  what it hashed before. After you copied the project to another computer (or deleted Orange's cache), the
+  files are shown as **not checked on this computer** until you run `orange data manifest --check` (on the
+  web: **Check files**), which reads each file once — with many GB of data that takes a while.
+- `data/` may be a link to a folder on another disk; `data/raw/`, `data/processed/` and what is inside them
+  must not be links.
 - On the web, **Data & figures** (11) lists the datasets and the manifest and does the same: **Import
   dataset…** (a path on the computer where Orange runs), **Register existing…**, **Edit**, **Rehash**,
-  **Unregister** and **Write manifest and datasheet**.
+  **Unregister**, **Write manifest and datasheet** and **Check files**.
 
 ### 14.4 Figures and tables from the ledger
 
@@ -1274,8 +1282,9 @@ orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
 
 A reproduction package is what someone needs to rerun your experiments: per run its `run.json`, command line,
 metrics, logs and ledger values; per experiment its contract, configurations, environment lock and — when the
-experiment's `code/` is a git repository that has the run's commit — a snapshot of that commit (`git archive`;
-`--no-code` leaves it out); the dataset registry with `MANIFEST.sha256` and `DATASHEET.md`; for a paper also its
+experiment's `code/` is a git repository that has the run's commit — a snapshot of that commit's files as
+stored in git (Orange reads them from git itself and runs none of the repository's filters, so a Git LFS file
+stays a pointer; `--no-code` leaves the snapshot out); the dataset registry with `MANIFEST.sha256` and `DATASHEET.md`; for a paper also its
 values, build record and the figures and tables it includes with their provenance and plotting scripts. A
 `README.md` explains how to reproduce each run and says honestly what is missing (incomplete provenance, data
 that changed since a run, files changed since the import, code that could not be included). `manifest.json`

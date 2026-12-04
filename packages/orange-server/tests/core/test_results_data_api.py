@@ -68,6 +68,38 @@ def test_datasets_round_trip(api: Any, err: Any, ws_id: str, tmp_path: Path) -> 
     err(api.get(f"{base}/datasets/D0002"), 404, "data.not_found")
 
 
+def test_reads_never_hash_and_the_check_route_does(api: Any, ow: Any, ws_id: str, tmp_path: Path) -> None:
+    """After the hash cache is gone (a copied workspace), GET answers 'unchecked' without reading any
+    file; POST …/data/manifest:check reads them and writes no manifest."""
+    from orange_core.datasets.manifest import MANIFEST_NAME, data_root, hash_cache
+
+    base = f"/api/workspaces/{ws_id}"
+    src = tmp_path / "toy"
+    src.mkdir()
+    (src / "a.csv").write_text("x\n1\n", encoding="utf-8")
+    (src / ".gitattributes").write_text("*.csv text\n", encoding="utf-8")
+    res = api.post(f"{base}/datasets:import", {"path": str(src), "name": "Toy"})
+    assert res.status_code == 201, res.text
+    assert (
+        res.json()["dataset"]["status"] == "ok" and "hidden_skipped:.gitattributes" in res.json()["warnings"]
+    )
+    paths = ow.workspace.paths
+    manifest = data_root(paths) / MANIFEST_NAME
+    written = manifest.read_bytes()
+    hash_cache(paths).path.unlink()
+    listed = api.get(f"{base}/datasets").json()
+    assert [d["status"] for d in listed["items"]] == ["unchecked"]
+    assert listed["manifest"]["unchecked"] == ["raw/toy/a.csv"] and not listed["manifest"]["stale"]
+    assert api.get(f"{base}/datasets/D0001").json()["status"] == "unchecked"
+    assert not hash_cache(paths).path.exists()  # the reads hashed nothing
+    checked = api.post(f"{base}/data/manifest:check")
+    assert checked.status_code == 200, checked.text
+    body = checked.json()
+    assert body["counts"]["unchecked"] == 0 and not body["stale"] and not body["written"]
+    assert manifest.read_bytes() == written
+    assert api.get(f"{base}/datasets/D0001").json()["status"] == "ok"
+
+
 def test_import_too_large_is_413(
     api: Any, err: Any, ws_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

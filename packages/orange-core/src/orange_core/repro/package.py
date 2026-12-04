@@ -12,8 +12,10 @@ results — never the data files, never third-party PDFs, never Orange's interna
   ``stdout.log`` / ``stderr.log`` and the run's ``ledger.jsonl``; ``artifacts/`` are listed (size, SHA-256)
   but not copied;
 * ``experiments/<E>/`` — ``contract.yaml``, ``configs/``, ``env/uv.lock`` / ``pixi.lock`` and, when the
-  experiment's ``code/`` is a git repository that has the run's commit, ``code-<commit12>.tar``
-  (``git archive``);
+  experiment's ``code/`` is a git repository that has the run's commit, ``code-<commit12>.tar`` — the
+  commit's files as stored in git, read from the object database (``git ls-tree`` + ``git cat-file
+  --batch``) and written by Orange, never through ``git archive``, which runs the repository's smudge
+  filters (a command named by that repository's ``.git/config``); once per experiment and commit;
 * ``data/`` — ``MANIFEST.sha256``, ``DATASHEET.md`` and ``datasets.json`` (the registry);
 * ``paper/`` — ``paper.toml``, ``values.json``, ``orange-values.tex``, ``build.json`` (paper scope);
 * ``figures/`` and ``tables/`` — the figures and tables the paper includes, with their provenance and,
@@ -28,12 +30,15 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
+import tarfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -108,6 +113,7 @@ _READ_FLAGS = (
     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 )
 _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+_COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 
 
 @dataclass
@@ -193,7 +199,8 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+def _git(repo: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes] | None:
+    """Plumbing only (no command here converts files: no smudge / clean filter, no textconv runs)."""
     exe = shutil.which("git")
     if exe is None:
         return None
@@ -202,6 +209,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
             [exe, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args],
             cwd=repo,
             env=_git_env(),
+            input=stdin if stdin is not None else b"",
             capture_output=True,
             timeout=_GIT_TIMEOUT_S,
             check=False,
@@ -211,6 +219,117 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
         return None
 
 
+def _safe_tree_path(path: str) -> bool:
+    """A path a tar entry may carry: relative, no ``.`` / ``..`` / empty part, nothing inside ``.git``."""
+    parts = path.split("/")
+    return (
+        bool(path)
+        and not path.startswith("/")
+        and all(p not in ("", ".", "..") for p in parts)
+        and not any(p.lower() == ".git" for p in parts)
+    )
+
+
+def _commit_time(code: Path, commit: str) -> int | None:
+    head = _git(code, "cat-file", "commit", commit)
+    if head is None or head.returncode != 0:
+        return None
+    for line in head.stdout.split(b"\n"):
+        if not line:
+            break
+        if line.startswith(b"committer "):
+            fields = line.split()
+            try:
+                return max(0, int(fields[-2]))
+            except (IndexError, ValueError):
+                return 0
+    return 0
+
+
+def _tree_tar(code: Path, commit: str) -> tuple[str, bytes | None]:
+    """The commit's files as a tar, read from git's object database and written here.
+
+    ``git archive`` is not used: it converts every file as a checkout would, which runs the smudge filter
+    (``filter.<name>.smudge``) a ``.gitattributes`` names — a command from the repository's own config.
+    ``git ls-tree`` and ``git cat-file --batch`` (without ``--filters``) never convert, so the files are
+    exactly as stored in git (an LFS pointer stays a pointer; ``export-ignore`` / ``export-subst`` do not
+    apply). Deterministic: entries sorted by path, mtime = the commit's committer time, uid / gid 0, no
+    user names, mode 0644 / 0755 from git, symlinks as links; submodules are left out."""
+    mtime = _commit_time(code, commit)
+    if mtime is None:
+        return "failed", None
+    listed = _git(code, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
+    if listed is None or listed.returncode != 0:
+        return "failed", None
+    entries: list[tuple[str, str, str]] = []
+    total = 0
+    for item in listed.stdout.split(b"\0"):
+        if not item:
+            continue
+        meta, sep, raw_path = item.partition(b"\t")
+        fields = meta.split()
+        if not sep or len(fields) != 4:
+            return "failed", None
+        mode, kind, oid, size = (f.decode("ascii", "replace") for f in fields)
+        if kind != "blob":  # a submodule (commit): its code is in another repository
+            continue
+        path = raw_path.decode("utf-8", "surrogateescape")
+        if not _safe_tree_path(path):
+            log.warning("repro: %s at %s has an unsafe path; left out of the snapshot", code, commit[:12])
+            continue
+        try:
+            total += int(size)
+        except ValueError:
+            return "failed", None
+        if total > MAX_CODE_TAR_BYTES:  # before any blob is read
+            return "too_large", None
+        entries.append((path, mode, oid))
+    oids = list(dict.fromkeys(oid for _, _, oid in entries))
+    out = b""
+    blobs: dict[str, tuple[int, int]] = {}  # object id → (offset, size) in ``out`` (no copy per blob)
+    if oids:
+        batch = _git(code, "cat-file", "--batch", stdin=("\n".join(oids) + "\n").encode("ascii"))
+        if batch is None or batch.returncode != 0:
+            return "failed", None
+        out, pos = batch.stdout, 0
+        for _ in oids:
+            nl = out.find(b"\n", pos)
+            header = out[pos:nl].split() if nl >= 0 else []
+            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+                return "failed", None
+            size = int(header[2])
+            start = nl + 1
+            if start + size > len(out):
+                return "failed", None
+            blobs[header[0].decode("ascii", "replace")] = (start, size)
+            pos = start + size + 1
+    buf = io.BytesIO()
+    try:
+        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for path, mode, oid in sorted(entries):
+                where = blobs.get(oid)
+                if where is None:
+                    return "failed", None
+                start, size = where
+                info = tarfile.TarInfo(path)
+                info.mtime = mtime
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                if mode == "120000":
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = out[start : start + size].decode("utf-8", "surrogateescape")
+                    info.mode = 0o777
+                    tar.addfile(info)
+                else:
+                    info.mode = 0o755 if mode == "100755" else 0o644
+                    info.size = size
+                    tar.addfile(info, io.BytesIO(memoryview(out)[start : start + size]))
+    except (tarfile.TarError, UnicodeError, ValueError) as exc:  # a name tar cannot carry
+        log.warning("repro: cannot write the code snapshot of %s at %s: %s", code, commit[:12], exc)
+        return "failed", None
+    return "included", buf.getvalue()
+
+
 def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[str, bytes | None]:
     if not commit:
         return "not_recorded", None
@@ -218,17 +337,14 @@ def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[st
         return "excluded", None
     if code.is_symlink() or not (code / ".git").exists():
         return "no_repo", None
+    if not _COMMIT_RE.fullmatch(commit):  # run.json validates it; never pass anything else to git
+        return "missing_commit", None
     check = _git(code, "cat-file", "-e", f"{commit}^{{commit}}")
     if check is None:
         return "failed", None
     if check.returncode != 0:
         return "missing_commit", None
-    archived = _git(code, "archive", "--format=tar", commit)
-    if archived is None or archived.returncode != 0:
-        return "failed", None
-    if len(archived.stdout) > MAX_CODE_TAR_BYTES:
-        return "too_large", None
-    return "included", archived.stdout
+    return _tree_tar(code, commit)
 
 
 def _file_status(recorded: str | None, data: bytes | None) -> str:
@@ -248,17 +364,35 @@ class _Builder:
         self.files: dict[str, bytes] = {}
         self.excluded: list[ReproExcluded] = []
         self.warnings: list[dict[str, str]] = []
+        self._snapshots: dict[tuple[str, str], tuple[str, bytes | None]] = {}
+        """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
     def add(self, path: str, data: bytes) -> None:
         self.files[path] = data
 
     def exclude(self, item: str, reason: str) -> None:
-        self.excluded.append(ReproExcluded(item=item, reason=reason))
+        if not any(ex.item == item and ex.reason == reason for ex in self.excluded):
+            self.excluded.append(ReproExcluded(item=item, reason=reason))
+
+    def code_snapshot(self, eid: str, exp_dir: Path, commit: str | None) -> tuple[str, bytes | None]:
+        if not commit or not self.include_code:
+            return _code_snapshot(exp_dir / "code", commit, include=self.include_code)
+        key = (eid, commit.lower())
+        if key not in self._snapshots:
+            self._snapshots[key] = _code_snapshot(exp_dir / "code", commit, include=True)
+        return self._snapshots[key]
 
     def copy(
-        self, src: Path, dest: str, *, max_bytes: int = MAX_SMALL_FILE_BYTES, quiet_missing: bool = True
+        self,
+        src: Path,
+        dest: str,
+        *,
+        max_bytes: int = MAX_SMALL_FILE_BYTES,
+        quiet_missing: bool = True,
+        root: Path | None = None,
     ) -> bytes | None:
-        data, reason = _read(src, self.root, max_bytes)
+        """Add ``src`` as ``dest``; ``root``: the folder it must stay in (the workspace by default)."""
+        data, reason = _read(src, root or self.root, max_bytes)
         if data is None:
             if not (quiet_missing and reason == "missing"):
                 self.exclude(dest, reason or "unreadable")
@@ -316,9 +450,7 @@ class _Builder:
         )
         commit = prov.git_commit if prov else None
         snapshot, tar = (
-            _code_snapshot(exp_dir / "code", commit, include=self.include_code)
-            if exp_dir
-            else ("no_repo", None)
+            self.code_snapshot(run.experiment_id, exp_dir, commit) if exp_dir else ("no_repo", None)
         )
         code_file = None
         if tar is not None and commit:
@@ -388,9 +520,9 @@ class _Builder:
 
     # --- data ---------------------------------------------------------------------------------
     def data(self) -> int:
-        root = data_root(self.ws.paths)
-        self.copy(root / MANIFEST_NAME, f"data/{MANIFEST_NAME}")
-        self.copy(root / DATASHEET_NAME, f"data/{DATASHEET_NAME}")
+        root = data_root(self.ws.paths)  # data/ may be a link to another disk (the user's choice)
+        self.copy(root / MANIFEST_NAME, f"data/{MANIFEST_NAME}", root=root)
+        self.copy(root / DATASHEET_NAME, f"data/{DATASHEET_NAME}", root=root)
         registry = DatasetService(self.ws).registry_json()
         self.add("data/datasets.json", _json_bytes(registry))
         return len(registry)
@@ -604,6 +736,14 @@ def _warnings(manifest: ReproManifest) -> list[dict[str, str]]:
     return out
 
 
+def _reason_text(tr: Any, reason: str) -> str:
+    """Why a file was left out, in the README's language (``repro.readme.reason_<code>``; the code itself
+    for a reason the catalogs do not know)."""
+    key = f"reason_{reason}"
+    text = tr(key)
+    return reason if text == f"repro.readme.{key}" else text
+
+
 def _readme(manifest: ReproManifest, locale: str) -> str:
     def tr(key: str, **args: Any) -> str:
         return t(f"repro.readme.{key}", locale, **args)
@@ -643,7 +783,7 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
         lines.append("")
     if manifest.excluded:
         lines += [f"## {tr('excluded')}", ""]
-        lines += [f"- `{ex.item}`: {ex.reason}" for ex in manifest.excluded]
+        lines += [f"- `{ex.item}`: {_reason_text(tr, ex.reason)}" for ex in manifest.excluded]
         lines.append("")
     lines += [f"## {tr('verify')}", "", "```", "sha256sum -c CHECKSUMS.sha256", "```", ""]
     return "\n".join(lines)

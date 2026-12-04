@@ -1854,9 +1854,11 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   `['ws', <ws>, 'papers']`; the job bar follows `job.progress` like the exploration panel.
 * **Data & figures** (`/w/<ws>/results`, `ResultsPage.tsx` with `DatasetsPanel.tsx`, `FiguresPanel.tsx`,
   `TablesPanel.tsx`, `ReproPanel.tsx`; hooks in `api/resultsHooks.ts`): the dataset registry and
-  `data/MANIFEST.sha256` (COMPUTE.md §11; import / register / edit with `revision` / rehash / unregister
-  after a confirmation, "write manifest and datasheet" when it is stale, the runs of
-  `runs_data_differs`); figures with their provenance status (`problem` worded by `papers.figure.<code>`,
+  `data/MANIFEST.sha256` (COMPUTE.md §11; import / register / edit with `revision` — after a 409 the edit
+  dialog takes the refetched dataset as its base, keeping the fields the user changed, so the next save
+  sends the current revision — / rehash / unregister after a confirmation, "write manifest and datasheet"
+  when it is stale, "Check files" (`POST …/data/manifest:check`) when files or datasets are `unchecked` on
+  this computer, the runs of `runs_data_differs`); figures with their provenance status (`problem` worded by `papers.figure.<code>`,
   like the build), the runs they name with their current marks, a preview (`<img>` of
   `…/figures/{name}/preview`) and, for an Orange chart, the plotted values with their ledger entries;
   "Chart from the ledger" (citable runs only; a `results.ambiguous_values` refusal offers one button per

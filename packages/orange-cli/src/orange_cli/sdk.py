@@ -1135,6 +1135,11 @@ class OrangeClient:
             return self._post(f"/workspaces/{_seg(ws)}/data/manifest", timeout=IMPORT_TIMEOUT)
         return self._get(f"/workspaces/{_seg(ws)}/data/manifest")
 
+    def check_data_files(self, ws: str) -> dict[str, Any]:
+        """``POST …/data/manifest:check``: hash the files never checked on this computer → the manifest
+        status. No read timeout (:data:`IMPORT_TIMEOUT`): it reads the files."""
+        return self._post(f"/workspaces/{_seg(ws)}/data/manifest:check", timeout=IMPORT_TIMEOUT)
+
     # --- figures and tables from the ledger (docs/dev/WRITING.md §7) -----------------------------
     def list_figures(self, ws: str) -> list[dict[str, Any]]:
         return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/figures"))

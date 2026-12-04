@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from orange_core.papers import TexEngineNotFound
-from orange_core.papers.engine import DEFAULT_DOCKER_IMAGE, discover_engine, engine_report
+from orange_core.papers.engine import DEFAULT_DOCKER_IMAGE, build_argv, discover_engine, engine_report
 
 
 def _bin(folder: Path, *names: str, script: str = "#!/bin/sh\necho 'fake 1.0'\nexit 0\n") -> Path:
@@ -112,6 +112,45 @@ def test_report_of_docker_step_by_step(tmp_path: Path, no_extra_dirs: None) -> N
     assert info["available"] is True and info["image_digest"] == "texlive/texlive@sha256:abc"
     assert report["auto"] == {"pdflatex": "docker", "xelatex": "docker"}
     assert report["usable"] == ["pdflatex", "xelatex"]
+
+
+PINNED = "texlive/texlive:TL2025-historic@sha256:" + "0123456789abcdef" * 4
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="needs shell scripts")
+@pytest.mark.parametrize("via", ["env", "default"])
+def test_a_digest_pinned_image_reference_is_used_unchanged(
+    tmp_path: Path, no_extra_dirs: None, monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """Pinning the default image (or the override) by digest is a one-line change: a ``name:tag@sha256:…``
+    reference reaches ``docker image inspect`` and ``docker run`` as it is, and nothing is pulled."""
+    import orange_core.papers.engine as engine_mod
+
+    if via == "env":
+        monkeypatch.setenv("ORANGE_TEX_DOCKER_IMAGE", PINNED)
+    else:
+        monkeypatch.setattr(engine_mod, "DEFAULT_DOCKER_IMAGE", PINNED)
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    calls = tmp_path / "calls.txt"
+    docker = folder / "docker"
+    docker.write_text(
+        f'#!/bin/sh\necho "$@" >> {calls}\ncase "$1" in version) echo 27.0; exit 0;; '
+        'image) echo "texlive/texlive@sha256:' + "0123456789abcdef" * 4 + '"; exit 0;; esac\nexit 1\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    engine = discover_engine("docker", program="xelatex", bib_backend="biber", which=_which(folder))
+    assert (
+        engine.image == PINNED and engine.image_digest == "texlive/texlive@sha256:" + "0123456789abcdef" * 4
+    )
+    assert f"image inspect --format {{{{index .RepoDigests 0}}}} {PINNED}" in calls.read_text(
+        encoding="utf-8"
+    )
+    argv = build_argv(engine, program="xelatex", bib_backend="biber", workdir=tmp_path, container="c1")[0]
+    assert argv[argv.index(PINNED) + 1 : argv.index(PINNED) + 3] == ["latexmk", "-norc"]
+    assert _engines(engine_report(_which(folder)))["docker"]["image"] == PINNED
+    assert "pull" not in calls.read_text(encoding="utf-8")
 
 
 def test_report_without_any_engine(no_extra_dirs: None) -> None:

@@ -78,12 +78,56 @@ describe('Data & figures: datasets', () => {
     await waitFor(() => expect(within(section).getByTestId('dataset-row-D0002').textContent).toContain('MIT'));
 
     // changed elsewhere (CLI) since the page read it
-    backend.results.datasets.find((d) => d.id === 'D0002')!.revision = 9;
+    const elsewhere = backend.results.datasets.find((d) => d.id === 'D0002')!;
+    elsewhere.revision = 9;
+    elsewhere.description = 'Set from the CLI';
     await user.click(within(section).getByRole('button', { name: 'Edit D0002' }));
     dialog = await screen.findByRole('dialog', { name: 'Edit D0002' });
     await user.type(within(dialog).getByLabelText('Version'), 'v3');
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect((await within(dialog).findByRole('alert')).textContent).toContain('changed elsewhere');
+    // the dialog takes the dataset as it is now: untouched fields get the new values, the user's edit
+    // stays, and saving again sends the current revision (not the stale one forever)
+    await waitFor(() => expect((within(dialog).getByLabelText('Description') as HTMLTextAreaElement).value).toBe('Set from the CLI'));
+    expect((within(dialog).getByLabelText('Version') as HTMLInputElement).value).toBe('v3');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit D0002' })).toBeNull());
+    expect(within(section).getByTestId('data-notice').textContent).toContain('D0002 was saved.');
+    const patches = requestsTo(backend, 'PATCH', /\/datasets\/D0002$/);
+    expect(patches.map((r) => r.body)).toEqual([
+      { revision: 2, license: 'MIT' },
+      { revision: 3, version: 'v3' },
+      { revision: 9, version: 'v3' },
+    ]);
+    await waitFor(() => expect(within(section).getByTestId('dataset-row-D0002').textContent).toContain('v3'));
+  });
+
+  it('reads no data file to show the page and checks files never checked on this computer', async () => {
+    const { user, backend } = renderApp(wsPath('/results'));
+    const section = await datasetsRegion();
+    await within(section).findByTestId('dataset-row-D0001');
+    // the project was copied to this computer: its files were never hashed here
+    act(() => {
+      backend.results.datasets.find((d) => d.id === 'D0001')!.status = 'unchecked';
+      backend.results.manifest = {
+        ...backend.results.manifest,
+        stale: false,
+        added: [],
+        changed: [],
+        unchecked: ['raw/elasticity-benchmark/f1.npz', 'raw/elasticity-benchmark/f2.npz'],
+        counts: { added: 0, changed: 0, removed: 0, unchecked: 12 },
+      };
+      backend.emit('dataset.updated', 'D0001', {});
+    });
+    await waitFor(() => expect(within(section).getByTestId('dataset-row-D0001').textContent).toContain('not checked on this computer'));
+    const line = within(section).getByTestId('data-unchecked');
+    expect(line.textContent).toContain('12 data files were never checked on this computer');
+    expect(within(section).getByTestId('manifest-status').textContent).not.toContain('up to date');
+    await user.click(within(line).getByRole('button', { name: 'Check files' }));
+    await waitFor(() => expect(within(section).queryByTestId('data-unchecked')).toBeNull());
+    expect(requestsTo(backend, 'POST', /\/data\/manifest:check$/)).toHaveLength(1);
+    expect(requestsTo(backend, 'POST', /\/data\/manifest$/)).toHaveLength(0);
+    await waitFor(() => expect(within(section).getByTestId('dataset-row-D0001').textContent).toContain('unchanged'));
   });
 
   it('rehashes and unregisters datasets, and writes the manifest again', async () => {

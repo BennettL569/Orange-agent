@@ -409,7 +409,7 @@ from the Pydantic models; `--check` fails when they are stale
 | POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; same files again → 409 `run.already_imported`; warning `data_manifest_differs` (§11) |
 | POST `/workspaces/{ws}/runs/{rid}/mark` | `{mark, reason?, revision?}` |
 | POST `/providers` `{…, self_hosted}`, PUT `/providers/{id}/self_hosted` | the self-hosted flag |
-| `…/datasets`, `…/datasets:import`, `…/datasets/{did}`, `…/datasets/{did}/rehash`, `…/data/manifest` | the dataset registry (§11) |
+| `…/datasets`, `…/datasets:import`, `…/datasets/{did}`, `…/datasets/{did}/rehash`, `…/data/manifest`, `…/data/manifest:check` | the dataset registry (§11) |
 | `…/figures`, `…/charts`, `…/tables` | figures and tables from the ledger (`docs/dev/WRITING.md` §7) |
 | POST `…/repro`, GET `…/repro/{name}` | reproduction packages (§12) |
 
@@ -438,7 +438,10 @@ that folder; the slug comes from the name, `-2`, `-3` … when taken; a CJK name
 same path rules as a run import: the source may not contain the workspace or lie inside its internal
 folders; the walk does not follow links; a link that leaves the source aborts the import
 (`data.import_symlink_escape`), links inside it, special files and `.git` / `__pycache__` are skipped
-with a warning; each file is opened with `O_NOFOLLOW | O_NONBLOCK` and must still be the scanned file
+with a warning; so are hidden files and folders (`.gitattributes`, `.zenodo.json`, `.cache/`: warning
+`hidden_skipped:<path>`, a hidden folder is not entered), because the fingerprint, the status and the manifest
+never count hidden names — one rule, so a dataset is `ok` right after its import (a folder holding only hidden
+files → `data.path_invalid` reason `empty`); each file is opened with `O_NOFOLLOW | O_NONBLOCK` and must still be the scanned file
 (`data.path_invalid`, reason `changed`). Limits (`DataImportLimits`): 100 000 files, 64 GiB, plus 256 MiB
 that must stay free (`data.import_too_large`, 413; the free space is checked before copying). The copy goes
 into a hidden staging folder inside `data/` (same file system: the final step is a rename) while hashing,
@@ -449,14 +452,24 @@ removed; folders stay writable so git, rollback and the next import keep working
 the request without a read timeout: the server answers when the copy is done.
 
 **Register** (`register`, `POST …/datasets`, `orange data register`): a file or folder already under
-`data/raw/` or `data/processed/` (workspace-relative; a path that is or passes a link → `data.path_invalid`
-reason `link`; overlapping a registered dataset → 409 `data.already_registered`). It is hashed, committed with
+`data/raw/` or `data/processed/` (workspace-relative; a path that is or passes a link below `data/` →
+`data.path_invalid` reason `link`; overlapping a registered dataset → 409 `data.already_registered`). It is hashed, committed with
 `imported: false`, and a `raw` one made read-only.
 
 **Edits.** `update` (`PATCH`, `orange data edit`) changes the metadata (`revision` checked, stale → 409
 `conflict`); `rehash` hashes the files again after processed data changed (`dataset.rehashed` only when the
 fingerprint changed); `remove` unregisters (the files stay). `status` of a dataset: `ok`, `changed` (its files
-no longer give the registered fingerprint) or `missing`; it is cheap — unchanged files are not read again.
+no longer give the registered fingerprint: a file's size, modification time or inode changed since it was
+hashed, or the file count or total size differs), `unchecked` (a file was never hashed on this computer — the
+workspace was copied here or the cache deleted — and nothing is known to have changed) or `missing`. A status
+**reads no data file**: `GET …/datasets` and `GET …/data/manifest` are reads, and hashing files the cache does
+not know could mean reading tens of GB inside a request (and a client timeout). `rehash` and the check below
+read them.
+
+**`data/` linked to another disk.** `data/` itself may be a symbolic link (a data folder on another disk is the
+user's choice); every dataset path is resolved below the real `data/` folder (`data_root`), so statuses, hash-cache
+keys (always the path relative to `data/`, e.g. `raw/<slug>/README.txt`), registration, rehash, the manifest and
+the reproduction package work through it. `raw/`, `processed/` and everything below must not be links.
 
 **Manifest.** `data/MANIFEST.sha256` is in `sha256sum` format: one `<hex>  <path relative to data/>` line per
 regular file below `data/`, sorted, LF endings, so `cd data && sha256sum -c MANIFEST.sha256` checks it without
@@ -464,10 +477,16 @@ Orange. Left out: the manifest and the datasheet themselves, hidden files and fo
 folders), links (never followed; listed in the status) and names a manifest line cannot carry. A hash cache
 (`<cache>/data-hashes.json`, keyed by path, size, mtime and inode; rebuildable) avoids reading unchanged files.
 `GET …/data/manifest` reports `{exists, sha256, files, files_on_disk, bytes_on_disk, stale, added, changed,
-removed (≤ 50 each), counts, links, unsafe_names}`; `stale` comes from stat against the cache, without hashing
-unchanged files. It is regenerated after every registry change and with `POST …/data/manifest` (`orange data
-manifest --refresh`); a manifest that cannot be written after a committed change is the warning
-`manifest_not_written`, not a failure.
+removed, unchecked (≤ 50 each), counts, links, unsafe_names}` without reading any file: `changed` comes from stat
+against the cache; a listed file the cache never saw is `unchecked` (neither changed nor making the manifest
+`stale`). `POST …/data/manifest:check` (`orange data manifest --check`, the web's "Check files") hashes every file
+the cache cannot vouch for, fills the cache and returns the status; it writes neither the manifest nor any
+workspace state (so no lock, and it works in a read-only workspace) and costs one read of each such file — after
+copying a project with tens of GB of data, minutes. Clients send it without a read timeout. The manifest is
+regenerated after every import, registration and rehash (they hash files anyway) and with `POST …/data/manifest`
+(`orange data manifest --refresh`); a metadata edit or an unregistration changes no file and rewrites only the
+datasheet (naming the current manifest), so it reads no data file under the workspace lock. A manifest that
+cannot be written after a committed change is the warning `manifest_not_written`, not a failure.
 
 **Datasheet.** `data/DATASHEET.md` is a generated view in the workspace's UI language: one section per dataset
 (name, id, kind, path, source, licence, version, citation, description, files, size, SHA-256, registered date)
@@ -517,8 +536,17 @@ selected → 422 `repro.nothing_to_export`.
   `stderr.log` when present, and the run's `ledger.jsonl`. **No `artifacts/`** (listed with size and SHA-256 so
   they can be verified). A file whose hash no longer matches `run.json` is copied and flagged (`files_changed`).
 * `experiments/<E>/` — `contract.yaml`, `configs/**` (≤ 500 files, 20 MiB), `env/uv.lock` / `pixi.lock`, and,
-  when `experiments/<E>/code/` is a git repository that has the run's commit, `code-<commit12>.tar` (`git
-  archive`, clean environment, hooks and fsmonitor off; ≤ 200 MiB) unless `--no-code`.
+  when `experiments/<E>/code/` is a git repository that has the run's commit, `code-<commit12>.tar` unless
+  `--no-code` (≤ 200 MiB of file contents, checked from `git ls-tree -l` before any file is read; made once per
+  experiment and commit, however many runs share it). **Not `git archive`**: it converts files as a checkout
+  does, which runs the smudge filter (`filter.<name>.smudge`) a `.gitattributes` names — a command taken from
+  the code repository's own `.git/config` (verified: a filter command runs during `git archive`). Orange reads
+  the commit's tree and blobs with plumbing that converts nothing (`git ls-tree -r -z -l --full-tree`, `git
+  cat-file --batch` without `--filters`; clean environment, hooks and fsmonitor off) and writes the tar itself:
+  the files exactly as stored in git (an LFS pointer stays a pointer; `export-ignore` / `export-subst` do not
+  apply), sorted by path, mtime = the commit's committer time, uid / gid 0 without names, mode 0644 / 0755
+  from git, symbolic links as links; submodules and paths with `.` / `..` / `.git` parts are left out. The
+  same commit gives the same bytes. The commit must be a hex id (as `run.json` validates).
 * `data/` — `MANIFEST.sha256`, `DATASHEET.md` and `datasets.json` (the registry). **Never the data files**
   (licences, size): the manifest says which files a run needs.
 * `paper/` (paper scope) — `paper.toml`, `values.json`, `orange-values.tex`, `build.json`.
@@ -527,8 +555,17 @@ selected → 422 `repro.nothing_to_export`.
 
 Never included: third-party PDFs, `references/pdf|parsed`, `.orange-cache`, `.orange`, `.git`, secrets. Every
 file is read without following links and must lie inside the workspace (else it is listed in `excluded` with the
-reason). Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `code_<snapshot>`,
+reason; `data/MANIFEST.sha256` and `DATASHEET.md` must lie inside the real `data/` folder, which may be a link to
+another disk). The README gives each reason in the workspace's language (`repro.readme.reason_<code>`).
+Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `code_<snapshot>`,
 `file_excluded`) are returned with the result and printed by the CLI.
+
+**Memory.** The package is assembled in memory (`ReproPackage.files`), bounded only by the per-file limits above
+(run files ≤ 50 MiB each, code ≤ 200 MiB per commit, figures ≤ 100 MiB); a zip is written straight into its
+temporary file, not built in a second buffer, and a commit shared by several runs is snapshotted once. A paper
+backed by many runs with large logs can still need several GB in the server process for one export (20 runs
+with 50 MiB logs: about 2 GB); streaming the files into the staging folder as they are gathered, keeping only
+paths and hashes in memory, is an open item.
 
 ## 13. What an executor will add
 

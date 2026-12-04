@@ -3,7 +3,10 @@
 * :func:`scan_source` validates a file or folder outside the workspace that the user imports and lists
   its files. The walk never follows links: a link that points outside the folder aborts the import
   (:class:`~orange_core.datasets.errors.DataImportSymlinkEscape`), links inside it, special files and
-  ``.git`` / ``__pycache__`` folders are skipped with a warning. Limits: :class:`DataImportLimits`.
+  ``.git`` / ``__pycache__`` folders are skipped with a warning. Hidden files and folders (``.x``:
+  ``.gitattributes``, ``.zenodo.json``, ``.cache/``) are skipped with a warning too, because
+  :func:`walk_data` — the fingerprint, the status and ``MANIFEST.sha256`` — never counts hidden names:
+  one rule for both, so a dataset is ``ok`` right after its import. Limits: :class:`DataImportLimits`.
 * :func:`copy_files` copies the scanned files, hashing while copying. Each file is opened with
   ``O_NOFOLLOW | O_NONBLOCK`` and must still be the scanned file (same device and inode, regular, the
   scanned size; one more byte must not exist): a file swapped for a link or still being written aborts
@@ -55,6 +58,9 @@ log = logging.getLogger(__name__)
 _CHUNK = 1024 * 1024
 _SKIP_DIRS = frozenset({".git", "__pycache__", ".ipynb_checkpoints", ".hg", ".svn"})
 _SKIP_FILES = frozenset({".DS_Store", "Thumbs.db"})
+#: At most this many ``hidden_skipped`` warnings per import (a folder copied from a macOS external disk can
+#: hold one ``._name`` file per data file; the register path caps its link warnings the same way).
+_HIDDEN_WARNINGS_CAP = 50
 #: Names a ``sha256sum`` manifest line cannot carry as they are (control characters, backslash).
 _UNSAFE_NAME_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 _NO_SPACE = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
@@ -99,6 +105,12 @@ class CopiedFile:
     rel: str
     size: int
     sha256: str
+
+
+def _hidden(name: str) -> bool:
+    """Hidden names (``.x``) are never data: :func:`scan_source` skips them and :func:`walk_data` does
+    not count them (one rule, so an import and its fingerprint agree)."""
+    return name.startswith(".")
 
 
 def _inside(child: Path, root: Path) -> bool:
@@ -160,7 +172,7 @@ def scan_source(
     _check_source_location(src, root, workspace_root)
     if root.is_file():
         st = root.lstat()
-        if root.name in _SKIP_FILES or _UNSAFE_NAME_RE.search(root.name) or root.name.startswith("."):
+        if root.name in _SKIP_FILES or _UNSAFE_NAME_RE.search(root.name) or _hidden(root.name):
             raise DataPathInvalid(
                 "this file name cannot be imported", details={"path": root.name, "reason": "unsafe_name"}
             )
@@ -176,6 +188,13 @@ def scan_source(
         )
     scan = ScanResult(root=root, single_file=False)
     total = 0
+    hidden = 0
+
+    def skip_hidden(rel: str) -> None:
+        nonlocal hidden
+        hidden += 1
+        if hidden <= _HIDDEN_WARNINGS_CAP:
+            scan.warnings.append(f"hidden_skipped:{rel}")
 
     def walk_error(exc: OSError) -> None:
         where = Path(exc.filename) if exc.filename else root
@@ -199,6 +218,9 @@ def scan_source(
                 continue
             if name in _SKIP_DIRS:
                 scan.warnings.append(f"dir_skipped:{rel}")
+                continue
+            if _hidden(name):  # walk_data never counts hidden names: the import must not copy them
+                skip_hidden(rel)
                 continue
             if _UNSAFE_NAME_RE.search(name):
                 scan.warnings.append("unsafe_name_skipped")
@@ -225,6 +247,9 @@ def scan_source(
                         "a link in the folder points outside it", details={"path": rel}
                     )
                 scan.warnings.append(f"symlink_skipped:{rel}")
+                continue
+            if _hidden(name):
+                skip_hidden(rel)
                 continue
             if not stat.S_ISREG(st.st_mode):
                 scan.warnings.append(f"special_file_skipped:{rel}")
@@ -375,7 +400,7 @@ def walk_data(folder: Path, base: Path, *, exclude_top: frozenset[str] = frozens
         for name in sorted(dirnames):
             full = here / name
             rel = full.relative_to(base).as_posix()
-            if name.startswith(".") or (here == folder and name in exclude_top):
+            if _hidden(name) or (here == folder and name in exclude_top):
                 continue
             if full.is_symlink():
                 out.links.append(rel)
@@ -386,7 +411,7 @@ def walk_data(folder: Path, base: Path, *, exclude_top: frozenset[str] = frozens
             keep.append(name)
         dirnames[:] = keep
         for name in sorted(filenames):
-            if name.startswith(".") or name in _SKIP_FILES or (here == folder and name in exclude_top):
+            if _hidden(name) or name in _SKIP_FILES or (here == folder and name in exclude_top):
                 continue
             full = here / name
             rel = full.relative_to(base).as_posix()

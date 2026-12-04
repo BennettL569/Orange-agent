@@ -2825,6 +2825,53 @@
         }
       }
     },
+    "/api/workspaces/{ws}/data/manifest:check": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Check Data Files",
+        "description": "Hash the files the hash cache cannot vouch for (see the module docstring).",
+        "operationId": "check_data_files_api_workspaces__ws__data_manifest_check_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Check Data Files Api Workspaces  Ws  Data Manifest Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/figures": {
       "get": {
         "tags": [

@@ -75,7 +75,12 @@ after one repo-wide `ruff format` commit.
        template's first choice, `biblatex-gb7714-2015` with biber — Debian's `texlive-bibtex-extra` holds
        biblatex and biblatex-gb7714-2015, and the archive's `biber` matches its biblatex — so the biber
        pass (and its recorder check) is compiled somewhere: the development Mac's biber does not start, and
-       there the `gbt7714` fallback is used. Not installed: poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
+       there the `gbt7714` fallback is used. With biber working, every Chinese paper of this job (the
+       provenance evals' zh-CN papers included) takes biblatex-gb7714-2015, unlike local runs on the
+       development Mac; the `gbt7714` BibTeX fallback that users without a working biber get is compiled
+       here by `test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run`,
+       which makes biber count as broken (`engine._program_works`) and asserts the fallback style and a
+       clean build. Not installed: poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
        `/ToUnicode` — Fandol — through Orange's tables of the Adobe collections, `docs/dev/WRITING.md`
        part 3 §2);
     3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex biber kpsewhich` are on `PATH`
@@ -580,8 +585,11 @@ Run the check with the other checks when a component changes.
 * TeX paths no CI job compiles: TeX on macOS (only the development Mac; the `python (macos-latest)`
   job installs none), the Tectonic engine (argv only; its builds are refused, WRITING.md §6), the
   Docker engine on every pull request (`tex-docker.yml` runs weekly and on build changes), and LuaLaTeX
-  paper builds (no template uses it; one engine-level test). biber is compiled by the `tex` job (since
-  2026-12-04) and in the Docker image; its first CI runs are still to be watched.
+  paper builds (no template uses it; one engine-level test). Both bibliography paths of the Chinese
+  template are compiled by the `tex` job (since 2026-12-04): biblatex-gb7714-2015 with biber, and the
+  `gbt7714` BibTeX fallback through a test that makes biber count as broken; biber also runs in the
+  Docker image (`tex-docker.yml`). The first CI runs of the biber leg and of `tex-docker.yml` are still to
+  be watched.
 * Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
   (it is compared with the last default-branch run), or run the small sample by hand
   (`evals/README.md`).

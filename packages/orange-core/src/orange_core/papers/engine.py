@@ -81,8 +81,12 @@ OUTPUT_TAIL_BYTES = 64 * 1024
 #: The TeX Live image (override with ``ORANGE_TEX_DOCKER_IMAGE``, ideally ``name@sha256:…``). The
 #: ``TL<year>-historic`` tags hold a finished TeX Live release but are not frozen: Docker Hub rebuilds
 #: them now and then (about monthly), so the tag pins the TeX Live year, not the bytes. Orange does not
-#: pull it; every build records the digest it ran in (``BuildRecord.image_digest``). Pinning the default
-#: by digest is an open item (``docs/dev/COMPONENTS.md``).
+#: pull it; every build records the digest it ran in (``BuildRecord.image_digest``).
+#: **Not pinned yet** (open item, ``docs/dev/COMPONENTS.md`` §8): once ``.github/workflows/tex-docker.yml``
+#: has passed with a digest at least 7 days old, set this to
+#: ``texlive/texlive:TL2025-historic@sha256:<digest>`` (a reference with a digest is used unchanged:
+#: ``tests/papers/test_tex_engines.py``) and the ``texlive`` component's ``digest`` to the same value
+#: (``components/definitions.py``; ``tests/components/test_definitions.py`` keeps the two equal).
 DEFAULT_DOCKER_IMAGE = "texlive/texlive:TL2025-historic"
 #: Where TeX Live puts its binaries when they are not on PATH (macOS MacTeX, Linux installer).
 _EXTRA_BIN_DIRS = (

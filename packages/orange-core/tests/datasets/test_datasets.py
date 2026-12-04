@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -137,6 +138,92 @@ def test_link_inside_the_source_is_skipped_with_a_warning(svc: DatasetService, t
     out = svc.import_dataset(src, {"name": "x"})
     assert "symlink_skipped:again.txt" in out.warnings and "dir_skipped:.git" in out.warnings
     assert out.dataset.files == 3
+
+
+def test_hidden_names_are_neither_imported_nor_counted(
+    svc: DatasetService, workspace: Workspace, tmp_path: Path
+) -> None:
+    """One rule for the import and the fingerprint / manifest: hidden names are not data. A Hugging Face
+    or git-cloned folder carries .gitattributes; it must not make the dataset 'changed' right away."""
+    src = tmp_path / "hf-dump"
+    (src / ".cfg").mkdir(parents=True)
+    (src / "a.csv").write_text("x\n1\n", encoding="utf-8")
+    (src / ".hidden.cfg").write_text("k=1\n", encoding="utf-8")
+    (src / ".gitattributes").write_text("*.csv filter=lfs\n", encoding="utf-8")
+    (src / ".cfg" / "b.txt").write_text("b\n", encoding="utf-8")
+    out = svc.import_dataset(src, {"name": "HF dump"})
+    ds = out.dataset
+    assert ds.files == 1
+    assert {"hidden_skipped:.cfg", "hidden_skipped:.gitattributes", "hidden_skipped:.hidden.cfg"} <= set(
+        out.warnings
+    )
+    target = workspace.root / ds.path
+    assert sorted(p.name for p in target.iterdir()) == ["a.csv"]
+    assert svc.status(ds) == {"status": "ok", "files_now": 1, "bytes_now": 4}
+    assert set(manifest_lines(workspace)) == {"raw/hf-dump/a.csv"}
+    assert not svc.manifest_status()["stale"]
+    only_hidden = tmp_path / "only-hidden"
+    only_hidden.mkdir()
+    (only_hidden / ".env").write_text("x", encoding="utf-8")
+    with pytest.raises(DataPathInvalid) as err:
+        svc.import_dataset(only_hidden, {"name": "x"})
+    assert err.value.details["reason"] == "empty"
+    # a folder from a macOS external disk: one AppleDouble file per data file, warnings capped
+    apple = tmp_path / "from-exfat"
+    apple.mkdir()
+    for i in range(60):
+        (apple / f"f{i:02d}.csv").write_text(f"{i}\n", encoding="utf-8")
+        (apple / f"._f{i:02d}.csv").write_bytes(b"\x00\x05\x16\x07")
+    out = svc.import_dataset(apple, {"name": "From exFAT"})
+    assert out.dataset.files == 60 and svc.status(out.dataset)["status"] == "ok"
+    assert sum(w.startswith("hidden_skipped:") for w in out.warnings) == 50
+
+
+def test_a_data_folder_linked_to_another_disk(workspace: Workspace, tmp_path: Path) -> None:
+    """data/ may be a link (data_root resolves it): statuses, cache keys, registration, rehash, the
+    manifest and the reproduction package's copy of it all work through it."""
+    elsewhere = tmp_path / "other-disk" / "orange-data"
+    elsewhere.parent.mkdir()
+    data = workspace.paths.data
+    if data.exists():
+        shutil.move(str(data), str(elsewhere))
+    else:
+        elsewhere.mkdir()
+    os.symlink(elsewhere, data)
+    svc = DatasetService(workspace)
+    first = make_folder(tmp_path / "first")
+    second = make_folder(tmp_path / "second")
+    (second / "README.txt").write_text("another readme\n", encoding="utf-8")
+    (second / "train" / "a.csv").write_text("x,y\n7,7\n", encoding="utf-8")
+    d1 = svc.import_dataset(first, {"name": "First"}).dataset
+    d2 = svc.import_dataset(second, {"name": "Second"}).dataset
+    assert (elsewhere / "raw" / "first" / "README.txt").is_file()
+    assert [(d["id"], d["status"]) for d in svc.list_with_status()] == [("D0001", "ok"), ("D0002", "ok")]
+    keys = set(hash_cache(workspace.paths).entries)
+    assert {"raw/first/README.txt", "raw/second/README.txt"} <= keys and "README.txt" not in keys
+    # raw/ or processed/ themselves must not be links, even below a linked data/
+    linked = tmp_path / "linked-processed"
+    (linked / "y").mkdir(parents=True)
+    (linked / "y" / "f.csv").write_text("1\n", encoding="utf-8")
+    if (elsewhere / "processed").is_dir():
+        (elsewhere / "processed").rmdir()  # empty: the workspace made it
+    os.symlink(linked, elsewhere / "processed")
+    with pytest.raises(DataPathInvalid) as err:
+        svc.register("data/processed/y", {"name": "Y"})
+    assert err.value.details["reason"] == "link"
+    (elsewhere / "processed").unlink()
+    (elsewhere / "processed" / "x").mkdir(parents=True)
+    (elsewhere / "processed" / "x" / "f.csv").write_text("f\n", encoding="utf-8")
+    reg = svc.register("data/processed/x", {"name": "X"}).dataset
+    assert svc.status(reg)["status"] == "ok"
+    assert svc.rehash(d1.id)[1] is False and svc.rehash(d2.id)[1] is False
+    status = svc.manifest_status()
+    assert status["exists"] and not status["stale"] and status["files"] == 7
+    from orange_core.repro.package import _Builder
+
+    builder = _Builder(workspace, include_code=False)
+    assert builder.data() == 3
+    assert "data/MANIFEST.sha256" in builder.files and not builder.excluded
 
 
 def test_source_inside_the_workspace_is_refused(svc: DatasetService, workspace: Workspace) -> None:
@@ -310,6 +397,61 @@ def test_manifest_status_uses_the_cache(svc: DatasetService, workspace: Workspac
     # only the two new contents were hashed (the cache knows the others)
     lines = manifest_lines(workspace)
     assert lines["raw/toy/train/a.csv"] == hashlib.sha256(a.read_bytes()).hexdigest()
+
+
+def test_reads_never_hash_unknown_files_and_a_check_does(
+    svc: DatasetService, workspace: Workspace, tmp_path: Path
+) -> None:
+    """GET /datasets and GET /data/manifest read no file: after the workspace was copied to another
+    computer (no hash cache) its files are 'unchecked' until a check hashes them."""
+    src = make_folder(tmp_path / "src")
+    ds = svc.import_dataset(src, {"name": "Toy"}).dataset
+    hash_cache(workspace.paths).path.unlink()
+    cache = hash_cache(workspace.paths)
+    assert svc.status(ds, cache) == {"status": "unchecked", "files_now": 3, "bytes_now": ds.bytes}
+    status = manifest_status(workspace.paths, cache)
+    assert status["unchecked"] == ["raw/toy/README.txt", "raw/toy/train/a.csv", "raw/toy/train/b.csv"]
+    assert status["counts"]["unchecked"] == 3 and status["changed"] == [] and not status["stale"]
+    assert [d["status"] for d in svc.list_with_status()] == ["unchecked"]
+    assert cache.hashed == 0 and not cache.path.exists()
+    # an added file changes the count: 'changed' without reading anything
+    extra = workspace.paths.data_raw / "toy" / "extra.csv"
+    extra.write_text("e\n", encoding="utf-8")
+    assert svc.status(ds)["status"] == "changed"
+    extra.unlink()
+    checked = svc.check_files()
+    assert (
+        checked["counts"] == {"added": 0, "changed": 0, "removed": 0, "unchecked": 0} and not checked["stale"]
+    )
+    assert svc.status(ds)["status"] == "ok"
+    # touched only (same bytes): changed by stat until a check reads it; edited: changed for good
+    readme = workspace.paths.data_raw / "toy" / "README.txt"
+    os.utime(readme, ns=(readme.stat().st_atime_ns, readme.stat().st_mtime_ns + 10**9))
+    a = workspace.paths.data_raw / "toy" / "train" / "a.csv"
+    a.chmod(0o644)
+    a.write_text("x,y\n5,6\n", encoding="utf-8")  # same size as before
+    assert manifest_status(workspace.paths)["changed"] == ["raw/toy/README.txt", "raw/toy/train/a.csv"]
+    assert svc.status(ds)["status"] == "changed"
+    checked = svc.check_files()
+    assert checked["changed"] == ["raw/toy/train/a.csv"] and checked["stale"]
+    assert svc.status(ds)["status"] == "changed"
+
+
+def test_edit_and_unregister_read_no_data_file(
+    svc: DatasetService, workspace: Workspace, tmp_path: Path
+) -> None:
+    """A metadata edit or an unregistration changes no file: only DATASHEET.md is written again, so a
+    cold hash cache does not turn `orange data edit` into hashing all the data under the lock."""
+    ds = svc.import_dataset(make_folder(tmp_path / "src"), {"name": "Toy"}).dataset
+    manifest = (workspace.paths.data / "MANIFEST.sha256").read_bytes()
+    hash_cache(workspace.paths).path.unlink()
+    svc.update(ds.id, {"license": "CC0-1.0"})
+    sheet = (workspace.paths.data / "DATASHEET.md").read_text(encoding="utf-8")
+    assert "CC0-1.0" in sheet and manifest_sha256(workspace.paths) in sheet
+    svc.remove(ds.id)
+    assert "Toy" not in (workspace.paths.data / "DATASHEET.md").read_text(encoding="utf-8")
+    assert (workspace.paths.data / "MANIFEST.sha256").read_bytes() == manifest
+    assert not hash_cache(workspace.paths).path.exists()  # nothing was hashed
 
 
 def test_manifest_lists_links_without_following(

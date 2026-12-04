@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import type { DataManifestStatus, Dataset, DatasetFileStatus, DatasetKind, WorkspaceId } from '@orange/sdk';
 import {
+  useCheckDataFiles,
   useDatasets,
   useImportDataset,
   useRefreshDataManifest,
@@ -14,7 +15,7 @@ import { formatBytes, shortSha } from '../lib/bytes';
 import { safeHttpUrl } from '../lib/safeUrl';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, Section, TONE_CLASSES, isStaleConflict, useErrorText, type Tone } from './ui';
 
-const STATUS_TONE: Record<DatasetFileStatus, Tone> = { ok: 'success', changed: 'warning', missing: 'danger' };
+const STATUS_TONE: Record<DatasetFileStatus, Tone> = { ok: 'success', changed: 'warning', unchecked: 'info', missing: 'danger' };
 
 /** Localized import / registration warning (`data.warning.<code>`, `code:path` for one file). */
 export function dataWarningText(tr: Translator, warning: string): string {
@@ -24,7 +25,9 @@ export function dataWarningText(tr: Translator, warning: string): string {
   return tr.tryT(`data.warning.${code}`, { path }) ?? warning;
 }
 
-type DialogState = { mode: 'import' } | { mode: 'register' } | { mode: 'edit'; dataset: Dataset } | null;
+/** The edit dialog keeps only the id: it is shown the dataset as the list query has it now. */
+type DialogState = { mode: 'import' } | { mode: 'register' } | { mode: 'edit'; id: string } | null;
+type DialogMode = { mode: 'import' } | { mode: 'register' } | { mode: 'edit'; dataset: Dataset };
 
 /** What happened after the last action (shown in a status region). */
 interface Notice {
@@ -51,6 +54,9 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
 
   const items = datasets.data?.items ?? [];
   const differs = datasets.data?.runs_data_differs ?? [];
+  const editing = dialog?.mode === 'edit' ? (items.find((d) => d.id === dialog.id) ?? null) : null;
+  // a dataset unregistered elsewhere while its edit dialog was open: nothing left to edit
+  const dialogMode: DialogMode | null = dialog?.mode === 'edit' ? (editing ? { mode: 'edit', dataset: editing } : null) : dialog;
 
   const doRehash = (d: Dataset) => {
     setActionError(null);
@@ -96,13 +102,18 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
         <ErrorState error={datasets.error} onRetry={() => void datasets.refetch()} />
       ) : (
         <>
-          <ManifestLine ws={ws} manifest={datasets.data.manifest} hasDatasets={items.length > 0} />
+          <ManifestLine
+            ws={ws}
+            manifest={datasets.data.manifest}
+            hasDatasets={items.length > 0}
+            uncheckedDatasets={items.filter((d) => d.status === 'unchecked').length}
+          />
           {differs.length > 0 && (
             <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="runs-data-differs">
               {t('web.results.data.runs_differ', { count: differs.length, runs: differs.join(', ') })}
             </p>
           )}
-          {items.length === 0 ? <EmptyState>{t('web.results.data.empty')}</EmptyState> : <DatasetTable items={items} onEdit={(d) => setDialog({ mode: 'edit', dataset: d })} onRehash={doRehash} onRemove={setRemoving} busy={rehash.isPending ? rehash.variables : null} />}
+          {items.length === 0 ? <EmptyState>{t('web.results.data.empty')}</EmptyState> : <DatasetTable items={items} onEdit={(d) => setDialog({ mode: 'edit', id: d.id })} onRehash={doRehash} onRemove={setRemoving} busy={rehash.isPending ? rehash.variables : null} />}
         </>
       )}
       {(notice || actionError != null) && (
@@ -127,10 +138,10 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
           )}
         </div>
       )}
-      {dialog && (
+      {dialogMode && (
         <DatasetDialog
           ws={ws}
-          state={dialog}
+          state={dialogMode}
           onClose={() => setDialog(null)}
           onDone={(n) => {
             setDialog(null);
@@ -161,13 +172,27 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
   );
 }
 
-function ManifestLine({ ws, manifest, hasDatasets }: { ws: WorkspaceId; manifest: DataManifestStatus | null; hasDatasets: boolean }) {
+function ManifestLine({
+  ws,
+  manifest,
+  hasDatasets,
+  uncheckedDatasets,
+}: {
+  ws: WorkspaceId;
+  manifest: DataManifestStatus | null;
+  hasDatasets: boolean;
+  /** Datasets whose files were never hashed on this computer (status `unchecked`). */
+  uncheckedDatasets: number;
+}) {
   const tr = useT();
   const { t } = tr;
   const refresh = useRefreshDataManifest(ws);
+  const check = useCheckDataFiles(ws);
   const errorText = useErrorText();
   if (!manifest) return null;
   const canRefresh = manifest.stale || (!manifest.exists && (hasDatasets || manifest.files_on_disk > 0));
+  const uncheckedFiles = manifest.counts.unchecked ?? 0;
+  const unchecked = uncheckedFiles > 0 || uncheckedDatasets > 0;
   return (
     <div className="mb-3 grid gap-1 text-sm" data-testid="manifest-status">
       <p>
@@ -183,7 +208,7 @@ function ManifestLine({ ws, manifest, hasDatasets }: { ws: WorkspaceId; manifest
         ) : (
           <span className="muted">{t('web.results.data.manifest_none')}</span>
         )}{' '}
-        {manifest.exists && !manifest.stale && <Badge tone="success">{t('web.results.data.manifest_current')}</Badge>}
+        {manifest.exists && !manifest.stale && !unchecked && <Badge tone="success">{t('web.results.data.manifest_current')}</Badge>}
       </p>
       {manifest.stale && manifest.exists && (
         <p className={`rounded-md border px-3 py-2 ${TONE_CLASSES.warning}`}>
@@ -194,6 +219,20 @@ function ManifestLine({ ws, manifest, hasDatasets }: { ws: WorkspaceId; manifest
           })}
         </p>
       )}
+      {unchecked && (
+        <div className={`grid gap-2 rounded-md border px-3 py-2 ${TONE_CLASSES.info}`} data-testid="data-unchecked">
+          <p>
+            {uncheckedFiles > 0
+              ? t('web.results.data.unchecked', { count: uncheckedFiles })
+              : t('web.results.data.unchecked_datasets', { count: uncheckedDatasets })}
+          </p>
+          <div>
+            <button type="button" className="btn btn-sm" disabled={check.isPending} aria-busy={check.isPending} onClick={() => check.mutate()}>
+              {check.isPending ? t('web.results.data.checking') : t('web.results.data.check_files')}
+            </button>
+          </div>
+        </div>
+      )}
       {canRefresh && (
         <div>
           <button type="button" className="btn btn-sm" disabled={refresh.isPending} aria-busy={refresh.isPending} onClick={() => refresh.mutate()}>
@@ -201,9 +240,9 @@ function ManifestLine({ ws, manifest, hasDatasets }: { ws: WorkspaceId; manifest
           </button>
         </div>
       )}
-      {refresh.isError && (
+      {(refresh.isError || check.isError) && (
         <p role="alert" className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>
-          {errorText(refresh.error)}
+          {errorText(refresh.isError ? refresh.error : check.error)}
         </p>
       )}
     </div>
@@ -321,7 +360,7 @@ function DatasetDialog({
   onStale,
 }: {
   ws: WorkspaceId;
-  state: NonNullable<DialogState>;
+  state: DialogMode;
   onClose: () => void;
   onDone: (notice: Notice) => void;
   onStale: () => void;
@@ -332,9 +371,20 @@ function DatasetDialog({
   const doImport = useImportDataset(ws);
   const doRegister = useRegisterDataset(ws);
   const doUpdate = useUpdateDataset(ws);
-  const editing = state.mode === 'edit' ? state.dataset : null;
-  const initial = Object.fromEntries(META_FIELDS.map((f) => [f, editing ? editing[f] : ''])) as Record<MetaField, string>;
+  const current = state.mode === 'edit' ? state.dataset : null;
+  const initial = Object.fromEntries(META_FIELDS.map((f) => [f, current ? current[f] : ''])) as Record<MetaField, string>;
   const [meta, setMeta] = useState<Record<MetaField, string>>(initial);
+  // The dataset the form was filled from: the user's changes are the fields that differ from it, and its
+  // revision is the one sent. After a conflict (edited elsewhere) the refetched dataset becomes the base:
+  // fields the user did not touch take the new values, edited fields keep the user's text, and the next
+  // save sends the new revision. Never without a conflict: a refetch alone must not defeat the check.
+  const [base, setBase] = useState<Dataset | null>(current);
+  const [rebase, setRebase] = useState(false);
+  if (rebase && current && base && current.revision !== base.revision) {
+    setMeta(Object.fromEntries(META_FIELDS.map((f) => [f, meta[f] === base[f] ? current[f] : meta[f]])) as Record<MetaField, string>);
+    setBase(current);
+    setRebase(false);
+  }
   const [path, setPath] = useState('');
   const [kind, setKind] = useState<DatasetKind>('raw');
   const [error, setError] = useState<unknown>(null);
@@ -348,17 +398,21 @@ function DatasetDialog({
     setError(null);
     const m = cleanMeta();
     const fail = (err: unknown) => {
-      if (isStaleConflict(err)) onStale();
+      if (isStaleConflict(err)) {
+        setRebase(true);
+        onStale();
+      }
       setError(err);
     };
     if (state.mode === 'edit') {
-      const changes = Object.fromEntries(META_FIELDS.filter((f) => m[f] !== state.dataset[f]).map((f) => [f, m[f]]));
+      const from = base ?? state.dataset;
+      const changes = Object.fromEntries(META_FIELDS.filter((f) => m[f] !== from[f]).map((f) => [f, m[f]]));
       if (Object.keys(changes).length === 0) {
         onClose();
         return;
       }
       doUpdate.mutate(
-        { id: state.dataset.id, body: { revision: state.dataset.revision, ...changes } },
+        { id: from.id, body: { revision: from.revision, ...changes } },
         { onSuccess: (d) => onDone({ text: t('web.results.data.updated', { id: d.id }), warnings: [] }), onError: fail },
       );
     } else if (state.mode === 'import') {

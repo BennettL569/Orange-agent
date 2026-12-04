@@ -183,6 +183,81 @@ def test_code_snapshot_from_a_git_repository(
     assert build_repro(workspace, runs=[other.id]).manifest.runs[0].code.snapshot == "missing_commit"
 
 
+def test_code_snapshot_runs_no_filter_of_the_repository(
+    workspace: Workspace, runs: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A smudge filter named by the repository's own config never runs during an export (git archive would
+    run it): the snapshot holds the files as stored in git, keeps the executable bit and links, is the same
+    bytes every time, and several runs of one commit read git once."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    import orange_core.repro.package as package_mod
+
+    exp = ExperimentService(workspace)
+    code = workspace.root / runs["exp_dir"] / "code"
+    code.mkdir()
+    _git(code, "init", "-q")
+    marker = tmp_path / "filter-ran"
+    (code / ".gitattributes").write_text("*.txt filter=evil\n", encoding="utf-8")
+    (code / "notes.txt").write_text("stored bytes\n", encoding="utf-8")
+    (code / "run.sh").write_text("#!/bin/sh\necho run\n", encoding="utf-8")
+    (code / "run.sh").chmod(0o755)
+    (code / "src").mkdir()
+    (code / "src" / "train.py").write_text("print('train')\n", encoding="utf-8")
+    os.symlink("src/train.py", code / "main.py")
+    _git(code, "add", "-A")
+    _git(code, "commit", "-q", "-m", "init")
+    # configured after the commit, as a hostile or careless repository would have it
+    _git(code, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    _git(code, "config", "filter.evil.clean", "cat")
+    commit = _git(code, "rev-parse", "HEAD")
+    run_ids = []
+    for seed in (3, 4):
+        src = tmp_path / f"with-commit-{seed}"
+        src.mkdir()
+        (src / "run.json").write_text(
+            json.dumps({"exit_code": 0, "commit": commit, "seed": seed}), encoding="utf-8"
+        )
+        (src / "metrics.json").write_text(json.dumps({"acc": 0.9}), encoding="utf-8")
+        run_ids.append(exp.import_run(src, experiment_id=runs["experiment"]).run.id)
+    calls: list[tuple[str, ...]] = []
+    real_git = package_mod._git
+
+    def counting_git(repo: Path, *args: str, **kw: Any) -> Any:
+        calls.append(args)
+        return real_git(repo, *args, **kw)
+
+    monkeypatch.setattr(package_mod, "_git", counting_git)
+    pkg = build_repro(workspace, runs=run_ids)
+    assert not marker.exists()  # the smudge filter never ran
+    assert all(args[0] != "archive" for args in calls)
+    assert sum(1 for args in calls if args[:2] == ("ls-tree", "-r")) == 1  # one snapshot for both runs
+    files = {r.code.file for r in pkg.manifest.runs}
+    assert files == {f"experiments/{runs['experiment']}/code-{commit[:12]}.tar"}
+    data = pkg.files[files.pop()]
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        names = tar.getnames()
+        assert names == sorted(names) == [".gitattributes", "main.py", "notes.txt", "run.sh", "src/train.py"]
+        assert tar.extractfile("notes.txt").read() == b"stored bytes\n"  # type: ignore[union-attr]
+        assert tar.getmember("run.sh").mode == 0o755 and tar.getmember("notes.txt").mode == 0o644
+        link = tar.getmember("main.py")
+        assert link.issym() and link.linkname == "src/train.py"
+        commit_time = int(_git(code, "show", "-s", "--format=%ct", commit))
+        assert {m.mtime for m in tar.getmembers()} == {commit_time}
+        assert {(m.uid, m.gid, m.uname, m.gname) for m in tar.getmembers()} == {(0, 0, "", "")}
+    assert (
+        build_repro(workspace, runs=run_ids).files[f"experiments/{runs['experiment']}/code-{commit[:12]}.tar"]
+        == data
+    )
+    assert not marker.exists()
+    # too large: refused from the sizes git lists, before any file is read
+    monkeypatch.setattr(package_mod, "MAX_CODE_TAR_BYTES", 10)
+    calls.clear()
+    big = build_repro(workspace, runs=run_ids[:1])
+    assert big.manifest.runs[0].code.snapshot == "too_large" and big.manifest.runs[0].code.file is None
+    assert not any(args[:1] == ("cat-file",) and "--batch" in args for args in calls)
+
+
 def test_data_manifest_and_no_data_files(workspace: Workspace, runs: dict[str, Any], tmp_path: Path) -> None:
     f = tmp_path / "secret-data.csv"
     f.write_text("private,data\n", encoding="utf-8")
@@ -216,9 +291,19 @@ def test_export_zip_and_folder_never_overwrite(
 
 
 @pytest.mark.parametrize("language", ["en", "zh-CN"])
-def test_readme_language(workspace: Workspace, runs: dict[str, Any], language: str) -> None:
+def test_readme_language(workspace: Workspace, runs: dict[str, Any], language: str, tmp_path: Path) -> None:
     workspace.config.locale.agent_language = language  # type: ignore[misc]
+    configs = workspace.root / runs["exp_dir"] / "configs"
+    configs.mkdir(exist_ok=True)
+    elsewhere = tmp_path / "base.yaml"
+    elsewhere.write_text("lr: 0.1\n", encoding="utf-8")
+    os.symlink(elsewhere, configs / "linked.yaml")  # left out: a link
     pkg = build_repro(workspace, runs=[runs["a"]])
     readme = pkg.files["README.md"].decode("utf-8")
     assert readme.startswith(f"# {t('repro.readme.title', language)}")
     assert t("repro.readme.no_data", language) in readme
+    # the reasons of what was left out are in the README's language, not raw codes
+    item = f"experiments/{runs['experiment']}/configs/linked.yaml"
+    assert [(x.item, x.reason) for x in pkg.manifest.excluded] == [(item, "link")]
+    assert f"- `{item}`: {t('repro.readme.reason_link', language)}" in readme
+    assert t("repro.readme.reason_link", language) != "repro.readme.reason_link"

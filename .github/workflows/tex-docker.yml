@@ -77,7 +77,18 @@ jobs:
           image="$(uv run --frozen python -c 'from orange_core.papers.engine import docker_image; print(docker_image())')"
           echo "image: $image"
           docker pull "$image"
-          echo "digest: $(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          created="$(docker image inspect --format '{{.Created}}' "$image")"
+          echo "digest: $digest (image created $created)"
+          # The value the default is to be pinned to (docs/dev/COMPONENTS.md §8): a digest that passed the
+          # tests below and is at least 7 days old.
+          {
+            echo "### TeX Live image"
+            echo ""
+            echo "- reference: \`$image\`"
+            echo "- digest: \`$digest\`"
+            echo "- created: $created"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Docker TeX tests (needs_docker_tex; a skip is a failure)
         env:

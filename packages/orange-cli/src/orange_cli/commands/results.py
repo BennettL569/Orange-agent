@@ -63,7 +63,7 @@ def _warning_line(state: CliState, warning: str) -> None:
 
 def _status_text(status: Any) -> Text:
     value = str(status or "ok")
-    style = {"ok": "green", "changed": "yellow", "missing": "red"}.get(value, "dim")
+    style = {"ok": "green", "changed": "yellow", "unchecked": "cyan", "missing": "red"}.get(value, "dim")
     return Text(label(f"data.status.{value}", value), style=style)
 
 
@@ -99,6 +99,10 @@ def _manifest_lines(state: CliState, manifest: dict[str, Any]) -> None:
     links = manifest.get("links") or []
     if links:
         state.text(msg("cli.data.manifest_links", paths=", ".join(str(x) for x in links[:5])), style="yellow")
+    counts = manifest.get("counts") if isinstance(manifest.get("counts"), dict) else {}
+    unchecked = int(counts.get("unchecked") or 0)
+    if unchecked:
+        state.text(msg("cli.data.manifest_unchecked", count=unchecked), style="cyan")
 
 
 @data_app.command("list", cls=LocalizedCommand)
@@ -275,13 +279,24 @@ def data_remove(ctx: typer.Context, dataset: Annotated[str, typer.Argument()]) -
 
 @data_app.command("manifest", cls=LocalizedCommand)
 @cli_command
-def data_manifest(ctx: typer.Context, refresh: Annotated[bool, typer.Option("--refresh")] = False) -> None:
+def data_manifest(
+    ctx: typer.Context,
+    refresh: Annotated[bool, typer.Option("--refresh")] = False,
+    check: Annotated[bool, typer.Option("--check")] = False,
+) -> None:
     state = get_state(ctx)
-    out = state.ws_call(state.client().data_manifest, refresh=refresh)
+    if refresh and check:
+        raise CliError("cli.data.refresh_or_check", "give --refresh or --check, not both", details={})
+    if check:
+        out = state.ws_call(state.client().check_data_files)
+    else:
+        out = state.ws_call(state.client().data_manifest, refresh=refresh)
 
     def show() -> None:
         if refresh:
             state.text(msg("cli.data.manifest_written"), style="green")
+        elif check:
+            state.text(msg("cli.data.files_checked"), style="green")
         _manifest_lines(state, out)
 
     state.result(out, show)
