@@ -1,4 +1,5 @@
-"""Project commands: ``init``, ``web``, ``server``, ``config``, ``doctor``, ``export``, ``migrate``, ``self``."""
+"""Project commands: ``init``, ``web``, ``server``, ``config``, ``doctor``, ``export``, ``self``
+(``import`` / ``migrate`` / ``cache`` / ``history`` / ``rollback``: :mod:`orange_cli.commands.maintenance`)."""
 
 from __future__ import annotations
 
@@ -49,7 +50,6 @@ __all__ = [
     "doctor_cmd",
     "export_cmd",
     "init_cmd",
-    "migrate_cmd",
     "parse_value",
     "self_app",
     "server_app",
@@ -533,6 +533,7 @@ def _mirrors_check(app_config: Any, home: Path) -> dict[str, Any]:
 
 
 def _local_checks(state: AppState) -> list[dict[str, Any]]:
+    from orange_core.cache_location import cache_location
     from orange_core.config import (
         SUPPORTED_SCHEMA_VERSION,
         config_schema_version,
@@ -587,6 +588,14 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
                     ),
                 )
             )
+        elif version < SUPPORTED_SCHEMA_VERSION:
+            checks.append(
+                _check(
+                    "schema",
+                    "warn",
+                    msg("cli.doctor.msg.schema_older", version=version, supported=SUPPORTED_SCHEMA_VERSION),
+                )
+            )
         else:
             validate_project_config(raw, toml_path)
             checks.append(_check("schema", "ok", msg("cli.doctor.msg.schema_ok", version=version)))
@@ -597,6 +606,13 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
         checks.append(_check("storage", "warn", label(f"workspace.{code}", code)))
     if not warnings:
         checks.append(_check("storage", "ok", msg("cli.doctor.msg.storage_ok")))
+    where = cache_location(handle.root, handle.id)
+    if where.kind == "home":
+        checks.append(_check("cache", "ok", msg("cli.doctor.msg.cache_home", path=str(where.path))))
+    elif warnings:
+        checks.append(_check("cache", "warn", msg("cli.doctor.msg.cache_risky", path=str(where.path))))
+    else:
+        checks.append(_check("cache", "ok", msg("cli.doctor.msg.cache_workspace", path=str(where.path))))
     return checks
 
 
@@ -757,7 +773,7 @@ def doctor_cmd(ctx: typer.Context, rebuild: Annotated[bool, typer.Option("--rebu
 
 
 # ============================================================================================
-# export / migrate / self update
+# export / self update
 # ============================================================================================
 
 
@@ -790,41 +806,6 @@ def export_cmd(
             state.text(msg("cli.export.symlinks", count=len(result.skipped_symlinks)), style="yellow")
 
     state.result(payload, show)
-
-
-@cli_command
-def migrate_cmd(ctx: typer.Context, dry_run: Annotated[bool, typer.Option("--dry-run")] = False) -> None:
-    from orange_core.config import SUPPORTED_SCHEMA_VERSION, config_schema_version, read_toml
-
-    state = get_state(ctx)
-    handle = state.require_workspace()
-    toml_path = handle.root / "orange.toml"
-    version = config_schema_version(read_toml(toml_path), toml_path)
-    if version == SUPPORTED_SCHEMA_VERSION:
-        status = "current"
-    elif version > SUPPORTED_SCHEMA_VERSION:
-        status = "newer"
-    else:
-        status = "older"
-    payload = {
-        "workspace": str(handle.root),
-        "schema_version": version,
-        "supported": SUPPORTED_SCHEMA_VERSION,
-        "status": status,
-        "migrations": [],
-        "dry_run": dry_run,
-        "changed": False,
-    }
-
-    def show() -> None:
-        state.text(msg("cli.migrate.version", version=version, supported=SUPPORTED_SCHEMA_VERSION))
-        state.text(msg(f"cli.migrate.status.{status}"), style="green" if status == "current" else "yellow")
-        if dry_run:
-            state.text(msg("cli.migrate.dry_run"), style="dim")
-
-    state.result(payload, show)
-    if status != "current":
-        raise typer.Exit(1)
 
 
 @self_app.command("update", cls=LocalizedCommand)

@@ -82,6 +82,7 @@ def api_routers() -> list[APIRouter]:
         config,
         direction,
         doctor,
+        history,
         kb,
         meta,
         models,
@@ -91,6 +92,7 @@ def api_routers() -> list[APIRouter]:
         questions,
         runs,
         skills,
+        storage,
         venues,
         workspaces,
     )
@@ -116,4 +118,6 @@ def api_routers() -> list[APIRouter]:
         kb.router,
         skills.router,
         doctor.router,
+        history.router,
+        storage.router,
     ]

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { useWorkspaces } from '../api/hooks';
 import { qk } from '../api/keys';
+import { useToast } from '../components/Toasts';
 import { Badge, EmptyState, ErrorState, Field, Loading, PageHeader, Section, useErrorText } from '../components/ui';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
@@ -116,10 +117,11 @@ export function isUsablePath(path: string): boolean {
 }
 
 function OpenWorkspaceForm() {
-  const { t } = useT();
+  const { t, label } = useT();
   const client = useClient();
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const toast = useToast();
   const errorText = useErrorText();
   const { locale } = useLocale();
   const [path, setPath] = useState('');
@@ -128,6 +130,9 @@ function OpenWorkspaceForm() {
   const open = useMutation({
     mutationFn: () => client.openWorkspace({ path: path.trim(), init, name: init && name.trim() ? name.trim() : undefined, locale: init ? locale : undefined }),
     onSuccess: (w) => {
+      if (w.storage_warnings?.length) {
+        toast.push({ kind: 'warning', message: w.storage_warnings.map((code) => label(`workspace.${code}`)).join(' ') });
+      }
       void qc.invalidateQueries({ queryKey: qk.workspaces() });
       void navigate(`/w/${encodeURIComponent(w.id)}`);
     },

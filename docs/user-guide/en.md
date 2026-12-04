@@ -610,7 +610,13 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - exploration panel: start, pause, resume, cancel, report;
 - settings: model routing, providers and keys, literature APIs, budget, target venues;
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
-  before actions with side effects.
+  before actions with side effects;
+- **Version history**: the versions Orange saved, newest first, and **Roll back to this version** (16.3).
+
+If the workspace is in a synced folder (iCloud, Dropbox, OneDrive, Google Drive, Nutstore), on a network
+share or on an external drive, every page shows a warning banner. Its **Keep Orange's cache on this
+computer** button does what `orange cache move` does (16.2). **Hide** hides the banner until you open the
+web UI again.
 
 The login link works once and expires soon. After that, an HttpOnly cookie keeps you signed in.
 Run `orange web` again for a new link.
@@ -1244,6 +1250,94 @@ orange export -o ~/backup/   # zip without caches, PDFs and experiment code
 orange self update           # prints the upgrade command, with the installer's remembered mirrors; Orange never updates itself
 ```
 
+### 16.1 Moving a workspace to another computer: export and import
+
+```sh
+orange export -o ~/backup/                        # on the old computer
+orange import ~/backup/thesis-20261204-101500.orange.zip ~/research/thesis
+orange import ARCHIVE                             # into ./<folder name in the archive>
+orange import ARCHIVE --no-git                    # leave the version history in the archive out
+orange import ARCHIVE --new-id                    # a copy with its own ID, next to the original
+```
+
+`orange import` never overwrites anything: the target folder must be new or empty. Before it writes
+anything, it checks every entry of the archive. It refuses absolute paths, `..`, links, device files,
+nested git repositories and archives that are larger than `--max-size` (default 20 GB) or that expand
+suspiciously. The files are unpacked into a temporary folder next to the target, which is renamed into
+place at the end, so a failed import leaves nothing behind.
+
+- **Workspace ID.** The copy keeps its ID unless this computer already knows it (the original or another
+  copy is registered here). Then it gets a new ID, so both can be open at the same time. `--new-id`
+  forces a new ID.
+- **Jobs.** Jobs that were still running when the archive was made cannot continue on another computer.
+  They are marked as failed with "needs restart" and listed; start them again when you need them.
+- **Older formats.** An archive from an older Orange is migrated during the import (16.4). An archive from
+  a newer Orange is refused: update Orange first.
+- **Version history.** An archive made with `orange export --include-git` contains the version history.
+  It is kept, but its git settings are reset for safety (only the repository format is kept, and hooks
+  are removed). Without git, or with `--no-git`, the workspace starts without history.
+
+### 16.2 Workspaces on a synced folder or an external drive: where the cache lives
+
+Orange keeps rebuildable data (the state cache, chat sessions, the search index, HTTP and model caches)
+in `<workspace>/.orange-cache/`. Sync clients and slow or removable drives handle this busy folder badly.
+`orange doctor`, `orange init`, `orange import` and the web banner warn when a workspace is in a synced
+folder, on a network share or on an external drive. You can then keep the cache on this computer:
+
+```sh
+orange cache show            # where the cache is, and its size
+orange cache move            # keep it in ~/.orange/workspaces/<workspace ID>/
+orange cache move --back     # move it back into the workspace folder
+```
+
+Your research data (events, points, papers, `orange.toml`) stays in the workspace folder; only the cache
+moves. If the drive is mounted under another name later, Orange still finds the cache. A copy of the
+workspace in another folder uses its own `.orange-cache/`. The move is refused while a job of the
+workspace is running. The server closes the workspace for a moment and opens it again, and open web pages
+reconnect by themselves.
+
+### 16.3 Version history and rollback
+
+When git is installed, Orange saves a version of the workspace automatically after each finished stage
+(`[git] auto_commit`). The web UI shows these as "versions" and hides git (`[git] hide_in_gui = true`);
+with `hide_in_gui = false` it also shows the version IDs and authors.
+
+```sh
+orange history               # the newest 20 versions: ID, time, what happened
+orange history -n 100
+orange rollback 3f2a9c1      # shows what would change, asks, then rolls back
+orange rollback 3f2a9c1 --yes
+```
+
+A rollback:
+
+1. first saves the current state as a new version, so you can undo it by rolling back to that version
+   (the command prints its ID);
+2. brings the files back to the chosen version;
+3. brings the research state back. The research log keeps every entry, but what happened after that
+   version no longer counts. New points, runs and papers still get new IDs; IDs are never reused.
+4. marks jobs that were running at that version as failed with "needs restart".
+
+A rollback is refused while a job is running (stop or finish it first), for a read-only workspace, and for
+a version saved by an older or newer Orange format.
+
+### 16.4 Upgrading the workspace format
+
+A new Orange version can change the workspace format (`schema_version` in `orange.toml`). Orange then
+refuses to open an older workspace and asks you to migrate it:
+
+```sh
+orange migrate --dry-run     # try the migration on a copy; nothing changes
+orange migrate               # back up, migrate, check, then replace the changed files
+orange migrate --all         # every workspace registered on this computer
+```
+
+`orange migrate` first writes a backup (an export archive in the cache's `backups/` folder). It runs the
+migration on a copy, checks that the research state can still be read, and only then replaces the changed
+files. `orange.toml` is replaced last. The event log is never rewritten: a migration may only add to it.
+If a step fails, your workspace is left as it was and the message names the backup. `--all` reports
+folders that are missing (for example, on a drive that is not connected) and goes on.
+
 ## 17. FAQ
 
 **`ORANGE_RUNTIME=demo` is set but demo mode is off.** The mode is decided when the server starts.
@@ -1262,8 +1356,9 @@ budget ran out, run `orange budget raise AMOUNT --job JOB` (without `--job` when
 ran out), then `orange explore resume`; a `resume` before the raise is refused. If you paused it,
 just `resume`.
 
-**Keep Orange's data elsewhere.** Set `ORANGE_HOME`. Workspaces can live in any folder, but avoid
-synced folders (iCloud, Dropbox …); `orange doctor` warns about them.
+**Keep Orange's data elsewhere.** Set `ORANGE_HOME`. Workspaces can live in any folder. For a workspace
+in a synced folder (iCloud, Dropbox …), on a network share or on an external drive, `orange doctor`
+warns; keep its cache on this computer with `orange cache move` (16.2).
 
 **The web page says the UI is not built.** The install source had no web build (for example, a
 git install). Install the release wheels, or run `scripts/build_web.sh` in your checkout and then

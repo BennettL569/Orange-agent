@@ -46,7 +46,8 @@
   "errors.doctor.jobs_unavailable": "Job tracking is not available in this installation.",
   "errors.doctor.jobs_unlisted": "The jobs could not be listed ({error}).",
   "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision ({ids}): resume or cancel.",
-  "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk.",
+  "errors.doctor.storage_unsafe": "This workspace is on a sync drive, a network file system or an external drive, which can damage its files. Keep Orange's cache on this computer (“orange cache move”) or move the workspace to a local disk.",
+  "errors.doctor.cache_risky": "The cache is on the same risky drive as the workspace ({cache_path}). Keep it on this computer (“orange cache move” or the button in the web interface).",
   "errors.workspace.path_not_absolute": "The folder path must be absolute, for example /Users/me/research/x or ~/research/x.",
   "errors.config.unknown_key": "“{key}” is not an Orange setting."
 }

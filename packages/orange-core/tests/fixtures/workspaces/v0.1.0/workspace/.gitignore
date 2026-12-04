@@ -1,0 +1,7 @@
+# Orange workspace (written by `orange init`)
+.orange-cache/
+.orange/events/.lock
+references/pdf/
+references/parsed/
+experiments/*/code/
+.DS_Store

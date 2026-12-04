@@ -1,0 +1,172 @@
+# Workspace infrastructure: import, migrations, cache location, storage warnings, history and rollback
+
+Plan references: §5.1 (workspace layout), §5.2.1 (moving a workspace), §5.16 (web), §5.19 (migrations,
+automatic snapshots), §7 (workspace on a sync or external drive), §8 Q17 (version history and rollback).
+The user-facing description is in the user guide (`docs/user-guide/en.md` §16). This page is for
+developers: where each piece lives, the rules it keeps, and how to extend it.
+
+| Piece | Module | Entry points |
+|---|---|---|
+| Export / import | `orange_core/archive.py` | `orange export`, `orange import`, `export_workspace`, `import_workspace` |
+| Migrations | `orange_core/migrations/` | `orange migrate [--dry-run] [--all]`, `migrate_workspace`, `MIGRATIONS` |
+| Cache location | `orange_core/cache_location.py` | `orange cache show / move [--back]`, `GET/POST …/cache[/move]`, web storage banner |
+| Storage warnings | `orange_core/workspace.py` (`detect_storage_warnings`) | `WorkspaceRef.storage_warnings`, `orange doctor`, web banner |
+| Version history and rollback | `orange_core/history.py`, `orange_core/events/rollback.py` | `orange history`, `orange rollback`, `GET …/history`, web "Version history" page |
+| Closing a workspace in the server | `orange_server/workspaces.py` (`WorkspaceManager.maintenance`) | cache move, rollback |
+
+## 1. Export and import (`archive.py`)
+
+The module docstring is the specification. In short:
+
+* An export is a zip with one top folder plus `orange-export.json`. It leaves out the cache, third-party
+  PDFs and their parsed text, experiment code, `.git/` (unless `--include-git`), earlier exports and lock
+  files. Symbolic links are never stored.
+* An import treats the archive as untrusted. Every member is checked before anything is written (absolute
+  paths, `..`, backslashes, NUL, links, special files, duplicates, case or Unicode-normalisation
+  collisions, nested `.git` folders). Size limits apply to the declared total, the member count, the
+  compression ratio and the bytes actually read. Orange writes each file itself (never `extractall`),
+  into a temporary sibling of the destination that is renamed into place only when it is complete.
+* After extraction: an older format is migrated (no backup; the archive is the backup). The id is kept
+  unless this machine knows it (registry, relocated cache) or `--new-id` is given. Jobs that were active
+  become `failed` with reason `jobs.needs_restart`. `workspace.imported` is recorded, a snapshot is taken,
+  and the workspace is registered.
+* An archived `.git/` is kept, but its configuration is rewritten from an allowlist (repository format
+  keys only) and hooks, alternates and per-worktree configuration are removed: Orange runs git in every
+  workspace, and a repository's own configuration can make git run programs (`core.fsmonitor`, filters,
+  `include.path`). Every git call Orange makes also passes `-c core.hooksPath=/dev/null
+  -c core.fsmonitor=false` (`snapshots.py`, `history.py`).
+
+## 2. Migrations (`migrations/`)
+
+`schema_version` in `orange.toml` versions the whole workspace format. `SUPPORTED_SCHEMA_VERSION` is in
+`orange_core/config.py`. `open_workspace` raises `workspace.needs_migration` (409) for an older workspace
+and opens a newer one read-only.
+
+`migrate_workspace(root, dry_run=…)` holds the event-log lock for the whole run and:
+
+1. backs the workspace up (an export archive in the cache's `backups/` folder; not for `--dry-run`);
+2. copies the workspace (like an export) and runs every step on the copy, writing the new
+   `schema_version` after each step;
+3. hashes the event log before and after every step: a step that changes a byte of `.orange/events/` is
+   refused (`migrate.events_modified`) before the real workspace is touched;
+4. opens the copy with strict reducers to verify it (`migrate.failed`, `step: verify`);
+5. stops here for `--dry-run`; otherwise copies the changed, added and removed files over, `orange.toml`
+   last and atomically (`migrate.install_failed` names the backup), and records `workspace.migrated`.
+
+**Adding a step:** bump `SUPPORTED_SCHEMA_VERSION`, write `migrations/vNNNN.py` with
+`apply(root: Path) -> None` (deterministic, idempotent, no assumption that empty folders exist), list it
+in `MIGRATIONS`, and add unit tests.
+
+**Sample workspaces (CI).** Before a release changes the format, freeze a sample of the release:
+
+```sh
+# with the release's own installation, in demo mode
+python scripts/make_sample_workspace.py v0.2.0 --orange /path/to/v0.2.0/bin/orange \
+    --python /path/to/v0.2.0/bin/python --source "commit abc1234"
+```
+
+It writes `packages/orange-core/tests/fixtures/workspaces/<release>/` (`workspace/`, `expected.json` = the
+release's own projection, `README.md`). `tests/foundation/test_sample_workspaces.py` copies every sample,
+migrates it to the current format the way `orange migrate` does, opens it with strict reducers, compares
+the projection with `expected.json`, and also imports it from an archive. It runs in the normal CI test
+job (`pytest -m "not slow and not live"`) on every OS of the matrix. Samples are frozen: never edit or
+regenerate one with newer code.
+
+## 3. Cache location (`cache_location.py`, `paths.py`)
+
+The cache (state.db, chat sessions, search index, HTTP and LLM caches, locks, staging, backups) is
+`<workspace>/.orange-cache/` by default. `orange cache move` moves it to `~/.orange/workspaces/<id>/`.
+That folder holds the cache files plus the marker `orange-cache.json` (`workspace_id`, `workspace_root`,
+`moved_at`).
+
+`resolve_cache_dir` (used by every `Workspace`, `WorkspacePaths(cache_root=…)`) picks the home cache when
+its marker names this folder, or when the folder it names no longer holds a workspace with this id (the
+drive was mounted under another name). The marker is then updated. A copy of the workspace with the same
+id in another folder uses its own `.orange-cache/`, so two folders never share a `state.db`.
+
+`move_cache` must run with the workspace closed in this process. It holds the event-log lock, copies next
+to the target, renames into place, switches the marker, and deletes the old folder last. A failure
+leaves the old cache in use (`cache.move_failed`). Moving to the place the cache already is →
+`cache.already_there`.
+
+## 4. Storage warnings (`workspace.py`)
+
+`detect_storage_warnings(path)` returns codes in this order: sync folders by path markers
+(`storage.icloud`, `storage.dropbox`, `storage.onedrive`, `storage.google_drive`, `storage.nutstore`), then
+the file system of the mount (`storage.network_fs` for smbfs / nfs / afpfs / webdav / fuse.sshfs …, never
+probed further), then `storage.external_drive`. External drives are detected with `diskutil info -plist`
+on macOS (`RemovableMediaOrExternalDevice`, `RemovableMedia`, `Removable`, `Ejectable`; cached per mount
+point) and with sysfs (`/sys/block/<dev>/removable`, the USB bus in the device path) on Linux. When neither
+works, the guess uses the mount alone (a FAT / exFAT / NTFS file system under `/Volumes/`, or any mount
+under `/media/` or `/run/media/`). A
+failing probe never breaks opening: it yields no warning. Mount entries are `(mount_point, fstype[,
+device])`; tests pass `mounts=` and `is_external=` instead of reading the machine.
+
+The message of code `c` is `workspace.<c>` in `content/locales/*/workspace.json`. Where they show:
+`WorkspaceRef.storage_warnings` (the open / init response and the summary), the web banner
+(`web/app/src/components/StorageBanner.tsx`), `orange init` / `import`, and `orange doctor` (`storage`,
+plus `cache`: warn while the cache is still in a risky workspace folder).
+
+## 5. Version history and rollback (`history.py`, `events/rollback.py`)
+
+`list_snapshots` reads the first-parent history and parses Orange's own snapshot subjects into `reasons`
+(`parse_reasons`). Clients localize the reasons and hide commit ids and authors while
+`[git] hide_in_gui` is true (`hide_git` in the response).
+
+`rollback(ws, commit)` (see the module docstring for every refusal) runs inside one workspace transaction:
+
+1. refuses while a job is active (`workspace.jobs_active`, `details.jobs`), for a read-only workspace, and
+   for a version with another `schema_version` or `workspace_id`, or whose event log is not a prefix of the
+   current one;
+2. takes a "before rollback" snapshot (the undo point);
+3. restores every tracked file except `.orange/events/` (`git restore --source=<commit>`); git-ignored files
+   (cache, PDFs, experiment code) are not touched;
+4. appends `workspace.rolled_back` `{to_commit, to_seq, before_commit, effective}` and marks every job that
+   was active at that version `failed` with `jobs.needs_restart`;
+5. takes a snapshot of the result.
+
+**The log stays append-only.** The projection rule (ARCHITECTURE.md §4): the last `workspace.rolled_back`
+event R decides. An event is in effect iff `seq >= R.seq` or its seq is in `R.data.effective`. Events that
+are not in effect are folded only into slices registered with `keep_on_rollback=True`: the display-id
+counters (an id is never handed out twice; job ids name DBOS workflows, point and paper ids name folders)
+and the budget (money spent stays spent). Readers of raw events that build user-visible content (report,
+writing and review stages) use `EventStore.effective_events()`. `Projector.apply` replays from scratch when
+a batch contains a rollback; `load()` does the same when it catches up over one written by another
+process.
+
+## 6. Closing a workspace in the server (`WorkspaceManager.maintenance`)
+
+Moving the cache and rolling back must not run while this process has the workspace open.
+`maintenance(ws_id, operation)`:
+
+* marks the workspace as under maintenance: new requests for it (and opening its folder) get 503
+  `workspace.busy`;
+* inside the workspace's write transaction, refuses with 409 `workspace.jobs_active` when a job of the
+  ledger is active or the job host is starting or running one (`host_active_jobs`), then closes the
+  `Workspace` object. Writers that were waiting for the lock get `workspace.closed`, and SSE streams of the
+  old object end. The web client reconnects with `?since=`;
+* runs the `on_close` callbacks, calls `operation(root)`, and reopens the workspace in `finally`, also
+  when the operation failed. The `on_open` callbacks run again (point views, snapshots, the job host's
+  watcher).
+
+## 7. API
+
+| Method & path | Purpose |
+|---|---|
+| GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
+| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
+| GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
+| GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
+| POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}` |
+
+Events: `workspace.imported`, `workspace.migrated`, `workspace.rolled_back`. The web invalidates every
+query of the workspace on each of them.
+
+## 8. Tests
+
+* core: `tests/foundation/test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
+  `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`;
+* server: `orange-server/tests/core/test_maintenance_api.py`;
+* CLI: `orange-cli/tests/cli/test_cli_maintenance.py`;
+* web: `web/app/src/__tests__/history.test.tsx`, `storage.test.tsx`, `live.test.ts`,
+  `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).

@@ -165,4 +165,52 @@ describe('subscribeEvents', () => {
     es.open(); // native retry with Last-Event-ID
     expect(onGap).not.toHaveBeenCalled();
   });
+
+  it('reconnects with ?since=<last seq> when the server ends the stream and the native retry fails (CLOSED)', () => {
+    const seen: OrangeEvent[] = [];
+    const states: string[] = [];
+    const onFatalClose = vi.fn();
+    const onGap = vi.fn();
+    const sub = subscribeEvents('ws-1', (e) => seen.push(e), {
+      eventSource: factory,
+      reconnectDelay: () => 250,
+      onStateChange: (s) => states.push(s),
+      onFatalClose,
+      onGap,
+    });
+    const first = FakeEventSource.instances[0]!;
+    first.open();
+    first.emit({ type: 'point.created', seq: 20, subject: 'P0001' });
+
+    // Server ends the stream normally (e.g. workspace closed for cache move / rollback):
+    // EventSource fires error with readyState CONNECTING and retries natively with Last-Event-ID.
+    first.fail(false);
+    expect(sub.state).toBe('reconnecting');
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(onFatalClose).not.toHaveBeenCalled();
+
+    // Native retry receives 503 workspace.busy: EventSource gives up (readyState CLOSED).
+    first.fail(true);
+    expect(sub.state).toBe('reconnecting');
+    expect(onFatalClose).toHaveBeenCalledTimes(1);
+    expect(first.closed).toBe(true);
+
+    // Client takes over after back-off and opens a fresh stream from the last seen seq.
+    vi.advanceTimersByTime(250);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const second = FakeEventSource.instances[1]!;
+    expect(second.url).toBe('/api/workspaces/ws-1/events?since=20');
+
+    second.open();
+    expect(sub.state).toBe('open');
+    second.emit({ type: 'workspace.rolled_back', seq: 21, subject: 'ws-1' });
+    expect(seen.map((e) => [e.type, e.seq])).toEqual([
+      ['point.created', 20],
+      ['workspace.rolled_back', 21],
+    ]);
+    expect(sub.lastSeq).toBe(21);
+    expect(onGap).not.toHaveBeenCalled();
+    expect(states).toEqual(['connecting', 'open', 'reconnecting', 'open']);
+    sub.close();
+  });
 });

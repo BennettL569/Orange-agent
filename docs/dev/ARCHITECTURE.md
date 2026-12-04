@@ -114,7 +114,24 @@ Git snapshots (`[git] auto_commit`, default on): while a workspace is open, the 
 `orange_core.snapshots.subscribe_snapshots`, which commits the workspace (`git add -A`, git-ignored
 state stays out; author `Orange <orange@localhost>`, hooks and signing off) on a background thread
 after a job ends, after `direction.set` and after any user change of a point. Workspaces without
-their own repository (`orange init --no-git`) are skipped; git problems are only logged.
+their own repository (`orange init --no-git`) are skipped; git problems are only logged. Every git call
+passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false`.
+
+Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
+* **Format version.** `schema_version` in `orange.toml`. An older workspace is not opened
+  (`workspace.needs_migration`, 409); `orange migrate` (`orange_core.migrations`) backs it up, runs the
+  forward-only steps on a copy, verifies the copy and installs it (`orange.toml` last). A newer workspace
+  opens read-only. Every release's frozen sample workspace (`tests/fixtures/workspaces/<release>/`) is
+  migrated and checked in CI.
+* **Import.** `orange import` (`orange_core.archive`) unpacks an `orange export` archive as untrusted input
+  (validated members, size limits, staging folder, never overwrites). A new id is given when this machine
+  knows the id. Active jobs become `failed` with `jobs.needs_restart`. An archived `.git/` is kept with a
+  sanitized configuration.
+* **Cache location.** `WorkspacePaths.cache_dir` is `<workspace>/.orange-cache/` or, after `orange cache
+  move`, `~/.orange/workspaces/<id>/` (marker `orange-cache.json`; `orange_core.cache_location`).
+* **Storage warnings.** `Workspace.storage_warnings`: sync folders, network file systems and external
+  drives (`detect_storage_warnings`); shown by the CLI, `orange doctor` and the web banner.
+* **Version history and rollback.** `orange_core.history` (see §4 for the projection rule).
 
 ## 4. Event log and projection (plan §5.1, §5.19)
 
@@ -135,6 +152,14 @@ their own repository (`orange init --no-git`) are skipped; git problems are only
   (`orange doctor --rebuild`).
 * Editable entities carry `revision` (int, +1 per change). Commands that edit take
   `expected_revision`; mismatch raises `ConflictError` (HTTP 409).
+* **Rollback** (`orange_core.events.rollback`, plan §8 Q17). A rollback never removes events: it appends
+  `workspace.rolled_back` `{to_commit, to_seq, before_commit, effective: [[a, b], …]}`. Rule: let R be the
+  **last** rollback event. An event is in effect iff there is no R, or `seq >= R.seq`, or its seq lies in
+  `R.data.effective`. Events that are not in effect are folded only into slices registered with
+  `register_slice(..., keep_on_rollback=True)`: the display-id counters (no id is handed out twice) and the
+  budget (money spent stays spent). `Projector` replays from scratch when it applies or catches up over a
+  rollback. Code that reads raw events to build user-visible content uses
+  `EventStore.effective_events()`.
 * Slice owners: `workspace.*`, `config.*` → foundation; `point.*` → points; `question.*`,
   `assumption.*` → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
   `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments;
@@ -210,6 +235,10 @@ Rules (DBOS determinism, plan §D5):
   (`job.already_running`) while one is pending, running, waiting, paused or orphaned. The
   orphan gate runs before any DBOS operation and is not a step, so the recorded step sequence is
   the same whether or not a run had to wait.
+* Jobs never move between machines or versions: `orange import` and a rollback mark every job that is
+  active in the restored state `failed` with reason `jobs.needs_restart`. Maintenance that closes the
+  workspace (cache move, rollback) is refused while a job of the workspace is active or being started
+  (`workspace.jobs_active`).
 * Workflow names `orange.job.<kind>` and `ORANGE_WF_VERSION` are persisted compatibility data;
   workflows have no recovery-attempt limit (a job may wait for an answer for weeks).
 * `InMemoryJobContext` (tests, CLI dry runs) executes steps directly; `DbosJobContext`
@@ -277,7 +306,16 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | POST `…/papers/{pid}/write`, GET/POST/PUT `…/papers/{pid}/outline`, GET `…/papers/{pid}/references`, POST `…/papers/{pid}/references/{rid}/{accept,dismiss}` | start the `write` job `{sections?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.ai_text_prohibited`, `papers.writing_running`); the outline `{markdown, outline, status, question_id, sha256}` / confirm or revise it `{action, note?}` (answers the job's blocking question) / the user's own edit `{markdown, sha256}` before it is confirmed (stale `sha256` → 409 `conflict`, confirmed → 409 `papers.outline_not_pending`); proposed references (verified candidates) / accept one into the library `{candidate}` or dismiss it (`docs/dev/WRITING.md` part 2) |
 | POST `…/papers/{pid}/review`, GET `…/papers/{pid}/reviews`, GET `…/papers/{pid}/reviews/{round\|latest}`, POST `…/papers/{pid}/review/accept`, POST `…/papers:review-external` | start the `review` job `{rounds?, revise?, engine?, timeout_s?, budget?}` (202; refusals: 404, `papers.invalid_transition`, `papers.review_running`); the pre-submission self-check rounds / one round with its Markdown and response; accept the latest round's open blockers or waive the self-check `{reason, items?}`; review someone else's manuscript `{path, out?, confirm_remote?}` (409 `papers.external_review_remote` unless every reviewer is local or the run is confirmed; results only under `~/.orange/reviews/external/` or `out`) (`docs/dev/WRITING.md` part 3) |
 | GET/POST `/kb`, GET/POST `/skills` | knowledge packs and skills by layer |
-| GET `/doctor` | health checks |
+| GET `/workspaces/{ws}/cache`, POST `…/cache/move` | cache location `{location, path, size_bytes, storage_warnings}` / move it `{to: home|workspace}` (maintenance, below) |
+| GET `/workspaces/{ws}/history?limit=&skip=`, GET `…/history/{version}`, POST `…/history/{version}/rollback` | saved versions `{status: ok|no_repo|unavailable, items: [{commit, short, at, subject, author_name, by_orange, reasons}], has_more, hide_git, auto_commit}` / rollback preview (`changed_files`, `blockers`, `can_rollback`; changes nothing) / roll back `{confirm: true}` (maintenance, below) |
+| GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`) |
+
+Maintenance (`WorkspaceManager.maintenance`, used by the cache move and the rollback): requests for the
+workspace get 503 `workspace.busy` meanwhile. It is refused with 409 `workspace.jobs_active`
+(`details.jobs`) while a job is active or being started. The `Workspace` object is closed under its write
+lock (stale writers get `workspace.closed`, SSE streams end and clients reconnect with `?since=`), the
+operation runs, and the workspace is reopened, also after a failure. `WorkspaceRef` (open / init / summary)
+carries `storage_warnings`, `cache_location`, `schema_version` and `read_only`.
 
 Route ownership: `routes/jobs.py` serves every endpoint that starts or controls a job, including
 `POST …/direction/scan`, `POST …/points:verify` and the orphan routes. `routes/direction.py` serves

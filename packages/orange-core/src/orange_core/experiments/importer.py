@@ -205,7 +205,10 @@ def scan_source(
                 "the folder contains the workspace itself",
                 details={"path": str(src), "reason": "contains_workspace"},
             )
-        for state_dir in (ws / ".orange", ws / ".orange-cache", ws / "experiments"):
+        from orange_core.cache_location import workspace_paths_for
+
+        cache = workspace_paths_for(ws).cache_dir
+        for state_dir in (ws / ".orange", ws / ".orange-cache", cache, ws / "experiments"):
             if _inside(root, state_dir.resolve()):
                 raise RunImportPathInvalid(
                     "the folder is part of Orange's own files in this workspace",

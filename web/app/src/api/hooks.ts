@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIntl } from 'react-intl';
 import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
@@ -7,6 +7,7 @@ import type {
   AddProviderRequest,
   AnswerRequest,
   AppConfigPatch,
+  CacheLocationKind,
   ConfigPatch,
   CreatePaperRequest,
   JobControl,
@@ -87,6 +88,70 @@ export const useDirection = (ws: WorkspaceId) => {
 export const useConfig = (ws: WorkspaceId) => {
   const client = useClient();
   return useQuery({ queryKey: qk.config(ws), queryFn: () => client.getConfig(ws) });
+};
+
+/** Cache location and size (`GET /workspaces/{ws}/cache`). */
+export const useCache = (ws: WorkspaceId, enabled = true) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.cache(ws), queryFn: () => client.getCache(ws), enabled: enabled && Boolean(ws) });
+};
+
+/** Move `.orange-cache/` to this computer (`home`) or back into the workspace (`workspace`). */
+export const useMoveCache = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (to: CacheLocationKind) => client.moveCache(ws, to),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      void qc.invalidateQueries({ queryKey: qk.cache(ws) });
+      void qc.invalidateQueries({ queryKey: qk.workspaces() });
+    },
+  });
+};
+
+export const HISTORY_PAGE_SIZE = 50;
+
+/** Saved versions of the workspace, newest first, with "load more" pagination via `skip`. */
+export const useHistory = (ws: WorkspaceId, limit = HISTORY_PAGE_SIZE) => {
+  const client = useClient();
+  return useInfiniteQuery({
+    queryKey: qk.historyList(ws, limit),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => client.listHistory(ws, { limit, skip: pageParam }),
+    getNextPageParam: (lastPage, allPages) => {
+      if (!lastPage.has_more) return undefined;
+      return allPages.reduce((sum, page) => sum + page.items.length, 0);
+    },
+    enabled: Boolean(ws),
+  });
+};
+
+/** Preview of rolling back to `commit` (changed files, active jobs, blockers); changes nothing. */
+export const useRollbackPreview = (ws: WorkspaceId, commit: string | null) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.historyPreview(ws, commit ?? ''),
+    queryFn: () => client.previewRollback(ws, commit!),
+    enabled: Boolean(ws && commit),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+};
+
+/** Roll the workspace back to `commit` (`POST …/history/{commit}/rollback` with `{confirm: true}`). */
+export const useRollback = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (commit: string) => client.rollback(ws, commit),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.ws(ws) });
+      void qc.invalidateQueries({ queryKey: qk.workspaces() });
+      void qc.invalidateQueries({ queryKey: qk.routing(ws) });
+      void qc.invalidateQueries({ queryKey: qk.compute(ws) });
+    },
+  });
 };
 
 export const useBudget = (ws: WorkspaceId) => {

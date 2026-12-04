@@ -8,6 +8,20 @@ Event types owned here (ARCHITECTURE.md §4):
 ``config.changed``
     ``data = {changed: [dotted keys], source: "api" | "file"}``; written by
     ``Workspace.save_config`` / ``Workspace.reload_config``.
+``workspace.imported``
+    ``data = {workspace_id, from_workspace_id?, archive, exported_at, export_orange_version, orange_version,
+    schema_version, migrated_from?, jobs_marked}``; written once by ``orange import``
+    (:func:`orange_core.archive.import_workspace`). A changed id replaces the initialised one.
+``workspace.migrated``
+    ``data = {from, to, steps, backup, orange_version}``; written by ``orange migrate``
+    (:func:`orange_core.migrations.migrate_workspace`).
+``workspace.rolled_back``
+    ``data = {to_commit, to_seq, before_commit, effective}``; written by a rollback to an automatic
+    snapshot (:func:`orange_core.history.rollback`). The projection rule is in
+    :mod:`orange_core.events.rollback`.
+
+The ``counters`` slice keeps folding events a rollback voided (``keep_on_rollback``): a display id is
+never handed out twice.
 
 Counters: every event whose type ends in ``.created`` and whose ``data.display_id`` is a display id
 (``P0007``) raises ``counters["P"]`` to at least 7. Allocation itself happens in
@@ -42,6 +56,12 @@ class WorkspaceMeta:
     """+1 per ``config.changed`` event."""
     last_config_change: dict = field(default_factory=dict)
     """``data`` of the latest ``config.changed`` event plus its ``seq`` and ``ts``."""
+    imported: dict = field(default_factory=dict)
+    """``data`` of the ``workspace.imported`` event (with ``seq`` / ``ts``), when the workspace was imported."""
+    migrations: list = field(default_factory=list)
+    """``data`` of every ``workspace.migrated`` event (with ``seq`` / ``ts``)."""
+    last_rollback: dict = field(default_factory=dict)
+    """``data`` of the latest ``workspace.rolled_back`` event without ``effective`` (with ``seq`` / ``ts``)."""
 
 
 def _on_initialized(state: WorkspaceMeta, event: Event) -> None:
@@ -60,6 +80,29 @@ def _on_config_changed(state: WorkspaceMeta, event: Event) -> None:
     name = event.data.get("name")
     if isinstance(name, str):
         state.name = name
+
+
+def _with_stamp(event: Event, *, drop: tuple[str, ...] = ()) -> dict:
+    data = {k: copy.deepcopy(v) for k, v in event.data.items() if k not in drop}
+    return {**data, "seq": event.seq, "ts": event.ts.isoformat()}
+
+
+def _on_imported(state: WorkspaceMeta, event: Event) -> None:
+    state.imported = _with_stamp(event)
+    new_id = event.data.get("workspace_id")
+    if isinstance(new_id, str) and new_id:
+        state.workspace_id = new_id  # the import gave the copy a new id (orange.toml carries it)
+
+
+def _on_migrated(state: WorkspaceMeta, event: Event) -> None:
+    state.migrations.append(_with_stamp(event))
+    to = event.data.get("to")
+    if isinstance(to, int) and not isinstance(to, bool):
+        state.schema_version = to
+
+
+def _on_rolled_back(state: WorkspaceMeta, event: Event) -> None:
+    state.last_rollback = _with_stamp(event, drop=("effective",))
 
 
 def _workspace_rows(state: WorkspaceMeta) -> Iterator[EntityRow]:
@@ -95,8 +138,14 @@ def _bump_counter(counters: dict[str, int], event: Event) -> None:
 register_slice(
     "workspace",
     initial=WorkspaceMeta,
-    reducers={"workspace.initialized": _on_initialized, "config.changed": _on_config_changed},
+    reducers={
+        "workspace.initialized": _on_initialized,
+        "config.changed": _on_config_changed,
+        "workspace.imported": _on_imported,
+        "workspace.migrated": _on_migrated,
+        "workspace.rolled_back": _on_rolled_back,
+    },
     entity_rows=_workspace_rows,
 )
 
-register_slice("counters", initial=dict, reducers={"*": _bump_counter})
+register_slice("counters", initial=dict, reducers={"*": _bump_counter}, keep_on_rollback=True)

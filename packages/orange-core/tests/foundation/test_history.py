@@ -1,0 +1,142 @@
+"""Version history and rollback of the automatic git snapshots (``orange_core.history``, plan §8 Q17)."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+from orange_core.events import Actor
+from orange_core.explore.jobs import JobService
+from orange_core.history import (
+    SnapshotNotFound,
+    SnapshotsNoRepo,
+    list_snapshots,
+    parse_reasons,
+    preview_rollback,
+    rollback,
+)
+from orange_core.points import PointService
+from orange_core.snapshots import snapshot
+from orange_core.workspace import WorkspaceJobsActive, init_workspace, open_workspace
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+USER = Actor.user("cli")
+
+
+@pytest.fixture
+def git_ws(tmp_path, orange_home):
+    ws = init_workspace(tmp_path / "ws", name="History", git=True, strict_reducers=True)
+    try:
+        yield ws
+    finally:
+        ws.close()
+
+
+def _add(ws, text):
+    return PointService(ws).add_user_point(text, actor=USER).id
+
+
+def test_parse_reasons():
+    assert parse_reasons("Orange snapshot: job J0003 completed, P0007 changed") == [
+        {"kind": "job", "subject": "J0003", "value": "completed"},
+        {"kind": "point", "subject": "P0007"},
+    ]
+    assert parse_reasons("Orange snapshot: research direction set, run R0001 marked for_paper (+2 more)") == [
+        {"kind": "direction"},
+        {"kind": "run_marked", "subject": "R0001", "value": "for_paper"},
+        {"kind": "more", "value": "2"},
+    ]
+    assert parse_reasons("Orange snapshot: 3 changes") == [{"kind": "changes", "value": "3"}]
+    assert parse_reasons("Orange snapshot: rolled back to abc1234 (2026-12-01)") == [
+        {"kind": "rolled_back", "subject": "abc1234", "value": "2026-12-01"}
+    ]
+    assert parse_reasons("Orange snapshot: imported from my, project.orange.zip") == [
+        {"kind": "imported", "subject": "my, project.orange.zip"}
+    ]
+    assert parse_reasons("Fix a typo") == []
+
+
+def test_history_and_rollback_round_trip(git_ws):
+    ws = git_ws
+    root = ws.root
+    p1 = _add(ws, "First idea about retrieval")
+    (root / "direction" / "direction.md").write_text("Version one\n", encoding="utf-8")
+    assert snapshot(root, "Orange snapshot: P0001 changed") == "committed"
+    status, items, more = list_snapshots(root)
+    assert status == "ok" and not more and len(items) == 1
+    first = items[0]
+    assert first.by_orange and first.reasons == [{"kind": "point", "subject": "P0001"}]
+
+    p2 = _add(ws, "Second idea about distillation")
+    (root / "direction" / "direction.md").write_text("Version two\n", encoding="utf-8")
+    snapshot(root, "Orange snapshot: P0002 changed")
+    (root / "notes.txt").write_text("not yet in any snapshot\n", encoding="utf-8")
+    last_seq = ws.state.last_seq
+
+    preview = preview_rollback(ws, first.short)
+    assert preview["can_rollback"] and preview["to_seq"] < last_seq
+    changed = {item["path"]: item["status"] for item in preview["changed_files"]}
+    assert changed["direction/direction.md"] == "revert"
+    assert changed["notes.txt"] == "remove"
+    assert not any(path.startswith(".orange/events") for path in changed)
+
+    result = rollback(ws, first.short, actor=USER)
+    assert set(ws.state.points.points) == {p1}
+    assert (root / "direction" / "direction.md").read_text(encoding="utf-8") == "Version one\n"
+    assert not (root / "notes.txt").exists()
+    # the log is append-only: nothing was removed from it
+    assert ws.events.last_seq > last_seq
+    assert ws.state.workspace.last_rollback["to_commit"] == first.commit
+
+    status, items, _ = list_snapshots(root)
+    subjects = [i.subject for i in items]
+    assert subjects[0].startswith("Orange snapshot: rolled back to")
+    assert subjects[1].startswith("Orange snapshot: before rollback to")
+
+    # undo: roll back to the version saved before the rollback
+    rollback(ws, result["before_commit"], actor=USER)
+    assert set(ws.state.points.points) == {p1, p2}
+    assert (root / "notes.txt").read_text(encoding="utf-8") == "not yet in any snapshot\n"
+    assert (root / "direction" / "direction.md").read_text(encoding="utf-8") == "Version two\n"
+    reopened = open_workspace(root, register=False)
+    try:
+        assert set(reopened.state.points.points) == {p1, p2}
+    finally:
+        reopened.close()
+
+
+def test_rollback_refuses_active_jobs_and_marks_jobs_of_the_old_version(git_ws):
+    ws = git_ws
+    jobs = JobService(ws)
+    job = jobs.create("verify", {}, actor=USER)
+    jobs.set_state(job.id, "running", actor=Actor.system("test"))
+    assert snapshot(ws.root, "Orange snapshot: job started") == "committed"
+    target = list_snapshots(ws.root)[1][0].commit
+    with pytest.raises(WorkspaceJobsActive) as info:
+        rollback(ws, target, actor=USER)
+    assert info.value.details["jobs"] == [job.id]
+    assert "workspace.jobs_active" in preview_rollback(ws, target)["blockers"]
+    jobs.set_state(job.id, "completed", actor=Actor.system("test"))
+    snapshot(ws.root, f"Orange snapshot: job {job.id} completed")
+    result = rollback(ws, target, actor=USER)
+    # at that version the job was running: it cannot continue, it needs a restart
+    assert result["jobs_marked"] == [job.id]
+    view = jobs.get(job.id)
+    assert view.state == "failed" and view.reason == "jobs.needs_restart"
+
+
+def test_unknown_version_and_no_repo(git_ws, tmp_path):
+    _add(git_ws, "An idea")
+    snapshot(git_ws.root, "Orange snapshot: P0001 changed")
+    with pytest.raises(SnapshotNotFound):
+        rollback(git_ws, "deadbeef", actor=USER)
+    with pytest.raises(SnapshotNotFound):
+        rollback(git_ws, "HEAD; rm -rf /", actor=USER)
+    plain = init_workspace(tmp_path / "plain", git=False)
+    try:
+        assert list_snapshots(plain.root) == ("no_repo", [], False)
+        with pytest.raises(SnapshotsNoRepo):
+            rollback(plain, "abcd", actor=USER)
+    finally:
+        plain.close()

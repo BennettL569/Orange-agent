@@ -18,6 +18,7 @@ import type {
   AddProviderRequest,
   AnswerRequest,
   AppConfigPatch,
+  CacheMoveRequest,
   ConfigPatch,
   CreatePaperRequest,
   MarkPaperRequest,
@@ -31,6 +32,7 @@ import type {
   SaveComputeBackendRequest,
   SelectSubDirectionsRequest,
   ReviewPaperRequest,
+  RollbackRequest,
   SaveOutlineRequest,
   SetProviderKeyRequest,
   StartJobRequest,
@@ -97,6 +99,8 @@ export type RequestBodyContract = [
   Assignable<{ candidate: number }, Schemas['AcceptRequest']>,
   Assignable<ReviewPaperRequest, Schemas['ReviewRequest']>,
   Assignable<AcceptReviewRequest, Schemas['AcceptReviewRequest']>,
+  Assignable<CacheMoveRequest, Schemas['CacheMoveRequest']>,
+  Assignable<RollbackRequest, Schemas['RollbackRequest']>,
   // The same bodies looked up through the operations the client calls.
   Assignable<PutDirectionRequest, JsonRequest<'/api/workspaces/{ws}/direction', 'put'>>,
   Assignable<AnswerRequest, JsonRequest<'/api/workspaces/{ws}/questions/{qid}/answer', 'post'>>,
@@ -107,4 +111,6 @@ export type RequestBodyContract = [
   Assignable<CreatePaperRequest, JsonRequest<'/api/workspaces/{ws}/papers', 'post'>>,
   Assignable<OutlineActionRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/outline', 'post'>>,
   Assignable<AcceptReviewRequest, JsonRequest<'/api/workspaces/{ws}/papers/{pid}/review/accept', 'post'>>,
+  Assignable<CacheMoveRequest, JsonRequest<'/api/workspaces/{ws}/cache/move', 'post'>>,
+  Assignable<RollbackRequest, JsonRequest<'/api/workspaces/{ws}/history/{version}/rollback', 'post'>>,
 ];

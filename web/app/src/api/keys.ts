@@ -16,6 +16,10 @@ export const qk = {
   report: (ws: WorkspaceId, jid: string) => ['ws', ws, 'report', jid] as const,
   direction: (ws: WorkspaceId) => ['ws', ws, 'direction'] as const,
   config: (ws: WorkspaceId) => ['ws', ws, 'config'] as const,
+  cache: (ws: WorkspaceId) => ['ws', ws, 'cache'] as const,
+  history: (ws: WorkspaceId) => ['ws', ws, 'history'] as const,
+  historyList: (ws: WorkspaceId, limit: number) => ['ws', ws, 'history', 'list', { limit }] as const,
+  historyPreview: (ws: WorkspaceId, commit: string) => ['ws', ws, 'history', 'preview', commit] as const,
   budget: (ws: WorkspaceId) => ['ws', ws, 'budget'] as const,
   /** Under `budget`, so every `budget.*` event refreshes the cost baseline too. */
   budgetReport: (ws: WorkspaceId) => ['ws', ws, 'budget', 'report'] as const,

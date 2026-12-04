@@ -1,0 +1,26 @@
+{
+  "orange_version": "0.1.0",
+  "workspace_id": "9d3e59c1-1237-42c0-9c33-5fa736e5f368",
+  "schema_version": 1,
+  "last_seq": 147,
+  "points": {
+    "P0001": "candidate",
+    "P0002": "inconclusive",
+    "P0003": "candidate",
+    "P0004": "verified",
+    "P0005": "verified",
+    "P0006": "candidate",
+    "P0007": "rejected"
+  },
+  "jobs": {
+    "J0001": "completed",
+    "J0002": "completed",
+    "J0003": "completed",
+    "J0004": "completed",
+    "J0005": "completed"
+  },
+  "questions": {
+    "Q0001": "answered",
+    "Q0002": "answered"
+  }
+}

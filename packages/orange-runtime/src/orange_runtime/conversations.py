@@ -104,16 +104,17 @@ class SqliteConversationStore(ConversationStore):
 
     @classmethod
     def for_workspace(cls, workspace: Any) -> SqliteConversationStore:
-        """The store of a workspace: ``<root>/.orange-cache/sessions/conversations.sqlite``.
+        """The store of a workspace: ``<cache>/sessions/conversations.sqlite`` (``<cache>`` is
+        ``<root>/.orange-cache`` unless the cache was moved, ``orange cache move``).
 
         ``workspace`` is an ``orange_core.workspace.Workspace``, its ``WorkspacePaths`` or the root path.
         """
         paths = getattr(workspace, "paths", workspace)
         sessions = getattr(paths, "sessions", None)
-        if sessions is None:
-            from orange_core.paths import WorkspacePaths
+        if sessions is None:  # a folder: the cache may live in ~/.orange/workspaces/<id>/
+            from orange_core.cache_location import workspace_paths_for
 
-            sessions = WorkspacePaths(Path(workspace)).sessions
+            sessions = workspace_paths_for(Path(workspace)).sessions
         return cls(Path(sessions) / CONVERSATIONS_FILE)
 
     # --- connection plumbing ------------------------------------------------------------------------

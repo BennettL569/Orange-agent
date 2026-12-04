@@ -261,7 +261,7 @@ def _r_job_rounds(s: ExploreServices, st: dict[str, Any], job_id: str) -> dict[s
     from orange_core.papers import events as pevents
 
     rounds: list[dict[str, Any]] = []
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if (
             event.subject == st["paper_id"]
             and event.type == pevents.PAPER_REVIEWED
@@ -680,7 +680,7 @@ def _r_abort(s: ExploreServices, paper_id: str, job_id: str, idem: str) -> bool:
     if paper.status != "reviewing":
         return False
     started = None
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if event.subject == paper_id and event.type == pevents.PAPER_REVIEW_STARTED:
             started = event
     if started is None or started.data.get("job_id") != job_id:

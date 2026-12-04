@@ -7,6 +7,7 @@ import { usePageTitle } from './lib/usePageTitle';
 import { BoardPage } from './pages/BoardPage';
 import { DirectionPage } from './pages/DirectionPage';
 import { ExplorePage } from './pages/ExplorePage';
+import { HistoryPage } from './pages/HistoryPage';
 import { InboxPage } from './pages/InboxPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PaperDetailPage } from './pages/PaperDetailPage';
@@ -62,6 +63,7 @@ export const routes: RouteObject[] = [
           { path: 'explore', element: <ExplorePage /> },
           { path: 'explore/:jid', element: <ExplorePage /> },
           { path: 'direction', element: <DirectionPage /> },
+          { path: 'history', element: <HistoryPage /> },
           { path: 'settings', element: <SettingsPage /> },
           {
             path: 'chat',

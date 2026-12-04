@@ -35,9 +35,11 @@ made by hand that were not loaded with :meth:`Workspace.reload_config` yet. A fi
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -45,7 +47,7 @@ import sys
 import tempfile
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -55,6 +57,7 @@ import filelock
 from pydantic import BaseModel
 
 from orange_core import __version__
+from orange_core.cache_location import resolve_cache_dir
 from orange_core.clock import utcnow
 from orange_core.config import (
     SUPPORTED_SCHEMA_VERSION,
@@ -90,7 +93,10 @@ __all__ = [
     "STORAGE_WARNING_CODES",
     "RegisteredWorkspace",
     "Workspace",
+    "WorkspaceClosed",
     "WorkspaceExists",
+    "WorkspaceJobsActive",
+    "WorkspaceNeedsMigration",
     "WorkspaceNotFound",
     "detect_storage_warnings",
     "ensure_gitignore_line",
@@ -115,6 +121,26 @@ class WorkspaceExists(ConflictError):
 
 class WorkspaceNotFound(NotFoundError):
     code = "workspace.not_found"
+
+
+class WorkspaceNeedsMigration(ConflictError):
+    """``orange.toml`` has an older ``schema_version``: run ``orange migrate`` (it backs up first)."""
+
+    code = "workspace.needs_migration"
+
+
+class WorkspaceJobsActive(ConflictError):
+    """The operation (rollback, moving the cache) needs every job of the workspace to be finished
+    (``details.jobs``: the active job ids; ``details.ids``: the same, as text for the message)."""
+
+    code = "workspace.jobs_active"
+
+
+class WorkspaceClosed(ConflictError):
+    """A write on a :class:`Workspace` object that was closed (the server reopened the workspace, e.g.
+    after moving its cache or a rollback): the request should simply be repeated."""
+
+    code = "workspace.closed"
 
 
 # ============================================================================================
@@ -243,6 +269,7 @@ STORAGE_WARNING_CODES = (
     "storage.google_drive",
     "storage.nutstore",
     "storage.network_fs",
+    "storage.external_drive",
 )
 
 _SYNC_MARKERS: list[tuple[str, tuple[str, ...]]] = [
@@ -263,10 +290,20 @@ NETWORK_FILESYSTEMS = frozenset(
 
 _DARWIN_MOUNT_RE = re.compile(r"^(?P<dev>.+?) on (?P<mnt>.+) \((?P<fs>[^,)]+)")
 
+#: ``(mount_point, fstype)`` or ``(mount_point, fstype, device)``.
+MountEntry = tuple[str, str] | tuple[str, str, str | None]
+#: ``(mount_point, fstype, device) -> bool``: whether a mount is an external / removable drive.
+ExternalProbe = Callable[[str, str, str | None], bool]
 
-def _mount_table() -> list[tuple[str, str]]:
-    """``[(mount_point, fstype)]`` for the running system, best effort (empty on failure)."""
-    mounts: list[tuple[str, str]] = []
+#: Filesystems of removable media (USB sticks, SD / CFexpress cards, drives shared with Windows).
+_REMOVABLE_FILESYSTEMS = frozenset(
+    {"exfat", "msdos", "vfat", "fat", "fat32", "ntfs", "ntfs3", "ufsd_ntfs", "tuxera_ntfs", "fuseblk"}
+)
+
+
+def _mount_table() -> list[tuple[str, str, str | None]]:
+    """``[(mount_point, fstype, device)]`` for the running system, best effort (empty on failure)."""
+    mounts: list[tuple[str, str, str | None]] = []
     try:
         if sys.platform.startswith("linux"):
             with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
@@ -274,7 +311,7 @@ def _mount_table() -> list[tuple[str, str]]:
                     parts = line.split()
                     if len(parts) >= 3:
                         mnt = parts[1].encode().decode("unicode_escape")  # \040 → space
-                        mounts.append((mnt, parts[2]))
+                        mounts.append((mnt, parts[2], parts[0]))
         elif sys.platform == "darwin":
             out = subprocess.run(
                 ["/sbin/mount"], capture_output=True, text=True, timeout=5, env=_clean_env(), check=False
@@ -282,31 +319,108 @@ def _mount_table() -> list[tuple[str, str]]:
             for line in out.splitlines():
                 m = _DARWIN_MOUNT_RE.match(line)
                 if m:
-                    mounts.append((m.group("mnt"), m.group("fs").strip()))
+                    mounts.append((m.group("mnt"), m.group("fs").strip(), m.group("dev")))
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         log.debug("could not read mount table: %s", exc)
     return mounts
 
 
-def _filesystem_type(path: Path, mounts: list[tuple[str, str]]) -> str | None:
-    """fstype of the longest mount point containing ``path``."""
-    best: tuple[int, str] | None = None
+def _containing_mount(path: Path, mounts: Sequence[MountEntry]) -> tuple[str, str, str | None] | None:
+    """``(mount_point, fstype, device)`` of the longest mount point containing ``path``."""
+    best: tuple[int, tuple[str, str, str | None]] | None = None
     text = str(path)
-    for mnt, fstype in mounts:
+    for entry in mounts:
+        mnt, fstype = entry[0], entry[1]
+        device = entry[2] if len(entry) > 2 else None  # type: ignore[misc]
         prefix = mnt.rstrip("/")
         contains = prefix == "" or text == prefix or text.startswith(prefix + "/")
         if contains and (best is None or len(prefix) > best[0]):
-            best = (len(prefix), fstype)
+            best = (len(prefix), (mnt, fstype, device))
     return best[1] if best else None
 
 
+def _filesystem_type(path: Path, mounts: Sequence[MountEntry]) -> str | None:
+    """fstype of the longest mount point containing ``path``."""
+    found = _containing_mount(path, mounts)
+    return found[1] if found else None
+
+
+def _guess_external(mount_point: str, fstype: str, device: str | None) -> bool:
+    """External drive judged from the mount alone (no system calls): ``/Volumes/<x>`` with a
+    removable-media filesystem (macOS), or a mount under ``/media`` / ``/run/media`` (Linux)."""
+    if mount_point.startswith("/Volumes/"):
+        return fstype.lower() in _REMOVABLE_FILESYSTEMS
+    return mount_point.startswith(("/media/", "/run/media/"))
+
+
+@functools.lru_cache(maxsize=64)
+def _darwin_disk_info(mount_point: str) -> dict[str, Any] | None:
+    try:
+        proc = subprocess.run(
+            ["/usr/sbin/diskutil", "info", "-plist", mount_point],
+            capture_output=True,
+            timeout=5,
+            env=_clean_env(),
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        info = plistlib.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ValueError) as exc:
+        log.debug("diskutil info %s failed: %s", mount_point, exc)
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _linux_removable(device: str | None) -> bool:
+    """A block device that sysfs marks removable or that hangs off a USB bus."""
+    if not device or not device.startswith("/dev/"):
+        return False
+    try:
+        name = os.path.basename(os.path.realpath(device))
+        node = Path("/sys/class/block") / name
+        if not node.exists():
+            return False
+        real = node.resolve()
+        if "/usb" in str(real):
+            return True
+        for candidate in (real / "removable", real.parent / "removable"):
+            if candidate.is_file() and candidate.read_text(encoding="ascii", errors="replace").strip() == "1":
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _probe_external(mount_point: str, fstype: str, device: str | None) -> bool:
+    """Ask the system whether a mount is an external or removable drive (never raises)."""
+    if sys.platform == "darwin":
+        if not mount_point.startswith("/Volumes/"):
+            return False
+        info = _darwin_disk_info(mount_point)
+        if info is None:
+            return _guess_external(mount_point, fstype, device)
+        if info.get("Internal") is False:
+            return True
+        keys = ("RemovableMediaOrExternalDevice", "RemovableMedia", "Removable", "Ejectable")
+        return any(bool(info.get(k)) for k in keys)
+    if sys.platform.startswith("linux"):
+        return _guess_external(mount_point, fstype, device) or _linux_removable(device)
+    return False
+
+
 def detect_storage_warnings(
-    path: str | os.PathLike[str], *, mounts: list[tuple[str, str]] | None = None
+    path: str | os.PathLike[str],
+    *,
+    mounts: Sequence[MountEntry] | None = None,
+    is_external: ExternalProbe | None = None,
 ) -> list[str]:
-    """Risky storage locations for a workspace (plan §5.1): sync drives and network filesystems.
+    """Risky storage locations for a workspace (plan §5.1, §7): sync drives, network filesystems and
+    external / removable drives.
 
     Returns codes from :data:`STORAGE_WARNING_CODES` (empty list = fine). ``mounts`` overrides the
-    system mount table (tests).
+    system mount table and ``is_external`` the external-drive probe (tests); with ``mounts`` given and
+    no probe, external drives are judged from the mount alone (no ``diskutil`` / sysfs calls).
     """
     resolved = Path(path).expanduser().resolve()
     codes: list[str] = []
@@ -314,9 +428,21 @@ def detect_storage_warnings(
     for code, markers in _SYNC_MARKERS:
         if any(c.startswith(m) for c in components for m in markers):
             codes.append(code)
-    fstype = _filesystem_type(resolved, _mount_table() if mounts is None else mounts)
-    if fstype is not None and fstype.lower() in NETWORK_FILESYSTEMS:
-        codes.append("storage.network_fs")
+    table = _mount_table() if mounts is None else mounts
+    found = _containing_mount(resolved, table)
+    if found is not None:
+        mount_point, fstype, device = found
+        if fstype.lower() in NETWORK_FILESYSTEMS:
+            codes.append("storage.network_fs")
+        else:
+            probe = is_external or (_probe_external if mounts is None else _guess_external)
+            try:
+                external = probe(mount_point, fstype, device)
+            except Exception:  # a probe must never break opening a workspace
+                log.debug("external-drive probe failed for %s", mount_point, exc_info=True)
+                external = False
+            if external:
+                codes.append("storage.external_drive")
     return codes
 
 
@@ -448,9 +574,10 @@ class Workspace:
         self, root: Path, config: ProjectConfig, *, read_only: bool = False, strict_reducers: bool = False
     ):
         self.root = root
-        self.paths = WorkspacePaths(root)
+        self.paths = WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id))
         self.config = config
         self.read_only = read_only
+        self._closed = False
         self._schema_version_seen = config.schema_version
         self.events = EventStore(self.paths.events_dir, read_only=read_only)
         self._projector = Projector(
@@ -496,11 +623,35 @@ class Workspace:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    @property
+    def closed(self) -> bool:
+        """True after :meth:`close`: writes raise :class:`WorkspaceClosed` (SSE streams end on it)."""
+        return self._closed
+
     def close(self) -> None:
-        self._projector.close()
+        """Close the workspace: later writes raise :class:`WorkspaceClosed` and ``state.db`` is no longer
+        written through this object (after a cache move it must not recreate files at the old place).
+        Taken under the write lock so a commit in flight on another thread finishes first; if the lock
+        cannot be had (timeout), the object is closed anyway."""
+
+        def shut() -> None:
+            self._closed = True
+            self._projector.detach_mirror()
+
+        try:
+            with self._read_lock if self.read_only else self.events.locked():
+                shut()
+        except Exception:  # never let closing fail (e.g. the event-log lock timed out)
+            log.warning("workspace %s: closing without the write lock", self.root, exc_info=True)
+            shut()
 
     # --- transactions -------------------------------------------------------------------------
     def _ensure_writable(self) -> None:
+        if self._closed:
+            raise WorkspaceClosed(
+                "this workspace was closed (it was reopened by Orange); try again",
+                details={"path": str(self.root)},
+            )
         if self.read_only:
             raise ReadOnlyWorkspace(
                 "this workspace was written by a newer Orange; upgrade Orange to modify it",
@@ -565,6 +716,7 @@ class Workspace:
         outer = False
         try:
             with self.events.locked():
+                self._ensure_writable()
                 outer = self._txn_depth == 0
                 if outer:
                     self._txn_owner = threading.get_ident()
@@ -595,17 +747,21 @@ class Workspace:
             # Subscribers get their own copies: a subscriber mutating ``event.data`` must not reach
             # objects that reducers may have stored in the projection.
             self._pending.append([e.model_copy(deep=True) for e in applied])
-            if any(e.type == "config.changed" for e in applied):
-                self._follow_config_file()
+            if any(e.type in ("config.changed", "workspace.rolled_back") for e in applied):
+                self._follow_config_file()  # a rollback restored orange.toml with the files
         return applied
 
     def refresh(self) -> list[Event]:
         """Project events appended by other processes / ``Workspace`` objects; returns them (and notifies)."""
         if self.read_only:
             with self._read_lock:
+                if self.closed:
+                    return []
                 applied = self._refresh_locked()
         else:
             with self.events.locked():
+                if self.closed:
+                    return []
                 applied = self._refresh_locked()
         self._drain_notifications()
         return applied
@@ -808,6 +964,7 @@ def init_workspace(
     # double-submitted form, CLI + server) exactly one succeeds, the other raises WorkspaceExists.
     with EventStore(paths.events_dir).locked():
         _refuse_existing_workspace(root, paths)
+        paths = WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id))
         paths.ensure_layout()
         save_project_config(paths.orange_toml, config)
         if not paths.orange_md.exists():
@@ -844,7 +1001,9 @@ def open_workspace(
     """Open an existing workspace: validate ``orange.toml``, import slice modules, replay the log.
 
     A workspace whose ``schema_version`` is newer than this program opens **read-only** (writes raise
-    :class:`~orange_core.errors.ReadOnlyWorkspace`, no cache files are written).
+    :class:`~orange_core.errors.ReadOnlyWorkspace`, no cache files are written); an older one raises
+    :class:`WorkspaceNeedsMigration` (``orange migrate`` backs it up and migrates it, plan §5.19). The cache
+    is used where it lives (``<root>/.orange-cache`` or a relocated ``~/.orange/workspaces/<id>/``).
     """
     root = Path(path).expanduser().resolve()
     paths = WorkspacePaths(root)
@@ -854,6 +1013,12 @@ def open_workspace(
         )
     raw = read_toml(paths.orange_toml)
     version = config_schema_version(raw, paths.orange_toml)
+    if version < SUPPORTED_SCHEMA_VERSION:
+        raise WorkspaceNeedsMigration(
+            f"{root} was written by an older Orange (format {version}; this version uses "
+            f"{SUPPORTED_SCHEMA_VERSION}); run `orange migrate` in it (Orange backs it up first)",
+            details={"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION, "path": str(root)},
+        )
     read_only = version > SUPPORTED_SCHEMA_VERSION
     try:
         config = validate_project_config(raw, paths.orange_toml)
@@ -872,7 +1037,8 @@ def open_workspace(
             SUPPORTED_SCHEMA_VERSION,
         )
     else:
-        paths.ensure_layout()  # e.g. empty directories are not kept by git clones
+        # e.g. empty directories are not kept by git clones; a relocated cache is created where it lives
+        WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id)).ensure_layout()
     load_all_slices()
     ws = Workspace(root, config, read_only=read_only, strict_reducers=_strict_default(strict_reducers))
     meta = ws.state.workspace

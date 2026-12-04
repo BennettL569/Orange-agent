@@ -7,6 +7,7 @@ import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
 import { ConnectionIndicator, WorkspaceLive } from '../live/WorkspaceLive';
 import { useTheme, type ThemePreference } from '../theme';
+import { StorageBanner } from './StorageBanner';
 
 export function LocaleSwitcher() {
   const { locale, setLocale } = useLocale();
@@ -133,11 +134,13 @@ export function WorkspaceLayout() {
             <NavItem to={`${base}/explore`}>{t('web.nav.explore')}</NavItem>
             <NavItem to={`${base}/direction`}>{t('web.nav.direction')}</NavItem>
             <NavItem to={`${base}/chat`}>{t('web.nav.chat')}</NavItem>
+            <NavItem to={`${base}/history`}>{t('web.nav.history')}</NavItem>
             <NavItem to={`${base}/settings`}>{t('web.nav.settings')}</NavItem>
           </nav>
         </div>
       </div>
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none">
+        {summary.data && <StorageBanner key={ws} ws={ws} summary={summary.data} />}
         <Outlet />
       </main>
     </WorkspaceLive>

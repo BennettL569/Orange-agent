@@ -20,6 +20,12 @@ rows committed meanwhile by another process. As a second line of defence an incr
 checks (in the same SQLite transaction) that ``meta.last_seq`` has not gone *below* the seq this
 projector last wrote; if it has, somebody wrote an older snapshot and the mirror is rewritten in full.
 
+Rollbacks (``workspace.rolled_back``, :mod:`orange_core.events.rollback`) keep the log append-only: a
+replay folds the events a rollback voided only into the ``keep_on_rollback`` slices. The last rollback
+event is known before the replay starts (:meth:`EventStore.last_rollback`), so one pass suffices; a batch
+that contains a rollback makes the projector replay the whole log in place (same container object) and
+rewrite the mirror.
+
 Replaying is fast for the expected log sizes (10⁴–10⁵ events). If that stops being true, the
 optimisation is to persist pickled slice snapshots next to ``last_seq`` — the API here would not
 change.
@@ -56,6 +62,7 @@ from typing import Any
 
 from orange_core.clock import utcnow
 from orange_core.events.envelope import Event
+from orange_core.events.rollback import effective_predicate, is_rollback
 from orange_core.events.slices import EntityRow, SliceSpec, StateContainer, registered_slices
 from orange_core.events.store import EventStore
 
@@ -313,6 +320,36 @@ class Projector:
         slices = self._slices if self._slices is not None else registered_slices()
         return StateContainer(slices=slices, strict=self.strict)
 
+    def _replay(self, state: StateContainer, *, collect: bool = False) -> list[Event]:
+        """Fold the whole log into ``state`` (reset first, same object), honouring the last rollback.
+
+        The rule of the last rollback must be known before folding. It is read first; should the fold meet
+        a newer rollback (committed by another process meanwhile), the fold starts over with that one.
+        With ``collect``, returns the events newer than ``state.last_seq`` had been before the replay."""
+        before = state.last_seq
+        while True:
+            state.reset()
+            rollback = self.store.last_rollback()
+            known = rollback.seq if rollback is not None else 0
+            in_effect = effective_predicate(rollback)
+            newer: list[Event] = []
+            restart = False
+            for event in self.store.iter_events(0):
+                if is_rollback(event) and event.seq > known:
+                    restart = True
+                    break
+                if state.apply(event, in_effect=in_effect(event.seq)) and collect and event.seq > before:
+                    newer.append(event)
+            if not restart:
+                return newer
+
+    def _fold_new(self, state: StateContainer) -> None:
+        """Apply the events appended since ``state.last_seq`` (no mirror sync); a rollback among them
+        changes the whole projection, so the log is then replayed."""
+        caught = state.apply_all(self.store.iter_events(state.last_seq))
+        if any(is_rollback(e) for e in caught):
+            self._replay(state)
+
     def load(self) -> StateContainer:
         """Replay the whole log into a fresh container and bring the mirror up to date.
 
@@ -320,11 +357,12 @@ class Projector:
         sync run under it, so no commit by another process can slip in between and be overwritten.
         """
         state = self.new_state()
-        state.apply_all(self.store.iter_events(0))
+        self._replay(state)
         if self.mirror is None:
+            self._fold_new(state)
             return state
         with self.store.locked():
-            state.apply_all(self.store.iter_events(state.last_seq))
+            self._fold_new(state)
             self._sync_mirror_full(state, force=False)
         return state
 
@@ -335,8 +373,17 @@ class Projector:
         return self.apply(state, self.store.iter_events(state.last_seq))
 
     def apply(self, state: StateContainer, events: Iterable[Event]) -> list[Event]:
-        """Apply events (already in the log, ascending seq) and mirror the touched slices."""
-        applied = state.apply_all(events)
+        """Apply events (already in the log, ascending seq) and mirror the touched slices.
+
+        A batch with a ``workspace.rolled_back`` event changes the whole projection: the log is replayed
+        in place into ``state`` and the mirror rewritten in full."""
+        batch = [e for e in events if e.seq > state.last_seq]
+        if any(is_rollback(e) for e in batch):
+            newer = self._replay(state, collect=True)
+            self._digests.clear()
+            self._sync_mirror_full(state, force=True)
+            return newer
+        applied = state.apply_all(batch)
         if applied:
             touched: set[str] = set()
             for e in applied:
@@ -349,7 +396,7 @@ class Projector:
         (``orange doctor --rebuild``). Call it while holding the event-log lock."""
         self._digests.clear()
         state = self.new_state()
-        state.apply_all(self.store.iter_events(0))
+        self._replay(state)
         self._sync_mirror_full(state, force=True)
         return state
 

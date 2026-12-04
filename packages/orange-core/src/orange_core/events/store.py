@@ -66,6 +66,10 @@ __all__ = ["BATCH_END_KEY", "EventLogCorrupted", "EventLogLocked", "EventStore"]
 log = logging.getLogger(__name__)
 
 LOCK_NAME = ".lock"
+#: Raw marker of rollback events (``orange_core.events.rollback``): lines containing it are parsed and
+#: indexed so the projection finds the last rollback without parsing the whole log twice.
+_ROLLBACK_MARKER = b'"workspace.rolled_back"'
+
 #: Envelope extra marking multi-event batches: the ``seq`` of the batch's last event.
 BATCH_END_KEY = "bend"
 _MONTH_FILE_RE = re.compile(r"^\d{4}-\d{2}\.jsonl$")
@@ -212,6 +216,7 @@ class EventStore:
         self._last_seq = 0
         self._idem: dict[str, tuple[int, bytes]] = {}
         self._file_first_seq: dict[str, int] = {}
+        self._rollbacks: list[tuple[int, bytes]] = []
         self._recent.clear()
 
     # --- locking ------------------------------------------------------------------------------
@@ -317,6 +322,12 @@ class EventStore:
         self._last_seq = seq
         if idem is not None:
             self._idem.setdefault(idem, (seq, line))
+        if _ROLLBACK_MARKER in line:
+            try:
+                if Event.from_json(line).type == "workspace.rolled_back":
+                    self._rollbacks.append((seq, line))
+            except (ValidationError, ValueError):  # pragma: no cover - lines were validated by _scan
+                pass
         self._file_first_seq.setdefault(name, seq)
         self._recent.append((seq, line))
 
@@ -385,6 +396,33 @@ class EventStore:
         with self._mutex:
             hit = self._idem.get(idem)
         return Event.from_json(hit[1]) if hit is not None else None
+
+    def rollbacks(self) -> list[Event]:
+        """Every ``workspace.rolled_back`` event of the log, in ``seq`` order (fresh objects)."""
+        self.refresh()
+        with self._mutex:
+            lines = [line for _, line in self._rollbacks]
+        return [Event.from_json(line) for line in lines]
+
+    def last_rollback(self) -> Event | None:
+        """The last ``workspace.rolled_back`` event (``None`` if the workspace was never rolled back)."""
+        self.refresh()
+        with self._mutex:
+            hit = self._rollbacks[-1] if self._rollbacks else None
+        return Event.from_json(hit[1]) if hit is not None else None
+
+    def effective_events(self, since_seq: int = 0) -> Iterator[Event]:
+        """Like :meth:`iter_events`, but without the events a rollback voided (``workspace.rolled_back``,
+        :mod:`orange_core.events.rollback`): for code that scans the log itself instead of reading the
+        projection (explore reports, the writing / reviewing workflows).
+
+        The rollback rule is taken *after* the snapshot of events, so a rollback committed meanwhile is
+        honoured for the events yielded (they are judged by the rule in force now)."""
+        from orange_core.events.rollback import effective_predicate
+
+        events = self.iter_events(since_seq)
+        in_effect = effective_predicate(self.last_rollback())
+        return (event for event in events if in_effect(event.seq))
 
     def files(self) -> list[Path]:
         return [self.root / n for n in self._month_names()]

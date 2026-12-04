@@ -91,7 +91,16 @@ def snapshot(root: Path | str, message: str) -> SnapshotResult:
 
     def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
-            [exe, "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", *args],
+            [
+                exe,
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.fsmonitor=false",  # also passed on to git processes git itself starts
+                *args,
+            ],
             cwd=root,
             env=env,
             check=check,

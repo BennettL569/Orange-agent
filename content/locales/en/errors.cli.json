@@ -40,5 +40,6 @@
   "errors.cli.budget.invalid_since": "“{value}” is not a date. Use YYYY-MM-DD, for example 2026-11-01.",
   "errors.cli.paper.write.no_job": "Paper {id} has no writing job yet. Start one with orange paper write {id}.",
   "errors.cli.paper.outline.one_action": "Give either --confirm or --revise, not both.",
-  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change."
+  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change.",
+  "errors.cli.import.bad_size": "{value} is not a size. Use a number with an optional unit, for example 500M or 50G."
 }

@@ -13,7 +13,8 @@ Workspace layout
     ├─ orange.toml  ORANGE.md  AGENTS.md  .gitignore
     ├─ .orange/            events/ (authoritative log), skills/, prompts/, kb.lock.json   (in git)
     ├─ .orange-cache/      state.db, sessions/, traces/, index/, llm/, http/, downloads/, backups/,
-    │                      budget-inflight/ (markers of metered calls in flight)
+    │                      budget-inflight/ (markers of metered calls in flight); may be relocated to
+    │                      ``~/.orange/workspaces/<workspace_id>/`` (``orange_core.cache_location``)
     ├─ direction/          direction.md, clarifications.md, scan.md, reports/ (explore reports)
     ├─ points/  experiments/  papers/  knowledge/
     ├─ data/               raw/ (read-only inputs), processed/
@@ -30,6 +31,7 @@ from pathlib import Path
 from orange_core.errors import PermissionDenied
 
 __all__ = [
+    "CACHE_DIR_NAME",
     "HomePaths",
     "WorkspacePaths",
     "ensure_private_dir",
@@ -39,6 +41,8 @@ __all__ = [
 
 ENV_ORANGE_HOME = "ORANGE_HOME"
 PRIVATE_DIR_MODE = 0o700
+#: Name of the cache folder inside a workspace (git-ignored, left out of exports).
+CACHE_DIR_NAME = ".orange-cache"
 
 
 def ensure_private_dir(path: Path) -> Path:
@@ -120,9 +124,15 @@ class HomePaths:
         """Passphrase-encrypted secrets (headless Linux fallback only)."""
         return self.root / "secrets.enc"
 
+    @property
+    def workspace_caches(self) -> Path:
+        """Parent folder of the relocated workspace caches (:meth:`workspace_cache`)."""
+        return self.root / "workspaces"
+
     def workspace_cache(self, workspace_id: str) -> Path:
-        """Relocated ``.orange-cache`` for workspaces living on sync drives (plan §5.1)."""
-        return self.root / "workspaces" / workspace_id
+        """Relocated ``.orange-cache`` of a workspace that lives on a sync, network or external drive
+        (plan §5.1, ``orange cache move``; see :mod:`orange_core.cache_location`)."""
+        return self.workspace_caches / workspace_id
 
     def ensure(self, path: Path) -> Path:
         """Create a directory under home with private permissions and return it."""
@@ -136,9 +146,15 @@ def home_paths(*, create: bool = True) -> HomePaths:
 
 @dataclass(frozen=True)
 class WorkspacePaths:
-    """Every well-known path of a workspace rooted at ``root`` (plan §5.1). Pure: creates nothing."""
+    """Every well-known path of a workspace rooted at ``root`` (plan §5.1). Pure: creates nothing.
+
+    ``cache_root`` is the folder that holds the rebuildable cache when it was moved off the workspace
+    (``~/.orange/workspaces/<id>/``, :func:`orange_core.cache_location.resolve_cache_dir`); ``None`` means
+    the default ``<root>/.orange-cache``. Every cache path derives from :attr:`cache_dir`.
+    """
 
     root: Path
+    cache_root: Path | None = None
 
     # --- top-level files ---------------------------------------------------------------------
     @property
@@ -184,8 +200,18 @@ class WorkspacePaths:
 
     # --- .orange-cache (git-ignored, rebuildable) ---------------------------------------------
     @property
+    def default_cache_dir(self) -> Path:
+        """``<root>/.orange-cache``: where the cache lives unless it was moved (:attr:`cache_root`)."""
+        return self.root / CACHE_DIR_NAME
+
+    @property
     def cache_dir(self) -> Path:
-        return self.root / ".orange-cache"
+        return self.cache_root if self.cache_root is not None else self.default_cache_dir
+
+    @property
+    def cache_relocated(self) -> bool:
+        """True when the cache lives outside the workspace (``~/.orange/workspaces/<id>/``)."""
+        return self.cache_root is not None
 
     @property
     def state_db(self) -> Path:

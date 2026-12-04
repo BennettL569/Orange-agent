@@ -4809,6 +4809,313 @@
         }
       }
     },
+    "/api/workspaces/{ws}/history": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Get History",
+        "description": "Snapshots of the workspace, newest first.",
+        "operationId": "get_history_api_workspaces__ws__history_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Skip"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get History Api Workspaces  Ws  History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/history/{version}": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Get Version",
+        "description": "What a rollback to ``version`` would change (files, blockers); changes nothing.",
+        "operationId": "get_version_api_workspaces__ws__history__version__get",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 64,
+              "pattern": "^[0-9a-fA-F]+$",
+              "description": "Version (commit id or prefix)",
+              "title": "Version"
+            },
+            "description": "Version (commit id or prefix)"
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Version Api Workspaces  Ws  History  Version  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/history/{version}/rollback": {
+      "post": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Post Rollback",
+        "description": "Roll the workspace back to ``version`` (a snapshot is taken first, so it can be undone).",
+        "operationId": "post_rollback_api_workspaces__ws__history__version__rollback_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 64,
+              "pattern": "^[0-9a-fA-F]+$",
+              "description": "Version (commit id or prefix)",
+              "title": "Version"
+            },
+            "description": "Version (commit id or prefix)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Rollback Api Workspaces  Ws  History  Version  Rollback Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/cache": {
+      "get": {
+        "tags": [
+          "workspaces"
+        ],
+        "summary": "Get Cache",
+        "description": "Where the cache is and how large it is.",
+        "operationId": "get_cache_api_workspaces__ws__cache_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Cache Api Workspaces  Ws  Cache Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/cache/move": {
+      "post": {
+        "tags": [
+          "workspaces"
+        ],
+        "summary": "Post Cache Move",
+        "description": "Move the cache to this computer (``home``) or back into the workspace folder.",
+        "operationId": "post_cache_move_api_workspaces__ws__cache_move_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CacheMoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Cache Move Api Workspaces  Ws  Cache Move Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/jobs": {
       "get": {
         "tags": [
@@ -5857,6 +6164,24 @@
         "type": "object",
         "title": "BuildRequest"
       },
+      "CacheMoveRequest": {
+        "properties": {
+          "to": {
+            "type": "string",
+            "enum": [
+              "home",
+              "workspace"
+            ],
+            "title": "To",
+            "description": "``home``: ~/.orange/workspaces/<id>/ on this computer; ``workspace``: <workspace>/.orange-cache"
+          }
+        },
+        "type": "object",
+        "required": [
+          "to"
+        ],
+        "title": "CacheMoveRequest"
+      },
       "CodeResponse": {
         "properties": {
           "code": {
@@ -6713,6 +7038,20 @@
         },
         "type": "object",
         "title": "ReviewRequest"
+      },
+      "RollbackRequest": {
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "Must be true: the user confirmed the rollback"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirm"
+        ],
+        "title": "RollbackRequest"
       },
       "SaveApiRequest": {
         "properties": {

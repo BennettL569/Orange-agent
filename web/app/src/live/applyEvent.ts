@@ -131,8 +131,20 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       invalidate(['routing']);
       break;
     case 'workspace':
-      invalidate(qk.summary(ws));
-      invalidate(qk.workspaces());
+      if (
+        event.type === 'workspace.rolled_back' ||
+        event.type === 'workspace.imported' ||
+        event.type === 'workspace.migrated'
+      ) {
+        // Whole research state may have changed: invalidate every query of this workspace.
+        invalidate(qk.ws(ws));
+        invalidate(qk.workspaces());
+        invalidate(qk.routing(ws));
+        invalidate(qk.compute(ws));
+      } else {
+        invalidate(qk.summary(ws));
+        invalidate(qk.workspaces());
+      }
       break;
     default:
       break;

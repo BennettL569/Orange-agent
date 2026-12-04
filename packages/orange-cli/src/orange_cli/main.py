@@ -28,7 +28,7 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import compute, papers, project, research, settings, venues
+from orange_cli.commands import compute, maintenance, papers, project, research, settings, venues
 from orange_cli.state import (
     AppState,
     CliError,
@@ -204,7 +204,11 @@ app.add_typer(project.server_app, name="server")
 app.add_typer(project.config_app, name="config")
 app.command("doctor", cls=LocalizedCommand)(project.doctor_cmd)
 app.command("export", cls=LocalizedCommand)(project.export_cmd)
-app.command("migrate", cls=LocalizedCommand)(project.migrate_cmd)
+app.command("import", cls=LocalizedCommand)(maintenance.import_cmd)
+app.command("migrate", cls=LocalizedCommand)(maintenance.migrate_cmd)
+app.add_typer(maintenance.cache_app, name="cache")
+app.command("history", cls=LocalizedCommand)(maintenance.history_cmd)
+app.command("rollback", cls=LocalizedCommand)(maintenance.rollback_cmd)
 app.add_typer(project.self_app, name="self")
 # --- research ----------------------------------------------------------------------------------
 app.add_typer(research.direction_app, name="direction")

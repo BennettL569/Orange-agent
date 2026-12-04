@@ -4,7 +4,7 @@ import { TONE_CLASSES } from './ui';
 
 export interface Toast {
   id: number;
-  kind: 'success' | 'error' | 'info';
+  kind: 'success' | 'error' | 'info' | 'warning';
   message: string;
   action?: { label: string; onClick: () => void };
 }
@@ -40,7 +40,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={toast.id}
             role={toast.kind === 'error' ? 'alert' : 'status'}
             className={`pointer-events-auto flex items-start gap-3 rounded-md border px-3 py-2 text-sm shadow-md ${
-              TONE_CLASSES[toast.kind === 'error' ? 'danger' : toast.kind === 'success' ? 'success' : 'info']
+              TONE_CLASSES[toast.kind === 'error' ? 'danger' : toast.kind === 'success' ? 'success' : toast.kind === 'warning' ? 'warning' : 'info']
             }`}
           >
             <p className="flex-1">{toast.message}</p>
