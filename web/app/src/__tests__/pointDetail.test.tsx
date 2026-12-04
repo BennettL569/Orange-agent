@@ -104,6 +104,36 @@ describe('point detail: §5.3.1 signals', () => {
     expect(within(venues).getByText(/spread of the judges' verdicts/)).toBeTruthy();
   });
 
+  it('flags stale data and low-confidence estimates, and shows notes and the judgment record', async () => {
+    const { user } = renderApp(wsPath('/points/P0001'));
+    const venues = await screen.findByRole('region', { name: 'Venue fit' });
+    const ccfa = await within(venues).findByTestId('venue-ccf-a');
+    expect(within(ccfa).getByTestId('venue-stale').textContent).toBe('⚠ Data may be outdated: review_criteria');
+    const cas = within(venues).getByTestId('venue-cas-q2');
+    expect(within(cas).getByTestId('venue-low-estimate').textContent).toMatch(/Low-confidence estimate: no public review data/);
+    expect(within(venues).getByText(/^≈ Low-confidence estimate/)).toBeTruthy();
+
+    const ccfb = within(venues).getByTestId('venue-ccf-b');
+    await user.click(within(ccfb).getByText('2 gaps'));
+    // notes in the UI language from the note code, not the model's language
+    expect(within(ccfb).getByTestId('venue-notes').textContent).toMatch(
+      /This target requires a disclosure of AI use\. https:\/\/example\.org\/ai-policy/,
+    );
+    const record = within(ccfb).getByTestId('venue-record');
+    await user.click(within(record).getByText('Judgment record'));
+    const text = record.textContent ?? '';
+    expect(text).toMatch(/Scope check: 4\/5 \(in scope\)/);
+    expect(text).toMatch(/Similarity to recently accepted papers: 0\.62/);
+    expect(text).toMatch(/Level capped by: a minor threshold gap \(at most Borderline\)/);
+    expect(text).toMatch(/Weighted composite of the scores for this target: 64\/100 \(a score, not a probability\)/);
+    expect(text).toMatch(/CCF recommended list: B, JCR quartile: Q2 \(JCR 2025, imported list\)/);
+    expect(text).toMatch(/Evaluation basis: CCF recommended list, CAS journal ranking 2025/);
+    expect(text).toMatch(/anthropic:claude-sonnet-4-5-20250929 \(stance 1\): Borderline/);
+    expect(text).toMatch(/Weaknesses: Single material/);
+    expect(text).toMatch(/deepseek:deepseek-v3\.2 \(stance 2\) dropped out: timeout/);
+    expect(text).not.toMatch(/%|probability of/i);
+  });
+
   it('shows needs-human-review on the closed row and in the header', async () => {
     renderApp(wsPath('/points/P0002'));
     const row = await screen.findByTestId('dim-C');

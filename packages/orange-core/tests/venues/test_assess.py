@@ -959,3 +959,96 @@ def test_feasibility_messages_are_localized_without_raw_codes(reg):
 )
 def test_scrub_keeps_ordinary_review_sentences(text):
     assert scrub_probabilities(text) == text
+
+
+# ----------------------------------------------------------------------------- D9 ranks, judgment record
+
+
+async def test_tier_note_is_unchanged_without_ranks_or_basis(reg, prompts):
+    from orange_core.venues.assess import _tier_note
+
+    jcp = reg.get("jcp")
+    assert _tier_note(jcp) == _tier_note(jcp, [], [])
+    assert _tier_note(jcp).startswith("This is a specific venue. Ranks: ")
+    assert "evaluates venues by" not in _tier_note(jcp)
+
+
+async def test_imported_ranks_and_basis_reach_the_judges_and_the_record(reg, prompts):
+    from orange_core.venues.importers import RankRecord
+
+    jcp = reg.get("jcp")
+    rec = RankRecord(
+        name="Journal of Computational Physics",
+        issn="0021-9991",
+        system="cas2025",
+        tier="1",
+        edition="2025",
+        source="my export",
+        retrieved_at="2026-11-01",
+    )
+    rt = scripted(scope(4), [review("meets")] * 3)
+    result = await run(rt, jcp, prompts=prompts, ranks=[rec], systems=["jcr", "cas2025"])
+    for call in rt.calls:
+        assert "(2025) [imported list]" in call.instructions
+        assert "The author's institution evaluates venues by:" in call.instructions
+    record = result.verdict.record
+    assert record is not None
+    assert record.systems == ["jcr", "cas2025"]
+    assert [(r.system, r.origin) for r in record.ranks if r.origin == "import"] == [("cas2025", "import")]
+    assert len(record.judges) == 3 and all(j.level == VerdictLevel.MEETS for j in record.judges)
+    assert record.scope is not None and record.scope.fit == 4 and record.scope.verdict == "in_scope"
+    assert record.prompt_refs == result.prompt_refs
+    assert record.composite == result.composite
+
+
+async def test_verdict_carries_flags_notes_and_a_clipped_record(reg, prompts):
+    long = "x" * 5000
+    rt = scripted(scope(5), [review("meets", rationale=long, strengths=["s"] * 30)] * 3)
+    result = await run(rt, reg.get("neurips"), prompts=prompts, now=datetime(2027, 6, 1, tzinfo=UTC))
+    v = result.verdict
+    assert v.stale_fields == ["ai_policy"] and not v.low_confidence_only
+    assert "ai_policy_stale" in {n.code for n in v.notes}
+    assert all(n.severity != "blocking" for n in v.notes)
+    assert v.record is not None
+    judge = v.record.judges[0]
+    assert len(judge.rationale) <= 1500 and judge.rationale.endswith("…")
+    assert len(judge.strengths) == 10
+    # round-trips through JSON (the pipeline persists model_dump(mode="json"))
+    assert VenueVerdict.model_validate(v.model_dump(mode="json")) == v
+
+
+async def test_low_confidence_only_target_is_flagged(reg, prompts):
+    rt = scripted(scope(5), [review("meets")] * 3)
+    result = await run(rt, reg.get("tier/pku-core-engineering"), prompts=prompts)
+    assert result.verdict.low_confidence_only and result.verdict.confidence == Confidence.LOW
+
+
+async def test_out_of_scope_record_skips_review(reg, prompts):
+    rt = scripted(scope(0, "out_of_scope"), [])
+    result = await run(rt, reg.get("tier/ccf-a-ai-ml-conf"), prompts=prompts)
+    assert result.verdict.record is not None and result.verdict.record.review_skipped
+    assert result.verdict.record.judges == []
+
+
+def test_old_verdicts_without_record_still_load():
+    old = {"target_id": "venue/jcp", "level": "borderline", "confidence": "low"}
+    v = VenueVerdict.model_validate(old)
+    assert v.record is None and v.stale_fields == [] and v.notes == [] and not v.low_confidence_only
+
+
+async def test_record_lines_render_in_both_locales(reg, prompts):
+    from orange_core.venues.record_text import flag_lines, record_lines
+
+    rt = scripted(scope(4), [review("borderline", strengths=["clear"], weaknesses=["small data"])] * 3)
+    result = await run(
+        rt, reg.get("neurips"), prompts=prompts, now=datetime(2027, 6, 1, tzinfo=UTC), systems=["ccf"]
+    )
+    v = result.verdict
+    en = "\n".join(flag_lines(v, "en") + record_lines(v, "en"))
+    zh = "\n".join(flag_lines(v, "zh-CN") + record_lines(v, "zh-CN"))
+    assert "Data may be outdated: ai_policy" in en and "Judgment record" in en
+    assert "Scope check: 4/5 (in scope)" in en and "Strengths: clear" in en
+    assert "Evaluation basis: CCF" in en
+    assert "判断记录" in zh and "范围匹配：4/5（在范围内）" in zh
+    none = VenueVerdict.model_validate({"target_id": "venue/jcp", "level": "below"})
+    assert "made before Orange kept one" in "\n".join(record_lines(none, "en"))

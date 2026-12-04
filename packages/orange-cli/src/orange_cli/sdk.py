@@ -796,6 +796,37 @@ class OrangeClient:
         profile_id, weight_profile}], ...}``; profile names in ``locale``."""
         return self._get(f"/workspaces/{_seg(ws)}/venues", locale=locale)
 
+    def venue_lists(self, *, locale: str | None = None) -> dict[str, Any]:
+        """``GET /venues/imports`` → ``{items: [{key, system, label, edition, count, sources, licenses,
+        retrieved_at, attribution, attribution_text, unconfirmed, custom}]}``."""
+        return self._get("/venues/imports", locale=locale)
+
+    def import_venue_list(self, body: dict[str, Any], *, locale: str | None = None) -> dict[str, Any]:
+        """``POST /venues/imports`` (``{path | content_base64, system, edition, source, license,
+        venue_type, workspace}``) → ``{results, items}``. No read timeout: large exports take a moment."""
+        return self.request("POST", "/venues/imports", json_body=body, params={"locale": locale}, timeout=IMPORT_TIMEOUT)
+
+    def remove_venue_list(self, key: str, *, locale: str | None = None) -> dict[str, Any]:
+        """``DELETE /venues/imports/{key}`` → ``{removed}``."""
+        return self.request("DELETE", f"/venues/imports/{_seg(key)}", params={"locale": locale})
+
+    def venue_ranks(self, query: str, *, systems: str | None = None, locale: str | None = None) -> dict[str, Any]:
+        """``GET /venues/ranks`` → ``{items: [...], attributions: [...]}``."""
+        return self._get("/venues/ranks", q=query, systems=systems, locale=locale)
+
+    def download_venue_list(
+        self, which: str, *, workspace: str | None = None, locale: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /venues/downloads/{ccf|doaj}`` → ``{results, items, report?}``. No read timeout."""
+        body = {"workspace": workspace} if workspace else {}
+        return self.request(
+            "POST", f"/venues/downloads/{_seg(which)}", json_body=body, params={"locale": locale}, timeout=IMPORT_TIMEOUT
+        )
+
+    def venue_facts(self, query: str, *, workspace: str | None = None, locale: str | None = None) -> dict[str, Any]:
+        """``GET /venues/facts`` → ``{facts, imported_ranks, doaj, attributions}``."""
+        return self._get("/venues/facts", q=query, workspace=workspace, locale=locale)
+
     def budget(self, ws: str, by: str | None = None) -> dict[str, Any]:
         """``{currency, limit, spent, by_role, by_stage, by_point, ...}``; ``by`` asks for one breakdown."""
         return self._get(f"/workspaces/{_seg(ws)}/budget", by=by)

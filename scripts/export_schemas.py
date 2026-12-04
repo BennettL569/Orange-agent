@@ -1,6 +1,6 @@
 """Export Orange's own file-format JSON Schemas into ``schemas/`` (plan §5.19).
 
-    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers}/*.schema.json
+    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers,venues}/*.schema.json
     uv run python scripts/export_schemas.py --check    # exit 1 if a file is out of date
 
 The schemas are generated from the Pydantic models that read and write the files, so they cannot
@@ -22,6 +22,9 @@ drift from the code (``packages/orange-core/tests/compute/test_schemas.py`` runs
 * ``schemas/papers/methods-review.schema.json``, ``citation-review.schema.json``, ``section-revision.schema.json``
   — the strict JSON the reviewers and the reviser return (``MethodsReviewDraft``, ``CitationReviewDraft``,
   ``SectionRevision``)
+* ``schemas/venues/profile.schema.json``          — a venue / tier profile YAML file
+  (``content/kb-venues/**``, ``~/.orange/venues/*.yaml``, ``<ws>/.orange/venues/*.yaml``;
+  :class:`orange_core.venues.schema.VenueProfile`, ``docs/dev/VENUES.md``)
 
 ``$id`` URIs use the placeholder host ``orange.local`` (identifiers, not URLs that resolve), like
 ``schemas/third_party/``.
@@ -54,6 +57,7 @@ def _targets() -> list[tuple[str, Any, str, str]]:
         ReviewRound,
         SectionRevision,
     )
+    from orange_core.venues.schema import VENUE_PROFILE_SCHEMA_VERSION, VenueProfile
 
     return [
         ("compute/run.schema.json", RunRecord, "Orange run.json", f"schema_version {RUN_RECORD_VERSION}"),
@@ -113,6 +117,13 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             SectionRevision,
             "Orange section revision after a review round (strict JSON, prompt section_writer.revise)",
             "prompt version 1",
+        ),
+        (
+            "venues/profile.schema.json",
+            VenueProfile,
+            "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, "
+            "<ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
+            f"schema_version {VENUE_PROFILE_SCHEMA_VERSION}",
         ),
     ]
 

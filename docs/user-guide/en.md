@@ -367,6 +367,67 @@ orange venue target remove tier/sci-q2-ml-datasci-journal
 Save rule: a point is kept when it reaches `venues.save_threshold` on **any** target (default
 `borderline`). Otherwise its status is "below the bar", with a list of gaps for every target.
 
+### 5.1 Evaluation basis and ranking lists
+
+Your institution probably judges papers by one or two systems (CCF, JCR, the CAS ranking, SJR, a
+university list …). Make them the **evaluation basis** of the project: their ranks are listed first
+and shown to the simulated reviewers, and tiers are only ever compared within one system.
+
+```sh
+orange config set venues.systems '["ccf", "jcr"]'     # or Settings → Target venues → Evaluation basis
+```
+
+Orange ships tier profiles but not the licensed lists. **Import** the lists you have access to (a
+JCR, CAS, SJR or Scopus export, or your university's own list) as CSV:
+
+```sh
+orange venue import jcr2025.csv --system jcr --edition "JCR 2025"
+orange venue import school-list.csv                   # columns name, issn, system, tier, edition
+orange venue data                                     # the lists on this computer
+orange venue data remove jcr-jcr-2025
+orange venue rank 0021-9991                           # look a venue up by ISSN, name or short name (offline)
+```
+
+Recognised columns: `name`, `issn`, `eissn`, `abbr`, `system`, `tier`, `edition`, `source` (Chinese
+headers and the JCR export layout too); UTF-8 or GBK. A file without an edition column needs
+`--edition`. JCR editions are often labelled by data year (the release of June 2026 holds 2025
+data): Orange warns you so that you name the edition the way your institution does. The lists stay
+in `~/.orange/venues/imports`; licensed lists are for your own use and Orange never uploads or shares
+them. In the web board the same is in **Settings → Ranking lists** (upload, remove).
+
+**Open lists** are downloaded only when you ask for it, and each command names the hosts it
+contacts. Nothing about your project is sent.
+
+```sh
+orange venue download ccf      # official CCF list (www.ccf.org.cn), ISSNs from api.openalex.org, ccfddl.com
+orange venue download doaj     # DOAJ journal list (doaj.org, about 25 MB; CC BY-SA 4.0)
+orange init my-project --download-ccf                 # the same CCF download, as an init step
+orange venue facts "Journal of Computational Physics" # OpenAlex facts (CC0): publisher, OA, APC, h-index
+```
+
+The CCF download reads the official PDF (its SHA-256 is checked against the tested version) and
+reports how many entries matched the open data, which tiers differ and which entries the official
+list does not confirm. A project whose `literature.external_search` is `off`, and demo mode, refuse
+downloads; `venue facts` then answers from the cache only. Data from these sources is shown with its
+attribution (DOAJ CC BY-SA 4.0, ccf-deadlines MIT, OpenAlex CC0).
+
+**Marks on venues and verdicts.** Profile data has expiry dates (acceptance rates, review criteria,
+AI-use policy …). `orange venue list`/`show`, `orange point show` and the web board mark it, and
+`orange doctor` counts the profiles with outdated data:
+
+- `⚠` data may be outdated (the expired fields are named);
+- `≈` low-confidence estimate: the target has no public review data to calibrate against (non-CS
+  and Chinese-language venues), so the verdict is an estimate;
+
+Built-in profiles are checked against their SHA-256 (`content/kb-venues/SHA256SUMS.json`) when they
+load: a modified file is not used, and `orange doctor` names it (reinstall Orange; your own profiles
+belong in `~/.orange/venues/`).
+
+Every venue verdict keeps a **judgment record**: the scope check, each simulated reviewer's verdict
+with strengths, weaknesses and what is missing, why a level was capped, the weighted composite (a
+score, never a probability), the ranks the reviewers saw and the evaluation basis. It is in
+`venue-fit.md`, `orange point show --json` and the venue-fit matrix of the web board.
+
 ## 6. The research direction
 
 ```sh
@@ -638,6 +699,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
+| `venues.systems` | the evaluation basis: rating systems your institution uses (JSON list, e.g. `["ccf", "jcr"]`, see 5.1) |
 | `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services. With `full` the novelty check also sends OpenAlex the card's title, problem and method for a semantic search |
 | `literature.query_expansion` | `true` (default) / `false`: let `literature_scout` suggest search keywords for the points you add |
 | `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |

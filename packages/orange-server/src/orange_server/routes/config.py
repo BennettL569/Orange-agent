@@ -50,6 +50,34 @@ def _check_new_targets(ow: Any, patch: dict[str, Any]) -> None:
             )
 
 
+def _check_systems(patch: dict[str, Any]) -> None:
+    """Canonicalise ``venues.systems`` in ``patch`` (``cas`` → ``cas2025``, ``scimago`` → ``sjr``) and
+    refuse ids that are neither registered nor found in an imported ranking list (422
+    ``venues.unknown_system``)."""
+    from orange_core.venues.errors import UnknownBasisSystem
+    from orange_core.venues.importers import list_imports
+    from orange_core.venues.systems import canonical_system_id, is_known_system
+
+    venues = patch.get("venues")
+    systems = venues.get("systems") if isinstance(venues, dict) else None
+    if systems is None:
+        return
+    if not isinstance(systems, list) or not all(isinstance(s, str) for s in systems):
+        raise ValidationFailed("venues.systems must be a list of system ids", details={"field": "venues.systems"})
+    imported = {summary.system for summary in list_imports()}
+    out: list[str] = []
+    for i, raw in enumerate(systems):
+        sid = canonical_system_id(raw.strip())
+        if not (is_known_system(sid) or sid in imported):
+            raise UnknownBasisSystem(
+                f"unknown evaluation system {raw!r}",
+                details={"system": raw, "field": f"venues.systems.{i}", "imported": sorted(imported)},
+            )
+        if sid not in out:
+            out.append(sid)
+    venues["systems"] = out
+
+
 def config_json(ow: Any) -> dict[str, Any]:
     return ow.workspace.config.model_dump(mode="json")
 
@@ -86,6 +114,7 @@ def patch_project_config(
             "project.workspace_id cannot be changed", details={"key": "project.workspace_id"}
         )
     _check_new_targets(ow, patch)
+    _check_systems(patch)
     with ow.workspace.transaction():
         new_config = patch_config(ow.workspace.config, patch)
         events = ow.workspace.save_config(new_config, actor=actor)

@@ -48,5 +48,9 @@
   "errors.doctor.orphaned_jobs": "有 {count} 个孤儿作业需要处理（{ids}）：恢复或取消。",
   "errors.doctor.storage_unsafe": "此工作空间位于同步盘或网络文件系统上，文件可能被损坏。请把它移到本地磁盘。",
   "errors.workspace.path_not_absolute": "文件夹路径必须是绝对路径，例如 /Users/me/research/x 或 ~/research/x。",
-  "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。"
+  "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。",
+  "errors.doctor.venue_profiles_modified": "{count} 个内置期刊/会议画像文件与发布时的校验和不一致，未被加载：{files}。请重新安装 Orange；自己的修改请放在 ~/.orange/venues/ 中。",
+  "errors.doctor.venue_profiles_unverified": "缺少内置期刊/会议画像的校验和清单，画像未经校验即被加载。请重新安装 Orange。",
+  "errors.doctor.venue_profiles_invalid": "有 {count} 个你自己的期刊/会议画像文件无法读取，已跳过：{files}",
+  "errors.doctor.venue_profiles_broken": "无法加载内置期刊/会议画像（{error}）。请重新安装 Orange。"
 }

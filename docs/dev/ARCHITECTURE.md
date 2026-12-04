@@ -37,6 +37,10 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   The web UI has a **Papers** page and a paper page over these routes (start a paper from points,
   outline confirm / edit, sections, build and log, checks, proposed references, AI use, self-check
   rounds, the submittable checklist, the timeline; `docs/dev/WRITING.md` part 4).
+* Venue data (`docs/dev/VENUES.md`): profile format version and JSON Schema, SHA-256 integrity of the
+  built-in profiles, expiry listing in CI, the evaluation basis and the systems registry (incl. SJR,
+  Scopus, CSSCI), ranking lists the user imports (CSV) or downloads on request (official CCF list,
+  DOAJ, OpenAlex facts), and the judgment record of every venue verdict.
 * M0 P1-4 tooling: the cost baseline report (`orange budget report`, `scripts/cost_baseline.py`,
   `docs/dev/COST-BASELINE.md`), with literature requests counted per job and point
   (`budget.literature_used`).
@@ -257,7 +261,11 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
-| GET `/workspaces/{ws}/venues` | available profiles + configured targets |
+| GET `/workspaces/{ws}/venues` | available profiles (with `stale_fields`, `low_confidence_only`, `verified`, `imported_ranks`) + configured targets, the evaluation basis `systems` (canonical ids) and `available_systems` (`docs/dev/VENUES.md`) |
+| GET/POST `/venues/imports`, DELETE `/venues/imports/{key}` | ranking lists in `~/.orange/venues/imports`: list / import a CSV `{path \| content_base64, filename?, system?, edition?, source?, license?, venue_type?, workspace?}` (no edition column and no `edition` → 422 `venues.import_failed`, `details.hint = edition`) / remove (unknown key → 404 `venues.import_not_found`) |
+| GET `/venues/ranks?q=&systems=` | offline lookup in the imported lists by ISSN, name or short name, with attribution lines |
+| POST `/venues/downloads/{ccf,doaj}` | explicit download of an open list `{workspace?}` (official CCF PDF + OpenAlex + ccf-deadlines / DOAJ CSV); demo mode or `external_search = off` → 409 `venues.offline`; network or format failure → 502 `venues.download_failed` |
+| GET `/venues/facts?q=&workspace=` | OpenAlex facts of a venue (only the name / ISSN is sent; cache only when the project's literature access is off), its imported ranks and DOAJ entry |
 | GET `/workspaces/{ws}/budget`, POST `…/budget/raise` | budget + ledger summary / add budget (project or one job); a scope without a limit → 409 `budget.no_limit`, a finished job → 409 `budget.job_finished` |
 | GET `/workspaces/{ws}/budget/report?job=&since=` | cost baseline (M0 P1-4): P50 / P90 of tokens, cost and literature requests (per service) per point, per point all in, per verification and per stage; median verification cost vs `[budget] verify_cost_target` (`docs/dev/COST-BASELINE.md`) |
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |

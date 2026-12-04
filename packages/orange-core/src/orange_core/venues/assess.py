@@ -29,6 +29,15 @@ low. Every verdict is capped at the profile's ``default_confidence`` (only the M
 allow ``medium``); non-CS profiles and Chinese-language journals are always ``low`` (§5.4 item 5);
 stale profile data caps at ``medium``.
 
+Ranks and evaluation basis (plan D9): ``ranks`` (imported rank records of the target, see
+:func:`orange_core.venues.ranks.ranks_for_profile`) and ``systems`` (the project's ``[venues] systems``)
+are added to the tier note both prompts show; without them the prompts are unchanged.
+
+Judgment record (§5.4 item 3): the verdict carries ``record`` (:class:`~orange_core.shared_types.
+JudgmentRecord`: scope check, every judge with its reasons, caps, threshold gaps, composite, prompt
+versions, the ranks and basis), ``stale_fields``, ``low_confidence_only`` and the non-blocking
+feasibility ``notes``, so the interface can say "data may be outdated" and "low-confidence estimate".
+
 Untrusted text: everything the LLM writes (rationales, concerns, missing items, comments) passes
 :func:`scrub_probabilities` before it is stored, and point fields are fenced in ``<research_point>``
 with the fence tags neutralised inside them.
@@ -63,8 +72,15 @@ from orange_core.shared_types import (
     Confidence,
     Dimension,
     EvidenceType,
+    JudgmentRecord,
     VenueVerdict,
+    VerdictCriterion,
+    VerdictGap,
+    VerdictJudge,
     VerdictLevel,
+    VerdictNote,
+    VerdictRank,
+    VerdictScope,
 )
 from orange_core.venues.errors import VenueAssessmentFailed
 from orange_core.venues.schema import (
@@ -115,6 +131,10 @@ STAGE = "venue_assess"
 SCOPE_PROMPT_ID = "venue_assessor.scope_match"
 REVIEW_PROMPT_ID = "venue_assessor.simulated_review"
 MAX_GAPS = 12
+# judgment-record clipping: events and point records stay small
+RECORD_TEXT_CHARS = 1500
+RECORD_ITEM_CHARS = 400
+RECORD_ITEMS = 10
 
 #: Reviewer stances, one per judge (cycled). Different wording per judge reduces shared prompt bias.
 REVIEWER_STANCES: tuple[str, ...] = (
@@ -818,18 +838,119 @@ def _models_for(router_fn: RouterFn, role: str) -> list[ModelRef]:
     return models
 
 
-def _tier_note(profile: VenueProfile) -> str:
+def _rank_label(system: str, tier: str, edition: str | None) -> str:
     from orange_core.venues.systems import system_label
 
-    ranks = (
-        ", ".join(f"{system_label(s, 'en')}: {r.tier}" for s, r in profile.systems.items()) or "none recorded"
-    )
+    return f"{system_label(system, 'en')}: {tier}" + (f" ({edition})" if edition else "")
+
+
+def _tier_note(profile: VenueProfile, ranks: Sequence[Any] = (), systems: Sequence[str] = ()) -> str:
+    """The "ranks" sentence of both prompts. ``ranks``: imported rank records of the target (added
+    after the profile's own, marked "imported list"); ``systems``: the project's evaluation basis.
+    With neither, the text is exactly what it was before ranks could be imported."""
+    from orange_core.venues.systems import system_label
+
+    own = [f"{system_label(s, 'en')}: {r.tier}" for s, r in profile.systems.items()]
+    seen = {(s, r.tier) for s, r in profile.systems.items()}
+    extra = []
+    for rec in ranks:
+        if (rec.system, rec.tier) in seen:
+            continue
+        seen.add((rec.system, rec.tier))
+        extra.append(f"{_rank_label(rec.system, rec.tier, rec.edition)} [imported list]")
+    ranks_text = ", ".join([*own, *extra]) or "none recorded"
     if profile.kind == ProfileKind.TIER:
-        return (
+        note = (
             "This is a tier-class profile (an Orange-authored empirical profile, not an official standard) "
-            f"describing a class of venues. Ranks: {ranks}."
+            f"describing a class of venues. Ranks: {ranks_text}."
         )
-    return f"This is a specific venue. Ranks: {ranks}."
+    else:
+        note = f"This is a specific venue. Ranks: {ranks_text}."
+    if systems:
+        basis = ", ".join(system_label(s, "en") for s in systems)
+        note += f" The author's institution evaluates venues by: {basis}."
+    return note
+
+
+def _clip(text: str | None, limit: int = RECORD_TEXT_CHARS) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _clip_items(items: Sequence[str]) -> list[str]:
+    return [_clip(x, RECORD_ITEM_CHARS) for x in list(items)[:RECORD_ITEMS]]
+
+
+def _judgment_record(
+    *,
+    scope: ScopeMatchOutput,
+    similarity: float | None,
+    reviews: Sequence[JudgeReview],
+    caps: Sequence[str],
+    gap_items: Sequence[ThresholdGap],
+    composite: float | None,
+    prompt_refs: Sequence[str],
+    review_skipped: bool,
+    profile: VenueProfile,
+    ranks: Sequence[Any],
+    systems: Sequence[str],
+) -> JudgmentRecord:
+    judges = []
+    for r in reviews:
+        out = r.output
+        judges.append(
+            VerdictJudge(
+                model=r.model,
+                stance=r.stance,
+                prompt_ref=r.prompt_ref,
+                level=VerdictLevel(out.level.value) if out is not None else None,
+                rationale=_clip(out.rationale) if out is not None else "",
+                strengths=_clip_items(out.strengths) if out is not None else [],
+                weaknesses=_clip_items(out.weaknesses) if out is not None else [],
+                missing=_clip_items(out.missing) if out is not None else [],
+                criteria=[
+                    VerdictCriterion(criterion_id=c.criterion_id, score=c.score, comment=_clip(c.comment, RECORD_ITEM_CHARS))
+                    for c in (out.criteria if out is not None else [])[:20]
+                ],
+                error=_clip(r.error, RECORD_ITEM_CHARS) if r.error else None,
+                trace_id=r.trace_id,
+            )
+        )
+    own = [
+        VerdictRank(system=s, tier=rk.tier, edition=rk.edition, source=rk.source, origin="profile")
+        for s, rk in profile.systems.items()
+    ]
+    imported = [
+        VerdictRank(system=r.system, tier=r.tier, edition=r.edition, source=r.source or None, origin="import")
+        for r in ranks
+    ]
+    return JudgmentRecord(
+        scope=VerdictScope(
+            fit=scope.fit,
+            verdict=scope.verdict.value,
+            matched_topics=_clip_items(scope.matched_topics),
+            concerns=_clip_items(scope.concerns),
+            rationale=_clip(scope.rationale),
+            similarity=similarity,
+        ),
+        judges=judges,
+        caps=list(caps),
+        threshold_gaps=[
+            VerdictGap(
+                code=g.code.value,
+                dimension=g.dimension.value if g.dimension is not None else None,
+                required=g.required,
+                actual=g.actual,
+                severity=g.severity,
+            )
+            for g in gap_items
+        ],
+        composite=composite,
+        prompt_refs=list(prompt_refs),
+        review_skipped=review_skipped,
+        ranks=[*own, *imported],
+        systems=list(systems),
+    )
 
 
 def _criteria_text(profile: VenueProfile) -> str:
@@ -957,6 +1078,8 @@ async def assess_point_detailed(
     paper_language: str | None = None,
     article_type: str | None = None,
     now: datetime | None = None,
+    ranks: Sequence[Any] | None = None,
+    systems: Sequence[str] | None = None,
 ) -> VenueAssessment:
     """Run the §5.4 judgment flow and return the full record (see module docstring for the rules).
 
@@ -965,6 +1088,8 @@ async def assess_point_detailed(
     papers, computed by the caller; it is shown to the scope judge and averaged into ``scope_match``
     (NaN / infinite values are ignored).
     ``paper_language`` / ``article_type`` override the point's own values for the feasibility check.
+    ``ranks``: imported rank records of the target (:func:`~orange_core.venues.ranks.ranks_for_profile`);
+    ``systems``: the project's evaluation basis. Both are shown to the judges and kept in the record.
     Budget errors and other non-runtime exceptions propagate; a failing judge is recorded and skipped;
     if the scope check or every judge fails, :class:`VenueAssessmentFailed` is raised.
     """
@@ -981,6 +1106,9 @@ async def assess_point_detailed(
     usage = Usage()
     prompt_refs: list[str] = []
     caps: list[str] = []
+    rank_list = list(ranks or [])
+    basis = list(systems or [])
+    tier_note = _tier_note(profile, rank_list, basis)
 
     # 1. deterministic parts first (they are also shown to the judges)
     gap_items = threshold_gap_items(
@@ -1008,7 +1136,7 @@ async def assess_point_detailed(
         SCOPE_PROMPT_ID,
         venue_name=profile.name.en,
         venue_type=profile.venue_type.value,
-        tier_note=_tier_note(profile),
+        tier_note=tier_note,
         scope_summary=profile.scope.summary.en,
         scope_topics=", ".join(profile.scope.topics) or "not listed",
         scope_url=profile.scope.url or "not available",
@@ -1072,7 +1200,7 @@ async def assess_point_detailed(
                 REVIEW_PROMPT_ID,
                 venue_name=profile.name.en,
                 venue_type=profile.venue_type.value,
-                tier_note=_tier_note(profile),
+                tier_note=tier_note,
                 scope_summary=profile.scope.summary.en,
                 review_criteria=criteria_text,
                 evidence_bar=bar_text,
@@ -1183,6 +1311,26 @@ async def assess_point_detailed(
         judges=judge_models,
         assessed_at=when,
         rubric_version=rubric_version,
+        stale_fields=stale,
+        low_confidence_only=profile.low_confidence_only,
+        notes=[
+            VerdictNote(code=f.code, severity=f.severity, message=f.message, params=f.params)
+            for f in feasibility
+            if f.severity != "blocking"
+        ],
+        record=_judgment_record(
+            scope=scope,
+            similarity=scope_similarity,
+            reviews=reviews,
+            caps=caps,
+            gap_items=gap_items,
+            composite=composite,
+            prompt_refs=prompt_refs,
+            review_skipped=out_of_scope,
+            profile=profile,
+            ranks=rank_list,
+            systems=basis,
+        ),
     )
     return VenueAssessment(
         verdict=verdict,

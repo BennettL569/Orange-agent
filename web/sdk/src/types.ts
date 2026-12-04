@@ -189,6 +189,80 @@ export interface VenueFit {
   judges?: string[];
   assessed_at?: Timestamp | null;
   rubric_version?: string | null;
+  /** Profile fields whose data had expired when the verdict was made (plan §5.21: "data may be outdated"). */
+  stale_fields?: string[];
+  /** The target can never be calibrated (non-CS or Chinese-language venue, §5.4 item 5): a low-confidence estimate. */
+  low_confidence_only?: boolean;
+  /** Non-blocking format / policy findings (blocking ones are in `gaps`). */
+  notes?: VerdictNote[];
+  /** How the verdict was reached (§5.4 item 3); `null` for verdicts made before it was kept. */
+  record?: JudgmentRecord | null;
+}
+
+/** A non-blocking finding of the format / policy check (`venues.feasibility.<code>` words it in any language). */
+export interface VerdictNote {
+  code: string;
+  severity: 'blocking' | 'warning' | 'info';
+  /** In the language of the assessment. */
+  message: string;
+  params?: Record<string, string | number | boolean | null>;
+}
+
+/** One simulated reviewer of a venue assessment. */
+export interface VerdictJudge {
+  model: string;
+  /** Index of the reviewer stance (0-based). */
+  stance: number;
+  prompt_ref?: string | null;
+  /** `null` when the judge dropped out (`error`). */
+  level?: VenueLevel | null;
+  rationale?: string;
+  strengths?: string[];
+  weaknesses?: string[];
+  missing?: string[];
+  criteria?: { criterion_id: string; score: number; comment?: string }[];
+  error?: string | null;
+  trace_id?: string | null;
+}
+
+/** A rank shown to the judges: from the profile or from a list the user imported. */
+export interface VerdictRank {
+  system: string;
+  tier: string;
+  edition?: string | null;
+  source?: string | null;
+  origin: 'profile' | 'import';
+}
+
+/** Core `JudgmentRecord` (orange_core/shared_types.py). Texts are clipped; nothing here is a probability. */
+export interface JudgmentRecord {
+  /** Scope check: `fit` is an ordinal 0–5 rating. */
+  scope?: {
+    fit: number;
+    verdict: string;
+    matched_topics?: string[];
+    concerns?: string[];
+    rationale?: string;
+    similarity?: number | null;
+  } | null;
+  judges: VerdictJudge[];
+  /** Deterministic caps: threshold_major | threshold_minor | feasibility_blocking | partial_scope. */
+  caps: string[];
+  threshold_gaps?: {
+    code: string;
+    dimension?: string | null;
+    required?: number | null;
+    actual?: number | null;
+    severity: 'minor' | 'major';
+  }[];
+  /** 0–100 weighted composite of the point's scores for this target (a score, not a probability). */
+  composite?: number | null;
+  prompt_refs: string[];
+  /** Out of scope: no simulated review was run. */
+  review_skipped?: boolean;
+  ranks: VerdictRank[];
+  /** The project's evaluation basis (`[venues] systems`) at assessment time. */
+  systems: string[];
 }
 
 /** Core `PointFlags`; `needs_input` is derived server-side from `open_blocking_questions`. */
@@ -560,8 +634,56 @@ export interface VenueProfile {
   venue_type?: string | null;
   discipline?: string | null;
   profile_version?: string | null;
+  /** Format version of the profile file (schemas/venues/profile.schema.json). */
+  schema_version?: number | null;
+  default_confidence?: Confidence | null;
+  /** No public review data to calibrate against (non-CS / Chinese-language): verdicts are low-confidence estimates. */
+  low_confidence_only?: boolean;
+  /** Fields whose data has expired (plan §5.21): show "data may be outdated". */
+  stale_fields?: string[];
+  /** Built-in file matched its SHA-256 (`false`: modified; `null`: not checked, e.g. a user profile). */
+  verified?: boolean | null;
   /** `builtin` / `user` / `project` profile layer. */
   layer?: string | null;
+  /** Ranks from the lists the user imported (evaluation-basis systems first). */
+  imported_ranks?: ImportedRank[];
+}
+
+/** One entry of an imported / downloaded ranking list (`~/.orange/venues/imports`). */
+export interface ImportedRank {
+  name: string;
+  issn?: string | null;
+  eissn?: string | null;
+  abbr?: string | null;
+  system: string;
+  tier: string;
+  edition: string;
+  source: string;
+  license?: string | null;
+  retrieved_at?: string | null;
+  venue_type?: 'journal' | 'conference' | null;
+  /** The system is part of the project's evaluation basis. */
+  in_basis?: boolean;
+  /** `doaj` / `ccfddl` / `openalex` / `ccf_official`: show `venues.attribution.<key>` with the data. */
+  attribution?: string | null;
+  /** A CCF entry the official list does not confirm. */
+  unconfirmed?: boolean;
+}
+
+/** An evaluation system (registry entry, or a custom system found in imported lists). */
+export interface EvaluationSystemInfo {
+  id: string;
+  /** Localized label. */
+  label: string;
+  kind?: 'ranked' | 'membership' | null;
+  tiers: string[];
+  data?: string | null;
+  license?: string | null;
+  cs_only?: boolean;
+  /** Number of imported entries of this system. */
+  imported?: number;
+  /** Not in the registry (its tiers cannot be ordered). */
+  custom?: boolean;
 }
 
 export const TARGET_PRIORITIES = ['primary', 'secondary', 'fallback'] as const;
@@ -576,11 +698,146 @@ export interface VenueTarget {
 export interface VenuesResponse {
   profiles: VenueProfile[];
   /** Configured targets in priority order; `profile_id` is `null` when the id resolves to no profile. */
-  targets: (VenueTarget & { profile_id?: string | null; weight_profile?: string | null })[];
+  targets: (VenueTarget & {
+    profile_id?: string | null;
+    weight_profile?: string | null;
+    stale_fields?: string[];
+    low_confidence_only?: boolean;
+  })[];
+  /** The evaluation basis (`[venues] systems`). */
   systems?: string[];
+  /** Systems that can be chosen as the evaluation basis. */
+  available_systems?: EvaluationSystemInfo[];
   save_threshold?: 'borderline' | 'meets';
   /** Profiles that failed to load (shown, never fatal). */
   problems?: unknown[];
+}
+
+/** One imported / downloaded ranking list (`GET /venues/imports`). */
+export interface RankList {
+  /** `<system>-<edition-slug>`: the id used to remove it. */
+  key: string;
+  system: string;
+  /** Localized system label (the id for custom systems). */
+  label: string;
+  edition: string;
+  count: number;
+  sources: string[];
+  licenses: string[];
+  retrieved_at?: Timestamp | null;
+  attribution?: string | null;
+  /** Localized attribution line (DOAJ CC BY-SA 4.0, ccf-deadlines MIT, …). */
+  attribution_text?: string | null;
+  /** Entries not confirmed by the official list (CCF). */
+  unconfirmed?: number;
+  custom?: boolean;
+}
+
+/** A non-fatal import finding (`message` localized for `?locale=`). */
+export interface RankImportWarning {
+  code: string;
+  row?: number | null;
+  message: string;
+}
+
+/** What one import / download wrote for one `(system, edition)` list. */
+export interface RankImportResult {
+  system: string;
+  edition: string;
+  count: number;
+  total: number;
+  replaced?: number;
+  skipped?: number;
+  sources?: string[];
+  license?: string | null;
+  retrieved_at?: Timestamp | null;
+  warnings: RankImportWarning[];
+}
+
+/** `POST /venues/imports`: exactly one of `path` (on the server's machine) and `content_base64`. */
+export interface ImportRankListRequest {
+  path?: string;
+  content_base64?: string;
+  filename?: string;
+  system?: string;
+  edition?: string;
+  source?: string;
+  license?: string;
+  venue_type?: 'journal' | 'conference';
+  /** Record `venue.imported` in this workspace. */
+  workspace?: WorkspaceId;
+}
+
+export interface RankImportResponse {
+  results: RankImportResult[];
+  /** The lists after the change. */
+  items: RankList[];
+}
+
+/** Summary of the official CCF step of `POST /venues/downloads/ccf`. */
+export interface CcfReport {
+  edition: string;
+  /** The official PDF was used. */
+  official: boolean;
+  pdf_url?: string | null;
+  pdf_sha256?: string | null;
+  checksum_matches_pinned?: boolean | null;
+  /** Official entries per `<kind>-<tier>`. */
+  counts: Record<string, number>;
+  matched: number;
+  official_only?: number;
+  tier_conflicts: { name: string; abbr?: string | null; official_tier: string; other_tier: string; other_source: string }[];
+  unconfirmed: string[];
+  official_error?: string | null;
+  hosts: string[];
+}
+
+export interface RankDownloadResponse extends RankImportResponse {
+  report?: CcfReport;
+  attribution_text?: string | null;
+}
+
+/** `GET /venues/ranks?q=` (offline lookup in the local lists). */
+export interface RankLookupResponse {
+  items: ImportedRank[];
+  /** Localized attribution lines for the sources shown. */
+  attributions: string[];
+}
+
+/** OpenAlex facts of a venue (`GET /venues/facts`; CC0). */
+export interface VenueFacts {
+  openalex_id: string;
+  display_name: string;
+  issn_l?: string | null;
+  issns: string[];
+  publisher?: string | null;
+  type?: string | null;
+  is_oa?: boolean | null;
+  is_in_doaj?: boolean | null;
+  apc_usd?: number | null;
+  works_count?: number | null;
+  cited_by_count?: number | null;
+  h_index?: number | null;
+  homepage_url?: string | null;
+  topics: string[];
+  retrieved_at?: Timestamp | null;
+  license?: string;
+  source_url?: string | null;
+}
+
+export interface VenueFactsResponse {
+  facts: VenueFacts | null;
+  imported_ranks: ImportedRank[];
+  /** The DOAJ entry (when a DOAJ list was downloaded and has the venue). */
+  doaj: {
+    doaj_url?: string | null;
+    apc?: boolean | null;
+    apc_amount?: string | null;
+    journal_license?: string | null;
+    languages?: string[];
+    edition?: string;
+  } | null;
+  attributions: string[];
 }
 
 // ---------------------------------------------------------------------------------------------

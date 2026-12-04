@@ -368,6 +368,45 @@ class OpenAlexSource:
         data = resp.json_body(self.name)
         return work_from_openalex(data, retrieved_at=resp.fetched_at) if isinstance(data, dict) else None
 
+    # --- venues (plan D9: OpenAlex source data, CC0) -------------------------------------------
+    async def venue_source(self, query: str) -> tuple[dict[str, Any] | None, HttpResponse | None]:
+        """The OpenAlex *source* (journal / conference) for an ISSN (``/sources/issn:<issn>``) or a name
+        (``/sources?search=<name>``, best match). Only the venue name or ISSN is sent. ``(None, resp)``
+        when nothing matches."""
+        from orange_core.venues.schema import normalize_issn
+
+        query = (query or "").strip()
+        if not query:
+            return None, None
+        issn = normalize_issn(query)
+        select = (
+            "id,display_name,issn_l,issn,type,host_organization_name,is_oa,is_in_doaj,apc_usd,"
+            "works_count,cited_by_count,summary_stats,homepage_url,topics"
+        )
+        if issn is not None:
+            resp = await self.http.request(
+                self.name,
+                f"{self.base_url}/sources/issn:{issn}",
+                params={"select": select},
+                headers=self._headers(),
+            )
+            if resp.status in (400, 404):
+                return None, resp
+            data = resp.json_body(self.name)
+            return (data if isinstance(data, dict) else None), resp
+        resp = await self.http.request(
+            self.name,
+            f"{self.base_url}/sources",
+            params={"search": query[:200], "per_page": 5, "select": select},
+            headers=self._headers(),
+        )
+        if resp.status in (400, 404):
+            return None, resp
+        data = resp.json_body(self.name)
+        results = data.get("results") if isinstance(data, dict) else None
+        first = next((r for r in results or [] if isinstance(r, dict)), None)
+        return first, resp
+
     # --- citation graph (identifiers only; plan §5.8: public ids may leave the machine) ----------
     async def references(self, scheme: KeyScheme, value: str) -> tuple[str | None, list[str]]:
         """``(OpenAlex id, ids of the works it cites)`` of one work — a free singleton lookup by DOI,

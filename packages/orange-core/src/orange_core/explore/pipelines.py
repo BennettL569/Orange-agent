@@ -885,7 +885,7 @@ def _routed(s: ExploreServices, role: str) -> bool:
 
 def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
     """Settings every pipeline reads at its start (step ``*:settings``): depth, locale, currency,
-    venue targets, save threshold, the MVE ``constraints`` text, and ``query_expansion`` (``[literature]
+    venue targets, save threshold, the evaluation basis (``[venues] systems``), the MVE ``constraints`` text, and ``query_expansion`` (``[literature]
     query_expansion`` and a routed ``literature_scout``: a quick verification of a point without search
     queries asks that model for some first, step ``<tag>:terms``). Runs recorded before a key existed
     replay their recorded settings, so a new key never changes the step sequence of an older run."""
@@ -898,6 +898,7 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
         "currency": cfg.budget.currency,
         "targets": [{"id": t.id, "priority": t.priority} for t in cfg.venues.targets],
         "save_threshold": cfg.venues.save_threshold,
+        "systems": list(cfg.venues.systems),
         "constraints": (
             f"Minimal verification experiment limits: at most {cfg.mve.wall_clock_hours:g} h wall-clock, "
             f"{cfg.mve.gpu_hours:g} GPU-hours (CPU only if no GPU), {cfg.mve.llm_cost_per_point:g} "
@@ -1298,13 +1299,22 @@ def _abort_verification(s: ExploreServices, pid: str, reason: str, idem: str) ->
 
 
 async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str, Any]:
+    """One target's assessment (a durable step: the verdict, with its judgment record, is recorded).
+    The target's imported ranks (``~/.orange/venues/imports``) and the project's evaluation basis are
+    shown to the judges and kept in ``verdict.record``."""
     from orange_core.venues.assess import assess_point
     from orange_core.venues.errors import VenueAssessmentFailed, VenueNotFound
+    from orange_core.venues.ranks import ranks_for_profile
 
     try:
         profile = s.venues.get(payload["target"])
     except VenueNotFound:
         return {"error": "venue.not_found"}
+    systems = [str(x) for x in payload.get("systems") or []]
+    try:
+        ranks = ranks_for_profile(profile)
+    except (OSError, ValueError):  # an unreadable imports folder never blocks an assessment
+        ranks = []
     runtime = _IdemRuntime(s.runtime, payload["idem"])
     extra = [ModelRef.parse(m) for m in payload.get("extra_models") or []]
 
@@ -1324,6 +1334,8 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
             locale=payload["locale"],
             attribution=attribution,
             prompts=s.prompts,
+            ranks=ranks,
+            systems=systems,
         )
     except BudgetExceeded:
         raise
@@ -2282,6 +2294,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                     "point_id": pid,
                     "idem": run.idem(name),
                     "extra_models": extra,
+                    "systems": list(st.get("systems") or []),  # absent in runs recorded before D9
                 },
             )
             if res.get("verdict"):

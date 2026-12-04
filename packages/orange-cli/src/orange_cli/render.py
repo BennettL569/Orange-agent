@@ -364,14 +364,39 @@ def _venue_table(point: Mapping[str, Any]) -> Table | None:
         target = s(fit.get("target_id"))
         gaps = _items(fit.get("gaps"))
         level = fit.get("level")
+        confidence = Text(confidence_label(fit.get("confidence")))
+        if fit.get("low_confidence_only"):
+            confidence.append(" ≈", style="yellow")
+        if _items(fit.get("stale_fields")):
+            confidence.append(" ⚠", style="yellow")
         table.add_row(
             Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else ""),
             Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), "")),
             msg("venues.matrix.gaps", count=len(gaps)),
-            cell(confidence_label(fit.get("confidence"))),
+            confidence,
             fmt_num(fit.get("disagreement")),
         )
     return table
+
+
+def _venue_notes(point: Mapping[str, Any]) -> list[Text]:
+    """Footnotes of the venue matrix: ``≈`` low-confidence estimate (no public review data to
+    calibrate the target, plan §5.4 item 5) and ``⚠`` profile data that had expired when the verdict
+    was made (§5.21), with the fields."""
+    fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
+    lines: list[Text] = []
+    if any(f.get("low_confidence_only") for f in fits):
+        lines.append(Text("≈ " + msg("venues.confidence.low_estimate"), style="dim"))
+    for fit in fits:
+        stale = [str(x) for x in _items(fit.get("stale_fields")) if x]
+        if stale:
+            lines.append(
+                Text(
+                    f"⚠ {s(fit.get('target_id'))}: " + msg("venues.stale.fields", fields=", ".join(stale)),
+                    style="yellow",
+                )
+            )
+    return lines
 
 
 def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
@@ -384,6 +409,19 @@ def _gap_lines(point: Mapping[str, Any]) -> list[Text]:
             continue
         lines.append(Text(msg("cli.point.gaps_for", target=s(fit.get("target_id"))), style="bold"))
         lines.extend(Text(f"  • {gap}") for gap in gaps)
+    for fit in fits:
+        # stale-data notes are already the ⚠ footnote of the matrix
+        shown = {"profile_stale", "ai_policy_stale"} if _items(fit.get("stale_fields")) else set()
+        notes = [
+            n for n in _items(fit.get("notes")) if isinstance(n, dict) and n.get("code") and n["code"] not in shown
+        ]
+        if not notes:
+            continue
+        lines.append(Text(msg("cli.point.notes_for", target=s(fit.get("target_id"))), style="bold"))
+        for note in notes:
+            params = _dict(note.get("params"))
+            text = label(f"venues.feasibility.{note['code']}", s(note.get("message") or note["code"]), **params)
+            lines.append(Text(f"  · {text}", style="dim"))
     return lines
 
 
@@ -466,6 +504,7 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
     parts.append(Text(""))
     parts.append(Text(msg("cli.point.venues"), style="bold underline"))
     parts.append(venue if venue is not None else Text(msg("points.view.no_verdicts"), style="dim"))
+    parts.extend(_venue_notes(point))
     parts.extend(_gap_lines(point))
 
     closest = _closest_table(point)

@@ -22,8 +22,10 @@ import {
   type ResearchPoint,
   type Resources,
   type Rigor,
+  type JudgmentRecord,
   type VenueFit,
   type VenueLevel,
+  type VerdictNote,
   type EvidenceType,
 } from './types';
 
@@ -269,6 +271,10 @@ export function normalizePoint(input: unknown): ResearchPoint {
         profile_version: strOrNull(f.profile_version),
         assessed_at: strOrNull(f.assessed_at),
         rubric_version: strOrNull(f.rubric_version),
+        stale_fields: strings(f.stale_fields),
+        low_confidence_only: bool(f.low_confidence_only),
+        notes: normalizeNotes(f.notes),
+        record: normalizeRecord(f.record),
       })),
     primary_venue: strOrNull(raw.primary_venue),
     status: str(raw.status, 'candidate') as PointStatus,
@@ -285,6 +291,32 @@ export function normalizePoint(input: unknown): ResearchPoint {
     composite: num(raw.composite) ?? num(raw.primary_score),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+  };
+}
+
+function normalizeNotes(raw: unknown): VerdictNote[] {
+  return arr(raw)
+    .filter(isObj)
+    .filter((n) => typeof n.code === 'string' && n.code !== '')
+    .map((n) => ({
+      code: str(n.code),
+      severity: (n.severity === 'blocking' || n.severity === 'warning' ? n.severity : 'info') as VerdictNote['severity'],
+      message: str(n.message),
+      params: isObj(n.params) ? (n.params as VerdictNote['params']) : {},
+    }));
+}
+
+/** The judgment record of a verdict (older verdicts have none: `null`); lists always present. */
+function normalizeRecord(raw: unknown): JudgmentRecord | null {
+  if (!isObj(raw)) return null;
+  return {
+    ...(raw as unknown as JudgmentRecord),
+    judges: arr(raw.judges).filter(isObj) as unknown as JudgmentRecord['judges'],
+    caps: strings(raw.caps),
+    prompt_refs: strings(raw.prompt_refs),
+    ranks: arr(raw.ranks).filter(isObj) as unknown as JudgmentRecord['ranks'],
+    systems: strings(raw.systems),
+    scope: isObj(raw.scope) ? (raw.scope as unknown as JudgmentRecord['scope']) : null,
   };
 }
 

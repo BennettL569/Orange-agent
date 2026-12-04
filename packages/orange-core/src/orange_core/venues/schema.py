@@ -36,6 +36,7 @@ __all__ = [
     "CONFERENCE_EXPIRY_MONTHS",
     "CONFIDENCE_ORDER",
     "JOURNAL_EXPIRY_MONTHS",
+    "VENUE_PROFILE_SCHEMA_VERSION",
     "AcceptanceRate",
     "AiPolicy",
     "Apc",
@@ -58,11 +59,16 @@ __all__ = [
     "confidence_min",
     "expired_fields",
     "expiry_for",
+    "field_expiry_dates",
     "issn_checksum_ok",
     "normalize_article_type",
     "normalize_issn",
     "normalize_language",
 ]
+
+#: Format version of venue profile files (plan §5.19). A file written for a newer format is refused
+#: ("upgrade Orange") instead of being half-read; the JSON Schema is ``schemas/venues/profile.schema.json``.
+VENUE_PROFILE_SCHEMA_VERSION = 1
 
 CONFERENCE_EXPIRY_MONTHS = 12
 JOURNAL_EXPIRY_MONTHS = 24
@@ -250,6 +256,12 @@ class LocalizedText(_Model):
             return {"en": value}
         return value
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> dict[str, Any]:
+        # the exported JSON Schema must accept what the YAML may hold: a plain string means ``en``
+        schema = handler.resolve_ref_schema(handler(core_schema))
+        return {"anyOf": [{"type": "string", "minLength": 1}, dict(schema)], "title": "LocalizedText"}
+
     def get(self, locale: str | None = None) -> str:
         """Text for ``locale`` (``zh*`` → ``zh`` if present, else English)."""
         if locale and locale.lower().startswith("zh") and self.zh:
@@ -387,6 +399,8 @@ class VenueProfile(_Model):
     """A venue or tier-class profile (plan §5.4 item 1). Validates the rules of §5.21 / D9."""
 
     id: str
+    schema_version: int = Field(VENUE_PROFILE_SCHEMA_VERSION, ge=1)
+    """Format version of the file (plan §5.19); a newer version than this Orange reads is refused."""
     kind: ProfileKind
     profile_version: str
     name: LocalizedText
@@ -417,6 +431,16 @@ class VenueProfile(_Model):
     notes: str | None = None
 
     # --- validation ----------------------------------------------------------------------------
+    @field_validator("schema_version")
+    @classmethod
+    def _supported_version(cls, v: int) -> int:
+        if v > VENUE_PROFILE_SCHEMA_VERSION:
+            raise ValueError(
+                f"schema_version {v} was written by a newer Orange (this one reads up to "
+                f"{VENUE_PROFILE_SCHEMA_VERSION}); upgrade Orange to use this profile"
+            )
+        return v
+
     @field_validator("id")
     @classmethod
     def _valid_id(cls, v: str) -> str:
@@ -534,9 +558,9 @@ class VenueProfile(_Model):
     @property
     def is_chinese_language(self) -> bool:
         """True for a Chinese-language venue: it accepts papers in Chinese or is ranked in a Chinese
-        core-journal system (北大核心, CSCD)."""
+        core-journal system (北大核心, CSSCI, CSCD)."""
         return any(lang.split("-")[0] == "zh" for lang in self.languages) or any(
-            s in self.systems for s in ("pku_core", "cscd")
+            s in self.systems for s in ("pku_core", "cssci", "cscd")
         )
 
     @property
@@ -596,6 +620,31 @@ def _as_date(now: datetime | date) -> date:
     return now
 
 
+def field_expiry_dates(profile: VenueProfile) -> dict[str, date]:
+    """``{field: expiry date}`` of every date-carrying field (the same fields and precedence as
+    :func:`expired_fields`): ``field_provenance`` entries, ``ai_policy`` and ``systems.<id>`` ranks."""
+    out: dict[str, date] = {}
+    explicit = {k for k, p in profile.field_provenance.items() if p.expires_at is not None}
+    for field, prov in profile.field_provenance.items():
+        out[field] = expiry_for(profile, field, prov.retrieved_at, prov.expires_at)
+    policy = profile.ai_policy
+    if (
+        policy is not None
+        and "ai_policy" not in explicit
+        and (policy.retrieved_at is not None or policy.expires_at is not None)
+    ):
+        if policy.expires_at is not None:
+            out["ai_policy"] = policy.expires_at
+        else:
+            assert policy.retrieved_at is not None
+            out["ai_policy"] = expiry_for(profile, "ai_policy", policy.retrieved_at)
+    for system_id, rank in profile.systems.items():
+        key = f"systems.{system_id}"
+        if rank.retrieved_at is not None and key not in explicit:
+            out[key] = expiry_for(profile, key, rank.retrieved_at)
+    return dict(sorted(out.items()))
+
+
 def expired_fields(profile: VenueProfile, now: datetime | date) -> list[str]:
     """Fields whose data is stale at ``now`` (sorted). A field expires on its expiry date.
 
@@ -605,30 +654,7 @@ def expired_fields(profile: VenueProfile, now: datetime | date) -> list[str]:
     ``systems.<id>``.
     """
     today = _as_date(now)
-    stale: set[str] = set()
-    explicit = {k for k, p in profile.field_provenance.items() if p.expires_at is not None}
-    for field, prov in profile.field_provenance.items():
-        if today >= expiry_for(profile, field, prov.retrieved_at, prov.expires_at):
-            stale.add(field)
-    policy = profile.ai_policy
-    if (
-        policy is not None
-        and "ai_policy" not in explicit
-        and (policy.retrieved_at is not None or policy.expires_at is not None)
-    ):
-        if policy.expires_at is not None:
-            limit = policy.expires_at
-        else:
-            assert policy.retrieved_at is not None
-            limit = expiry_for(profile, "ai_policy", policy.retrieved_at)
-        if today >= limit:
-            stale.add("ai_policy")
-    for system_id, rank in profile.systems.items():
-        key = f"systems.{system_id}"
-        if rank.retrieved_at is not None and key not in explicit:
-            if today >= expiry_for(profile, key, rank.retrieved_at):
-                stale.add(key)
-    return sorted(stale)
+    return sorted(field for field, limit in field_expiry_dates(profile).items() if today >= limit)
 
 
 def confidence_min(a: Confidence, b: Confidence) -> Confidence:

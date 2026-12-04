@@ -90,7 +90,7 @@ def test_csv_per_row_systems_and_row_problems(tmp_path):
         "Bad tier,,,ccf,D,7th-2026,",
         "No tier,,,ccf,,7th-2026,",
         ",,,ccf,A,7th-2026,",
-        "Custom,,,sjr,Q1,2025,",
+        "Custom,,,abdc,A*,2025,",
         "Bad system,,,SJR 2025!,Q1,2025,",
         "Bad ISSN,12-34,,cscd,扩展库,2025-2026,",
         "Checksum,0018-9447,,pku_core,核心,2023,",
@@ -99,7 +99,7 @@ def test_csv_per_row_systems_and_row_problems(tmp_path):
     path = tmp_path / "mixed.csv"
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     results = {r.system: r for r in import_csv(path)}
-    assert set(results) == {"ccf", "sjr", "cscd", "pku_core"}
+    assert set(results) == {"ccf", "abdc", "cscd", "pku_core"}
     warn = codes(results["ccf"])
     assert warn.count("invalid_tier") == 1
     assert warn.count("missing_field") == 2
@@ -112,7 +112,7 @@ def test_csv_per_row_systems_and_row_problems(tmp_path):
     assert cscd.issn is None and cscd.tier == "extended"
     pku = read_records(Path(results["pku_core"].path))[0]
     assert pku.issn == "0018-9447"  # kept despite the wrong check digit
-    assert read_records(Path(results["sjr"].path))[0].tier == "Q1"
+    assert read_records(Path(results["abdc"].path))[0].tier == "A*"
 
 
 def test_csv_errors(tmp_path):
@@ -205,7 +205,7 @@ def test_lookup_rank_by_issn_name_and_abbr(orange_home):
                 tier="A",
                 edition="7th-2026",
             ),
-            _rec(name="Annual Meeting of the ACL", abbr="ACL", system="sjr", tier="Q1"),
+            _rec(name="Annual Meeting of the ACL", abbr="ACL", system="abdc", tier="A*"),
         ]
     )
     by_issn = lookup_rank("00219991")
@@ -218,7 +218,7 @@ def test_lookup_rank_by_issn_name_and_abbr(orange_home):
     assert len(lookup_rank("journal of computational physics")) == 3  # leading "The" and case ignored
     assert len(lookup_rank("Journal of Computational Physics.")) == 3
     assert [r.tier for r in lookup_rank("neurips")] == ["A"]
-    assert [r.system for r in lookup_rank("acl")] == ["sjr"]
+    assert [r.system for r in lookup_rank("acl")] == ["abdc"]
     assert lookup_rank("0021-9991", systems=["jcr"])[0].system == "jcr"
     assert lookup_rank("unknown venue") == []
     assert lookup_rank("  ") == []
@@ -228,7 +228,7 @@ def test_lookup_rank_by_issn_name_and_abbr(orange_home):
         ("cas2025", "2025"): 1,
         ("cas2025", "2024"): 1,
         ("ccf", "7th-2026"): 1,
-        ("sjr", "2025"): 1,
+        ("abdc", "2025"): 1,
     }
 
 

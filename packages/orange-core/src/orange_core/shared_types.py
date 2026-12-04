@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -94,6 +95,90 @@ class Priority(StrEnum):
     FALLBACK = "fallback"
 
 
+class VerdictNote(BaseModel):
+    """A non-blocking finding of the format / policy check kept with a verdict (plan §5.4 item 2.4),
+    e.g. ``ai_policy_stale``, ``profile_stale``, ``ai_disclosure_required``, ``venue_warning``.
+    ``message`` is in the assessment's language; ``params`` let a client word it in another one
+    (``venues.feasibility.<code>``)."""
+
+    code: str
+    severity: Literal["blocking", "warning", "info"] = "info"
+    message: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class VerdictCriterion(BaseModel):
+    """One judge's 0–5 rating against one review criterion of the target."""
+
+    criterion_id: str
+    score: int
+    comment: str = ""
+
+
+class VerdictJudge(BaseModel):
+    """One simulated reviewer of a venue assessment: model, reworded stance, prompt version, its level
+    and reasons (or the error that made it drop out)."""
+
+    model: str
+    stance: int = 0
+    prompt_ref: str | None = None
+    level: VerdictLevel | None = None
+    rationale: str = ""
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    criteria: list[VerdictCriterion] = Field(default_factory=list)
+    error: str | None = None
+    trace_id: str | None = None
+
+
+class VerdictScope(BaseModel):
+    """The scope check of a venue assessment (``fit`` is an ordinal 0–5 rating, not a probability)."""
+
+    fit: int
+    verdict: str
+    matched_topics: list[str] = Field(default_factory=list)
+    concerns: list[str] = Field(default_factory=list)
+    rationale: str = ""
+    similarity: float | None = None  # embedding similarity given to the judge, if any
+
+
+class VerdictGap(BaseModel):
+    """A deterministic threshold gap (``major`` caps the level at below, ``minor`` at borderline)."""
+
+    code: str
+    dimension: str | None = None
+    required: float | None = None
+    actual: float | None = None
+    severity: Literal["minor", "major"] = "minor"
+
+
+class VerdictRank(BaseModel):
+    """A rank of the target shown to the judges: from the profile or from a list the user imported."""
+
+    system: str
+    tier: str
+    edition: str | None = None
+    source: str | None = None
+    origin: Literal["profile", "import"] = "profile"
+
+
+class JudgmentRecord(BaseModel):
+    """How a verdict was reached (plan §5.4 item 3 "判断记录", §5.3 provenance): the scope check, every
+    judge, the deterministic caps and threshold gaps, the prompt versions, and the ranks and evaluation
+    basis the judges saw. Texts are clipped so events stay small; nothing here is a probability."""
+
+    scope: VerdictScope | None = None
+    judges: list[VerdictJudge] = Field(default_factory=list)
+    caps: list[str] = Field(default_factory=list)  # threshold_major | threshold_minor | feasibility_blocking | partial_scope
+    threshold_gaps: list[VerdictGap] = Field(default_factory=list)
+    composite: float | None = None  # 0–100 weighted composite of the point's scores for this target
+    prompt_refs: list[str] = Field(default_factory=list)
+    review_skipped: bool = False  # out of scope: no simulated review
+    ranks: list[VerdictRank] = Field(default_factory=list)
+    systems: list[str] = Field(default_factory=list)  # the project's evaluation basis ([venues] systems)
+
+
 class VenueVerdict(BaseModel):
     """Result of assessing one research point against one target (plan §5.4). Never a probability."""
 
@@ -108,6 +193,15 @@ class VenueVerdict(BaseModel):
     judges: list[str] = Field(default_factory=list)  # model refs used
     assessed_at: datetime | None = None
     rubric_version: str | None = None
+    stale_fields: list[str] = Field(default_factory=list)
+    """Profile fields whose data had expired when the verdict was made (§5.21: "data may be outdated")."""
+    low_confidence_only: bool = False
+    """The target can never be calibrated (non-CS or Chinese-language venue, §5.4 item 5): show the
+    verdict as a low-confidence estimate."""
+    notes: list[VerdictNote] = Field(default_factory=list)
+    """Non-blocking format / policy findings (blocking ones are already in ``gaps``)."""
+    record: JudgmentRecord | None = None
+    """The judgment record (None for verdicts made before it was kept)."""
 
 
 class Conclusion(StrEnum):

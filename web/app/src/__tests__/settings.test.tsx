@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { OneTimeSecret } from '../lib/secret';
+import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
 const KEY = 'sk-qwen-0123456789';
@@ -118,6 +119,102 @@ describe('target venues (PATCH …/config {venues: {targets}})', () => {
     const section = await screen.findByRole('region', { name: 'Target venues' });
     await user.click(await within(section).findByRole('button', { name: 'Move CCF-A up' }));
     await waitFor(() => expect(backend.state.config.venues?.targets.map((x) => x.id)).toEqual(['ccf-a', 'ccf-b', 'cas-q2']));
+  });
+});
+
+describe('venue data (evaluation basis, flags, ranking lists)', () => {
+  it('marks stale, low-confidence and imported-rank targets, and saves the evaluation basis', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Target venues' });
+    const ccfa = await within(section).findByTestId('target-ccf-a');
+    expect(within(ccfa).getByText('Data may be outdated').getAttribute('title')).toBe('Expired fields: review_criteria');
+    const cas = within(section).getByTestId('target-cas-q2');
+    expect(within(cas).getByText('Low-confidence estimate').getAttribute('title')).toMatch(/no public review data/);
+
+    const basis = within(section).getByTestId('evaluation-basis');
+    // `cas` in orange.toml is the canonical `cas2025` in GET …/venues
+    expect((within(basis).getByRole('checkbox', { name: /CAS journal ranking 2025/ }) as HTMLInputElement).checked).toBe(true);
+    expect(within(basis).getByText('1 imported entry')).toBeTruthy();
+    await user.click(within(basis).getByRole('checkbox', { name: /JCR quartile/ }));
+    await waitFor(() => expect(requestsTo(backend, 'PATCH', /\/config$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'PATCH', /\/config$/)[0]?.body).toEqual({ venues: { systems: ['ccf', 'cas2025', 'jcr'] } });
+    await waitFor(() => expect((within(basis).getByRole('checkbox', { name: /JCR quartile/ }) as HTMLInputElement).checked).toBe(true));
+    await user.click(within(basis).getByRole('checkbox', { name: /CCF recommended list/ }));
+    await waitFor(() => expect(backend.state.config.venues?.systems).toEqual(['cas2025', 'jcr']));
+  });
+
+  it('shows the imported rank of a venue target', async () => {
+    const backend = createMockBackend();
+    backend.state.config.venues!.targets.push({ id: 'cmame', priority: 'secondary' });
+    renderApp(wsPath('/settings'), { backend });
+    const row = await screen.findByTestId('target-cmame');
+    expect(within(row).getByText('JCR Q1').getAttribute('title')).toBe('From your ranking lists');
+  });
+
+  it('lists, uploads and removes ranking lists', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const table = await within(section).findByTestId('rank-lists');
+    expect(within(table).getByRole('rowheader', { name: 'JCR quartile' })).toBeTruthy();
+    expect(within(table).getByText('JCR 2025')).toBeTruthy();
+
+    // upload: a file without an edition column needs the edition
+    const form = within(section).getByTestId('rank-import');
+    const csv = 'name,issn,tier\nJournal of Computational Physics,0021-9991,Q1\nComputers & Structures,0045-7949,Q1\n';
+    await user.upload(within(form).getByLabelText('CSV file'), new File([csv], 'jcr2025.csv', { type: 'text/csv' }));
+    await user.selectOptions(within(form).getByLabelText('System'), 'jcr');
+    await user.click(within(form).getByRole('button', { name: 'Import' }));
+    expect((await within(form).findByRole('alert')).textContent).toMatch(/no edition column/);
+
+    await user.type(within(form).getByLabelText('Edition'), 'JCR 2026');
+    await user.type(within(form).getByLabelText('Licence (optional)'), 'Clarivate, licensed');
+    await user.click(within(form).getByRole('button', { name: 'Import' }));
+    const result = await within(form).findByTestId('ranking-result');
+    expect(result.textContent).toMatch(/Imported 2 entries into JCR quartile \(JCR 2026\)/);
+    expect(within(result).getByRole('note').textContent).toMatch(/JCR editions/);
+    const req = requestsTo(backend, 'POST', /^\/venues\/imports$/).at(-1)!;
+    expect(req.body).toMatchObject({
+      filename: 'jcr2025.csv',
+      system: 'jcr',
+      edition: 'JCR 2026',
+      license: 'Clarivate, licensed',
+      workspace: backend.state.workspaces[0]!.id,
+    });
+    expect(atob((req.body as { content_base64: string }).content_base64)).toBe(csv);
+    expect(req.headers.get('X-Orange-Client')).toBe('web');
+    await waitFor(() => expect(within(within(section).getByTestId('rank-lists')).getByText('JCR 2026')).toBeTruthy());
+
+    // remove, after a confirmation
+    await user.click(within(section).getByRole('button', { name: 'Remove the list JCR quartile (JCR 2025)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove this ranking list?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText('JCR quartile (JCR 2025) removed.')).toBeTruthy();
+    expect(requestsTo(backend, 'DELETE', /^\/venues\/imports\/jcr-jcr-2025$/)).toHaveLength(1);
+    expect(backend.state.rankLists.map((l) => l.key)).toEqual(['jcr-jcr-2026']);
+  });
+
+  it('downloads open lists only on request, naming the hosts, with the CCF report and attribution', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const downloads = within(section).getByTestId('rank-downloads');
+    expect(within(downloads).getByText(/www\.ccf\.org\.cn \(official list\), api\.openalex\.org and ccfddl\.com/)).toBeTruthy();
+    expect(within(downloads).getByText(/Contacts doaj\.org/)).toBeTruthy();
+    expect(requestsTo(backend, 'POST', /^\/venues\/downloads\//)).toHaveLength(0);
+
+    await user.click(within(downloads).getByRole('button', { name: 'Download the CCF list' }));
+    const result = await within(downloads).findByTestId('ranking-result');
+    expect(result.textContent).toMatch(/Saved 3 entries for CCF recommended list \(2026\)/);
+    expect(within(result).getByTestId('ccf-report').textContent).toBe(
+      'Official CCF list: used. Official entries: 3; matched with open data: 2; tier differences: 0; unconfirmed: 1.',
+    );
+    expect(within(result).getByText(/official CCF list \(ccf\.org\.cn\), downloaded by you/)).toBeTruthy();
+    expect(requestsTo(backend, 'POST', /^\/venues\/downloads\/ccf$/)[0]?.body).toEqual({ workspace: backend.state.workspaces[0]!.id });
+    await waitFor(() => expect(within(section).getByText('1 entry not confirmed by the official list')).toBeTruthy());
+
+    // refused when the project's literature access is off
+    backend.failNext('POST', /^\/venues\/downloads\/doaj$/, 409, 'venues.offline', 'offline');
+    await user.click(within(downloads).getByRole('button', { name: 'Download the DOAJ list' }));
+    expect((await within(downloads).findByRole('alert')).textContent).toMatch(/Downloads are off/);
   });
 });
 

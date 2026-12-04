@@ -48,5 +48,9 @@
   "errors.doctor.orphaned_jobs": "{count, plural, one {# orphaned job needs} other {# orphaned jobs need}} a decision ({ids}): resume or cancel.",
   "errors.doctor.storage_unsafe": "This workspace is on a sync drive or a network file system, which can damage its files. Move it to a local disk.",
   "errors.workspace.path_not_absolute": "The folder path must be absolute, for example /Users/me/research/x or ~/research/x.",
-  "errors.config.unknown_key": "“{key}” is not an Orange setting."
+  "errors.config.unknown_key": "“{key}” is not an Orange setting.",
+  "errors.doctor.venue_profiles_modified": "{count, plural, one {# built-in venue profile file differs} other {# built-in venue profile files differ}} from the released checksums and {count, plural, one {was} other {were}} not loaded: {files}. Reinstall Orange; put your own changes in ~/.orange/venues/.",
+  "errors.doctor.venue_profiles_unverified": "The checksum list of the built-in venue profiles is missing, so they were loaded without verification. Reinstall Orange.",
+  "errors.doctor.venue_profiles_invalid": "{count, plural, one {One of your venue profile files could not be read and was skipped} other {# of your venue profile files could not be read and were skipped}}: {files}",
+  "errors.doctor.venue_profiles_broken": "The built-in venue profiles cannot be loaded ({error}). Reinstall Orange."
 }

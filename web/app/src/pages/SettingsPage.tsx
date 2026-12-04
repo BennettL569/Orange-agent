@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router';
 import {
   TARGET_PRIORITIES,
+  isApiError,
   type ApiInfo,
   type AppConfig,
   type ComputeBackend,
@@ -11,6 +12,9 @@ import {
   type ProjectConfig,
   type ProviderInfo,
   type ProviderKind,
+  type RankDownloadResponse,
+  type RankImportResponse,
+  type RankList,
   type RoleRouting,
   type RoutingScope,
   type TargetPriority,
@@ -26,12 +30,16 @@ import {
   useBudgetReport,
   useComputeBackends,
   useConfig,
+  useDownloadRankList,
+  useImportRankList,
   useModels,
   usePatchAppConfig,
   usePatchConfig,
   useProviders,
   usePutRouting,
+  useRankLists,
   useRemoveComputeBackend,
+  useRemoveRankList,
   useRouting,
   useSaveApi,
   useSaveComputeBackend,
@@ -54,7 +62,7 @@ export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'budget', 'routing', 'providers', 'apis', 'compute', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -68,6 +76,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 gap-5">
         <LanguageSettings ws={ws} />
         <VenueTargetSettings ws={ws} />
+        <RankingListSettings ws={ws} />
         <BudgetSettings ws={ws} />
         <RoutingSettings ws={ws} />
         <ProviderSettings />
@@ -186,6 +195,19 @@ function rankText(profile: VenueProfile): string | null {
   return `${system.toUpperCase()} ${tier}`;
 }
 
+/** Ranks from the user's imported lists for systems the profile itself has no rank in (`JCR Q1 · SJR Q1`). */
+function importedRankText(profile: VenueProfile): string | null {
+  const own = new Set(Object.keys(profile.systems ?? {}));
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const r of profile.imported_ranks ?? []) {
+    if (own.has(r.system) || seen.has(r.system)) continue;
+    seen.add(r.system);
+    parts.push(`${r.system.toUpperCase()} ${r.tier}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 /**
  * `[venues]` of orange.toml: target venues / tiers with priorities (plan §5.4). Every change is one
  * `PATCH …/config {venues: {targets}}` (lists replace); the server recomputes card conclusions.
@@ -223,6 +245,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
   const profiles = venues.data.profiles ?? [];
   const byId = new Map(profiles.map((p) => [p.id, p]));
   const resolved = new Map((venues.data.targets ?? []).map((x) => [x.id, x.profile_id]));
+  const targetInfo = new Map((venues.data.targets ?? []).map((x) => [x.id, x]));
   const profileOf = (id: string): VenueProfile | undefined => byId.get(resolved.get(id) ?? id) ?? byId.get(id);
   const nameOf = (id: string) => profileOf(id)?.name ?? id;
   const available = profiles.filter((p) => !targets.some((x) => x.id === p.id || resolved.get(x.id) === p.id));
@@ -250,6 +273,17 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
     save([...targets, { id: pick, priority }], t('web.settings.venues.added', { name: nameOf(pick) }));
     setPick('');
   };
+  // evaluation basis (`[venues] systems`, canonical ids from GET …/venues)
+  const basis = venues.data.systems ?? config.data.venues?.systems ?? [];
+  const systems = venues.data.available_systems ?? [];
+  const toggleSystem = (id: string, on: boolean) =>
+    patch.mutate(
+      { venues: { systems: on ? [...basis.filter((x) => x !== id), id] : basis.filter((x) => x !== id) } },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
 
   return (
     <Section id="settings-venues" title={title}>
@@ -272,6 +306,10 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
               {targets.map((target, i) => {
                 const profile = profileOf(target.id);
                 const name = nameOf(target.id);
+                const info = targetInfo.get(target.id);
+                const stale = info?.stale_fields ?? profile?.stale_fields ?? [];
+                const lowOnly = info?.low_confidence_only ?? profile?.low_confidence_only ?? false;
+                const imported = profile ? importedRankText(profile) : null;
                 return (
                   <tr key={target.id} data-testid={`target-${target.id}`}>
                     <th scope="row" className="font-medium">
@@ -282,9 +320,21 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                           <>
                             <Badge>{label(`venues.kind.${profile.kind}`)}</Badge>
                             {rankText(profile) && <span>{rankText(profile)}</span>}
+                            {imported && <span title={t('web.settings.venues.imported_title')}>{imported}</span>}
                           </>
                         ) : (
                           <Badge tone="warning">{t('web.settings.venues.unknown')}</Badge>
+                        )}
+                        {stale.length > 0 && (
+                          <Badge tone="warning" title={t('web.settings.venues.stale_title', { fields: stale.join(', ') })}>
+                            {label('venues.stale')}
+                          </Badge>
+                        )}
+                        {lowOnly && <Badge title={label('venues.confidence.low_estimate')}>{t('web.settings.venues.low_estimate')}</Badge>}
+                        {profile?.verified === false && (
+                          <Badge tone="danger" title={label('venues.verified.no')}>
+                            {t('web.settings.venues.modified')}
+                          </Badge>
                         )}
                       </div>
                     </th>
@@ -382,6 +432,31 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
         </div>
       </form>
 
+      <fieldset className="mb-4" data-testid="evaluation-basis">
+        <legend className="label">{t('web.settings.basis.title')}</legend>
+        <p className="muted mb-2 text-xs">{t('web.settings.basis.intro')}</p>
+        <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          {systems.map((s) => (
+            <label key={s.id} className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={basis.includes(s.id)}
+                disabled={patch.isPending}
+                onChange={(e) => toggleSystem(s.id, e.target.checked)}
+              />
+              <span>{s.label}</span>
+              {(s.custom || (s.imported ?? 0) > 0) && (
+                <span className="muted text-xs">
+                  {[s.custom && t('web.settings.basis.custom'), (s.imported ?? 0) > 0 && t('web.settings.basis.imported', { count: s.imported })]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+
       <Field label={t('web.settings.venues.threshold')} htmlFor={thresholdId}>
         <select
           id={thresholdId}
@@ -406,6 +481,324 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
         </select>
       </Field>
     </Section>
+  );
+}
+
+// -- ranking lists ----------------------------------------------------------------------------------
+
+/** Largest CSV the server takes as an upload (`MAX_UPLOAD_BYTES` in routes/venues.py). */
+const MAX_UPLOAD_MB = 11;
+/** Row warnings shown after an import; the rest are summarised by the count of skipped rows. */
+const MAX_WARNINGS = 15;
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** What an import or download wrote, with its warnings (the JCR edition warning stands apart). */
+function RankResults({
+  response,
+  done,
+}: {
+  response: RankImportResponse | RankDownloadResponse;
+  done: 'web.settings.ranking.import.done' | 'web.settings.ranking.download.done';
+}) {
+  const { t } = useT();
+  const listLabel = (system: string) => response.items.find((i) => i.system === system)?.label ?? system;
+  const warnings = response.results.flatMap((r) => r.warnings);
+  const jcr = warnings.filter((w) => w.code === 'jcr_year_warning');
+  const others = warnings.filter((w) => w.code !== 'jcr_year_warning');
+  const report = 'report' in response ? response.report : undefined;
+  return (
+    <div className="mt-3 text-sm" data-testid="ranking-result">
+      {response.results.map((r) => (
+        <p key={`${r.system}-${r.edition}`}>
+          {t(done, { count: r.count, system: listLabel(r.system), edition: r.edition })}
+          {(r.skipped ?? 0) > 0 && ` ${t('web.settings.ranking.import.skipped', { count: r.skipped })}`}
+        </p>
+      ))}
+      {report && (
+        <p className="muted text-xs" data-testid="ccf-report">
+          {t('web.settings.ranking.download.report', {
+            official: report.official ? 'yes' : 'no',
+            entries: Object.values(report.counts ?? {}).reduce((a, b) => a + b, 0),
+            matched: report.matched,
+            conflicts: report.tier_conflicts?.length ?? 0,
+            unconfirmed: report.unconfirmed?.length ?? 0,
+          })}
+        </p>
+      )}
+      {jcr.map((w) => (
+        <p key={w.code} role="note" className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
+          {w.message}
+        </p>
+      ))}
+      {others.length > 0 && (
+        <details className="mt-2 text-xs">
+          <summary>
+            {t('web.settings.ranking.import.warnings')} ({others.length})
+          </summary>
+          <ul className="muted mt-1 list-disc pl-5">
+            {others.slice(0, MAX_WARNINGS).map((w, i) => (
+              <li key={`${w.code}-${w.row ?? ''}-${i}`}>{w.message}</li>
+            ))}
+            {others.length > MAX_WARNINGS && <li>…</li>}
+          </ul>
+        </details>
+      )}
+      {'attribution_text' in response && response.attribution_text && <p className="muted mt-1 text-xs">{response.attribution_text}</p>}
+    </div>
+  );
+}
+
+/**
+ * Ranking lists in `~/.orange/venues/imports` (plan D9): the lists the user imported (JCR / CAS / SJR
+ * exports, a university list) or downloaded (CCF, DOAJ). App-level, shared by every project; an upload
+ * or a download is recorded in this workspace. Downloads are explicit and name the hosts they contact.
+ */
+function RankingListSettings({ ws }: { ws: WorkspaceId }) {
+  const { t, label, formatDate } = useT();
+  const lists = useRankLists();
+  const remove = useRemoveRankList(ws);
+  const toast = useToast();
+  const errorText = useErrorText();
+  const [confirm, setConfirm] = useState<RankList | null>(null);
+  const nameOf = (l: RankList) => `${l.label} (${l.edition})`;
+
+  const doRemove = () => {
+    if (!confirm) return;
+    const name = nameOf(confirm);
+    remove.mutate(confirm.key, {
+      onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.ranking.removed', { name }) }),
+      onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      onSettled: () => setConfirm(null),
+    });
+  };
+
+  return (
+    <Section id="settings-ranking" title={t('web.settings.ranking.title')}>
+      <p className="muted mb-3 text-sm">{t('web.settings.ranking.intro')}</p>
+      {lists.isPending ? (
+        <Loading />
+      ) : lists.isError ? (
+        <ErrorState error={lists.error} onRetry={() => void lists.refetch()} />
+      ) : lists.data.length === 0 ? (
+        <EmptyState>{t('web.settings.ranking.empty')}</EmptyState>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table min-w-[640px]" data-testid="rank-lists">
+            <thead>
+              <tr>
+                <th scope="col">{t('web.settings.ranking.col.system')}</th>
+                <th scope="col">{t('web.settings.ranking.col.edition')}</th>
+                <th scope="col">{t('web.settings.ranking.col.count')}</th>
+                <th scope="col">{t('web.settings.ranking.col.retrieved')}</th>
+                <th scope="col">{t('web.settings.ranking.col.licence')}</th>
+                <th scope="col">
+                  <span className="sr-only">{t('web.settings.ranking.col.actions')}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {lists.data.map((l) => (
+                <tr key={l.key} data-testid={`rank-list-${l.key}`}>
+                  <th scope="row" className="font-medium">
+                    {l.label}
+                    {l.custom && <span className="muted ml-2 text-xs font-normal">{t('web.settings.basis.custom')}</span>}
+                  </th>
+                  <td>{l.edition}</td>
+                  <td className="tabular-nums">
+                    {l.count}
+                    {(l.unconfirmed ?? 0) > 0 && (
+                      <span className="muted block text-xs">{label('venues.data.unconfirmed', { count: l.unconfirmed ?? 0 })}</span>
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap">{l.retrieved_at ? formatDate(l.retrieved_at, { year: 'numeric', month: 'short', day: 'numeric' }) : '—'}</td>
+                  <td className="text-xs">
+                    {l.licenses.length > 0 ? l.licenses.join(', ') : '—'}
+                    {l.attribution_text && <span className="muted block">{l.attribution_text}</span>}
+                  </td>
+                  <td className="text-right">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={t('web.settings.ranking.remove_aria', { name: nameOf(l) })}
+                      disabled={remove.isPending}
+                      onClick={() => setConfirm(l)}
+                    >
+                      {t('web.settings.ranking.remove')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <RankImportForm ws={ws} />
+      <RankDownloads ws={ws} />
+      <Dialog
+        open={confirm !== null}
+        onClose={() => setConfirm(null)}
+        title={t('web.settings.ranking.remove_title')}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setConfirm(null)}>
+              {t('common.cancel')}
+            </button>
+            <button type="button" className="btn btn-primary" disabled={remove.isPending} onClick={doRemove}>
+              {t('web.settings.ranking.remove')}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm">{confirm ? t('web.settings.ranking.remove_confirm', { name: nameOf(confirm) }) : null}</p>
+      </Dialog>
+    </Section>
+  );
+}
+
+/** Upload a CSV list (base64 in JSON); the server parses it and keeps it in `~/.orange/venues/imports`. */
+function RankImportForm({ ws }: { ws: WorkspaceId }) {
+  const { t } = useT();
+  const venues = useVenues(ws);
+  const importList = useImportRankList(ws);
+  const errorText = useErrorText();
+  const fileId = useId();
+  const systemId = useId();
+  const editionId = useId();
+  const licenseId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [system, setSystem] = useState('');
+  const [edition, setEdition] = useState('');
+  const [license, setLicense] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const systems = venues.data?.available_systems ?? [];
+
+  const importError = (err: unknown): string => {
+    if (isApiError(err) && err.code === 'venues.import_failed') {
+      if (err.details.hint === 'edition') return t('web.settings.ranking.import.need_edition');
+      if (err.details.hint_system) return t('web.settings.ranking.import.need_system');
+    }
+    return errorText(err);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setProblem(null);
+    if (!file) return;
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      setProblem(t('web.settings.ranking.import.too_big', { size: MAX_UPLOAD_MB }));
+      return;
+    }
+    let content: string;
+    try {
+      content = await fileToBase64(file);
+    } catch (err) {
+      setProblem(errorText(err));
+      return;
+    }
+    importList.mutate(
+      {
+        content_base64: content,
+        filename: file.name,
+        system: system || undefined,
+        edition: edition.trim() || undefined,
+        license: license.trim() || undefined,
+      },
+      {
+        onSuccess: () => {
+          setFile(null);
+          if (fileRef.current) fileRef.current.value = '';
+        },
+      },
+    );
+  };
+
+  return (
+    <form onSubmit={(e) => void submit(e)} className="mt-5" aria-label={t('web.settings.ranking.import.title')} data-testid="rank-import">
+      <h3 className="mb-1 text-sm font-semibold">{t('web.settings.ranking.import.title')}</h3>
+      <p className="muted mb-3 text-xs">{t('web.settings.ranking.import.hint')}</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label={t('web.settings.ranking.import.file')} htmlFor={fileId}>
+          <input
+            id={fileId}
+            ref={fileRef}
+            type="file"
+            accept=".csv,.tsv,.txt,text/csv"
+            className="input"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          />
+        </Field>
+        <Field label={t('web.settings.ranking.import.system')} htmlFor={systemId}>
+          <select id={systemId} className="input" value={system} onChange={(e) => setSystem(e.target.value)}>
+            <option value="">{t('web.settings.ranking.import.system_from_file')}</option>
+            {systems.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label={t('web.settings.ranking.import.edition')} hint={t('web.settings.ranking.import.edition_hint')} htmlFor={editionId}>
+          <input id={editionId} className="input w-40" value={edition} onChange={(e) => setEdition(e.target.value)} />
+        </Field>
+        <Field label={t('web.settings.ranking.import.license')} htmlFor={licenseId}>
+          <input id={licenseId} className="input w-40" value={license} onChange={(e) => setLicense(e.target.value)} />
+        </Field>
+        <div className="mb-4">
+          <button type="submit" className="btn btn-primary" disabled={!file || importList.isPending}>
+            {t('web.settings.ranking.import.submit')}
+          </button>
+        </div>
+      </div>
+      <p className="muted text-xs">{t('web.settings.ranking.import.licence_note')}</p>
+      {(problem || importList.isError) && (
+        <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
+          {problem ?? importError(importList.error)}
+        </p>
+      )}
+      <div aria-live="polite">{importList.isSuccess && !problem && <RankResults response={importList.data} done="web.settings.ranking.import.done" />}</div>
+    </form>
+  );
+}
+
+/** Explicit downloads of the open lists (never automatic); each button names the hosts it contacts. */
+function RankDownloads({ ws }: { ws: WorkspaceId }) {
+  const { t } = useT();
+  const download = useDownloadRankList(ws);
+  const errorText = useErrorText();
+  const sources = [
+    { id: 'ccf', button: 'web.settings.ranking.download.ccf', hosts: 'web.settings.ranking.download.ccf_hosts' },
+    { id: 'doaj', button: 'web.settings.ranking.download.doaj', hosts: 'web.settings.ranking.download.doaj_hosts' },
+  ] as const;
+  const running = download.isPending ? download.variables : null;
+  return (
+    <div className="mt-5" data-testid="rank-downloads">
+      <h3 className="mb-2 text-sm font-semibold">{t('web.settings.ranking.download.title')}</h3>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {sources.map((s) => (
+          <div key={s.id}>
+            <button type="button" className="btn" disabled={download.isPending} onClick={() => download.mutate(s.id)}>
+              {running === s.id ? t('web.settings.ranking.download.running') : t(s.button)}
+            </button>
+            <p className="muted mt-1 text-xs">{t(s.hosts)}</p>
+          </div>
+        ))}
+      </div>
+      {download.isError && (
+        <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
+          {errorText(download.error)}
+        </p>
+      )}
+      <div aria-live="polite">{download.isSuccess && <RankResults response={download.data} done="web.settings.ranking.download.done" />}</div>
+    </div>
   );
 }
 

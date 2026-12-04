@@ -1,0 +1,110 @@
+"""Plain-text / Markdown lines for a verdict's data-quality flags and judgment record (plan §5.4 item 3
+"判断记录", §5.21 "数据可能已过时", §5.4 item 5 "低置信度估计"). Used by ``venue-fit.md`` and the CLI;
+the web renders the same fields itself. Every string comes from the locale catalogs.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from orange_core.i18n import t
+from orange_core.shared_types import JudgmentRecord, VenueVerdict
+
+__all__ = ["flag_lines", "rank_text", "record_lines"]
+
+
+def _sep(locale: str) -> str:
+    return "、" if locale.lower().startswith("zh") else ", "
+
+
+def rank_text(ranks: Sequence[Any], locale: str) -> str:
+    """``CCF: A, JCR: Q1 (2025, imported list)`` — ranks with their edition and origin."""
+    from orange_core.venues.systems import system_label
+
+    parts = []
+    for r in ranks:
+        meta = [x for x in (getattr(r, "edition", None),) if x]
+        if getattr(r, "origin", "profile") == "import":
+            meta.append(t("venues.rank.imported", locale))
+        suffix = f" ({', '.join(meta)})" if meta else ""
+        parts.append(f"{system_label(r.system, locale)}: {r.tier}{suffix}")
+    return _sep(locale).join(parts)
+
+
+def flag_lines(verdict: VenueVerdict, locale: str) -> list[str]:
+    """The "data may be outdated" and "low-confidence estimate" lines of a verdict (may be empty)."""
+    out = []
+    if verdict.stale_fields:
+        out.append(t("venues.stale.fields", locale, fields=_sep(locale).join(verdict.stale_fields)))
+    if verdict.low_confidence_only:
+        out.append(t("venues.confidence.low_estimate", locale))
+    return out
+
+
+def record_lines(
+    verdict: VenueVerdict, locale: str, *, escape: Callable[[str], str] = lambda s: s, bullet: str = "- "
+) -> list[str]:
+    """Markdown lines of the notes and the judgment record (``escape`` is applied to model text)."""
+    from orange_core.venues.systems import system_label
+
+    e = escape
+    sep = _sep(locale)
+    out: list[str] = []
+    if verdict.notes:
+        out += [f"**{t('venues.record.notes', locale)}**", ""]
+        for note in verdict.notes:
+            out.append(f"{bullet}{e(note.message)}")  # in the language of the assessment
+        out.append("")
+    record: JudgmentRecord | None = verdict.record
+    out += [f"**{t('venues.record.title', locale)}**", ""]
+    if record is None:
+        return [*out, t("venues.record.none", locale), ""]
+    if record.scope is not None:
+        sv = t(f"venues.record.scope_verdict.{record.scope.verdict}", locale)
+        out.append(f"{bullet}{t('venues.record.scope', locale, fit=record.scope.fit, verdict=sv)}")
+        if record.scope.similarity is not None:
+            out.append(
+                f"{bullet}{t('venues.record.similarity', locale, value=f'{record.scope.similarity:.2f}')}"
+            )
+    if record.review_skipped:
+        out.append(f"{bullet}{t('venues.record.skipped', locale)}")
+    if record.judges:
+        out.append(f"{bullet}{t('venues.record.judges', locale)}:")
+        for j in record.judges:
+            if j.level is None:
+                line = t(
+                    "venues.record.judge_failed",
+                    locale,
+                    model=j.model,
+                    stance=j.stance + 1,
+                    error=j.error or "",
+                )
+                out.append(f"  {bullet}{e(line)}")
+                continue
+            level = t(f"venues.level.{j.level.value}", locale)
+            out.append(
+                f"  {bullet}{e(t('venues.record.judge', locale, model=j.model, stance=j.stance + 1, level=level))}"
+            )
+            if j.rationale:
+                out.append(f"    {bullet}{e(j.rationale)}")
+            for key, items in (
+                ("strengths", j.strengths),
+                ("weaknesses", j.weaknesses),
+                ("missing", j.missing),
+            ):
+                if items:
+                    out.append(f"    {bullet}{t(f'venues.record.{key}', locale)}: {e(sep.join(items))}")
+    if record.caps:
+        caps = sep.join(t(f"venues.cap.{c}", locale) for c in record.caps)
+        out.append(f"{bullet}{t('venues.record.caps', locale)}: {caps}")
+    if record.composite is not None:
+        out.append(f"{bullet}{t('venues.record.composite', locale, value=f'{record.composite:g}')}")
+    if record.ranks:
+        out.append(f"{bullet}{t('venues.record.ranks', locale, ranks=rank_text(record.ranks, locale))}")
+    if record.systems:
+        basis = sep.join(system_label(s, locale) for s in record.systems)
+        out.append(f"{bullet}{t('venues.record.basis', locale, systems=basis)}")
+    if record.prompt_refs:
+        out.append(f"{bullet}{t('venues.record.prompts', locale, refs=', '.join(record.prompt_refs))}")
+    return [*out, ""]

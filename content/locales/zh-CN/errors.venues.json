@@ -5,5 +5,8 @@
   "errors.venues.invalid_tier": "该评价体系中没有这个等级。",
   "errors.venues.incomparable_tiers": "不同评价体系的等级之间不能比较高低。",
   "errors.venues.import_failed": "无法导入该分级目录。",
-  "errors.venues.assessment_failed": "期刊适配判断失败：没有任何评审返回结果。"
+  "errors.venues.assessment_failed": "期刊适配判断失败：没有任何评审返回结果。",
+  "errors.venues.import_not_found": "没有这个键对应的已导入分级目录。",
+  "errors.venues.offline": "下载已关闭：文献联网访问设为关闭，或 Orange 正在演示模式下运行。",
+  "errors.venues.download_failed": "无法下载或读取该分级目录。"
 }

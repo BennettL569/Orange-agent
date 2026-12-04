@@ -20,7 +20,7 @@ from orange_capabilities._common import (
     services_of,
 )
 
-__all__ = ["get_targets", "get_venue_profile", "list_venue_profiles", "profile_row"]
+__all__ = ["get_targets", "get_venue_profile", "list_venue_profiles", "lookup_venue_rank", "profile_row"]
 
 MAX_LIST = 100
 
@@ -152,9 +152,80 @@ def get_venue_profile(
         else None,
         "warnings": [prune({"code": w.code, "note": clip(w.note, 200)}) for w in p.warnings[:10]],
         "default_confidence": enum_value(p.default_confidence),
+        "low_confidence_only": p.low_confidence_only or None,
+        "stale_fields": _stale(p),
+        "imported_ranks": [_rank_row(r) for r in _imported(p)],
         "disclaimer": clip(p.disclaimer.en, SHORT_CHARS) if p.disclaimer is not None else None,
     }
     return prune(out)
+
+
+def _stale(profile: Any) -> list[str]:
+    from orange_core.clock import utcnow
+    from orange_core.venues.schema import expired_fields
+
+    return expired_fields(profile, utcnow())
+
+
+def _imported(profile: Any) -> list[Any]:
+    from orange_core.venues.ranks import ranks_for_profile
+
+    try:
+        return ranks_for_profile(profile)[:MAX_RANKS]
+    except (OSError, ValueError):
+        return []
+
+
+MAX_RANKS = 30
+
+
+def _rank_row(record: Any) -> dict[str, Any]:
+    from orange_core.venues.ranks import attribution_for
+
+    return prune(
+        {
+            "name": clip(record.name, 160),
+            "issn": record.issn,
+            "eissn": record.eissn,
+            "abbr": clip(record.abbr, 40),
+            "system": record.system,
+            "tier": clip(record.tier, 40),
+            "edition": clip(record.edition, 80),
+            "source": clip(record.source, 200),
+            "license": clip(record.license, 200),
+            "retrieved_at": iso(record.retrieved_at),
+            "attribution": attribution_for(record),
+            "unconfirmed": bool((record.extra or {}).get("unconfirmed")) or None,
+        }
+    )
+
+
+def lookup_venue_rank(
+    ctx: ToolContext,
+    query: Annotated[str, Field(min_length=1, max_length=300)],
+    systems: Annotated[list[str], Field(max_length=20)] | None = None,
+) -> dict[str, Any]:
+    """Look up a journal's or conference's ranks in the ranking lists the user imported or downloaded
+    (CCF, JCR, CAS zones, SJR, DOAJ, the institution's own list …). Local data only; nothing is sent.
+
+    Args:
+        query: ISSN, full name or short name of the venue (e.g. "0021-9991", "NeurIPS").
+        systems: Only these evaluation systems (e.g. ["ccf", "jcr"]); default: all imported.
+    """
+    from orange_core.venues.data import search_ranks
+    from orange_core.venues.systems import canonical_system_id
+
+    wanted = [canonical_system_id(s) for s in systems or [] if s.strip()] or None
+    found = search_ranks(query, systems=wanted, limit=MAX_RANKS)
+    services = services_of(ctx)
+    workspace = optional(services, "workspace")
+    basis = list(workspace.config.venues.systems) if workspace is not None else []
+    return {
+        "items": [_rank_row(r) for r in found],
+        "evaluation_basis": basis,
+        "note": "Tiers are only comparable within one system. Records marked unconfirmed are not in the "
+        "official list.",
+    }
 
 
 def get_targets(ctx: ToolContext) -> dict[str, Any]:

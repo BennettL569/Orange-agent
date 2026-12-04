@@ -340,6 +340,59 @@ orange venue target remove tier/sci-q2-ml-datasci-journal
 保存规则：一个研究点只要在**任一**目标上达到 `venues.save_threshold`（默认 `borderline`，即“接近”）就会保留。
 否则状态为“未达任何目标”（below_bar），并附上每个目标的差距清单。
 
+### 5.1 评价依据与分级名单
+
+你所在单位通常按一两个体系评价论文（CCF、JCR、中科院分区、SJR、本校名单等）。把它们设为项目的
+**评价依据**：这些体系的等级排在前面，并提供给模拟审稿人；等级只在同一体系内比较。
+
+```sh
+orange config set venues.systems '["ccf", "jcr"]'     # 或：设置 → 目标期刊/会议 → 评价依据
+```
+
+Orange 自带等级档案，但不附带有许可限制的名单。请把你有权使用的名单（JCR、中科院分区、SJR、Scopus
+导出文件，或本校名单）以 CSV **导入**：
+
+```sh
+orange venue import jcr2025.csv --system jcr --edition "JCR 2025"
+orange venue import school-list.csv                   # 列：name、issn、system、tier、edition
+orange venue data                                     # 本机上的名单
+orange venue data remove jcr-jcr-2025
+orange venue rank 0021-9991                           # 按 ISSN、名称或简称查询（离线）
+```
+
+可识别的列：`name`、`issn`、`eissn`、`abbr`、`system`、`tier`、`edition`、`source`（也能识别中文
+表头和 JCR 导出格式）；UTF-8 或 GBK 编码。文件没有版本列时需要 `--edition`。JCR 的版本常按数据年份
+命名（2026 年 6 月发布的版本含 2025 年数据），Orange 会提醒你按单位的习惯填写版本。名单保存在
+`~/.orange/venues/imports`；有许可限制的名单仅供你本人使用，Orange 不会上传或分享。网页端在
+**设置 → 分级名单** 中提供同样的功能（上传、删除）。
+
+**公开名单**只在你要求时下载，每条命令都会列出要访问的主机，不发送任何项目信息。
+
+```sh
+orange venue download ccf      # CCF 官方目录（www.ccf.org.cn），ISSN 来自 api.openalex.org，另访问 ccfddl.com
+orange venue download doaj     # DOAJ 期刊名单（doaj.org，约 25 MB；CC BY-SA 4.0）
+orange init my-project --download-ccf                 # 在初始化时执行同样的 CCF 下载
+orange venue facts "Journal of Computational Physics" # OpenAlex 信息（CC0）：出版社、开放获取、APC、h 指数
+```
+
+CCF 下载会读取官方 PDF（校验其 SHA-256 是否与测试过的版本一致），并报告与公开数据匹配的条目数、
+等级不一致的条目，以及官方目录未确认的条目。`literature.external_search` 为 `off` 的项目和演示模式
+会拒绝下载；此时 `venue facts` 只读缓存。来自这些来源的数据会注明出处（DOAJ CC BY-SA 4.0、
+ccf-deadlines MIT、OpenAlex CC0）。
+
+**期刊/会议和结论上的标记。** 档案数据有到期日（录用率、评审标准、AI 使用政策等）。
+`orange venue list`/`show`、`orange point show` 和网页端会标出，`orange doctor` 会统计数据可能过时的档案数：
+
+- `⚠` 数据可能已过时（列出过期字段）；
+- `≈` 低置信度估计：该目标没有可用于校准的公开评审数据（非计算机类和中文期刊），结论只是估计；
+
+内置档案在加载时会校验 SHA-256（`content/kb-venues/SHA256SUMS.json`）：被修改的文件不会被使用，
+`orange doctor` 会指出它（请重新安装 Orange；你自己的档案应放在 `~/.orange/venues/`）。
+
+每个期刊/会议结论都保留一份**判断记录**：范围检查、每位模拟审稿人的结论及其优点、不足和缺失项、
+等级被限制的原因、加权综合分（是分数，不是概率）、审稿人看到的等级和评价依据。判断记录见
+`venue-fit.md`、`orange point show --json` 和网页端的“期刊适配”表。
+
 ## 6. 研究方向
 
 ```sh
@@ -548,6 +601,7 @@ orange config set --app locale.ui_locale zh-CN
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | 预算 |
 | `budget.verify_cost_target` | 验证一个研究点的费用中位数目标，由 `orange budget report` 检查（10.1） |
 | `venues.save_threshold` | `borderline` 或 `meets` |
+| `venues.systems` | 评价依据：你所在单位采用的评价体系（JSON 列表，如 `["ccf", "jcr"]`，见 5.1） |
 | `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容。设为 `full` 时，新颖性检查还会把卡片的标题、问题和方法发给 OpenAlex 做语义检索 |
 | `literature.query_expansion` | `true`（默认）/ `false`：是否让 `literature_scout` 为你添加的研究点建议检索关键词 |
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |

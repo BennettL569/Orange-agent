@@ -210,6 +210,13 @@ TOOLS: tuple[ToolInfo, ...] = (
         "Read the project's target venues / tiers with their priority (primary, secondary, fallback).",
         needs=("workspace",),
     ),
+    ToolInfo(
+        "lookup_venue_rank",
+        "venues",
+        venue_tools.lookup_venue_rank,
+        "Look up a journal's or conference's ranks (CCF, JCR, CAS, SJR, DOAJ, ...) in the ranking lists the "
+        "user imported or downloaded, by ISSN, name or short name.",
+    ),
     # --- direction & jobs -----------------------------------------------------------------------------
     ToolInfo(
         "get_direction",
@@ -251,7 +258,7 @@ READ_ONLY_TOOL_NAMES: frozenset[str] = frozenset(t.name for t in TOOLS if not t.
 APPROVAL_TOOL_NAMES: frozenset[str] = frozenset(t.name for t in TOOLS if t.requires_approval)
 
 _LITERATURE = frozenset({"search_literature", "verify_reference", "get_work"})
-_VENUES = frozenset({"list_venue_profiles", "get_venue_profile", "get_targets"})
+_VENUES = frozenset({"list_venue_profiles", "get_venue_profile", "get_targets", "lookup_venue_rank"})
 
 #: Roles allowed to use tools with side effects.
 WRITE_ROLES: frozenset[str] = frozenset({"orchestrator", CHAT_ROLE})

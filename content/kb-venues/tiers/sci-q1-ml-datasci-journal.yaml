@@ -1,6 +1,7 @@
 # Tier-class profile tier/sci-q1-ml-datasci-journal — Orange-authored empirical profile, not an official standard.
-# Schema: orange_core.venues.schema.VenueProfile. Statistics are never invented: acceptance_rate stays null.
+# Schema: orange_core.venues.schema.VenueProfile (JSON Schema: schemas/venues/profile.schema.json). Statistics are never invented: acceptance_rate stays null.
 id: tier/sci-q1-ml-datasci-journal
+schema_version: 1
 kind: tier
 profile_version: 2026.11.1
 name:

@@ -74,6 +74,15 @@ jobs:
       - name: i18n catalogs
         run: uv run --frozen python -m orange_core.i18n.check --error-codes
 
+      # Plan §5.21 / §7: CI lists every expired field of the built-in venue profiles (annotations on the
+      # run summary). Never fails the build: refreshing a profile is maintenance (docs/dev/VENUES.md).
+      - name: Venue profile expiry (lists expired fields; never fails)
+        if: matrix.os == 'ubuntu-latest'
+        run: uv run --frozen python -m orange_core.venues.expiry --github
+
+      - name: Built-in venue profiles match SHA256SUMS.json
+        run: uv run --frozen python -m orange_core.venues.manifest --check
+
       - name: Gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers)
         run: |
           uv run --frozen python scripts/check_licenses.py --self-test

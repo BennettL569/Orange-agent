@@ -1,0 +1,816 @@
+"""The official CCF recommended list (plan D9: "官方 CCF 目录 PDF：仅提供下载器，不随包分发").
+
+Orange never ships the CCF list. On an explicit user action (``orange venue download ccf``, the web
+button, or ``orange init --download-ccf``) :func:`download_ccf` fetches:
+
+1. the official PDF from www.ccf.org.cn — the link is read from the "By category" page
+   (:data:`CCF_LANDING_URL`); if the page has no recognisable link the pinned URL
+   (:data:`CCF7_PDF_URL`) is used. The PDF is checked against the pinned SHA-256: a different file is a
+   warning (``ccf_pdf_changed``; CCF may publish errata), not an error;
+2. the open sources the plain downloader uses (:func:`orange_core.venues.importers.collect_ccf_open_records`):
+   CCF journal lists from OpenAlex (CC0, with ISSNs) and conferences + CORE ranks from ccf-deadlines (MIT,
+   with dblp keys);
+
+and reconciles them (:func:`reconcile`): **the official PDF wins**. A non-official CCF record that
+matches an official entry (by dblp key, then abbreviation, then name) becomes one record with the
+official tier and the other source's ISSN / abbreviation; a tier disagreement is listed in the report;
+non-official CCF records without an official match are kept but marked ``extra.unconfirmed``. If the
+official step fails (network, unexpected file, parse sanity check), the open sources are written as
+before with the warning ``ccf_official_unavailable``.
+
+The PDF parser (:func:`parse_ccf_official_pdf`) reads text positions with pypdf: the table header row
+gives the column centres; rows are anchored by their number; wrapped names, publishers ("IEEE/" +
+"ACM"), abbreviations ("SIG-" + "METRICS") and URLs are joined; pages without a header continue the
+previous table. Sanity checks (every kind and tier present, plausible counts) reject a PDF whose layout
+changed instead of writing a wrong list.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import itertools
+import json
+import logging
+import math
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from pydantic import BaseModel, Field
+
+from orange_core.clock import utcnow
+from orange_core.venues.errors import VenueImportError
+from orange_core.venues.importers import (
+    CCF_EDITION,
+    CCFDDL_ALLCONF_URL,
+    OPENALEX_BASE,
+    ImportResult,
+    ImportWarning,
+    RankRecord,
+    _warning,
+    collect_ccf_open_records,
+    imports_dir,
+    write_records,
+)
+from orange_core.venues.schema import VenueType
+
+__all__ = [
+    "CCF7_PDF_BYTES",
+    "CCF7_PDF_SHA256",
+    "CCF7_PDF_URL",
+    "CCF_HOSTS",
+    "CCF_LANDING_URL",
+    "CCF_OFFICIAL_LICENSE",
+    "CcfDownload",
+    "CcfEntry",
+    "CcfReport",
+    "dblp_key",
+    "download_ccf",
+    "find_official_pdf_link",
+    "parse_ccf_official_chunks",
+    "parse_ccf_official_pdf",
+    "reconcile",
+    "report_path",
+]
+
+log = logging.getLogger(__name__)
+
+CCF_LANDING_URL = "https://www.ccf.org.cn/Academic_Evaluation/By_category/"
+# 第七版中国计算机学会推荐国际学术会议和期刊目录（正式版）, verified 2026-12-04
+CCF7_PDF_URL = (
+    "https://www.ccf.org.cn/ccf/contentcore/resource/download"
+    "?ID=112CF3BF7E1140ACEB271ADAED12A67ADFABB8FF099E40C2759502A85C8A281F"
+)
+CCF7_PDF_SHA256 = "271b630b576bf8a4f802e767f5694caded93680e22b3a19bef7902591c45c1d3"
+CCF7_PDF_BYTES = 346777
+CCF_OFFICIAL_LICENSE = (
+    "China Computer Federation (CCF); official list, downloaded by the user, not redistributed"
+)
+CCF_HOSTS = ("www.ccf.org.cn", "api.openalex.org", "ccfddl.com")
+MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_PAGE_BYTES = 2 * 1024 * 1024
+_LINK_TITLE_RE = re.compile(r"推荐国际学术会议和期刊目录")
+_EXPECTED_MIN = {  # sanity floor per (kind, tier); the 7th edition has 37/103/140 journals, 56/129/190 conferences
+    ("journal", "A"): 20,
+    ("journal", "B"): 50,
+    ("journal", "C"): 70,
+    ("conference", "A"): 30,
+    ("conference", "B"): 60,
+    ("conference", "C"): 90,
+}
+
+
+# ----------------------------------------------------------------------------- landing page
+
+
+class _Links(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []  # (href, title + text)
+        self._href: str | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "a":
+            a = dict(attrs)
+            self._href = a.get("href")
+            self._text = [a.get("title") or ""]
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._href is not None:
+            self.links.append((self._href, " ".join(t.strip() for t in self._text if t.strip())))
+            self._href = None
+
+
+def find_official_pdf_link(html: str, base_url: str = CCF_LANDING_URL) -> str | None:
+    """The absolute URL of the official list on the CCF "By category" page: an ``<a>`` whose title or
+    text names the recommended list and whose target is on ccf.org.cn. Prefers the 正式版 (final)
+    edition and the newest 第N版. ``None`` when there is no such link."""
+    parser = _Links()
+    try:
+        parser.feed(html)
+    except Exception:
+        return None
+    candidates: list[tuple[int, int, str]] = []
+    for href, text in parser.links:
+        if not href or not _LINK_TITLE_RE.search(text):
+            continue
+        url = urljoin(base_url, href)
+        host = (urlparse(url).hostname or "").lower()
+        if urlparse(url).scheme != "https" or not (host == "ccf.org.cn" or host.endswith(".ccf.org.cn")):
+            continue
+        edition = _edition_number(text)
+        candidates.append((1 if "正式版" in text else 0, edition, url))
+    if not candidates:
+        return None
+    return max(candidates)[2]
+
+
+_CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _edition_number(text: str) -> int:
+    m = re.search(r"第\s*([0-9]+|[一二三四五六七八九十]+)\s*版", text)
+    if not m:
+        return 0
+    raw = m.group(1)
+    if raw.isdigit():
+        return int(raw)
+    if raw == "十":
+        return 10
+    if raw.startswith("十"):
+        return 10 + _CN_DIGITS.get(raw[1:], 0)
+    return _CN_DIGITS.get(raw[0], 0) * (10 if raw.endswith("十") and len(raw) > 1 else 1)
+
+
+# ----------------------------------------------------------------------------- PDF parsing
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """One text run of a PDF page: position (PDF user space, y up), rendered font size, text."""
+
+    page: int
+    x: float
+    y: float
+    size: float
+    text: str
+
+
+class CcfEntry(BaseModel):
+    """One row of the official list."""
+
+    kind: Literal["journal", "conference"]
+    tier: Literal["A", "B", "C"]
+    field: str = ""
+    number: int
+    abbr: str | None = None
+    name: str
+    publisher: str | None = None
+    url: str | None = None
+    dblp: str | None = None  # normalised dblp key, e.g. ``conf/iclr``
+    former_name: str | None = None
+    page: int
+
+
+_COLUMNS = {"序号": "num", "简称": "abbr", "全称": "name", "出版社": "publisher", "网址": "url"}
+_TIER_RE = re.compile(r"[一二三四]\s*、\s*([ABC])\s*类")
+_DIGITS_RE = re.compile(r"^\d+$")
+_FORMER_RE = re.compile(r"\s*[（(]\s*原\s*(.+?)\s*[)）]\s*$")
+_DBLP_RE = re.compile(r"dblp\.(?:uni-trier\.de|org)/(?:db/)?((?:conf|journals)/[^/?#]+)", re.IGNORECASE)
+
+
+def dblp_key(url: str | None) -> str | None:
+    """``http://dblp.uni-trier.de/db/conf/iclr/index.html`` → ``conf/iclr`` (lower case)."""
+    if not url:
+        return None
+    m = _DBLP_RE.search(url.replace(" ", ""))
+    return m.group(1).lower() if m else None
+
+
+def _char_em(ch: str) -> float:
+    if ord(ch) > 0x2E80:
+        return 1.0  # CJK
+    if ch.isupper():
+        return 0.68
+    if ch.islower() or ch.isdigit():
+        return 0.48
+    return 0.3  # space and punctuation
+
+
+def _width(text: str, size: float) -> float:
+    """Rough rendered width (Times / SimSun proportions)."""
+    return sum(_char_em(ch) for ch in text.strip()) * size
+
+
+def _cjk(ch: str) -> bool:
+    return ord(ch) > 0x2E80
+
+
+def _join_words(parts: Sequence[str]) -> str:
+    out = ""
+    for part in (p.strip() for p in parts):
+        if not part:
+            continue
+        if (
+            not out
+            or out.endswith(("-", "/", "(", "（"))
+            or part.startswith(("-", "/", ")", "）", ",", ":", ";"))
+            or (_cjk(out[-1]) and _cjk(part[0]))
+        ):
+            out += part
+        else:
+            out += " " + part
+    return out
+
+
+def _join_lines(column: str, parts: Sequence[str]) -> str:
+    """Join the wrapped lines of one cell."""
+    if column == "url":
+        return "".join(p.strip() for p in parts)
+    if column in ("abbr", "publisher"):
+        out = ""
+        for part in (p.strip() for p in parts):
+            if not part:
+                continue
+            glue = not out or out.endswith(("-", "+", "/")) or part.startswith(("+", "/"))
+            out = out + part if glue or (_cjk(out[-1]) and _cjk(part[0])) else f"{out} {part}"
+        return out
+    return _join_words(parts)
+
+
+@dataclass
+class _Table:
+    kind: str | None = None
+    tier: str | None = None
+    area: str = ""
+    centers: dict[str, float] = field(default_factory=dict)
+    num_x: float = 110.0
+
+
+def _lines(chunks: Sequence[Chunk]) -> list[list[Chunk]]:
+    """Chunks grouped into visual lines (same baseline within 2.5 pt), top to bottom, left to right."""
+    out: list[list[Chunk]] = []
+    for c in sorted(chunks, key=lambda c: (-c.y, c.x)):
+        if out and abs(out[-1][0].y - c.y) <= 2.5:
+            out[-1].append(c)
+        else:
+            out.append([c])
+    return [sorted(line, key=lambda c: c.x) for line in out]
+
+
+def _segments(line_chunks: Sequence[Chunk]) -> list[list[Chunk]]:
+    """Split one line into cell segments: a run starting with a space, or one far to the right of the
+    previous run (a column gap), starts a new segment."""
+    segs: list[list[Chunk]] = []
+    for c in line_chunks:
+        if segs:
+            prev = segs[-1][-1]
+            gap = c.x - (prev.x + _width(prev.text, prev.size))
+            if not c.text.startswith((" ", "　")) and gap <= 1.4 * max(c.size, prev.size):
+                segs[-1].append(c)
+                continue
+        segs.append([c])
+    return segs
+
+
+def _seg_text(seg: Sequence[Chunk]) -> str:
+    return _join_words([c.text for c in seg])
+
+
+def _header_centers(line: Sequence[Chunk]) -> dict[str, float]:
+    centers: dict[str, float] = {}
+    for seg in _segments(line):
+        label = "".join(c.text.strip() for c in seg)
+        x0 = min(c.x for c in seg)
+        x1 = max(c.x + _width(c.text, c.size) for c in seg)
+        for key, column in _COLUMNS.items():
+            if key in label:
+                centers[column] = (x0 + x1) / 2
+    return centers
+
+
+def parse_ccf_official_chunks(chunks: Iterable[Chunk]) -> list[CcfEntry]:
+    """Parse the positioned text of the official list (see the module docstring)."""
+    by_page: dict[int, list[Chunk]] = {}
+    for c in chunks:
+        if c.size >= 5 and c.text.strip():  # tiny invisible runs (page artefacts) are ignored
+            by_page.setdefault(c.page, []).append(c)
+    table = _Table()
+    entries: list[CcfEntry] = []
+    for page in sorted(by_page):
+        lines = _lines(by_page[page])
+        events: list[tuple[float, str, Any]] = []  # (y, type, payload) in reading order
+        pending_field: list[str] | None = None
+        for line in lines:
+            text = "".join(c.text for c in line).strip()
+            compact = re.sub(r"\s+", "", text)
+            big = max(c.size for c in line) >= 13
+            y = line[0].y
+            if big and "推荐国际学术" in compact and "目录" not in compact:
+                if "期刊" in compact:
+                    events.append((y, "kind", "journal"))
+                elif "会议" in compact:
+                    events.append((y, "kind", "conference"))
+                continue
+            if big and (m := _TIER_RE.search(compact)):
+                events.append((y, "tier", m.group(1)))
+                continue
+            if big and (compact.startswith(("（", "(")) or pending_field is not None):
+                pending_field = [*(pending_field or []), compact]
+                if compact.endswith(("）", ")")):
+                    events.append((y, "field", "".join(pending_field).strip("（()）")))
+                    pending_field = None
+                continue
+            if "序号" in compact:
+                events.append((y, "header", _header_centers(line)))
+                continue
+            digits = [c for c in line if _DIGITS_RE.match(c.text.strip()) and c.x < table.num_x + 30]
+            if digits and not big:
+                number = int("".join(c.text.strip() for c in digits))
+                events.append((y, "row", (number, {id(c) for c in digits})))
+        cells = _assign_rows(lines, events)
+        # walk the events in reading order, updating the table state
+        row_index = 0
+        for _y, kind, payload in sorted(events, key=lambda e: -e[0]):
+            if kind == "kind":
+                table.kind, table.area = payload, ""
+            elif kind == "tier":
+                table.tier = payload
+            elif kind == "field":
+                table.area = payload
+            elif kind == "header":
+                if {"abbr", "name"} <= set(payload):
+                    table.centers = payload
+                    table.num_x = payload.get("num", table.num_x)
+            elif kind == "row":
+                entry = _row(table, payload[0], cells.get(row_index, []), page)
+                row_index += 1
+                if entry is not None:
+                    entries.append(entry)
+    return entries
+
+
+_BLOCK_GAP = 14.5  # lines of one row are ~12.5 pt apart; rows are >= ~17 pt apart
+
+
+def _assign_rows(
+    lines: Sequence[Sequence[Chunk]], events: Sequence[tuple[float, str, Any]]
+) -> dict[int, list[Chunk]]:
+    """``{row index: chunks}``: the lines between two non-row events (title, tier, header) are cut into
+    blocks of closely spaced lines (a row's wrapped cells are centred on its number); a block with
+    one row number belongs to that row, a block with several is split at the midpoints between them,
+    a block without a number goes to the nearest row of its region."""
+    rows = [(y, payload) for y, kind, payload in events if kind == "row"]
+    row_index = {y: i for i, (y, _p) in enumerate(sorted(rows, key=lambda r: -r[0]))}
+    anchor_ids = {cid for _y, (_n, ids) in rows for cid in ids}
+    walls = sorted({y for y, kind, _ in events if kind != "row"}, reverse=True)
+    content = [line for line in lines if line[0].y not in set(walls)]
+    cells: dict[int, list[Chunk]] = {}
+    regions: dict[int, list[Sequence[Chunk]]] = {}
+    for line in content:
+        regions.setdefault(sum(1 for w in walls if w > line[0].y), []).append(line)
+    for region, region_lines in regions.items():
+        anchors = sorted((y for y in row_index if sum(1 for w in walls if w > y) == region), reverse=True)
+        if not anchors:
+            continue
+        blocks: list[list[Sequence[Chunk]]] = []
+        for line in region_lines:  # already top to bottom
+            if blocks and blocks[-1][-1][0].y - line[0].y <= _BLOCK_GAP:
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        for block in blocks:
+            top, bottom = block[0][0].y, block[-1][0].y
+            inside = [a for a in anchors if bottom - 0.5 <= a <= top + 0.5]
+            for line in block:
+                for c in line:
+                    if id(c) in anchor_ids:
+                        continue
+                    if len(inside) == 1:
+                        target = inside[0]
+                    elif inside:
+                        target = min(inside, key=lambda a: abs(a - c.y))
+                    else:
+                        centre = (top + bottom) / 2
+                        target = min(anchors, key=lambda a: abs(a - centre))
+                    cells.setdefault(row_index[target], []).append(c)
+    return cells
+
+
+def _median_gap(ys: Sequence[float]) -> float | None:
+    gaps = sorted(abs(a - b) for a, b in itertools.pairwise(ys) if abs(a - b) > 4)
+    return gaps[len(gaps) // 2] if gaps else None
+
+
+def _row(table: _Table, number: int, chunks: Sequence[Chunk], page: int) -> CcfEntry | None:
+    if table.kind is None or table.tier is None or not table.centers:
+        return None
+    columns: dict[str, list[str]] = {}
+    url_x0: float | None = None
+    for line in _lines(chunks):
+        for seg in _segments(line):
+            text = _seg_text(seg)
+            if not text:
+                continue
+            x_start = min(c.x for c in seg)
+            if text.lower().startswith("http") or ("dblp" in text and "/" in text):
+                column = "url"
+                url_x0 = x_start if url_x0 is None else url_x0
+            elif url_x0 is not None and x_start >= url_x0 - 4 and " " not in text:
+                column = "url"  # the wrapped end of a URL
+            else:
+                x0 = min(c.x for c in seg)
+                x1 = max(c.x + _width(c.text, c.size) for c in seg)
+                mid = (x0 + x1) / 2
+                column = min(table.centers.items(), key=lambda kv: abs(kv[1] - mid))[0]
+                if column == "url" and columns.get("url"):
+                    column = "url"  # a wrapped URL fragment
+                elif column == "num":
+                    column = "abbr"
+            columns.setdefault(column, []).append(text)
+    name = _join_lines("name", columns.get("name", []))
+    abbr = _join_lines("abbr", columns.get("abbr", [])) or None
+    publisher = _join_lines("publisher", columns.get("publisher", [])) or None
+    url = _join_lines("url", columns.get("url", [])) or None
+    if not name and abbr:  # a row whose only text is in the short-name column
+        name, abbr = abbr, None
+    if not name:
+        return None
+    former = None
+    if m := _FORMER_RE.search(name):
+        former = m.group(1).strip() or None
+        name = name[: m.start()].strip()
+    if abbr and (m := _FORMER_RE.search(abbr)):
+        abbr = abbr[: m.start()].strip() or None
+    if publisher and (m := _FORMER_RE.search(publisher)):
+        publisher = publisher[: m.start()].strip() or None
+    if publisher and name.endswith(" " + publisher):  # a publisher word that wrapped into the name cell
+        name = name[: -len(publisher) - 1].strip()
+    return CcfEntry(
+        kind=table.kind,  # type: ignore[arg-type]
+        tier=table.tier,  # type: ignore[arg-type]
+        field=table.area,
+        number=number,
+        abbr=abbr,
+        name=name,
+        publisher=publisher,
+        url=url,
+        dblp=dblp_key(url),
+        former_name=former,
+        page=page,
+    )
+
+
+def _chunks_from_pdf(data: bytes) -> list[Chunk]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    out: list[Chunk] = []
+    for number, page in enumerate(reader.pages, start=1):
+
+        def visit(text: str, cm: Any, tm: Any, _font: Any, size: float, number: int = number) -> None:
+            if not text or not text.strip():
+                return
+            x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+            y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+            scale = math.hypot(tm[0], tm[1]) * math.hypot(cm[0], cm[1])
+            out.append(Chunk(page=number, x=float(x), y=float(y), size=float(size * scale), text=text))
+
+        page.extract_text(visitor_text=visit)
+    return out
+
+
+def check_entries(entries: Sequence[CcfEntry]) -> dict[str, int]:
+    """Counts per ``<kind>-<tier>``; raises :class:`VenueImportError` when the parse is implausible."""
+    counts: dict[str, int] = {}
+    for e in entries:
+        counts[f"{e.kind}-{e.tier}"] = counts.get(f"{e.kind}-{e.tier}", 0) + 1
+    short = {f"{k}-{t}": n for (k, t), n in _EXPECTED_MIN.items() if counts.get(f"{k}-{t}", 0) < n}
+    if short:
+        raise VenueImportError(
+            "the CCF list could not be read reliably (its layout may have changed)",
+            details={"counts": counts, "too_few": short},
+        )
+    return counts
+
+
+def parse_ccf_official_pdf(data: bytes, *, check: bool = True) -> list[CcfEntry]:
+    """Entries of the official CCF list PDF. ``check`` applies :func:`check_entries`."""
+    try:
+        chunks = _chunks_from_pdf(data)
+    except Exception as exc:
+        raise VenueImportError(f"the CCF list PDF cannot be read: {exc}") from exc
+    entries = parse_ccf_official_chunks(chunks)
+    if check:
+        check_entries(entries)
+    return entries
+
+
+# ----------------------------------------------------------------------------- reconcile
+
+
+class CcfConflict(BaseModel):
+    name: str
+    abbr: str | None = None
+    official_tier: str
+    other_tier: str
+    other_source: str
+
+
+class CcfReport(BaseModel):
+    """What the official step found; stored as ``ccf-<edition>.report.json`` next to the data."""
+
+    edition: str = CCF_EDITION
+    official: bool = False  # the official PDF was used
+    pdf_url: str | None = None
+    pdf_sha256: str | None = None
+    pdf_bytes: int | None = None
+    checksum_matches_pinned: bool | None = None
+    link_from_page: bool = False  # the PDF link was read from the CCF page (else: the pinned URL)
+    counts: dict[str, int] = Field(default_factory=dict)  # official entries per kind-tier
+    matched: int = 0
+    official_only: int = 0
+    tier_conflicts: list[CcfConflict] = Field(default_factory=list)
+    unconfirmed: list[str] = Field(default_factory=list)  # names of non-official records without a match
+    official_error: str | None = None
+    hosts: list[str] = Field(default_factory=list)
+    retrieved_at: datetime | None = None
+
+
+_NAME_RE = re.compile(r"[^0-9a-z]+")
+
+
+def _norm(text: str | None) -> str:
+    text = (text or "").casefold().replace("&", " and ")
+    text = _NAME_RE.sub(" ", text).strip()
+    if text.startswith("the "):
+        text = text[4:]
+    return text.replace(" ", "")
+
+
+def reconcile(
+    official: Sequence[CcfEntry],
+    others: Sequence[RankRecord],
+    *,
+    pdf_url: str,
+    retrieved_at: datetime,
+    edition: str = CCF_EDITION,
+) -> tuple[list[RankRecord], CcfReport]:
+    """Merge the official entries with the non-official records (see the module docstring)."""
+    report = CcfReport(edition=edition, official=True, pdf_url=pdf_url, retrieved_at=retrieved_at)
+    for e in official:
+        report.counts[f"{e.kind}-{e.tier}"] = report.counts.get(f"{e.kind}-{e.tier}", 0) + 1
+    by_dblp: dict[str, CcfEntry] = {}
+    by_abbr: dict[tuple[str, str], CcfEntry] = {}
+    by_name: dict[tuple[str, str], CcfEntry] = {}
+    for e in official:
+        if e.dblp:
+            by_dblp.setdefault(e.dblp.split("/")[-1], e)
+        if e.abbr:
+            by_abbr.setdefault((e.kind, _norm(e.abbr)), e)
+        by_name.setdefault((e.kind, _norm(e.name)), e)
+        if e.former_name:
+            by_name.setdefault((e.kind, _norm(e.former_name)), e)
+    enriched: dict[int, list[RankRecord]] = {}
+    out: list[RankRecord] = []
+    for rec in others:
+        if rec.system != "ccf":
+            out.append(rec)  # CORE ranks etc. are untouched
+            continue
+        kind = "conference" if rec.venue_type == VenueType.CONFERENCE else "journal"
+        dblp = str((rec.extra or {}).get("dblp") or "").strip().lower().split("/")[-1]
+        match = (
+            (by_dblp.get(dblp) if dblp else None)
+            or (by_abbr.get((kind, _norm(rec.abbr))) if rec.abbr else None)
+            or by_name.get((kind, _norm(rec.name)))
+        )
+        if match is None:
+            extra = {**(rec.extra or {}), "unconfirmed": True}
+            out.append(rec.model_copy(update={"extra": extra}))
+            report.unconfirmed.append(rec.abbr or rec.name)
+            continue
+        if match.tier != rec.tier:
+            report.tier_conflicts.append(
+                CcfConflict(
+                    name=match.name,
+                    abbr=match.abbr,
+                    official_tier=match.tier,
+                    other_tier=rec.tier,
+                    other_source=rec.source,
+                )
+            )
+        enriched.setdefault(id(match), []).append(rec)
+    for e in official:
+        matches = enriched.get(id(e), [])
+        issn = next((m.issn for m in matches if m.issn), None)
+        eissn = next((m.eissn for m in matches if m.eissn), None)
+        licenses = [CCF_OFFICIAL_LICENSE, *sorted({m.license for m in matches if m.license})]
+        extra: dict[str, Any] = {"official": True, "field": e.field, "number": e.number}
+        if e.dblp:
+            extra["dblp"] = e.dblp
+        if e.publisher:
+            extra["publisher"] = e.publisher
+        if e.former_name:
+            extra["former_name"] = e.former_name
+        if matches:
+            extra["enriched_from"] = sorted({m.source for m in matches})
+            report.matched += 1
+        else:
+            report.official_only += 1
+        out.append(
+            RankRecord(
+                name=e.name,
+                issn=issn,
+                eissn=eissn,
+                abbr=e.abbr or next((m.abbr for m in matches if m.abbr), None),
+                system="ccf",
+                tier=e.tier,
+                edition=edition,
+                source=pdf_url,
+                retrieved_at=retrieved_at,
+                license="; ".join(dict.fromkeys(licenses)),
+                venue_type=VenueType.CONFERENCE if e.kind == "conference" else VenueType.JOURNAL,
+                extra=extra,
+            )
+        )
+    return out, report
+
+
+# ----------------------------------------------------------------------------- download
+
+
+def report_path(home: Path | None = None, edition: str = CCF_EDITION) -> Path:
+    from orange_core.venues.importers import edition_slug
+
+    return imports_dir(home) / f"ccf-{edition_slug(edition)}.report.json"
+
+
+class CcfDownload(BaseModel):
+    results: list[ImportResult]
+    report: CcfReport
+
+
+async def _get_bytes(client: httpx.AsyncClient, url: str, limit: int) -> bytes:
+    try:
+        async with client.stream("GET", url) as response:
+            if response.status_code >= 400:
+                raise VenueImportError(f"{url} returned HTTP {response.status_code}", details={"url": url})
+            buf = bytearray()
+            async for part in response.aiter_bytes():
+                buf.extend(part)
+                if len(buf) > limit:
+                    raise VenueImportError(f"{url} is larger than {limit} bytes", details={"url": url})
+            return bytes(buf)
+    except httpx.HTTPError as exc:
+        raise VenueImportError(f"request to {url} failed: {exc}", details={"url": url}) from exc
+
+
+async def _official(
+    client: httpx.AsyncClient, landing_url: str | None, pdf_url: str | None, report: CcfReport
+) -> list[CcfEntry]:
+    url = pdf_url
+    if url is None and landing_url:
+        try:
+            html = (await _get_bytes(client, landing_url, MAX_PAGE_BYTES)).decode("utf-8", "replace")
+            url = find_official_pdf_link(html, landing_url)
+            report.link_from_page = url is not None
+        except VenueImportError as exc:
+            log.info("CCF landing page unavailable (%s); using the pinned PDF URL", exc.message)
+    url = url or CCF7_PDF_URL
+    data = await _get_bytes(client, url, MAX_PDF_BYTES)
+    if not data.startswith(b"%PDF"):
+        raise VenueImportError("the CCF download is not a PDF file", details={"url": url})
+    report.pdf_url = url
+    report.pdf_bytes = len(data)
+    report.pdf_sha256 = hashlib.sha256(data).hexdigest()
+    report.checksum_matches_pinned = report.pdf_sha256 == CCF7_PDF_SHA256
+    return parse_ccf_official_pdf(data)
+
+
+async def download_ccf(
+    client: httpx.AsyncClient,
+    *,
+    home: Path | None = None,
+    official: bool = True,
+    landing_url: str | None = CCF_LANDING_URL,
+    pdf_url: str | None = None,
+    openalex: bool = True,
+    ccfddl: bool = True,
+    api_key: str | None = None,
+    mailto: str | None = None,
+    delay_s: float = 1.0,
+    openalex_base: str = OPENALEX_BASE,
+    ccfddl_url: str = CCFDDL_ALLCONF_URL,
+) -> CcfDownload:
+    """Download the CCF list (official PDF + open sources), reconcile, write it to the imports folder
+    and store the report. ``client`` is the caller's (User-Agent, proxy, timeouts). Raises
+    :class:`VenueImportError` only when nothing at all could be obtained."""
+    when = utcnow()
+    report = CcfReport(retrieved_at=when)
+    report.hosts = [h for h, on in zip(CCF_HOSTS, (official, openalex, ccfddl), strict=True) if on]
+    warnings: list[ImportWarning] = []
+    entries: list[CcfEntry] = []
+    if official:
+        try:
+            entries = await _official(client, landing_url, pdf_url, report)
+        except VenueImportError as exc:
+            report.official_error = exc.message
+            warnings.append(_warning("ccf_official_unavailable", reason=exc.message))
+    others: list[RankRecord] = []
+    open_error: VenueImportError | None = None
+    if openalex or ccfddl:
+        try:
+            others = await collect_ccf_open_records(
+                client,
+                openalex=openalex,
+                ccfddl=ccfddl,
+                api_key=api_key,
+                mailto=mailto,
+                delay_s=delay_s,
+                openalex_base=openalex_base,
+                ccfddl_url=ccfddl_url,
+                retrieved_at=when,
+            )
+        except VenueImportError as exc:
+            if not entries:
+                raise
+            open_error = exc
+            warnings.append(_warning("ccf_enrichment_unavailable", reason=exc.message))
+    if entries:
+        records, merged = reconcile(
+            entries, others, pdf_url=report.pdf_url or CCF7_PDF_URL, retrieved_at=when
+        )
+        merged.hosts, merged.link_from_page = report.hosts, report.link_from_page
+        merged.pdf_sha256, merged.pdf_bytes = report.pdf_sha256, report.pdf_bytes
+        merged.checksum_matches_pinned = report.checksum_matches_pinned
+        report = merged
+        if report.checksum_matches_pinned is False:
+            warnings.append(_warning("ccf_pdf_changed", sha256=report.pdf_sha256 or ""))
+        if report.tier_conflicts:
+            warnings.append(_warning("ccf_tier_conflicts", count=len(report.tier_conflicts)))
+        if report.unconfirmed:
+            warnings.append(_warning("ccf_unconfirmed", count=len(report.unconfirmed)))
+    else:
+        records = others
+    if not records:
+        raise VenueImportError("no CCF records were downloaded", details={"error": str(open_error or "")})
+    results = write_records(records, home=home)
+    for result in results:
+        result.warnings = [*warnings, *result.warnings] if result.system == "ccf" else list(result.warnings)
+    _write_report(report, home)
+    return CcfDownload(results=results, report=report)
+
+
+def _write_report(report: CcfReport, home: Path | None) -> None:
+    path = report_path(home, report.edition)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(report.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n", "utf-8"
+        )
+    except OSError as exc:  # the data is written; a missing report is not worth failing for
+        log.warning("cannot write %s: %s", path, exc)
+
+
+def read_report(home: Path | None = None, edition: str = CCF_EDITION) -> CcfReport | None:
+    try:
+        return CcfReport.model_validate_json(report_path(home, edition).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def entries_from_mapping(rows: Iterable[Mapping[str, Any]]) -> list[CcfEntry]:
+    """Test / tooling helper: entries from plain dicts."""
+    return [CcfEntry.model_validate(dict(r)) for r in rows]

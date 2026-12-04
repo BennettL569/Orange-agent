@@ -29,9 +29,12 @@ EXPECTED_TIERS = {
     "jcr": ("Q1", "Q2", "Q3", "Q4"),
     "cas2025": ("1", "2", "3", "4"),
     "xinrui2026": ("1", "2", "3", "4"),
+    "sjr": ("Q1", "Q2", "Q3", "Q4"),
     "sci": ("indexed",),
+    "scopus": ("indexed",),
     "ei": ("indexed",),
     "pku_core": ("core",),
+    "cssci": ("core", "extended"),
     "cscd": ("core", "extended"),
     "doaj": ("listed",),
     "openalex": ("listed",),
@@ -49,7 +52,7 @@ def test_cas2025_label_marks_final_edition():
 
 
 def test_system_label_falls_back_to_id_for_unknown():
-    assert system_label("sjr", "en") == "sjr"
+    assert system_label("abdc", "en") == "abdc"
 
 
 def test_licensed_systems_are_user_import_only():
@@ -118,7 +121,7 @@ def test_normalize_tier_rejects_unknown(system, raw):
 
 def test_unknown_system():
     with pytest.raises(UnknownSystem) as exc:
-        normalize_tier("sjr", "Q1")
+        normalize_tier("abdc", "A*")
     assert exc.value.code == "venues.unknown_system"
     with pytest.raises(UnknownSystem):
         compare_tiers("nope", "A", "B")
@@ -260,3 +263,18 @@ def test_aliases_work_in_comparisons():
     assert best_tier("CAS", ["3", "cas2025:1"]) == "1"
     with pytest.raises(IncomparableTiers):
         compare_ranks("cas:1", "xinrui:1")
+
+
+def test_d9_user_import_systems_sjr_scopus_cssci():
+    assert normalize_tier("sjr", "Q2") == "Q2"
+    assert normalize_tier("sjr", "2") == "Q2"
+    assert normalize_tier("scimago", "sjr q1") == "Q1"
+    assert normalize_tier("scopus", "收录") == "indexed"
+    assert normalize_tier("cssci", "扩展版") == "extended"
+    assert normalize_tier("南大核心", "来源期刊") == "core"
+    assert compare_tiers("sjr", "Q1", "Q3") == 1
+    assert compare_tiers("cssci", "core", "extended") == 1
+    for sid in ("sjr", "scopus", "cssci"):
+        assert get_system(sid).data == DataAvailability.USER_IMPORT
+        assert system_label(sid, "zh-CN") != f"venues.system.{sid}"
+        assert system_label(sid, "en") != sid

@@ -1201,3 +1201,43 @@ def test_direction_show_prints_llm_text_verbatim(server: FakeServer) -> None:
     out = result.output
     assert "Transformers [/s] " + TRAP in out and "[red]hot" in out
     assert "[link=https://evil.example]F1[/link]" in out
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_marks_low_confidence_and_stale_verdicts(server: FakeServer, lang: str) -> None:
+    """§5.4 item 5 ("低置信度估计") and §5.21 ("数据可能已过时") on the card; non-blocking format and
+    policy notes are listed under the gaps."""
+    fits = [
+        {
+            "target_id": "jcp",
+            "level": "borderline",
+            "gaps": [],
+            "confidence": "low",
+            "low_confidence_only": True,
+            "stale_fields": ["ai_policy"],
+            "notes": [
+                {
+                    "code": "ai_disclosure_required",
+                    "severity": "warning",
+                    "message": "This target requires a disclosure of AI use. https://example.org",
+                    "params": {"url": "https://example.org"},
+                },
+                {"code": "ai_policy_stale", "severity": "warning", "message": "stale", "params": {}},
+            ],
+            "record": {"judges": [{"model": "fake:judge", "stance": 0, "level": "borderline"}]},
+        },
+        {"target_id": "ccf-a", "level": "meets", "gaps": [], "confidence": "medium"},
+    ]
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "venue_fit": fits})
+    result = run_cli(["point", "show", "7", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "≈ " + " ".join(t("venues.confidence.low_estimate", lang).split()) in out
+    assert "⚠ jcp: " + t("venues.stale.fields", lang, fields="ai_policy") in out
+    assert t("cli.point.notes_for", lang, target="jcp") in out
+    disclosure = t("venues.feasibility.ai_disclosure_required", lang, url="https://example.org")
+    assert " ".join(disclosure.split()) in out
+    # the stale AI-policy note is the ⚠ footnote already, not repeated
+    assert t("venues.feasibility.ai_policy_stale", lang) not in out
+    data = json.loads(run_cli(["--json", "point", "show", "7"]).stdout)
+    assert data["venue_fit"][0]["record"]["judges"][0]["model"] == "fake:judge"

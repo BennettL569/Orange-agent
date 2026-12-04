@@ -38,6 +38,15 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 | `venues.priority.<priority>` | primary, secondary, fallback | ✓ | Priority column of the venue-fit matrix; Select dialog target list; Settings → Target venues |
 | `venues.kind.<kind>` | tier, venue | ✓ | Settings → Target venues (profile kind badge) |
 | `venues.save.threshold.<threshold>` | borderline, meets | ✓ | Settings → Target venues (when to keep a point) |
+| `venues.stale`, `venues.stale.fields` | — | ✓ | “Data may be outdated” badge (Settings → Target venues) and line (venue-fit matrix), §5.21 |
+| `venues.confidence.low_estimate` | — | ✓ | Low-confidence estimate (non-CS / Chinese-language targets, §5.4 item 5): badge title in Settings, ≈ marker and legend in the venue-fit matrix |
+| `venues.verified.no` | — | ✓ | Title of the “Modified file” badge (built-in profile whose SHA-256 does not match) |
+| `venues.data.unconfirmed` | — | ✓ | Settings → Ranking lists (CCF entries the official list does not confirm) |
+| `venues.feasibility.<code>` | language_unsupported, ai_disclosure_required, ai_policy_stale, … | ✓ | Format / policy notes of a verdict (falls back to the note's own message) |
+| `venues.record.*` | title, scope, scope_verdict.<v>, similarity, skipped, judges, judge, judge_failed, strengths, weaknesses, missing, caps, composite, ranks, basis, prompts, notes | ✓ | Judgment record in the venue-fit matrix (§5.4 item 3) |
+| `venues.cap.<cap>` | threshold_major, threshold_minor, feasibility_blocking, partial_scope | ✓ | Judgment record: why a level was capped |
+| `venues.system.<system>` | ccf, jcr, cas2025, sjr, scopus, cssci, doaj, … | ✓ | Judgment record: ranks seen and the evaluation basis (Settings uses the server's localized `label`) |
+| `venues.rank.imported` | — | ✓ | Judgment record: ranks from a list the user imported |
 
 ## Questions (`questions.*`, owner: questions)
 

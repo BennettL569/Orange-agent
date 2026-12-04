@@ -58,10 +58,12 @@ __all__ = [
     "OpenAlexList",
     "RankRecord",
     "ccf_lists_from_openalex",
+    "collect_ccf_open_records",
     "download_ccf",
     "edition_slug",
     "import_csv",
     "imports_dir",
+    "imports_lock",
     "list_imports",
     "lookup_rank",
     "read_records",
@@ -201,9 +203,26 @@ def _atomic_write(path: Path, lines: Iterable[str]) -> None:
     _CACHE.clear()
 
 
+def imports_lock(home: Path | None = None) -> Any:
+    """Inter-process lock of the imports folder (an import from the CLI and one from the server may
+    run at the same time; each read-merge-write of a file must not interleave)."""
+    import filelock
+
+    from orange_core.paths import ensure_private_dir
+
+    root = imports_dir(home)
+    ensure_private_dir(root)
+    return filelock.FileLock(str(root / ".imports.lock"), timeout=30)
+
+
 def write_records(records: Sequence[RankRecord], *, home: Path | None = None) -> list[ImportResult]:
     """Write ``records`` grouped by ``(system, edition)``; existing records with the same ``source``
-    in the same file are replaced, records of other sources are kept."""
+    in the same file are replaced, records of other sources are kept. Holds :func:`imports_lock`."""
+    with imports_lock(home):
+        return _write_records(records, home)
+
+
+def _write_records(records: Sequence[RankRecord], home: Path | None) -> list[ImportResult]:
     groups: dict[tuple[str, str], list[RankRecord]] = {}
     for rec in records:
         groups.setdefault((rec.system, rec.edition), []).append(rec)
@@ -595,10 +614,16 @@ def import_csv(
         if sys_id == "jcr":
             warnings.append(_warning("jcr_year_warning", system="jcr", edition=ed))
     if not records:
-        raise VenueImportError(
-            "no valid rows in the CSV file",
-            details={"file": label, "skipped": skipped, "warnings": [w.model_dump() for w in warnings[:20]]},
-        )
+        details: dict[str, Any] = {
+            "file": label,
+            "skipped": skipped,
+            "warnings": [w.model_dump() for w in warnings[:20]],
+        }
+        if edition is None and any("edition" in str(w.params.get("fields", "")) for w in warnings):
+            details["hint"] = "edition"  # the file has no edition column: pass one (--edition / the form field)
+        if system is None and any("system" in str(w.params.get("fields", "")) for w in warnings):
+            details["hint_system"] = "system"
+        raise VenueImportError("no valid rows in the CSV file", details=details)
     results = write_records(records, home=home)
     for result in results:
         result.warnings = [
@@ -793,10 +818,9 @@ async def _get_json(client: httpx.AsyncClient, url: str, params: Mapping[str, An
         raise VenueImportError(f"{url} did not return JSON", details={"url": url}) from exc
 
 
-async def download_ccf(
+async def collect_ccf_open_records(
     client: httpx.AsyncClient,
     *,
-    home: Path | None = None,
     openalex: bool = True,
     ccfddl: bool = True,
     api_key: str | None = None,
@@ -806,11 +830,12 @@ async def download_ccf(
     delay_s: float = 1.0,
     openalex_base: str = OPENALEX_BASE,
     ccfddl_url: str = CCFDDL_ALLCONF_URL,
-) -> list[ImportResult]:
-    """Download CCF ranks (journals from OpenAlex, conferences + CORE from ccf-deadlines) and write them
-    to the imports directory. ``client`` is injected (User-Agent, proxies and timeouts are the caller's
-    business); ``delay_s`` spaces requests politely. Raises :class:`VenueImportError` on HTTP errors."""
-    when = utcnow()
+    retrieved_at: datetime | None = None,
+) -> list[RankRecord]:
+    """CCF ranks from the open sources (journals from OpenAlex, conferences + CORE from ccf-deadlines),
+    not written. ``client`` is injected (User-Agent, proxies and timeouts are the caller's business);
+    ``delay_s`` spaces requests politely. Raises :class:`VenueImportError` on HTTP errors."""
+    when = retrieved_at or utcnow()
     common: dict[str, Any] = {}
     if api_key:
         common["api_key"] = api_key
@@ -858,8 +883,40 @@ async def download_ccf(
         records.extend(
             records_from_ccfddl(await _get_json(client, ccfddl_url), retrieved_at=when, source_url=ccfddl_url)
         )
-    if not records:
-        raise VenueImportError("no CCF records were downloaded")
     for rec in records:
         get_system(rec.system)
+    return records
+
+
+async def download_ccf(
+    client: httpx.AsyncClient,
+    *,
+    home: Path | None = None,
+    openalex: bool = True,
+    ccfddl: bool = True,
+    api_key: str | None = None,
+    mailto: str | None = None,
+    per_page: int = 100,
+    max_pages: int = 10,
+    delay_s: float = 1.0,
+    openalex_base: str = OPENALEX_BASE,
+    ccfddl_url: str = CCFDDL_ALLCONF_URL,
+) -> list[ImportResult]:
+    """Download CCF ranks from the open sources only (:func:`collect_ccf_open_records`) and write them
+    to the imports directory. The user-facing download (official PDF first, these sources as
+    enrichment) is :func:`orange_core.venues.ccf.download_ccf`."""
+    records = await collect_ccf_open_records(
+        client,
+        openalex=openalex,
+        ccfddl=ccfddl,
+        api_key=api_key,
+        mailto=mailto,
+        per_page=per_page,
+        max_pages=max_pages,
+        delay_s=delay_s,
+        openalex_base=openalex_base,
+        ccfddl_url=ccfddl_url,
+    )
+    if not records:
+        raise VenueImportError("no CCF records were downloaded")
     return write_records(records, home=home)

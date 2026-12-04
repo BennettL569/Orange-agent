@@ -5,5 +5,8 @@
   "errors.venues.invalid_tier": "The tier does not exist in this evaluation system.",
   "errors.venues.incomparable_tiers": "Tiers of different evaluation systems cannot be compared.",
   "errors.venues.import_failed": "The ranking list could not be imported.",
-  "errors.venues.assessment_failed": "The venue assessment failed: no judge returned a result."
+  "errors.venues.assessment_failed": "The venue assessment failed: no judge returned a result.",
+  "errors.venues.import_not_found": "No imported ranking list with this key.",
+  "errors.venues.offline": "Downloads are off: literature network access is set to off, or Orange runs in demo mode.",
+  "errors.venues.download_failed": "The ranking list could not be downloaded or read."
 }
