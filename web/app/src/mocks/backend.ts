@@ -99,6 +99,8 @@ function createState() {
     runs: clone(fx.runs),
     budgetReport: clone(fx.budgetReport),
     packs: [] as string[],
+    /** Chat attachments per conversation (thread id). */
+    attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
     papers: createMockPapers(),
   };
@@ -893,6 +895,38 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json({
         items: state.runs.filter((r) => (!point || r.point_id === point) && (!mark || r.mark === mark) && (!experiment || r.experiment_id === experiment)),
       });
+    }
+    if ((m = sub.match(/^\/chat\/([^/]+)\/attachments(?:\/([^/]+))?$/))) {
+      const thread = decodeURIComponent(m[1]!);
+      const name = m[2] !== undefined ? decodeURIComponent(m[2]) : undefined;
+      const files = state.attachments.get(thread) ?? [];
+      if (name === undefined && method === 'GET') {
+        return json({ items: files, limits: { files: 20, file_bytes: 10 * 1024 * 1024, total_bytes: 50 * 1024 * 1024 } });
+      }
+      if (name === undefined && method === 'POST') {
+        const b = body as { name?: string; content_base64?: string; overwrite?: boolean };
+        const fileName = (b.name ?? '').split(/[\\/]/).pop() ?? '';
+        const suffix = fileName.toLowerCase().match(/\.(md|markdown|txt|pdf)$/)?.[1];
+        if (!suffix || !b.content_base64) {
+          return error(422, 'kb.session_attachment_rejected', 'only .md, .markdown, .txt and .pdf files can be attached', { reason: 'unsupported', name: fileName });
+        }
+        const size = Math.floor((b.content_base64.length * 3) / 4);
+        if (files.some((f) => f.name === fileName) && !b.overwrite) {
+          return error(422, 'kb.session_attachment_rejected', `another file named ${fileName} is already attached`, { reason: 'exists', name: fileName });
+        }
+        const info = { name: fileName, size, media_type: (suffix === 'markdown' ? 'md' : suffix) as 'md' | 'txt' | 'pdf' };
+        state.attachments.set(thread, [...files.filter((f) => f.name !== fileName), info].sort((a, c) => a.name.localeCompare(c.name)));
+        return json({ ...info, indexing: true }, 201);
+      }
+      if (name !== undefined && method === 'DELETE') {
+        if (!files.some((f) => f.name === name)) return error(404, 'not_found', 'no such attachment', { name });
+        state.attachments.set(thread, files.filter((f) => f.name !== name));
+        return new Response(null, { status: 204 });
+      }
+      if (name === undefined && method === 'DELETE') {
+        state.attachments.delete(thread);
+        return new Response(null, { status: 204 });
+      }
     }
     if (sub === '/venues' && method === 'GET') return json(state.venues);
     if (sub === '/budget' && method === 'GET') return json(state.budget);

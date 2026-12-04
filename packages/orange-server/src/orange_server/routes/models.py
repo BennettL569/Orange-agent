@@ -3,7 +3,10 @@
 Routing has three levels (task → project → app). ``PUT /models/routing`` writes one level:
 ``{scope: "app"}`` updates ``~/.orange/config.toml``, ``{scope: "project", workspace}`` updates the
 workspace's ``orange.toml``; ``roles: {role: "provider:model" | null}`` (``null`` clears the role at
-that level), optional ``fallbacks`` / ``panels`` likewise.
+that level), optional ``fallbacks`` / ``panels`` likewise. A model the catalog knows must fit the role's
+kind (422 ``models.kind_mismatch``): the ``embedder`` role takes an embedding model, the ``reranker`` role
+a reranking model, chat roles and panels neither. Models the catalog does not know (a local server's)
+are accepted.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from fastapi import APIRouter, Body, Query
 from orange_core.config import ModelsSection
 from orange_core.errors import ValidationFailed
 from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
-from orange_core.models.errors import InvalidModelRef
+from orange_core.models.errors import InvalidModelRef, ModelKindMismatch
 from orange_core.models.roles import is_known_role
 from orange_core.runtime_api import ModelRef
 from pydantic import BaseModel, Field
@@ -164,7 +167,43 @@ def _check_ref(role: str, value: str) -> str:
     return value
 
 
-def _apply(section: ModelsSection, body: PutRoutingRequest) -> ModelsSection:
+#: Catalog ``type`` of the models each non-chat role kind takes.
+_KIND_TYPES: dict[str, frozenset[str]] = {
+    "embedding": frozenset({"embedding"}),
+    "reranking": frozenset({"reranking"}),
+}
+_NOT_CHAT = frozenset({"embedding", "reranking"})
+
+
+def _check_kind(catalog: ModelCatalog | None, role: str, kind: str, value: str) -> str:
+    """``value`` unless the catalog knows it as a model of another kind than the role needs."""
+    if catalog is None:
+        return value
+    try:
+        info = catalog.lookup(value)
+    except Exception:  # an unreadable catalog entry: nothing to check against
+        return value
+    if info is None:
+        return value  # a local server's model: the user knows what it serves
+    model_type = (info.type or "chat").lower()
+    wanted = _KIND_TYPES.get(kind)
+    fits = model_type in wanted if wanted is not None else model_type not in _NOT_CHAT
+    if not fits:
+        raise ModelKindMismatch(
+            f"{value} is a {model_type} model; role {role} needs a {kind} model",
+            details={"role": role, "ref": value, "model_type": model_type, "expected": kind},
+        )
+    return value
+
+
+def _role_kind(role: str) -> str:
+    spec = ROLES.get(role)
+    return spec.kind if spec is not None else "chat"
+
+
+def _apply(
+    section: ModelsSection, body: PutRoutingRequest, catalog: ModelCatalog | None = None
+) -> ModelsSection:
     roles = dict(section.roles)
     for role, ref in body.roles.items():
         if not is_known_role(role):
@@ -172,7 +211,7 @@ def _apply(section: ModelsSection, body: PutRoutingRequest) -> ModelsSection:
         if ref is None or ref == "":
             roles.pop(role, None)
         else:
-            roles[role] = _check_ref(role, ref.strip())
+            roles[role] = _check_kind(catalog, role, _role_kind(role), _check_ref(role, ref.strip()))
     fallbacks = dict(section.fallbacks)
     for role, refs in (body.fallbacks or {}).items():
         if not is_known_role(role):
@@ -180,13 +219,15 @@ def _apply(section: ModelsSection, body: PutRoutingRequest) -> ModelsSection:
         if not refs:
             fallbacks.pop(role, None)
         else:
-            fallbacks[role] = [_check_ref(role, r.strip()) for r in refs]
+            fallbacks[role] = [
+                _check_kind(catalog, role, _role_kind(role), _check_ref(role, r.strip())) for r in refs
+            ]
     panels = dict(section.panels)
     for name, refs in (body.panels or {}).items():
         if not refs:
             panels.pop(name, None)
         else:
-            panels[name] = [_check_ref(name, r.strip()) for r in refs]
+            panels[name] = [_check_kind(catalog, name, "chat", _check_ref(name, r.strip())) for r in refs]
     try:
         return ModelsSection.model_validate(
             {**section.model_dump(mode="python"), "roles": roles, "fallbacks": fallbacks, "panels": panels}
@@ -199,10 +240,11 @@ def _apply(section: ModelsSection, body: PutRoutingRequest) -> ModelsSection:
 def put_routing(
     state: StateDep, actor: ActorDep, body: Annotated[PutRoutingRequest, Body()]
 ) -> dict[str, Any]:
+    catalog = catalog_for(state)
     if body.scope == "app":
         # read-modify-write of config.toml as it is on disk (providers / apis use the same lock)
         state.edit_app_config(
-            lambda current: current.model_copy(update={"models": _apply(current.models, body)})
+            lambda current: current.model_copy(update={"models": _apply(current.models, body, catalog)})
         )
         ow = state.workspaces.get(body.workspace) if body.workspace else None
         return routing_json(state, ow)
@@ -211,6 +253,6 @@ def put_routing(
     ow = state.workspaces.get(body.workspace)
     ws = ow.workspace
     with ws.transaction():
-        new_models = _apply(ws.config.models, body)
+        new_models = _apply(ws.config.models, body, catalog)
         ws.save_config(ws.config.model_copy(update={"models": new_models}), actor=actor)
     return routing_json(state, ow)

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
 
 from orange_core.config import AppConfig
 from orange_core.i18n import t
-from orange_runtime.testing import FakeResolver, Turn, function_model, text
+from orange_runtime.testing import CallTools, FakeResolver, Turn, function_model, text
 
 
 def run_input(content: str, thread: str = "thread-1") -> dict[str, Any]:
@@ -89,3 +90,46 @@ async def test_chat_in_demo_mode_explains_itself(demo_server: Any) -> None:
     assert evs[-2]["type"] == "TEXT_MESSAGE_END" and evs[-1]["type"] == "RUN_FINISHED"
     assert evs[0]["threadId"] == "t-demo" and evs[0]["runId"] == "run-1"
     assert message_text(evs) == t("chat.demo.reply", "en")
+
+
+async def test_chat_reads_the_briefing_and_the_conversation_attachments(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    workspace = jobs_server.ows(ws).workspace
+    workspace.paths.orange_md.write_text("# Notes\n\nOur lab calls it the Kirchhoff plate.\n", encoding="utf-8")
+    draft = base64.b64encode(b"# Draft\n\nThe shell element uses MITC4.\n").decode()
+    attached = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/chat/thread-kb/attachments", json={"name": "draft.md", "content_base64": draft}
+    )
+    assert attached.status_code == 201, attached.text
+    seen: dict[str, Any] = {}
+
+    def script(turn: Turn) -> Any:
+        if turn.index == 0:
+            seen["instructions"] = turn.instructions
+            return CallTools(calls=[("search_knowledge", {"query": "shell element MITC4"})])
+        seen["result"] = turn.result("search_knowledge").content
+        return text("It uses MITC4.")
+
+    state = jobs_server.state
+    state.app_config = AppConfig.model_validate({"models": {"roles": {"orchestrator": "fake:chat-model-1"}}})
+    state.extras["chat_resolver"] = FakeResolver()
+    state.extras["chat_model_factory"] = lambda ref, provider: function_model(script, model_name=ref.model)
+
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/chat", json=run_input("Which element?", thread="thread-kb")
+    )
+    assert r.status_code == 200, r.text
+    assert message_text(events(r)) == "It uses MITC4."
+    instructions = seen["instructions"]
+    assert "You are Orange" in instructions and "Our lab calls it the Kirchhoff plate." in instructions
+    assert "<<<ORANGE.md" in instructions and "`draft.md`" in instructions
+    result = json.dumps(seen["result"])
+    assert "MITC4" in result and "session:draft.md" in result
+
+    # another conversation does not see the attachment
+    seen.clear()
+    r = await jobs_server.client.post(
+        f"/api/workspaces/{ws}/chat", json=run_input("Which element?", thread="thread-other")
+    )
+    assert r.status_code == 200, r.text
+    assert "MITC4" not in json.dumps(seen["result"]) and "`draft.md`" not in seen["instructions"]

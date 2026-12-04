@@ -951,6 +951,17 @@ def _round_context(s: ExploreServices) -> dict[str, Any]:
     }
 
 
+async def _round_context_and_knowledge(s: ExploreServices) -> dict[str, Any]:
+    """:func:`_round_context` plus the knowledge-base passages for the direction (``"knowledge"``).
+
+    One durable step, not two: the knowledge base used to be absent in every server, so a run recorded
+    then has no separate knowledge step, and adding one would shift the step sequence it replays.
+    A context recorded without ``"knowledge"`` reads as ``"none"``."""
+    context = _round_context(s)
+    context["knowledge"] = await _kb_snippets(s, context["direction"])
+    return context
+
+
 async def _kb_snippets(s: ExploreServices, text: str) -> str:
     if s.kb is None:
         return "none"
@@ -2370,10 +2381,8 @@ async def _explore_round(run: _Run, rnd: int, panel: list[dict[str, Any]]) -> in
     findings: list[dict[str, Any]] = []
 
     await run.progress(tag, "context")
-    context = await run.step(f"{tag}:context", _round_context, s)
-    knowledge = (
-        await run.step(f"{tag}:kb", _kb_snippets, s, context["direction"]) if s.kb is not None else "none"
-    )
+    context = await run.step(f"{tag}:context", _round_context_and_knowledge, s)
+    knowledge = str(context.get("knowledge") or "none")
     known = context["known"][-KNOWN_POINTS_IN_CONTEXT:]
     negative = context["negative"][-KNOWN_POINTS_IN_CONTEXT:]
     common = {

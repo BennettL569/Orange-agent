@@ -4612,6 +4612,329 @@
         }
       }
     },
+    "/api/kb/status": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Kb Status",
+        "operationId": "kb_status_api_kb_status_get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id (else the user and built-in layers)",
+              "title": "Workspace"
+            },
+            "description": "Workspace id (else the user and built-in layers)"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Kb Status Api Kb Status Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kb/refresh": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Kb Refresh",
+        "operationId": "kb_refresh_api_kb_refresh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Kb Refresh Api Kb Refresh Post"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Refresh started in the background"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/chat/{thread}/attachments": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "List Chat Attachments",
+        "operationId": "list_chat_attachments_api_workspaces__ws__chat__thread__attachments_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ws"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Chat Attachments Api Workspaces  Ws  Chat  Thread  Attachments Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Add Chat Attachment",
+        "operationId": "add_chat_attachment_api_workspaces__ws__chat__thread__attachments_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ws"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Add Chat Attachment Api Workspaces  Ws  Chat  Thread  Attachments Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Drop Chat Attachments",
+        "description": "End the session's knowledge: every attached file and its index are deleted.",
+        "operationId": "drop_chat_attachments_api_workspaces__ws__chat__thread__attachments_delete",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ws"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/chat/{thread}/attachments/{name}": {
+      "delete": {
+        "tags": [
+          "knowledge"
+        ],
+        "summary": "Remove Chat Attachment",
+        "operationId": "remove_chat_attachment_api_workspaces__ws__chat__thread__attachments__name__delete",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ws"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/skills": {
       "get": {
         "tags": [
@@ -5433,7 +5756,7 @@
             "maxLength": 4096,
             "minLength": 1,
             "title": "Path",
-            "description": "Pack folder (or its kbpack.toml)"
+            "description": "A pack folder (or its kbpack.toml), a file, or a folder of files"
           },
           "scope": {
             "type": "string",
@@ -5459,6 +5782,37 @@
           "replace": {
             "type": "boolean",
             "title": "Replace",
+            "description": "Packs: replace an installed pack with the same id",
+            "default": false
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "pack",
+              "files"
+            ],
+            "title": "Kind",
+            "description": "auto: a folder with kbpack.toml is a pack, anything else is files",
+            "default": "auto"
+          },
+          "subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subdir",
+            "description": "Files: a folder inside the layer"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "description": "Files: replace different files of the same name",
             "default": false
           }
         },
@@ -5742,6 +6096,57 @@
         },
         "type": "object",
         "title": "AnswerRequest"
+      },
+      "AttachRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Or a file on this machine"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "description": "Replace a different attached file of the same name",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "AttachRequest"
       },
       "AuthorBody": {
         "properties": {
@@ -6656,6 +7061,49 @@
           "amount"
         ],
         "title": "RaiseRequest"
+      },
+      "RefreshRequest": {
+        "properties": {
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace",
+            "description": "Workspace id (else the user and built-in layers)"
+          },
+          "rebuild": {
+            "type": "boolean",
+            "title": "Rebuild",
+            "description": "Rebuild every index from scratch",
+            "default": false
+          },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "description": "Wait for the refresh and return its report",
+            "default": false
+          },
+          "locale": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale",
+            "description": "Language of the report's texts"
+          }
+        },
+        "type": "object",
+        "title": "RefreshRequest"
       },
       "ReviewRequest": {
         "properties": {

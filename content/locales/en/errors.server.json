@@ -32,7 +32,7 @@
   "errors.doctor.web_assets_missing": "The web interface is not built. In the Orange source folder, run scripts/build_web.sh.",
   "errors.doctor.telemetry_changed": "Some telemetry or banner switches were changed in the environment: {names}.",
   "errors.doctor.index_unreadable": "The state of the search index cannot be read ({error}).",
-  "errors.doctor.index_rebuild": "The search index ({layers}) was built with other settings. It is rebuilt automatically before the next search, which can take a while.",
+  "errors.doctor.index_rebuild": "The search index ({layers}) was built with other settings. Orange rebuilds it in the background, which can take a while; `orange kb refresh --rebuild` starts it at once.",
   "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable: {ids}. See them with “orange explore orphaned”, then resume or abandon them there (or on the Workspaces page of the web UI).",
   "errors.doctor.tex_found": "TeX tools found: {names}.",
   "errors.doctor.tex_missing": "No TeX tools were found. They are only needed to compile papers.",

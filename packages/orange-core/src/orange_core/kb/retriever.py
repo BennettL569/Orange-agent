@@ -21,7 +21,16 @@ backend) makes the index ``needs_rebuild`` and the next :meth:`LanceRetriever.sy
 scratch (plan §D8: "换嵌入模型会触发重建索引"). Supplying **no** embedder is not a model change: an
 index with vectors is then left alone (``sync`` raises :class:`~orange_core.kb.errors.KbEmbedderMissing`
 unless ``rebuild=True``) instead of silently dropping and later re-buying every vector. Indexes are
-caches and can always be deleted. Writers serialise on ``chunks_<layer>.lock`` (``filelock``);
+caches and can always be deleted.
+
+An embedding model that fails (offline, out of credit, rate-limited, a vector size that no longer matches)
+never stops indexing: the rows of new and changed files are written **without vectors** (null in the
+``vector`` column, which vector search skips) and their documents are marked ``vectors_pending``, so they
+are searchable by keywords at once. The next sync that reaches the model adds the missing vectors from the
+stored rows — the files are not read again (:attr:`SyncReport.vectors_added`); the caller decides when to
+retry (:class:`~orange_core.kb.service.KnowledgeBase` backs off). Embedding stops at the first failing
+batch, and for :data:`EMBED_COOLDOWN_S` seconds after a failure search uses BM25 alone instead of calling
+the model for every query. Writers serialise on ``chunks_<layer>.lock`` (``filelock``);
 readers never lock (Lance is MVCC).
 
 Crash safety: the meta file is the commit point. A full rebuild fills a **new** table, then
@@ -78,6 +87,7 @@ import math
 import os
 import re
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -89,7 +99,16 @@ from orange_core.kb.bm25 import BM25Index
 from orange_core.kb.errors import KbEmbedderMissing, KbIndexError
 from orange_core.kb.files import atomic_write_text
 from orange_core.kb.ingest import PDF_TEXT_VERSION, ChunkingOptions, ingest_file, pdf_text_changed
-from orange_core.kb.model import INGEST_REASONS, Chunk, Hit, KbLayer, KbProblem, KbProblemCode, MediaType
+from orange_core.kb.model import (
+    INGEST_REASONS,
+    Chunk,
+    HiddenTextSummary,
+    Hit,
+    KbLayer,
+    KbProblem,
+    KbProblemCode,
+    MediaType,
+)
 from orange_core.pdftext.fonts import UndecodableFont
 from orange_core.runtime_api import Embedder
 
@@ -97,6 +116,7 @@ if TYPE_CHECKING:
     import pyarrow as pa
 
 __all__ = [
+    "EMBED_COOLDOWN_S",
     "FTS_LANCE",
     "FTS_PYTHON",
     "INDEX_SCHEMA_VERSION",
@@ -119,6 +139,8 @@ log = logging.getLogger(__name__)
 INDEX_SCHEMA_VERSION = 1
 RRF_K = 60
 EMBED_BATCH = 32
+#: After an embedding failure, search skips the vector half (BM25 only) for this many seconds.
+EMBED_COOLDOWN_S = 60.0
 FTS_LANCE = "lance-icu"
 FTS_PYTHON = "python-bm25"
 FtsBackend = Literal["auto", "lance", "python"]
@@ -198,6 +220,11 @@ class IndexedDoc(BaseModel):
     pdf_text: str | None = None
     """The :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` a PDF was read with (``None``: before
     versions were recorded, or not a PDF)."""
+    hidden: HiddenTextSummary | None = None
+    """A PDF indexed without text a reader cannot see: what was removed (counts and pages only)."""
+    vectors_pending: bool = False
+    """Indexed for keyword search, but (some of) its vectors are missing: the embedding model failed
+    when it was indexed. The next sync that reaches the model adds them from the stored rows."""
 
 
 class IndexMeta(BaseModel):
@@ -229,6 +256,11 @@ class IndexStatus(BaseModel):
     failed: int = 0
     partly_unreadable: int = 0
     """Indexed PDFs whose text is incomplete (glyphs that could not be decoded)."""
+    hidden_text: int = 0
+    """Indexed PDFs from which text a reader cannot see was removed (figure trims not counted)."""
+    vectors_pending: int = 0
+    """Indexed files without (all of) their vectors yet: found by keywords only until the embedding
+    model answers again."""
     fts_backend: str | None = None
     embedder_model_id: str | None = None
     embedder_missing: bool = False
@@ -254,6 +286,16 @@ class SyncReport(BaseModel):
     partly_unreadable: dict[str, KbProblem] = Field(default_factory=dict)
     """Files ingested in this sync whose text is incomplete: relpath → :class:`KbProblem`
     (``partly_unreadable``: PDF glyphs that could not be decoded, indexed as U+FFFD)."""
+    hidden_text: dict[str, KbProblem] = Field(default_factory=dict)
+    """PDFs ingested in this sync without text a reader cannot see: relpath → :class:`KbProblem`
+    (``hidden_text_removed``; a possible prompt injection, plan §5.17 item 7)."""
+    vectors_added: list[str] = Field(default_factory=list)
+    """Files indexed earlier without vectors whose vectors this sync added (from the stored rows)."""
+    vectors_pending: list[str] = Field(default_factory=list)
+    """Files of the layer still without (all of) their vectors after this sync."""
+    embed_failed: KbProblem | None = None
+    """The embedding model failed during this sync (``embed_failed``): the files in
+    :attr:`vectors_pending` are searchable by keywords only until a later sync reaches it."""
     docs: int = 0
     chunks: int = 0
     rebuilt: bool = False
@@ -263,7 +305,11 @@ class SyncReport(BaseModel):
 
     @property
     def changed(self) -> bool:
-        return bool(self.added or self.updated or self.removed or self.rebuilt)
+        return bool(self.added or self.updated or self.removed or self.rebuilt or self.vectors_added)
+
+
+#: Characters of context on each side of an exact match (:meth:`LanceRetriever.grep`).
+GREP_CONTEXT = 150
 
 
 # --- fusion -----------------------------------------------------------------------------------
@@ -354,6 +400,8 @@ class LanceRetriever:
         self._db: Any = None
         self._bm25_cache: tuple[tuple[str, str, int], BM25Index, dict[str, dict[str, Any]]] | None = None
         self._cache_lock = threading.Lock()
+        self._embed_down_until = 0.0
+        """``time.monotonic()`` until which search does not call the embedder (after a failure)."""
 
     def __repr__(self) -> str:
         return f"<LanceRetriever {self.layer.value} at {self.db_dir}>"
@@ -442,6 +490,12 @@ class LanceRetriever:
             chunks=sum(d.chunks for d in meta.docs.values()),
             failed=sum(1 for d in meta.docs.values() if d.error is not None),
             partly_unreadable=sum(1 for d in meta.docs.values() if d.error is None and d.undecodable),
+            hidden_text=sum(
+                1
+                for d in meta.docs.values()
+                if d.error is None and d.hidden is not None and d.hidden.blocking_pieces()
+            ),
+            vectors_pending=sum(1 for d in meta.docs.values() if d.error is None and d.vectors_pending),
             fts_backend=meta.fts_backend,
             embedder_model_id=meta.embedder_model_id,
             needs_rebuild=bool(reasons),
@@ -531,48 +585,75 @@ class LanceRetriever:
         return FileLock(str(self.lock_path), timeout=_LOCK_TIMEOUT_S, thread_local=False)
 
     # --- embedding ----------------------------------------------------------------------------
-    async def _embed(self, texts: list[str], kind: str) -> list[list[float]]:
+    async def _embed_batch(self, batch: list[str], kind: str) -> list[list[float]]:
+        """One embedding request; :class:`KbIndexError` when it fails or answers with something else
+        than one finite vector of the index's size per text."""
         assert self.embedder is not None
         dims = self._embedder_dims()
+        try:
+            vectors = await self.embedder.embed(batch, kind=kind)
+        except Exception as exc:
+            # Only the exception type: its text may contain an endpoint URL or a key.
+            raise KbIndexError(
+                "the embedding model failed",
+                details={"model_id": self.embedder.model_id, "error": type(exc).__name__},
+            ) from exc
+        if len(vectors) != len(batch):
+            raise KbIndexError(
+                "embedder returned a wrong number of vectors",
+                details={"expected": len(batch), "got": len(vectors), "model_id": self.embedder.model_id},
+            )
+        out: list[list[float]] = []
+        for vec in vectors:
+            values = [float(x) for x in vec]
+            if len(values) != dims or not all(math.isfinite(x) for x in values):
+                raise KbIndexError(
+                    "embedder returned a malformed vector",
+                    details={
+                        "expected_dimensions": dims,
+                        "got": len(values),
+                        "model_id": self.embedder.model_id,
+                    },
+                )
+            out.append(values)
+        return out
+
+    async def _embed(self, texts: list[str], kind: str) -> list[list[float]]:
+        """Every vector, or :class:`KbIndexError` (search: the query)."""
         out: list[list[float]] = []
         for start in range(0, len(texts), EMBED_BATCH):
-            batch = texts[start : start + EMBED_BATCH]
-            try:
-                vectors = await self.embedder.embed(batch, kind=kind)
-            except Exception as exc:
-                # Only the exception type: its text may contain an endpoint URL or a key.
-                raise KbIndexError(
-                    "the embedding model failed",
-                    details={"model_id": self.embedder.model_id, "error": type(exc).__name__},
-                ) from exc
-            if len(vectors) != len(batch):
-                raise KbIndexError(
-                    "embedder returned a wrong number of vectors",
-                    details={"expected": len(batch), "got": len(vectors), "model_id": self.embedder.model_id},
-                )
-            for vec in vectors:
-                values = [float(x) for x in vec]
-                if len(values) != dims or not all(math.isfinite(x) for x in values):
-                    raise KbIndexError(
-                        "embedder returned a malformed vector",
-                        details={
-                            "expected_dimensions": dims,
-                            "got": len(values),
-                            "model_id": self.embedder.model_id,
-                        },
-                    )
-                out.append(values)
+            out.extend(await self._embed_batch(texts[start : start + EMBED_BATCH], kind))
         return out
+
+    async def _embed_partial(
+        self, texts: list[str], kind: str
+    ) -> tuple[list[list[float] | None], KbIndexError | None]:
+        """The vectors of ``texts`` batch by batch, stopping at the first failing batch (no point in
+        sending the rest to a model that just failed): ``None`` for that batch and every later text,
+        and the error."""
+        out: list[list[float] | None] = []
+        for start in range(0, len(texts), EMBED_BATCH):
+            try:
+                out.extend(await self._embed_batch(texts[start : start + EMBED_BATCH], kind))
+            except KbIndexError as exc:
+                self._embed_down_until = time.monotonic() + EMBED_COOLDOWN_S
+                out.extend([None] * (len(texts) - start))
+                return out, exc
+        if texts:
+            self._embed_down_until = 0.0
+        return out, None
 
     # --- indexing -----------------------------------------------------------------------------
     async def sync(self, sources: list[SourceFile], *, rebuild: bool = False) -> SyncReport:
         """Make the index reflect ``sources`` (all files of the layer): ingest new / changed files
         (by SHA-256), drop removed ones, rebuild everything when the configuration changed or
         ``rebuild`` is set. Files that cannot be ingested — for *any* reason — are reported in
-        ``failed`` and skipped until their content changes. Raises :class:`KbIndexError` if embedding
-        or storage fails (the previous index stays usable), :class:`KbEmbedderMissing` when the index
-        has vectors but no embedder was given (pass ``rebuild=True`` to rebuild it without vectors).
-        Blocking work (ingestion, LanceDB writes) runs in worker threads."""
+        ``failed`` and skipped until their content changes. When the embedding model fails, the files
+        are indexed without vectors (``vectors_pending``, ``embed_failed``; module docstring) and a
+        later sync adds them without reading the files again. Raises :class:`KbIndexError` if storage
+        fails (the previous index stays usable), :class:`KbEmbedderMissing` when the index has vectors
+        but no embedder was given (pass ``rebuild=True`` to rebuild it without vectors). Blocking
+        work (ingestion, LanceDB writes) runs in worker threads."""
         from filelock import Timeout
 
         lock = self._locked()
@@ -622,6 +703,7 @@ class LanceRetriever:
         by_rel = {s.relpath: s for s in sources}
         report.removed = sorted(rel for rel in meta.docs if rel not in by_rel)
         todo: list[SourceFile] = []
+        catch_up: list[str] = []  # unchanged files whose vectors are still missing
         for rel in sorted(by_rel):
             src = by_rel[rel]
             old = meta.docs.get(rel)
@@ -639,8 +721,26 @@ class LanceRetriever:
                 else:
                     meta.docs[rel] = old.model_copy(update={"pdf_text": PDF_TEXT_VERSION})
                     report.unchanged += 1
+                    if old.vectors_pending and self.embedder is not None:
+                        catch_up.append(rel)
             else:
                 report.unchanged += 1
+                if old.error is None and old.vectors_pending and self.embedder is not None:
+                    catch_up.append(rel)
+
+        # 0) the stored rows of the files whose vectors are missing (they are not read again); a file
+        #    whose rows are incomplete (an interrupted write) is read again instead
+        stored: dict[str, list[dict[str, Any]]] = {}
+        if catch_up:
+            stored = await asyncio.to_thread(self._stored_rows, meta, catch_up)
+            for rel in list(catch_up):
+                if len(stored.get(rel, ())) != meta.docs[rel].chunks:
+                    catch_up.remove(rel)
+                    stored.pop(rel, None)
+                    report.unchanged -= 1
+                    report.updated.append(rel)
+                    todo.append(by_rel[rel])
+            report.updated.sort()
 
         # 1) ingest + embed first: a failure here leaves the stored index untouched
         new_docs: dict[str, IndexedDoc] = {}
@@ -676,7 +776,12 @@ class LanceRetriever:
                 chunks=len(chunks),
                 undecodable=document.undecodable,
                 pdf_text=PDF_TEXT_VERSION if document.media_type is MediaType.PDF else None,
+                hidden=document.hidden,
             )
+            if document.hidden is not None and document.hidden.blocking_pieces():
+                problem = _hidden_text_problem(self.layer, src.relpath, document.hidden)
+                log.warning("indexed %s without hidden text: %s", src.path, problem.message)
+                report.hidden_text[src.relpath] = problem
             if document.undecodable:
                 problem = _partly_unreadable_problem(self.layer, src.relpath, document.undecodable)
                 log.warning("indexed %s with text missing: %s", src.path, problem.message)
@@ -700,17 +805,67 @@ class LanceRetriever:
                         "search_text": chunk.search_text,
                     }
                 )
-        if self.embedder is not None and rows:
-            vectors = await self._embed([c.search_text for c in chunks_all], "document")
-            for row, vec in zip(rows, vectors, strict=True):
+        # 1b) vectors: the new rows first, then the stored rows of files that still lack theirs. A
+        #     failure leaves the rest without vectors (null); those files stay keyword-searchable
+        embed_error: KbIndexError | None = None
+        if self.embedder is not None and (rows or catch_up):
+            texts = [c.search_text for c in chunks_all]
+            texts.extend(str(r.get("search_text") or "") for rel in catch_up for r in stored[rel])
+            vectors, embed_error = await self._embed_partial(texts, "document")
+            missing: set[str] = set()
+            for row, vec in zip(rows, vectors, strict=False):
                 row["vector"] = vec
+                if vec is None:
+                    missing.add(str(row["relpath"]))
+            for rel in missing:
+                new_docs[rel] = new_docs[rel].model_copy(update={"vectors_pending": True})
+            offset = len(rows)
+            for rel in catch_up:
+                old_rows = stored[rel]
+                got = vectors[offset : offset + len(old_rows)]
+                offset += len(old_rows)
+                if len(got) == len(old_rows) and all(v is not None for v in got):
+                    for row, vec in zip(old_rows, got, strict=True):
+                        row["vector"] = vec
+                    rows.extend(old_rows)
+                    report.vectors_added.append(rel)
+                    new_docs[rel] = meta.docs[rel].model_copy(update={"vectors_pending": False})
 
         # 2) write (blocking LanceDB calls, off the event loop; the file lock is still held)
-        changed = bool(report.removed or todo or full)
+        changed = bool(report.removed or todo or full or report.vectors_added)
         await asyncio.to_thread(self._write_locked, meta, report, rows, new_docs, full=full, changed=changed)
         report.docs = sum(1 for d in meta.docs.values() if d.error is None)
         report.chunks = sum(d.chunks for d in meta.docs.values())
+        report.vectors_pending = sorted(
+            rel for rel, d in meta.docs.items() if d.error is None and d.vectors_pending
+        )
+        if embed_error is not None:
+            report.embed_failed = _embed_failed_problem(
+                self.layer, str(meta.embedder_model_id or ""), len(report.vectors_pending), embed_error
+            )
+            log.warning("%s", report.embed_failed.message)
         return report
+
+    def _stored_rows(self, meta: IndexMeta, relpaths: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Every column but the vector of the stored rows of ``relpaths`` (by ordinal), to add their
+        vectors without reading the files again."""
+        table = self._open_table(self._table_of(meta))
+        if table is None:
+            return {}
+        columns = [f.name for f in self._schema(None)]
+        out: dict[str, list[dict[str, Any]]] = {rel: [] for rel in relpaths}
+        for start in range(0, len(relpaths), _DELETE_BATCH):
+            batch = relpaths[start : start + _DELETE_BATCH]
+            ids = ", ".join(_sql_str(f"{self.layer.value}:{rel}") for rel in batch)
+            limit = sum(meta.docs[rel].chunks for rel in batch) + 1
+            found = table.search().where(f"doc_id IN ({ids})").select(columns).limit(limit).to_list()
+            for row in found:
+                rel = row.get("relpath")
+                if rel in out:
+                    out[rel].append({c: row.get(c) for c in columns})
+        for rows in out.values():
+            rows.sort(key=lambda r: int(r.get("ordinal") or 0))
+        return out
 
     def _write_locked(
         self,
@@ -739,7 +894,8 @@ class LanceRetriever:
                 # Every document about to be written is deleted first — added ones included — so a
                 # replay after an interrupted sync never duplicates rows or keeps stale text.
                 stale = [
-                    f"{self.layer.value}:{rel}" for rel in (*report.removed, *report.updated, *report.added)
+                    f"{self.layer.value}:{rel}"
+                    for rel in (*report.removed, *report.updated, *report.added, *report.vectors_added)
                 ]
                 for start in range(0, len(stale), _DELETE_BATCH):
                     batch = stale[start : start + _DELETE_BATCH]
@@ -872,12 +1028,15 @@ class LanceRetriever:
             self.embedder is not None
             and meta.embedder_model_id == self.embedder.model_id
             and meta.embedder_dimensions == self._embedder_dims()
+            and time.monotonic() >= self._embed_down_until  # it just failed: BM25 only for a while
         ):
             try:
                 vec = (await self._embed([query], "query"))[0]
                 found = await asyncio.to_thread(self._vector_search, table, vec, n, filters)
             except Exception as exc:  # an unreachable embedder must not break keyword search
                 log.warning("vector search unavailable for %s (%s); using BM25 only", self.layer.value, exc)
+                if isinstance(exc, KbIndexError):
+                    self._embed_down_until = time.monotonic() + EMBED_COOLDOWN_S
                 found = []
             else:
                 ranked.append(("vector", [r["chunk_id"] for r in found]))
@@ -887,6 +1046,62 @@ class LanceRetriever:
         for chunk_id, score, rankers in rrf_fuse(ranked)[:k]:
             hits.append(self._hit(rows[chunk_id], score, rankers))
         return hits
+
+    def _grep_rows(self) -> list[dict[str, Any]]:
+        """Every indexed row (cached with the BM25 rows); [] without an index."""
+        for attempt in range(2):
+            meta = self.read_meta()
+            if meta is None:
+                return []
+            table = self._open_table(self._table_of(meta))
+            if table is None:
+                return []
+            try:
+                _, rows = self._bm25_rows(table, meta)
+                return list(rows.values())
+            except Exception:
+                latest = self.read_meta()
+                if attempt == 0 and latest is not None and self._table_of(latest) != self._table_of(meta):
+                    continue
+                raise
+        return []  # pragma: no cover
+
+    async def grep(
+        self,
+        text: str,
+        *,
+        case_sensitive: bool = False,
+        limit: int = 20,
+        filters: SearchFilters | None = None,
+    ) -> list[Hit]:
+        """Passages containing ``text`` literally (whitespace runs match any whitespace; no regular
+        expressions), in document order. ``Hit.text`` is a snippet around the first match;
+        ``matched_by`` is ``["exact"]``. Searches the indexed text, so hidden PDF text never matches."""
+        needle = " ".join(text.split())
+        if limit <= 0 or not needle:
+            return []
+        if filters is not None and (
+            filters.is_empty_match() or (filters.layers is not None and self.layer not in filters.layers)
+        ):
+            return []
+        rows = await asyncio.to_thread(self._grep_rows)
+        pattern = re.compile(
+            r"\s+".join(re.escape(part) for part in needle.split(" ")), 0 if case_sensitive else re.IGNORECASE
+        )
+        found: list[tuple[tuple[str, int], Hit]] = []
+        for row in rows:
+            if not _row_matches(row, filters):
+                continue
+            body = row.get("text") or ""
+            match = pattern.search(body)
+            if match is None:
+                continue
+            start, end = max(0, match.start() - GREP_CONTEXT), min(len(body), match.end() + GREP_CONTEXT)
+            snippet = ("…" if start else "") + body[start:end] + ("…" if end < len(body) else "")
+            hit = self._hit({**row, "text": snippet}, 1.0, ["exact"])
+            found.append(((str(row.get("relpath") or ""), int(row.get("ordinal") or 0)), hit))
+        found.sort(key=lambda item: item[0])
+        return [hit for _, hit in found[:limit]]
 
     def _hit(self, row: dict[str, Any], score: float, rankers: list[str]) -> Hit:
         try:
@@ -933,6 +1148,36 @@ def _partly_unreadable_problem(layer: KbLayer, relpath: str, fonts: list[Undecod
         layer=layer,
         path=relpath,
         args={"glyphs": glyphs, "pages": pages, "fonts": names},
+        message=message[:500],
+    )
+
+
+def _embed_failed_problem(layer: KbLayer, model_id: str, count: int, exc: KbIndexError) -> KbProblem:
+    """``embed_failed``: never the exception text (it may hold an endpoint or a key), only its type."""
+    cause = str(exc.details.get("error") or exc.message)
+    return KbProblem(
+        code=KbProblemCode.EMBED_FAILED,
+        layer=layer,
+        args={"model_id": model_id, "count": count},
+        message=(
+            f"the embedding model {model_id} failed ({cause}); {count} file(s) of the {layer.value} layer "
+            "are searchable by keywords only until it answers again"
+        ),
+    )
+
+
+def _hidden_text_problem(layer: KbLayer, relpath: str, hidden: HiddenTextSummary) -> KbProblem:
+    """A PDF indexed without text a reader cannot see, as a localizable problem (counts only: the
+    hidden text itself is never repeated)."""
+    pieces = hidden.blocking_pieces()
+    pages = _page_ranges(hidden.pages) or "-"
+    reasons = hidden.blocking_reasons()
+    message = f"{pieces} piece(s) of hidden text removed on page(s) {pages} ({', '.join(reasons)})"
+    return KbProblem(
+        code=KbProblemCode.HIDDEN_TEXT_REMOVED,
+        layer=layer,
+        path=relpath,
+        args={"pieces": pieces, "pages": pages, "reasons": reasons},
         message=message[:500],
     )
 

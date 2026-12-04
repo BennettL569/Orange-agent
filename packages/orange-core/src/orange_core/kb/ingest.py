@@ -7,12 +7,14 @@ Loading
   indexed text (its ``title`` is used as the document title) — but only when the block between the
   two leading ``---`` lines really is a YAML mapping; any other text there is kept and indexed.
 * PDFs go through ``pypdf`` (plan §D8 layer 0 — PyMuPDF is avoided because it is AGPL; pypdf was kept
-  over pypdfium2 and pdfminer.six by the M0 P2-10 comparison, docs/dev/PDF-PARSER-BENCH.md). Text is
-  extracted page by page; hyphenated line breaks are joined and line breaks inside paragraphs are
-  folded (no space between two CJK characters). Encrypted PDFs are tried with an empty password and
-  otherwise rejected. **Any** exception pypdf raises on a malformed file becomes a
-  :class:`~orange_core.kb.errors.KbIngestError` (one bad file never aborts a layer); a page pypdf cannot
-  extract is empty (logged), the others are kept.
+  over pypdfium2 and pdfminer.six by the M0 P2-10 comparison, docs/dev/PDF-PARSER-BENCH.md), and only
+  their **visible** text is indexed (:func:`orange_core.pdftext.visible.extract_visible_text`, see
+  "Hidden text" below). Text is extracted page by page; hyphenated line breaks are joined and line breaks
+  inside paragraphs are folded (no space between two CJK characters). Encrypted PDFs are tried with an
+  empty password and otherwise rejected; PDFs over :data:`KB_MAX_PDF_BYTES` or
+  :data:`KB_MAX_PDF_PAGES` are refused (``too_large`` / ``too_many_pages``). **Any** exception pypdf
+  raises on a malformed file becomes a :class:`~orange_core.kb.errors.KbIngestError` (one bad file never
+  aborts a layer); a page pypdf cannot extract is empty (logged), the others are kept.
 * **CID-keyed fonts without ``/ToUnicode``** (XeLaTeX + ctex with the Fandol fonts, ctex's default on
   Linux / WSL, writes Adobe-GB1 fonts with ``Identity-H`` and no ``/ToUnicode``; pypdf alone returns
   garbage code points, some of them digits) are decoded as the review stage's visible text decodes them
@@ -28,16 +30,29 @@ Every ``KbIngestError`` carries ``details["reason"]``, one of
 :data:`~orange_core.kb.model.INGEST_REASONS` (``encrypted``, ``invalid_pdf``, ``not_utf8``,
 ``io_error``…), localized as ``kb.ingest.reason.<reason>``.
 
-Sanitising (plan §5.17 item 7, "all ingested PDFs have hidden text removed")
+Hidden text (plan §5.17 item 7, "all ingested PDFs have hidden text removed")
 --------------------------------------------------------------------------------
-:func:`sanitize_text` removes characters that are invisible when the document is read but still reach
-the model: zero-width characters, soft hyphens, bidirectional overrides, Unicode *tag* characters
-("ASCII smuggling"), every other format (``Cf``) and control (``Cc``) character except newline and
-tab, private-use code points, and every other ``Default_Ignorable_Code_Point`` (variation selectors,
-the Hangul fillers U+115F/U+1160/U+3164/U+FFA0, the combining grapheme joiner U+034F, Khmer
-U+17B4/U+17B5, Mongolian free variation selectors…). **This is character-level only.** Hidden text
-that is drawn invisibly — white-on-white text, zero-size fonts, text placed outside the page box,
-text under images — needs layout analysis and is planned with the MinerU parsing layer in M2.
+Two layers, both applied before a single character reaches the index (and so an agent):
+
+* **Glyphs a reader cannot see.** :func:`read_pdf` extracts a PDF through
+  :func:`orange_core.pdftext.visible.extract_visible_text`, the visible-text extractor the review stage
+  uses: text in render mode 3 / 7, transparent, white or near-white on the page or in the colour of the
+  fill under it, tiny, outside the page, clipped, covered by later paints, in optional content that is
+  off, or that the interpreter cannot place is left out. What was removed (pieces and glyphs per reason,
+  pages — never the hidden text itself) is :class:`~orange_core.kb.model.HiddenTextSummary`
+  (``Document.hidden``); the index reports such a file as ``hidden_text_removed``. Figure trims
+  (``clipped_figure``) are stripped too but not reported. The metadata title of a PDF (``/Title``, which
+  a reader never sees on the page) becomes the document title only when it is also visible on the first
+  page.
+* **Invisible characters.** :func:`sanitize_text` (:mod:`orange_core.pdftext.chars`, re-exported here)
+  removes characters that are invisible when the document is read but still reach the model:
+  zero-width characters, soft hyphens, bidirectional overrides, Unicode *tag* characters ("ASCII
+  smuggling"), every other format (``Cf``) and control (``Cc``) character except newline and tab,
+  private-use code points, and every other ``Default_Ignorable_Code_Point``. Markdown and text files get
+  this layer (they have no layout).
+
+PDFs indexed by an older :data:`PDF_TEXT_VERSION` (before ``visible-1``) are read again by the next
+refresh (:func:`pdf_text_changed`): any of them may carry hidden text.
 
 Chunking
 --------
@@ -58,10 +73,8 @@ character (Han, kana, Hangul) counts as one token, a Latin/Greek/Cyrillic/digit 
 
 from __future__ import annotations
 
-import io
 import logging
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,11 +83,15 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from orange_core.kb.errors import KbIngestError, KbUnsupportedFile
-from orange_core.kb.model import Chunk, Document, KbLayer, MediaType
-from orange_core.pdftext.fonts import CidFonts, UndecodableFont, UndecodableTally
+from orange_core.kb.model import Chunk, Document, HiddenTextSummary, KbLayer, MediaType
+from orange_core.pdftext.chars import hidden_character_kind, sanitize_text
+from orange_core.pdftext.errors import PdfUnreadable
+from orange_core.pdftext.fonts import UndecodableFont
 
 __all__ = [
     "CHUNKER_VERSION",
+    "KB_MAX_PDF_BYTES",
+    "KB_MAX_PDF_PAGES",
     "PDF_TEXT_VERSION",
     "SUPPORTED_SUFFIXES",
     "ChunkingOptions",
@@ -99,9 +116,14 @@ log = logging.getLogger(__name__)
 #: Bump when chunk boundaries change; a different value makes an index ``needs_rebuild``.
 CHUNKER_VERSION = "md-heading-v2"
 #: The version of the text :func:`read_pdf` extracts, recorded per indexed PDF. A PDF indexed by an
-#: older version is read again only if this version reads it differently (:func:`pdf_text_changed`).
+#: older version is read again when this version reads it differently (:func:`pdf_text_changed`).
 #: ``cid-1``: Type 0 fonts without ``/ToUnicode`` decoded through their character collection.
-PDF_TEXT_VERSION = "cid-1"
+#: ``visible-1``: only the visible glyphs (plan §5.17 item 7): every older PDF is read again.
+PDF_TEXT_VERSION = "visible-1"
+#: Larger PDFs are not indexed (``too_large``): the visible-text interpreter holds the whole file.
+KB_MAX_PDF_BYTES = 64 * 1024 * 1024
+#: PDFs with more pages are not indexed (``too_many_pages``).
+KB_MAX_PDF_PAGES = 2000
 
 SUPPORTED_SUFFIXES: dict[str, MediaType] = {
     ".md": MediaType.MARKDOWN,
@@ -149,74 +171,6 @@ def count_tokens(text: str) -> int:
     return sum(_atom_tokens(m.group(0)) for m in _ATOM_RE.finditer(text))
 
 
-# --- sanitising -------------------------------------------------------------------------------
-
-_LINE_BREAKS = str.maketrans({"\r": "\n", " ": "\n", " ": "\n\n", "\x0c": "\n\n", "\x85": "\n"})
-_SPACE_CONTROLS = str.maketrans({"\x0b": " ", "\x1c": " ", "\x1d": " ", "\x1e": " ", "\x1f": " "})
-
-
-# Default_Ignorable_Code_Point ranges (Unicode DerivedCoreProperties) — rendered as nothing, so they
-# can carry hidden data. Most are also Cf; the others (Mn, Lo, Cn) are listed here explicitly.
-_DEFAULT_IGNORABLE: tuple[tuple[int, int], ...] = (
-    (0x00AD, 0x00AD),  # soft hyphen
-    (0x034F, 0x034F),  # combining grapheme joiner
-    (0x061C, 0x061C),  # Arabic letter mark
-    (0x115F, 0x1160),  # Hangul choseong / jungseong fillers
-    (0x17B4, 0x17B5),  # Khmer inherent vowels
-    (0x180B, 0x180F),  # Mongolian free variation selectors, vowel separator
-    (0x200B, 0x200F),  # zero-width space / joiners, LRM / RLM
-    (0x202A, 0x202E),  # bidi embeddings / overrides
-    (0x2060, 0x206F),  # word joiner, invisible operators, bidi isolates, deprecated formats
-    (0x3164, 0x3164),  # Hangul filler
-    (0xFE00, 0xFE0F),  # variation selectors
-    (0xFEFF, 0xFEFF),  # zero-width no-break space / BOM
-    (0xFFA0, 0xFFA0),  # halfwidth Hangul filler
-    (0xFFF0, 0xFFF8),  # unassigned specials
-    (0x1BCA0, 0x1BCA3),  # shorthand format controls
-    (0x1D173, 0x1D17A),  # musical symbol format controls
-    (0xE0000, 0xE0FFF),  # tags, variation selectors supplement, reserved
-)
-
-
-def _is_default_ignorable(cp: int) -> bool:
-    return any(lo <= cp <= hi for lo, hi in _DEFAULT_IGNORABLE)
-
-
-def _is_hidden(ch: str) -> bool:
-    if " " <= ch <= "~" or ch in "\n\t":  # printable ASCII fast path
-        return False
-    cat = unicodedata.category(ch)
-    if cat in ("Cf", "Cc", "Co", "Cs"):
-        return True
-    return _is_default_ignorable(ord(ch))
-
-
-def hidden_character_kind(ch: str) -> str | None:
-    """Why :func:`sanitize_text` removes ``ch`` (``None``: it is kept): ``format`` (zero-width
-    characters, bidirectional controls, Unicode tags: category ``Cf``), ``control`` (``Cc`` other than
-    newline and tab), ``private_use``, ``surrogate`` or ``ignorable`` (other default-ignorable code
-    points: variation selectors, Hangul fillers …). Used by the hidden-text report of the review stage."""
-    if not _is_hidden(ch):
-        return None
-    cat = unicodedata.category(ch)
-    return {"Cf": "format", "Cc": "control", "Co": "private_use", "Cs": "surrogate"}.get(cat, "ignorable")
-
-
-def sanitize_text(text: str) -> str:
-    """Remove invisible / control characters and normalise line breaks (see module docstring).
-
-    Keeps ``\\n`` and ``\\t``; ``\\r\\n``/``\\r``/U+2028 become ``\\n``, U+2029 and form feeds a blank
-    line; trailing spaces are dropped and runs of 3+ blank lines collapse to one blank line.
-    """
-    if not text:
-        return ""
-    text = text.replace("\r\n", "\n").translate(_LINE_BREAKS).translate(_SPACE_CONTROLS)
-    text = "".join(ch for ch in text if not _is_hidden(ch))
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip("\n")
-
-
 # --- loading ----------------------------------------------------------------------------------
 
 
@@ -235,6 +189,8 @@ class LoadedSource:
     pages: list[str] | None = None
     undecodable: list[UndecodableFont] = field(default_factory=list)
     """PDF fonts whose glyphs could not be decoded (U+FFFD in the text; :attr:`PdfText.undecodable`)."""
+    hidden: HiddenTextSummary | None = None
+    """PDFs: what was left out because a reader cannot see it (:attr:`PdfText.hidden`)."""
 
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(?P<meta>.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
@@ -287,65 +243,75 @@ class PdfText:
     """What :func:`read_pdf` extracts from a PDF."""
 
     pages: list[str]
-    """Sanitised text of every page (line breaks folded)."""
+    """Sanitised **visible** text of every page (line breaks folded)."""
     title: str = ""
-    """The document title from the PDF metadata ('' if none)."""
+    """The document title from the PDF metadata when it is visible on the first page ('' otherwise)."""
     undecodable: list[UndecodableFont] = field(default_factory=list)
     """Fonts whose glyphs could not be decoded, with their pages: U+FFFD stands there in ``pages`` (the
     text is incomplete)."""
+    hidden: HiddenTextSummary | None = None
+    """What was removed because a reader cannot see it (``None``: nothing)."""
+
+
+_PDF_REASONS = frozenset({"encrypted", "invalid_pdf", "too_large", "too_many_pages"})
+
+
+def _visible_title(title: str, first_page: str) -> str:
+    """``title`` if it is visible on the first page (whitespace and case normalised), else ''."""
+    want = " ".join(title.split()).casefold()
+    if not want:
+        return ""
+    return title if want in " ".join(first_page.split()).casefold() else ""
 
 
 def read_pdf(path: Path) -> PdfText:
-    """The text of every page of a PDF, its title and what could not be decoded (module docstring).
-    Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``, ``encrypted``, ``invalid_pdf``)."""
+    """The visible text of every page of a PDF, its title and what was removed or could not be decoded
+    (module docstring). Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``, ``encrypted``,
+    ``invalid_pdf``, ``too_large``, ``too_many_pages``)."""
+    from orange_core.pdftext.visible import extract_visible_text
+
     try:
-        from pypdf import PdfReader
-        from pypdf.errors import PyPdfError
-    except ImportError as exc:  # pragma: no cover - pypdf is a declared dependency
-        raise KbIngestError("pypdf is not installed", details={"path": str(path)}) from exc
-    try:
+        size = path.stat().st_size
+        if size > KB_MAX_PDF_BYTES:
+            raise KbIngestError(
+                f"{path.name} is larger than {KB_MAX_PDF_BYTES} bytes",
+                details={"path": str(path), "reason": "too_large", "max": KB_MAX_PDF_BYTES},
+            )
         data = path.read_bytes()
     except OSError as exc:
         raise KbIngestError(f"{path.name}: {exc}", details={"path": str(path), "reason": "io_error"}) from exc
     try:
-        reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted and not reader.decrypt(""):
-            raise KbIngestError(
-                f"{path.name} is encrypted", details={"path": str(path), "reason": "encrypted"}
-            )
-        # Type 0 fonts pypdf cannot decode by itself (None for most PDFs: then nothing is touched)
-        fonts = CidFonts.of(reader, len(reader.pages))
-        tally = UndecodableTally()
-        pages = []
-        for number, page in enumerate(reader.pages, start=1):
-            on_page = UndecodableTally()  # counted only if the page is extracted
-            try:
-                if fonts is not None:
-                    fonts.apply(fonts.collect(page, reader, tally=on_page, page_number=number))
-                raw = page.extract_text() or ""
-                tally.update(on_page)
-            except Exception as exc:  # one broken page must not lose the whole document
-                log.warning("pypdf could not extract a page of %s: %s", path, exc)
-                raw = ""
-            pages.append(_fold_pdf_lines(sanitize_text(raw)))
-        title = ""
-        try:
-            meta = reader.metadata
-            if meta is not None and meta.title:
-                title = sanitize_text(str(meta.title)).strip()
-        except Exception:
-            title = ""
-    except KbIngestError:
-        raise
-    except Exception as exc:
-        # pypdf raises all kinds of errors on malformed files (PyPdfError, but also AttributeError,
-        # RecursionError, IndexError…): any of them means "this PDF cannot be read".
-        kind = "pdf" if isinstance(exc, PyPdfError) else type(exc).__name__
-        raise KbIngestError(
-            f"{path.name}: cannot read PDF ({kind}: {str(exc)[:200]})",
-            details={"path": str(path), "reason": "invalid_pdf"},
-        ) from exc
-    undecodable = tally.fonts()
+        visible = extract_visible_text(
+            data, max_pages=KB_MAX_PDF_PAGES, max_bytes=KB_MAX_PDF_BYTES, samples=False
+        )
+    except PdfUnreadable as exc:
+        reason = str(exc.details.get("reason") or "invalid_pdf")
+        if reason not in _PDF_REASONS:
+            reason = "invalid_pdf"
+        details: dict[str, Any] = {"path": str(path), "reason": reason}
+        for key in ("pages", "max"):
+            if key in exc.details:
+                details[key] = exc.details[key]
+        raise KbIngestError(f"{path.name}: {exc.message}", details=details) from exc
+    pages = [_fold_pdf_lines(page) for page in visible.pages]
+    report = visible.report
+    hidden = None
+    if report.stripped:
+        hidden = HiddenTextSummary(
+            pieces=dict(report.pieces),
+            glyphs=dict(report.glyphs),
+            characters=dict(report.characters),
+            pages=list(report.pages_affected),
+        )
+        log.info(
+            "%s: removed hidden text (%d piece(s), %d invisible character(s)) before indexing",
+            path,
+            report.total_pieces,
+            report.total_characters,
+        )
+    meta_title = sanitize_text(visible.metadata_title).strip()
+    title = _visible_title(meta_title, pages[0] if pages else "")
+    undecodable = list(report.undecodable)
     if undecodable:
         log.warning(
             "%s: the text of %d glyph(s) could not be decoded (fonts: %s)",
@@ -353,26 +319,14 @@ def read_pdf(path: Path) -> PdfText:
             sum(f.glyphs for f in undecodable),
             ", ".join(sorted({f.font for f in undecodable})),
         )
-    return PdfText(pages=pages, title=title, undecodable=undecodable)
+    return PdfText(pages=pages, title=title, undecodable=undecodable, hidden=hidden)
 
 
 def pdf_text_changed(path: Path, version: str | None) -> bool:
-    """Whether :func:`read_pdf` reads the PDF ``path`` differently from the PDF text ``version`` it was
-    indexed with (``None``: before :data:`PDF_TEXT_VERSION` existed, pypdf alone): it has a Type 0 font
-    that needs decoding. A quick look (the fonts of the page resources, no content stream); ``False``
-    when the file cannot be read (its index entry stays as it is)."""
-    if version == PDF_TEXT_VERSION:
-        return False
-    try:
-        from pypdf import PdfReader
-
-        reader = PdfReader(io.BytesIO(path.read_bytes()))
-        if reader.is_encrypted and not reader.decrypt(""):
-            return False
-        return CidFonts.of(reader, len(reader.pages)) is not None
-    except Exception as exc:
-        log.debug("cannot check the fonts of %s: %s", path, exc)
-        return False
+    """Whether the PDF ``path``, indexed with the PDF text ``version`` (``None``: before versions were
+    recorded), must be read again by :func:`read_pdf`. Every version older than ``visible-1`` indexed text
+    a reader cannot see, so such a PDF is always read again (``path`` is kept for the signature)."""
+    return version != PDF_TEXT_VERSION
 
 
 def extract_pdf_pages(path: Path) -> tuple[list[str], str]:
@@ -406,6 +360,7 @@ def load_source(path: Path) -> LoadedSource:
             title=title,
             pages=pdf.pages,
             undecodable=pdf.undecodable,
+            hidden=pdf.hidden,
         )
     try:
         raw = path.read_bytes()
@@ -772,6 +727,7 @@ def ingest_file(
         pages=len(source.pages) if source.pages is not None else None,
         text=source.text,
         undecodable=list(source.undecodable),
+        hidden=source.hidden,
     )
     chunks = [
         Chunk(

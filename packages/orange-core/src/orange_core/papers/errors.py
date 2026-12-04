@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, ValidationFailed
+from orange_core.pdftext.errors import PdfUnreadable  # the same class (shared with the knowledge base)
 
 __all__ = [
     "AiAuthorForbidden",
@@ -257,13 +258,6 @@ class ReviewNothingToAccept(ConflictError):
     """The latest review round has no open blocker to accept (``details.round``)."""
 
     code = "papers.review_nothing_to_accept"
-
-
-class PdfUnreadable(ValidationFailed):
-    """A PDF cannot be read for review (``details.reason``: ``not_absolute``, ``not_found``,
-    ``not_a_file``, ``too_large``, ``too_many_pages``, ``encrypted``, ``invalid_pdf``)."""
-
-    code = "papers.pdf_unreadable"
 
 
 class ExternalReviewRemote(ConflictError):

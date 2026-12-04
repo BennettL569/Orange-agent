@@ -261,3 +261,20 @@ async def test_search_knowledge(
     project = next(i for i in out["items"] if i["layer"] == "project")
     assert "finite element" in project["text"] and project["title"] == "FEM"
     assert out["note"].startswith("Titles, abstracts")
+
+
+async def test_grep_knowledge(
+    services: ToolServices, ws: Workspace, orange_home: Path, tmp_path: Path
+) -> None:
+    assert (await kb_tools.grep_knowledge(tool_context(services), "mesh"))["available"] is False
+    notes = ws.paths.knowledge / "solver.md"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("# Solver\n\nWe set the tolerance to 1e-8 for GMRES(30).\n", encoding="utf-8")
+    kb = KnowledgeBase(ws, builtin_root=tmp_path / "no-builtin")
+    await kb.refresh()
+    ctx = tool_context(ToolServices.wrap(services, kb=kb))
+    out = await kb_tools.grep_knowledge(ctx, "gmres(30)")
+    assert_json_safe(out, tmp_path, orange_home)
+    assert out["total"] == 1 and out["items"][0]["source"] == "knowledge/solver.md"
+    assert "1e-8 for GMRES(30)" in out["items"][0]["text"]
+    assert (await kb_tools.grep_knowledge(ctx, "gmres(30)", case_sensitive=True))["total"] == 0

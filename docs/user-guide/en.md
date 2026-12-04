@@ -18,7 +18,7 @@ models and explore a real direction. Every command can be copied as is, and any 
 - [10. Budget and costs](#10-budget-and-costs)
 - [11. The web board](#11-the-web-board)
 - [12. Settings](#12-settings)
-- [13. Knowledge packs and skills](#13-knowledge-packs-and-skills)
+- [13. Knowledge base, briefing and skills](#13-knowledge-base-briefing-and-skills)
 - [14. Compute servers and experiment results](#14-compute-servers-and-experiment-results)
 - [15. Writing package](#15-writing-package)
 - [16. Maintenance](#16-maintenance)
@@ -340,6 +340,43 @@ orange model set explorer lab:Qwen/Qwen3-32B          # the model name the serve
 - Keys never travel over plain `http` to a public address; on the internet use `https` (or the
   tunnel).
 
+### 4.5 Knowledge-base search: embedding and reranking models
+
+Without these two models the knowledge base (13) finds passages by their words (keyword search), and
+nothing leaves your computer. An **embedding model** adds search by meaning; a **reranking model**
+reorders the best results. Both are optional, and a small local model is enough:
+
+```sh
+ollama pull bge-m3                                     # Ollama on this computer
+orange provider add ollama --preset ollama              # once (4.1)
+orange model set --app embedder ollama:bge-m3
+# a reranker behind a /rerank API (vLLM, Jina, Xinference, LocalAI), here a second vLLM on port 8001
+orange provider add rerank --kind local --base-url http://127.0.0.1:8001/v1
+orange model set --app reranker rerank:BAAI/bge-reranker-v2-m3
+orange kb status                                       # shows whether both are in use
+```
+
+- Orange asks the embedding model once for the size of its vectors and remembers it. To set it
+  yourself: `orange config set kb.embedding_dimensions 1024`. Models that can shorten their vectors
+  (such as `text-embedding-3-*` or Qwen3-Embedding) are asked for that size with
+  `orange config set kb.request_dimensions true`.
+- Changing the embedding model rebuilds the index in the background; until that is done, search
+  uses keywords.
+- If the embedding model stops answering (offline, out of credit, too many requests), new and changed
+  files are still indexed and found by their words at once. Orange adds their vectors later by itself,
+  without reading the files again: it tries after 30 seconds, then waits twice as long after each
+  failure, up to an hour. `orange kb status` shows how many files are waiting and when the next try is;
+  `orange kb refresh` tries now.
+- Only embedding models can be set for `embedder`, only reranking models for `reranker`, and neither
+  for a chat role: Orange refuses a model its catalog knows as another kind (a name it does not know,
+  as on your own server, is accepted). The web settings list only the models that fit each role; for
+  a model of your own server, such as `ollama:bge-m3`, choose **Other model…** and type its name.
+- In demo mode (`ORANGE_RUNTIME=demo`) the knowledge base uses neither model and sends nothing.
+- **Privacy:** a cloud embedding model receives the text of every knowledge file and every search,
+  a cloud reranker the passages it orders. A project with `privacy.local_models_only = true` does not
+  use cloud ones (`orange kb status` says so) and searches by keywords instead. Anthropic and Gemini
+  offer no reranking API.
+
 ## 5. Literature APIs and target venues
 
 ```sh
@@ -610,7 +647,12 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - exploration panel: start, pause, resume, cancel, report;
 - settings: model routing, providers and keys, literature APIs, budget, target venues;
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
-  before actions with side effects.
+  before actions with side effects. It reads the project's `ORANGE.md` (13). With **Attach files** you
+  give it Markdown, text or PDF files (up to 10 MB each) for this conversation only: its agent
+  searches them with the knowledge base, and they are deleted when you start a new conversation (or
+  after a day without use);
+- settings → model routing lists for the `embedder` and `reranker` roles only embedding and reranking
+  models; **Other model…** takes the name of a model your own server serves (4.5).
 
 The login link works once and expires soon. After that, an HttpOnly cookie keeps you signed in.
 Run `orange web` again for a new link.
@@ -643,18 +685,53 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
+| `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
+| `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china).
 
-## 13. Knowledge packs and skills
+## 13. Knowledge base, briefing and skills
 
 ```sh
 orange kb add ./my-kbpack               # a folder with kbpack.toml; --scope user for all projects
+orange kb add notes.md papers/          # Markdown, text and PDF files and folders (--subdir, --overwrite)
 orange kb list
+orange kb status                        # the index, the embedding and reranking models, the last indexing
+orange kb refresh                       # index changes now (--rebuild: from scratch; --wait: wait for it)
 orange skill add ./my-skill             # a folder with SKILL.md
 orange skill list                       # by layer: built-in, user, project
 ```
+
+- The files in the project's `knowledge/` folder (and in `~/.orange/knowledge` for all projects) are
+  **indexed automatically**: while the server runs, Orange looks for changes every few seconds. To turn
+  this off for a project, `orange config set kb.watch false`; then run `orange kb refresh` after a
+  change. Upgrading a knowledge pack: `orange kb add ./my-kbpack --replace`. If indexing fails (for
+  example the disk is full), Orange tries again after 30 seconds, then waits twice as long after each
+  failure (up to an hour); a change to the folder is tried at once. Files in `data/raw/` are data, not
+  knowledge: they are not indexed.
+- The agents search the knowledge base in two ways: by words and meaning (meaning needs the
+  embedding model of 4.5), and **exactly**, for a phrase, a symbol or a number, as grep does. Each
+  exploration round also gives the explorers the passages that best match the direction.
+- **Hidden text in PDFs is removed** before indexing, as in the self-check (15.3): white or tiny text,
+  text outside the page or covered by a figure cannot slip instructions to the agents. `orange kb
+  status` counts the files that had some (column "Hidden text"). PDFs indexed by an earlier version are
+  read again once.
+- **`ORANGE.md`** in the project folder is the briefing for every agent: what the project is about,
+  the terms you use, what to avoid. (`AGENTS.md` is read instead when `ORANGE.md` is missing, empty or
+  still the template `orange init` wrote — for example in an existing repository that already has an
+  `AGENTS.md`.) Notes for all your projects go in `~/.orange/memory/` as Markdown or text files. The
+  agents read both as background, not as orders, from the next call on; long files are cut (8000
+  characters for `ORANGE.md`, 4000 for the memory folder). The simulated reviewers of someone else's
+  manuscript (15.4) do not read them. Orange never follows a symbolic link here: an `ORANGE.md`,
+  `AGENTS.md` or memory note that is a link is skipped, so a cloned repository cannot make the agents
+  read (and send to the model provider) a file outside the project.
+- Which briefing (by its hash) and which skill versions went into each background call is recorded
+  with that call in the project's event log (the `budget.charged` entry), next to its model and cost.
+- **Skills** whose `SKILL.md` names a stage (`metadata.orange.stage`: `explore`, `verify`, `venue`,
+  `writing` or `reviewing`) go to the background agents of that stage: your project and user skills in
+  full, the built-in ones when the agent asks for them. A skill with `metadata.orange.languages` (such
+  as the built-in zh–en academic glossary) applies to every agent that writes in that language.
 
 PDFs set in **Chinese, Japanese or Korean fonts without a Unicode map** — such as the Fandol fonts that
 ctex uses on Linux — are read through Adobe's character tables, as PDF readers do, so the knowledge base

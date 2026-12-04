@@ -153,3 +153,43 @@ describe('language', () => {
     expect(requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/)[0]?.body).toEqual({ locale: { ui_locale: 'zh-CN' } });
   });
 });
+
+describe('model routing: embedding and reranking roles', () => {
+  it('lists only the models of the kind a role takes', async () => {
+    renderApp(wsPath('/settings'));
+    const options = (select: HTMLElement) =>
+      Array.from((select as HTMLSelectElement).options)
+        .map((o) => o.value)
+        .filter((v) => v && v !== '__other__'); // "Other model…" is not a model
+    expect(options(await screen.findByLabelText('Model for Embedder'))).toEqual(['local:bge-m3']);
+    expect(options(screen.getByLabelText('Model for Reranker'))).toEqual(['local:bge-reranker-v2-m3']);
+    const chat = options(screen.getByLabelText('Model for Explorer'));
+    expect(chat).toContain('local:qwen3-8b');
+    expect(chat).not.toContain('local:bge-m3');
+    expect(chat).not.toContain('local:bge-reranker-v2-m3');
+    expect(screen.getByTestId('route-hint-embedder').textContent).toMatch(/only embedding models are listed/);
+    expect(screen.queryByTestId('route-hint-explorer')).toBeNull();
+  });
+
+  it('takes a local model the catalog does not list through "Other model…"', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const select = await screen.findByLabelText('Model for Embedder');
+    expect(within(select).getByRole('option', { name: 'Other model…' })).toBeTruthy();
+    expect(within(screen.getByLabelText('Model for Explorer')).queryByRole('option', { name: 'Other model…' })).toBeNull();
+
+    await user.selectOptions(select, 'Other model…');
+    const input = screen.getByLabelText('Model name for Embedder (provider:model)');
+    await user.type(input, 'bge-m3');
+    await user.click(within(screen.getByTestId('route-embedder-other')).getByRole('button', { name: 'Use' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/provider:model/);
+    expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)).toHaveLength(0);
+
+    await user.clear(input);
+    await user.type(input, ' ollama:bge-m3 ');
+    await user.click(within(screen.getByTestId('route-embedder-other')).getByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'PUT', /^\/models\/routing$/)[0]?.body).toMatchObject({ scope: 'project', roles: { embedder: 'ollama:bge-m3' } });
+    await waitFor(() => expect((screen.getByLabelText('Model for Embedder') as HTMLSelectElement).value).toBe('ollama:bge-m3'));
+    expect(screen.queryByTestId('route-embedder-other')).toBeNull();
+  });
+});

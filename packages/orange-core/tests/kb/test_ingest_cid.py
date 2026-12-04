@@ -28,9 +28,9 @@ from orange_core.kb.ingest import (
 from orange_core.kb.model import KbLayer, KbProblem, KbProblemCode, MediaType
 from orange_core.kb.retriever import LanceRetriever, SourceFile, SyncReport
 from orange_core.kb.service import RefreshReport
-from orange_core.papers.visible import extract_visible_text
 from orange_core.pdftext.cidmaps import cid_map
 from orange_core.pdftext.fonts import CidFonts
+from orange_core.pdftext.visible import extract_visible_text
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject,
@@ -329,7 +329,9 @@ def test_a_page_pypdf_cannot_extract_is_empty_and_not_counted(
     monkeypatch.setattr(PageObject, "extract_text", flaky)
     pdf = read_pdf(path)
     assert pdf.pages == ["", "��"]
-    assert [(f.glyphs, f.pages) for f in pdf.undecodable] == [(2, [2])]
+    # the report comes from the visible-text interpreter's glyph scan, which reads page 1's content
+    # stream even though pypdf could not extract its text
+    assert [(f.glyphs, f.pages) for f in pdf.undecodable] == [(3, [1, 2])]
 
 
 # ============================================================================================
@@ -360,7 +362,9 @@ def test_pdfs_without_cid_fonts_give_the_same_text_as_before(
     assert all(
         p.encode("utf-8") == q.encode("utf-8") for p, q in zip(pdf.pages, _pypdf_alone(path), strict=True)
     )
-    assert not pdf_text_changed(path, None)
+    # indexed before the visible text: read again once (it may have carried hidden text)
+    assert pdf_text_changed(path, None) and pdf_text_changed(path, "cid-1")
+    assert not pdf_text_changed(path, PDF_TEXT_VERSION)
 
 
 def test_an_encoding_pypdf_decodes_is_left_to_it(tmp_path: Path) -> None:
@@ -370,7 +374,7 @@ def test_an_encoding_pypdf_decodes_is_left_to_it(tmp_path: Path) -> None:
     doc.page(_show("中文".encode("utf-16-be")), {"/F2": font})
     path = doc.save(tmp_path / "utf16.pdf")
     assert read_pdf(path).pages == ["中文"] == _pypdf_alone(path)
-    assert not pdf_text_changed(path, None)
+    assert not pdf_text_changed(path, PDF_TEXT_VERSION)
 
 
 # ============================================================================================
@@ -439,8 +443,9 @@ async def test_the_index_finds_fandol_text_and_reports_partly_unreadable_pdfs(tm
     assert not again.changed and again.unchanged == 3 and again.partly_unreadable == {}
 
 
-async def test_pdfs_indexed_before_are_read_again_only_if_they_read_differently(
-    tmp_path: Path, make_pdf: Callable[..., bytes]
+@pytest.mark.parametrize("older", [None, "cid-1"])
+async def test_pdfs_indexed_before_the_visible_text_are_read_again_once(
+    tmp_path: Path, make_pdf: Callable[..., bytes], older: str | None
 ) -> None:
     root = tmp_path / "src"
     root.mkdir()
@@ -450,12 +455,14 @@ async def test_pdfs_indexed_before_are_read_again_only_if_they_read_differently(
     await r.sync(_sources(root))
     meta = r.read_meta()
     assert meta is not None
-    for doc in meta.docs.values():  # an index written before PDF text versions were recorded
-        doc.pdf_text = None
+    for doc in meta.docs.values():  # an index written by an older version (None: before versions)
+        doc.pdf_text = older
     r._write_meta(meta)
 
     report = await r.sync(_sources(root))
-    assert report.updated == ["zh.pdf"] and report.unchanged == 1 and report.added == report.removed == []
+    # every PDF indexed before the visible text may carry hidden text: all are read again, once
+    assert report.updated == ["en.pdf", "zh.pdf"] and report.unchanged == 0
+    assert report.added == report.removed == []
     meta = r.read_meta()
     assert meta is not None and {d.pdf_text for d in meta.docs.values()} == {PDF_TEXT_VERSION}
     assert (await r.search("迁移效果", k=1))[0].doc_id == "project:zh.pdf"

@@ -156,6 +156,10 @@ class AgentResult(BaseModel, Generic[T]):
     prompt_ref: str
     trace_id: str
     duration_s: float = 0.0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    """Provenance added by runtime decorators (``briefing`` / ``skills`` from
+    :class:`~orange_core.agent_context.AgentContextRuntime`); recorded with the call's
+    ``budget.charged`` event (``context``)."""
 
     def require_output(self) -> T:
         if self.output is None:
@@ -217,6 +221,18 @@ class Embedder(Protocol):
 
     async def embed(self, texts: list[str], *, kind: str = "document") -> list[list[float]]:
         """kind: "document" or "query"."""
+        ...
+
+
+@runtime_checkable
+class Reranker(Protocol):
+    """Relevance model the knowledge base uses to reorder its fused hits (the ``reranker`` role, plan
+    §D8: BM25 + vectors + RRF, then a reranker). Optional: without one the fused order stands."""
+
+    model_id: str
+
+    async def rerank(self, query: str, documents: list[str]) -> list[float]:
+        """One relevance score per document, in the order given (higher is more relevant)."""
         ...
 
 

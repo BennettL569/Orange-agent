@@ -276,10 +276,20 @@ async def test_knowledge_base_snippets_reach_the_explorers(workspace: Workspace)
         actor=Actor.user(),
     )
     job = services.jobs.create("explore", {}, actor=Actor.user())
-    result = await explore_pipeline(
-        AutoAnswerJobContext(services, job.id), services, ExploreParams(job_id=job.id, max_rounds=1)
-    )
+    ctx = AutoAnswerJobContext(services, job.id)
+    result = await explore_pipeline(ctx, services, ExploreParams(job_id=job.id, max_rounds=1))
     assert result.outcome == "done" and kb.queries
+    # the lookup is part of the round's context step: with or without a knowledge base, a round
+    # replays the same step sequence (runs recorded before the knowledge base was wired have no
+    # separate knowledge step)
+    assert "r1:context" in ctx.steps and not any(name.endswith(":kb") for name in ctx.steps)
+    bare = make_demo_services(workspace, runtime=FakeRuntime(default=demo_handler))
+    job2 = bare.jobs.create("explore", {}, actor=Actor.user())
+    ctx2 = AutoAnswerJobContext(bare, job2.id)
+    await explore_pipeline(ctx2, bare, ExploreParams(job_id=job2.id, max_rounds=1))
+    assert [n for n in ctx2.steps if n.startswith("r1:")][:3] == [
+        n for n in ctx.steps if n.startswith("r1:")
+    ][:3]
     explorer_calls = [
         c for c in runtime.calls if c.role.startswith("explorer.") and "complete" not in c.prompt_ref
     ]

@@ -674,6 +674,8 @@ export interface RoleRouting {
   /** Per-scope values, when the server reports them. */
   app?: string | null;
   project?: string | null;
+  /** What kind of model the role takes: `chat` (default), `embedding` (`embedder`), `reranking` (`reranker`), `none`. */
+  kind?: string;
 }
 
 export type ProviderKind = 'openai-compatible' | 'anthropic-compatible' | 'gemini' | 'local';
@@ -737,6 +739,8 @@ export interface ModelInfo {
   family?: string | null;
   protocol?: string | null;
   context_window?: number | null;
+  /** Catalog type: `embedding`, `reranking`, … (`null` / absent: a chat model). */
+  type?: string | null;
 }
 
 /** Body of PUT /providers/{id}/key (core `ProviderService.set_api_key`): set or replace the key. */
@@ -1566,4 +1570,29 @@ export interface OrphanedJob {
   since: string;
   decision?: 'resume' | 'abandon' | null;
   decided_at?: string | null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chat attachments: the session knowledge layer (plan §5.8 L4, docs/dev/KNOWLEDGE.md)
+// ---------------------------------------------------------------------------------------------
+
+/** One file attached to a chat conversation (searchable by that conversation's agent only). */
+export interface ChatAttachment {
+  name: string;
+  size: number;
+  media_type: 'md' | 'txt' | 'pdf';
+}
+
+/** `GET /workspaces/{ws}/chat/{thread}/attachments`. */
+export interface ChatAttachmentsResponse {
+  items: ChatAttachment[];
+  limits?: { files: number; file_bytes: number; total_bytes: number };
+}
+
+/** `POST /workspaces/{ws}/chat/{thread}/attachments` (the web sends the file as base64). */
+export interface AttachChatFileRequest {
+  name: string;
+  content_base64: string;
+  /** Replace a different attached file with the same name. */
+  overwrite?: boolean;
 }

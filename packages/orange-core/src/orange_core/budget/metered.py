@@ -225,6 +225,13 @@ def default_catalog(app_config: AppConfig | None = None) -> ModelCatalog | None:
         return None
 
 
+def _context(result: AgentResult[Any]) -> dict[str, Any] | None:
+    """The prompt provenance a decorator under the meter put on the result (``briefing``, ``skills``)."""
+    metadata = getattr(result, "metadata", None) or {}
+    context = {key: metadata[key] for key in ("briefing", "skills") if metadata.get(key)}
+    return context or None
+
+
 class MeteredRuntime:
     """:class:`~orange_core.runtime_api.AgentRuntime` decorator that enforces budgets and writes the ledger.
 
@@ -382,6 +389,7 @@ class MeteredRuntime:
             cache_read_tokens=usage.cache_read_tokens,
             cache_write_tokens=usage.cache_write_tokens,
             duration_s=result.duration_s,
+            context=_context(result),
         )
 
     def _charge(self, call: AgentCall[Any], result: AgentResult[Any]) -> Event:

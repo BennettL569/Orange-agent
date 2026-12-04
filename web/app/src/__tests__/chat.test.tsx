@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { createMockBackend } from '../mocks/backend';
@@ -105,5 +105,48 @@ describe('chat (AG-UI): pending questions and approvals', () => {
     const { user } = renderApp(wsPath('/chat'), { backend });
     await user.type(await screen.findByLabelText('Message'), 'Hello{Enter}');
     expect(await screen.findByRole('heading', { name: 'Not signed in' }, { timeout: 3000 })).toBeTruthy();
+  });
+});
+
+describe('chat attachments (the conversation knowledge layer)', () => {
+  it('attaches files to the conversation, removes one, and drops them with a new conversation', async () => {
+    const { user, backend } = renderApp(wsPath('/chat'));
+    const picker = await screen.findByLabelText('Attach files');
+    await user.upload(picker, [
+      new File(['# Notes\n\nLocal results.'], 'notes.md', { type: 'text/markdown' }),
+      new File(['plain text'], 'extra.txt', { type: 'text/plain' }),
+    ]);
+    const list = await screen.findByRole('list', { name: 'Attached files' });
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(2));
+    const posts = requestsTo(backend, 'POST', /\/chat\/[^/]+\/attachments$/);
+    expect(posts).toHaveLength(2);
+    const sent = posts[0]!.body as { name: string; content_base64: string; overwrite: boolean };
+    expect(sent.name).toBe('notes.md');
+    expect(atob(sent.content_base64)).toBe('# Notes\n\nLocal results.');
+    expect(sent.overwrite).toBe(true);
+    expect(posts[0]!.headers.get('X-Orange-Client')).toBe('web');
+
+    await user.click(within(list).getByRole('button', { name: 'Remove extra.txt' }));
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(1));
+    expect(requestsTo(backend, 'DELETE', /\/attachments\/extra\.txt$/)).toHaveLength(1);
+
+    // the agent's run carries the thread id the files were attached to
+    await user.type(screen.getByLabelText('Message'), 'Use my notes{Enter}');
+    await screen.findByTestId('ask-user', {}, { timeout: 3000 });
+    const thread = (requestsTo(backend, 'POST', /\/chat$/)[0]!.body as { threadId: string }).threadId;
+    expect(posts[0]!.path).toContain(`/chat/${thread}/attachments`);
+
+    await user.click(screen.getByRole('button', { name: 'New conversation' }));
+    await waitFor(() => expect(requestsTo(backend, 'DELETE', new RegExp(`/chat/${thread}/attachments$`))).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Attached files' })).toBeNull());
+  });
+
+  it('refuses other file types before sending them', async () => {
+    const { backend } = renderApp(wsPath('/chat'));
+    const picker = await screen.findByLabelText('Attach files');
+    // the picker's `accept` filter can be bypassed (drag and drop, "all files"): the type is checked again
+    fireEvent.change(picker, { target: { files: [new File(['x'], 'slides.pptx')] } });
+    expect((await screen.findByRole('alert')).textContent).toMatch(/slides\.pptx was not attached/);
+    expect(requestsTo(backend, 'POST', /\/attachments$/)).toHaveLength(0);
   });
 });

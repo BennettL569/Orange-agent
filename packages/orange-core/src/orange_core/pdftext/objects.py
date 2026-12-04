@@ -1,5 +1,5 @@
 """Defensive access to pypdf objects: a malformed PDF gives ``None`` / a default, never an exception
-(used by :mod:`orange_core.pdftext.fonts` and :mod:`orange_core.papers.visible`)."""
+(used by :mod:`orange_core.pdftext.fonts` and :mod:`orange_core.pdftext.visible`)."""
 
 from __future__ import annotations
 

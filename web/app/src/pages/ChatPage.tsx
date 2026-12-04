@@ -6,12 +6,16 @@
  * `tool` message `{header: [labels]}` (or the harness's DECLINED sentence) and running again.
  * Tool approvals (`requires_approval=True` → RUN_FINISHED outcome `interrupt`) are answered with
  * `resume[]` entries `{approved}` (notes §6.2).
+ *
+ * Files attached to a conversation (ChatAttachments) belong to its `threadId`: the server searches
+ * them for this conversation only, and "New conversation" deletes them with the old thread.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useParams } from 'react-router';
 import { buildResumeArray, HttpAgent, randomUUID, type Message, type RunAgentParameters } from '@ag-ui/client';
 import { CLIENT_HEADER, CLIENT_ID } from '@orange/sdk';
 import { authStore } from '../auth/authStore';
+import ChatAttachments from '../components/ChatAttachments';
 import Markdown from '../components/Markdown';
 import { Badge, PageHeader, TONE_CLASSES } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -177,6 +181,8 @@ export default function ChatPage() {
             className="btn btn-sm"
             onClick={() => {
               agent.abortRun();
+              // the old conversation's attached files go with it (best effort: unused ones expire anyway)
+              void client.dropChatAttachments(ws, threadId).catch(() => undefined);
               setMessages([]);
               setPending([]);
               setInterrupts([]);
@@ -271,6 +277,7 @@ export default function ChatPage() {
           </button>
         )}
       </form>
+      <ChatAttachments ws={ws} threadId={threadId} disabled={running} />
       {(askCards.length > 0 || interrupts.length > 0) && (
         <p className="muted mt-1 text-xs" data-testid="chat-answer-first">
           {t('web.chat.answer_first')}

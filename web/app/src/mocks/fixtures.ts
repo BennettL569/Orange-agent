@@ -696,6 +696,8 @@ export const models: ModelInfo[] = [
   { id: 'anthropic:claude-haiku-4-5-20251001', provider: 'anthropic', name: 'Claude Haiku 4.5', family: 'claude', protocol: 'anthropic-messages' },
   { id: 'qwen:qwen3-max-2025-09-23', provider: 'qwen', name: 'Qwen3 Max', family: 'qwen', protocol: 'openai-chat' },
   { id: 'local:qwen3-8b', provider: 'local', name: 'Qwen3 8B (local)', family: 'qwen', protocol: 'openai-chat' },
+  { id: 'local:bge-m3', provider: 'local', name: 'BGE-M3 (local embeddings)', family: 'bge', protocol: 'openai-chat', type: 'embedding' },
+  { id: 'local:bge-reranker-v2-m3', provider: 'local', name: 'BGE reranker v2 M3 (local)', family: 'bge', protocol: 'openai-chat', type: 'reranking' },
 ];
 
 export const routing: ModelRouting = {
@@ -709,6 +711,8 @@ export const routing: ModelRouting = {
     { role: 'venue_assessor', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
     { role: 'experiment_designer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
     { role: 'reviewer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
+    { role: 'embedder', model: 'local:bge-m3', source: 'app', fallbacks: [], app: 'local:bge-m3', project: null, kind: 'embedding' },
+    { role: 'reranker', model: null, source: 'unset', fallbacks: [], app: null, project: null, kind: 'reranking' },
   ],
   providers,
 };

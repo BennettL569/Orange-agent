@@ -54,7 +54,8 @@ async def test_trace_and_latencies_from_the_environment(
     monkeypatch.setenv(runtime_select.ENV_DEMO_LATENCY, "0.01")
     monkeypatch.setenv(runtime_select.ENV_DEMO_LITERATURE_LATENCY, "0.01")
     services = runtime_select.build_demo_services(workspace, app_config=AppConfig(), secrets=None)
-    provider = services.runtime.inner  # MeteredRuntime -> DemoProvider -> FakeRuntime
+    # MeteredRuntime -> AgentContextRuntime (briefing, skills) -> DemoProvider -> FakeRuntime
+    provider = services.runtime.inner.inner
     assert isinstance(provider, demo.DemoProvider)
     assert provider.latency_s == 0.01 and provider.trace is not None
     result = await _analyze(services)
@@ -87,7 +88,7 @@ def test_without_knobs_the_demo_runtime_is_bare(
     ):
         monkeypatch.delenv(name, raising=False)
     services = runtime_select.build_demo_services(workspace, app_config=AppConfig(), secrets=None)
-    assert not isinstance(services.runtime.inner, demo.DemoProvider)
+    assert not isinstance(services.runtime.inner.inner, demo.DemoProvider)
 
 
 def test_latency_alone_uses_the_provider_and_bad_values_are_ignored(
@@ -97,5 +98,5 @@ def test_latency_alone_uses_the_provider_and_bad_values_are_ignored(
     monkeypatch.setenv(runtime_select.ENV_DEMO_LATENCY, "0.02")
     monkeypatch.setenv(runtime_select.ENV_DEMO_LITERATURE_LATENCY, "not a number")
     services = runtime_select.build_demo_services(workspace, app_config=AppConfig(), secrets=None)
-    provider = services.runtime.inner
+    provider = services.runtime.inner.inner
     assert isinstance(provider, demo.DemoProvider) and provider.trace is None and provider.latency_s == 0.02

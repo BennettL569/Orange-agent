@@ -103,7 +103,7 @@ def test_bilingual_fallbacks() -> None:
 
 
 def test_enums_are_stable() -> None:
-    assert [m.value for m in KbLayer] == ["builtin", "user", "project"]
+    assert [m.value for m in KbLayer] == ["builtin", "user", "project", "session"]
     assert KbScope("user").layer is KbLayer.USER
     assert KbScope.PROJECT.layer is KbLayer.PROJECT
     assert {m.value for m in MediaType} == {"md", "txt", "pdf"}
@@ -126,3 +126,21 @@ def test_pack_id_rejects_trailing_newline(tmp_path: Path, bad: str) -> None:
     )
     with pytest.raises(KbPackInvalid):
         load_manifest(tmp_path)
+
+
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+def test_every_layer_and_problem_has_a_label_in_both_locales(locale: str) -> None:
+    """Review finding: the session layer had no ``kb.layer.session`` label (the raw key was shown)."""
+    import json
+
+    from orange_core.kb.model import KbProblemCode
+    from orange_core.resources import content_root
+
+    catalogs = content_root() / "locales" / locale
+    kb = json.loads((catalogs / "kb.json").read_text(encoding="utf-8"))
+    cli = json.loads((catalogs / "cli.json").read_text(encoding="utf-8"))
+    for layer in KbLayer:
+        assert kb.get(f"kb.layer.{layer.value}"), layer
+        assert cli.get(f"cli.layer.{layer.value}"), layer
+    for code in KbProblemCode:
+        assert kb.get(f"kb.problem.{code.value}"), code

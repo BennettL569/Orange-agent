@@ -164,6 +164,7 @@ async def test_read_only_toolset_runs_through_the_runtime(
         "request_verification",
         "start_exploration",
         "search_knowledge",
+        "grep_knowledge",
     }
     ok = {r.name: r.content for r in seen["results"] if r.outcome == "success"}
     assert set(ok) >= {
@@ -282,7 +283,7 @@ async def test_chat_agent_defers_approval_tools_and_runs_them_once_approved(
         model_factory=lambda ref, provider: function_model(script, model_name=ref.model),
     )
     first = await agent.run("Add my idea and fix the method of the first one.")
-    assert set(TOOLS_BY_NAME) - {"search_knowledge"} <= seen["tools"]
+    assert set(TOOLS_BY_NAME) - {"search_knowledge", "grep_knowledge"} <= seen["tools"]
     assert isinstance(first.output, DeferredToolRequests)
     pending = first.output.approvals
     assert [call.tool_name for call in pending] == ["update_point"]

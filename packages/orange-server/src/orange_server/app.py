@@ -12,6 +12,8 @@ both are imported lazily and skipped (with a log line) only while those modules 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import AsyncIterator, Callable
@@ -118,11 +120,20 @@ def create_app(
         async with AsyncExitStack() as stack:
             if jobs_lifespan is not None:
                 await stack.enter_async_context(jobs_lifespan(state))
+            watcher = None
+            if state.extras.get("kb_watch", True):
+                from orange_server.knowledge import kb_watch_loop
+
+                watcher = asyncio.get_running_loop().create_task(kb_watch_loop(state), name="orange-kb-watch")
             try:
                 yield
             finally:
                 state.begin_shutdown()
                 state.auth.revoke_all()
+                if watcher is not None:
+                    watcher.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await watcher
         state.workspaces.close_all()
 
     app = FastAPI(

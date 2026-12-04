@@ -13,6 +13,7 @@
   "capabilities.tool.get_venue_profile": "Read a venue profile",
   "capabilities.tool.get_targets": "Read the target venues",
   "capabilities.tool.get_direction": "Read the research direction",
+  "capabilities.tool.grep_knowledge": "Find exact text in the knowledge base",
   "capabilities.tool.list_jobs": "List jobs",
   "capabilities.tool.start_exploration": "Start an exploration",
   "capabilities.tool.budget_summary": "Check the budget",

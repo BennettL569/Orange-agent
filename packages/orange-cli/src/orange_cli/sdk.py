@@ -1101,9 +1101,39 @@ class OrangeClient:
         return unwrap_items(self._get("/kb", workspace=workspace))
 
     def add_kb(
-        self, path: str | Path, scope: str = "project", *, workspace: str | None = None
+        self,
+        path: str | Path,
+        scope: str = "project",
+        *,
+        workspace: str | None = None,
+        subdir: str | None = None,
+        overwrite: bool = False,
+        replace: bool = False,
     ) -> dict[str, Any]:
-        return self._post("/kb", _drop_none({"path": str(path), "scope": scope, "workspace": workspace}))
+        """``POST /kb``: a knowledge pack (a folder with ``kbpack.toml``) or Markdown / text / PDF files
+        and folders (the server decides, ``kind="auto"``); indexed in the background."""
+        body = _drop_none({"path": str(path), "scope": scope, "workspace": workspace, "subdir": subdir})
+        if overwrite:
+            body["overwrite"] = True
+        if replace:
+            body["replace"] = True
+        return self._post("/kb", body)
+
+    def kb_status(self, workspace: str | None = None, *, locale: str | None = None) -> dict[str, Any]:
+        """``GET /kb/status``: index health per layer, the embedder / reranker, the last refresh."""
+        return self._get("/kb/status", workspace=workspace, locale=locale)
+
+    def kb_refresh(
+        self,
+        workspace: str | None = None,
+        *,
+        rebuild: bool = False,
+        wait: bool = False,
+        locale: str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /kb/refresh``: ``{"started": true}`` (in the background), or the report with ``wait``."""
+        body = _drop_none({"workspace": workspace, "rebuild": rebuild, "wait": wait, "locale": locale})
+        return self._post("/kb/refresh", body, timeout=IMPORT_TIMEOUT if wait else None)
 
     def list_skills(self, workspace: str | None = None) -> list[dict[str, Any]]:
         return unwrap_items(self._get("/skills", workspace=workspace))
