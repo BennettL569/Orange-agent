@@ -30,6 +30,7 @@
   "errors.runtime.model_unavailable": "No usable model is configured for this task. Check providers and API keys.",
   "errors.runtime.output_invalid": "The AI model returned output in an unexpected format.",
   "errors.runtime.needs_input": "The agent needs your input before it can continue.",
+  "errors.runtime.cache_miss": "No recorded AI answer exists for this request (LLM cache replay mode). Record it again with a real model.",
   "errors.job.paused": "The job is paused.",
   "errors.job.cancelled": "The job was cancelled."
 }

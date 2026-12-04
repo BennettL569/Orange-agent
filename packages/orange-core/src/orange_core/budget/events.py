@@ -10,7 +10,7 @@ Event types (all owned by this module)
          "served_model", "model_pinning", "model_release_date", "prompt_ref", "workspace_id",
          "point_id", "job_id", "stage", "card"?, "trace_id", "requests", "input_tokens",
          "output_tokens", "cache_read_tokens", "cache_write_tokens", "duration_s", "attempt"?,
-         "interrupted"?}
+         "interrupted"?, "params"?, "cached"?, "conversation_id"?}
 
     ``card`` (only when set) names the card of an exploration round a call works on before the card
     is a point (``r<round>:<index>``: the cheap screen and the judges' pre-scores), so cost reports
@@ -21,6 +21,17 @@ Event types (all owned by this module)
     number of earlier charged executions of the same durable call; ``interrupted`` = the execution never
     returned (the process died during the call), so its cost is estimated from the execution that
     followed (``cost_estimated=true``).
+
+    ``params`` (plan §5.20 "调用参数") are the call parameters: ``temperature``,
+    ``max_output_tokens``, ``max_requests``, ``timeout_s``, ``output_language``, ``fallbacks`` (model
+    refs), ``allow_needs_input``, ``tools`` (tool names); keys without a value are left out. Entries
+    written before this field existed have none.
+
+    ``cached`` (only when true): the answer came from the LLM request cache
+    (:mod:`orange_core.llm_cache`); nothing was sent to a provider and the cost is 0.
+
+    ``conversation_id`` (only for chat turns, stage ``chat``): the AG-UI thread id of the foreground
+    conversation the model request belongs to.
 
     ``cost_usd`` is the runtime-reported price, or — with ``cost_estimated=true`` — Orange's
     catalog price; ``None`` when no price is known (counted in ``unknown_cost_calls``, adds 0).
@@ -148,10 +159,18 @@ class ChargeData(BaseModel):
     module docstring). Executions that failed are not charged and not counted."""
     interrupted: bool = False
     """The execution never returned; its cost is an estimate (see the module docstring)."""
+    params: dict[str, Any] | None = None
+    """Call parameters (temperature, max_output_tokens, max_requests, timeout_s, output_language,
+    fallbacks, allow_needs_input, tools); see the module docstring."""
+    cached: bool = False
+    """Served from the LLM request cache: nothing was sent, cost 0."""
+    conversation_id: str | None = None
+    """AG-UI thread id of a chat turn (stage ``chat``)."""
 
     def event_data(self) -> dict[str, Any]:
-        """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` only
-        when set, so ordinary ledger lines keep their shape."""
+        """``data`` of the ``budget.charged`` event: ``card`` / ``attempt`` / ``interrupted`` /
+        ``params`` / ``cached`` / ``conversation_id`` only when set, so ordinary ledger lines keep
+        their shape."""
         data = self.model_dump(mode="json")
         if self.card is None:
             data.pop("card", None)
@@ -159,6 +178,12 @@ class ChargeData(BaseModel):
             data.pop("attempt", None)
         if not self.interrupted:
             data.pop("interrupted", None)
+        if self.params is None:
+            data.pop("params", None)
+        if not self.cached:
+            data.pop("cached", None)
+        if self.conversation_id is None:
+            data.pop("conversation_id", None)
         return data
 
 

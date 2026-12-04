@@ -1,7 +1,17 @@
 """``POST /api/workspaces/{ws}/chat``: the foreground orchestrator agent over AG-UI (plan D1, §5.6).
 
-* The model is the ``orchestrator`` role's route (task -> project -> app, plan §5.7) with its
-  fallbacks; credentials come from the server's provider resolver.
+* The model is the ``orchestrator`` role's route (project -> app, plan §5.7) with its fallbacks;
+  credentials come from the server's provider resolver.
+* Instructions: the versioned prompt ``orchestrator.chat`` (``content/prompts/orchestrator/chat.md``,
+  overridable per project / user like every prompt), rendered through the workspace's prompt registry.
+* Budget (plan §5.9): a read-only workspace (423 ``workspace.read_only``) or a used-up project budget
+  (402 ``budget.exceeded``) refuses the turn before any model is contacted. Every model request of the
+  turn is metered (:class:`orange_core.budget.RequestMeter`): checked before it is sent and charged
+  after it (``budget.charged``: role ``orchestrator``, stage ``chat``, the prompt reference, the call
+  parameters and ``conversation_id`` = the AG-UI ``threadId``). A budget used up during a turn ends it
+  with ``RUN_ERROR`` code ``budget.exceeded``.
+* Provider quotas: the chat models share each provider's process-wide request limiter with the
+  background jobs (``orange_runtime.limits``).
 * Tools: ``orange_capabilities.toolset(services)`` over the workspace's ``ExploreServices`` plus the
   host-only ``start_job`` hook (``start_exploration`` asks for approval first). Without the
   capabilities package the agent runs without tools.
@@ -34,21 +44,19 @@ from starlette.responses import Response, StreamingResponse
 
 from orange_server.routes import StateDep
 
-__all__ = ["CHAT_ROLE", "ORCHESTRATOR_INSTRUCTIONS", "demo_stream", "router"]
+__all__ = ["CHAT_MAX_REQUESTS_PER_TURN", "CHAT_PROMPT_ID", "CHAT_ROLE", "CHAT_STAGE", "demo_stream", "router"]
 
 router = APIRouter(tags=["chat"])
 log = logging.getLogger(__name__)
 
 #: Model-routing role of the foreground chat agent (plan §5.7).
 CHAT_ROLE = "orchestrator"
-
-ORCHESTRATOR_INSTRUCTIONS = """\
-You are Orange, a research assistant working inside one research project (workspace).
-Help the user manage research points, read the inbox, look up literature and venues, and start
-background explorations. Use the tools to read the actual project state instead of guessing; never
-invent papers, results or citations. Changes to points and starting an exploration need the user's
-approval, which the tools request. If something essential is unclear, ask the user a short
-multiple-choice question instead of assuming. Keep answers short and concrete."""
+#: Ledger stage of chat model requests.
+CHAT_STAGE = "chat"
+#: The chat agent's versioned instructions (``content/prompts/orchestrator/chat.md``).
+CHAT_PROMPT_ID = "orchestrator.chat"
+#: Model requests one chat turn may send (on top of the conversation's earlier ones).
+CHAT_MAX_REQUESTS_PER_TURN = 50
 
 
 def _locale(ow: Any) -> str | None:
@@ -65,33 +73,100 @@ async def chat(request: Request, state: StateDep, ws: str) -> Response:
     locale = _locale(ow)
     if getattr(state.settings, "runtime_mode", "real") == "demo":
         return await demo_stream(request, locale)
-    agent = await run_in_threadpool(_build_agent, state, ow)
+    conversation_id = await _thread_id(request)
+    agent = await run_in_threadpool(_build_agent, state, ow, conversation_id)
     from orange_runtime.agui import dispatch_agui
     from orange_runtime.conversations import SqliteConversationStore
 
     store = SqliteConversationStore.for_workspace(ow.workspace)
-    return await dispatch_agui(request, agent, conversation_store=store, locale=locale)
+    return await dispatch_agui(
+        request,
+        agent,
+        conversation_store=store,
+        locale=locale,
+        max_requests_per_turn=CHAT_MAX_REQUESTS_PER_TURN,
+    )
 
 
-def _build_agent(state: Any, ow: Any) -> Any:
+async def _thread_id(request: Request) -> str | None:
+    """The AG-UI ``threadId`` of the request body (``None`` when the body is not a run input; the
+    adapter then answers the request itself)."""
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    value = body.get("threadId") or body.get("thread_id")
+    return str(value)[:200] if isinstance(value, str) and value else None
+
+
+def _prompts(ow: Any) -> Any:
+    try:
+        registry = getattr(ow.services, "prompts", None)
+    except Exception:  # services cannot be built (e.g. no capabilities): the workspace layer still works
+        registry = None
+    if registry is None:
+        from orange_core.prompts import PromptRegistry
+
+        registry = PromptRegistry.for_workspace(ow.workspace.paths.prompts_dir)
+    return registry
+
+
+def _catalog(state: Any, ow: Any) -> Any:
+    try:
+        catalog = getattr(ow.services, "catalog", None)
+    except Exception:
+        catalog = None
+    if catalog is None:
+        from orange_core.budget import default_catalog
+
+        catalog = default_catalog(state.app_config)
+    return catalog
+
+
+def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any:
+    from orange_core.budget import RequestMeter, clean_params
     from orange_core.models import resolve_role
     from orange_core.skills import skill_dirs
     from orange_runtime.chat import build_chat_agent
 
-    plan = resolve_role(CHAT_ROLE, app=state.app_config, project=ow.workspace.config)
-    resolver = state.extras.get("chat_resolver") or state.provider_resolver
+    attribution = CallAttribution(role=CHAT_ROLE, workspace_id=ow.id, stage=CHAT_STAGE)
     config = ow.workspace.config
+    plan = resolve_role(CHAT_ROLE, app=state.app_config, project=config)
+    model_ref = plan.require_primary()
+    prompt = _prompts(ow).render(CHAT_PROMPT_ID)
+    tools = _tools(state, ow)
+    meter = RequestMeter(
+        ow.workspace,
+        attribution=attribution,
+        prompt_ref=prompt.ref,
+        params=clean_params(
+            {
+                "max_requests": CHAT_MAX_REQUESTS_PER_TURN,
+                "output_language": config.locale.agent_language,
+                "fallbacks": [ref.ref for ref in plan.fallbacks],
+                "tools": sorted(spec.name for spec in tools),
+            }
+        ),
+        conversation_id=conversation_id,
+        catalog=_catalog(state, ow),
+    )
+    # Refuse the turn before any model is contacted (402 budget.exceeded / 423 workspace.read_only).
+    meter.check()
+    resolver = state.extras.get("chat_resolver") or state.provider_resolver
     return build_chat_agent(
-        model_ref=plan.require_primary(),
+        model_ref=model_ref,
         fallback_models=list(plan.fallbacks),
         resolver=resolver,
-        tools=_tools(state, ow),
+        tools=tools,
         skill_dirs=skill_dirs(ow.workspace),
-        instructions=ORCHESTRATOR_INSTRUCTIONS,
+        instructions=prompt.text,
         output_language=config.locale.agent_language,
-        attribution=CallAttribution(role=CHAT_ROLE, workspace_id=ow.id, stage="chat"),
+        attribution=attribution,
         model_factory=state.extras.get("chat_model_factory"),
         name="orange_chat",
+        meter=meter,
     )
 
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from orange_evals.gates import evaluate_gates
 from orange_evals.literature import LiteratureMode, Privacy
-from orange_evals.runtime import EvalEnv, RuntimeKind, make_env
+from orange_evals.runtime import LLM_FIXTURES, EvalEnv, RuntimeKind, make_env, recording_env
 
 __all__ = [
     "MAX_RUN_ERROR_RATIO",
@@ -39,13 +39,37 @@ class RunContext:
     scratch: Path = field(default_factory=lambda: Path("."))
     log: Callable[[str], None] = print
     fixtures_dir: Path | None = None
+    record_llm: bool = False
+    """Real runtime: record every LLM answer to :meth:`llm_set_dir` (for ``--runtime replay``)."""
+    llm_dir: Path | None = None
+    """Root of the LLM recordings (default ``evals/fixtures/llm``); one directory per set."""
+    current_set: str | None = None
+    """The set being run (``run_sets`` sets it): recordings are per set."""
     _env: EvalEnv | None = None
+    _envs: dict[str, EvalEnv] = field(default_factory=dict)
+
+    def llm_set_dir(self) -> Path:
+        return (self.llm_dir or LLM_FIXTURES) / (self.current_set or "default")
 
     def env(self) -> EvalEnv:
-        """The runtime environment (built once; raises RuntimeUnavailable)."""
-        if self._env is None:
-            self._env = make_env(self.runtime)
-        return self._env
+        """The runtime environment (built once - per set when recording or replaying LLM answers;
+        raises RuntimeUnavailable)."""
+        if self.runtime != "replay" and not self.record_llm:
+            if self._env is None:
+                self._env = make_env(self.runtime)
+            return self._env
+        key = self.current_set or "default"
+        env = self._envs.get(key)
+        if env is None:
+            if self.runtime == "replay":
+                env = make_env("replay", llm_dir=self.llm_set_dir())
+            else:
+                base = self._envs.get("") or make_env(self.runtime)
+                self._envs[""] = base
+                env = recording_env(base, self.llm_set_dir(), set_name=self.current_set)
+            self._envs[key] = env
+        self._env = env
+        return env
 
 
 def items_digest(ids: Sequence[str]) -> str:
@@ -129,6 +153,16 @@ def finish(result: SetResult, ctx: RunContext, watch: Stopwatch) -> SetResult:
     result.duration_s = watch.elapsed()
     if ctx.runtime == "demo":
         result.llm_cost_usd = None  # the DEMO runtime's prices are simulated, not eval budget
+    env = ctx._envs.get(ctx.current_set or "default") if (ctx.runtime == "replay" or ctx.record_llm) else None
+    if env is not None and env.llm_dir is not None:
+        if ctx.runtime == "replay":
+            recorded = (env.recording or {}).get("recorded_at") or "?"
+            result.notes.append(
+                f"LLM answers replayed from {env.llm_dir} (recorded {recorded}): no model was called and the "
+                "spend is 0; a prompt or routing change since then shows up as failed units (cache misses)"
+            )
+        else:
+            result.notes.append(f"LLM answers recorded to {env.llm_dir} (for --runtime replay)")
     if adapters.uses_fallback and result.config.get("adapter_fallbacks"):
         result.notes.append(
             "orange_core.explore.pipelines no longer has "

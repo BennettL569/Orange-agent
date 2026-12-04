@@ -7,8 +7,8 @@
 | GET ``/workspaces/{ws}/jobs/{jid}`` | Job |
 | POST ``/workspaces/{ws}/jobs/{jid}/{pause|resume|cancel}`` | Job |
 | GET ``/workspaces/{ws}/jobs/{jid}/report`` | ``text/markdown`` (404 ``report.not_found``) |
-| POST ``/workspaces/{ws}/direction/scan`` | ``{}`` -> 202 Job (domain-scan job) |
-| POST ``/workspaces/{ws}/points:verify`` | ``{ids, depth?}`` -> 202 Job (batch verification) |
+| POST ``/workspaces/{ws}/direction/scan`` | ``{models?}`` -> 202 Job (domain-scan job) |
+| POST ``/workspaces/{ws}/points:verify`` | ``{ids, depth?, models?}`` -> 202 Job (batch verification) |
 | GET ``/jobs/orphaned`` | ``{items: [orphan]}`` jobs whose workspace was unreachable at recovery |
 | POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision (also possible with the |
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
@@ -16,6 +16,10 @@
 Explore params: ``{hours, budget, max_rounds (1..50), depth: quick|standard|deep, top_k?,
 gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``; scan / analyze: ``{}``
 (``analyze`` - the clarification checklist of the direction - is also started by ``PUT …/direction``).
+Every kind also takes ``models``: task-level routing (plan §5.7) ``{role: "provider:model", judge:
+[...]}`` for this job only; a malformed entry is ``jobs.invalid_params``, one the routing refuses
+(local-only project, judge panel too small / single-family, reviewer of the writer's family) its
+routing error (422) - both before a job exists.
 Job JSON is ``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty, ``has_report``;
 ``progress.phase`` is a stable key - ``explore.phase.<phase>`` - and ``progress.agents[]`` are
 ``{role, activity, activity_key, args}`` - ``explore.activity.<activity_key>`` rendered with ``args``).
@@ -52,6 +56,25 @@ class StartJobRequest(BaseModel):
 class BatchVerifyRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=500)
     depth: Literal["quick", "standard", "deep"] | None = None
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
+
+
+class ScanRequest(BaseModel):
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
 
 
 def job_json(job: Any) -> dict[str, Any]:
@@ -151,10 +174,13 @@ async def job_report(ow: WorkspaceDep, jid: str) -> PlainTextResponse:
 
 @router.post("/workspaces/{ws}/direction/scan", status_code=202)
 async def scan_direction(
-    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[dict[str, Any] | None, Body()] = None
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[ScanRequest | None, Body()] = None
 ) -> dict[str, Any]:
     """Start a domain-scan job for a coarse direction (plan §5.5)."""
-    return await _start(state, ow, "scan", {}, actor)
+    params: dict[str, Any] = {}
+    if body is not None and body.models:
+        params["models"] = body.models
+    return await _start(state, ow, "scan", params, actor)
 
 
 @router.post("/workspaces/{ws}/points:verify", status_code=202)
@@ -165,6 +191,8 @@ async def batch_verify(
     params: dict[str, Any] = {"point_ids": body.ids}
     if body.depth is not None:
         params["depth"] = body.depth
+    if body.models:
+        params["models"] = body.models
     return await _start(state, ow, "verify", params, actor)
 
 

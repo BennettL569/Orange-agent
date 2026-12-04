@@ -5,6 +5,8 @@
 * :mod:`~orange_core.budget.service` — :class:`BudgetService`: limits, spend, checks, summaries.
 * :mod:`~orange_core.budget.metered` — :class:`MeteredRuntime`: AgentRuntime decorator that checks
   budgets before each call and writes ``budget.charged`` after it.
+* :mod:`~orange_core.budget.meter` — :class:`RequestMeter`: the same check and ledger line per model
+  request for the foreground chat (requests made outside an ``AgentCall``).
 """
 
 from __future__ import annotations
@@ -20,15 +22,20 @@ from orange_core.budget.events import (
     LimitSetData,
     RaisedData,
 )
+from orange_core.budget.meter import RequestMeter
 from orange_core.budget.metered import (
     ESTIMATE_KEY,
     IDEM_KEY,
     IDEM_PREFIX,
     MeteredRuntime,
+    build_charge,
+    call_params,
     charge_idem,
+    clean_params,
     default_catalog,
     parse_estimate,
     price_result,
+    price_usage,
 )
 from orange_core.budget.service import (
     SUMMARY_DIMENSIONS,
@@ -61,10 +68,15 @@ __all__ = [
     "MeteredRuntime",
     "Money",
     "RaisedData",
+    "RequestMeter",
     "ScopeStatus",
     "SummaryRow",
+    "build_charge",
+    "call_params",
     "charge_idem",
+    "clean_params",
     "default_catalog",
     "parse_estimate",
     "price_result",
+    "price_usage",
 ]

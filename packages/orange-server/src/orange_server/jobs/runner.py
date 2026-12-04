@@ -76,6 +76,7 @@ __all__ = [
     "REASON_START_FAILED",
     "REASON_SUPERSEDED",
     "REASON_UPGRADED",
+    "check_job_models",
     "control_job",
     "decide_orphan",
     "deliver_answer",
@@ -295,10 +296,15 @@ async def start_job(
 
     Raises ``jobs.invalid_kind`` / ``jobs.invalid_params`` (422), ``job.already_running`` (409, from
     ``JobService.create``: a second exploration while one is active - orphaned ones included, they
-    continue when resumed), ``jobs.unavailable`` (503) when DBOS is not running."""
+    continue when resumed), ``jobs.unavailable`` (503) when DBOS is not running. Task-level models
+    (``params.models``) that the routing refuses - a remote model in a local-only project, a judge
+    panel that is too small or single-family, a reviewer of the writer's family - are refused with
+    that routing error (422) before a job exists."""
     host = require_host()
     job_kind = job_kind_enum(kind)
     clean = normalize_params(kind, params)
+    if clean.get("models"):
+        await run_in_threadpool(check_job_models, state, ows, clean["models"])
     if job_kind in (JobKind.EXPLORE, JobKind.SCAN):
         await run_in_threadpool(_require_direction, ows)
     if job_kind is JobKind.WRITE:
@@ -334,6 +340,14 @@ async def start_job(
         finally:
             host.starting.discard(key)
     return await run_in_threadpool(ows.jobs.get, job.id)
+
+
+def check_job_models(state: Any, ows: Any, models: dict[str, Any]) -> None:
+    """Route the task-level ``models`` of a job against the app / project configuration (raises the
+    routing errors, 422; see :func:`orange_core.models.routing.check_task_models`)."""
+    from orange_core.models.routing import check_task_models
+
+    check_task_models(models, app=state.app_config, project=ows.workspace.config)
 
 
 def _require_direction(ows: Any) -> None:

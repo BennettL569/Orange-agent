@@ -1722,6 +1722,13 @@ export interface components {
             ids: string[];
             /** Depth */
             depth?: ("quick" | "standard" | "deep") | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /** BuildRequest */
         BuildRequest: {
@@ -2068,6 +2075,13 @@ export interface components {
              * @description Job budget (display currency)
              */
             budget?: number | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /** SaveApiRequest */
         SaveApiRequest: {
@@ -2122,6 +2136,16 @@ export interface components {
              * @default true
              */
             replace?: boolean;
+        };
+        /** ScanRequest */
+        ScanRequest: {
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /** SelectSubdirectionsRequest */
         SelectSubdirectionsRequest: {
@@ -2215,6 +2239,13 @@ export interface components {
              * @description Job budget (display currency)
              */
             budget?: number | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
     };
     responses: never;
@@ -5429,9 +5460,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                } | null;
+                "application/json": components["schemas"]["ScanRequest"] | null;
             };
         };
         responses: {

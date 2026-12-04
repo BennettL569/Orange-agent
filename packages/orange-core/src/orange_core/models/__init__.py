@@ -60,6 +60,7 @@ from orange_core.models.presets import (
     provider_locality,
 )
 from orange_core.models.providers import (
+    DEFAULT_PROVIDER_MAX_CONCURRENT,
     InvalidBaseUrl,
     ProviderResolverImpl,
     ProviderStatus,
@@ -75,14 +76,19 @@ from orange_core.models.routing import (
     RoutePlan,
     RouteSource,
     RouteWarning,
+    TaskModels,
     check_constraints,
+    check_task_models,
+    normalize_task_models,
     plan_panel,
     resolve_all,
     resolve_panel,
     resolve_role,
+    task_model_for,
 )
 
 __all__ = [
+    "DEFAULT_PROVIDER_MAX_CONCURRENT",
     "ROLES",
     "CatalogInvalid",
     "CatalogProvider",
@@ -129,11 +135,13 @@ __all__ = [
     "RoutingError",
     "SelfHostedInvalid",
     "SnapshotMeta",
+    "TaskModels",
     "Tier",
     "TrainingUse",
     "base_role",
     "check_constraints",
     "check_self_hosted",
+    "check_task_models",
     "family_from_model_id",
     "get_preset",
     "get_role",
@@ -143,6 +151,7 @@ __all__ = [
     "llm_roles",
     "load_overrides",
     "load_presets",
+    "normalize_task_models",
     "plan_panel",
     "provider_is_local",
     "provider_locality",
@@ -150,4 +159,5 @@ __all__ = [
     "resolve_all",
     "resolve_panel",
     "resolve_role",
+    "task_model_for",
 ]

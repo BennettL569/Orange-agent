@@ -451,6 +451,13 @@ export interface JobProgress {
 
 export type ExploreDepth = 'quick' | 'standard' | 'deep';
 
+/**
+ * Task-level model routing of one job (plan §5.7, the job parameter `models`): role →
+ * `"provider:model"`, the judge panel → a list of models. It applies on top of the project / app
+ * routing to that job only; the server refuses unknown roles and models the routing forbids (422).
+ */
+export type TaskModels = Record<string, string | string[]>;
+
 /** A type alias (not an interface) so it is assignable to the server's `params: dict[str, Any]`. */
 export type ExploreParams = {
   /** Time window in hours. */
@@ -463,6 +470,8 @@ export type ExploreParams = {
   gpu_hours?: number;
   /** User consent to keep the computer awake during the window (plan §5.5). */
   prevent_sleep?: boolean;
+  /** Task-level model routing of this window. */
+  models?: TaskModels;
 };
 
 export interface Job {
@@ -484,7 +493,7 @@ export interface Job {
 
 export type StartJobRequest =
   | { kind: 'explore'; params: ExploreParams }
-  | { kind: 'verify'; params: { ids: string[]; depth?: ExploreDepth } }
+  | { kind: 'verify'; params: { ids: string[]; depth?: ExploreDepth; models?: TaskModels } }
   | { kind: 'scan'; params: Record<string, unknown> };
 
 export type JobControl = 'pause' | 'resume' | 'cancel';
@@ -1179,6 +1188,8 @@ export interface WritePaperRequest {
   sections?: string[] | null;
   engine?: TexEngineChoice;
   budget?: number | null;
+  /** Task-level model routing of this writing job. */
+  models?: TaskModels | null;
 }
 
 export interface ReviewPaperRequest {
@@ -1186,6 +1197,8 @@ export interface ReviewPaperRequest {
   revise?: boolean;
   engine?: TexEngineChoice;
   budget?: number | null;
+  /** Task-level model routing of this review job. */
+  models?: TaskModels | null;
 }
 
 export interface AcceptReviewRequest {

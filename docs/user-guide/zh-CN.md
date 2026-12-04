@@ -233,6 +233,16 @@ orange provider test deepseek
 - 预设自带 API 地址；国内 / 国际区域用 `--region cn|intl` 切换，自建网关用 `--base-url`，没有预设的服务用
   `--kind openai-compatible --base-url …`。
 - 本地模型：`orange provider add ollama --preset ollama`（不需要 key）。
+- 限流：对同一服务商的所有调用共用一个上限，服务器上的所有项目、所有作业（包括 Web 对话）都算在内。默认最多同时
+  8 个调用；没有空位的调用会排队等待（等待时间计入它的超时）。如果服务商返回 HTTP 429（请求过多），可以调低并发，
+  或者加一个每分钟上限：
+
+  ```sh
+  orange config set --app providers.deepseek.max_concurrent 4
+  orange config set --app providers.deepseek.requests_per_minute 60
+  ```
+
+  下一次调用就按新值执行，不需要重启。本地模型服务器通常设成 `max_concurrent 1` 或 `2` 比较合适。
 
 ### 4.2 为角色指定模型
 
@@ -261,6 +271,23 @@ orange model set --app venue_assessor      dashscope:qwen-max
 
 路由分三级：任务级 > 项目级（`orange model set` 不加 `--app`，写进 `orange.toml`）> 全局（`--app`，写进
 `~/.orange/config.toml`）。
+
+任务级只对一个作业生效。所有启动作业的命令都可以加 `--model 角色=服务商:模型`（简写 `-m`，可重复）：
+`orange explore start`、`orange point verify`、`orange direction scan`、`orange paper write` 和
+`orange paper review`。judge 评审团的多个模型用英文逗号分隔：
+
+```sh
+orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
+  -m judge=deepseek:deepseek-v4-pro,moonshot:kimi-k3,dashscope:qwen-max
+orange paper review 1 -m reviewer=moonshot:kimi-k3
+```
+
+`explorer.gap` 这样的子角色和路由一样，没有单独指定时用基础角色的设置。以下情况作业在启动前就会被拒绝（不会产生
+费用）：角色不存在；评审团少于 3 个模型或只有一个家族；审稿人和撰稿人是同一模型家族；项目只允许本地模型却指定了
+远程模型。备用模型保持原有配置。在 Web 看板中启动探索、写作或论文自检时，可展开“本次任务使用的模型”，每行写一个
+`角色 = 服务商:模型`。费用账本记下每次调用实际使用的模型（`orange budget --by model`）。
+
+如果 `orange point verify` 执行时已有探索正在运行，研究点由那次探索按它自己的模型验证，`--model` 不生效，命令会提示这一点。
 
 ### 4.3 评审团
 
@@ -480,6 +507,11 @@ orange explore resume
 
 所有模型调用都会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。价格未知的模型
 记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。
+
+Web 对话（第 11 节）同样记账，阶段为 `chat`，角色为 `orchestrator`。每次回答前都会先检查预算；预算用完时，对话会
+直接说明，而不会调用模型。账本为每次调用记下所用的带版本号的提示词（`prompt_ref`，例如 `orchestrator.chat@1#…`）、
+影响回答的参数（输出语言、请求次数上限、备用模型、提供的工具），对话还会记下所属的会话。这样以后可以比较两次回答：
+提示词版本和参数相同，只是模型不同。
 
 如果 Orange 在模型调用进行到一半时被强行关掉（`kill -9`、进程崩溃），服务商通常照样会对这次请求收费。
 作业恢复后会把这一步重新调用一次，两次都会记账：没拿到结果的那次标为“估算”，金额按重做那次计算。账本因此和
@@ -1029,6 +1061,10 @@ orange migrate --dry-run     # 检查工作空间格式版本
 orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码）
 orange self update           # 显示升级命令（带上安装时记下的镜像设置）；Orange 不会自动更新
 ```
+
+如果 **LLM 请求缓存** 处于开启状态（服务启动时设置了 `ORANGE_LLM_CACHE=record|replay|reuse`），`orange doctor`
+会给出警告。这个缓存是开发和测试用的工具：它把模型的回答存到 `.orange-cache/llm/`，遇到相同的请求时直接返回，
+不产生费用。默认永远是关闭的。如果不是你自己打开的，先运行 `orange server stop`，取消这个环境变量后再启动。
 
 ## 17. 常见问题
 

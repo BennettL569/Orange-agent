@@ -13,6 +13,7 @@
   "server.doctor.keyring": "密钥存储",
   "server.doctor.web_assets": "网页界面文件",
   "server.doctor.telemetry": "遥测已关闭",
+  "server.doctor.llm_cache": "LLM 请求缓存",
   "server.doctor.tex": "TeX 工具",
   "server.doctor.matlab": "MATLAB",
   "server.doctor.schema": "工作空间格式版本",

@@ -363,6 +363,14 @@ class WriteRequest(BaseModel):
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
     timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
     budget: float | None = Field(default=None, ge=0, description="Job budget (display currency)")
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
 
 
 class OutlineRequest(BaseModel):
@@ -401,6 +409,8 @@ async def start_writing(
         params["sections"] = list(dict.fromkeys(req.sections))
     if req.budget is not None:
         params["budget"] = req.budget
+    if req.models:
+        params["models"] = req.models
     job = await start_job(state, ow, "write", params, actor=actor)
     return job_json(job)
 
@@ -411,6 +421,14 @@ class ReviewRequest(BaseModel):
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
     timeout_s: int = Field(default=DEFAULT_TIMEOUT_S, ge=10, le=MAX_TIMEOUT_S)
     budget: float | None = Field(default=None, ge=0, description="Job budget (display currency)")
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
 
 
 class AcceptReviewRequest(BaseModel):
@@ -443,6 +461,8 @@ async def start_review(
         params["rounds"] = req.rounds
     if req.budget is not None:
         params["budget"] = req.budget
+    if req.models:
+        params["models"] = req.models
     job = await start_job(state, ow, "review", params, actor=actor)
     return job_json(job)
 

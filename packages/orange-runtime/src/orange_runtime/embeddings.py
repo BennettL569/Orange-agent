@@ -5,6 +5,8 @@
   same credential rules as chat models (:mod:`orange_runtime.models`: explicit key and base URL,
   never the environment). OpenAI-protocol providers (OpenAI, DashScope, Zhipu, Ollama, vLLM, ...) use
   ``OpenAIEmbeddingModel``; Gemini uses ``GoogleEmbeddingModel``; Anthropic has no embedding API.
+  Every batch request holds a slot of the provider's process-wide request limiter
+  (:mod:`orange_runtime.limits`), shared with the chat models of the same provider.
 * :class:`HashEmbedder` - deterministic, offline, dependency-free embedder for tests and dry runs.
   Unlike an "all ones" fake it has real similarity behaviour: texts are hashed into a signed
   feature vector of words, character trigrams and CJK bigrams, so texts sharing vocabulary have a
@@ -40,6 +42,7 @@ from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult, EmbeddingSet
 from pydantic_ai.usage import RequestUsage
 
 from orange_runtime.errors import api_error_summary, is_transient_api_error
+from orange_runtime.limits import ProviderLimiter, ProviderLimiterRegistry, global_provider_limiters
 from orange_runtime.models import gemini_provider, openai_sdk_provider
 
 __all__ = [
@@ -84,6 +87,9 @@ def build_embedding_model(ref: ModelRef, provider: ResolvedProvider) -> Embeddin
 class PydanticAIEmbedder:
     """:class:`~orange_core.runtime_api.Embedder` backed by a provider's embedding API.
 
+    The first request obtains the shared limiter. Later batches use that same object so they
+    observe limits refreshed by chat or job models without reapplying the original settings.
+
     Args:
         model: the embedding model (``provider:model``), e.g. ``ModelRef.parse("dashscope:text-embedding-v4")``.
         resolver: resolves ``model.provider`` (credentials) lazily, on the first :meth:`embed`.
@@ -92,6 +98,7 @@ class PydanticAIEmbedder:
             ``text-embedding-3-*`` or Qwen3-Embedding); the size then becomes part of :attr:`model_id`.
         batch_size: texts per API request.
         model_factory: ``(ref, provider) -> EmbeddingModel`` (tests pass a :class:`HashEmbeddingModel`).
+        limiters: per-provider request limiters (default: the process-wide registry).
     """
 
     def __init__(
@@ -103,6 +110,7 @@ class PydanticAIEmbedder:
         request_dimensions: bool = False,
         batch_size: int = 64,
         model_factory: EmbeddingModelFactory | None = None,
+        limiters: ProviderLimiterRegistry | None = None,
     ) -> None:
         if dimensions < 1:
             raise ValueError("dimensions must be positive")
@@ -116,12 +124,15 @@ class PydanticAIEmbedder:
         self._resolver = resolver
         self._factory = model_factory or build_embedding_model
         self._embedder: _PAIEmbedder | None = None
+        self._limiter: ProviderLimiter | None = None
+        self._limiters = limiters or global_provider_limiters()
 
     def _get(self) -> _PAIEmbedder:
         if self._embedder is None:
             provider = self._resolver.resolve(self.model_ref.provider)
             model = self._factory(self.model_ref, provider)
             settings = EmbeddingSettings(dimensions=self.dimensions) if self.request_dimensions else None
+            self._limiter = self._limiters.for_provider(provider)
             self._embedder = _PAIEmbedder(model, settings=settings, instrument=False)
         return self._embedder
 
@@ -132,11 +143,13 @@ class PydanticAIEmbedder:
         if not texts:
             return []
         embedder = self._get()
+        assert self._limiter is not None
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             batch = texts[start : start + self.batch_size]
             try:
-                result = await embedder.embed(batch, input_type=kind)  # type: ignore[arg-type]
+                async with self._limiter.slot():
+                    result = await embedder.embed(batch, input_type=kind)  # type: ignore[arg-type]
             except ModelAPIError as exc:
                 raise ModelUnavailable(
                     f"embedding request to {self.model_ref.ref} failed ({type(exc).__name__})",

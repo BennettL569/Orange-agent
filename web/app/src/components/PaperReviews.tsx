@@ -14,6 +14,7 @@ import {
 import { useAcceptPaperReview, usePaperReview, usePaperReviews, useStartPaperReview } from '../api/hooks';
 import { useT } from '../i18n/useT';
 import { checkItemText, useSectionLabel } from '../lib/paperText';
+import { ModelOverridesField, parseModelOverrides } from './ModelOverridesField';
 import { useToast } from './Toasts';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText, type Tone } from './ui';
 
@@ -54,12 +55,14 @@ export function ReviewsPanel({
   const errorText = useErrorText();
   const [rounds, setRounds] = useState('');
   const [revise, setRevise] = useState(true);
-  const ids = { rounds: useId() };
+  const [modelText, setModelText] = useState('');
+  const { models, invalid } = parseModelOverrides(modelText);
+  const ids = { rounds: useId(), models: useId() };
   // the server decides (409 papers.invalid_transition): only these statuses can be reviewed
   const blocked = !REVIEWABLE_PAPER_STATUSES.includes(paper.status);
   const run = () =>
     start.mutate(
-      { rounds: rounds ? Number(rounds) : null, revise },
+      { rounds: rounds ? Number(rounds) : null, revise, ...(models && { models }) },
       {
         onSuccess: (job) => toast.push({ kind: 'success', message: t('web.paper.review.started', { job: job.id }) }),
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
@@ -77,7 +80,7 @@ export function ReviewsPanel({
       <p className="mb-3 text-sm leading-relaxed" data-testid="self-check-note">
         {t('web.paper.review.intro')}
       </p>
-      <div className="mb-4 flex flex-wrap items-end gap-3 text-sm">
+      <div className="flex flex-wrap items-end gap-3 text-sm">
         <div>
           <label className="label" htmlFor={ids.rounds}>
             {t('web.paper.review.rounds')}
@@ -95,9 +98,12 @@ export function ReviewsPanel({
           <input type="checkbox" checked={revise} onChange={(e) => setRevise(e.target.checked)} />
           {t('web.paper.review.revise')}
         </label>
-        <button type="button" className="btn btn-primary btn-sm" disabled={blocked || jobActive || start.isPending} onClick={run} aria-busy={start.isPending}>
+        <button type="button" className="btn btn-primary btn-sm" disabled={blocked || jobActive || start.isPending || Boolean(invalid)} onClick={run} aria-busy={start.isPending}>
           {t('web.paper.review.start')}
         </button>
+      </div>
+      <div className="mb-4">
+        <ModelOverridesField id={ids.models} value={modelText} onChange={setModelText} />
       </div>
       {blocked && <p className="muted mb-3 text-xs">{t('web.paper.review.start_hint')}</p>}
       {jobActive && !blocked && <p className="muted mb-3 text-xs">{t('web.paper.review.job_active')}</p>}

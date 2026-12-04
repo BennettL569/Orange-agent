@@ -170,7 +170,9 @@ def _family_rule(s: ExploreServices, paper_id: str) -> dict[str, list[str]]:
     for role in REVIEW_ROLES:
         plan = s.route(role)
         # raises FamilyConflict for a writer of the same family, or the same model
-        issues = check_constraints(plan, app=s.app_config, project=s.workspace.config, catalog=s.catalog)
+        issues = check_constraints(
+            plan, app=s.app_config, project=s.workspace.config, catalog=s.catalog, others=s.task_plans()
+        )
         assert plan.primary is not None
         unknown = next((i for i in issues if i.code == "models.constraint.family_unknown"), None)
         if unknown is not None:
@@ -1420,7 +1422,7 @@ def report_stopped_review_job(s: ExploreServices, job_id: str, *, outcome: str =
 
 async def review_pipeline(ctx: JobContext, services: ExploreServices, params: ReviewParams) -> ReviewResult:
     """The review job of ``params.paper_id`` (see the module docstring)."""
-    run = _ReviewRun(ctx, services, params)
+    run = _ReviewRun(ctx, services.for_task(params.models), params)
 
     async def close_round(name: str) -> None:
         if run.has_job and run.acc.settings:

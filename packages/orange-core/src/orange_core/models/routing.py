@@ -20,6 +20,12 @@ Three levels, most specific first: **task** override → **project** (``orange.t
   of it** (``explorer.gap`` / ``explorer.transfer`` …, ``writer.intro``).
 * Panel roles (judge) are configured with ``[models.panels]``; :func:`resolve_all` reports a
   configured panel as the role's plan, and ``models.role_unset`` for them points to the panel table.
+* Task level (:data:`TaskModels`, the ``models`` parameter of every job, ``orange … --model
+  ROLE=MODEL``): role → ``"provider:model"``, a panel role (judge) → a list of models.
+  :func:`normalize_task_models` checks the shape (known chat roles, well-formed references; a panel
+  given as one comma-separated string is split), :func:`check_task_models` checks them against the
+  project (local-only, panel size / families, required family rules) before a job starts, and
+  :func:`task_model_for` looks a role up (its own entry, else its base role's).
 
 Nothing here touches the network or the secret store: whether a provider is configured / has a key
 is checked later by :class:`~orange_core.models.providers.ProviderResolverImpl` (at call time).
@@ -29,9 +35,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from orange_core.config import AppConfig, ModelsSection, ProjectConfig
 from orange_core.models.catalog import ModelCatalog, Pinning
@@ -53,18 +59,25 @@ from orange_core.runtime_api import ModelRef
 __all__ = [
     "DEFAULT_PANEL_MIN_FAMILIES",
     "DEFAULT_PANEL_MIN_SIZE",
+    "TASK_MODELS_DESCRIPTION",
     "ConstraintIssue",
     "PanelPlan",
     "RoutePlan",
     "RouteSource",
     "RouteWarning",
+    "TaskModels",
+    "TaskModelsParam",
     "check_constraints",
+    "check_task_models",
+    "is_panel_role",
+    "normalize_task_models",
     "panel_config_hint",
     "plan_panel",
     "resolve_all",
     "resolve_panel",
     "resolve_role",
     "set_command",
+    "task_model_for",
 ]
 
 DEFAULT_PANEL_MIN_SIZE = 3
@@ -653,3 +666,124 @@ def _check_pair(
                     )
                 )
     return issues
+
+
+# ============================================================================================
+# task level (plan §5.7: task -> project -> app)
+# ============================================================================================
+
+#: Task-level routing: role (or sub-role) -> ``"provider:model"``; a panel role -> list of models.
+TaskModels = dict[str, str | list[str]]
+
+
+def is_panel_role(role: str) -> bool:
+    """``role`` is a multi-model panel (judge): its task override is a list of models."""
+    spec = ROLES.get(base_role(role))
+    return bool(spec is not None and spec.needs_panel and base_role(role) == role)
+
+
+def _task_ref(value: Any, role: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"model for role {role!r} must be a 'provider:model' string, got {type(value).__name__}")
+    ref = value.strip()
+    try:
+        ModelRef.parse(ref)
+    except ValueError:
+        raise ValueError(f"model for role {role!r} must look like 'provider:model', got {value!r}") from None
+    return ref
+
+
+def normalize_task_models(raw: Mapping[str, Any] | None) -> TaskModels | None:
+    """The task-level models in canonical form, or ``None`` when there are none.
+
+    Keys are chat roles or sub-roles (``explorer``, ``explorer.gap``, ``judge`` …); values are
+    ``"provider:model"``. A panel role (judge) takes a list (or one comma-separated string), any
+    other role exactly one model. Empty values are dropped. Raises ``ValueError`` (a readable message
+    naming the role) for anything else; references are checked for shape only (see
+    :func:`check_task_models` for the routing rules).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("models must be an object mapping roles to models")
+    out: TaskModels = {}
+    for key, value in raw.items():
+        role = str(key).strip()
+        spec = ROLES.get(base_role(role))
+        if not role or spec is None:
+            raise ValueError(f"unknown role {role!r}; roles: {', '.join(r for r, s in ROLES.items() if s.uses_llm and s.kind == 'chat')}")
+        if not spec.uses_llm or spec.kind != "chat":
+            raise ValueError(f"role {role!r} does not use a chat model and cannot be overridden per task")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if is_panel_role(role):
+            items = value.split(",") if isinstance(value, str) else value
+            if not isinstance(items, list | tuple):
+                raise ValueError(f"panel {role!r} takes a list of models")
+            members = list(dict.fromkeys(_task_ref(item, role) for item in items if not (isinstance(item, str) and not item.strip())))
+            if members:
+                out[role] = members
+            continue
+        if isinstance(value, list | tuple):
+            if len(value) != 1:
+                raise ValueError(f"role {role!r} takes one model, got {len(value)}")
+            value = value[0]
+        out[role] = _task_ref(value, role)
+    return dict(sorted(out.items())) or None
+
+
+def _validate_task_models(value: TaskModels | None) -> TaskModels | None:
+    return normalize_task_models(value)
+
+
+#: Description of the ``models`` parameter every job takes (OpenAPI / JSON schemas).
+TASK_MODELS_DESCRIPTION = (
+    'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+    "models; applies on top of the project / app routing to this job only"
+)
+
+#: The ``models`` field of the job parameter models (normalized on validation).
+TaskModelsParam = Annotated[TaskModels | None, AfterValidator(_validate_task_models)]
+
+
+def task_model_for(models: Mapping[str, str | list[str]] | None, role: str) -> str | list[str] | None:
+    """The task-level entry for ``role``: its own, else its base role's (``explorer.gap`` ->
+    ``explorer``), like the other levels."""
+    if not models:
+        return None
+    for key in _keys(role):
+        if key in models:
+            return models[key]
+    return None
+
+
+def check_task_models(
+    models: Mapping[str, str | list[str]] | None,
+    *,
+    app: AppConfig,
+    project: ProjectConfig | None = None,
+    catalog: ModelCatalog | None = None,
+) -> dict[str, RoutePlan | PanelPlan]:
+    """Resolve every task-level entry against the configuration and return the plans.
+
+    Raises the routing errors a job would hit later: :class:`InvalidModelRef`,
+    :class:`LocalOnlyViolation` (``[privacy] local_models_only``), :class:`PanelTooSmall` /
+    :class:`PanelSingleFamily` for a judge panel, and :class:`FamilyConflict` when a required family
+    rule (reviewer != writer …) is broken by the overrides (other roles routed as configured).
+    """
+    plans: dict[str, RoutePlan | PanelPlan] = {}
+    if not models:
+        return plans
+    cat = _catalog(catalog, app)
+    role_plans: dict[str, RoutePlan] = {}
+    for role, value in models.items():
+        if is_panel_role(role):
+            members = [value] if isinstance(value, str) else list(value)
+            plans[role] = plan_panel(role, app=app, project=project, task_override=members, catalog=cat)
+        else:
+            ref = value if isinstance(value, str) else value[0]
+            plan = resolve_role(role, app=app, project=project, task_override=ref, catalog=cat)
+            plans[role] = role_plans[role] = plan
+    for plan in role_plans.values():
+        check_constraints(plan, app=app, project=project, catalog=cat, others=role_plans)
+    return plans

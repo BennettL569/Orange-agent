@@ -30,6 +30,7 @@
   "errors.runtime.model_unavailable": "没有为此任务配置可用的模型，请检查模型服务商和 API 密钥。",
   "errors.runtime.output_invalid": "AI 模型返回的内容格式不符合预期。",
   "errors.runtime.needs_input": "Agent 需要你提供信息后才能继续。",
+  "errors.runtime.cache_miss": "该请求没有已录制的 AI 回答（LLM 缓存回放模式）。请用真实模型重新录制。",
   "errors.job.paused": "作业已暂停。",
   "errors.job.cancelled": "作业已取消。"
 }

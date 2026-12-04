@@ -26,6 +26,11 @@ Merging rules (``[providers.<id>]`` in ``~/.orange/config.toml`` over ``content/
   it returns together with a key (hand-edited ``config.toml`` included) and raises
   ``models.provider_base_url_invalid``; ``add_provider`` / ``set_api_key`` refuse such setups.
 
+Rate limits (plan §5.5): ``resolve`` also returns the provider's effective request limits —
+``max_concurrent`` (``[providers.<id>] max_concurrent``, else :data:`DEFAULT_PROVIDER_MAX_CONCURRENT`)
+and ``requests_per_minute`` (unset = none). The runtime enforces them process-wide, per provider id
+(``orange_runtime.limits``), so every workspace of a server shares one quota per provider.
+
 Implicit providers: a preset id that has no ``[providers.<id>]`` table still resolves when the
 preset is keyless (``ollama:qwen3:8b`` works out of the box) or when a key is stored under the
 preset id (e.g. ``ORANGE_SECRET_DEEPSEEK`` in CI).
@@ -84,6 +89,7 @@ from orange_core.runtime_api import ApiProtocol, ResolvedProvider
 from orange_core.secrets import InvalidKeyRef, SecretStore, SecretsUnavailable, env_var_name
 
 __all__ = [
+    "DEFAULT_PROVIDER_MAX_CONCURRENT",
     "KEY_REF_RE",
     "PROVIDER_ID_RE",
     "InvalidBaseUrl",
@@ -102,6 +108,8 @@ log = logging.getLogger(__name__)
 PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 #: Secret-store key ids (the rule :class:`~orange_core.secrets.SecretStore` enforces).
 KEY_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@\-]{0,127}$")
+#: Requests in flight per provider when ``[providers.<id>] max_concurrent`` is unset (plan §5.5).
+DEFAULT_PROVIDER_MAX_CONCURRENT = 8
 
 
 class InvalidBaseUrl(ValidationFailed):
@@ -153,6 +161,11 @@ class ProviderStatus(BaseModel):
     """Error code when not ready (``models.key_missing`` …)."""
     base_url_verified: bool | None = None
     data_policy: DataPolicy | None = None
+    max_concurrent: int | None = None
+    """Effective limit of requests in flight (``max_concurrent`` or the default), shared by every
+    workspace of the server."""
+    requests_per_minute: int | None = None
+    """Effective per-minute request limit (``None`` = none)."""
 
 
 def validate_base_url(url: str, *, allow_http: bool) -> str:
@@ -360,6 +373,7 @@ class ProviderResolverImpl:
                 ) from exc
         headers_raw: Any = (cfg.model_extra or {}).get("headers") or {}
         headers = {str(k): str(v) for k, v in headers_raw.items()} if isinstance(headers_raw, dict) else {}
+        max_concurrent, per_minute = self.limits_of(cfg)
         return ResolvedProvider(
             id=provider_id,
             preset=preset.id if preset is not None else None,
@@ -368,7 +382,14 @@ class ProviderResolverImpl:
             api_key=api_key,
             native=native,
             headers=headers,
+            max_concurrent=max_concurrent,
+            requests_per_minute=per_minute,
         )
+
+    @staticmethod
+    def limits_of(cfg: ProviderConfig) -> tuple[int | None, int | None]:
+        """``(max_concurrent, requests_per_minute)`` in effect for ``cfg`` (defaults applied)."""
+        return cfg.max_concurrent or DEFAULT_PROVIDER_MAX_CONCURRENT, cfg.requests_per_minute
 
     def is_local(self, provider_id: str) -> bool:
         return is_local_provider(provider_id, self.app_config, self._presets)
@@ -436,6 +457,8 @@ class ProviderResolverImpl:
             if preset is not None and not cfg.base_url and preset.supports_kind(cfg.kind)
             else None,
             data_policy=self._data_policy(preset, local=local),
+            max_concurrent=self.limits_of(cfg)[0],
+            requests_per_minute=self.limits_of(cfg)[1],
         )
 
     @staticmethod

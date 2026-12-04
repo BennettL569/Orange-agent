@@ -20,7 +20,7 @@ import typer
 from rich.table import Table
 
 from orange_cli import render
-from orange_cli.commands.common import normalize_id
+from orange_cli.commands.common import normalize_id, parse_model_options
 from orange_cli.sdk import OrangeApiError
 from orange_cli.state import AppState as CliState
 from orange_cli.state import LocalizedCommand, LocalizedGroup, cli_command, get_state, label, msg
@@ -621,6 +621,7 @@ def paper_write(
     timeout: Annotated[int, typer.Option("--timeout", min=10, max=1800)] = 180,
     budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
     follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
 ) -> None:
     """Start the writing job of a paper: outline (you confirm it) → sections → references → build."""
     from orange_cli.commands.research import _currency, _follow, _resume_point
@@ -630,9 +631,10 @@ def paper_write(
     client = state.client()
     pid = paper_id(paper)
     since = _resume_point(state, client) if follow else None
+    models = parse_model_options(model)
     job = state.ws_call(
         client.start_writing, pid, sections=list(section or []) or None, engine=engine.value, timeout_s=timeout,
-        budget=budget,
+        budget=budget, models=models,
     )  # fmt: skip
     if follow:
         if state.json_output:
@@ -849,6 +851,7 @@ def paper_review(
     timeout: Annotated[int, typer.Option("--timeout", min=10, max=1800)] = 180,
     budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
     follow: Annotated[bool, typer.Option("--follow", "-f")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
 ) -> None:
     """Start the pre-submission self-check of a paper: reviewers → revision → review again."""
     from orange_cli.commands.research import _currency, _follow, _resume_point
@@ -858,9 +861,10 @@ def paper_review(
     client = state.client()
     pid = paper_id(paper)
     since = _resume_point(state, client) if follow else None
+    models = parse_model_options(model)
     job = state.ws_call(
         client.start_review, pid, rounds=rounds, revise=not no_revise, engine=engine.value, timeout_s=timeout,
-        budget=budget,
+        budget=budget, models=models,
     )  # fmt: skip
     if follow:
         if state.json_output:

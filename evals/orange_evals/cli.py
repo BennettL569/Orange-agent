@@ -1,4 +1,8 @@
-"""``uv run python evals/run.py <set>|all --runtime demo|real [--offline|--record|--record-missing] [--limit N]``.
+"""``uv run python evals/run.py <set>|all --runtime demo|real|replay [--offline|--record|--record-missing]
+[--record-llm] [--limit N]``.
+
+``--runtime replay`` replays LLM answers recorded by ``--runtime real --record-llm`` (one directory per
+set under ``evals/fixtures/llm``, or ``--llm-dir``); its literature is always the offline fixtures.
 
 Exit status: 0 = every enforced gate passed (skipped sets do not fail a run), 1 = a gate failed or
 could not be computed, a set errored or a regression against ``--baseline`` was found, 2 = usage
@@ -59,6 +63,7 @@ async def run_sets(names: Sequence[str], ctx: RunContext, *, version: str = "v0"
             results.append(SetResult(set=name, status="error", reason=str(exc), runtime=ctx.runtime))
             ctx.log(f"   error: {exc}")
             continue
+        ctx.current_set = name
         try:
             res = await runners[name](ds, ctx)
         except RuntimeUnavailable as exc:
@@ -79,6 +84,8 @@ async def run_sets(names: Sequence[str], ctx: RunContext, *, version: str = "v0"
                 runtime=ctx.runtime,
                 n_items=len(ds),
             )
+        finally:
+            ctx.current_set = None
         res.item_ids = [it.id for it in ds.limit(ctx.limit).items]
         res.n_items = len(res.item_ids)
         results.append(res)
@@ -96,9 +103,21 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("sets", nargs="+", help=f"'all' or any of: {', '.join(SET_NAMES)}")
     p.add_argument(
         "--runtime",
-        choices=["demo", "real"],
+        choices=["demo", "real", "replay"],
         default="demo",
-        help="demo = scripted offline runtime; real = configured models via orange_runtime",
+        help="demo = scripted offline runtime; real = configured models via orange_runtime; "
+        "replay = LLM answers recorded with --record-llm (offline literature)",
+    )
+    p.add_argument(
+        "--record-llm",
+        action="store_true",
+        help="with --runtime real: record every LLM answer (and the routing) per set for --runtime replay",
+    )
+    p.add_argument(
+        "--llm-dir",
+        type=Path,
+        default=None,
+        help="root of the LLM recordings (default evals/fixtures/llm; one directory per set)",
     )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
@@ -146,8 +165,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("--limit must be >= 1", file=sys.stderr)
         return 2
 
+    if args.record_llm and args.runtime != "real":
+        print("--record-llm needs --runtime real", file=sys.stderr)
+        return 2
+    if args.runtime == "replay" and (args.record or args.record_missing):
+        print("--runtime replay uses the offline literature fixtures; drop --record / --record-missing", file=sys.stderr)
+        return 2
+
     scratch = Path(tempfile.mkdtemp(prefix="orange-evals-"))
-    if args.runtime == "demo":
+    if args.runtime in ("demo", "replay"):
         # nothing of a demo run may touch the real ~/.orange or the keyring
         os.environ["ORANGE_HOME"] = str(scratch / "orange_home")
         os.environ["ORANGE_SECRETS_BACKEND"] = "memory"
@@ -155,7 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     literature_mode = (
         "replay"
-        if args.offline
+        if args.offline or args.runtime == "replay"
         else ("record" if args.record else ("record-missing" if args.record_missing else "live"))
     )
     ctx = RunContext(
@@ -165,6 +191,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         limit=args.limit,
         scratch=scratch,
         log=(lambda _m: None) if args.quiet else (lambda m: print(m, flush=True)),
+        record_llm=args.record_llm,
+        llm_dir=args.llm_dir,
     )
     started = datetime.now(UTC).replace(microsecond=0).isoformat()
     try:

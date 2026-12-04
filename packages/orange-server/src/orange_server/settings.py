@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from orange_core.errors import OrangeError
+from orange_core.llm_cache import ENV_LLM_CACHE, ENV_LLM_CACHE_DIR, LlmCacheMode, parse_mode
 from orange_core.paths import orange_home
 
 __all__ = [
@@ -112,6 +113,15 @@ def _runtime_from_env() -> RuntimeMode:
     return "demo" if os.environ.get(ENV_RUNTIME, "").strip().lower() == "demo" else "real"
 
 
+def _llm_cache_from_env() -> str:
+    return os.environ.get(ENV_LLM_CACHE, "") or "off"
+
+
+def _llm_cache_dir_from_env() -> Path | None:
+    value = os.environ.get(ENV_LLM_CACHE_DIR, "").strip()
+    return Path(value) if value else None
+
+
 @dataclass
 class ServerSettings:
     """How the server runs.
@@ -119,6 +129,12 @@ class ServerSettings:
     ``port=0`` picks a free port when the server binds; the bound port is then known from
     :attr:`orange_server.state.AppState.port`. ``extra_allowed_hosts`` adds ``Host`` header names
     (without port) to the allow-list, e.g. for an SSH-tunnel alias.
+
+    ``llm_cache`` (``ORANGE_LLM_CACHE``: off | record | replay | reuse, default **off**) puts the
+    background jobs' model calls behind the LLM request cache (:mod:`orange_core.llm_cache`) - for
+    tests, evals and development only, never for real use. ``llm_cache_dir``
+    (``ORANGE_LLM_CACHE_DIR``) shares one store between workspaces; default: each workspace's
+    ``.orange-cache/llm``.
     """
 
     host: str = "127.0.0.1"
@@ -131,6 +147,8 @@ class ServerSettings:
     extra_allowed_hosts: tuple[str, ...] = ()
     session_ttl_s: float = 12 * 3600.0
     code_ttl_s: float = 120.0
+    llm_cache: LlmCacheMode = field(default_factory=_llm_cache_from_env)  # type: ignore[assignment]
+    llm_cache_dir: Path | None = field(default_factory=_llm_cache_dir_from_env)
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser().absolute()
@@ -138,6 +156,9 @@ class ServerSettings:
             self.web_root = Path(self.web_root).expanduser().absolute()
         if self.runtime_mode not in ("real", "demo"):
             raise ValueError(f"runtime_mode must be 'real' or 'demo', got {self.runtime_mode!r}")
+        self.llm_cache = parse_mode(self.llm_cache)
+        if self.llm_cache_dir is not None:
+            self.llm_cache_dir = Path(self.llm_cache_dir).expanduser().absolute()
         if not 0 <= int(self.port) <= 65535:
             raise ValueError(f"port must be 0..65535, got {self.port!r}")
 

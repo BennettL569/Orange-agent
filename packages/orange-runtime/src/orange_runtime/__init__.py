@@ -9,6 +9,7 @@ Modules:
 * :mod:`orange_runtime.models` - ``(ModelRef, ResolvedProvider) -> pydantic_ai Model`` (never lets an
   SDK read API keys or base URLs from the environment) and a fingerprinted model cache.
 * :mod:`orange_runtime.runtime` - :class:`~orange_runtime.runtime.PydanticAIRuntime` (structured calls).
+* :mod:`orange_runtime.limits` - process-wide per-provider limits for job, chat and embedding requests.
 * :mod:`orange_runtime.tools` - framework-agnostic ``ToolSpec`` -> pydantic_ai ``Tool``.
 * :mod:`orange_runtime.embeddings` - ``Embedder`` implementations (provider-backed and a hash fake).
 * :mod:`orange_runtime.chat` / :mod:`orange_runtime.agui` / :mod:`orange_runtime.conversations` -

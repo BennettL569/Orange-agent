@@ -43,6 +43,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from orange_core.models.routing import TASK_MODELS_DESCRIPTION, TaskModelsParam
 from orange_core.shared_types import VerifyDepth
 
 
@@ -55,20 +56,24 @@ class ExploreParams(BaseModel):
     top_k: int | None = None
     gpu_hours: float | None = None
     prevent_sleep: bool = False
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 
 class VerifyParams(BaseModel):
     job_id: str
     point_ids: list[str]
     depth: VerifyDepth | None = None
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 
 class ScanParams(BaseModel):
     job_id: str
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 
 class AnalyzeParams(BaseModel):
     job_id: str
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 
 class PipelineResult(BaseModel):

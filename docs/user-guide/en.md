@@ -254,6 +254,18 @@ orange provider test deepseek
   international endpoints, and `--base-url` points to your own gateway. For a service without a
   preset, use `--kind openai-compatible --base-url …`.
 - Local models: `orange provider add ollama --preset ollama` (no key).
+- Rate limits: all calls to one provider share one limit, across every project and job the server
+  runs, the web chat included. By default at most 8 calls run at the same time; a call that finds
+  no free slot waits (the wait counts against its timeout). If a provider answers with HTTP 429
+  (too many requests), lower the limit or add a per-minute cap:
+
+  ```sh
+  orange config set --app providers.deepseek.max_concurrent 4
+  orange config set --app providers.deepseek.requests_per_minute 60
+  ```
+
+  The next call uses the new values; no restart is needed. A local model server is often best with
+  `max_concurrent 1` or `2`.
 
 ### 4.2 Route roles to models
 
@@ -282,6 +294,27 @@ orange model set --app venue_assessor      dashscope:qwen-max
 
 Routing has three levels: task > project (`orange model set` without `--app`, written to
 `orange.toml`) > app (`--app`, written to `~/.orange/config.toml`).
+
+The task level is for one job only. Every command that starts a job takes `--model ROLE=PROVIDER:MODEL`
+(short `-m`, repeatable): `orange explore start`, `orange point verify`, `orange direction scan`,
+`orange paper write` and `orange paper review`. The judge panel takes its models separated by commas:
+
+```sh
+orange explore start --hours 4 -m explorer=moonshot:kimi-k3 \
+  -m judge=deepseek:deepseek-v4-pro,moonshot:kimi-k3,dashscope:qwen-max
+orange paper review 1 -m reviewer=moonshot:kimi-k3
+```
+
+A sub-role such as `explorer.gap` falls back to its base role, as in the routing. The job is
+refused before it starts (nothing is spent) if a role is unknown, the judge panel has fewer than 3
+models or only one family, a reviewer shares the writer's model family, or the project allows only
+local models and the override selects a remote one. The fallbacks stay as configured. On the web
+board, expand "Models for this job" when starting an exploration, a writing job or a paper self-check.
+Enter one `role = provider:model` line per role. The cost ledger records the model of every call
+(`orange budget --by model`).
+
+When `orange point verify` finds an exploration running, that exploration verifies the points with
+its own models; `--model` is then not used, and the command says so.
 
 ### 4.3 The judge panel
 
@@ -552,6 +585,13 @@ orange explore resume
 Every model call is recorded in the cost ledger. `budget.currency` is CNY by default; USD prices are
 converted with `budget.usd_to_cny`. A model without a known price is recorded as unknown, never as 0.
 When the money runs out the job pauses (reason: budget); add budget and resume it.
+
+The web chat (§11) is charged too, under the stage `chat` and the role `orchestrator`. Before each
+answer Orange checks the budget; when it is used up, the chat says so instead of calling the model.
+For every call the ledger keeps the versioned prompt it used (`prompt_ref`, e.g.
+`orchestrator.chat@1#…`), the parameters that shape the answer (output language, request limit,
+fallback models, the tools offered) and, for the chat, the conversation. So two answers can be
+compared later: same prompt version and parameters, different model.
 
 If Orange is killed in the middle of a model call (`kill -9`, a crash of the process), the provider
 usually still bills that request. When the job recovers it makes the call again, and both are
@@ -1243,6 +1283,12 @@ orange migrate --dry-run     # check the workspace format version
 orange export -o ~/backup/   # zip without caches, PDFs and experiment code
 orange self update           # prints the upgrade command, with the installer's remembered mirrors; Orange never updates itself
 ```
+
+`orange doctor` warns when the **LLM request cache** is on (`ORANGE_LLM_CACHE=record|replay|reuse`
+when the server started). The cache is a development and test tool: it stores model answers under
+`.orange-cache/llm/` and serves them again for the same request at zero cost. It is never on by
+default. If you did not turn it on yourself, run `orange server stop`, unset the variable and start
+again.
 
 ## 17. FAQ
 

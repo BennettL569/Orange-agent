@@ -12,7 +12,7 @@ from orange_evals.datasets import EVALS_DIR
 from orange_evals.gates import LITERATURE_SETS
 from orange_evals.runners.base import SetResult
 
-__all__ = ["DEMO_NOTE", "RESULTS_DIR", "new_run_dir", "set_summary", "write_report"]
+__all__ = ["DEMO_NOTE", "REPLAY_NOTE", "RESULTS_DIR", "new_run_dir", "set_summary", "write_report"]
 
 RESULTS_DIR = EVALS_DIR / "results"
 
@@ -21,6 +21,13 @@ DEMO_NOTE = (
     "prompt text. LLM-dependent metrics are plumbing checks (`info`), never compared with a baseline: "
     "**a prompt change is not evaluated by this run.** Only a `--runtime real` run measures prompts "
     "(see evals/README.md, regression gate)."
+)
+
+REPLAY_NOTE = (
+    "**Replay runtime**: LLM answers are a real model's, recorded with `--runtime real --record-llm` "
+    "(`evals/fixtures/llm/<set>/`); no model was called. LLM gates are enforced. A prompt or routing "
+    "change since the recording is not evaluated: its requests miss the recording and count as failed "
+    "units. Record again to measure it."
 )
 
 
@@ -91,6 +98,8 @@ def render_markdown(summary: dict[str, Any], results: Sequence[SetResult]) -> st
     ]
     if summary["runtime"] == "demo":
         lines += [f"> {DEMO_NOTE}", ""]
+    elif summary["runtime"] == "replay":
+        lines += [f"> {REPLAY_NOTE}", ""]
     lines += [
         "| set | version | status | items | gate | value | threshold | result |",
         "|---|---|---|---|---|---|---|---|",

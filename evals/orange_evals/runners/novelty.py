@@ -242,7 +242,7 @@ class Expander:
 
 
 def _open_expander(ctx: RunContext, lit: EvalLiterature, set_name: str) -> Expander | None:
-    if ctx.runtime != "real":
+    if ctx.runtime == "demo":  # the expansion is a real model call (recorded ones replay too)
         return None
     try:
         return Expander(ctx, lit, set_name)
@@ -349,7 +349,7 @@ async def run_prior(ds: Dataset[NoveltyPriorItem], ctx: RunContext) -> SetResult
         )
         metrics["critic_errors"] = critic.errors
         critic.apply(result)
-        if ctx.runtime == "real" and lit.mode == "replay":
+        if ctx.runtime != "demo" and lit.mode == "replay":
             result.notes.append(OFFLINE_CRITIC_NOTE)
     if expander is not None:
         # the expansion's LLM calls are part of the set's usage (they are not critic calls)
@@ -659,7 +659,7 @@ async def run_fresh(ds: Dataset[NoveltyFreshItem], ctx: RunContext) -> SetResult
             "adapter_fallbacks": list(adapters.uses_fallback),
         }
     )
-    if ctx.runtime == "real" and lit.mode == "replay":
+    if ctx.runtime != "demo" and lit.mode == "replay":
         result.notes.append(OFFLINE_CRITIC_NOTE)
     result.notes.extend(lit.notes())
     result = finish(result, ctx, watch)

@@ -68,8 +68,8 @@ uv run python evals/run.py citation-fake --record
 uv run python evals/run.py novelty-fresh --record-missing
 ```
 
-Options: `--runtime demo|real` (default `demo`), `--offline` (replay fixtures), `--record` or
-`--record-missing`, `--limit N`, `--privacy keywords_only|full` (the project's `[literature]
+Options: `--runtime demo|real|replay` (default `demo`), `--offline` (replay fixtures), `--record` or
+`--record-missing`, `--record-llm` and `--llm-dir DIR` (below), `--limit N`, `--privacy keywords_only|full` (the project's `[literature]
 external_search`; fixtures are per mode, only `keywords_only` — the default — is recorded in v0),
 `--version v0`, `--out DIR`, `--baseline summary.json`, `--tolerance X`, `--keep-scratch`, `-q`.
 
@@ -83,6 +83,17 @@ error.
 |---|---|---|
 | `--runtime demo` | `orange_core.explore.demo` (scripted, offline, `[DEMO]` outputs that follow the card title, not the prompt text) | reported as `info`, never enforced and never compared with a baseline — demo only checks the plumbing |
 | `--runtime real` | `orange_runtime.PydanticAIRuntime` over the configured providers and routing | enforced |
+| `--runtime replay` | recorded model answers (`fixtures/llm/<set>/`, `orange_core.llm_cache`): no provider, no key, no cost | enforced, like the real run that recorded them |
+
+**Recording model answers.** `--runtime real --record-llm` writes every model answer of a set to
+`fixtures/llm/<set>/` (one JSON file per request key, plus `routing.json` with the models and
+provider ids used; never the prompt text and never a key). `--runtime replay` then runs the same
+sets offline (literature in `replay` mode, `ORANGE_HOME` and secrets isolated like demo) and gives
+the same metrics, at zero cost. A request the recording lacks (a prompt, model or parameter
+changed) is a failed unit, never a live call: record again. A set without `routing.json` is
+skipped. `--llm-dir` points to another recording directory. `--record-llm` needs `--runtime real`;
+`--runtime replay` refuses `--record` / `--record-missing` (exit 2). The recordings are not in the
+repository yet: they need a real run with configured providers.
 
 With `--runtime real` and no provider / no route for a needed role (`direction_clarifier`,
 `novelty_critic`, the `judge` panel of ≥ 3 models from ≥ 2 families) the LLM-dependent sets are

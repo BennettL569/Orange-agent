@@ -9,6 +9,7 @@
   "errors.cli.workspace_invalid": "orange.toml of this workspace has no workspace id.",
   "errors.cli.invalid_locale": "Unsupported language “{value}”. Use en or zh-CN.",
   "errors.cli.confirmation_required": "This command needs confirmation.",
+  "errors.cli.model_option_invalid": "--model must look like ROLE=PROVIDER:MODEL (for example explorer=deepseek:deepseek-v3.2), got “{value}”.",
   "errors.cli.key_empty": "No API key was given.",
   "errors.cli.editor_failed": "The editor ({editor}) could not be started.",
   "errors.cli.file_unreadable": "The file {path} cannot be read.",
