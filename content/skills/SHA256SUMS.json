@@ -4,11 +4,14 @@
   "skills": {
     "academic-glossary-zh-en": "00cc076f9391a30c925c194f5b50454c39729a61548844c9b3e1198ad4131123",
     "adversarial-self-review": "c59bff8ea9251672db56a83a50f99102d37cdf9ce551ea4838c7cedef90f89dc",
+    "claim-appraisal": "5bcf35ed04cd29d8c3d2118893abe0918ad7ef1e80d49e88248527e476e63c65",
+    "creative-research-thinking": "8e4af4dac0b258bc290980c4a92211c16d2df869d90c9f6b8fd34c6b40dab96e",
     "experiment-stages": "810ac7a43350e69f8215601582d1b62e94f5915d164a185c06ffcbca6e0cfd98",
     "idea-tournament": "0b1789983e2c70e9c247dc10c23d9f8429808ec2b74dee127bc29e0c0dcb8c78",
     "novelty-check": "efd829ac636daa1b4703c6d1f3d91599e2c7fba3d7686551b29bd77696445e51",
     "paper-drafting": "2c0b057f0b730137aec70bf081ccd766ab026e9c2700ccb1966236a7fb77c26b",
     "rebuttal-planning": "2638e5579b18f42c7e5cc2dd5eb47067e98f7907ec2235e1ad9be438ec3a8fd9",
+    "research-brainstorming": "89357557c11c1fc91b72437dcf101fd6f0d40e1279ff8114df232a4259da61f4",
     "research-point-card": "e31f78133d962647ba6db2ae2041587584acc031ddcf8b0af0f2a76d19f1934a",
     "venue-fit-review": "8a9c3249d65d0c538d34050862da4e6a2253ecbd92ab188f69128ff4b06a5530"
   }

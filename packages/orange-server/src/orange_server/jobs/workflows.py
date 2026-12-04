@@ -45,8 +45,10 @@ from typing import Any
 
 from dbos import DBOS
 from dbos import error as dbos_error
+from orange_core.clock import utcnow
 from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.jobs import Control, JobCancelled, JobKind, JobPaused, JobState
+from orange_core.privacy.crash import record_crash
 from orange_core.secrets import redact
 from pydantic import BaseModel, ValidationError
 
@@ -309,7 +311,7 @@ def _answer_status(ows: Any, question_id: str) -> AnswerStatus:
     return {"status": "open"}
 
 
-def _make_context(host: JobHost, ows: Any, job_id: str) -> DbosJobContext:
+def _make_context(host: JobHost, ows: Any, job_id: str, wf_id: str) -> DbosJobContext:
     def read_control() -> Control:
         return ows.jobs.control_of(job_id)
 
@@ -334,6 +336,8 @@ def _make_context(host: JobHost, ows: Any, job_id: str) -> DbosJobContext:
         read_answer=lambda qid: _answer_status(ows, qid),
         on_waiting=before_wait,
         on_resumed=after_wait,
+        release_slot=lambda: host.capacity.release(wf_id),
+        acquire_slot=lambda: host.capacity.acquire(wf_id, ows.id, job_id),
     )
 
 
@@ -522,6 +526,40 @@ def _final_state(kind: str, result: Any) -> tuple[JobState, str | None, str | No
     return state, reason, error
 
 
+def _crash_report(host: JobHost, exc: BaseException, kind: str) -> None:
+    """``[telemetry] crash_reports`` (read now): a scrubbed local report with the job kind only
+    (:mod:`orange_core.privacy.crash`). A file outside the event log, so replays are unaffected."""
+    try:
+        enabled = bool(host.state.app_config.telemetry.crash_reports)
+        record_crash(exc, enabled=enabled, home=host.state.settings.home, kind="job", job_kind=kind)
+    except Exception:  # pragma: no cover - never fail the job's bookkeeping over a report
+        log.debug("crash report skipped", exc_info=False)
+
+
+def _record_receipt(host: JobHost, ows: Any, job_id: str) -> None:
+    """The verification receipt of a job that ended ``completed`` / ``cancelled``
+    (:mod:`orange_core.explore.acceptance`): its acceptance criteria checked against the workspace
+    state, appended once as ``job.receipt_recorded`` (idempotency key ``<job_id>:receipt``). Outside
+    the DBOS step sequence like the other bookkeeping: a replay of a finished job records nothing new.
+    Never fails the job — an evaluation error is logged and recorded as a receipt with status
+    ``error``."""
+    from orange_core.explore.acceptance import Receipt, evaluate_receipt
+
+    try:
+        job = ows.jobs.get(job_id)
+        if job.receipt is not None:
+            return
+        try:
+            services = job_services(host.state, ows)
+            receipt = evaluate_receipt(services, job)
+        except Exception as exc:
+            log.warning("job %s: the acceptance criteria could not be checked (%s)", job_id, type(exc).__name__)
+            receipt = Receipt(state=job.state.value, checked_at=utcnow(), status="error")
+        ows.jobs.record_receipt(job_id, receipt.model_dump(mode="json"))
+    except Exception:  # pragma: no cover - bookkeeping must never fail the job
+        log.warning("job %s: cannot record its verification receipt", job_id, exc_info=True)
+
+
 def _dump_result(result: Any) -> dict[str, Any] | None:
     if isinstance(result, BaseModel):
         return result.model_dump(mode="json")
@@ -553,6 +591,9 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
                 "reason": REASON_ORPHAN_ABANDONED,
             }
         host.watch_workspace(ows.workspace)
+        # [jobs] max_running (orange_server.jobs.capacity): wait for a slot before the job shows running;
+        # nothing is recorded while it waits (not a step, so replays are unaffected)
+        await host.capacity.acquire(wf_id, ows.id, job_id)
         # A job that is already final still replays: a crash right after the engine recorded its
         # final state leaves later recorded steps (e.g. the last progress) to finish; the engine's
         # own state writes ignore final jobs, and so does the bookkeeping below.
@@ -572,7 +613,7 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
                 keep_awake = await asyncio.to_thread(host.keep_awake.start, wf_id)
             services = await asyncio.to_thread(job_services, host.state, ows)
             pipeline = _pipeline(kind)
-            result = await pipeline(_make_context(host, ows, job_id), services, params)
+            result = await pipeline(_make_context(host, ows, job_id, wf_id), services, params)
         except JobPaused:
             state, reason = JobState.PAUSED, "user"
         except JobCancelled:
@@ -591,6 +632,8 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             if host.shutting_down or isinstance(exc, dbos_error.DBOSException):
                 raise  # shutdown / DBOS internals: leave the workflow to DBOS (recovered later)
             log.exception("job %s (%s) failed", job_id, kind)
+            if not isinstance(exc, OrangeError):  # an unexpected failure: a local crash report (opt-in)
+                await asyncio.to_thread(_crash_report, host, exc, kind)
             state, error = JobState.FAILED, _public_error(exc)
             reason = exc.code if isinstance(exc, OrangeError) else REASON_INTERNAL
         else:
@@ -611,6 +654,8 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             return final
 
         final = await asyncio.to_thread(finish)
+        if final in (JobState.COMPLETED, JobState.CANCELLED):
+            await asyncio.to_thread(_record_receipt, host, ows, job_id)
         return {
             "outcome": getattr(result, "outcome", None) or state.value,
             "state": final.value,
@@ -618,6 +663,7 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             "result": _dump_result(result),
         }
     finally:
+        host.capacity.release(wf_id)
         if keep_awake:
             try:
                 await asyncio.shield(asyncio.to_thread(host.keep_awake.stop, wf_id))

@@ -45,6 +45,7 @@ import {
   useSaveComputeBackend,
   useSetProviderKey,
   useSetProviderSelfHosted,
+  useSetProviderZeroDataRetention,
   useTestApi,
   useTestComputeBackend,
   useTestProvider,
@@ -57,12 +58,14 @@ import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
 import { OneTimeSecret } from '../lib/secret';
 import { usePageTitle } from '../lib/usePageTitle';
+import { PermissionsSettings } from './settings/PermissionsSettings';
+import { PrivacySettings } from './settings/PrivacySettings';
 
 export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'privacy', 'permissions', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -82,6 +85,8 @@ export function SettingsPage() {
         <ProviderSettings />
         <ApiSettings />
         <ComputeSettings ws={ws} />
+        <PrivacySettings ws={ws} />
+        <PermissionsSettings ws={ws} />
         <AppSettings />
       </div>
     </>
@@ -1333,6 +1338,7 @@ function ProviderSettings() {
                   <td className="text-xs">{label(`models.kind.${p.kind}`)}</td>
                   <td className="text-xs">
                     <ProviderWhere provider={p} />
+                    <ProviderDataPolicyNote provider={p} />
                   </td>
                   <td>
                     <span className="flex flex-wrap gap-1">
@@ -1357,6 +1363,7 @@ function ProviderSettings() {
                           {t('web.settings.test.button')}
                         </button>
                         {selfHostedAction(p) && <SelfHostedToggle provider={p} action={selfHostedAction(p)!} />}
+                        {p.configured && p.locality === 'remote' && <ZdrToggle provider={p} />}
                         {p.kind !== 'local' && (
                           <button
                             type="button"
@@ -1401,6 +1408,61 @@ function ProviderWhere({ provider: p }: { provider: ProviderInfo }) {
       {where}
       {p.self_hosted_issue && <div className="mt-0.5 text-amber-700 dark:text-amber-300">{label(`models.self_hosted_issue.${p.self_hosted_issue}`)}</div>}
     </>
+  );
+}
+
+/**
+ * The vendor's data-retention statement (with its source and date) and whether a "zero-data-retention
+ * providers only" project accepts the provider. A local runtime's statement is derived from running
+ * locally, not from a vendor page, and is shown only while the provider stays local.
+ */
+function ProviderDataPolicyNote({ provider: p }: { provider: ProviderInfo }) {
+  const { t, label } = useT();
+  const policy = p.data_policy;
+  return (
+    <div className="muted mt-0.5" data-testid={`data-policy-${p.id}`}>
+      {policy && policy.basis === 'local_inference' && p.local ? (
+        <span className="block">{label('models.data_policy.local_inference')}</span>
+      ) : policy ? (
+        <>
+          <span className="block">
+            {label(`models.training_use.${policy.training_use}`)}
+            {policy.retention ? ` · ${policy.retention}` : ''}
+          </span>
+          {policy.source_url && (
+            <span className="block">
+              {policy.checked_at
+                ? t('models.data_policy.checked', { date: policy.checked_at, source: policy.source_url })
+                : t('models.data_policy.unchecked', { source: policy.source_url })}
+            </span>
+          )}
+        </>
+      ) : null}
+      {p.zero_data_retention && <Badge tone="info">{t('web.settings.providers.zdr_badge')}</Badge>}
+    </div>
+  );
+}
+
+/** "My account with this provider has a zero-data-retention agreement" — the user's statement; Orange cannot verify it. */
+function ZdrToggle({ provider }: { provider: ProviderInfo }) {
+  const { t } = useT();
+  const set = useSetProviderZeroDataRetention();
+  const toast = useToast();
+  const errorText = useErrorText();
+  const on = provider.zero_data_retention === true;
+  return (
+    <button
+      type="button"
+      className="btn btn-sm"
+      aria-pressed={on}
+      disabled={set.isPending}
+      title={t('web.settings.providers.zdr_hint')}
+      onClick={() =>
+        set.mutate({ id: provider.id, zdr: !on }, { onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) })
+      }
+    >
+      {t(on ? 'web.settings.providers.zdr_off' : 'web.settings.providers.zdr_on')}
+    </button>
   );
 }
 

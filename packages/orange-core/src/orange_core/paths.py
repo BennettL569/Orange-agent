@@ -130,6 +130,11 @@ class HomePaths:
         return self.runtime / "components"
 
     @property
+    def crash_reports(self) -> Path:
+        """Scrubbed local crash reports (``[telemetry] crash_reports``; :mod:`orange_core.privacy.crash`)."""
+        return self.root / "crash-reports"
+
+    @property
     def secrets_file(self) -> Path:
         """Passphrase-encrypted secrets (headless Linux fallback only)."""
         return self.root / "secrets.enc"

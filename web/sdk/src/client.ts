@@ -36,7 +36,10 @@ import type {
   CiteReport,
   ConfigPatch,
   ConnectionTestResult,
+  CrashReport,
+  CrashReportList,
   CreatePaperRequest,
+  DataFlowReport,
   Direction,
   ErrorEnvelope,
   ImportRankListRequest,
@@ -45,6 +48,7 @@ import type {
   Job,
   JobControl,
   JobKind,
+  JobVia,
   LintReport,
   ListResponse,
   MarkPaperRequest,
@@ -67,6 +71,7 @@ import type {
   PointListQuery,
   PointSummary,
   ProjectConfig,
+  PermissionsReport,
   ProviderInfo,
   PutDirectionRequest,
   PutRoutingRequest,
@@ -386,8 +391,9 @@ export function createClient(options: ClientOptions = {}) {
       request<Question>('POST', `${ws(id)}/questions/${seg(qid)}/answer`, { body }),
 
     // -- jobs ----------------------------------------------------------------------------------
-    listJobs: async (id: WorkspaceId, kind?: JobKind) =>
-      unwrapList(await request<ListResponse<Job>>('GET', `${ws(id)}/jobs`, { query: { kind } })),
+    /** Jobs of the workspace; `via` filters by the delegation ledger (who started them). */
+    listJobs: async (id: WorkspaceId, kind?: JobKind, via?: JobVia) =>
+      unwrapList(await request<ListResponse<Job>>('GET', `${ws(id)}/jobs`, { query: { kind, via } })),
     startJob: (id: WorkspaceId, body: StartJobRequest) => request<Job>('POST', `${ws(id)}/jobs`, { body }),
     getJob: (id: WorkspaceId, jid: string) => request<Job>('GET', `${ws(id)}/jobs/${seg(jid)}`),
     /** pause / resume (paused or orphaned jobs) / cancel. */
@@ -528,9 +534,22 @@ export function createClient(options: ClientOptions = {}) {
     /** Set or clear "I run this model server myself" (needs the provider's own base_url). */
     setProviderSelfHosted: (pid: string, selfHosted: boolean) =>
       request<ProviderInfo>('PUT', `/providers/${seg(pid)}/self_hosted`, { body: { self_hosted: selfHosted } }),
+    /** Record or clear your zero-data-retention statement for a provider account (`[privacy] zdr_only`). */
+    setProviderZeroDataRetention: (pid: string, zdr: boolean) =>
+      request<ProviderInfo>('PUT', `/providers/${seg(pid)}/zero_data_retention`, { body: { zero_data_retention: zdr } }),
     listApis: async () => unwrapList(await request<ListResponse<ApiInfo>>('GET', '/apis')),
     saveApi: (body: SaveApiRequest) => request<ApiInfo>('POST', '/apis', { body }),
     testApi: (aid: string) => request<ConnectionTestResult>('POST', `/apis/${seg(aid)}/test`, { body: {} }),
+
+    // -- privacy & permissions (plan §5.18, D1′) ------------------------------------------------
+    /** Everything that can contact something outside this computer; with `workspace` the project's modes apply. */
+    getDataFlow: (workspace?: WorkspaceId) => request<DataFlowReport>('GET', '/privacy/dataflow', { query: { workspace } }),
+    /** Local crash reports (recorded only when `[telemetry] crash_reports` is on; never sent). */
+    listCrashReports: () => request<CrashReportList>('GET', '/crash-reports'),
+    getCrashReport: (rid: string) => request<CrashReport>('GET', `/crash-reports/${seg(rid)}`),
+    clearCrashReports: () => request<{ removed: number }>('DELETE', '/crash-reports'),
+    /** The chat agent's permission settings, the effective policy and each tool's decision. */
+    getPermissions: (workspace?: WorkspaceId) => request<PermissionsReport>('GET', '/permissions', { query: { workspace } }),
 
     // -- compute servers (orange compute …) -----------------------------------------------------
     /** `local` first, then the configured servers; with `workspace` the project default is marked. */

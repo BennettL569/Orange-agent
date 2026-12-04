@@ -277,6 +277,36 @@ Rules (DBOS determinism, plan §D5):
 * `InMemoryJobContext` (tests, CLI dry runs) executes steps directly; `DbosJobContext`
   (`orange_server/jobs/context.py`) lives in orange-server.
 
+**Job contracts (plan D1′; DeerFlow `batch_task`, reference rebuild — `docs/porting/README.md`).**
+* *Acceptance criteria.* `JobService.create` records the kind's criteria (`orange_core.explore.acceptance.CRITERIA`,
+  labels `jobs.criterion.<id>`) in `job.created` (`contract: {version, acceptance_criteria}`). They are
+  checkable facts of the workspace, never model judgements: explore — `report_written`,
+  `needs_input_asked`, `within_budget`; verify — `points_settled`, `scores_have_evidence`,
+  `needs_input_asked`, `within_budget`; rescore — `points_settled`, `current_rubric`, `within_budget`;
+  scan — `scan_written`, `scope_question_asked`; analyze — `direction_analyzed`; write —
+  `outline_confirmed`, `sections_written`, `build_attempted`, `within_budget`; review —
+  `review_round_recorded`, `within_budget`.
+* *Verification receipt.* When a run ends itself as `completed` or `cancelled`, `run_job` evaluates the
+  criteria (`evaluate_receipt`) and appends `job.receipt_recorded` with idempotency key
+  `<job_id>:receipt` (recorded once; a replay or a second run of the bookkeeping writes nothing).
+  Each criterion is `passed` / `failed` / `not_applicable` (a cancelled job had no obligation to
+  finish: unmet criteria are not applicable) / `error` (the check raised; the job is not affected).
+  `passed` = no criterion failed or errored. The receipt never changes the job's state: it tells the
+  user what to look at. It is bookkeeping outside the pipeline (no step), like the state changes.
+* *Delegation ledger.* `job.created` carries `created_by` (actor) and `delegation: {via, conversation_id?,
+  question_id?}` — `via` ∈ `user` (CLI / web), `chat` (the chat agent's `start_exploration`),
+  `auto_verify` (`[points] verify_mode = "auto"`), `answer` (re-verification after an answer),
+  `api`. `GET …/jobs?via=` filters on it.
+* *Capacity controller.* `[jobs] max_running` (app config, default 4, 1–64) jobs *execute* at the same
+  time on this computer, across all projects (`orange_server/jobs/capacity.py`). `run_job` takes a
+  slot after the workspace gate and before the job is marked `running`; a job waiting for a slot stays
+  `pending` with `queued: true` in the API and records nothing. `wait_for_answer` gives the slot back
+  while it waits and takes one again before continuing, so a job waiting days for an answer blocks
+  nobody (the reason DBOS queue concurrency is not used: a queue slot is held for the whole
+  workflow). Slots are plain asyncio state on the host's loop, never steps, so replay is unchanged.
+  The limit is read at every check (a changed `max_running` applies without a restart). A queued job
+  can be cancelled at once; a pause is cooperative and honoured once it has a slot.
+
 **Demo mode.** With `ORANGE_RUNTIME=demo` (read by the server at start-up), `orange_server.jobs.runtime_select`
 runs every pipeline on `orange_core.explore.demo`: a deterministic `FakeRuntime` that dispatches on
 the prompt id, demo model ids from distinct families (a valid judge panel), and offline literature
@@ -320,6 +350,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore, params}`; explore / scan without a direction text → 422 `direction.empty`; `params.models` (task-level routing, also on `/points:verify`, `/direction/scan`, `/papers/{id}/write|review`) → 422 `jobs.invalid_params` / a routing error before the job is created |
 | GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
+| (job JSON) | every job carries `contract` (acceptance criteria), `receipt` (verification receipt once it ended), `created_by`, `delegation` (`via`) and `queued` (waits for a `[jobs] max_running` slot); `GET …/jobs?via=user|chat|auto_verify|answer|api` filters (§6 "Job contracts") |
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |
 | GET `/workspaces/{ws}/venues` | available profiles (with `stale_fields`, `low_confidence_only`, `verified`, `imported_ranks`) + configured targets, the evaluation basis `systems` (canonical ids) and `available_systems` (a basis id without a registered system or list: `missing: true`; `docs/dev/VENUES.md`) |
 | GET/POST `/venues/imports`, DELETE `/venues/imports/{key}` | ranking lists in `~/.orange/venues/imports`: list (`{items: [{…, attributions, attribution_texts}], downloads: {ccf, doaj}}`, the hosts each download contacts) / import a CSV `{path \| content_base64, filename?, system?, edition?, tier?, source?, license?, venue_type?, workspace?}` (no edition column and no `edition` → 422 `venues.import_failed`, `details.hint = edition`; a CSSCI / CSCD list without tiers and no `tier` → `details.hint_tier = tier`; a `path` not ending in .csv / .tsv / .txt → `details.reason = suffix`; errors never echo file content) / remove (unknown key → 404 `venues.import_not_found`); the imports folder locked by another writer for 30 s → 409 `venues.imports_busy` |
@@ -335,6 +366,10 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent; 409 `components.install_running` while this or another Orange process installs it: remove holds the component's install lock) / self-test (`docs/dev/COMPONENTS.md`) |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
+| PUT `/providers/{id}/zero_data_retention` | `{zero_data_retention}`: the user's statement that their account has a zero-data-retention agreement (Orange cannot verify it); `[privacy] zdr_only` then accepts the provider (`zdr` in the provider JSON; local providers count too). The provider JSON also carries the preset's `data_policy` (training use, retention, source, checked date) |
+| GET `/privacy/dataflow?workspace=` | data-flow report (`orange_core.privacy.dataflow`, `docs/dev/PRIVACY.md`): every feature that can contact something outside this computer — hosts, what is sent, when, status `active` / `off` / `refused` (by a project privacy mode) with a reason; models per role with locality, data policy and `refused_by` |
+| GET/DELETE `/crash-reports`, GET `/crash-reports/{id}` | the scrubbed local crash reports (`[telemetry] crash_reports`, off by default); never sent anywhere |
+| GET `/permissions?workspace=` | the chat agent's permission settings (`[permissions]`): app and project levels, the effective policy, `problems` (rules naming unknown tools), `reviewer_routed` and every tool's decision per mode. Edits go through PATCH `/config` / PATCH `…/config` (`permissions`); a rule naming an unknown tool or group → 422 `permissions.unknown_tool` |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
 | GET `/compute/backends`, PUT/DELETE `/compute/backends/{id}`, POST `…/test` | compute servers (`[compute.backends.<id>]`, never a password or key); the test is an SSH connection check (`docs/dev/COMPUTE.md`) |
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |
@@ -397,3 +432,6 @@ SHA-256-pinned, digest-pinned GROBID image; install logs are redacted, URL crede
 run offline: a clean env without keys or proxy, telemetry switches, and a no-network sandbox where the
 OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on 127.0.0.1 only with
 consolidation off, though Docker leaves its container network access (`docs/dev/COMPONENTS.md` §3, §8).
+Privacy and permissions — the data-flow registry and the CI egress gate, project privacy modes
+(`local_models_only`, `zdr_only`), local crash reports, the chat agent's permission modes and the
+approval reviewer — are described in `docs/dev/PRIVACY.md`.

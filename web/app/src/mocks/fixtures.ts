@@ -8,10 +8,13 @@ import type {
   AppConfig,
   BudgetSummary,
   ComputeBackend,
+  CrashReport,
+  DataFlowReport,
   Direction,
   Job,
   ModelInfo,
   ModelRouting,
+  PermissionToolRow,
   ProjectConfig,
   ProviderInfo,
   Question,
@@ -276,6 +279,18 @@ export const points: ResearchPoint[] = [
     created_at: '2026-11-25T21:14:00Z',
     updated_at: '2026-11-26T08:02:00Z',
     revision: 5,
+    assumptions: [
+      {
+        id: 'A0001',
+        text: 'Report the error as mean ± std over 3 seeds.',
+        category: 'default_param',
+        basis: { kind: 'paper', ref: 'doi:10.1016/j.ijfatigue.2024.108123', quote: 'All results are averaged over three seeds.' },
+        point_id: 'P0001',
+        job_id: 'J0002',
+        created_at: '2026-11-25T21:50:00Z',
+        recorded_by: 'explorer',
+      },
+    ],
   }),
   point({
     id: 'P0002',
@@ -524,6 +539,18 @@ export const jobs: Job[] = [
     has_report: false,
     created_at: '2026-11-26T21:00:00Z',
     updated_at: '2026-11-27T07:58:00Z',
+    created_by: { kind: 'user', id: 'web' },
+    delegation: { via: 'user' },
+    queued: false,
+    contract: {
+      version: 1,
+      acceptance_criteria: [
+        { id: 'report_written', description_key: 'jobs.criterion.report_written' },
+        { id: 'needs_input_asked', description_key: 'jobs.criterion.needs_input_asked' },
+        { id: 'within_budget', description_key: 'jobs.criterion.within_budget' },
+      ],
+    },
+    receipt: null,
   },
   {
     id: 'J0002',
@@ -533,6 +560,21 @@ export const jobs: Job[] = [
     progress: { round: 1, max_rounds: 1, phase: 'done', agents: [], points_added: 0, points_dropped: 1, spent: 3.4, budget: 20, open_questions: 0 },
     has_report: true,
     created_at: '2026-11-25T21:40:00Z',
+    created_by: { kind: 'system', id: 'auto_verify' },
+    delegation: { via: 'auto_verify' },
+    receipt: {
+      contract_version: 1,
+      state: 'completed',
+      passed: false,
+      status: 'ok',
+      checked_at: '2026-11-25T22:10:00Z',
+      criteria: [
+        { id: 'points_settled', status: 'passed', evidence: { points: ['P0001', 'P0005'] } },
+        { id: 'scores_have_evidence', status: 'failed', evidence: { missing: ['P0005:F'] } },
+        { id: 'needs_input_asked', status: 'passed', evidence: {} },
+        { id: 'within_budget', status: 'passed', evidence: { spent: 3.4, limit: 20 } },
+      ],
+    },
   },
   {
     // The workspace folder was unreachable when the server restarted (plan D5): resume or cancel.
@@ -945,4 +987,105 @@ export const rollbackChangedFiles: RollbackChangedFile[] = [
   { status: 'revert', path: 'points/P0006.md' },
   { status: 'restore', path: 'notes/ablation-plan.md' },
   { status: 'remove', path: 'papers/W0001/sections/method.tex' },
+];
+
+// -- privacy & permissions (plan §5.18, D1′) ----------------------------------------------------
+
+export const dataflow: DataFlowReport = {
+  workspace: WS_ID,
+  scope: 'project',
+  external_search: 'keywords_only',
+  local_models_only: false,
+  zdr_only: false,
+  telemetry: 'none',
+  crash_reports: false,
+  entries: [
+    {
+      feature: 'model.orchestrator',
+      group: 'models',
+      role: 'orchestrator',
+      endpoints: ['api.anthropic.com', 'api.deepseek.com'],
+      sends: ['project_text'],
+      when: 'when_you_chat',
+      status: 'active',
+      models: [
+        { ref: 'anthropic:claude-sonnet-4-5-20250929', provider: 'anthropic', position: 'primary', hosts: ['api.anthropic.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false, data_policy: { basis: 'vendor_policy', training_use: 'no', retention: '30 days', source_url: 'https://www.anthropic.com/legal/commercial-terms', checked_at: '2026-11-01' } },
+        { ref: 'deepseek:deepseek-reasoner-v3.2', provider: 'deepseek', position: 'fallback', hosts: ['api.deepseek.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false, data_policy: { basis: 'vendor_policy', training_use: 'unknown' } },
+      ],
+      detail: {},
+    },
+    {
+      feature: 'model.explorer',
+      group: 'models',
+      role: 'explorer',
+      endpoints: ['api.deepseek.com', 'dashscope.aliyuncs.com'],
+      sends: ['project_text'],
+      when: 'while_jobs_run',
+      status: 'active',
+      models: [
+        { ref: 'deepseek:deepseek-v3.2', provider: 'deepseek', position: 'primary', hosts: ['api.deepseek.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false },
+        { ref: 'qwen:qwen3-max-2025-09-23', provider: 'qwen', position: 'fallback', hosts: ['dashscope.aliyuncs.com'], locality: 'remote', configured: true, enabled: true, zero_data_retention: false, zdr: false },
+      ],
+      detail: {},
+    },
+    { feature: 'model.reviewer', group: 'models', role: 'reviewer', endpoints: [], sends: ['project_text'], when: 'while_jobs_run', status: 'off', reason: 'not_routed', models: [], detail: {} },
+    {
+      feature: 'model.embedder',
+      group: 'knowledge',
+      role: 'embedder',
+      endpoints: ['127.0.0.1'],
+      sends: ['knowledge_text'],
+      when: 'knowledge',
+      status: 'active',
+      models: [{ ref: 'ollama:bge-m3', provider: 'ollama', position: 'primary', hosts: ['127.0.0.1'], locality: 'this_machine', configured: true, enabled: true, zero_data_retention: false, zdr: true, data_policy: { basis: 'local_inference', training_use: 'no' } }],
+      detail: { local: true },
+    },
+    { feature: 'literature.search.openalex', group: 'literature', endpoints: ['api.openalex.org'], sends: ['keywords'], when: 'while_jobs_run', status: 'active', contact_email: true, models: [], detail: {} },
+    { feature: 'literature.semantic_search', group: 'literature', endpoints: ['api.openalex.org'], sends: ['abstract_text'], when: 'while_jobs_run', status: 'off', reason: 'needs_full', models: [], detail: {} },
+    { feature: 'venues.facts', group: 'venues', endpoints: ['api.crossref.org', 'doaj.org'], sends: ['venue_names'], when: 'during_verification', status: 'active', models: [], detail: {} },
+    { feature: 'telemetry.usage', group: 'telemetry', endpoints: [], sends: ['nothing'], when: 'never', status: 'off', reason: 'zero_telemetry', models: [], detail: {} },
+    { feature: 'telemetry.crash_reports', group: 'telemetry', endpoints: [], sends: ['nothing'], when: 'never', status: 'off', reason: 'crash_reports_off', models: [], detail: {} },
+  ],
+};
+
+export const crashReports: CrashReport[] = [
+  {
+    id: '3f9a0c1b2d4e',
+    created_at: '2026-11-27T08:12:00Z',
+    orange_version: '0.1.0',
+    python_version: '3.12.7',
+    os: 'Darwin 25.1',
+    machine: 'arm64',
+    exception_type: 'KeyError',
+    error_code: null,
+    causes: ['ValueError'],
+    where: { kind: 'job', job_kind: 'explore' },
+    frames: [
+      { module: 'orange_core.explore.pipelines', function: 'explore_pipeline', line: 812 },
+      { module: 'orange_core.points.service', function: 'record_scores', line: 455 },
+    ],
+  },
+];
+
+/** `tool_table` of the default policy for the chat role (orange_capabilities.permissions). */
+export const permissionTools: PermissionToolRow[] = [
+  { name: 'list_points', group: 'points', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'get_point', group: 'points', action: 'read', side_effects: false, requires_approval: false, resource: 'arg:point_id', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'add_point', group: 'points', action: 'edit', side_effects: true, requires_approval: false, resource: 'new', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'deny', bypass: 'allow' } },
+  { name: 'update_point', group: 'points', action: 'edit', side_effects: true, requires_approval: true, resource: 'arg:point_id', decision: 'ask', decisions: { default: 'ask', accept_edits: 'allow', read_only: 'deny', bypass: 'allow' } },
+  { name: 'request_verification', group: 'points', action: 'edit', side_effects: true, requires_approval: false, resource: 'arg:point_id', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'deny', bypass: 'allow' } },
+  { name: 'list_open_questions', group: 'questions', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'search_literature', group: 'literature', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'verify_reference', group: 'literature', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'get_work', group: 'literature', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'search_knowledge', group: 'knowledge', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'grep_knowledge', group: 'knowledge', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'list_venue_profiles', group: 'venues', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'get_venue_profile', group: 'venues', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'get_targets', group: 'venues', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'lookup_venue_rank', group: 'venues', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'get_direction', group: 'direction', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'list_jobs', group: 'jobs', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
+  { name: 'start_exploration', group: 'jobs', action: 'run', side_effects: true, requires_approval: true, resource: 'explore', decision: 'ask', decisions: { default: 'ask', accept_edits: 'ask', read_only: 'deny', bypass: 'allow' } },
+  { name: 'budget_summary', group: 'budget', action: 'read', side_effects: false, requires_approval: false, resource: '*', decision: 'allow', decisions: { default: 'allow', accept_edits: 'allow', read_only: 'allow', bypass: 'allow' } },
 ];

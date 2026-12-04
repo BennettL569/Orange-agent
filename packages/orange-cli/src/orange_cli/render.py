@@ -552,6 +552,29 @@ def point_detail(
         parts.append(Text(msg("cli.point.closest"), style="bold underline"))
         parts.append(closest)
 
+    assumptions = [a for a in _items(point.get("assumptions")) if isinstance(a, Mapping)]
+    if assumptions:  # non-blocking assumptions Orange made, each with its basis (plan §5.6)
+        parts.append(Text(""))
+        parts.append(Text(msg("cli.point.assumptions"), style="bold underline"))
+        for a in assumptions:
+            basis = _dict(a.get("basis"))
+            kind = s(basis.get("kind"))
+            line = Text(f"{s(a.get('id'))}  ", style="bold")
+            line.append(s(a.get("text")))
+            parts.append(line)
+            parts.append(
+                Text(
+                    "    "
+                    + msg(
+                        "cli.point.assumption_basis",
+                        kind=label(f"questions.basis.{kind}", kind),
+                        ref=s(basis.get("ref")),
+                        by=s(a.get("recorded_by")),
+                    ),
+                    style="dim",
+                )
+            )
+
     flags_obj = _dict(point.get("flags"))
     blocking = _items(flags_obj.get("open_blocking_questions"))
     if blocking:

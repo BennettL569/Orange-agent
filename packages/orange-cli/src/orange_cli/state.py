@@ -553,10 +553,27 @@ def cli_command(fn: F) -> F:
         except KeyboardInterrupt:
             state.note(msg("cli.interrupted"))
             raise typer.Exit(EXIT_INTERRUPTED) from None
+        except Exception as exc:  # unexpected: a local crash report if the user opted in, then re-raise
+            _record_crash(ctx, exc)
+            raise
         finally:
             state.close()
 
     return wrapper  # type: ignore[return-value]
+
+
+def _record_crash(ctx: typer.Context | None, exc: BaseException) -> None:
+    """``[telemetry] crash_reports`` of this computer's ``config.toml``: a scrubbed local report with
+    the command name only (:mod:`orange_core.privacy.crash`). Never raises."""
+    try:
+        from orange_core.config import load_app_config
+        from orange_core.privacy.crash import record_crash
+
+        enabled = bool(load_app_config().telemetry.crash_reports)
+        command = ctx.command_path.replace(" ", ".") if ctx is not None else None
+        record_crash(exc, enabled=enabled, kind="cli", command=command)
+    except Exception:  # pragma: no cover - the original error is what matters
+        return
 
 
 def apply_locale(state: AppState, lang: str | None) -> None:

@@ -29,6 +29,7 @@ with :class:`JobAlreadyRunning` (``job.already_running``).
 from __future__ import annotations
 
 import builtins
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,7 @@ from pydantic import Field
 from orange_core.errors import ConflictError, NotFoundError, OrangeError
 from orange_core.events import Actor, NewEvent
 from orange_core.explore import events as xev
+from orange_core.explore.acceptance import contract_for
 from orange_core.jobs import Control, JobInfo, JobKind, JobState
 
 if TYPE_CHECKING:
@@ -52,7 +54,31 @@ __all__ = [
     "JobView",
     "ReportNotFound",
     "allowed_transition",
+    "delegation_entry",
 ]
+
+#: ``delegation.via`` values (who delegated a job).
+DELEGATION_VIA: frozenset[str] = frozenset({"user", "chat", "auto_verify", "answer", "api"})
+
+
+def delegation_entry(actor: Actor, delegation: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The delegation ledger entry of a new job: ``via`` (given, else from the actor: a person →
+    ``user``, the chat agent → ``chat``, anything else → ``api``) plus the optional references."""
+    given = dict(delegation or {})
+    via = str(given.get("via") or "")
+    if via not in DELEGATION_VIA:
+        if actor.kind == "user":
+            via = "user"
+        elif actor.kind == "agent" and actor.id in ("chat", "orchestrator"):
+            via = "chat"
+        else:
+            via = "api"
+    out: dict[str, Any] = {"via": via}
+    for key in ("conversation_id", "question_id", "parent_job_id"):
+        value = given.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()[:200]
+    return out
 
 JOB_PREFIX = "J"
 
@@ -133,6 +159,14 @@ class JobView(JobInfo):
     report_path: str | None = None
     rounds_completed: int = 0
     revision: int = 0
+    contract: dict[str, Any] | None = None
+    """Acceptance criteria recorded at creation (``orange_core.explore.acceptance``)."""
+    receipt: dict[str, Any] | None = None
+    """Verification receipt recorded when the job ended."""
+    created_by: dict[str, Any] | None = None
+    """Actor of ``job.created`` (``{kind, id}``)."""
+    delegation: dict[str, Any] | None = None
+    """``{via, conversation_id?, question_id?, parent_job_id?}``: who delegated the job."""
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @property
@@ -182,6 +216,10 @@ def _view(record: xev.JobRecord) -> JobView:
         report_path=record.report_path,
         rounds_completed=record.rounds_completed,
         revision=record.revision,
+        contract=dict(record.contract) if record.contract else None,
+        receipt=dict(record.receipt) if record.receipt else None,
+        created_by=dict(record.created_by) if record.created_by else None,
+        delegation=dict(record.delegation) if record.delegation else None,
     )
 
 
@@ -217,14 +255,22 @@ class JobService:
         return _view(self._require(job_id))
 
     def list(
-        self, kind: JobKind | str | None = None, state: JobState | str | None = None
+        self,
+        kind: JobKind | str | None = None,
+        state: JobState | str | None = None,
+        *,
+        via: str | None = None,
     ) -> builtins.list[JobView]:
-        """Jobs, newest first, optionally filtered by kind and state."""
+        """Jobs, newest first, optionally filtered by kind, state and who delegated them (``via``:
+        ``user`` | ``chat`` | ``auto_verify`` | ``answer`` | ``api``; jobs created before the ledger
+        existed have none)."""
         out = []
         for record in builtins.list(self._state.jobs.values()):
             if kind is not None and record.kind != str(kind):
                 continue
             if state is not None and record.state != str(state):
+                continue
+            if via is not None and (record.delegation or {}).get("via") != via:
                 continue
             out.append(_view(record))
         out.sort(key=lambda j: j.id, reverse=True)
@@ -249,8 +295,14 @@ class JobService:
         *,
         actor: Actor,
         idem: str | None = None,
+        delegation: Mapping[str, Any] | None = None,
     ) -> JobView:
-        """Create a pending job (display id ``J0001``). Refuses a second active exploration."""
+        """Create a pending job (display id ``J0001``). Refuses a second active exploration.
+
+        The ``job.created`` event records the kind's acceptance criteria (``contract``) and the
+        delegation ledger entry (``delegation``: ``{via, conversation_id?, question_id?,
+        parent_job_id?}``; default ``via`` from the actor: ``user`` for a person, ``chat`` for the chat
+        agent, ``api`` otherwise)."""
         try:
             job_kind = JobKind(kind)
         except ValueError:
@@ -292,6 +344,8 @@ class JobService:
                         "kind": job_kind.value,
                         "params": dict(params or {}),
                         "workspace_id": self.ws.id,
+                        "contract": contract_for(job_kind),
+                        "delegation": delegation_entry(actor, delegation),
                     },
                     idem=idem,
                 )
@@ -405,6 +459,25 @@ class JobService:
                 )
             self.ws.commit(events)
         return self.get(job_id)
+
+    def record_receipt(self, job_id: str, receipt: Mapping[str, Any]) -> bool:
+        """Append the verification receipt of a finished job once (``job.receipt_recorded``, idempotency
+        key ``<job_id>:receipt``). Returns ``False`` when one was recorded already."""
+        idem = f"{job_id}:receipt"
+        with self.ws.transaction():
+            self._require(job_id)
+            if self.ws.events.get_by_idem(idem) is not None:
+                return False
+            self.ws.commit(
+                NewEvent(
+                    type=xev.JOB_RECEIPT_RECORDED,
+                    actor=Actor.system("server"),
+                    subject=job_id,
+                    data=dict(receipt),
+                    idem=idem,
+                )
+            )
+        return True
 
     def attach_workflow(self, job_id: str, workflow_id: str) -> None:
         """Record the DBOS workflow id running the job."""

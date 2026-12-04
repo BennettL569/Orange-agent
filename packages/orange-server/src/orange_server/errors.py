@@ -21,6 +21,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from orange_core.errors import OrangeError
+from orange_core.privacy.crash import record_crash
 from orange_core.secrets import redact
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
@@ -205,7 +206,31 @@ class InternalErrorMiddleware:
                 redact(f"{type(exc).__name__}: {exc}"),
                 exc_info=True,
             )
+            _record_crash(scope, exc)
             if started:
                 return
             response = error_response(500, "internal", "Internal server error", {})
             await response(scope, receive, send)
+
+
+def _record_crash(scope: Scope, exc: BaseException) -> None:
+    """A local, scrubbed crash report when the user turned ``[telemetry] crash_reports`` on (read at
+    crash time). Only the method and the route *template* are recorded, never the path or the query
+    (:mod:`orange_core.privacy.crash`). Never raises."""
+    try:
+        app = scope.get("app")
+        state = getattr(getattr(app, "state", None), "orange", None)
+        if state is None:
+            return
+        enabled = bool(state.app_config.telemetry.crash_reports)
+        route = getattr(scope.get("route"), "path", None)
+        record_crash(
+            exc,
+            enabled=enabled,
+            home=state.settings.home,
+            kind="server_request",
+            method=scope.get("method"),
+            route=route if isinstance(route, str) else None,
+        )
+    except Exception:  # pragma: no cover - crash reporting must never fail a response
+        log.debug("crash report skipped", exc_info=False)

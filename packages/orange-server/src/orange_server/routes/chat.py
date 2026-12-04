@@ -13,8 +13,11 @@
 * Provider quotas: the chat models share each provider's process-wide request limiter with the
   background jobs (``orange_runtime.limits``).
 * Tools: ``orange_capabilities.toolset(services)`` over the workspace's ``ExploreServices`` plus the
-  host-only ``start_job`` hook (``start_exploration`` asks for approval first). Without the
-  capabilities package the agent runs without tools.
+  host-only ``start_job`` hook, filtered and decided per call by the workspace's permission policy
+  (``[permissions]``: mode, allow / ask / deny rules; :mod:`orange_server.approvals`). A tool denied
+  for every resource is not offered; ``ask`` interrupts the run for the user's approval, or goes to
+  the approval reviewer first with ``approvals_reviewer = "auto_review"``. Without the capabilities
+  package the agent runs without tools.
 * Skills: ``orange_core.skills.skill_dirs(workspace)`` (project -> user -> builtin).
 * Briefing: ``ORANGE.md`` (or ``AGENTS.md``) and ``~/.orange/memory`` are appended to the instructions
   as quoted user notes (:func:`orange_core.briefing.project_briefing`), read on every run.
@@ -82,10 +85,10 @@ async def chat(request: Request, state: StateDep, ws: str) -> Response:
     locale = _locale(ow)
     if getattr(state.settings, "runtime_mode", "real") == "demo":
         return await demo_stream(request, locale)
-    conversation_id = await _thread_id(request)
+    conversation_id, user_request = await _run_input(request)
     end = state.workspaces.begin_chat(ow)
     try:
-        agent = await run_in_threadpool(_build_agent, state, ow, conversation_id)
+        agent = await run_in_threadpool(_build_agent, state, ow, conversation_id, user_request)
         from orange_runtime.agui import dispatch_agui
         from orange_runtime.conversations import SqliteConversationStore
 
@@ -123,17 +126,32 @@ class _EndsChat(Response):
             self._end()
 
 
-async def _thread_id(request: Request) -> str | None:
+async def _run_input(request: Request) -> tuple[str | None, str]:
     """The AG-UI ``threadId`` of the request body (``None`` when the body is not a run input; the
-    adapter then answers the request itself)."""
+    adapter then answers the request itself) and the text of the last user message (what the approval
+    reviewer checks a pending call against; data, never instructions)."""
     try:
         body = json.loads(await request.body() or b"{}")
     except ValueError:
-        return None
+        return None, ""
     if not isinstance(body, dict):
-        return None
+        return None, ""
     value = body.get("threadId") or body.get("thread_id")
-    return str(value)[:200] if isinstance(value, str) and value else None
+    thread = str(value)[:200] if isinstance(value, str) and value else None
+    return thread, _last_user_text(body.get("messages"))
+
+
+def _last_user_text(messages: Any) -> str:
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content[:4000]
+        if isinstance(content, list):
+            parts = [str(p.get("text")) for p in content if isinstance(p, dict) and p.get("text")]
+            return "\n".join(parts)[:4000]
+    return ""
 
 
 def _prompts(ow: Any) -> Any:
@@ -170,11 +188,13 @@ def _session_id(conversation_id: str | None) -> str | None:
     return None
 
 
-def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any:
+def _build_agent(state: Any, ow: Any, conversation_id: str | None = None, user_request: str = "") -> Any:
     from orange_core.budget import RequestMeter, clean_params
     from orange_core.models import resolve_role
     from orange_core.skills import skill_dirs
     from orange_runtime.chat import build_chat_agent
+
+    from orange_server.approvals import build_approval_reviewer, workspace_policy
 
     attribution = CallAttribution(role=CHAT_ROLE, workspace_id=ow.id, stage=CHAT_STAGE)
     config = ow.workspace.config
@@ -182,7 +202,8 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any
     model_ref = plan.require_primary()
     prompt = _prompts(ow).render(CHAT_PROMPT_ID)
     session_id = _session_id(conversation_id)
-    tools = _tools(state, ow, session_id)
+    policy = workspace_policy(state.app_config, config)
+    tools = _tools(state, ow, session_id, policy=policy)
     instructions, context = _chat_instructions(ow, session_id, base=prompt.text)
     meter = RequestMeter(
         ow.workspace,
@@ -215,6 +236,9 @@ def _build_agent(state: Any, ow: Any, conversation_id: str | None = None) -> Any
         model_factory=state.extras.get("chat_model_factory"),
         name="orange_chat",
         meter=meter,
+        approval_reviewer=build_approval_reviewer(
+            ow, policy, conversation_id=conversation_id, user_request=user_request
+        ),
     )
 
 
@@ -266,7 +290,7 @@ def _attachments_note(ow: Any, thread_id: str) -> str:
     )
 
 
-def _tools(state: Any, ow: Any, thread_id: str | None = None) -> list[Any]:
+def _tools(state: Any, ow: Any, thread_id: str | None = None, *, policy: Any = None) -> list[Any]:
     try:
         from orange_capabilities import ToolServices, toolset
     except ModuleNotFoundError as exc:
@@ -285,7 +309,9 @@ def _tools(state: Any, ow: Any, thread_id: str | None = None) -> list[Any]:
 
         from orange_server.jobs.runner import start_job as _start_job
 
-        return await _start_job(state, ow, kind, params, actor=Actor.agent(CHAT_ROLE))
+        # delegation ledger: started by the chat agent in this conversation
+        delegation = {"via": "chat", **({"conversation_id": thread_id} if thread_id else {})}
+        return await _start_job(state, ow, kind, params, actor=Actor.agent(CHAT_ROLE), delegation=delegation)
 
     overrides: dict[str, Any] = {"start_job": start_job}
     kb = getattr(services, "kb", None)
@@ -294,7 +320,7 @@ def _tools(state: Any, ow: Any, thread_id: str | None = None) -> list[Any]:
             overrides["kb"] = kb.with_session(thread_id)  # this conversation's attachments too
         except Exception as exc:
             log.warning("chat attachments unavailable for %s: %s", ow.id, redact(str(exc))[:200])
-    return toolset(ToolServices.wrap(services, **overrides))
+    return toolset(ToolServices.wrap(services, **overrides), policy=policy, role=CHAT_ROLE)
 
 
 # --- demo mode ----------------------------------------------------------------------------------------

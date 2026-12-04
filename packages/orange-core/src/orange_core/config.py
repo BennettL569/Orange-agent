@@ -42,9 +42,11 @@ from orange_core.runtime_api import ModelRef
 
 __all__ = [
     "BACKEND_ID_RE",
+    "PERMISSION_TOOL_RE",
     "SUPPORTED_SCHEMA_VERSION",
     "ApiConfig",
     "AppConfig",
+    "ApprovalsReviewer",
     "BudgetSection",
     "ComponentsSection",
     "ComputeBackendConfig",
@@ -56,15 +58,20 @@ __all__ = [
     "ExecutorsSection",
     "ExploreSection",
     "GitSection",
+    "JobsSection",
     "KbSection",
     "LiteratureSection",
     "LocaleSection",
     "MirrorsSection",
     "ModelsSection",
     "MveSection",
+    "PermissionMode",
+    "PermissionRule",
+    "PermissionsSection",
     "PointsSection",
     "PrivacySection",
     "ProjectConfig",
+    "ProjectPermissionsSection",
     "ProjectSection",
     "ProviderConfig",
     "ServerSection",
@@ -317,6 +324,71 @@ class PrivacySection(_Section):
 
     local_models_only: bool = False
     """Refuse every non-local model provider for this project (unpublished ideas)."""
+    zdr_only: bool = False
+    """Allow only zero-data-retention providers for this project: models on this computer or on your
+    own server (they count as ZDR), and providers you marked ``zero_data_retention`` (your account has
+    a zero-data-retention agreement). Both modes may be on; ``local_models_only`` is the stricter one."""
+
+
+#: ``PermissionRule.tool``: a tool name (``update_point``), a tool group (``group:points``) or ``*``.
+PERMISSION_TOOL_RE = re.compile(r"^(\*|[a-z][a-z0-9_]{0,63}|group:[a-z][a-z0-9_]{0,63})$")
+
+PermissionMode = Literal["default", "accept_edits", "read_only", "bypass"]
+ApprovalsReviewer = Literal["user", "auto_review"]
+
+
+class PermissionRule(_Section):
+    """One allow / ask / deny rule (``[[permissions.rules]]``; ``docs/dev/PRIVACY.md`` "Permissions").
+
+    Only the shape is checked here; the server rejects rules naming a tool or group that does not
+    exist, and a policy holding such a rule denies every tool with side effects (fail closed)."""
+
+    tool: str = Field(min_length=1, max_length=70)
+    """A tool name (``update_point``), a tool group (``group:points``) or ``*`` (every tool)."""
+    resource: str = Field("*", min_length=1, max_length=200)
+    """``fnmatch`` pattern over what the call acts on: a point id (``P0007``, ``P00*``), ``new`` for an
+    added point, ``explore`` for an exploration; ``*`` = anything."""
+    action: Literal["allow", "ask", "deny"]
+    """``allow`` runs the call, ``ask`` waits for your approval, ``deny`` refuses it. When several rules
+    match a call, deny beats ask and ask beats allow."""
+
+    @field_validator("tool")
+    @classmethod
+    def _tool_shape(cls, value: str) -> str:
+        value = value.strip()
+        if not PERMISSION_TOOL_RE.match(value):
+            raise ValueError("expected a tool name, 'group:<group>' or '*'")
+        return value
+
+
+class PermissionsSection(_Section):
+    """``[permissions]`` of the app config — what the chat agent may do without asking (plan D1′).
+
+    Agent roles keep their fixed tool sets whatever this says (a background role never gets a tool
+    that changes anything); these settings only narrow or widen approvals inside those limits."""
+
+    mode: PermissionMode = "default"
+    """``default``: the agent may change your project records (add points, queue verification) but asks
+    before editing a point's card and before starting work that spends money; ``accept_edits``: it also
+    edits cards without asking, and still asks before spending; ``read_only``: it may only read
+    (AgentScope's EXPLORE mode; renamed because "explore" already means Orange's exploration jobs);
+    ``bypass``: nothing is asked (budget limits and deny rules still hold)."""
+    rules: list[PermissionRule] = Field(default_factory=list)
+    """Allow / ask / deny rules; they apply before the mode's defaults."""
+    approvals_reviewer: ApprovalsReviewer = "user"
+    """Who answers approval requests: ``user`` (you, in the chat) or ``auto_review`` (a reviewer model
+    of the ``approval_reviewer`` role decides; when it cannot, the request comes back to you)."""
+
+
+class ProjectPermissionsSection(_Section):
+    """``[permissions]`` of a project: overrides the app's mode / reviewer; rules add to the app's."""
+
+    mode: PermissionMode | None = None
+    """This project's mode (see the app config); empty = the app's."""
+    rules: list[PermissionRule] = Field(default_factory=list)
+    """Rules of this project, applied together with the app's rules."""
+    approvals_reviewer: ApprovalsReviewer | None = None
+    """This project's approval reviewer; empty = the app's."""
 
 
 class GitSection(_Section):
@@ -370,6 +442,8 @@ class ProjectConfig(_Section):
     """Knowledge-base settings of this project (override the app's)."""
     privacy: PrivacySection = Field(default_factory=PrivacySection)
     """Privacy restrictions for this project."""
+    permissions: ProjectPermissionsSection = Field(default_factory=ProjectPermissionsSection)
+    """What the chat agent may do without asking in this project (adds to the app's rules)."""
     git: GitSection = Field(default_factory=GitSection)
     """Automatic git snapshots."""
     executors: ExecutorsSection = Field(default_factory=ExecutorsSection)
@@ -398,6 +472,11 @@ class ProviderConfig(_Section):
     """Disabled providers are never routed to."""
     preset: str | None = None
     """Built-in preset this provider was created from (``content/catalog``), if any."""
+    zero_data_retention: bool = False
+    """Set by the user: "I have a zero-data-retention agreement / ZDR is enabled for this provider
+    account" (vendors grant ZDR per account, e.g. on request for enterprise API keys). Orange cannot
+    verify it and the built-in presets make no ZDR claims; only with this flag does ``[privacy]
+    zdr_only`` accept a cloud provider (local ones always count)."""
     self_hosted: bool = False
     """Set by the user: "I run this model server myself" (a vLLM / Ollama / LM Studio server in the
     lab or on a cloud machine I control). Only then does ``[privacy] local_models_only`` accept a
@@ -553,7 +632,11 @@ class TelemetrySection(_Section):
     """``[telemetry]`` (plan §5.18: zero telemetry by default)."""
 
     crash_reports: bool = False
-    """Opt-in crash reports (never include prompts, points, papers, literature or paths)."""
+    """Keep crash reports on this computer (``~/.orange/crash-reports/``), off by default. A report
+    holds only the error type, Orange's error code, the code location (module, function, line) and
+    the versions — never prompts, research points, papers, literature, file paths or error messages.
+    Nothing is sent anywhere: attach a report to a bug report yourself if you want
+    (``orange crash-reports``, ``orange_core.privacy.crash``)."""
 
 
 #: Characters a mirror URL may contain (no spaces, quotes or backslashes: the URL ends up in TOML files,
@@ -623,6 +706,14 @@ class ComponentsSection(_Section):
     """Seconds an unused component process (local model, MinerU, GROBID container) stays loaded."""
 
 
+class JobsSection(_Section):
+    """``[jobs]`` — the machine-wide capacity controller (plan §5.5, DeerFlow's capacity controller)."""
+
+    max_running: int = Field(4, ge=1, le=64)
+    """Background jobs that may execute at the same time on this computer, across all projects; a job
+    waiting for your answer, paused or orphaned does not count. Further jobs wait in the queue."""
+
+
 class AppConfig(_Section):
     """``~/.orange/config.toml`` — machine-wide defaults."""
 
@@ -648,6 +739,10 @@ class AppConfig(_Section):
     """Knowledge-base defaults (embedding vector size, automatic re-indexing)."""
     components: ComponentsSection = Field(default_factory=ComponentsSection)
     """Use of the installed optional components (tier-1 PDF parser, GROBID, local models)."""
+    permissions: PermissionsSection = Field(default_factory=PermissionsSection)
+    """What the chat agent may do without asking (mode, allow / ask / deny rules, approval reviewer)."""
+    jobs: JobsSection = Field(default_factory=JobsSection)
+    """Background jobs on this computer (how many may run at the same time)."""
 
 
 # ============================================================================================

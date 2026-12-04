@@ -12,7 +12,9 @@ from orange_core.errors import OrangeError, PermissionDenied, ValidationFailed
 __all__ = [
     "CapabilityUnavailable",
     "ReferenceNotVerified",
+    "ToolDeniedByPolicy",
     "ToolNotPermitted",
+    "UnknownPermissionTarget",
     "UnknownRole",
     "UnknownTool",
 ]
@@ -47,3 +49,16 @@ class ReferenceNotVerified(ValidationFailed):
     """A cited work could not be verified against the literature services (``details.key``, ``details.issues``)."""
 
     code = "capability.reference_not_verified"
+
+
+class ToolDeniedByPolicy(ToolNotPermitted):
+    """The permission settings (``[permissions]``) deny this call (``details.tool``, ``details.resource``,
+    ``details.reason = "policy"``)."""
+
+    code = "capability.denied_by_policy"
+
+
+class UnknownPermissionTarget(ValidationFailed):
+    """A permission rule names a tool or tool group that does not exist (``details.tools``)."""
+
+    code = "permissions.unknown_tool"

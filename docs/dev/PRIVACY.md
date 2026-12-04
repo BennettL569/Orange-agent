@@ -1,0 +1,120 @@
+# Privacy, egress and permissions
+
+Plan references: §5.18 (privacy: zero telemetry, data-flow panel, CI egress assertion, crash reports
+off by default, local-only and ZDR-only modes), §5.17 (security baseline, `ARCHITECTURE.md` §9),
+§5.6 (non-blocking assumptions with a basis), D1′ (permission modes, approval reviewer; ported ideas in
+`docs/porting/README.md`).
+
+Defaults that must not be weakened: `[literature] external_search = "keywords_only"`, zero telemetry
+(`[telemetry]` has no usage statistics at all; crash reports are off and local), the server on
+127.0.0.1, and every permission decision failing closed.
+
+## 1. Data-flow registry (`orange_core/privacy/dataflow.py`)
+
+`data_flow(app, project)` lists every feature that can contact something outside this computer, built
+from the same settings the features read (routing, providers, `[literature]`, venue sources, component
+download sources, compute servers), so the report cannot drift from the code:
+
+| Group | Entries |
+|---|---|
+| `models` / `knowledge` | one per role: the primary model, fallbacks or the judge panel, each with hosts, `locality` (`this_machine` / `own_server` / `remote`), the preset's `data_policy`, `zero_data_retention` / `zdr`, and `refused_by` when a project privacy mode refuses it |
+| `literature` | one per search service, semantic search, the literature watch, citation neighbours, reference checks, retraction checks — with what is sent (`keywords`, `search_text`, `identifiers`, …) under the current `external_search` mode and whether the contact e-mail goes in the User-Agent |
+| `venues` | venue facts; the CCF / DOAJ list downloads (on request only) |
+| `components`, `connections`, `compute` | installs, connection tests and SSH checks: only when the user starts them |
+| `telemetry` | usage statistics: never; crash reports: kept locally (§4) |
+
+Each entry has `status` `active` / `off` / `refused` and a stable `reason` key; labels come from the
+`privacy` locale catalog. Surfaces: `GET /api/privacy/dataflow?workspace=`, `orange privacy dataflow`,
+web Settings → Privacy.
+
+`egress_allowlist(app, project)` derives the hosts Orange may contact from the same registry: the
+enabled providers' hosts (not loopback), the enabled literature services unless `external_search =
+"off"` (plus `doi.org`), and with `include_on_request` the hosts only an explicit action contacts.
+
+## 2. Egress assertion (CI)
+
+`orange_core/testing_egress.py` — `EgressGuard` patches Python's socket layer (`connect`,
+`connect_ex`, `sendto`, `create_connection`, `getaddrinfo` and friends). Loopback and unix sockets
+pass; every other destination is recorded with the calling modules and refused with `EgressBlocked`
+(an `OSError`), so nothing leaves the machine while it is installed. The root `conftest.py` registers
+an `egress_guard` fixture for single tests.
+
+`packages/orange-server/tests/privacy/test_egress.py` is the CI gate (`docs/dev/CI.md` §1): it runs
+`egress_flow.py` in a fresh interpreter with a temporary `ORANGE_HOME`, the demo runtime and no proxy
+variables; the guard is installed before any import, the real server app starts with jobs (DBOS), and
+the flow covers an exploration, a verification, knowledge-base indexing and search, the doctor, the
+data-flow report and the chat. It fails when anything tried a host outside the allow-list, and checks
+that the flow really ran. Limits: Python sockets only. Native code (LanceDB's Rust core) is covered by
+`packages/orange-core/tests/kb/test_telemetry.py`; optional components run in an OS sandbox without
+network (`docs/dev/COMPONENTS.md`).
+
+## 3. Project privacy modes and zero data retention
+
+`[privacy]` in `orange.toml`:
+
+* `local_models_only = true` — only providers on this computer or on a server the user marked as their
+  own (`PUT /providers/{id}/self_hosted`) are routed;
+* `zdr_only = true` — only local providers and providers the user marked `zero_data_retention`
+  (`PUT /providers/{id}/zero_data_retention`, `orange provider zdr <id> [--off]`). This is the user's
+  statement about their account; Orange cannot verify it and says so wherever it is shown.
+
+Routing applies both modes to primaries, fallbacks and panels (`orange_core.models.routing.privacy_violation`):
+a refused fallback is skipped with a warning, a role with no allowed model fails with
+`models.privacy_mode` / `models.zdr_only` — never silently another model. The
+data-flow report lists refused models instead of hiding them. The web settings preview, before
+saving, which roles a mode would leave without a model (computed from the data-flow report) and ask
+for confirmation.
+
+## 4. Crash reports (`orange_core/privacy/crash.py`)
+
+Off by default (`[telemetry] crash_reports`). When on, an unhandled server error, an internal job
+failure or an unexpected CLI error writes one JSON file to `~/.orange/crash-reports/` (0700 / 0600, at
+most `MAX_REPORTS`, oldest removed). A report holds types and code locations only: versions, the
+exception's class and Orange error code, the class names of chained causes, where (route *template*,
+job kind or command name) and frames `{module, function, line}`. Never messages, arguments, locals,
+request bodies, environment, user or host names or paths. Orange has no endpoint to send them to: the
+user may attach one to a bug report themselves (`orange privacy crash-reports list|show|clear`,
+`GET/DELETE /api/crash-reports`, web Settings → Privacy).
+
+## 5. Permissions of the chat agent
+
+`[permissions]` (app config) and its project override (`orange_capabilities/permissions.py`, a
+reference rebuild of AgentScope's permission modes, Codex CLI's approval policies and OpenCode's
+allow / ask / deny rules):
+
+* every tool has an action class — `read`, `edit` (changes the project's own records) or `run` (starts
+  work that spends money) — and a resource (a point id, `new`, `explore`, `*`);
+* modes: `default` (edit allowed unless the tool requires approval, run asks), `accept_edits` (edit
+  allowed, run asks), `read_only` (every side-effect tool denied; AgentScope's EXPLORE, renamed because
+  "explore" is Orange's job kind), `bypass` (nothing asked; budget limits and deny rules still hold);
+* rules `{tool, resource, action}` — tool is a name, `group:<group>` or `*`, resource an `fnmatch`
+  pattern — apply before the mode; deny beats ask beats allow. App rules and project rules both apply;
+  the project overrides mode and reviewer;
+* **fail closed**: role limits come first and are never widened (a background role never gets a tool
+  that changes anything); an unknown tool is denied; a rule naming an unknown tool or group makes the
+  whole policy invalid and every side-effect tool is denied until it is fixed (`problems` in
+  `GET /api/permissions`); the server refuses such a rule on PATCH (`permissions.unknown_tool`).
+
+Enforcement: `toolset_for_role(..., policy=)` leaves out denied tools and wraps every call with a per-call
+decision (`ToolSpec.approval`); `ask` raises pydantic-ai's `ApprovalRequired` unless the call was
+approved (`orange_runtime/tools.py`), so the chat shows an approval card. Background jobs never ask:
+they keep their fixed tool sets and the inbox (`ask_user` → question, `DBOS.recv`).
+
+**Approval reviewer.** With `approvals_reviewer = "auto_review"` each approval request goes first to a
+model of the `approval_reviewer` role (prompt `approval_reviewer.review`) through the metered runtime;
+every verdict is appended as `approval.reviewed`. It fails closed: role not routed, refused by a privacy
+mode, budget exhausted, timeout or invalid output → the request comes to the user. A call never runs
+without an approval.
+
+Surfaces: `orange permissions show|mode|reviewer|rule add|rule remove`, `GET /api/permissions`, web
+Settings → Agent permissions.
+
+## 6. Assumptions with a basis (plan §5.6)
+
+An explorer may fill a gap of a research card with an assumption instead of a question, but only with a
+basis that is checked in code, failing closed (`orange_core/explore/pipelines.py`, `_basis_checked`):
+`paper` must be one of the papers the call was given, `config` an existing `orange.toml` key,
+`user_note` a source of the project briefing, `prior_answer` an answered question of the inbox. A
+blocked category, `ask_policy = "strict"` or a failed basis turns it into a question (blocking or not by
+the code rule). Recorded assumptions are listed on the point (`GET …/points/{pid}` → `assumptions`,
+`orange point show`, the web point page) and in the inbox counts.

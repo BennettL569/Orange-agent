@@ -1296,6 +1296,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/{provider_id}/zero_data_retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Provider Zero Data Retention
+         * @description Set or clear "my account with this provider has a zero-data-retention agreement" (404 for a
+         *     provider that is not configured). ``[privacy] zdr_only`` then accepts it (plan §5.18).
+         */
+        put: operations["set_provider_zero_data_retention_api_providers__provider_id__zero_data_retention_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{provider_id}/self_hosted": {
         parameters: {
             query?: never;
@@ -1392,6 +1413,94 @@ export interface paths {
          * @description One lightweight request to the API with the stored settings (10 s timeout).
          */
         post: operations["test_api_api_apis__api_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/privacy/dataflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dataflow
+         * @description Every feature that can contact something outside this computer: hosts, what is sent, when, and
+         *     whether it is active, off (with the reason) or refused by a project privacy mode.
+         */
+        get: operations["get_dataflow_api_privacy_dataflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/crash-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Crash Reports
+         * @description Local crash reports, newest first, and whether recording is on.
+         */
+        get: operations["get_crash_reports_api_crash_reports_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Crash Reports
+         * @description Delete every local crash report.
+         */
+        delete: operations["delete_crash_reports_api_crash_reports_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/crash-reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Crash Report
+         * @description One report (404 ``privacy.crash_report_not_found``).
+         */
+        get: operations["get_crash_report_api_crash_reports__report_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Permissions
+         * @description What the chat agent may do without asking: the app settings, the project's overrides, the
+         *     effective policy, problems (rules naming unknown tools: side-effect tools are then denied) and
+         *     every tool with its decision under each mode. Edits go through ``PATCH /config`` and
+         *     ``PATCH /workspaces/{ws}/config`` (key ``permissions``).
+         */
+        get: operations["get_permissions_api_permissions_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1818,7 +1927,7 @@ export interface paths {
         };
         /**
          * List Jobs
-         * @description Jobs of the workspace, newest first (optional ``kind`` / ``state`` filters).
+         * @description Jobs of the workspace, newest first (optional ``kind`` / ``state`` / ``via`` filters).
          */
         get: operations["list_jobs_api_workspaces__ws__jobs_get"];
         put?: never;
@@ -2890,6 +2999,14 @@ export interface components {
             models?: {
                 [key: string]: string | string[];
             } | null;
+        };
+        /** ZeroRetentionRequest */
+        ZeroRetentionRequest: {
+            /**
+             * Zero Data Retention
+             * @description My account with this provider has a zero-data-retention agreement: zdr_only accepts it
+             */
+            zero_data_retention: boolean;
         };
     };
     responses: never;
@@ -5669,6 +5786,43 @@ export interface operations {
             };
         };
     };
+    set_provider_zero_data_retention_api_providers__provider_id__zero_data_retention_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ZeroRetentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_provider_self_hosted_api_providers__provider_id__self_hosted_put: {
         parameters: {
             query?: never;
@@ -5832,6 +5986,152 @@ export interface operations {
             path: {
                 api_id: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataflow_api_privacy_dataflow_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id: include the project's settings */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_crash_reports_api_crash_reports_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    delete_crash_reports_api_crash_reports_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_crash_report_api_crash_reports__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Report id (12 hex characters) */
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_permissions_api_permissions_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id: include the project's overrides */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -6791,6 +7091,8 @@ export interface operations {
             query?: {
                 kind?: string | null;
                 state?: string | null;
+                /** @description Who delegated the job (delegation ledger) */
+                via?: ("user" | "chat" | "auto_verify" | "answer" | "api") | null;
             };
             header?: never;
             path: {

@@ -167,4 +167,6 @@ async def _reverify_point(state: Any, ow: Any, question: Any) -> None:
         return
     from orange_server.jobs.runner import start_job
 
-    await start_job(state, ow, "verify", {"point_ids": [pid]})
+    await start_job(
+        state, ow, "verify", {"point_ids": [pid]}, delegation={"via": "answer", "question_id": question.id}
+    )

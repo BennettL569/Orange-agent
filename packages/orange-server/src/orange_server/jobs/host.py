@@ -12,7 +12,8 @@ The host keeps only in-process, non-durable things:
 * per-job locks serialising job-state bookkeeping between workflows and control requests;
 * answer delivery (``DBOS.send`` to every waiting workflow) and the workspace event subscriptions
   that trigger it for ``question.answered`` events;
-* keep-awake helpers and orphan-decision signals.
+* keep-awake helpers and orphan-decision signals;
+* the machine-wide capacity controller (``[jobs] max_running``, :mod:`.capacity`).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from orange_core.explore.jobs import TERMINAL_STATES as _CORE_TERMINAL_STATES
 from orange_core.jobs import Answer
 from orange_core.secrets import redact
 
+from orange_server.jobs.capacity import CapacityController
 from orange_server.jobs.context import answer_message, answer_topic
 from orange_server.jobs.errors import JobsUnavailable
 from orange_server.jobs.keep_awake import KeepAwake
@@ -107,6 +109,7 @@ class JobHost:
         self.starting: set[tuple[str, str]] = set()
         self.reconciled: set[str] = set()
         self.background: set[asyncio.Task[Any]] = set()
+        self.capacity = CapacityController(lambda: self.state.app_config.jobs.max_running)
         from orange_server.jobs.auto_verify import AutoVerifier
 
         self.auto_verifier = AutoVerifier(self)

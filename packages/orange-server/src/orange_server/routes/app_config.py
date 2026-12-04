@@ -29,6 +29,7 @@ from orange_core.config import AppConfig, patch_config
 from orange_core.errors import ValidationFailed
 from pydantic import BaseModel
 
+from orange_server.approvals import check_permission_patch
 from orange_server.routes import StateDep
 
 __all__ = ["ReadOnlyConfigKey", "SecretNotAllowed", "UnknownConfigKey", "app_config_json", "router"]
@@ -156,5 +157,10 @@ def patch_app_config(state: StateDep, patch: Annotated[dict[str, Any], Body()]) 
         )
     _check_patch(patch)
     _check_known(AppConfig, patch)
-    updated = state.edit_app_config(lambda current: patch_config(current, patch))
+    def edit(current: AppConfig) -> AppConfig:
+        updated = patch_config(current, patch)
+        check_permission_patch(patch, updated)  # 422 permissions.unknown_tool
+        return updated
+
+    updated = state.edit_app_config(edit)
     return app_config_json(updated)

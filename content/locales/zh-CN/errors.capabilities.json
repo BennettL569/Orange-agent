@@ -3,5 +3,7 @@
   "errors.capability.unknown_role": "这个智能体角色没有配置工具权限。",
   "errors.capability.unknown_tool": "没有这个工具。",
   "errors.capability.reference_not_verified": "引用的文献未能通过核验。只能引用已核验的文献。",
-  "errors.capability.not_permitted": "这个智能体角色无权使用该工具。"
+  "errors.capability.not_permitted": "这个智能体角色无权使用该工具。",
+  "errors.capability.denied_by_policy": "权限设置不允许此操作。",
+  "errors.permissions.unknown_tool": "某条权限规则指定的工具或工具组不存在。"
 }

@@ -124,6 +124,10 @@ def point_detail(ow: OpenWorkspace, point: ResearchPoint) -> dict[str, Any]:
         if summary.best_target
         else None
     )
+    # non-blocking assumptions Orange recorded for this point, each with its basis (plan §5.6)
+    data["assumptions"] = [
+        a.model_dump(mode="json") for a in ow.questions.list_assumptions(point_id=point.id)
+    ]
     return data
 
 

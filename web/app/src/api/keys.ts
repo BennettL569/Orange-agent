@@ -41,4 +41,9 @@ export const qk = {
   providers: () => ['providers'] as const,
   apis: () => ['apis'] as const,
   compute: (ws?: WorkspaceId) => ['compute', ws ?? 'app'] as const,
+  /** Data-flow report (depends on the app config, the providers and the project's privacy modes). */
+  dataflow: (ws?: WorkspaceId) => ['dataflow', ws ?? 'app'] as const,
+  crashReports: () => ['crash-reports'] as const,
+  crashReport: (id: string) => ['crash-reports', id] as const,
+  permissions: (ws?: WorkspaceId) => ['permissions', ws ?? 'app'] as const,
 };

@@ -25,6 +25,7 @@ __all__ = [
     "PanelTooSmall",
     "PanelUnset",
     "PresetUnknown",
+    "PrivacyModeViolation",
     "ProviderBaseUrlInvalid",
     "ProviderBaseUrlMissing",
     "ProviderDisabled",
@@ -38,6 +39,7 @@ __all__ = [
     "RoleWithoutModel",
     "RoutingError",
     "SelfHostedInvalid",
+    "ZdrOnlyViolation",
 ]
 
 
@@ -118,7 +120,21 @@ class FamilyUnknown(RoutingError):
     code = "models.family_unknown"
 
 
-class LocalOnlyViolation(RoutingError):
+class PrivacyModeViolation(RoutingError):
+    """A project privacy mode (``[privacy]``, plan §5.18) refuses the provider a role is routed to.
+    Base of :class:`LocalOnlyViolation` and :class:`ZdrOnlyViolation`; catch it to handle both."""
+
+    code = "models.privacy_mode"
+
+
+class ZdrOnlyViolation(PrivacyModeViolation):
+    """The project allows only zero-data-retention providers (``[privacy] zdr_only``): local ones, or
+    providers the user marked ``zero_data_retention``."""
+
+    code = "models.zdr_only"
+
+
+class LocalOnlyViolation(PrivacyModeViolation):
     """The project allows only local models (``[privacy] local_models_only``)."""
 
     code = "models.local_only"

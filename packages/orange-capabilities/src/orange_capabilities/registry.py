@@ -34,12 +34,12 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 
 from orange_core.models.roles import base_role
 from orange_core.runtime_api import ToolSpec
 
-from orange_capabilities.errors import ToolNotPermitted, UnknownRole, UnknownTool
+from orange_capabilities.errors import ToolDeniedByPolicy, ToolNotPermitted, UnknownRole, UnknownTool
 from orange_capabilities.tools import budget as budget_tools
 from orange_capabilities.tools import jobs as job_tools
 from orange_capabilities.tools import knowledge as knowledge_tools
@@ -57,6 +57,7 @@ __all__ = [
     "TOOLS",
     "TOOLS_BY_NAME",
     "WRITE_ROLES",
+    "PolicyLike",
     "ToolInfo",
     "restrict_to_role",
     "role_may_use",
@@ -83,17 +84,52 @@ class ToolInfo:
     requires_approval: bool = False
     needs: tuple[str, ...] = ()
     """Services attributes that must be present (not ``None``) for the tool to be offered."""
+    action: str = "read"
+    """Permission class (``orange_capabilities.permissions``): ``read`` (no side effects), ``edit``
+    (changes the project's own records) or ``run`` (starts work that spends money)."""
+    resource: str = "*"
+    """What a call acts on, for allow / ask / deny rules: ``arg:<name>`` = the value of that argument
+    (a point id such as ``P0007``), otherwise this constant (``new``, ``explore``, ``*``)."""
 
-    def spec(self, services: Any) -> ToolSpec:
-        """The tool bound to ``services``; its function refuses roles that may not use it."""
+    def resource_of(self, args: Mapping[str, Any]) -> str:
+        """The resource of one call with arguments ``args`` (``*`` when the argument is missing)."""
+        if self.resource.startswith("arg:"):
+            value = args.get(self.resource[4:])
+            text = str(value).strip() if value is not None else ""
+            return text or "*"
+        return self.resource
+
+    def spec(self, services: Any, *, policy: PolicyLike | None = None) -> ToolSpec:
+        """The tool bound to ``services``; its function refuses roles that may not use it and, with a
+        ``policy``, calls the policy denies (decided per call with the real arguments). A policy
+        that may ask for some calls sets ``ToolSpec.approval`` to decide that per call."""
+        approval = None
+        if policy is not None and self.name in policy.may_ask():
+            approval = functools.partial(_needs_approval, policy, self)
         return ToolSpec(
             name=self.name,
             description=self.description,
-            func=_role_guarded(self),
+            func=_role_guarded(self, policy),
             side_effects=self.side_effects,
-            requires_approval=self.requires_approval,
+            # with a policy, the policy alone decides when to ask (per call, through ``approval``)
+            requires_approval=self.requires_approval if policy is None else False,
+            approval=approval,
             services=services,
         )
+
+
+class PolicyLike(Protocol):
+    """What the registry needs of :class:`orange_capabilities.permissions.PermissionPolicy`."""
+
+    def decide(self, tool: str, resource: str = "*", *, role: str | None = None) -> str: ...
+
+    def static_decision(self, tool: str, *, role: str | None = None) -> str: ...
+
+    def may_ask(self) -> frozenset[str]: ...
+
+
+def _needs_approval(policy: PolicyLike, info: ToolInfo, args: Mapping[str, Any]) -> bool:
+    return policy.decide(info.name, info.resource_of(args)) == "ask"
 
 
 TOOLS: tuple[ToolInfo, ...] = (
@@ -113,6 +149,7 @@ TOOLS: tuple[ToolInfo, ...] = (
         "Read the full card of one research point: problem, hypothesis, method, verification plan, "
         "closest work, scores with evidence, venue fit, conclusion, open questions and its revision.",
         needs=("points",),
+        resource="arg:point_id",
     ),
     ToolInfo(
         "add_point",
@@ -122,6 +159,8 @@ TOOLS: tuple[ToolInfo, ...] = (
         "(it is recorded as the user's point). Do not use it for ideas you came up with.",
         side_effects=True,
         needs=("points",),
+        action="edit",
+        resource="new",
     ),
     ToolInfo(
         "update_point",
@@ -134,6 +173,8 @@ TOOLS: tuple[ToolInfo, ...] = (
         side_effects=True,
         requires_approval=True,
         needs=("points",),
+        action="edit",
+        resource="arg:point_id",
     ),
     ToolInfo(
         "request_verification",
@@ -143,6 +184,8 @@ TOOLS: tuple[ToolInfo, ...] = (
         "the next exploration or verification job runs it.",
         side_effects=True,
         needs=("points",),
+        action="edit",
+        resource="arg:point_id",
     ),
     # --- questions ----------------------------------------------------------------------------------
     ToolInfo(
@@ -249,6 +292,8 @@ TOOLS: tuple[ToolInfo, ...] = (
         side_effects=True,
         requires_approval=True,
         needs=("workspace", "start_job"),
+        action="run",
+        resource="explore",
     ),
     # --- budget ------------------------------------------------------------------------------------------
     ToolInfo(
@@ -304,6 +349,7 @@ ROLE_TOOLSETS: Mapping[str, frozenset[str]] = MappingProxyType(
         "latex_fixer": frozenset(),
         "methods_reviewer": frozenset(),
         "citation_reviewer": frozenset(),
+        "approval_reviewer": frozenset(),
         "embedder": frozenset(),
         "reranker": frozenset(),
     }
@@ -320,12 +366,16 @@ def toolset(
     read_only: bool = False,
     names: Iterable[str] | None = None,
     available_only: bool = True,
+    policy: PolicyLike | None = None,
+    role: str | None = None,
 ) -> list[ToolSpec]:
     """``ToolSpec``\\ s over ``services`` (a :class:`~orange_capabilities.services.CapabilityServices`).
 
     ``read_only`` drops tools with side effects; ``names`` restricts the set (unknown names raise
     :class:`UnknownTool`); with ``available_only`` (default) tools whose services are missing are
-    left out instead of failing at call time.
+    left out instead of failing at call time. With a permission ``policy`` (``permissions.py``) a tool
+    the policy denies for every resource (for ``role`` when given) is left out, and every offered
+    tool is decided again per call.
     """
     wanted: set[str] | None = None
     if names is not None:
@@ -341,7 +391,9 @@ def toolset(
             continue
         if available_only and not _available(info, services):
             continue
-        specs.append(info.spec(services))
+        if policy is not None and policy.static_decision(info.name, role=role) == "deny":
+            continue
+        specs.append(info.spec(services, policy=policy))
     return specs
 
 
@@ -355,10 +407,13 @@ def tools_for_role(role: str) -> frozenset[str]:
     return names
 
 
-def toolset_for_role(services: Any, role: str) -> list[ToolSpec]:
-    """:func:`toolset` restricted to what ``role`` may use (read-only unless it is a write role)."""
+def toolset_for_role(services: Any, role: str, *, policy: PolicyLike | None = None) -> list[ToolSpec]:
+    """:func:`toolset` restricted to what ``role`` may use (read-only unless it is a write role) and,
+    with a permission ``policy``, to what the policy does not deny."""
     names = tools_for_role(role)
-    return toolset(services, names=names, read_only=base_role(role) not in WRITE_ROLES)
+    return toolset(
+        services, names=names, read_only=base_role(role) not in WRITE_ROLES, policy=policy, role=role
+    )
 
 
 def role_may_use(role: str, tool: str) -> bool:
@@ -375,13 +430,16 @@ def role_may_use(role: str, tool: str) -> bool:
     return tool in allowed and (not info.side_effects or base_role(role) in WRITE_ROLES)
 
 
-def _role_guarded(info: ToolInfo) -> Callable[..., Any]:
-    """``info.func`` with a call-time permission check on ``ctx.attribution.role``. ``functools.wraps``
-    keeps the signature, annotations and docstring (``inspect.signature`` follows ``__wrapped__``), so
-    the schema the model sees is unchanged; sync stays sync and async stays async."""
+def _role_guarded(info: ToolInfo, policy: PolicyLike | None = None) -> Callable[..., Any]:
+    """``info.func`` with a call-time permission check on ``ctx.attribution.role`` and, with a
+    ``policy``, on the policy's decision for this call's resource (``deny`` → refused with
+    ``details.reason = "policy"``; the tool never runs). ``functools.wraps`` keeps the signature,
+    annotations and docstring (``inspect.signature`` follows ``__wrapped__``), so the schema the model
+    sees is unchanged; sync stays sync and async stays async."""
     func, name = info.func, info.name
+    signature = inspect.signature(func)
 
-    def check(ctx: Any) -> None:
+    def check(ctx: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         role = str(getattr(getattr(ctx, "attribution", None), "role", None) or "")
         if not role_may_use(role, name):
             log.warning("role %r may not use tool %s; the call was refused", role, name)
@@ -389,19 +447,32 @@ def _role_guarded(info: ToolInfo) -> Callable[..., Any]:
                 f"the agent role {role!r} may not use the tool {name!r}",
                 details={"role": role, "tool": name},
             )
+        if policy is None:
+            return
+        try:
+            bound: Mapping[str, Any] = signature.bind_partial(ctx, *args, **kwargs).arguments
+        except TypeError:
+            bound = kwargs
+        resource = info.resource_of(bound)
+        if policy.decide(name, resource, role=role) == "deny":
+            log.warning("the permission policy denies tool %s on %s; the call was refused", name, resource)
+            raise ToolDeniedByPolicy(
+                f"the permission settings do not allow the tool {name!r} on {resource!r}",
+                details={"role": role, "tool": name, "resource": resource, "reason": "policy"},
+            )
 
     if inspect.iscoroutinefunction(func):
 
         @functools.wraps(func)
         async def guarded_async(ctx: Any, *args: Any, **kwargs: Any) -> Any:
-            check(ctx)
+            check(ctx, args, kwargs)
             return await func(ctx, *args, **kwargs)
 
         return guarded_async
 
     @functools.wraps(func)
     def guarded(ctx: Any, *args: Any, **kwargs: Any) -> Any:
-        check(ctx)
+        check(ctx, args, kwargs)
         return func(ctx, *args, **kwargs)
 
     return guarded

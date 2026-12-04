@@ -964,6 +964,33 @@ class OrangeClient:
             "PUT", f"/providers/{_seg(provider_id)}/self_hosted", json_body={"self_hosted": self_hosted}
         )
 
+    # --- privacy (plan §5.18) ---------------------------------------------------------------------
+    def get_permissions(self, workspace: str | None = None) -> dict[str, Any]:
+        """``GET /permissions`` — the chat agent's permission settings (with ``workspace``: that project's)."""
+        return self._get("/permissions", workspace=workspace)
+
+    def privacy_dataflow(self, workspace: str | None = None) -> dict[str, Any]:
+        """``GET /privacy/dataflow`` — what leaves this computer (with ``workspace``: that project's settings)."""
+        return self._get("/privacy/dataflow", workspace=workspace)
+
+    def list_crash_reports(self) -> dict[str, Any]:
+        """``GET /crash-reports`` — ``{items, enabled, directory}``."""
+        return self._get("/crash-reports")
+
+    def get_crash_report(self, report_id: str) -> dict[str, Any]:
+        return self._get(f"/crash-reports/{_seg(report_id)}")
+
+    def clear_crash_reports(self) -> dict[str, Any]:
+        return self.request("DELETE", "/crash-reports")
+
+    def set_provider_zero_data_retention(self, provider_id: str, attested: bool) -> dict[str, Any]:
+        """``PUT /providers/{id}/zero_data_retention`` — "my account has a zero-data-retention agreement"."""
+        return self.request(
+            "PUT",
+            f"/providers/{_seg(provider_id)}/zero_data_retention",
+            json_body={"zero_data_retention": attested},
+        )
+
     def set_provider_key(self, provider_id: str, api_key: str) -> dict[str, Any]:
         return self.request("PUT", f"/providers/{_seg(provider_id)}/key", json_body={"api_key": api_key})
 

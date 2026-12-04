@@ -103,6 +103,9 @@ P = Permission
 _SPECS: tuple[RoleSpec, ...] = (
     RoleSpec(id="orchestrator", tier=Tier.STRONG_REASONING, permissions=(P.ORANGE_TOOLS_ONLY,)),
     RoleSpec(id="direction_clarifier", tier=Tier.STRONG_REASONING, permissions=(P.READ_ONLY,)),
+    # answers the chat's approval requests when ``approvals_reviewer = "auto_review"`` (plan D1′,
+    # Codex's ``approvals_reviewer``): judges one pending tool call, no tools, falls back to the user
+    RoleSpec(id="approval_reviewer", tier=Tier.MID, permissions=(P.READ_ONLY,)),
     RoleSpec(id="explorer", tier=Tier.MID, permissions=(P.READ_ONLY, P.LITERATURE_SEARCH), instances=3),
     RoleSpec(
         id="literature_scout",

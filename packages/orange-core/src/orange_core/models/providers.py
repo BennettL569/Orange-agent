@@ -83,6 +83,7 @@ from orange_core.models.presets import (
     load_presets,
     protocol_for_kind,
     provider_is_local,
+    provider_is_zdr,
     provider_locality,
     self_hosted_issue,
     self_hosted_refusal,
@@ -122,6 +123,28 @@ class RegionUnavailable(ValidationFailed):
     code = "models.region_unavailable"
 
 
+def provider_data_policy(preset: ProviderPreset | None, *, local: bool) -> DataPolicy | None:
+    """The preset's policy; a ``local_inference`` statement only while the provider is local."""
+    if preset is None:
+        return None
+    if preset.data_policy.basis is DataPolicyBasis.LOCAL_INFERENCE and not local:
+        return DataPolicy()
+    return preset.data_policy
+
+
+def provider_hosts(cfg: ProviderConfig, preset: ProviderPreset | None) -> list[str]:
+    """Host names a provider's requests go to: its own ``base_url``'s host, else the preset's URL for
+    the configured region and wire protocol (data-flow display, egress allow-list, plan §5.18)."""
+    if cfg.base_url:
+        host = urlparse(cfg.base_url).hostname
+        return [host] if host else []
+    if preset is None or not preset.supports_kind(cfg.kind):
+        return []
+    url = preset.base_url(cfg.region, kind=cfg.kind)
+    host = urlparse(url).hostname if url else None
+    return [host] if host else preset.all_hosts(cfg.kind)
+
+
 class ProviderStatus(BaseModel):
     """What the settings page / ``orange provider list`` shows. Never contains a key."""
 
@@ -143,6 +166,12 @@ class ProviderStatus(BaseModel):
     """Inference stays on this computer or on the user's own server (``local_models_only`` accepts it)."""
     locality: Locality = "remote"
     """``this_machine`` / ``own_server`` (flagged ``self_hosted``) / ``remote`` (data-flow display)."""
+    zero_data_retention: bool = False
+    """The user's attestation "I have a zero-data-retention agreement for this provider account"
+    (``[providers.<id>] zero_data_retention``); Orange cannot verify it."""
+    zdr: bool = False
+    """``[privacy] zdr_only`` accepts this provider: it is local (this computer or the user's own
+    server) or attested ``zero_data_retention``."""
     self_hosted: bool = False
     """The user's flag: "I run this model server myself"."""
     self_hosted_issue: SelfHostedIssue | None = None
@@ -440,11 +469,13 @@ class ProviderResolverImpl:
             native=preset.native if preset is not None and self._uses_preset_wire(cfg, preset) else None,
             region=cfg.region or (preset.default_region if preset else None),
             base_url=self._base_url(cfg, preset),
-            hosts=self._hosts(cfg, preset),
+            hosts=provider_hosts(cfg, preset),
             enabled=cfg.enabled,
             configured=configured,
             local=local,
             locality=locality,
+            zero_data_retention=cfg.zero_data_retention,
+            zdr=provider_is_zdr(provider_id, app.providers, self._presets),
             self_hosted=cfg.self_hosted,
             self_hosted_issue=self_hosted_issue(cfg, self._presets) if locality != "this_machine" else None,
             can_self_host=can_self_host,
@@ -458,30 +489,10 @@ class ProviderResolverImpl:
             base_url_verified=(preset.base_url_check.status == "verified")
             if preset is not None and not cfg.base_url and preset.supports_kind(cfg.kind)
             else None,
-            data_policy=self._data_policy(preset, local=local),
+            data_policy=provider_data_policy(preset, local=local),
             max_concurrent=self.limits_of(cfg)[0],
             requests_per_minute=self.limits_of(cfg)[1],
         )
-
-    @staticmethod
-    def _data_policy(preset: ProviderPreset | None, *, local: bool) -> DataPolicy | None:
-        """The preset's policy; a ``local_inference`` statement only while the provider is local."""
-        if preset is None:
-            return None
-        if preset.data_policy.basis is DataPolicyBasis.LOCAL_INFERENCE and not local:
-            return DataPolicy()
-        return preset.data_policy
-
-    @staticmethod
-    def _hosts(cfg: ProviderConfig, preset: ProviderPreset | None) -> list[str]:
-        if cfg.base_url:
-            host = urlparse(cfg.base_url).hostname
-            return [host] if host else []
-        if preset is None or not preset.supports_kind(cfg.kind):
-            return []
-        url = preset.base_url(cfg.region, kind=cfg.kind)
-        host = urlparse(url).hostname if url else None
-        return [host] if host else preset.all_hosts(cfg.kind)
 
     def list_providers(
         self, *, include_presets: bool = False, locale: str | None = None
@@ -623,6 +634,18 @@ class ProviderResolverImpl:
             if cfg is None:
                 raise ProviderNotFound(f"unknown provider {provider_id!r}", details={"provider": provider_id})
             providers = {**self._app.providers, provider_id: cfg.model_copy(update={"enabled": enabled})}
+            self._app = self._app.model_copy(update={"providers": providers})
+            return self._app
+
+    def set_zero_data_retention(self, provider_id: str, attested: bool) -> AppConfig:
+        """Set or clear the user's attestation "I have a zero-data-retention agreement for this
+        provider account" (``[privacy] zdr_only`` then accepts it). Only configured providers."""
+        with self._lock:
+            cfg = self._app.providers.get(provider_id)
+            if cfg is None:
+                raise ProviderNotFound(f"unknown provider {provider_id!r}", details={"provider": provider_id})
+            updated = cfg.model_copy(update={"zero_data_retention": attested})
+            providers = {**self._app.providers, provider_id: updated}
             self._app = self._app.model_copy(update={"providers": providers})
             return self._app
 

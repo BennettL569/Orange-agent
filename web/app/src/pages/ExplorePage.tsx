@@ -4,6 +4,7 @@ import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
 import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
 import { JobStateBadge } from '../components/domain';
+import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -200,6 +201,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         title={
           <span className="flex flex-wrap items-center gap-2">
             {jobText.kind(j.kind)} <span className="muted font-mono text-sm">{j.id}</span> <JobStateBadge state={j.state} />
+            <StartedBy job={j} />
           </span>
         }
         actions={
@@ -220,6 +222,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
           </div>
         }
       >
+        <JobQueuedNotice job={j} />
         {j.state === 'orphaned' ? (
           <p role="status" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="job-orphaned">
             {problem}
@@ -324,6 +327,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
             </div>
           </div>
         )}
+        <JobContractPanel job={j} />
         <JobParams job={j} />
       </Section>
 

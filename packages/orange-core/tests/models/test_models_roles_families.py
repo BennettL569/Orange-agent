@@ -9,8 +9,9 @@ from orange_core.models.families import LINEAGE_RULES, family_from_model_id, lin
 from orange_core.models.presets import load_presets
 from orange_core.models.roles import ROLES, Permission, Tier, base_role, get_role, is_known_role, llm_roles
 
+#: the plan §5.7 table, plus ``approval_reviewer`` (plan D1′: the chat's ``approvals_reviewer = "auto_review"``)
 PLAN_ROLES = (
-    "orchestrator", "direction_clarifier", "explorer", "literature_scout", "novelty_critic", "judge",
+    "orchestrator", "direction_clarifier", "approval_reviewer", "explorer", "literature_scout", "novelty_critic", "judge",
     "venue_assessor", "experiment_designer", "experiment_engineer", "run_monitor", "data_analyst",
     "writer", "typesetter", "citation_verifier", "reviewer", "outliner", "section_writer", "latex_fixer",
     "methods_reviewer", "citation_reviewer", "embedder", "reranker",
@@ -19,6 +20,7 @@ PLAN_ROLES = (
 EXPECTED_TIERS = {
     "orchestrator": Tier.STRONG_REASONING,
     "direction_clarifier": Tier.STRONG_REASONING,
+    "approval_reviewer": Tier.MID,
     "explorer": Tier.MID,
     "literature_scout": Tier.CHEAP_LONG_CONTEXT,
     "novelty_critic": Tier.STRONG_REASONING,

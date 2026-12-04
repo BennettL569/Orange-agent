@@ -33,6 +33,7 @@ from orange_core.models.errors import (
     PanelTooSmall,
     PanelUnset,
     PresetUnknown,
+    PrivacyModeViolation,
     ProviderBaseUrlInvalid,
     ProviderBaseUrlMissing,
     ProviderDisabled,
@@ -45,6 +46,7 @@ from orange_core.models.errors import (
     RoleWithoutModel,
     RoutingError,
     SelfHostedInvalid,
+    ZdrOnlyViolation,
 )
 from orange_core.models.families import family_from_model_id, lineage
 from orange_core.models.presets import (
@@ -114,6 +116,7 @@ __all__ = [
     "PinResult",
     "Pinning",
     "PresetUnknown",
+    "PrivacyModeViolation",
     "ProviderBaseUrlInvalid",
     "ProviderBaseUrlMissing",
     "ProviderDisabled",
@@ -138,6 +141,7 @@ __all__ = [
     "TaskModels",
     "Tier",
     "TrainingUse",
+    "ZdrOnlyViolation",
     "base_role",
     "check_constraints",
     "check_self_hosted",

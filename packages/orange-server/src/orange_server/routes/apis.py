@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body
 from orange_core.config import ApiConfig, AppConfig
 from orange_core.errors import NotFoundError, ValidationFailed
+from orange_core.literature.api_presets import KNOWN_APIS
 from orange_core.models.providers import validate_base_url
 from pydantic import BaseModel, Field
 
@@ -24,35 +25,6 @@ router = APIRouter(tags=["apis"])
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _MAILTO_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-#: Built-in knowledge about the APIs Orange talks to (labels, endpoints, what they need).
-KNOWN_APIS: dict[str, dict[str, Any]] = {
-    "openalex": {
-        "label": "OpenAlex",
-        "base_url": "https://api.openalex.org",
-        "key": "optional",
-        "mailto": "recommended",
-    },
-    "crossref": {
-        "label": "Crossref",
-        "base_url": "https://api.crossref.org",
-        "key": None,
-        "mailto": "recommended",
-    },
-    "unpaywall": {
-        "label": "Unpaywall",
-        "base_url": "https://api.unpaywall.org/v2",
-        "key": None,
-        "mailto": "required",
-    },
-    "semantic_scholar": {
-        "label": "Semantic Scholar",
-        "base_url": "https://api.semanticscholar.org/graph/v1",
-        "key": "optional",
-        "mailto": None,
-    },
-}
-
 
 class SaveApiRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)

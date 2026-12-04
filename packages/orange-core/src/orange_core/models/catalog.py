@@ -82,6 +82,7 @@ from orange_core.models.presets import (
     ProviderPreset,
     load_presets,
     provider_is_local,
+    provider_is_zdr,
     provider_locality,
     self_hosted_refusal,
 )
@@ -458,6 +459,11 @@ class ModelCatalog:
         """True if inference stays on this computer or on the user's own (``self_hosted``) server
         (:func:`~orange_core.models.presets.provider_is_local`, the rule shared with the resolver)."""
         return provider_is_local(provider, self._providers, self._presets)
+
+    def is_zdr(self, provider: str) -> bool:
+        """True when ``[privacy] zdr_only`` accepts the provider: local, or marked
+        ``zero_data_retention`` by the user (:func:`~orange_core.models.presets.provider_is_zdr`)."""
+        return provider_is_zdr(provider, self._providers, self._presets)
 
     def could_be_self_hosted(self, provider: str) -> bool:
         """True for a configured provider with its own ``base_url`` that is not on this computer but

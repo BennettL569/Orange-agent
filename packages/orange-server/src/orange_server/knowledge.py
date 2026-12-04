@@ -200,13 +200,13 @@ def _is_demo(state: AppState) -> bool:
 
 
 def _plan(role: str, state: AppState, project_config: Any | None) -> tuple[ModelRef | None, str | None]:
-    from orange_core.models.errors import LocalOnlyViolation
+    from orange_core.models.errors import PrivacyModeViolation
     from orange_core.models.routing import resolve_role
 
     try:
         plan = resolve_role(role, app=state.app_config, project=project_config, required=False)
-    except LocalOnlyViolation:
-        return None, "local_only"
+    except PrivacyModeViolation as exc:
+        return None, exc.code.split(".")[-1]
     except Exception as exc:  # a malformed routing value: the role is unusable, never the server
         log.warning("cannot resolve the %s role: %s", role, exc)
         return None, "invalid_route"

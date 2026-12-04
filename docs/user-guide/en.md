@@ -686,6 +686,20 @@ an external disk is not mounted), the job becomes "orphaned". Once the folder is
 lists such jobs (it needs no workspace) and `orange explore orphaned --abandon JOB` gives one up; the
 web Workspaces page shows them too.
 
+**Who started a job, and did it do its job?** Every job records how it was started — by you, by the
+chat agent, by automatic verification, after one of your answers, or through the API — and a short
+list of acceptance criteria for its kind (for an exploration: the report was written, every point that
+waits for input has an open question, the budget held). When the job ends, Orange checks each
+criterion against the workspace and keeps the result as the job's *acceptance check*: met, not met, or
+not applicable (a cancelled job had no obligation to finish). A criterion that is not met does not
+change the job's state; it tells you what to look at. `orange explore status` and the web job page
+show both; `GET …/jobs?via=chat` lists only the jobs the chat agent started.
+
+**How many jobs run at once.** At most `jobs.max_running` jobs (app setting, default 4) run at the same
+time on this computer, across all projects. A further job waits as "queued" (it stays pending and costs
+nothing) until a slot is free. A job that waits for your answer does not hold a slot. Change it with
+`orange config set --app jobs.max_running 2`; it applies without a restart.
+
 ## 8. Managing research points
 
 ```sh
@@ -837,6 +851,13 @@ A code rule decides whether a question blocks; the setting `points.ask_policy` i
 `strict`. Direction-level questions (such as the research scope) block the exploration. A point-level
 question blocks only that point.
 
+**Assumptions instead of questions.** For a small gap (a default parameter, a wording, an ordering)
+Orange may record an assumption and keep working instead of asking — but only with a basis it can
+check: a paper it was given, one of your earlier answers, a project setting, or a note of yours. When
+the basis cannot be checked, or the category must never be assumed (hypothesis, metric, dataset, venue,
+budget, ethics), or `points.ask_policy` is `strict`, it asks you instead. Each assumption is listed on
+the point (`orange point show`, the web point page) with its basis; the inbox header counts them.
+
 ## 10. Budget and costs
 
 ```sh
@@ -968,6 +989,10 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services. With `full` the novelty check also sends OpenAlex the card's title, problem and method for a semantic search |
 | `literature.query_expansion` | `true` (default) / `false`: let `literature_scout` suggest search keywords for the points you add |
 | `privacy.local_models_only` | `true` allows only local models in this project: this computer, or a model server you marked as your own (4.4) |
+| `privacy.zdr_only` | `true` allows only local models and providers you marked as having a zero-data-retention agreement (12.1) |
+| `permissions.mode`, `permissions.approvals_reviewer` | what the chat agent may do without asking, in this project (12.2) |
+| `jobs.max_running` (app) | jobs that run at the same time on this computer (default 4, see 7) |
+| `telemetry.crash_reports` (app) | `true` records crash reports on this computer; they are never sent (12.1) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
@@ -975,6 +1000,88 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china).
+
+### 12.1 Privacy: where your data goes
+
+Orange sends no usage statistics and has no server of its own to send anything to. Everything that can
+contact something outside your computer is listed, with the hosts, what is sent and when:
+
+```sh
+orange privacy dataflow          # this project (models per role, literature services, venue data …)
+orange privacy dataflow --all    # also roles that have no model
+```
+
+The web shows the same under Settings → Privacy. By default literature services receive only a few
+keywords (`literature.external_search = keywords_only`).
+
+Two project modes restrict where prompts may go:
+
+- `privacy.local_models_only = true`: only models on this computer or on a server you marked as your
+  own (4.4);
+- `privacy.zdr_only = true`: additionally cloud providers you marked as having a zero-data-retention
+  agreement: `orange provider zdr deepseek` (undo with `--off`; web: the provider's "Mark zero data
+  retention" button). This is your statement about your account; Orange cannot verify it. The
+  provider list shows each vendor's own data-retention statement with its source and the date it was
+  checked.
+
+A role whose models are all refused stops with an error instead of using another model; fallbacks
+that are refused are skipped. Before you turn a mode on, the web settings show which roles would be
+left without a model.
+
+Crash reports are off by default. With `orange config set --app telemetry.crash_reports true` an
+unexpected error writes a small report to `~/.orange/crash-reports/` — error type, code location and
+versions only, never prompts, points, papers, literature or paths. Nothing is sent: look at them with
+`orange privacy crash-reports list` / `show ID`, delete them with `orange privacy crash-reports clear`
+(web: Settings → Privacy), and attach one to a bug report yourself if you like.
+
+### 12.2 What the chat agent may do: permissions
+
+The chat agent works with tools: it reads your points, adds points, edits a card, queues verification
+or starts an exploration. Background jobs never use these settings (they keep their fixed tools and ask
+in the inbox). Choose a mode:
+
+| Mode | The chat agent … |
+|---|---|
+| `default` | adds points and queues verification; asks before editing a card and before starting work that spends money |
+| `accept_edits` | also edits cards without asking; still asks before spending money |
+| `read_only` | only reads; every tool that changes something is refused |
+| `bypass` | asks nothing (budget limits and deny rules still hold) |
+
+```sh
+orange permissions show                       # mode, rules, and each tool's decision
+orange permissions mode accept_edits          # this project (--app: all projects)
+orange permissions rule add start_exploration deny
+orange permissions rule add update_point ask --resource "P00*"
+orange permissions rule remove 1
+orange permissions reviewer auto_review       # or: user
+```
+
+A rule names a tool, a group (`group:points`) or `*`, and optionally what the call acts on (a point id
+or pattern, `new`, `explore`). Rules apply before the mode; when several match, deny beats ask and ask
+beats allow. A rule with an unknown tool name is refused; if one reaches the configuration anyway,
+every tool that changes something is refused until it is fixed.
+
+When the agent needs approval, the chat shows an approval card. With `auto_review` a model of the
+`approval_reviewer` role decides first; when it cannot decide (no model set, budget used up, a
+privacy mode refuses it, an error), the request comes to you — nothing runs without an approval. The
+web has the same under Settings → Agent permissions.
+
+### 12.3 Collaboration styles: how much Orange does on its own
+
+There is no single "autonomy" switch; four settings together decide how often Orange stops for you.
+Typical combinations:
+
+| Style | Settings |
+|---|---|
+| **Full auto** — Orange explores, verifies and only stops for what it must not decide | `points.verify_mode auto`, `points.ask_policy balanced`, permission mode `accept_edits` (or `bypass`) with `permissions.approvals_reviewer auto_review` |
+| **Gates only** — you choose what gets verified; Orange works in between | `points.verify_mode manual` (you run `orange point verify`), `points.ask_policy balanced`, permission mode `default` |
+| **Co-pilot** — Orange asks about every gap and before every change | `points.ask_policy strict` (no assumptions: every gap becomes a question), permission mode `default` or `read_only`, approvals by you (`orange permissions reviewer user`) |
+
+In every style some stops stay: questions in categories Orange never assumes (hypothesis, metric,
+dataset, venue, budget, ethics) wait for you in the inbox, the writing job asks you to confirm the
+outline, the citation gate holds, and a job pauses when it reaches a budget limit (`budget.*`, 10).
+Background jobs never wait for an approval card: they ask in the inbox, and only the point or direction
+the question is about waits.
 
 ## 13. Knowledge base, briefing and skills
 
@@ -1020,6 +1127,26 @@ orange skill list                       # by layer: built-in, user, project
   `writing` or `reviewing`) go to the background agents of that stage: your project and user skills in
   full, the built-in ones when the agent asks for them. A skill with `metadata.orange.languages` (such
   as the built-in zh–en academic glossary) applies to every agent that writes in that language.
+- **Built-in skills** (`orange skill list` shows them all, with a short description). Besides Orange's own
+  (`research-point-card`, `novelty-check`, `venue-fit-review`, the zh–en glossary) and the ones ported
+  from EvoSkills (`idea-tournament`, `adversarial-self-review`, `rebuttal-planning` …), three skills
+  help with thinking, not with running anything:
+  - `research-brainstorming` (stage `explore`): ten ways to look for a research direction — problem
+    first or solution first, the abstraction ladder, tensions, ideas from a neighbouring field, "what
+    changed", where methods fail, … — with a diverge, converge and refine workflow;
+  - `creative-research-thinking` (stage `explore`): eight creativity frameworks — combining distant
+    fields, restating the problem, structural analogies, relaxing or tightening constraints, negating
+    assumptions, … — for genuinely new angles;
+  - `claim-appraisal` (stage `verify`): does the evidence support the claim — design, leakage,
+    unequal baselines, multiple comparisons, biases and fallacies — written as a critique with
+    concrete remedies.
+
+  The first two are ported from Orchestra Research's AI-Research-SKILLs, the third from K-Dense's
+  Scientific Agent Skills (both MIT; each skill folder holds the license). Orange added its rules on
+  top: cite only papers a literature search returned, never invent numbers, ask you about goals,
+  constraints and the venue, write kept ideas as research-point cards for the novelty check and the
+  judges, and never change a point's scores. Ask in the chat ("brainstorm directions with the
+  creative-research-thinking skill") or let the agents pick them up.
 
 PDFs set in **Chinese, Japanese or Korean fonts without a Unicode map** — such as the Fandol fonts that
 ctex uses on Linux — are read through Adobe's character tables, as PDF readers do, so the knowledge base

@@ -16,6 +16,7 @@ import {
   type EventActor,
   type HistoryEntry,
   type PointFlags,
+  type PointAssumption,
   type PointOrigin,
   type PointStage,
   type PointStatus,
@@ -314,7 +315,35 @@ export function normalizePoint(input: unknown): ResearchPoint {
     composites: composites(raw.composites),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
+    assumptions: normalizeAssumptions(raw.assumptions),
   };
+}
+
+const BASIS_KINDS = ['paper', 'prior_answer', 'config', 'user_note'] as const;
+
+/** Recorded assumptions of a point (GET /points/{pid}); entries without text or basis are dropped. */
+function normalizeAssumptions(raw: unknown): PointAssumption[] {
+  return arr(raw)
+    .filter(isObj)
+    .flatMap((a): PointAssumption[] => {
+      const basis: Raw = isObj(a.basis) ? a.basis : {};
+      const kind = BASIS_KINDS.find((k) => k === basis.kind);
+      const text = str(a.text);
+      const ref = str(basis.ref);
+      if (!text || !kind || !ref) return [];
+      return [
+        {
+          id: str(a.id),
+          text,
+          category: str(a.category, 'other'),
+          basis: { kind, ref, quote: strOrNull(basis.quote) },
+          point_id: strOrNull(a.point_id),
+          job_id: strOrNull(a.job_id),
+          created_at: strOrNull(a.created_at),
+          recorded_by: str(a.recorded_by, 'user'),
+        },
+      ];
+    });
 }
 
 function normalizeNotes(raw: unknown): VerdictNote[] {

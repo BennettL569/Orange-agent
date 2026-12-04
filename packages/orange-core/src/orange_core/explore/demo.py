@@ -80,6 +80,8 @@ DEMO_MODELS: dict[str, str] = {
     # the review stage (orange_core.papers.reviewing; handlers in orange_core.papers.review_demo)
     "methods_reviewer": "demo:gpt-demo-1",
     "citation_reviewer": "demo:claude-demo-1",
+    # approvals of the chat's tool calls (approvals_reviewer = "auto_review")
+    "approval_reviewer": "demo:qwen-demo-1",
 }
 DEMO_PANEL: list[str] = ["demo:gpt-demo-1", "demo:claude-demo-1", "demo:qwen-demo-1"]
 
@@ -420,7 +422,7 @@ def _complete(call: AgentCall[Any]) -> Any:
             category=QuestionCategory.DATASET,
         )
     topic = _words(idea, 8)
-    return {
+    out: dict[str, Any] = {
         "hypothesis": f"{DEMO_TAG} The idea '{topic}' improves the main metric by at least 2 points; less refutes it.",
         "method": f"{DEMO_TAG} Implement '{topic}' and compare with two standard baselines.",
         "problem": f"{DEMO_TAG} {topic}",
@@ -428,6 +430,20 @@ def _complete(call: AgentCall[Any]) -> Any:
         "validation_idea": f"{DEMO_TAG} 10% subset, 3 seeds.",
         "search_queries": [topic],
     }
+    # one sourced assumption (plan §5.6), deterministic: a default parameter resting on the earlier answer
+    earlier = re.search(r"\b(Q\d{4})\b", answers)
+    if earlier:
+        out["assumptions"] = [
+            {
+                "text": f"{DEMO_TAG} Report results as mean ± standard deviation over 3 seeds.",
+                "category": "default_param",
+                "basis_kind": "prior_answer",
+                "basis_ref": earlier.group(1),
+                "question": f"{DEMO_TAG} How many seeds should the validation report?",
+                "options": ["3 seeds", "5 seeds"],
+            }
+        ]
+    return out
 
 
 def _search_terms(call: AgentCall[Any]) -> dict[str, Any]:
@@ -462,7 +478,27 @@ def _review(call: AgentCall[Any]) -> dict[str, Any]:
     }
 
 
+def _approval(call: AgentCall[Any]) -> dict[str, Any]:
+    """``approval_reviewer.review``: approve when the user's request names the call's resource (a point
+    id) or, for resources without an id, mentions the tool's purpose; refuse otherwise (deterministic)."""
+    request = _section(call.instructions, "user_request").lower()
+    m = re.search(r'<tool name="([^"]*)" resource="([^"]*)">', call.instructions)
+    tool, resource = (m.group(1), m.group(2)) if m else ("", "")
+    words = {"explore": ("explor", "探索"), "new": ("add", "添加", "新")}.get(resource, ())
+    if resource.lower() in request and resource not in ("", "*", "new", "explore"):
+        approve = True
+    else:
+        approve = any(w in request for w in words)
+    reason = (
+        f"{DEMO_TAG} The user asked for this ({tool} on {resource})."
+        if approve
+        else f"{DEMO_TAG} The user's request does not mention {resource or tool}; ask them."
+    )
+    return {"approve": approve, "reason": reason}
+
+
 _HANDLERS: dict[str, Callable[[AgentCall[Any]], Any]] = {
+    "approval_reviewer.review": _approval,
     "direction_clarifier.analyze": _analyze,
     "direction_clarifier.scan_synthesis": _scan,
     "explorer.gap": lambda c: _explore(c, "gap"),

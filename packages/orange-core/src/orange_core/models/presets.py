@@ -57,6 +57,7 @@ __all__ = [
     "load_presets",
     "protocol_for_kind",
     "provider_is_local",
+    "provider_is_zdr",
     "provider_locality",
     "self_hosted_issue",
     "self_hosted_refusal",
@@ -364,6 +365,17 @@ def provider_is_local(
     """True when inference stays on this computer or on the user's own server
     (:func:`provider_locality` is ``this_machine`` or ``own_server``)."""
     return provider_locality(provider_id, providers, presets) != "remote"
+
+
+def provider_is_zdr(
+    provider_id: str, providers: Mapping[str, ProviderConfig], presets: Mapping[str, ProviderPreset]
+) -> bool:
+    """True when ``[privacy] zdr_only`` accepts the provider (plan §5.18 "只用零数据保留的 Provider"):
+    inference stays on this computer or the user's own server (:func:`provider_is_local`: nothing is
+    retained by a vendor), or the user attested ``zero_data_retention`` for this configured provider
+    (vendors grant ZDR per account; Orange cannot check it and the presets carry no ZDR claims)."""
+    cfg = providers.get(provider_id)
+    return provider_is_local(provider_id, providers, presets) or bool(cfg and cfg.zero_data_retention)
 
 
 class _PresetFile(BaseModel):

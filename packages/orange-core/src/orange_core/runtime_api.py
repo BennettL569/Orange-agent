@@ -7,7 +7,7 @@ This module must stay framework-free.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
 from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
@@ -79,6 +79,29 @@ class NeedsInput(BaseModel):
     category: QuestionCategory = QuestionCategory.OTHER
 
 
+class SourcedAssumption(BaseModel):
+    """A gap an agent filled itself, travelling **with** its normal output (plan §5.6): only wording,
+    ordering or a cheap-to-revert default parameter, and only with a basis the agent was given — a
+    paper the researcher listed or a work found for the point (``paper``: its identifier), an earlier
+    answer (``prior_answer``: ``Q0003``), a project setting (``config``: a dotted ``orange.toml`` key) or
+    the project briefing (``user_note``: ``ORANGE.md``, ``AGENTS.md``, ``memory/<file>``).
+
+    Code decides (``orange_core.questions``): the basis is checked against what the call was given
+    (fail closed) and the category / ``ask_policy`` rule applies; a refused assumption becomes the
+    ``question`` instead — blocking or not by the same rule."""
+
+    text: str = Field(min_length=3, max_length=300)
+    """The assumption as one sentence ("Report results as mean ± std over 5 seeds")."""
+    category: QuestionCategory = QuestionCategory.DEFAULT_PARAM
+    basis_kind: str = Field(pattern=r"^(paper|prior_answer|config|user_note)$")
+    basis_ref: str = Field(min_length=1, max_length=200)
+    quote: str | None = Field(default=None, max_length=300)
+    """A short quote from the basis that supports the assumption, if any."""
+    question: str = Field(min_length=3, max_length=300)
+    """What to ask the user instead when the assumption is not accepted."""
+    options: list[str] = Field(default_factory=list, max_length=4)
+
+
 class ToolContext(BaseModel):
     """Passed to tools whose first parameter is annotated with ``ToolContext``."""
 
@@ -86,6 +109,31 @@ class ToolContext(BaseModel):
 
     attribution: CallAttribution
     services: Any = None  # opaque bag (e.g. a Workspace) injected by the caller
+
+
+class ApprovalRequest(BaseModel):
+    """A tool call waiting for approval, handed to an approval reviewer (``approvals_reviewer =
+    "auto_review"``). ``arguments`` are the model's arguments as given (the reviewer redacts and
+    bounds them before showing them to a model)."""
+
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    tool_call_id: str | None = None
+    attribution: CallAttribution
+
+
+class ApprovalVerdict(BaseModel):
+    """Output of the ``approval_reviewer`` role: approve the pending tool call or not, and why."""
+
+    approve: bool
+    """True only when the call clearly matches what the user asked for in this conversation."""
+    reason: str = Field(min_length=1, max_length=400)
+    """One or two sentences the user can audit."""
+
+
+#: An approval reviewer: decides a pending call, or returns ``None`` when it cannot (the call then
+#: goes to the user; it never runs without an approval).
+ApprovalReviewer = Callable[[ApprovalRequest], Awaitable[ApprovalVerdict | None]]
 
 
 class ToolSpec(BaseModel):
@@ -100,6 +148,10 @@ class ToolSpec(BaseModel):
     func: Callable[..., Any] | Callable[..., Awaitable[Any]]
     side_effects: bool = False
     requires_approval: bool = False
+    approval: Callable[[Mapping[str, Any]], bool] | None = None
+    """When set it decides, per call (from the call's arguments), whether the call needs the user's
+    approval; ``requires_approval`` stays the static flag (set from the permission policy,
+    ``orange_capabilities.permissions``). Unattended runs refuse a call that needs approval."""
     services: Any = None  # forwarded into ToolContext.services
 
 
