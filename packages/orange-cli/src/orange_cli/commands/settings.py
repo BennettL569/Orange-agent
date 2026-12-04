@@ -545,8 +545,8 @@ def _model_line(kind: str, info: Any) -> str:
     info = info if isinstance(info, dict) else {}
     state_value = str(info.get("state") or "unset")
     reason = info.get("reason")
-    states = "cli.kb.rerank_state" if kind == "reranker" else "cli.kb.state"
-    status = label(f"{states}.{state_value}", state_value)
+    family = "rerank_state" if kind == "reranker" else "state"
+    status = label(f"cli.kb.{family}.{state_value}", state_value)
     if reason:
         status = f"{status} ({label(f'cli.kb.reason.{reason}', str(reason))})"
     model = info.get("model") or msg("cli.kb.no_model")

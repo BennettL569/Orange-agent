@@ -326,6 +326,8 @@ def test_point_show_lists_the_score_under_every_target(server: FakeServer) -> No
         legacy_scores=True,
         flags={"paused": True, "paused_reason": "budget"},
     )
+    # a verdict without a judgment record is shown with its target's current flags (GET …/venues)
+    server.json("GET", server.wpath("/venues"), {"targets": []})
     result = run_cli(["point", "show", "6"])
     assert result.exit_code == 0, result.output
     out = result.output

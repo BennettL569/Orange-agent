@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from orange_core.agent_context import AgentContextRuntime
 from orange_core.budget import MeteredRuntime
 from orange_core.llm_cache import CachingRuntime
 from orange_core.testing import FakeRuntime
@@ -82,8 +83,11 @@ def test_services_meter_the_cached_runtime_and_doctor_warns(
         ows = state.workspaces.get(r.json()["id"])
         runtime = ows.services.runtime
         assert isinstance(runtime, MeteredRuntime)
-        assert isinstance(runtime.inner, CachingRuntime) and runtime.inner.mode == "replay"
-        assert runtime.inner.store.root == tmp_path / "rec"
+        # meter → project briefing / stage skills → cache: the cache sees the call the model gets
+        assert isinstance(runtime.inner, AgentContextRuntime)
+        cached = runtime.inner.inner
+        assert isinstance(cached, CachingRuntime) and cached.mode == "replay"
+        assert cached.store.root == tmp_path / "rec"
 
         checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
         check: dict[str, Any] = checks["llm_cache"]
