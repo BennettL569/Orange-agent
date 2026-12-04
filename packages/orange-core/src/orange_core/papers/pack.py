@@ -65,7 +65,7 @@ from orange_core.experiments.model import RunMark, RunSummary
 from orange_core.experiments.service import ExperimentService
 from orange_core.i18n import normalize_locale
 from orange_core.ids import format_display_id
-from orange_core.literature.identifiers import make_key, parse_identifier, parse_key
+from orange_core.literature.identifiers import make_key, parse_identifier
 from orange_core.literature.library import Library, LibraryEntry, render_bibtex
 from orange_core.literature.service import IssueCode
 from orange_core.papers.errors import (
@@ -102,6 +102,7 @@ from orange_core.points.model import ResearchPoint, ValidationKind
 from orange_core.points.service import PointNotFound
 from orange_core.points.states import PointStatus
 from orange_core.questions.service import QuestionService
+from orange_core.references.points import canonical_key, entry_keys, point_work_keys
 from orange_core.shared_types import EvidenceType
 from orange_core.venues.errors import VenueNotFound
 from orange_core.venues.loader import VenueRegistry
@@ -137,7 +138,6 @@ SKILL_NAME = "paper-drafting"
 MANIFEST_FILE = "manifest.json"
 #: Fixed time stamp of zip members: the archive bytes depend on the content only (plus the manifest).
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
-_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
 _PACK_NAME_RE = re.compile(r"^writing-pack-[A-Za-z0-9][A-Za-z0-9_-]{0,120}(\.zip)?$")
 #: Largest ``run.json`` copied into a package (a real one is a few KiB).
 MAX_RUN_JSON_BYTES = 4 * 1024 * 1024
@@ -192,58 +192,21 @@ def _catalog_locale(language: str) -> str:
     return normalize_locale(language)
 
 
-def _work_keys(point: ResearchPoint) -> dict[str, str]:
-    """Canonical work keys a point names → the title it gives them (closest work, refutation,
-    score evidence, papers the user gave)."""
-    keys: dict[str, str] = {}
-
-    def add(raw: str, title: str = "") -> None:
-        key = _canonical(raw)
-        if key and key not in keys:
-            keys[key] = title
-
-    for work in point.closest_work:
-        add(work.key, work.title)
-    if point.refuted_by is not None:
-        add(point.refuted_by.key, point.refuted_by.title)
-    for score in point.scores.values():
-        for item in score.evidence:
-            for match in _KEY_RE.findall(item):
-                add(match)
-    if point.user_inputs is not None:
-        for paper in point.user_inputs.papers:
-            parsed = parse_identifier(paper)
-            if parsed is not None:
-                try:
-                    add(make_key(parsed[0], parsed[1]))
-                except Exception:
-                    continue
-    return keys
+#: Shared with ``orange ref from-point`` (:mod:`orange_core.references.points`).
+_work_keys = point_work_keys
+_canonical = canonical_key
+_entry_keys = entry_keys
 
 
-def _canonical(raw: str) -> str | None:
-    """``scheme:value`` in canonical form (``doi:10.1/X`` → ``doi:10.1/x``); ``None`` if not a key."""
-    try:
-        scheme, value = parse_key(raw)
-    except Exception:
-        return None
-    return f"{scheme.value}:{value}"
-
-
-def _entry_keys(entry: LibraryEntry) -> set[str]:
-    """Canonical keys an entry is known by (its key, DOI, arXiv id …)."""
-    keys: set[str] = set()
-    if entry.key:
-        key = _canonical(entry.key)
-        if key:
-            keys.add(key)
-    work = entry.to_work()
-    if work is not None:
-        for alias in work.aliases():
-            key = _canonical(alias)
-            if key:
-                keys.add(key)
-    return keys
+def _pack_item(entry: LibraryEntry) -> dict[str, Any]:
+    """The CSL item of a library entry as packed: without the link to the full text Orange fetched on
+    this computer (third-party text never leaves it; ``docs/dev/REFERENCES.md``)."""
+    item = dict(entry.csl)
+    custom = item.get("custom")
+    meta = custom.get("orange") if isinstance(custom, dict) else None
+    if isinstance(custom, dict) and isinstance(meta, dict) and "fulltext" in meta:
+        item["custom"] = {**custom, "orange": {k: v for k, v in meta.items() if k != "fulltext"}}
+    return item
 
 
 def _read_run_json(experiments: ExperimentService, run: RunSummary) -> tuple[bytes | None, str | None]:
@@ -618,7 +581,7 @@ def build_writing_pack(
             for pid in linked:
                 point_uncitable[pid].append(entry.citekey)
             continue
-        included_items.append(entry.csl)
+        included_items.append(_pack_item(entry))
         unknown, concern = _retraction_flags(entry)
         if unknown:
             retraction_unknown.append(entry.citekey)

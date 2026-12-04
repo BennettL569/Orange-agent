@@ -512,6 +512,36 @@ def _year_needs_sources(check: CandidateCheck, work: Work, year: int | None) -> 
     return not work.dated_years and _has_registry_id(work)
 
 
+def _retraction_findings(
+    status: RetractionStatus | None, retracted: bool | None, *, can_check: bool
+) -> tuple[bool | None, list[VerificationIssue]]:
+    """``(retracted, issues)`` of a retraction check (plan §5.11). ``status`` is ``None`` when the work
+    has nothing to check (no DOI, an arXiv DOI); ``retracted`` is what was known before. Any service
+    saying "retracted" wins. A status nobody could determine gets ``retraction_unchecked``: blocking when
+    a service failed (``reason=error``) or both are disabled (``no_source``), a warning when both
+    answered and neither knows the DOI (``unknown``: no Retraction Watch data exists for it)."""
+    issues: list[VerificationIssue] = []
+    if status is not None:
+        if status.retracted is True:
+            retracted = True
+        elif status.retracted is False and retracted is None:
+            retracted = False
+        elif status.retracted is None and retracted is not True:
+            if status.error:  # a service failed (or offline): check again later
+                issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="error", code=status.error))
+            elif not can_check:  # configuration: both services disabled
+                issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="no_source", code=""))
+            else:  # both answered and neither knows the DOI (not a Crossref DOI: no Retraction Watch data)
+                issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, blocking=False, reason="unknown", code=""))
+    if retracted is True:
+        notice = status.notices[0].notice_doi if status and status.notices else None
+        issues.append(_issue(IssueCode.RETRACTED, notice=notice or ""))
+    if status is not None:
+        for concern in status.concerns:
+            issues.append(_issue(IssueCode.EXPRESSION_OF_CONCERN, blocking=False, notice=concern.notice_doi or ""))
+    return retracted, issues
+
+
 def _has_registry_id(work: Work) -> bool:
     """The work has an identifier of a registry that dates publications (a DOI other than arXiv's, a
     dblp key)."""
@@ -1043,6 +1073,28 @@ class LiteratureService:
         """``True`` retracted/withdrawn, ``False`` not retracted, ``None`` unknown."""
         return (await self.retraction_status(doi)).retracted
 
+    async def recheck_retraction(
+        self, doi: str, trace: list[SourceQuery] | None = None
+    ) -> tuple[RetractionStatus, list[VerificationIssue]]:
+        """A fresh retraction check of a stored reference's DOI (``orange ref check-retractions``, the
+        citation gate before submission): the status and the issues :meth:`verify_reference` would
+        record for it — ``retracted`` (blocking), ``retraction_unchecked`` (blocking when a service
+        failed or both are disabled, a warning when neither knows the DOI), ``expression_of_concern``.
+        Only the DOI is sent; with ``external_search = "off"`` only the cache answers. An arXiv DOI has
+        nothing to check (``retracted=None``, no issues)."""
+        norm = normalize_doi(doi)
+        if norm is None:
+            raise InvalidIdentifier(f"not a DOI: {doi!r}", details={"value": doi})
+        if is_arxiv_doi(norm):
+            return RetractionStatus(doi=norm, retracted=None), []
+        with self._scope():
+            if self.can_check_retractions():
+                status = await self._retraction_status(norm, trace)
+            else:
+                status = RetractionStatus(doi=norm, retracted=None)
+        _, issues = _retraction_findings(status, None, can_check=self.can_check_retractions())
+        return status, issues
+
     # --- verification -------------------------------------------------------------------------
     async def verify_reference(
         self,
@@ -1309,7 +1361,6 @@ class LiteratureService:
         ``retraction_unchecked`` issue: it must not become citable unchecked. When both services
         answered but neither knows the DOI (no Retraction Watch data exists for it) the issue is a
         warning. Works without a DOI (preprints, dblp-only records) have nothing to check."""
-        issues: list[VerificationIssue] = []
         doi = work.ids.doi
         status: RetractionStatus | None = None
         if doi and not is_arxiv_doi(doi):
@@ -1317,27 +1368,9 @@ class LiteratureService:
                 status = await self._retraction_status(doi, trace)
             else:
                 status = RetractionStatus(doi=doi, retracted=None)
-            if status.retracted is True:  # any service saying "retracted" wins
-                work = work.model_copy(update={"retracted": True})
-            elif status.retracted is False and work.retracted is None:
-                work = work.model_copy(update={"retracted": False})
-            elif status.retracted is None and work.retracted is not True:
-                if status.error:  # a service failed (or offline): check again later
-                    issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="error", code=status.error))
-                elif not self.can_check_retractions():  # configuration: both services disabled
-                    issues.append(_issue(IssueCode.RETRACTION_UNCHECKED, reason="no_source", code=""))
-                else:  # both answered and neither knows the DOI (not a Crossref DOI: no Retraction Watch data)
-                    issues.append(
-                        _issue(IssueCode.RETRACTION_UNCHECKED, blocking=False, reason="unknown", code="")
-                    )
-        if work.retracted is True:
-            notice = status.notices[0].notice_doi if status and status.notices else None
-            issues.append(_issue(IssueCode.RETRACTED, notice=notice or ""))
-        if status is not None:
-            for concern in status.concerns:
-                issues.append(
-                    _issue(IssueCode.EXPRESSION_OF_CONCERN, blocking=False, notice=concern.notice_doi or "")
-                )
+        retracted, issues = _retraction_findings(status, work.retracted, can_check=self.can_check_retractions())
+        if retracted is not work.retracted:
+            work = work.model_copy(update={"retracted": retracted})
         return work, issues
 
 

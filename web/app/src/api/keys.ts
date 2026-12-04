@@ -33,6 +33,10 @@ export const qk = {
   /** A part of one paper's page (gates, outline, sections, ai-use, reviews …), under the paper's key. */
   paperPart: (ws: WorkspaceId, pid: string, part: string, arg: string | number | null = null) =>
     ['ws', ws, 'papers', 'detail', pid, part, arg] as const,
+  /** The reference library (`reference.*` events invalidate the group). */
+  references: (ws: WorkspaceId) => ['ws', ws, 'references'] as const,
+  referenceList: (ws: WorkspaceId, status: string) => ['ws', ws, 'references', 'list', status] as const,
+  referenceText: (ws: WorkspaceId, citekey: string) => ['ws', ws, 'references', 'text', citekey] as const,
   appConfig: () => ['app-config'] as const,
   /** Imported / downloaded ranking lists (app-level: `~/.orange/venues/imports`). */
   rankLists: (locale?: string) => (locale ? (['rank-lists', locale] as const) : (['rank-lists'] as const)),

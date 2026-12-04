@@ -1179,6 +1179,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List References */
+        get: operations["list_references_api_workspaces__ws__references_get"];
+        put?: never;
+        /** Add Reference */
+        post: operations["add_reference_api_workspaces__ws__references_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/references:from-points": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** References From Points */
+        post: operations["references_from_points_api_workspaces__ws__references_from_points_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/references:check-retractions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Retractions */
+        post: operations["check_retractions_api_workspaces__ws__references_check_retractions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/references/{citekey}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reference */
+        get: operations["get_reference_api_workspaces__ws__references__citekey__get"];
+        put?: never;
+        post?: never;
+        /** Remove Reference */
+        delete: operations["remove_reference_api_workspaces__ws__references__citekey__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/references/{citekey}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Reference */
+        post: operations["confirm_reference_api_workspaces__ws__references__citekey__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/references/{citekey}/fulltext": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Fulltext */
+        get: operations["read_fulltext_api_workspaces__ws__references__citekey__fulltext_get"];
+        put?: never;
+        /** Fetch Fulltext */
+        post: operations["fetch_fulltext_api_workspaces__ws__references__citekey__fulltext_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/events": {
         parameters: {
             query?: never;
@@ -2133,6 +2238,29 @@ export interface components {
              */
             self_hosted?: boolean;
         };
+        /** AddReferenceRequest */
+        AddReferenceRequest: {
+            /**
+             * Text
+             * @description An identifier or a title
+             */
+            text?: string | null;
+            /** Identifier */
+            identifier?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Authors */
+            authors?: string[] | null;
+            /** Year */
+            year?: number | null;
+            /** Citekey */
+            citekey?: string | null;
+            /**
+             * Allow Unverified
+             * @default false
+             */
+            allow_unverified?: boolean;
+        };
         /** AddSkillRequest */
         AddSkillRequest: {
             /**
@@ -2247,6 +2375,31 @@ export interface components {
              */
             to: "home" | "workspace";
         };
+        /** CheckRetractionsRequest */
+        CheckRetractionsRequest: {
+            /** Citekeys */
+            citekeys?: string[] | null;
+            /**
+             * Paper
+             * @description Re-check the entries this paper cites
+             */
+            paper?: string | null;
+            /**
+             * Force
+             * @description Also entries checked within the last day
+             * @default false
+             */
+            force?: boolean;
+        };
+        /** CiteCheckRequest */
+        CiteCheckRequest: {
+            /**
+             * Recheck Retractions
+             * @description Ask again whether the cited works were retracted (DOIs only)
+             * @default true
+             */
+            recheck_retractions?: boolean;
+        };
         /** CodeResponse */
         CodeResponse: {
             /** Code */
@@ -2255,6 +2408,16 @@ export interface components {
             expires_in: number;
             /** Url */
             url: string;
+        };
+        /** ConfirmReferenceRequest */
+        ConfirmReferenceRequest: {
+            /**
+             * Note
+             * @description What you checked
+             */
+            note: string;
+            /** Revision */
+            revision?: number | null;
         };
         /** CreatePaperRequest */
         CreatePaperRequest: {
@@ -2324,6 +2487,20 @@ export interface components {
              * @default false
              */
             confirm_remote?: boolean;
+        };
+        /** FetchFulltextRequest */
+        FetchFulltextRequest: {
+            /**
+             * Prefer
+             * @default auto
+             * @enum {string}
+             */
+            prefer?: "auto" | "source" | "pdf";
+            /**
+             * Refresh
+             * @default false
+             */
+            refresh?: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2613,6 +2790,13 @@ export interface components {
              * @description Job / point id for scope job / point
              */
             scope_id?: string | null;
+        };
+        /** ReferencesFromPointsRequest */
+        ReferencesFromPointsRequest: {
+            /** Points */
+            points: string[];
+            /** Keys */
+            keys?: string[] | null;
         };
         /** RefreshRequest */
         RefreshRequest: {
@@ -4619,7 +4803,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CiteCheckRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -5360,6 +5548,337 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_references_api_workspaces__ws__references_get: {
+        parameters: {
+            query?: {
+                status?: "all" | "citable" | "unverified" | "retracted";
+            };
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_reference_api_workspaces__ws__references_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddReferenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    references_from_points_api_workspaces__ws__references_from_points_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReferencesFromPointsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_retractions_api_workspaces__ws__references_check_retractions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CheckRetractionsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reference_api_workspaces__ws__references__citekey__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                citekey: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_reference_api_workspaces__ws__references__citekey__delete: {
+        parameters: {
+            query?: {
+                revision?: number | null;
+            };
+            header?: never;
+            path: {
+                citekey: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_reference_api_workspaces__ws__references__citekey__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                citekey: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmReferenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_fulltext_api_workspaces__ws__references__citekey__fulltext_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                citekey: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_fulltext_api_workspaces__ws__references__citekey__fulltext_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                citekey: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FetchFulltextRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

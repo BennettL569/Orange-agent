@@ -11,7 +11,10 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 * a run was imported or marked (``run.imported``, ``run.marked``: the ledger and ``run.json``
   change with them);
 * a paper was created, built successfully, or changed status (``paper.created``, ``paper.built``
-  with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point).
+  with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point);
+* the reference library changed (``reference.added`` / ``confirmed`` / ``removed``, and a retraction
+  re-check that changed a status: ``references/library.json`` is committed — fetched full texts in
+  ``references/pdf`` / ``references/parsed`` are git-ignored).
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
@@ -146,6 +149,14 @@ def snapshot(root: Path | str, message: str) -> SnapshotResult:
     return "committed"
 
 
+#: ``reference.*`` events that change ``references/library.json`` (committed to git) → message verb.
+_REFERENCE_SNAPSHOTS = {
+    "reference.added": "added",
+    "reference.confirmed": "confirmed",
+    "reference.removed": "removed",
+}
+
+
 def snapshot_reason(events: Iterable[Event]) -> str | None:
     """Commit message for a batch of events, or ``None`` when nothing in it calls for a snapshot."""
     reasons: list[str] = []
@@ -167,6 +178,12 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             reasons.append(f"paper {event.subject} built")
         elif event.type == "paper.status_changed" and event.subject:
             reasons.append(f"paper {event.subject} {data.get('to')}")
+        elif event.type in _REFERENCE_SNAPSHOTS and event.subject:
+            reasons.append(f"reference {event.subject} {_REFERENCE_SNAPSHOTS[event.type]}")
+        elif event.type == "reference.retractions_checked" and (
+            data.get("newly_retracted") or data.get("unretracted")
+        ):
+            reasons.append("reference retraction status changed")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

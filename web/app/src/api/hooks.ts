@@ -5,13 +5,16 @@ import type {
   AcceptReviewRequest,
   AddPointRequest,
   AddProviderRequest,
+  AddReferenceRequest,
   AnswerRequest,
   AppConfigPatch,
   CacheLocationKind,
+  CheckRetractionsRequest,
   ConfigPatch,
   CreatePaperRequest,
   ImportRankListRequest,
   ExploreDepth,
+  FetchFulltextRequest,
   Job,
   JobControl,
   JobKind,
@@ -24,6 +27,7 @@ import type {
   PointActionRequest,
   PutRoutingRequest,
   QuestionStatus,
+  ReferenceStatusFilter,
   ResearchPoint,
   ReviewPaperRequest,
   SaveApiRequest,
@@ -372,7 +376,12 @@ export const useLintPaper = (ws: WorkspaceId, pid: string) => {
 
 export const useCiteCheckPaper = (ws: WorkspaceId, pid: string) => {
   const client = useClient();
-  return useMutation({ mutationFn: () => client.citeCheckPaper(ws, pid) });
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => client.citeCheckPaper(ws, pid),
+    // the retraction re-check made first may have changed library entries
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.references(ws) }),
+  });
 };
 
 export const useStartPaperWriting = (ws: WorkspaceId) => {
@@ -820,4 +829,75 @@ export const useSetProviderSelfHosted = () => {
 export const useTestApi = () => {
   const client = useClient();
   return useMutation({ mutationFn: (aid: string) => client.testApi(aid) });
+};
+
+// -- the reference library (docs/dev/REFERENCES.md) -----------------------------------------------
+
+export const useReferences = (ws: WorkspaceId, status: ReferenceStatusFilter = 'all') => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.referenceList(ws, status), queryFn: () => client.listReferences(ws, status) });
+};
+
+/** The parsed full text of one entry (plain text; fetched when the reader opens). */
+export const useReferenceText = (ws: WorkspaceId, citekey: string | null) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.referenceText(ws, citekey ?? ''),
+    queryFn: () => client.readFulltext(ws, citekey ?? ''),
+    enabled: citekey !== null,
+  });
+};
+
+/** After a library change: the lists, and the papers (gates, cite-check views) that read the library. */
+const useReferencesSettled = (ws: WorkspaceId) => {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: qk.references(ws) });
+    void qc.invalidateQueries({ queryKey: qk.papers(ws) });
+  };
+};
+
+export const useAddReference = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({ mutationFn: (body: AddReferenceRequest) => client.addReference(ws, body), onSettled: settled });
+};
+
+export const useReferencesFromPoints = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({ mutationFn: (points: string[]) => client.referencesFromPoints(ws, points), onSettled: settled });
+};
+
+export const useCheckRetractions = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({ mutationFn: (body: CheckRetractionsRequest) => client.checkRetractions(ws, body), onSettled: settled });
+};
+
+export const useConfirmReference = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (v: { citekey: string; note: string; revision?: number }) => client.confirmReference(ws, v.citekey, v.note, v.revision),
+    onSettled: settled,
+  });
+};
+
+export const useRemoveReference = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (v: { citekey: string; revision?: number }) => client.removeReference(ws, v.citekey, v.revision),
+    onSettled: settled,
+  });
+};
+
+export const useFetchFulltext = (ws: WorkspaceId) => {
+  const client = useClient();
+  const settled = useReferencesSettled(ws);
+  return useMutation({
+    mutationFn: (v: { citekey: string; body?: FetchFulltextRequest }) => client.fetchFulltext(ws, v.citekey, v.body ?? {}),
+    onSettled: settled,
+  });
 };

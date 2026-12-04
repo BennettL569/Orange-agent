@@ -11,14 +11,17 @@ source of truth for the details.
 |---|---|---|---|
 | `session` (L4) | `<ws>/.orange-cache/sessions/kb/<thread>/files/` — files attached to one chat conversation | next to them (`index/`) | that conversation's chat agent only |
 | `project` (L3) | `<ws>/knowledge/` | `<ws>/.orange-cache/index/kb/` | every agent of the workspace |
+| `references` | `<ws>/references/parsed/*.md` — open-access full texts of library entries fetched by `orange ref fetch` (read-only; third-party text, git-ignored, never exported; `docs/dev/REFERENCES.md` §4.6) | `<ws>/.orange-cache/index/kb-references/` | every agent of the workspace |
 | `user` (L2) | `~/.orange/knowledge/` | `~/.orange/cache/index/kb/<embedder>/` | every workspace |
 | `builtin` (L0) | `content/kb/` (read-only, checked against `SHA256SUMS.json`) | `~/.orange/cache/index/kb/<embedder>/` | every workspace |
 
 `<embedder>` is `keyword` without an embedding model, else a slug plus a hash of the model and its vector
 size, so two workspaces with different embedders never rebuild each other's shared index. (Indexes built
 before this layout, directly in `~/.orange/cache/index/kb/`, are no longer read; delete them to free the
-space.) `search` merges the layers with `LAYER_BOOST` (session 1.15, project 1.10, user 1.05, builtin
-1.0): the nearest layer wins close calls, an identical passage is returned once.
+space.) `search` merges the layers with `LAYER_BOOST` (session 1.15, project 1.10, references 1.08,
+user 1.05, builtin 1.0): the nearest layer wins close calls, an identical passage is returned once. The
+`references` layer is indexed like the project layer (the watcher picks a newly fetched text up; a search
+refreshes it first) but nothing writes into it through `/kb`: only `orange ref fetch` adds files.
 
 The session layer (`orange_core.kb.session`) is never committed, never in `kb.lock.json` and records no
 `kb.*` events. It takes Markdown, text and PDF files (at most 10 MB each, 20 files, 50 MB per

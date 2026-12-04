@@ -13,6 +13,17 @@
 import type {
   AcceptReviewRequest,
   AddPointRequest,
+  AddReferenceRequest,
+  AddReferenceResult,
+  CheckRetractionsRequest,
+  FetchFulltextRequest,
+  FromPointsItem,
+  FulltextText,
+  ReferenceEntry,
+  ReferenceFulltext,
+  ReferenceList,
+  ReferenceStatusFilter,
+  RetractionReport,
   AddProviderRequest,
   AiUseView,
   AnswerRequest,
@@ -462,8 +473,10 @@ export function createClient(options: ClientOptions = {}) {
     lintPaperNumbers: (id: WorkspaceId, pid: string) =>
       request<LintReport>('POST', `${ws(id)}/papers/${seg(pid)}/lint-numbers`, { body: {} }),
     /** The citation gate (also writes library.bib with the cited verified entries). */
-    citeCheckPaper: (id: WorkspaceId, pid: string) =>
-      request<CiteReport>('POST', `${ws(id)}/papers/${seg(pid)}/cite-check`, { body: {} }),
+    citeCheckPaper: (id: WorkspaceId, pid: string, opts?: { recheckRetractions?: boolean }) =>
+      request<CiteReport>('POST', `${ws(id)}/papers/${seg(pid)}/cite-check`, {
+        body: opts?.recheckRetractions === false ? { recheck_retractions: false } : {},
+      }),
     listPaperSections: async (id: WorkspaceId, pid: string) =>
       unwrapList(await request<ListResponse<PaperSection>>('GET', `${ws(id)}/papers/${seg(pid)}/sections`)),
     /** LaTeX source of one section (read-only). */
@@ -495,6 +508,35 @@ export function createClient(options: ClientOptions = {}) {
         `${ws(id)}/papers/${seg(pid)}/references/${seg(rid)}/accept`,
         { body: { candidate } },
       ),
+    // --- reference library (docs/dev/REFERENCES.md) ---------------------------------------
+    listReferences: (id: WorkspaceId, status: ReferenceStatusFilter = 'all') =>
+      request<ReferenceList>('GET', `${ws(id)}/references`, { query: { status: status === 'all' ? undefined : status } }),
+    getReference: (id: WorkspaceId, citekey: string) => request<ReferenceEntry>('GET', `${ws(id)}/references/${seg(citekey)}`),
+    /** Add a known work with verification; 422 `references.not_verified` unless `allow_unverified`. */
+    addReference: (id: WorkspaceId, body: AddReferenceRequest) =>
+      request<AddReferenceResult>('POST', `${ws(id)}/references`, { body }),
+    /** Bring the (verified) works the points name into the library. */
+    referencesFromPoints: async (id: WorkspaceId, points: string[], keys?: string[]) =>
+      unwrapList(
+        await request<ListResponse<FromPointsItem>>('POST', `${ws(id)}/references:from-points`, {
+          body: keys && keys.length > 0 ? { points, keys } : { points },
+        }),
+      ),
+    checkRetractions: (id: WorkspaceId, body: CheckRetractionsRequest = {}) =>
+      request<RetractionReport>('POST', `${ws(id)}/references:check-retractions`, { body }),
+    confirmReference: (id: WorkspaceId, citekey: string, note: string, revision?: number) =>
+      request<ReferenceEntry>('POST', `${ws(id)}/references/${seg(citekey)}/confirm`, {
+        body: revision === undefined ? { note } : { note, revision },
+      }),
+    removeReference: (id: WorkspaceId, citekey: string, revision?: number) =>
+      request<void>('DELETE', `${ws(id)}/references/${seg(citekey)}`, { query: { revision } }),
+    /** Download the open-access full text (arXiv LaTeX source, else a PDF); may take a minute. */
+    fetchFulltext: (id: WorkspaceId, citekey: string, body: FetchFulltextRequest = {}) =>
+      request<{ entry: ReferenceEntry; fulltext: ReferenceFulltext }>('POST', `${ws(id)}/references/${seg(citekey)}/fulltext`, {
+        body,
+      }),
+    readFulltext: (id: WorkspaceId, citekey: string) =>
+      request<FulltextText>('GET', `${ws(id)}/references/${seg(citekey)}/fulltext`),
     dismissReference: (id: WorkspaceId, pid: string, rid: string) =>
       request<{ proposal: string; status: string }>('POST', `${ws(id)}/papers/${seg(pid)}/references/${seg(rid)}/dismiss`, {
         body: {},

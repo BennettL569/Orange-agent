@@ -59,5 +59,6 @@
   "kb.hidden_reason.clipped": "被裁掉的文字",
   "kb.hidden_reason.clipped_figure": "图片裁剪掉的文字",
   "kb.hidden_reason.covered": "被其他内容遮盖的文字",
-  "kb.hidden_reason.unreadable": "Orange 无法确定位置的文字"
+  "kb.hidden_reason.unreadable": "Orange 无法确定位置的文字",
+  "kb.layer.references": "参考文献全文"
 }

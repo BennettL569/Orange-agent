@@ -25,6 +25,8 @@ import {
   type ProviderInfo,
   type ProviderKind,
   type RankList,
+  type ReferenceEntry,
+  type RetractionReport,
   type ImportRankListRequest,
   type ResearchPoint,
   type ScoreDimension,
@@ -34,6 +36,7 @@ import {
 } from '@orange/sdk';
 import * as fx from './fixtures';
 import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
+import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -132,6 +135,7 @@ function createState() {
     attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
     papers: createMockPapers(),
+    references: createMockReferences(),
     history: {
       status: 'ok' as HistoryStatus,
       hide_git: true,
@@ -427,6 +431,202 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   const paperBusy = (p: MockPaper) =>
     state.jobs.find((j) => (j.kind === 'write' || j.kind === 'review') && j.params?.paper_id === p.detail.id && ACTIVE_JOB_STATES.includes(j.state));
 
+  // -- the reference library (docs/dev/REFERENCES.md) ------------------------------------------
+  const findReference = (ck: string) => state.references.find((e) => e.citekey === ck);
+  const referenceMissing = (ck: string) =>
+    error(404, 'literature.entry_not_found', `There is no library entry ${ck}.`, { citekey: ck });
+  const touchReference = (e: ReferenceEntry) => {
+    e.revision += 1;
+    e.updated_at = now();
+  };
+  /** A citekey like the core's: first author's family name + year + first title word. */
+  const makeCitekey = (title: string, authors: string[], year: number | null | undefined) => {
+    const family = (authors[0] ?? 'anon').split(/\s+/).pop()!.toLowerCase().replace(/[^a-z]/g, '') || 'anon';
+    const word = title.toLowerCase().split(/\s+/).find((w) => w.length > 3)?.replace(/[^a-z]/g, '') ?? 'work';
+    const base = `${family}${year ?? ''}${word}`;
+    let key = base;
+    for (let i = 0; findReference(key); i += 1) key = `${base}${String.fromCharCode(97 + i)}`;
+    return key;
+  };
+  const retractionReport = (citekeys: string[] | null, force: boolean): RetractionReport => {
+    const report: RetractionReport = { checked: [], skipped_fresh: [], no_doi: [], missing: [], newly_retracted: [], retracted: [], unretracted: [], unknown: [], concerns: [], errors: [], offline: false };
+    const ts = now();
+    for (const ck of citekeys ?? state.references.map((e) => e.citekey)) {
+      const e = findReference(ck);
+      if (!e) report.missing.push(ck);
+      else if (!e.retraction_checkable) report.no_doi.push(ck);
+      else if (e.retraction_fresh && !force) report.skipped_fresh.push(ck);
+      else {
+        report.checked.push(ck);
+        if (e.retracted) report.retracted.push(ck);
+        e.retraction = { checked_at: ts, status: e.retracted ? 'retracted' : 'not_retracted', via: 'crossref', concern: false, error: null };
+        e.retraction_checked_at = ts;
+        e.retraction_fresh = true;
+        touchReference(e);
+      }
+    }
+    if (report.checked.length > 0) emit('reference.retractions_checked', null, { checked: report.checked.length, newly_retracted: [] }, WEB_USER);
+    return report;
+  };
+
+  const handleReferences = (method: string, sub: string, query: URLSearchParams, body: unknown): Response | null => {
+    let m: RegExpMatchArray | null;
+    if (sub === '/references' && method === 'GET') {
+      const status = query.get('status');
+      const items = state.references.filter(
+        (e) => !status || (status === 'citable' ? e.citable : status === 'unverified' ? e.status === 'unverified' : e.status === 'retracted'),
+      );
+      return json({ items, counts: referenceCounts(state.references) });
+    }
+    if (sub === '/references' && method === 'POST') {
+      const b = body as { text?: string; authors?: string[]; year?: number; citekey?: string; allow_unverified?: boolean };
+      const text = (b.text ?? '').trim();
+      if (!text) return error(422, 'references.invalid_input', 'Give an identifier or a title.', {});
+      // `10.9999/…` and titles starting with "unknown" model works no literature service knows
+      const unknown = /^(doi:)?10\.9999\//i.test(text) || /^unknown/i.test(text);
+      if (unknown && !b.allow_unverified) {
+        return error(422, 'references.not_verified', 'The work could not be verified.', {
+          exists: false,
+          issues: ['not_found'],
+          issue_details: [{ code: 'not_found', blocking: true, details: { identifier: text } }],
+          candidates: [{ key: 'doi:10.1016/j.jcp.2018.10.045', title: 'Physics-informed neural networks', year: 2019, authors: ['Maziar Raissi'] }],
+        });
+      }
+      const doi = /^(?:doi:)?(10\.\d{4,9}\/\S+)$/i.exec(text)?.[1]?.toLowerCase() ?? null;
+      const arxiv = /^arxiv:(\S+)$/i.exec(text)?.[1] ?? null;
+      const key = doi ? `doi:${doi}` : arxiv ? `arxiv:${arxiv}` : null;
+      const existing = key ? state.references.find((e) => e.key === key) : undefined;
+      if (existing) return json({ entry: existing, created: false, verification: null });
+      const title = doi || arxiv ? `A work with ${key}` : text;
+      const authors = b.authors && b.authors.length > 0 ? b.authors : ['Ada Lovelace'];
+      const year = b.year ?? 2024;
+      if (b.citekey && findReference(b.citekey)) {
+        return error(409, 'literature.library_conflict', `The citation key ${b.citekey} is taken.`, { citekey: b.citekey });
+      }
+      const e = referenceEntry({
+        citekey: b.citekey || makeCitekey(title, authors, year),
+        key: unknown ? null : key ?? `openalex:W${seq}`,
+        title,
+        authors,
+        year,
+        doi,
+        arxiv,
+        status: unknown ? 'unverified' : 'verified',
+        verified: !unknown,
+        citable: !unknown,
+        method: unknown ? 'none' : doi ? 'doi' : arxiv ? 'arxiv' : 'crossref',
+        retraction_checkable: Boolean(doi),
+        retraction_checked_at: doi ? now() : null,
+        added_at: now(),
+        updated_at: now(),
+      });
+      state.references.push(e);
+      emit('reference.added', e.citekey, { citekey: e.citekey, key: e.key, verified: e.verified, method: e.method }, WEB_USER);
+      return json({ entry: e, created: true, verification: null }, 201);
+    }
+    if (sub === '/references:from-points' && method === 'POST') {
+      const b = body as { points: string[] };
+      const unknownPoint = b.points.find((id) => !state.points.some((p) => p.id === id));
+      if (unknownPoint) return error(404, 'point.not_found', `research point ${unknownPoint} does not exist`, { point_id: unknownPoint });
+      const rows = new Map<string, { key: string; title: string; points: string[]; outcome: string; citekey?: string; issues?: string[] }>();
+      for (const pid of b.points) {
+        const point = state.points.find((p) => p.id === pid)!;
+        for (const w of point.closest_work) {
+          const row = rows.get(w.key);
+          if (row) {
+            row.points.push(pid);
+            continue;
+          }
+          const existing = state.references.find((e) => e.key === w.key);
+          if (existing) {
+            rows.set(w.key, { key: w.key, title: w.title, points: [pid], outcome: 'already', citekey: existing.citekey });
+          } else if (!w.verified) {
+            rows.set(w.key, { key: w.key, title: w.title, points: [pid], outcome: 'not_verified', issues: ['not_found'] });
+          } else {
+            const doi = w.key.startsWith('doi:') ? w.key.slice(4) : null;
+            const arxiv = w.key.startsWith('arxiv:') ? w.key.slice(6) : null;
+            const e = referenceEntry({
+              citekey: makeCitekey(w.title, ['Mock'], w.year),
+              key: w.key,
+              title: w.title,
+              authors: ['Mock Author'],
+              year: w.year ?? null,
+              venue: w.venue ?? null,
+              doi,
+              arxiv,
+              method: doi ? 'doi' : 'arxiv',
+              retraction_checkable: Boolean(doi),
+              retraction_checked_at: doi ? now() : null,
+              added_at: now(),
+              updated_at: now(),
+            });
+            state.references.push(e);
+            emit('reference.added', e.citekey, { citekey: e.citekey, key: e.key, verified: true, method: e.method, points: [pid] }, WEB_USER);
+            rows.set(w.key, { key: w.key, title: w.title, points: [pid], outcome: 'added', citekey: e.citekey });
+          }
+        }
+      }
+      return json({ items: [...rows.values()] });
+    }
+    if (sub === '/references:check-retractions' && method === 'POST') {
+      const b = (body ?? {}) as { citekeys?: string[]; paper?: string; force?: boolean };
+      let keys: string[] | null = b.citekeys && b.citekeys.length > 0 ? b.citekeys : null;
+      if (b.paper) {
+        const p = findPaper(b.paper);
+        if (!p) return paperMissing(b.paper);
+        keys = p.cite.cited;
+      }
+      return json(retractionReport(keys, Boolean(b.force)));
+    }
+    if (!(m = sub.match(/^\/references\/([^/]+)(\/[a-z]+)?$/))) return null;
+    const ck = decodeURIComponent(m[1]!);
+    const e = findReference(ck);
+    if (!e) return referenceMissing(ck);
+    const rest = m[2] ?? '';
+    if (rest === '' && method === 'GET') return json(e);
+    if (rest === '' && method === 'DELETE') {
+      state.references = state.references.filter((x) => x !== e);
+      emit('reference.removed', ck, { citekey: ck, key: e.key }, WEB_USER);
+      return new Response(null, { status: 204 });
+    }
+    if (rest === '/confirm' && method === 'POST') {
+      const b = body as { note: string; revision?: number };
+      if (b.revision !== undefined && b.revision !== e.revision) {
+        return error(409, 'conflict', 'Changed elsewhere', { expected: b.revision, actual: e.revision });
+      }
+      if (e.verified) return error(409, 'references.already_verified', `${ck} is already verified.`, { citekey: ck });
+      Object.assign(e, { verified: true, citable: e.retracted !== true, status: 'verified', method: 'manual', note: b.note, issues: [] });
+      touchReference(e);
+      emit('reference.confirmed', ck, { citekey: ck, key: e.key, note: b.note }, WEB_USER);
+      return json(e);
+    }
+    if (rest === '/fulltext' && method === 'POST') {
+      if (!e.arxiv && !e.oa_pdf_url) {
+        return error(404, 'references.no_open_access', `No open-access full text is known for ${ck}.`, { citekey: ck, reason: 'none' });
+      }
+      const fulltext = {
+        origin: e.arxiv ? ('arxiv_source' as const) : ('oa_pdf' as const),
+        parsed: `references/parsed/${ck}.md`,
+        pdf: e.arxiv ? null : `references/pdf/${ck}.pdf`,
+        source_dir: e.arxiv ? `references/parsed/${ck}.source` : null,
+        chars: 4200,
+        hidden_removed: {},
+        fetched_at: now(),
+      };
+      Object.assign(e, { fulltext, fulltext_available: true });
+      MOCK_FULLTEXTS[ck] ??= `# ${e.title}\n\nFull text fetched in the mock backend.\n`;
+      touchReference(e);
+      emit('reference.fulltext_fetched', ck, { citekey: ck, key: e.key, origin: fulltext.origin, chars: fulltext.chars }, WEB_USER);
+      return json({ entry: e, fulltext });
+    }
+    if (rest === '/fulltext' && method === 'GET') {
+      const text = e.fulltext_available ? MOCK_FULLTEXTS[ck] : undefined;
+      if (text === undefined) return error(404, 'references.fulltext_not_found', `No full text of ${ck} was fetched.`, { citekey: ck });
+      return json({ citekey: ck, path: `references/parsed/${ck}.md`, text, truncated: false, origin: e.fulltext?.origin ?? null });
+    }
+    return null;
+  };
+
   const handlePapers = (method: string, sub: string, query: URLSearchParams, body: unknown): Response | null => {
     let m: RegExpMatchArray | null;
     if (sub === '/papers' && method === 'GET') {
@@ -549,7 +749,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         : error(404, 'papers.not_found', `paper ${p.detail.id} has no built PDF`, { paper: p.detail.id, reason: 'no_pdf' });
     }
     if (rest === '/lint-numbers' && method === 'POST') return json(p.lint);
-    if (rest === '/cite-check' && method === 'POST') return json(p.cite);
+    if (rest === '/cite-check' && method === 'POST') {
+      const skip = (body as { recheck_retractions?: boolean } | null)?.recheck_retractions === false;
+      return json(skip ? p.cite : { ...p.cite, retractions: retractionReport(p.cite.cited, false) });
+    }
     if (rest === '/sections' && method === 'GET')
       return json({ items: p.sections.map(({ text: _text, link, ...s }) => (link ? { ...s, link: true, exists: false, bytes: null, sha256: null } : { ...s, link: false })) });
     if ((m = rest.match(/^\/sections\/([^/]+)$/)) && method === 'GET') {
@@ -1277,6 +1480,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (sub === '/budget' && method === 'GET') return json(state.budget);
     if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);
+    if (sub.startsWith('/references')) {
+      const res = handleReferences(method, sub, query, body);
+      if (res) return res;
+    }
     if (sub.startsWith('/papers') && !sub.startsWith('/papers:')) {
       const res = handlePapers(method, sub, query, body);
       if (res) return res;

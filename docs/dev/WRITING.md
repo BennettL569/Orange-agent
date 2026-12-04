@@ -385,7 +385,11 @@ log warnings, counted in `paper.built`) block `submittable` (§8). `convert_cita
 the template's cite command at the same offsets (`[@a, p. 12]` → `\citep[p.~12]{a}`), so line numbers
 of the build copy are those of the source. `library.bib` holds exactly the cited, citable entries,
 sorted by key; its header contains no `@` (BibTeX starts an entry at every `@`, also in comments).
-`orange paper cite-check` writes it too.
+`orange paper cite-check` writes it too. Before the gate runs, `cite-check` (REST and CLI) re-checks the
+retraction status of the cited entries not checked within a day, so a work retracted after it entered
+the library becomes `retracted_citekey` here (`--no-retraction-check` / `{recheck_retractions: false}`
+skips it; the report is returned as `retractions`; `docs/dev/REFERENCES.md` §3). Library entries are also
+added, confirmed by hand and removed outside the writing job: `orange ref …` (`docs/dev/REFERENCES.md`).
 
 **Templates** (`content/templates/<id>/template.toml` + `main.tex` with markers; README in that
 folder). Built-in: `article-en` (pdfLaTeX, natbib + BibTeX `plainnat`, `\citep`) and `article-zh-cn`
@@ -786,6 +790,7 @@ profiles (same source and review status as `ai_policy`).
 | `authors` | `paper.toml` names no author |
 | `lint_numbers` | a number of the body does not come from the ledger |
 | `citations` | a citation fails the gate |
+| `retractions_unchecked` | a cited, citable entry with a (non-arXiv) DOI had no successful retraction check in the last 7 days (`items`: the citekeys; `docs/dev/REFERENCES.md` §3). Marking the paper submittable re-checks the cited entries first, so it fails only when the check cannot run (offline, sources down) |
 | `todos` | a `\todo{}` is open |
 | `sources` | a body file is unsafe, a figure lacks valid provenance or a listed section is missing |
 | `disclosure_not_placed` | the venue wants the statement in the method section and it is not there |
@@ -810,7 +815,8 @@ moves it back to `revising`, `show` lists the gates it fails now).
 | GET `/workspaces/{ws}/papers/{pid}` | `orange paper show W1` | paper, `toml` (or `toml_error`), `files`, `actions`; `failing_gates` for a submittable paper; `ai_use_error` (`papers.file_link`, `ai_use_entries: 0`) when `ai-use.jsonl` is a link |
 | POST `…/papers/{pid}/values` | `orange paper values W1` | regenerate; `{values, runs, excluded, unused_formats, file}` |
 | POST `…/papers/{pid}/lint-numbers` | `orange paper lint-numbers W1`, `orange lint-numbers W1` | `{ok, files, findings, raw, keys_used}`; CLI exit 1 on findings |
-| POST `…/papers/{pid}/cite-check` | `orange paper cite-check W1` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib}`; CLI exit 1 on errors |
+| POST `…/papers/{pid}/cite-check` `{recheck_retractions?: true}` | `orange paper cite-check W1 [--no-retraction-check]` | `{ok, submittable, cited, bib_keys, findings, errors, warnings, todos, bib, retractions, retractions_error?}` (the retraction re-check made first; `null` when nothing needed it; a re-check that could not run never fails the call); CLI exit 1 on errors |
+| `/workspaces/{ws}/references…` | `orange ref list\|show\|add\|from-point\|confirm\|remove\|check-retractions\|fetch\|text` | the reference library outside the writing job (`docs/dev/REFERENCES.md` §7) |
 | POST `…/papers/{pid}/build` | `orange paper build W1 [--engine auto\|texlive\|docker\|tectonic] [--timeout 180]` | build result (200 also when it fails: `ok`, `stage`, `errors`, `warnings`, `pdf`, `log`, `engine`, `bibliography`, `disclosure`); CLI exit 1 on failure; the SDK waits `timeout_s + 120` |
 | GET `…/papers/{pid}/gates` | (shown by `mark submittable` when refused) | failing gates |
 | POST `…/papers/{pid}/mark` | `orange paper mark W1 confirm-outline\|submittable\|reopen\|cancel\|resume\|archive\|restore [--reason]` | `{action, reason?, revision?}` → detail |
@@ -1096,7 +1102,9 @@ record). **Nothing enters the library here.** `orange paper refs W1` / `GET …/
 verification to `references/library.json` (`Library.add`; no network) and records
 `paper.reference_accepted`; `dismiss-ref` records `paper.reference_dismissed`. A later writing run (e.g.
 `orange paper write W1 -s related-work`) sees the new citable key; until then the place stays a
-`\todo{}`.
+`\todo{}`. A work the user already knows can also be added directly, with the same verification
+(`orange ref add <DOI|arXiv id|title>`, or `orange ref from-point` for the works the paper's points name;
+`docs/dev/REFERENCES.md` §2), before or after the writing job.
 
 ## 5. Build, compile-fix loop, checks
 
@@ -1774,7 +1782,9 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   step offered when no blocker is open and `review_outdated` fails —, or waive before any round, always
   with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into seven rows, each failing gate
   as `papers.gate.<gate>`; "Mark ready to submit" only when none fails); **Proposed references** (accept a
-  candidate / dismiss); **AI use and disclosure** (statement, placement, ledger); **Timeline**
+  candidate / dismiss; "Add the works this paper's points name" → `POST …/references:from-points` and a
+  link to the **References** page, `docs/dev/REFERENCES.md`); the citation check shows the retraction
+  re-check it made first (`retractions`); **AI use and disclosure** (statement, placement, ledger); **Timeline**
   (`Paper.history`; Orange's own status-change reasons are codes rendered as
   `papers.status_reason.<code>`, a user's reason is shown as written).
 * Live updates: every `paper.*` event (and `question.*`, `run.*`) invalidates the query group

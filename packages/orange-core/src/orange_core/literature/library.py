@@ -52,9 +52,10 @@ from orange_core.literature.errors import (
 )
 from orange_core.literature.identifiers import normalize_doi, parse_identifier
 from orange_core.literature.matching import authors_compatible, check_candidate
-from orange_core.literature.model import Author, Work, WorkIds, WorkType
+from orange_core.literature.model import Author, RetractionStatus, Work, WorkIds, WorkType
 from orange_core.literature.service import (
     IssueCode,
+    VerificationIssue,
     VerificationMethod,
     VerificationRecord,
     VerificationResult,
@@ -162,10 +163,16 @@ def citekey_base(work: Work) -> str:
     A first author without an ASCII spelling (``张三``) gets ``ref`` + 6 hex digits of the work key —
     stable, and unlike ``anon`` it does not suggest anonymous authorship; ``anon`` is for works
     without authors."""
+    return _citekey_base(work.authors, work.year, work.title, work.key)
+
+
+def _citekey_base(authors: list[Author], year: int | None, title: str | None, seed: str) -> str:
+    """:func:`citekey_base` from its parts; ``seed`` (the work key, or the title of a work without an
+    identifier) gives the stable hash of a first author without an ASCII spelling."""
     family = ""
     has_author = False
-    if work.authors:
-        first = work.authors[0]
+    if authors:
+        first = authors[0]
         name = first.family or first.given or ""
         has_author = bool(name.strip())
         if first.is_organization:
@@ -173,14 +180,14 @@ def citekey_base(work: Work) -> str:
             name = words[0] if words else name
         family = _ascii_word(name)
     if not family:
-        family = "ref" + hashlib.sha1(work.key.encode("utf-8")).hexdigest()[:6] if has_author else "anon"
+        family = "ref" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:6] if has_author else "anon"
     word = ""
-    for token in re.split(r"[\s\-:/]+", work.title or ""):
+    for token in re.split(r"[\s\-:/]+", title or ""):
         candidate = _ascii_word(token)
         if candidate and candidate not in _TITLE_STOP:
             word = candidate
             break
-    return f"{family}{work.year or ''}{word}"
+    return f"{family}{year or ''}{word}"
 
 
 def _suffixes() -> Iterator[str]:
@@ -193,8 +200,11 @@ def _suffixes() -> Iterator[str]:
 
 def make_citekey(work: Work, existing: Iterable[str]) -> str:
     """:func:`citekey_base`, de-duplicated (case-insensitively) with ``a``, ``b``, … ``z``, ``aa`` …"""
+    return _unique_citekey(citekey_base(work), existing)
+
+
+def _unique_citekey(base: str, existing: Iterable[str]) -> str:
     taken = {k.casefold() for k in existing}
-    base = citekey_base(work)
     if base.casefold() not in taken:
         return base
     for suffix in _suffixes():
@@ -318,6 +328,13 @@ class LibraryEntry(BaseModel):
     revision: int = 0
     added_at: datetime | None = None
     updated_at: datetime | None = None
+    retraction: dict[str, Any] | None = None
+    """The last retraction re-check (:meth:`Library.set_retraction`): ``checked_at``, ``status``
+    (``retracted`` / ``not_retracted`` / ``unknown``), ``via``, ``notice``, ``concern``, and ``error`` /
+    ``error_at`` of a later check that could not be made. ``None`` before the first re-check."""
+    fulltext: dict[str, Any] | None = None
+    """Where the open-access full text of the work is (:meth:`Library.set_fulltext`), ``None`` if none."""
+    oa_pdf_url: str | None = None
     csl: dict[str, Any] = Field(default_factory=dict)
 
     @property
@@ -365,6 +382,9 @@ class LibraryEntry(BaseModel):
             revision=int(meta.get("revision") or 0),
             added_at=ts(meta.get("added_at")),
             updated_at=ts(meta.get("updated_at")),
+            retraction=dict(meta["retraction"]) if isinstance(meta.get("retraction"), dict) else None,
+            fulltext=dict(meta["fulltext"]) if isinstance(meta.get("fulltext"), dict) else None,
+            oa_pdf_url=meta.get("oa_pdf_url") if isinstance(meta.get("oa_pdf_url"), str) else None,
             csl=item,
         )
 
@@ -562,12 +582,7 @@ class Library:
             _check_record(record, aliases)
             existing = [i["id"] for i in items]
             if citekey is not None:
-                if not CITEKEY_RE.match(citekey):
-                    raise LibraryInvalid(f"invalid citekey {citekey!r}", details={"citekey": citekey})
-                if citekey.casefold() in {k.casefold() for k in existing}:
-                    raise LibraryConflict(
-                        f"citekey {citekey!r} is already used", details={"citekey": citekey}
-                    )
+                self._check_free_citekey(citekey, existing)
             key = citekey or make_citekey(work, existing)
             now = format_ts(utcnow())
             item = work_to_csl(work, key)
@@ -698,6 +713,159 @@ class Library:
         )
         return self.update(citekey, verification=record, expected_revision=expected_revision)
 
+    def add_unidentified(
+        self,
+        *,
+        title: str,
+        authors: Iterable[Author] = (),
+        year: int | None = None,
+        work_type: WorkType = WorkType.OTHER,
+        venue: str | None = None,
+        url: str | None = None,
+        citekey: str | None = None,
+    ) -> tuple[LibraryEntry, bool]:
+        """Add a work that has no identifier Orange can resolve (a book, a report): an **unverified**
+        CSL item without identifiers, citable only after :meth:`mark_verified_manually`.
+        ``(entry, created)``: an item with the same title (case-insensitive) and year that has no
+        identifier either is returned instead of a duplicate."""
+        clean_title = " ".join(title.split())
+        if not clean_title:
+            raise LibraryInvalid("a work without an identifier needs a title", details={"field": "title"})
+        people = [a for a in authors if a.family or a.given]
+        with self._locked():
+            items = self._read()
+            for item in items:
+                if _item_aliases(item):
+                    continue
+                same_title = " ".join(str(item.get("title") or "").split()).casefold() == clean_title.casefold()
+                if same_title and _csl_year(item) == year:
+                    return LibraryEntry.from_item(item), False
+            existing = [i["id"] for i in items]
+            if citekey is not None:
+                self._check_free_citekey(citekey, existing)
+            key = citekey or _unique_citekey(_citekey_base(people, year, clean_title, clean_title), existing)
+            now = format_ts(utcnow())
+            new_item: dict[str, Any] = {"id": key, "type": _CSL_TYPES[work_type], "title": clean_title}
+            if people:
+                new_item["author"] = [_csl_author(a) for a in people]
+            if year:
+                new_item["issued"] = {"date-parts": [[year]]}
+            if venue:
+                new_item["container-title"] = venue
+            if url:
+                new_item["URL"] = url
+            new_item["custom"] = {
+                "orange": {
+                    "key": None,
+                    "ids": {},
+                    "verified": False,
+                    "verification": None,
+                    "retracted": None,
+                    "revision": 1,
+                    "added_at": now,
+                    "updated_at": now,
+                }
+            }
+            items.append(new_item)
+            self._write(items)
+            return LibraryEntry.from_item(new_item), True
+
+    @staticmethod
+    def _check_free_citekey(citekey: str, existing: Iterable[str]) -> None:
+        if not CITEKEY_RE.match(citekey):
+            raise LibraryInvalid(f"invalid citekey {citekey!r}", details={"citekey": citekey})
+        if citekey.casefold() in {k.casefold() for k in existing}:
+            raise LibraryConflict(f"citekey {citekey!r} is already used", details={"citekey": citekey})
+
+    def set_retraction(
+        self,
+        citekey: str,
+        status: RetractionStatus,
+        issues: Iterable[VerificationIssue] = (),
+        *,
+        checked_at: datetime | None = None,
+    ) -> LibraryEntry:
+        """Store a retraction re-check of the entry (plan §5.11; ``docs/dev/REFERENCES.md`` §3).
+
+        A check that could not be made (``status.retracted is None`` with an ``error`` — a service failed,
+        offline cache miss — or a blocking ``retraction_unchecked`` issue — both services disabled) keeps
+        the stored status and only records ``error`` / ``error_at``.
+        Otherwise ``retraction`` records the answer, ``retracted`` takes a definitive one, and the stored
+        verification record's retraction issues (``retracted``, ``retraction_unchecked``,
+        ``expression_of_concern``) are replaced by ``issues``. A record that is not a manual confirmation
+        is then ``verified`` again iff the work exists and no blocking issue is left — an entry that was
+        unverified only because the retraction check had failed becomes citable, a newly retracted one
+        stops being verified. A manual confirmation keeps ``verified`` (``retracted`` still makes the
+        entry uncitable). Bibliographic fields are never touched."""
+        when = format_ts(checked_at or utcnow())
+        issues = list(issues)
+        failed = retraction_check_failed(status, issues)
+        with self._locked():
+            items = self._read()
+            idx = _index(items, citekey)
+            item = items[idx]
+            meta = dict(_orange(item))
+            previous = dict(meta["retraction"]) if isinstance(meta.get("retraction"), dict) else {}
+            if failed:
+                error = status.error or "no_source"
+                retraction: dict[str, Any] = {**previous, "error": error, "error_at": when}
+            else:
+                if status.retracted is True:
+                    label = "retracted"
+                elif status.retracted is False:
+                    label = "not_retracted"
+                else:
+                    label = "unknown"
+                retraction = {
+                    "checked_at": when,
+                    "status": label,
+                    "via": status.checked_via,
+                    "notice": next((n.notice_doi for n in status.notices if n.notice_doi), None),
+                    "concern": bool(status.concerns),
+                    "error": None,
+                    "error_at": None,
+                }
+                if status.retracted is not None:
+                    meta["retracted"] = status.retracted
+                record = _stored_record(meta)
+                if record is not None:
+                    kept = [i for i in record.issues if i.code not in _RETRACTION_ISSUES]
+                    new_issues = [*kept, *issues]
+                    verified = record.verified
+                    if record.method is not VerificationMethod.MANUAL:
+                        verified = record.exists and not any(i.blocking for i in new_issues)
+                    record = record.model_copy(update={"issues": new_issues, "verified": verified})
+                    meta["verification"] = record.model_dump(mode="json")
+                    meta["verified"] = verified
+            meta["retraction"] = retraction
+            items[idx] = _bumped(item, meta)
+            self._write(items)
+            return LibraryEntry.from_item(items[idx])
+
+    def set_fulltext(self, citekey: str, info: dict[str, Any] | None) -> LibraryEntry:
+        """Link (or with ``None`` unlink) the entry's open-access full text (``custom.orange.fulltext``:
+        workspace-relative paths under ``references/pdf/`` and ``references/parsed/``). Not a
+        bibliographic change: the verification stays."""
+        return self._set_meta(citekey, fulltext=info)
+
+    def set_oa_pdf_url(self, citekey: str, url: str | None) -> LibraryEntry:
+        """Remember the open-access PDF a literature lookup found for the entry."""
+        return self._set_meta(citekey, oa_pdf_url=url)
+
+    def _set_meta(self, citekey: str, **fields: Any) -> LibraryEntry:
+        with self._locked():
+            items = self._read()
+            idx = _index(items, citekey)
+            meta = dict(_orange(items[idx]))
+            for name, value in fields.items():
+                if value is None:
+                    meta.pop(name, None)
+                else:
+                    meta[name] = value
+            items[idx] = _bumped(items[idx], meta)
+            self._write(items)
+            return LibraryEntry.from_item(items[idx])
+
     def remove(self, citekey: str, *, expected_revision: int | None = None) -> bool:
         with self._locked():
             items = self._read()
@@ -798,6 +966,40 @@ def _with_verification(item: dict[str, Any], record: VerificationRecord, work: W
         meta["retracted"] = retracted
     meta["revision"] = int(meta.get("revision") or 0) + 1
     meta["updated_at"] = format_ts(utcnow())
+    new_item = dict(item)
+    new_item["custom"] = {**(item.get("custom") or {}), "orange": meta}
+    return new_item
+
+
+def retraction_check_failed(status: RetractionStatus, issues: Iterable[VerificationIssue]) -> bool:
+    """A retraction check that could not be made: no answer and a service error, or a blocking
+    ``retraction_unchecked`` issue (both services disabled)."""
+    return status.retracted is None and (
+        bool(status.error) or any(i.code is IssueCode.RETRACTION_UNCHECKED and i.blocking for i in issues)
+    )
+
+
+#: Issues a retraction re-check replaces in a stored verification record.
+_RETRACTION_ISSUES = frozenset(
+    {IssueCode.RETRACTED, IssueCode.RETRACTION_UNCHECKED, IssueCode.EXPRESSION_OF_CONCERN}
+)
+
+
+def _stored_record(meta: dict[str, Any]) -> VerificationRecord | None:
+    raw = meta.get("verification")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return VerificationRecord.model_validate(raw)
+    except ValidationError:
+        return None
+
+
+def _bumped(item: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """``item`` with ``meta`` as its ``custom.orange`` block, revision + 1 and a new ``updated_at``."""
+    meta["revision"] = int(meta.get("revision") or 0) + 1
+    meta["updated_at"] = format_ts(utcnow())
+    meta.setdefault("added_at", meta["updated_at"])
     new_item = dict(item)
     new_item["custom"] = {**(item.get("custom") or {}), "orange": meta}
     return new_item

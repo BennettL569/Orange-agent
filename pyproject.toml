@@ -88,6 +88,12 @@ source_modules = ["orange_core.kb"]
 forbidden_modules = ["orange_core.papers"]
 
 [[tool.importlinter.contracts]]
+name = "The reference library does not import papers (papers imports references)"
+type = "forbidden"
+source_modules = ["orange_core.references"]
+forbidden_modules = ["orange_core.papers"]
+
+[[tool.importlinter.contracts]]
 name = "Capabilities depend only on core"
 type = "forbidden"
 source_modules = ["orange_capabilities"]

@@ -121,6 +121,10 @@ def make_app(home: Path, tmp_path: Path, *, runtime: FakeRuntime | None = None, 
     app.state.orange.extras["dbos_polling_interval_s"] = 0.02
     # no background knowledge-base polling: tests index explicitly (searches still refresh first)
     app.state.orange.extras["kb_watch"] = False
+    if not demo:  # the reference library's retraction re-checks never reach the network in tests
+        from orange_core.literature.testing import FakeLiteratureService
+
+        app.state.orange.extras["references.literature"] = lambda state, ow: FakeLiteratureService()
     return app
 
 

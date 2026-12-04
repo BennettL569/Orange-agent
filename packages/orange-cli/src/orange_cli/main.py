@@ -28,7 +28,17 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import components, compute, maintenance, papers, project, research, settings, venues
+from orange_cli.commands import (
+    components,
+    compute,
+    maintenance,
+    papers,
+    project,
+    references,
+    research,
+    settings,
+    venues,
+)
 from orange_cli.state import (
     AppState,
     CliError,
@@ -218,6 +228,7 @@ app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
 app.add_typer(venues.venue_app, name="venue")
 app.add_typer(papers.paper_app, name="paper")
+app.add_typer(references.ref_app, name="ref")
 app.command("lint-numbers", cls=LocalizedCommand)(papers.lint_numbers_cmd)
 # --- settings ----------------------------------------------------------------------------------
 app.add_typer(settings.model_app, name="model")

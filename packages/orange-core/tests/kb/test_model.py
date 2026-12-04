@@ -103,7 +103,7 @@ def test_bilingual_fallbacks() -> None:
 
 
 def test_enums_are_stable() -> None:
-    assert [m.value for m in KbLayer] == ["builtin", "user", "project", "session"]
+    assert [m.value for m in KbLayer] == ["builtin", "user", "project", "session", "references"]
     assert KbScope("user").layer is KbLayer.USER
     assert KbScope.PROJECT.layer is KbLayer.PROJECT
     assert {m.value for m in MediaType} == {"md", "txt", "pdf"}

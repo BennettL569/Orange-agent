@@ -48,5 +48,6 @@
   "errors.cli.import.bad_size": "{value} 不是有效的大小。请使用数字加可选单位，例如 500M 或 50G。",
   "errors.cli.budget.job_or_point": "--job 和 --point 只能给一个。",
   "errors.cli.point.review_note_required": "请用 --note 写一句理由，说明为什么确定这个分数。",
-  "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。"
+  "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。",
+  "errors.cli.ref.fetch_selection": "请给出要获取全文的条目的 citekey，或者使用 --all（两者不能同时使用）。"
 }

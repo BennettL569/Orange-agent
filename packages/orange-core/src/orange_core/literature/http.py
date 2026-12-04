@@ -118,6 +118,7 @@ RATE_INTERVALS: dict[str, float] = {
     "arxiv": 3.0,  # ToU: one request every three seconds
     "dblp": 1.0,  # SPARQL endpoint: no published policy, be gentle
     "doi": 1.0,  # doi.org registration-agency lookups: rare, be gentle
+    "fulltext": 1.0,  # open-access full-text downloads from publishers' hosts (orange ref fetch)
 }
 
 #: Freshness of cached successful responses per service.
