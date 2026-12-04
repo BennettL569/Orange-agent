@@ -28,7 +28,7 @@ from orange_core.errors import OrangeError
 from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
-from orange_cli.commands import compute, maintenance, papers, project, research, settings, venues
+from orange_cli.commands import components, compute, maintenance, papers, project, research, settings, venues
 from orange_cli.state import (
     AppState,
     CliError,
@@ -228,6 +228,7 @@ app.add_typer(settings.skill_app, name="skill")
 app.add_typer(settings.budget_app, name="budget")
 # --- compute & runs ----------------------------------------------------------------------------
 app.add_typer(compute.compute_app, name="compute")
+app.add_typer(components.component_app, name="component")
 app.add_typer(compute.run_app, name="run")
 
 

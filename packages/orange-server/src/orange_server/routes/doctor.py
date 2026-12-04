@@ -15,7 +15,8 @@ listed, as a warning, when ``ORANGE_LLM_CACHE`` turned it on), knowledge index o
 built-in layers, orphaned jobs (every job waiting for a resume / cancel decision: the undecided
 entries of the home-level registry ``~/.orange/jobs_orphaned.json`` - workspace unreachable - plus
 the ``orphaned`` jobs of the open workspaces; ``details.orphans`` lists them, ``details.ids`` names
-them in the message), informational TeX / MATLAB detection. Workspace checks run for
+them in the message), informational TeX / MATLAB detection, optional components (installed ones;
+a warning for a failed or outdated installation). Workspace checks run for
 ``?workspace=<id>`` or for every workspace the server has open: schema version, state mirror vs.
 event log, project knowledge index, orphaned jobs (of that workspace), storage location.
 """
@@ -30,6 +31,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from orange_core import __version__ as core_version
+from orange_core.components import LOCAL_PROVIDER_ID
 from orange_core.config import SUPPORTED_SCHEMA_VERSION
 from orange_core.i18n import t
 from orange_core.kb import KbLayer, KnowledgeBase
@@ -37,6 +39,7 @@ from orange_core.secrets import UnavailableBackend
 
 from orange_server import API_VERSION, __version__
 from orange_server.routes import StateDep
+from orange_server.routes.components import component_manager
 from orange_server.settings import PRIVACY_ENV_DEFAULTS
 from orange_server.state import AppState
 from orange_server.workspaces import OpenWorkspace, optional_import
@@ -350,7 +353,52 @@ def machine_checks(
         out.append(_check("matlab", "info", locale, code="doctor.matlab_found", tools=found_matlab))
     else:
         out.append(_check("matlab", "info", locale, code="doctor.matlab_missing", tools={}))
+    out.append(_components_check(state, locale))
+    reserved = _reserved_provider_check(state, locale)
+    if reserved is not None:
+        out.append(reserved)
     return out
+
+
+def _reserved_provider_check(state: AppState, locale: str) -> dict[str, Any] | None:
+    """A provider configured under the id ``local``, which now names Orange's own local models (optional
+    components): its catalog models are hidden and ``local:…`` routes mean Orange's models. Only shown
+    when there is such a provider."""
+    cfg = state.app_config.providers.get(LOCAL_PROVIDER_ID)
+    if cfg is None:
+        return None
+    return _check(
+        "reserved_provider",
+        "warn",
+        locale,
+        code="doctor.reserved_provider_local",
+        provider=LOCAL_PROVIDER_ID,
+        kind=cfg.kind,
+        base_url=cfg.base_url or "-",
+        path=str(state.config_path),
+    )
+
+
+def _components_check(state: AppState, locale: str) -> dict[str, Any]:
+    """Installed optional components; a warning for failed / outdated ones (no check is run)."""
+    try:
+        views = component_manager(state).list()
+    except Exception as exc:
+        log.warning("cannot list the optional components", exc_info=True)
+        return _check("components", "warn", locale, code="doctor.components_unreadable", error=_error_name(exc))
+    rows = [
+        {"id": v.id, "state": v.state, "code": v.error.code if v.error is not None else None}
+        for v in views
+        if v.state in ("installed", "outdated", "failed", "installing")
+    ]
+    attention = [r for r in rows if r["state"] in ("failed", "outdated")]
+    if attention:
+        names = ", ".join(r["id"] for r in attention)
+        return _check("components", "warn", locale, code="doctor.components_attention", names=names, components=rows)
+    if not rows:
+        return _check("components", "info", locale, code="doctor.components_none", components=[])
+    names = ", ".join(r["id"] for r in rows)
+    return _check("components", "ok", locale, key="components_ok", names=names, components=rows)
 
 
 # --- workspaces -------------------------------------------------------------------------------

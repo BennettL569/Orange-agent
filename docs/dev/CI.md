@@ -430,6 +430,21 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 `third_party/mapping-resources-pdf` and the package data `orange_core/pdftext/data/mapping-resources-pdf`
 (BSD-3-Clause): 11 vendored/ported locations.
 
+**Optional components** (`docs/dev/COMPONENTS.md`) are outside this check: their packages are not in
+`uv.lock`, are never shipped with Orange, and are installed by the user into separate environments that
+Orange talks to only through a pipe or HTTP (no import, vendoring or linking). Their review is
+`docs/dev/COMPONENTS.md` §7 (2026-12-04: 156 pinned packages, no GPL / AGPL / LGPL; MPL-2.0 for
+certifi, tqdm and orjson; NVIDIA's proprietary CUDA wheels that torch pulls in on Linux x86_64). MinerU
+4.2.3 itself is `LicenseRef-MinerU-Open-Source-License` (Apache-2.0 plus additional terms; MinerU
+releases before 2.x were AGPL-3.0), so `orange component install mineru` requires an explicit
+acceptance, which `component.json` records. `uv run python scripts/lock_components.py --check` (offline)
+verifies each hash lock against its definition: the header records the component, its top-level pins,
+the Python version and the exclude-newer cutoff exactly as the definition does, the body still has the
+SHA-256 the header records (a hand edit such as a deleted entry fails), every entry carries a hash, and
+every top-level pin is locked at its version. It cannot re-resolve the dependencies offline: after
+changing a definition, regenerate the lock with `uv run python scripts/lock_components.py` (network).
+Run the check with the other checks when a component changes.
+
 ## 4. Dependency upgrade policy (§5.16, D2)
 
 * **Hash-locked.** `uv.lock` records the sha256 of every wheel/sdist; CI installs with

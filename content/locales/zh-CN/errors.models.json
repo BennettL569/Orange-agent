@@ -23,5 +23,6 @@
   "errors.models.invalid_base_url": "“{base_url}”不是可用的 API 地址。请使用 https 地址（只有本地服务器可以用 http）。",
   "errors.models.region_unavailable": "Provider“{provider}”没有“{region}”区域的接入地址。",
   "errors.models.self_hosted_invalid": "{reason, select, no_base_url {“{provider}”要先填写地址（base_url），才能标记为你自己的服务器。} kind {Gemini 不能自建，所以“{provider}”不能标记为你自己的服务器。} vendor_host {{host} 属于云厂商，所以“{provider}”不能标记为你自己的服务器。} plain_http_public {访问 {host} 要经过互联网，而且用的是明文 http，提示词会不加密地传输。请改用 https、VPN 内的地址或 SSH 隧道（base_url 填 http://127.0.0.1:…），然后再把“{provider}”标记为你自己的服务器。} other {“{provider}”不能标记为你自己的服务器。}}",
+  "errors.models.reserved_provider_id": "“{provider}”为 Orange 本地模型专用，请更换服务商标识。",
   "errors.models.kind_mismatch": "“{ref}”不能用于角色 {role}：{expected, select, embedding {该角色需要嵌入模型} reranking {该角色需要重排模型} other {该角色需要对话模型}}，而模型目录中它是{model_type, select, embedding {嵌入模型} reranking {重排模型} other {对话模型}}。"
 }

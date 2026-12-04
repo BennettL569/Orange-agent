@@ -5,23 +5,32 @@ indexed (plan §5.8, §5.7, §D8, §5.1 "Orange watches knowledge/ and rebuilds 
 
 * ``unset`` — no model routed: the knowledge base is keyword-only (BM25). An index that still has
   vectors from an earlier embedder is rebuilt without them (the user removed it on purpose).
-* ``ready`` — a :class:`~orange_runtime.embeddings.PydanticAIEmbedder` for the routed model. Its vector
-  size comes from ``[kb] embedding_dimensions`` (project ``orange.toml`` over ``~/.orange/config.toml``)
-  or from one probe request whose answer is remembered in ``~/.orange/cache/index/embedders.json``.
+* ``ready`` — the embedder :func:`orange_runtime.embeddings.build_embedder` builds for the routed model:
+  for a provider's model a :class:`~orange_runtime.embeddings.PydanticAIEmbedder`, whose vector size comes
+  from ``[kb] embedding_dimensions`` (project ``orange.toml`` over ``~/.orange/config.toml``) or from one
+  probe request whose answer is remembered in ``~/.orange/cache/index/embedders.json``; for Orange's own
+  local model (``local:qwen3-embedding-0.6b``, the optional ``qwen3-embedding`` component,
+  ``docs/dev/COMPONENTS.md``) a ``LocalEmbedder`` — its size is known (1024; ``[kb]
+  embedding_dimensions`` truncates it, Matryoshka), nothing is probed, nothing leaves the computer.
 * ``pending`` — the size is not known yet: keyword-only until :func:`kb_watch_loop` has probed it.
 * ``unusable`` — routed but not usable now (``reason``: ``local_only`` — the project allows only local
   models; ``provider_unavailable``; ``no_embeddings`` — the provider has no embedding API;
-  ``probe_failed``; ``demo`` — demo mode, ``ORANGE_RUNTIME=demo``, uses no real model and sends
-  nothing). The index keeps its vectors (``embedder_missing`` problem) and search falls back to
-  keywords until the model is usable again.
+  ``probe_failed``; ``not_installed`` — the component of a ``local:`` model is not installed (nothing is
+  ever downloaded here; installing it rebuilds the wiring within one watch round);
+  ``invalid_dimensions`` — ``[kb] embedding_dimensions`` is not a size the local model can give (32 to
+  its own); ``invalid_route``; ``demo`` — demo mode, ``ORANGE_RUNTIME=demo``, uses no real model, local
+  ones included, and sends nothing). The index keeps its vectors (``embedder_missing`` problem) and
+  search falls back to keywords until the model is usable again.
 
 A ``ready`` embedder whose API fails (offline, out of credit, rate-limited) does not stop indexing: the
 files are indexed without vectors and the vectors are retried with a back-off
 (:class:`~orange_core.kb.service.KnowledgeBase`, ``GET /kb/status`` ``retry_at``).
 
-**Reranker** (``reranker`` role): an :class:`~orange_runtime.rerankers.HttpReranker` when a model is
-routed to a provider with a ``/rerank`` endpoint; otherwise none (the fused order stands; ``unusable``
-with reason ``demo`` in demo mode).
+**Reranker** (``reranker`` role, :func:`orange_runtime.embeddings.build_reranker`): an
+:class:`~orange_runtime.rerankers.HttpReranker` when a model is routed to a provider with a ``/rerank``
+endpoint, a ``LocalReranker`` for ``local:qwen3-reranker-0.6b`` (the ``qwen3-reranker`` component);
+otherwise none (the fused order stands; ``unusable`` with reason ``no_rerank``, ``not_installed``, or
+``demo`` in demo mode).
 
 Privacy: a cloud embedder receives the text of every knowledge passage and every query, a cloud
 reranker the passages it orders — like any model the user routes; ``[privacy] local_models_only``
@@ -101,6 +110,8 @@ class KbWiring:
     reranker_ref: str | None = None
     reranker_reason: str | None = None
     watch: bool = True
+    local_installed: tuple[bool, ...] = ()
+    """Whether the components of the ``local:…`` models routed are installed (a change rebuilds it)."""
     embedder: Embedder | None = field(default=None, repr=False)
     reranker: Reranker | None = field(default=None, repr=False)
 
@@ -200,8 +211,54 @@ def _plan(role: str, state: AppState, project_config: Any | None) -> tuple[Model
     return plan.primary, None
 
 
+def _component_manager(state: AppState) -> Any:
+    """The server's component manager (``orange_server.routes.components``), ``None`` when it cannot be
+    made (the local models then count as not installed)."""
+    try:
+        from orange_server.routes.components import component_manager
+
+        return component_manager(state)
+    except Exception as exc:  # pragma: no cover - defensive: the knowledge base never depends on it
+        log.warning("cannot check the optional components: %s", exc)
+        return None
+
+
+def _local_installed(state: AppState, refs: tuple[str | None, ...]) -> tuple[bool, ...]:
+    """Whether the components of the ``local:…`` models in ``refs`` are installed (``()`` without any):
+    part of a wiring, so installing or removing one rebuilds it (:func:`watch_once`)."""
+    from orange_core.components.local_models import LOCAL_MODELS, is_local_ref
+
+    local = [r for r in refs if r is not None and is_local_ref(r)]
+    if not local:
+        return ()
+    manager = _component_manager(state)
+    out: list[bool] = []
+    for ref in local:
+        model = LOCAL_MODELS.get(ref.partition(":")[2])
+        try:
+            out.append(bool(manager is not None and model is not None and manager.is_installed(model.component)))
+        except Exception:  # an unreadable install record: not usable
+            out.append(False)
+    return tuple(out)
+
+
+def _local_problem(exc: Exception) -> str:
+    """The wiring reason of a local model that cannot be built (module docstring)."""
+    code = str(getattr(exc, "code", ""))
+    if code == "components.not_installed":
+        return "not_installed"
+    if code == "components.unknown_model":
+        return "invalid_route"
+    if isinstance(exc, ValueError):
+        return "invalid_dimensions"
+    return "provider_unavailable"
+
+
 def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dict[str, float]) -> KbWiring:
-    """The wiring for a project (``project_config``) or, with ``None``, for the app level alone."""
+    """The wiring for a project (``project_config``) or, with ``None``, for the app level alone. Both roles
+    are built by :func:`orange_runtime.embeddings.build_embedder` / ``build_reranker``: ``local:…`` refs
+    by Orange's optional components, any other by the routed provider."""
+    from orange_core.components.local_models import is_local_ref
     from orange_core.runtime_api import ModelUnavailable
 
     dims_setting, request_dims, watch = kb_settings(state, project_config)
@@ -210,14 +267,30 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
     rr_ref, rr_problem = _plan("reranker", state, project_config)
     if _is_demo(state):
         # demo mode promises no real model and no network: keyword-only, nothing resolved or probed
+        # (Orange's own local models included: no worker is started either)
         emb_problem = emb_problem or ("demo" if emb_ref is not None else None)
         rr_problem = rr_problem or ("demo" if rr_ref is not None else None)
     wiring = KbWiring(key=(), watch=watch)
+    manager = None
+    if (emb_ref is not None and is_local_ref(emb_ref)) or (rr_ref is not None and is_local_ref(rr_ref)):
+        manager = _component_manager(state)
 
     # embedder
     wiring.embedder_ref = emb_ref.ref if emb_ref is not None else None
     if emb_problem is not None:
         wiring.embedder_state, wiring.embedder_reason = "unusable", emb_problem
+    elif emb_ref is not None and is_local_ref(emb_ref):
+        # Orange's own local model: its size is known (``[kb] embedding_dimensions`` truncates it), no probe
+        try:
+            from orange_runtime.embeddings import build_embedder
+
+            embedder = build_embedder(emb_ref, resolver, dimensions=dims_setting, manager=manager)
+        except Exception as exc:  # not installed, an unknown local model, a size it cannot give
+            wiring.embedder_state, wiring.embedder_reason = "unusable", _local_problem(exc)
+        else:
+            wiring.embedder = embedder
+            wiring.dimensions = int(getattr(embedder, "dimensions", 0) or 0) or None
+            wiring.embedder_state = "ready"
     elif emb_ref is not None:
         factory = state.extras.get("kb_embedding_model_factory")
         try:
@@ -238,10 +311,10 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
                 else:
                     wiring.embedder_state = "pending"
             else:
-                from orange_runtime.embeddings import PydanticAIEmbedder
+                from orange_runtime.embeddings import build_embedder
 
                 wiring.dimensions = int(dims)
-                wiring.embedder = PydanticAIEmbedder(
+                wiring.embedder = build_embedder(
                     emb_ref,
                     resolver,
                     dimensions=int(dims),
@@ -255,18 +328,26 @@ def _build_wiring(state: AppState, project_config: Any | None, probe_failed: dic
     if rr_problem is not None:
         wiring.reranker_state, wiring.reranker_reason = "unusable", rr_problem
     elif rr_ref is not None:
+        factory = state.extras.get("kb_reranker_factory")
         try:
-            from orange_runtime.rerankers import HttpReranker, check_rerank_provider
+            from orange_runtime.embeddings import build_reranker
 
-            check_rerank_provider(rr_ref, resolver.resolve(rr_ref.provider))
-            factory = state.extras.get("kb_reranker_factory")
-            wiring.reranker = factory(rr_ref) if factory is not None else HttpReranker(rr_ref, resolver)
+            if is_local_ref(rr_ref):
+                wiring.reranker = build_reranker(rr_ref, resolver, manager=manager)
+            else:
+                from orange_runtime.rerankers import check_rerank_provider
+
+                check_rerank_provider(rr_ref, resolver.resolve(rr_ref.provider))
+                wiring.reranker = factory(rr_ref) if factory is not None else build_reranker(rr_ref, resolver)
             wiring.reranker_state = "ready"
         except ModelUnavailable as exc:
             reason = str(exc.details.get("reason") or "")
             wiring.reranker_state = "unusable"
             wiring.reranker_reason = "no_rerank" if reason == "no_rerank" else "provider_unavailable"
+        except Exception as exc:  # a local model: not installed, unknown
+            wiring.reranker_state, wiring.reranker_reason = "unusable", _local_problem(exc)
 
+    wiring.local_installed = _local_installed(state, (wiring.embedder_ref, wiring.reranker_ref))
     wiring.key = (
         wiring.embedder_state,
         wiring.embedder.model_id if wiring.embedder is not None else wiring.embedder_ref,
@@ -345,7 +426,15 @@ def home_wiring(state: AppState) -> KbWiring:
 def _home_entry(state: AppState) -> _KbEntry:
     signature = (id(state.app_config), 0, 0, _probe_generation(state))
     entry: _KbEntry | None = state.extras.get("_kb_home_entry")
-    if entry is not None and entry.signature == signature:
+    if (
+        entry is not None
+        and entry.signature == signature
+        and (
+            not entry.wiring.local_installed
+            or _local_installed(state, (entry.wiring.embedder_ref, entry.wiring.reranker_ref))
+            == entry.wiring.local_installed
+        )
+    ):
         return entry
     wiring = _build_wiring(state, None, {})
     if entry is not None and entry.wiring.key == wiring.key:
@@ -445,6 +534,11 @@ async def watch_once(ow: OpenWorkspace, state: AppState, *, wait: bool = False) 
                 await asyncio.to_thread(_write_probe_cache, ref.ref, int(dims))
                 _bump_probe_generation(state)  # the home wiring and other workspaces use it too
             invalidate(ow)
+            entry = await asyncio.to_thread(_entry, ow, state)
+        if entry.wiring.local_installed and await asyncio.to_thread(
+            _local_installed, state, (entry.wiring.embedder_ref, entry.wiring.reranker_ref)
+        ) != entry.wiring.local_installed:
+            invalidate(ow)  # a local model's component was installed or removed
             entry = await asyncio.to_thread(_entry, ow, state)
         failed: dict[str, float] = ow.__dict__.get("_kb_probe_failed", {})
         for ref_str, at in list(failed.items()):

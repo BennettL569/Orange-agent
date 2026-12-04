@@ -2,7 +2,9 @@
 reranker; §5.7 ``reranker`` role).
 
 :class:`HttpReranker` calls the de-facto standard rerank endpoint served by vLLM (``--task score``),
-Jina, Xinference, LocalAI and the optional local Qwen3-Reranker component::
+Jina, Xinference and LocalAI (Orange's own local Qwen3-Reranker, ``local:qwen3-reranker-0.6b``, runs in
+its optional component instead: ``orange_core.components.local_models.LocalReranker``; both are built by
+:func:`orange_runtime.embeddings.build_reranker`)::
 
     POST {base_url}/rerank
     {"model": "<model>", "query": "...", "documents": ["...", ...], "top_n": <n>}

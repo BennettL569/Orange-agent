@@ -13,7 +13,7 @@
   "errors.papers.template_not_found": "There is no paper template {template}.",
   "errors.papers.template_invalid": "The paper template {template} is broken.",
   "errors.papers.template_language": "The template {template} does not support {language}.",
-  "errors.papers.tex_not_found": "No usable TeX installation was found (tried: {tried}). Install TeX Live (it includes latexmk), or pull the TeX Live Docker image, or install Tectonic.",
+  "errors.papers.tex_not_found": "No usable TeX installation was found (tried: {tried}). Install TeX Live (it includes latexmk), or the TeX Live Docker image with “orange component install texlive”, or Tectonic.",
   "errors.papers.build_running": "Paper {paper} is already being built. Wait for that build to finish.",
   "errors.papers.build_dir_invalid": "{path} is not a normal folder (for example a link). Orange does not build through it; remove it.",
   "errors.papers.files_failed": "The paper files could not be written ({reason, select, no_space {the disk is full} exists {the folder already exists} other {the folder is not writable}}).",

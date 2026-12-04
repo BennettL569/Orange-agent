@@ -39,5 +39,7 @@
   "server.doctor.msg.schema_ok": "格式版本 {schema_version}。",
   "server.doctor.msg.state_mirror_ok": "状态缓存与事件日志一致。",
   "server.doctor.msg.orphaned_jobs_ok": "没有孤儿作业。",
-  "server.doctor.msg.storage_ok": "工作空间位于本地磁盘。"
+  "server.doctor.msg.storage_ok": "工作空间位于本地磁盘。",
+  "server.doctor.components": "可选组件",
+  "server.doctor.msg.components_ok": "已安装或正在安装的组件：{names}。"
 }

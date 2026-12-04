@@ -70,6 +70,10 @@ Built:
   page, settings, chat), complete English and Chinese interfaces, tier profiles, exploration reports.
 - Packaging: the built web UI is inside the wheel (users need no Node). A one-line installer sets
   Orange up as a `uv tool`.
+- Optional components (`orange component install`): local embedding and reranking models (Qwen3 0.6B),
+  MinerU PDF parsing, GROBID (PDF titles), the TeX Live image; downloaded on request, version- and
+  hash-pinned. The local models and MinerU run offline once installed; GROBID runs in Docker on this
+  computer with its online lookups off.
 
 **Not built yet** (planned for M1b / M2):
 
@@ -79,7 +83,8 @@ Built:
 - Review (methods review, citation review, multi-model review panel).
 - Docker and SSH remote-GPU executors.
 - Elo tournament ranking of ideas, Zotero integration.
-- Optional components downloaded on demand: local embedding models, MinerU, GROBID, TeX.
+- Knowledge-base search with the local embedding and reranking models (the `embedder` / `reranker`
+  roles can be routed; the knowledge base still searches by keywords).
 - Desktop shell, interactive terminal chat (TUI), native Windows (use WSL2), downloads by
   `orange self update`. For now that command only prints how to upgrade; Orange never updates itself.
 

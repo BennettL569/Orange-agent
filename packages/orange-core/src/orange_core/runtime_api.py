@@ -236,7 +236,9 @@ class Embedder(Protocol):
 @runtime_checkable
 class Reranker(Protocol):
     """Relevance model the knowledge base uses to reorder its fused hits (the ``reranker`` role, plan
-    §D8: BM25 + vectors + RRF, then a reranker). Optional: without one the fused order stands."""
+    §D8: BM25 + vectors + RRF, then a reranker). Optional: without one the fused order stands. Served
+    by an API provider's ``/rerank`` endpoint or by the local Qwen3-Reranker component (scores are
+    probabilities in 0..1 there)."""
 
     model_id: str
 

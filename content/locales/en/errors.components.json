@@ -1,0 +1,20 @@
+{
+  "errors.components.error": "The optional component could not be used.",
+  "errors.components.unknown": "There is no optional component named “{component}”. Available: {known}.",
+  "errors.components.unknown_model": "There is no local model named “{model}”. Available: {known}.",
+  "errors.components.not_installed": "The optional component {component} is not installed. Install it with “orange component install {component}”.",
+  "errors.components.unsupported_platform": "{component} has no build for this computer ({platform}).",
+  "errors.components.license_not_accepted": "{component} is distributed under {license} ({license_url}). Read the terms, then accept them: “orange component install {component} --accept-license”.",
+  "errors.components.install_running": "{running} is being installed. Wait until it finishes, or cancel it with “orange component cancel {running}”.",
+  "errors.components.in_use": "{component} is in use ({reason}).",
+  "errors.components.uv_missing": "Installing {component} needs uv, which was not found. Install uv (https://docs.astral.sh/uv/) or run Orange's installer again.",
+  "errors.components.docker_unavailable": "{component} runs in Docker, and Docker {reason, select, not_found {is not installed} daemon {is not running} other {is not available}}. Start Docker and try again.",
+  "errors.components.disk_space": "{component} needs about {needed_mb} MB of free disk space; only {free_mb} MB are free.",
+  "errors.components.install_failed": "Installing {component} failed while {step, select, prepare {preparing} python {setting up Python} packages {installing packages} models {downloading the model} pull {downloading the image} verify {checking the installation} done {finishing} other {{step}}} (status {exit_code}). The log is in {log}.",
+  "errors.components.install_cancelled": "The installation of {component} was cancelled while {step, select, prepare {preparing} python {setting up Python} packages {installing packages} models {downloading the model} pull {downloading the image} verify {checking the installation} done {finishing} other {{step}}}. Run the install again to start over.",
+  "errors.components.install_interrupted": "The installation of {component} stopped while {step, select, prepare {preparing} python {setting up Python} packages {installing packages} models {downloading the model} pull {downloading the image} verify {checking the installation} done {finishing} other {{step}}} (Orange was closed). Run the install again to finish it.",
+  "errors.components.model_hash_mismatch": "A downloaded model file of {component} does not match the pinned files ({file}: expected {expected}, got {got}; “missing” means the file is missing, “unexpected” that Orange pins no such file). Nothing was used; try again, or choose another download source in [mirrors].",
+  "errors.components.worker_failed": "The local process of {component} failed ({reason}). Details are in {log}.",
+  "errors.components.worker_timeout": "The local process of {component} did not answer within {seconds} seconds and was stopped. Details are in {log}.",
+  "errors.components.grobid_failed": "GROBID (in Docker on this computer) could not be used: {reason}."
+}

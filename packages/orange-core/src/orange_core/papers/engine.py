@@ -2,8 +2,8 @@
 
 Discovery order (D10): the system **TeX Live** (``latexmk`` plus the template's engine; without
 ``latexmk`` the engine and BibTeX / biber are run directly), then a pinned **TeX Live Docker image**
-— only when Docker answers and the image is already present (Orange never pulls it: that is a
-download the user starts) —, then **Tectonic** as an optional component (``--untrusted``,
+— only when Docker answers and the image is already present (a build never pulls it: that is a
+download the user starts, ``orange component install texlive``; ``docs/dev/COMPONENTS.md``) —, then **Tectonic** as an optional component (``--untrusted``,
 ``--only-cached``: no shell escape, no network; BibTeX templates only, Tectonic has no biber).
 
 Every run:

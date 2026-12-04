@@ -18,8 +18,9 @@ SECRET = "sk-rerank-0123456789abcdef"
 def _resolver(*, key: str | None = SECRET, protocol: ApiProtocol = ApiProtocol.OPENAI_CHAT) -> FakeResolver:
     return FakeResolver(
         {
-            "local": ResolvedProvider(
-                id="local", protocol=protocol, base_url="http://127.0.0.1:8001/v1", api_key=key
+            # a user's own rerank server ("local" is reserved for Orange's own models: the components)
+            "vllm": ResolvedProvider(
+                id="vllm", protocol=protocol, base_url="http://127.0.0.1:8001/v1", api_key=key
             )
         },
         allow_any=False,
@@ -40,8 +41,8 @@ async def test_the_rerank_request_and_its_scores() -> None:
             },
         )
     )
-    reranker = HttpReranker(ModelRef.parse("local:qwen3-reranker-0.6b"), _resolver())
-    assert isinstance(reranker, Reranker) and reranker.model_id == "local:qwen3-reranker-0.6b"
+    reranker = HttpReranker(ModelRef.parse("vllm:qwen3-reranker-0.6b"), _resolver())
+    assert isinstance(reranker, Reranker) and reranker.model_id == "vllm:qwen3-reranker-0.6b"
     scores = await reranker.rerank("meshing", ["a", "b", "c"])
     assert scores == [0.1, 0.5, 0.9]
     request = route.calls.last.request
@@ -61,7 +62,7 @@ async def test_a_keyless_local_server_gets_no_authorization_header() -> None:
     route = respx.post("http://127.0.0.1:8001/v1/rerank").mock(
         return_value=httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 1.0}]})
     )
-    await HttpReranker(ModelRef.parse("local:r"), _resolver(key=None)).rerank("q", ["a"])
+    await HttpReranker(ModelRef.parse("vllm:r"), _resolver(key=None)).rerank("q", ["a"])
     assert "authorization" not in route.calls.last.request.headers
 
 
@@ -78,7 +79,7 @@ async def test_a_keyless_local_server_gets_no_authorization_header() -> None:
 async def test_failures_raise_model_unavailable_without_the_key(response: httpx.Response) -> None:
     respx.post("http://127.0.0.1:8001/v1/rerank").mock(return_value=response)
     with pytest.raises(ModelUnavailable) as info:
-        await HttpReranker(ModelRef.parse("local:r"), _resolver()).rerank("q", ["a", "b"])
+        await HttpReranker(ModelRef.parse("vllm:r"), _resolver()).rerank("q", ["a", "b"])
     assert SECRET not in str(info.value) and SECRET not in json.dumps(info.value.details, default=str)
 
 
@@ -86,7 +87,7 @@ async def test_failures_raise_model_unavailable_without_the_key(response: httpx.
 async def test_a_network_error_is_transient() -> None:
     respx.post("http://127.0.0.1:8001/v1/rerank").mock(side_effect=httpx.ConnectError("refused"))
     with pytest.raises(ModelUnavailable) as info:
-        await HttpReranker(ModelRef.parse("local:r"), _resolver()).rerank("q", ["a"])
+        await HttpReranker(ModelRef.parse("vllm:r"), _resolver()).rerank("q", ["a"])
     assert info.value.details["transient"] is True
 
 
@@ -105,8 +106,18 @@ async def test_probe_dimensions_embeds_one_text() -> None:
         seen.append((ref.ref, provider.id))
         return HashEmbeddingModel(48)
 
-    dims = await probe_dimensions(ModelRef.parse("local:qwen3-embedding"), _resolver(), model_factory=factory)
-    assert dims == 48 and seen == [("local:qwen3-embedding", "local")]
+    dims = await probe_dimensions(ModelRef.parse("vllm:qwen3-embedding"), _resolver(), model_factory=factory)
+    assert dims == 48 and seen == [("vllm:qwen3-embedding", "vllm")]
+
+
+async def test_probe_dimensions_of_a_local_model_sends_nothing() -> None:
+    """Orange's own local models know their vector size: no request, no worker, no resolver lookup."""
+
+    def factory(ref: ModelRef, provider: ResolvedProvider) -> HashEmbeddingModel:
+        raise AssertionError("a local model is never probed")
+
+    resolver = FakeResolver({}, allow_any=False)
+    assert await probe_dimensions(ModelRef.parse("local:qwen3-embedding-0.6b"), resolver, model_factory=factory) == 1024
 
 
 async def test_probe_dimensions_reports_an_unreachable_provider() -> None:

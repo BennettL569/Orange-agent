@@ -32,6 +32,11 @@ the harness takes any folder of PDFs (user guide §13.1), so that run is still o
   MinerU's `standard` tier (adds a 1.2B VLM) gains nothing on text (F1 98.9 for both tiers) and a little
   on table rows (86.6 vs 83.9), at 3.7 s/page and 1.2 GB more models: an option for a GPU machine, not
   the default.
+* **Integrated (2026-12-04) as the optional component `mineru`** (`orange component install mineru`,
+  `docs/dev/COMPONENTS.md`): MinerU 4.2.3, `basic` tier, called through `mineru.parser.MinerUParser` in
+  its own environment and worker process, offline and in the network sandbox, with the three rules
+  below. The knowledge base uses it automatically once installed (`[components] pdf_parser = "auto"`)
+  and falls back to the built-in reader per file.
 * **When Orange integrates MinerU (M2), the component must**
   1. call the parser SDK (`mineru.parser.MinerUParser`) or `mineru-kit parse`, not the `mineru` CLI or
      server. Those go through "Doclib", whose telemetry to `mineru.net` is **on by default** in MinerU 4

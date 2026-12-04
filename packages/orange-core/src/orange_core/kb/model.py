@@ -254,7 +254,15 @@ class Document(BaseModel):
     """PDF fonts whose glyphs could not be decoded, with their pages (U+FFFD stands there in ``text``
     and in the chunks): the text of the source is incomplete (:func:`orange_core.kb.ingest.read_pdf`)."""
     hidden: HiddenTextSummary | None = None
-    """PDFs: what was removed because a reader cannot see it (``None``: nothing, or not a PDF)."""
+    """PDFs: what was removed because a reader cannot see it (``None``: nothing, or not a PDF). Applies to
+    the tier-1 parser's text too (:func:`orange_core.kb.ingest.read_pdf`, "Hidden text")."""
+    pdf_text: str | None = None
+    """PDFs: the reader that produced ``text`` — :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` (built-in
+    visible-text reader) or a tier-1 parser id such as ``mineru-4.2.3`` (``None`` for text formats)."""
+    pdf_tier1_failed: str | None = None
+    """PDFs: the tier-1 parser and installation (``attempt_id``) whose text is not used for this file — it
+    could not read it, or the file has hidden text on every page tier 1 would give (the built-in reader's
+    text is used instead; ``None`` also when tier 1 itself was unusable)."""
 
 
 class Chunk(BaseModel):

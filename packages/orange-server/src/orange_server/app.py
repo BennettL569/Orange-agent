@@ -21,6 +21,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from orange_core.components import LOCAL_PROVIDER_ID
 from orange_core.events import load_all_slices
 from orange_core.paths import ENV_ORANGE_HOME, orange_home
 from orange_core.runtime_api import AgentRuntime
@@ -29,6 +30,7 @@ from orange_server import API_VERSION, __version__
 from orange_server.auth import AuthState
 from orange_server.errors import InternalErrorMiddleware, install_error_handlers
 from orange_server.routes import api_routers
+from orange_server.routes.components import attach as attach_components
 from orange_server.security import SecurityMiddleware
 from orange_server.settings import ServerSettings, apply_privacy_env
 from orange_server.state import AppState
@@ -104,6 +106,14 @@ def create_app(
             "from recordings. This is for tests, evals and development only.",
             settings.llm_cache,
             settings.llm_cache_dir or "<workspace>/.orange-cache/llm",
+        )
+    attach_components(state)  # the server's component manager; its processes stop at shutdown
+    if LOCAL_PROVIDER_ID in state.app_config.providers:
+        log.warning(
+            "[providers.%s] in %s uses the id reserved for Orange's own local models: its models are hidden "
+            "and 'local:' routes now mean Orange's models; add it again under another id (see orange doctor)",
+            LOCAL_PROVIDER_ID,
+            state.config_path,
         )
 
     extra_routers: list[Any] = []

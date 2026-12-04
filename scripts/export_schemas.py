@@ -1,6 +1,6 @@
 """Export Orange's own file-format JSON Schemas into ``schemas/`` (plan §5.19).
 
-    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers,venues}/*.schema.json
+    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers,venues,components}/*.schema.json
     uv run python scripts/export_schemas.py --check    # exit 1 if a file is out of date
 
 The schemas are generated from the Pydantic models that read and write the files, so they cannot
@@ -25,6 +25,8 @@ drift from the code (``packages/orange-core/tests/compute/test_schemas.py`` runs
 * ``schemas/venues/profile.schema.json``          — a venue / tier profile YAML file
   (``content/kb-venues/**``, ``~/.orange/venues/*.yaml``, ``<ws>/.orange/venues/*.yaml``;
   :class:`orange_core.venues.schema.VenueProfile`, ``docs/dev/VENUES.md``)
+* ``schemas/components/component-record.schema.json`` — ``component.json`` of an installed optional
+  component (:class:`orange_core.components.InstallRecord`, ``docs/dev/COMPONENTS.md``)
 
 ``$id`` URIs use the placeholder host ``orange.local`` (identifiers, not URLs that resolve), like
 ``schemas/third_party/``.
@@ -43,6 +45,7 @@ SCHEMAS = REPO_ROOT / "schemas"
 
 
 def _targets() -> list[tuple[str, Any, str, str]]:
+    from orange_core.components.model import INSTALL_RECORD_VERSION, InstallRecord
     from orange_core.compute import RUN_RECORD_VERSION, RUN_SPEC_VERSION, RunRecord, RunSpec
     from orange_core.experiments import LEDGER_VERSION, LedgerEntry
     from orange_core.papers import PACK_VERSION, PackManifest, PaperToml
@@ -124,6 +127,12 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, "
             "<ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
             f"schema_version {VENUE_PROFILE_SCHEMA_VERSION}",
+        ),
+        (
+            "components/component-record.schema.json",
+            InstallRecord,
+            "Orange optional component install record (component.json)",
+            f"schema_version {INSTALL_RECORD_VERSION}",
         ),
     ]
 

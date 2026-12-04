@@ -1,0 +1,20 @@
+{
+  "errors.components.error": "无法使用这个可选组件。",
+  "errors.components.unknown": "没有名为“{component}”的可选组件。可选：{known}。",
+  "errors.components.unknown_model": "没有名为“{model}”的本地模型。可选：{known}。",
+  "errors.components.not_installed": "还没有安装可选组件 {component}。请运行“orange component install {component}”安装。",
+  "errors.components.unsupported_platform": "{component} 没有适用于这台电脑（{platform}）的版本。",
+  "errors.components.license_not_accepted": "{component} 采用 {license} 许可（{license_url}）。请先阅读条款，同意后运行“orange component install {component} --accept-license”。",
+  "errors.components.install_running": "{running} 正在安装。请等它完成，或运行“orange component cancel {running}”取消。",
+  "errors.components.in_use": "{component} 正在使用中（{reason}）。",
+  "errors.components.uv_missing": "安装 {component} 需要 uv，但没有找到。请安装 uv（https://docs.astral.sh/uv/），或重新运行 Orange 的安装脚本。",
+  "errors.components.docker_unavailable": "{component} 在 Docker 中运行，但 Docker {reason, select, not_found {没有安装} daemon {没有运行} other {不可用}}。请启动 Docker 后重试。",
+  "errors.components.disk_space": "{component} 大约需要 {needed_mb} MB 可用磁盘空间，目前只有 {free_mb} MB。",
+  "errors.components.install_failed": "{component} 安装失败，出错的步骤是“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”（状态 {exit_code}）。日志见 {log}。",
+  "errors.components.install_cancelled": "{component} 的安装已在“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”步骤取消。重新运行安装命令即可从头开始。",
+  "errors.components.install_interrupted": "{component} 的安装在“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”步骤中断（Orange 被关闭了）。重新运行安装命令即可完成。",
+  "errors.components.model_hash_mismatch": "下载的 {component} 模型文件与锁定的文件清单不符（{file}：应为 {expected}，实际为 {got}；“missing”表示缺少这个文件，“unexpected”表示这个文件不在锁定的清单里），因此没有使用。请重试，或在 [mirrors] 中换一个下载源。",
+  "errors.components.worker_failed": "{component} 的本地进程出错（{reason}）。详情见 {log}。",
+  "errors.components.worker_timeout": "{component} 的本地进程在 {seconds} 秒内没有响应，已被停止。详情见 {log}。",
+  "errors.components.grobid_failed": "无法使用本机 Docker 中的 GROBID：{reason}。"
+}

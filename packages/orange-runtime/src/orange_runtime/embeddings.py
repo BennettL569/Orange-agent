@@ -14,6 +14,12 @@
   process (BLAKE2b, not Python's salted ``hash``).
 * :class:`HashEmbeddingModel` - the same vectors as a ``pydantic_ai`` ``EmbeddingModel`` (to test
   :class:`PydanticAIEmbedder` without a network).
+* :func:`build_embedder` / :func:`build_reranker` - the factories the ``embedder`` / ``reranker`` routing
+  roles call (the knowledge-base wiring, ``orange_server.knowledge``): a ``local:…`` reference (Orange's
+  own local models, run by an installed optional component: :mod:`orange_core.components.local_models`)
+  gives a ``LocalEmbedder`` / ``LocalReranker``; any other reference a :class:`PydanticAIEmbedder` /
+  :class:`~orange_runtime.rerankers.HttpReranker` of its provider. :func:`probe_dimensions` finds the
+  vector size of a provider's model (a local model knows its own).
 
 ``model_id`` is stored next to an index; changing it triggers a rebuild (plan §D8).
 """
@@ -25,13 +31,16 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from orange_core.components.local_models import LocalEmbedder, LocalReranker, is_local_ref, local_model
 from orange_core.runtime_api import (
     ApiProtocol,
+    Embedder,
     ModelRef,
     ModelUnavailable,
     ProviderResolver,
+    Reranker,
     ResolvedProvider,
     RuntimeFailure,
 )
@@ -45,13 +54,19 @@ from orange_runtime.errors import api_error_summary, is_transient_api_error
 from orange_runtime.limits import ProviderLimiter, ProviderLimiterRegistry, global_provider_limiters
 from orange_runtime.models import gemini_provider, openai_sdk_provider
 
+if TYPE_CHECKING:
+    from orange_core.components.manager import ComponentManager
+
 __all__ = [
     "EmbeddingModelFactory",
     "HashEmbedder",
     "HashEmbeddingModel",
     "PydanticAIEmbedder",
+    "build_embedder",
     "build_embedding_model",
+    "build_reranker",
     "hash_embedding",
+    "local_dimensions",
     "probe_dimensions",
 ]
 
@@ -187,7 +202,13 @@ async def probe_dimensions(
     model: ModelRef, resolver: ProviderResolver, *, model_factory: EmbeddingModelFactory | None = None
 ) -> int:
     """The vector size ``model`` returns, found by embedding one short text (one API request). Raises
-    :class:`ModelUnavailable` when the model cannot be reached or returns no vector."""
+    :class:`ModelUnavailable` when the model cannot be reached or returns no vector. Orange's own local
+    models (``local:…``) know their size: no request, nothing started."""
+    if is_local_ref(model):
+        size = local_model(model, kind="embedding").dimensions
+        if not size:  # pragma: no cover - every local embedding model declares its size
+            raise ModelUnavailable(f"embedding model {model.ref} has no known vector size", details={"model": model.ref})
+        return size
     provider = resolver.resolve(model.provider)
     embedding_model = (model_factory or build_embedding_model)(model, provider)
     try:
@@ -213,6 +234,79 @@ async def probe_dimensions(
             f"embedding model {model.ref} returned no vector", details={"model": model.ref}
         )
     return len(result.embeddings[0])
+
+
+# --- factories of the embedder / reranker roles -------------------------------------------------------
+
+
+def local_dimensions(ref: ModelRef | str) -> int | None:
+    """The native vector size of a local embedding model (``local:…``), ``None`` for any other reference.
+    Raises ``components.unknown_model`` for a ``local:`` name Orange does not have."""
+    if not is_local_ref(ref):
+        return None
+    return local_model(ref, kind="embedding").dimensions
+
+
+def build_embedder(
+    ref: ModelRef | str,
+    resolver: ProviderResolver | None = None,
+    *,
+    dimensions: int | None = None,
+    request_dimensions: bool = False,
+    batch_size: int = 64,
+    model_factory: EmbeddingModelFactory | None = None,
+    manager: ComponentManager | None = None,
+) -> Embedder:
+    """The :class:`~orange_core.runtime_api.Embedder` for ``ref`` (the ``embedder`` role's model; the
+    knowledge-base wiring, ``orange_server.knowledge``, calls it).
+
+    ``local:…`` → ``LocalEmbedder`` (``dimensions``: optional Matryoshka truncation, ``None`` = the model's
+    own size; raises ``components.not_installed`` when its component is missing — nothing is ever
+    downloaded here; ``manager``: the component manager, default the process-wide one); any other
+    provider → :class:`PydanticAIEmbedder`, which needs ``dimensions`` (configured or probed:
+    :func:`probe_dimensions`) and a ``resolver``."""
+    model = ModelRef.parse(ref) if isinstance(ref, str) else ref
+    if is_local_ref(model):
+        return LocalEmbedder(model, dimensions=dimensions, manager=manager)
+    if resolver is None or dimensions is None:
+        raise ModelUnavailable(
+            f"embedding model {model.ref} needs a provider resolver and its vector size",
+            details={"model": model.ref, "reason": "no_resolver" if dimensions is not None else "dimensions_unknown"},
+        )
+    return PydanticAIEmbedder(
+        model,
+        resolver,
+        dimensions=dimensions,
+        request_dimensions=request_dimensions,
+        batch_size=batch_size,
+        model_factory=model_factory,
+    )
+
+
+def build_reranker(
+    ref: ModelRef | str,
+    resolver: ProviderResolver | None = None,
+    *,
+    manager: ComponentManager | None = None,
+) -> Reranker:
+    """The :class:`~orange_core.runtime_api.Reranker` for ``ref`` (the ``reranker`` role's model).
+
+    ``local:…`` → ``LocalReranker`` (``components.not_installed`` when its component is missing);
+    any other provider → :class:`~orange_runtime.rerankers.HttpReranker` over its ``/rerank`` endpoint
+    (vLLM, Jina, Xinference, LocalAI…). A provider without one raises :class:`ModelUnavailable` with
+    ``details.reason = "no_rerank"``; so does a missing ``resolver``."""
+    model = ModelRef.parse(ref) if isinstance(ref, str) else ref
+    if is_local_ref(model):
+        return LocalReranker(model, manager=manager)
+    from orange_runtime.rerankers import HttpReranker, check_rerank_provider
+
+    if resolver is None:
+        raise ModelUnavailable(
+            f"reranking model {model.ref} needs a provider resolver",
+            details={"model": model.ref, "provider": model.provider, "reason": "no_resolver"},
+        )
+    check_rerank_provider(model, resolver.resolve(model.provider))
+    return HttpReranker(model, resolver)
 
 
 # --- hash embeddings --------------------------------------------------------------------------------

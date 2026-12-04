@@ -40,14 +40,20 @@ see it at once.
 
 * `unset` — keyword search only (BM25). An index with vectors from an earlier embedder is rebuilt
   without them.
-* `ready` — a `PydanticAIEmbedder` (in `orange-runtime`) for the routed model. The vector size comes from
-  `[kb] embedding_dimensions`, or from one probe request remembered in
-  `~/.orange/cache/index/embedders.json`.
+* `ready` — the embedder `orange_runtime.embeddings.build_embedder` builds for the routed model: a
+  `PydanticAIEmbedder` for a provider's model, whose vector size comes from `[kb] embedding_dimensions`
+  or from one probe request remembered in `~/.orange/cache/index/embedders.json`; a `LocalEmbedder` for
+  Orange's own `local:qwen3-embedding-0.6b` (the optional `qwen3-embedding` component,
+  `docs/dev/COMPONENTS.md`), whose size is known (1024; `[kb] embedding_dimensions` truncates it) — nothing
+  is probed and nothing leaves the computer.
 * `pending` — the size is not known yet; keyword search until the watcher has probed it.
 * `unusable` with a `reason`: `local_only` (`[privacy] local_models_only` and a cloud model),
   `provider_unavailable`, `no_embeddings` (the provider has no embedding API), `probe_failed`,
-  `invalid_route`, `demo` (demo mode, `ORANGE_RUNTIME=demo`: no provider is resolved, nothing is probed
-  or sent; the reranker likewise). The index keeps its vectors; search falls back to keywords.
+  `not_installed` (a `local:` model whose component is not installed — nothing is downloaded; installing
+  or removing it rebuilds the wiring within one watch round), `invalid_dimensions` (`[kb]
+  embedding_dimensions` outside 32…1024 for the local model), `invalid_route`, `demo` (demo mode,
+  `ORANGE_RUNTIME=demo`: no provider is resolved, no component worker started, nothing is probed or sent;
+  the reranker likewise). The index keeps its vectors; search falls back to keywords.
 
 **A `ready` embedder whose API fails** (offline, out of credit, 429, a vector size that no longer matches)
 never stops indexing (`orange_core.kb.retriever`): embedding stops at the first failing batch, the rows of
@@ -59,16 +65,19 @@ files again (`vectors_added`; rows lost by an interrupted write are re-ingested 
 `EMBED_COOLDOWN_S` (60 s) after a failure, search uses BM25 alone instead of calling the model for every
 query. `GET /kb/status` reports `vectors_pending` per layer and `retry_at`.
 
-**Reranker** (`reranker` role): `HttpReranker` (`orange_runtime/rerankers.py`) calls
-`POST {base_url}/rerank` `{model, query, documents, top_n}` → `results[].index` +
-`relevance_score` (or `score`) — the API of vLLM (`--task score`), Jina, Xinference and LocalAI.
-Anthropic and Gemini providers have none (`no_rerank`). The best `RERANK_CANDIDATES` (20) fused hits are
+**Reranker** (`reranker` role, `orange_runtime.embeddings.build_reranker`, the same `Reranker` protocol of
+`orange_core.runtime_api` for both): `local:qwen3-reranker-0.6b` is a `LocalReranker` (the optional
+`qwen3-reranker` component; `not_installed` while it is missing); any other model an `HttpReranker`
+(`orange_runtime/rerankers.py`) that calls `POST {base_url}/rerank` `{model, query, documents, top_n}` →
+`results[].index` + `relevance_score` (or `score`) — the API of vLLM (`--task score`), Jina, Xinference and
+LocalAI. Anthropic and Gemini providers have none (`no_rerank`). The best `RERANK_CANDIDATES` (20) fused hits are
 reordered, each passage cut to `RERANK_MAX_CHARS` (4000); any reranker failure keeps the fused order.
 
 **Routing kinds.** `PUT /models/routing` refuses a catalog model of the wrong kind with 422
 `models.kind_mismatch`: the `embedder` role takes catalog type `embedding`, `reranker` takes
-`reranking`, every chat role and panel takes neither. A model the catalog does not know is accepted
-(local servers serve any name). The web lists only the fitting models per role; the `embedder` and
+`reranking`, every chat role and panel takes neither. Orange's own `local:` models are checked the same
+way (an unknown `local:` name: 404 `components.unknown_model`; the provider id `local` is reserved). Any
+other model the catalog does not know is accepted (local servers serve any name). The web lists only the fitting models per role; the `embedder` and
 `reranker` rows add **Other model…**, a free-text `provider:model` entry for a local server's model
 (the catalog lists only a few cloud embedding models and no reranking models).
 
@@ -124,6 +133,19 @@ optional content) is dropped, so a PDF cannot hide instructions for the agents i
 `hidden_text_removed` (shown by `orange kb status`, column "Hidden text"). Indexes built with an older
 `PDF_TEXT_VERSION` re-read their PDFs on the next refresh. CJK CID fonts without `/ToUnicode` are decoded
 through the Adobe collections (`orange_core.pdftext`).
+
+**Tier 1 (MinerU, an optional component) gets the same protection.** MinerU reads the PDF's text layer,
+hidden glyphs included, and returns Markdown without glyph positions, so its text cannot be filtered per
+glyph. `read_pdf` therefore always runs the visible-text extraction first and uses it as the check: tier
+1's text only on pages where no hidden glyph was found and whose neighbouring pages have none (MinerU
+moves a paragraph that continues on the next page into the previous page); every other page keeps the
+built-in reader's visible text. If every page is concerned, MinerU is not run; if MinerU's pages do not
+match the PDF's pages and the PDF has hidden text, MinerU's text is not used (both are recorded as
+`pdf_tier1_failed`, so the file is not retried until it changes or MinerU is reinstalled). A PDF the
+visible-text extraction cannot read is not indexed even when MinerU could read it. GROBID's title (also
+read from the text layer) is used only when it is visible on the first page. Tier-1 readings record the
+check's version (`mineru-4.2.3+visible-1`), so a new `PDF_TEXT_VERSION` re-reads them too. Not checked:
+text MinerU recognises by OCR in images (scanned pages). Details: `docs/dev/COMPONENTS.md` §5.
 
 ## 5. Search tools and background context
 

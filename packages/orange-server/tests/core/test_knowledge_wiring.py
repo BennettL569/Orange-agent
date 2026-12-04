@@ -3,7 +3,8 @@ background indexing, ``/kb/status`` and ``/kb/refresh``, loose files, chat attac
 layer) and the role-kind check of ``PUT /models/routing``.
 
 No network: the embedder is a ``HashEmbeddingModel`` behind a ``FakeResolver``; the reranker a local
-fake."""
+fake; Orange's own ``local:`` models run in the optional components' fake backend (nothing installed or
+downloaded). The provider id ``local`` is reserved for those, so a user's own model server is ``vllm`` here."""
 
 from __future__ import annotations
 
@@ -78,7 +79,7 @@ def test_a_routed_embedder_is_probed_once_then_used(
     api: Any, ws_id: str, ow: Any, state: Any, orange_home: Path
 ) -> None:
     _offline_models(state, dims=24)
-    _route(api, ws_id, embedder="local:qwen3-embedding")
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
     assert _status(api, ws_id)["embedder"]["state"] == "pending"
     assert ow.kb.current().embedder is None  # keyword-only until the vector size is known
 
@@ -86,7 +87,7 @@ def test_a_routed_embedder_is_probed_once_then_used(
     kb = ow.kb.current()
     assert isinstance(kb.embedder, PydanticAIEmbedder) and kb.embedder.dimensions == 24
     cache = json.loads((orange_home / "cache" / "index" / "embedders.json").read_text(encoding="utf-8"))
-    assert cache == {"local:qwen3-embedding": 24}
+    assert cache == {"vllm:qwen3-embedding": 24}
     embedder = _status(api, ws_id)["embedder"]
     assert embedder["state"] == "ready" and embedder["dimensions"] == 24
     assert kb.index_dir("user").name != "keyword"  # the shared layers: one index per embedder
@@ -100,7 +101,7 @@ def test_a_routed_embedder_is_probed_once_then_used(
 def test_a_probed_vector_size_reaches_the_home_wiring(api: Any, ws_id: str, ow: Any, state: Any) -> None:
     """Review finding: the home (no-workspace) wiring kept saying 'pending' after a workspace probed."""
     _offline_models(state, dims=20)
-    response = api.put("/api/models/routing", {"scope": "app", "roles": {"embedder": "local:qwen3-embedding"}})
+    response = api.put("/api/models/routing", {"scope": "app", "roles": {"embedder": "vllm:qwen3-embedding"}})
     assert response.status_code == 200, response.text
     assert _status(api)["embedder"]["state"] == "pending"
     asyncio.run(knowledge.watch_once(ow, state, wait=True))
@@ -124,14 +125,14 @@ def test_demo_mode_never_uses_a_real_embedder_or_reranker(api: Any, ws_id: str, 
     state.extras["kb_reranker_factory"] = lambda ref: used.append(ref) or LengthReranker()
     state.extras["kb_probe"] = probe
     _save(ow, kb={"embedding_dimensions": 16})
-    _route(api, ws_id, embedder="openai:text-embedding-3-small", reranker="local:qwen3-reranker")
+    _route(api, ws_id, embedder="openai:text-embedding-3-small", reranker="vllm:qwen3-reranker")
     state.settings.runtime_mode = "demo"
     knowledge.invalidate(ow)
     (ow.workspace.paths.knowledge / "n.md").write_text("Shell elements.\n", encoding="utf-8")
     asyncio.run(knowledge.watch_once(ow, state, wait=True))
     status = _status(api, ws_id)
     assert status["embedder"]["state"] == "unusable" and status["embedder"]["reason"] == "demo"
-    assert status["reranker"] == {"state": "unusable", "model": "local:qwen3-reranker", "reason": "demo"}
+    assert status["reranker"] == {"state": "unusable", "model": "vllm:qwen3-reranker", "reason": "demo"}
     kb = ow.kb.current()
     assert kb.embedder is None and kb.reranker is None and used == []
     assert asyncio.run(ow.kb.search("shell", k=1))  # keyword search, nothing sent anywhere
@@ -141,7 +142,7 @@ def test_demo_mode_never_uses_a_real_embedder_or_reranker(api: Any, ws_id: str, 
 def test_a_configured_vector_size_needs_no_probe(api: Any, ws_id: str, ow: Any, state: Any) -> None:
     _offline_models(state, dims=32)
     _save(ow, kb={"embedding_dimensions": 32})
-    _route(api, ws_id, embedder="local:qwen3-embedding")
+    _route(api, ws_id, embedder="vllm:qwen3-embedding")
     embedder = _status(api, ws_id)["embedder"]
     assert embedder["state"] == "ready" and embedder["dimensions"] == 32
 
@@ -161,14 +162,101 @@ def test_a_routed_reranker_reorders_the_hits(api: Any, ws_id: str, ow: Any, stat
     reranker = LengthReranker()
     state.extras["kb_resolver"] = FakeResolver()
     state.extras["kb_reranker_factory"] = lambda ref: reranker
-    _route(api, ws_id, reranker="local:qwen3-reranker")
-    assert _status(api, ws_id)["reranker"] == {"state": "ready", "model": "local:qwen3-reranker", "reason": None}
+    _route(api, ws_id, reranker="vllm:qwen3-reranker")
+    assert _status(api, ws_id)["reranker"] == {"state": "ready", "model": "vllm:qwen3-reranker", "reason": None}
     folder = ow.workspace.paths.knowledge
     (folder / "long.md").write_text("Meshing meshing meshing: " + "a long passage. " * 20 + "\n", encoding="utf-8")
     (folder / "short.md").write_text("Meshing basics.\n", encoding="utf-8")
     hits = asyncio.run(ow.kb.search("meshing", k=2))
     assert reranker.calls == 1 and "rerank" in hits[0].matched_by
     assert hits[0].source_path.endswith("short.md")
+
+
+# --- Orange's own local models (optional components) -----------------------------------------------
+
+
+def _components(state: Any) -> Any:
+    from orange_core.components.testing import fake_manager
+    from orange_server.routes.components import attach
+
+    return attach(state, fake_manager(state.settings.home, app_config=lambda: state.app_config))
+
+
+def test_a_local_embedder_waits_for_its_component_then_is_used_without_a_probe(
+    api: Any, ws_id: str, ow: Any, state: Any
+) -> None:
+    from orange_core.components.testing import write_install_record
+
+    manager = _components(state)
+    probed: list[str] = []
+
+    async def probe(ref: Any) -> int:
+        probed.append(ref.ref)
+        return 8
+
+    state.extras["kb_probe"] = probe
+    _route(api, ws_id, embedder="local:qwen3-embedding-0.6b")
+    embedder = _status(api, ws_id)["embedder"]
+    assert (embedder["state"], embedder["reason"]) == ("unusable", "not_installed")
+    folder = ow.workspace.paths.knowledge
+    (folder / "shell.md").write_text("Shell elements for thin plates.\n", encoding="utf-8")
+    asyncio.run(knowledge.watch_once(ow, state, wait=True))  # keyword-only meanwhile, nothing downloaded
+    assert ow.kb.current().embedder is None
+    try:
+        write_install_record(manager, "qwen3-embedding")  # installed while the server runs
+        asyncio.run(knowledge.watch_once(ow, state, wait=True))  # the next round picks it up
+        embedder = _status(api, ws_id)["embedder"]
+        assert embedder["state"] == "ready" and embedder["dimensions"] == 1024
+        assert embedder["model_id"] == "local:qwen3-embedding-0.6b"
+        assert probed == []  # a local model knows its size
+        kb = ow.kb.current()
+        assert kb.embedder is not None and kb.embedder.model_id == "local:qwen3-embedding-0.6b"
+        hits = asyncio.run(ow.kb.search("thin plates", k=1))
+        assert hits and "vector" in hits[0].matched_by
+        # removed again: unusable, keyword search
+        manager.remove("qwen3-embedding")
+        asyncio.run(knowledge.watch_once(ow, state))
+        assert _status(api, ws_id)["embedder"]["reason"] == "not_installed"
+    finally:
+        manager.shutdown()
+
+
+def test_a_local_embedder_takes_a_shorter_vector_size_or_reports_a_bad_one(
+    api: Any, ws_id: str, ow: Any, state: Any
+) -> None:
+    from orange_core.components.testing import write_install_record
+
+    manager = _components(state)
+    write_install_record(manager, "qwen3-embedding")
+    _route(api, ws_id, embedder="local:qwen3-embedding-0.6b")
+    _save(ow, kb={"embedding_dimensions": 256})
+    embedder = _status(api, ws_id)["embedder"]
+    assert embedder["state"] == "ready" and embedder["dimensions"] == 256
+    assert embedder["model_id"] == "local:qwen3-embedding-0.6b@256"
+    _save(ow, kb={"embedding_dimensions": 4096})
+    embedder = _status(api, ws_id)["embedder"]
+    assert (embedder["state"], embedder["reason"]) == ("unusable", "invalid_dimensions")
+
+
+def test_a_local_reranker_is_built_from_its_component(api: Any, ws_id: str, ow: Any, state: Any) -> None:
+    from orange_core.components import LocalReranker
+    from orange_core.components.testing import write_install_record
+
+    manager = _components(state)
+    _route(api, ws_id, reranker="local:qwen3-reranker-0.6b")
+    assert _status(api, ws_id)["reranker"] == {
+        "state": "unusable",
+        "model": "local:qwen3-reranker-0.6b",
+        "reason": "not_installed",
+    }
+    write_install_record(manager, "qwen3-reranker")
+    asyncio.run(knowledge.watch_once(ow, state))
+    assert _status(api, ws_id)["reranker"]["state"] == "ready"
+    assert isinstance(ow.kb.current().reranker, LocalReranker)
+    # demo mode: not even Orange's own models are started
+    state.settings.runtime_mode = "demo"
+    knowledge.invalidate(ow)
+    assert _status(api, ws_id)["reranker"]["reason"] == "demo" and ow.kb.current().reranker is None
 
 
 def test_the_agents_services_hold_the_workspace_knowledge_base(ow: Any, state: Any) -> None:
@@ -192,7 +280,14 @@ def test_routing_refuses_a_model_of_the_wrong_kind(api: Any, ws_id: str, err: An
     err(put("orchestrator", "openai:text-embedding-3-small"), 422, "models.kind_mismatch")
     err(put("reranker", "openai:text-embedding-3-small"), 422, "models.kind_mismatch")
     assert put("embedder", "openai:text-embedding-3-small").status_code == 200
-    assert put("reranker", "local:qwen3-reranker-0.6b").status_code == 200  # unknown to the catalog
+    assert put("reranker", "vllm:bge-reranker-v2-m3").status_code == 200  # unknown to the catalog
+    # Orange's own local models are checked by their kind too; an unknown local name is refused
+    assert put("reranker", "local:qwen3-reranker-0.6b").status_code == 200
+    assert put("embedder", "local:qwen3-embedding-0.6b").status_code == 200
+    error = err(put("embedder", "local:qwen3-reranker-0.6b"), 422, "models.kind_mismatch")
+    assert error["details"]["model_type"] == "reranking"
+    err(put("orchestrator", "local:qwen3-embedding-0.6b"), 422, "models.kind_mismatch")
+    err(put("embedder", "local:nomic-embed"), 404, "components.unknown_model")
     error = err(
         api.put(
             "/api/models/routing",

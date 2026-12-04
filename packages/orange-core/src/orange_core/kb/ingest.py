@@ -25,6 +25,29 @@ Loading
   reported per font with its pages (:attr:`PdfText.undecodable`, ``Document.undecodable``; the index
   reports the file as ``partly_unreadable``). A PDF without such a font is read by pypdf untouched: its
   text is the same, byte for byte.
+* **Tier 1 (MinerU)**: when the optional ``mineru`` component is installed and ``[components]
+  pdf_parser`` is ``auto`` (``orange_core.components.pdf.tier1_pdf_parser``), :func:`read_pdf` is given a
+  :class:`~orange_core.components.pdf.Tier1Parser` and the text of the pages is MinerU's Markdown (layout
+  analysis, reading order, formulas, tables, scanned pages; sanitised like any text, lines not folded) —
+  on the pages the hidden-text check allows ("Hidden text" below). :attr:`PdfText.reader` records which
+  reader produced the text (:data:`PDF_TEXT_VERSION` for the built-in reader; for tier 1
+  ``mineru-<version>+visible-1``, the parser and the hidden-text check: :func:`tier1_reader`). If tier 1 cannot read *the file*, or its text cannot be kept apart from the file's hidden
+  text, the built-in reader is used and :attr:`PdfText.tier1_failed` names the tier-1 reader and its
+  installation (:attr:`~orange_core.components.pdf.Tier1Parser.attempt_id`), so the index does not retry
+  it on every update (only when the file changes or tier 1 is installed again). If tier 1 *itself* is
+  unusable (:class:`~orange_core.components.pdf.Tier1Unavailable`: the worker cannot start, the
+  component was removed meanwhile…), the built-in reader is used, nothing is recorded against the file
+  and :attr:`PdfText.tier1_unavailable` is set: the file is read with tier 1 once it works again.
+  Nothing is ever downloaded or installed here.
+* **Titles**: the PDF's own metadata title (``/Title``) when it is visible on the first page ("Hidden
+  text" below); when that is missing or a placeholder (``Microsoft Word - draft.docx``, ``paper.pdf``,
+  ``untitled``: :func:`usable_pdf_title`), the title of a
+  :class:`~orange_core.components.pdf.PdfMetadataSource` (GROBID, when installed) if it too is visible on
+  the first page (GROBID reads the text layer, hidden text included); else tier 1's title (visible on the
+  first page) or its first Markdown heading, the first line of text, the file name. A PDF indexed before
+  GROBID was installed gets the GROBID title only when it is read again (the file changes, or the index
+  is rebuilt). :func:`read_pdf_best` resolves both helpers from the app settings — the entry point for
+  other callers (e.g. parsing reference PDFs into ``references/parsed/``).
 
 Every ``KbIngestError`` carries ``details["reason"]``, one of
 :data:`~orange_core.kb.model.INGEST_REASONS` (``encrypted``, ``invalid_pdf``, ``not_utf8``,
@@ -32,9 +55,10 @@ Every ``KbIngestError`` carries ``details["reason"]``, one of
 
 Hidden text (plan §5.17 item 7, "all ingested PDFs have hidden text removed")
 --------------------------------------------------------------------------------
-Two layers, both applied before a single character reaches the index (and so an agent):
+Two layers, both applied before a single character reaches the index (and so an agent), whichever
+reader produced the text:
 
-* **Glyphs a reader cannot see.** :func:`read_pdf` extracts a PDF through
+* **Glyphs a reader cannot see.** :func:`read_pdf` always extracts a PDF through
   :func:`orange_core.pdftext.visible.extract_visible_text`, the visible-text extractor the review stage
   uses: text in render mode 3 / 7, transparent, white or near-white on the page or in the colour of the
   fill under it, tiny, outside the page, clipped, covered by later paints, in optional content that is
@@ -44,12 +68,23 @@ Two layers, both applied before a single character reaches the index (and so an 
   (``clipped_figure``) are stripped too but not reported. The metadata title of a PDF (``/Title``, which
   a reader never sees on the page) becomes the document title only when it is also visible on the first
   page.
+* **Tier 1 cannot be filtered per glyph.** MinerU reads the PDF's text layer too (hidden glyphs
+  included) and returns Markdown without glyph positions, so its text cannot be matched glyph by glyph
+  against the visible ones. The built-in visible-text extraction is therefore the check for tier 1 as
+  well, applied per page: tier 1's text is used only on pages where it found no hidden glyph *and* whose
+  neighbours have none (MinerU joins a paragraph that continues on the next page to the previous page);
+  on the other pages (:attr:`PdfText.builtin_pages`) the built-in reader's visible text is used. When
+  every page is concerned, tier 1 is not run at all; when tier 1 does not return one page per PDF page
+  (its page split failed) and the file has hidden text, its text is not used. Either way the file records
+  :attr:`PdfText.tier1_failed`. A PDF the visible-text extraction cannot read (encrypted, malformed,
+  too large) is not indexed, even when tier 1 could read it. Known limit: text MinerU reads by OCR from
+  an image (a scanned page) is not checked — it is what the image shows.
 * **Invisible characters.** :func:`sanitize_text` (:mod:`orange_core.pdftext.chars`, re-exported here)
   removes characters that are invisible when the document is read but still reach the model:
   zero-width characters, soft hyphens, bidirectional overrides, Unicode *tag* characters ("ASCII
   smuggling"), every other format (``Cf``) and control (``Cc``) character except newline and tab,
-  private-use code points, and every other ``Default_Ignorable_Code_Point``. Markdown and text files get
-  this layer (they have no layout).
+  private-use code points, and every other ``Default_Ignorable_Code_Point``. Markdown and text files
+  and tier 1's Markdown get this layer too.
 
 PDFs indexed by an older :data:`PDF_TEXT_VERSION` (before ``visible-1``) are read again by the next
 refresh (:func:`pdf_text_changed`): any of them may carry hidden text.
@@ -77,7 +112,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -87,6 +122,10 @@ from orange_core.kb.model import Chunk, Document, HiddenTextSummary, KbLayer, Me
 from orange_core.pdftext.chars import hidden_character_kind, sanitize_text
 from orange_core.pdftext.errors import PdfUnreadable
 from orange_core.pdftext.fonts import UndecodableFont
+
+if TYPE_CHECKING:
+    from orange_core.components.pdf import PdfMetadataSource, Tier1Parser
+    from orange_core.config import AppConfig
 
 __all__ = [
     "CHUNKER_VERSION",
@@ -103,12 +142,19 @@ __all__ = [
     "hidden_character_kind",
     "ingest_file",
     "is_cjk",
+    "is_tier1_reader",
     "load_source",
     "media_type_for",
     "pdf_text_changed",
     "read_pdf",
+    "read_pdf_best",
     "sanitize_text",
     "split_markdown_sections",
+    "tier1_attempt_id",
+    "tier1_available",
+    "tier1_checked",
+    "tier1_reader",
+    "usable_pdf_title",
 ]
 
 log = logging.getLogger(__name__)
@@ -191,6 +237,11 @@ class LoadedSource:
     """PDF fonts whose glyphs could not be decoded (U+FFFD in the text; :attr:`PdfText.undecodable`)."""
     hidden: HiddenTextSummary | None = None
     """PDFs: what was left out because a reader cannot see it (:attr:`PdfText.hidden`)."""
+    pdf_reader: str | None = None
+    """PDFs: the reader that produced the text (:attr:`PdfText.reader`)."""
+    pdf_tier1_failed: str | None = None
+    """PDFs: the tier-1 parser and installation whose text is not used for the file
+    (:attr:`PdfText.tier1_failed`)."""
 
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(?P<meta>.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
@@ -243,14 +294,33 @@ class PdfText:
     """What :func:`read_pdf` extracts from a PDF."""
 
     pages: list[str]
-    """Sanitised **visible** text of every page (line breaks folded)."""
+    """Sanitised **visible** text of every page: the built-in reader's (line breaks folded) or, on pages
+    without hidden text, the tier-1 parser's Markdown (module docstring, "Hidden text")."""
     title: str = ""
-    """The document title from the PDF metadata when it is visible on the first page ('' otherwise)."""
+    """The document title (module docstring, "Titles"; '' if none was found)."""
+    metadata_title: str = ""
+    """The title in the PDF's own document information, sanitised ('' if none). A reader never sees it on
+    a page: it becomes :attr:`title` only when it is also visible on the first page."""
     undecodable: list[UndecodableFont] = field(default_factory=list)
     """Fonts whose glyphs could not be decoded, with their pages: U+FFFD stands there in ``pages`` (the
-    text is incomplete)."""
+    text is incomplete). Only the pages whose text is the built-in reader's count."""
     hidden: HiddenTextSummary | None = None
-    """What was removed because a reader cannot see it (``None``: nothing)."""
+    """What was removed because a reader cannot see it (``None``: nothing) — whichever reader produced
+    :attr:`pages`."""
+    reader: str = PDF_TEXT_VERSION
+    """Which reader produced :attr:`pages`: :data:`PDF_TEXT_VERSION` (the built-in visible-text reader) or
+    the tier-1 parser (:func:`tier1_reader`, ``mineru-4.2.3+visible-1``; then :attr:`builtin_pages` may
+    still be the built-in reader's)."""
+    builtin_pages: list[int] = field(default_factory=list)
+    """Tier 1 read the file, but these 1-based pages are the built-in reader's text: they have hidden text,
+    or are next to a page that has (module docstring, "Hidden text")."""
+    tier1_failed: str | None = None
+    """The tier-1 parser (its ``attempt_id``) whose text is not used for this file: it could not read it,
+    or its text could not be kept apart from the file's hidden text (the built-in reader's text is used
+    instead; not retried until the file changes or tier 1 is installed again)."""
+    tier1_unavailable: bool = False
+    """Tier 1 was wanted but is unusable right now (not this file's fault; the built-in reader's text is
+    used and nothing is recorded against the file)."""
 
 
 _PDF_REASONS = frozenset({"encrypted", "invalid_pdf", "too_large", "too_many_pages"})
@@ -264,10 +334,151 @@ def _visible_title(title: str, first_page: str) -> str:
     return title if want in " ".join(first_page.split()).casefold() else ""
 
 
-def read_pdf(path: Path) -> PdfText:
+def read_pdf(
+    path: Path, *, tier1: Tier1Parser | None = None, metadata: PdfMetadataSource | None = None
+) -> PdfText:
     """The visible text of every page of a PDF, its title and what was removed or could not be decoded
-    (module docstring). Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``, ``encrypted``,
-    ``invalid_pdf``, ``too_large``, ``too_many_pages``)."""
+    (module docstring).
+
+    The built-in visible-text reader always reads the file first: it is the hidden-text check of every
+    reader. ``tier1``: a tier-1 parser (MinerU) whose text is used for the pages where that check found
+    no hidden text (and that are not next to such a page); when it cannot read the file, or its pages
+    cannot be kept apart from hidden text, the built-in reader's text is used and
+    :attr:`PdfText.tier1_failed` is set; when it is unusable altogether
+    (:class:`~orange_core.components.pdf.Tier1Unavailable`) :attr:`PdfText.tier1_unavailable` is set
+    instead. ``metadata``: a source of bibliographic data (GROBID) whose title is used when the PDF has no
+    usable visible title of its own, if that title is visible on the first page (module docstring,
+    "Titles"). Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``, ``encrypted``,
+    ``invalid_pdf``, ``too_large``, ``too_many_pages``) from the built-in reader — also when tier 1 could
+    have read the file: text that cannot be checked for hidden text is not indexed."""
+    visible = _read_pdf_visible(path)
+    pdf, tier1_title = _with_tier1(path, visible, tier1) if tier1 is not None else (visible, "")
+    first_visible = visible.pages[0] if visible.pages else ""
+    if metadata is not None and not usable_pdf_title(pdf.title):
+        try:
+            header = metadata.header(path)
+        except Exception as exc:  # the protocol says "never raises"; one bad source must not fail an ingest
+            log.warning("%s could not read the metadata of %s: %s", getattr(metadata, "source_id", "?"), path, exc)
+            header = None
+        title = sanitize_text(header.title).strip() if header is not None and header.title else ""
+        if title and _visible_title(title, first_visible):
+            pdf.title = title[:500]
+        elif title:
+            log.info("%s: the metadata source's title is not visible on the first page; not used", path)
+    if not pdf.title and is_tier1_reader(pdf.reader):
+        pdf.title = (_visible_title(tier1_title, first_visible) or _markdown_title(pdf.pages))[:500]
+    return pdf
+
+
+def read_pdf_best(path: Path, app_config: AppConfig | None = None) -> PdfText:
+    """:func:`read_pdf` with the tier-1 parser and the metadata source the app settings and the installed
+    components give (``[components] pdf_parser`` / ``pdf_metadata``). The entry point for code outside the
+    knowledge base, e.g. parsing reference PDFs into ``references/parsed/``. Never downloads anything."""
+    from orange_core.components.grobid import pdf_metadata_source
+    from orange_core.components.pdf import tier1_pdf_parser
+
+    return read_pdf(
+        path, tier1=tier1_pdf_parser(app_config), metadata=pdf_metadata_source(app_config)
+    )
+
+
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(?P<text>.+?)\s*#*\s*$")
+
+
+def _markdown_title(pages: list[str]) -> str:
+    """The first Markdown heading of the first pages, else their first line of plain text (image
+    links, tables and HTML lines skipped); ``""`` when there is none."""
+    first_line = ""
+    for page in pages[:3]:
+        for line in page.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            m = _MD_HEADING_RE.match(stripped)
+            if m:
+                return m.group("text").strip()[:200]
+            if not first_line and not stripped.startswith(("![", "|", "<", "$$", "```")):
+                first_line = stripped[:200]
+    return first_line
+
+
+def _guarded_pages(visible: PdfText) -> set[int]:
+    """1-based pages whose text must be the built-in reader's when tier 1 reads the file: every page with
+    glyphs the visible-text check removed, and the pages next to it (module docstring, "Hidden text").
+    Every page when hidden glyphs were found but not where."""
+    hidden = visible.hidden
+    count = len(visible.pages)
+    if hidden is None or not hidden.pieces:
+        return set()  # nothing hidden, or invisible characters only (sanitize_text removes them anyway)
+    if not hidden.pages:
+        return set(range(1, count + 1))
+    out: set[int] = set()
+    for page in hidden.pages:
+        out.update(p for p in (page - 1, page, page + 1) if 1 <= p <= count)
+    return out
+
+
+def _with_tier1(path: Path, visible: PdfText, tier1: Tier1Parser) -> tuple[PdfText, str]:
+    """``visible`` (the built-in reader's :class:`PdfText`) with the tier-1 parser's text on every page the
+    hidden-text check allows (:func:`read_pdf`), and the title the parser gave (sanitised, '' if none)."""
+    from orange_core.components.pdf import Tier1Unavailable
+
+    guarded = _guarded_pages(visible)
+    count = len(visible.pages)
+    if count and len(guarded) >= count:
+        log.info("%s has hidden text on or next to every page; %s is not used for it", path, tier1.reader_id)
+        visible.tier1_failed = tier1_attempt_id(tier1)
+        return visible, ""
+    try:
+        result = tier1.parse(path)
+        pages = [sanitize_text(page).strip() for page in result.pages]
+        if not any(pages):
+            raise ValueError("the tier-1 parser found no text")
+    except Exception as exc:  # tier 1 is an optional extra: the built-in reader is always there
+        if isinstance(exc, Tier1Unavailable):
+            log.info("%s is unavailable (%s); reading %s with the built-in reader", tier1.reader_id, exc, path)
+            visible.tier1_unavailable = True
+        else:
+            log.warning("%s could not read %s (%s); using the built-in reader", tier1.reader_id, path, exc)
+            visible.tier1_failed = tier1_attempt_id(tier1)
+        return visible, ""
+    if guarded:
+        if len(pages) != count:
+            # tier 1's pages are not the PDF's pages: its text cannot be kept apart from the hidden text
+            log.info(
+                "%s has hidden text and %s gave %d page(s) for its %d: the built-in reader's text is used",
+                path,
+                tier1.reader_id,
+                len(pages),
+                count,
+            )
+            visible.tier1_failed = tier1_attempt_id(tier1)
+            return visible, ""
+        pages = [visible.pages[i] if i + 1 in guarded else page for i, page in enumerate(pages)]
+        log.info(
+            "%s: pages %s have hidden text or are next to it; the built-in reader's text is used there",
+            path,
+            ", ".join(str(p) for p in sorted(guarded)),
+        )
+    undecodable = []
+    for font in visible.undecodable:
+        on = [p for p in font.pages if p in guarded]
+        if on:
+            undecodable.append(font.model_copy(update={"pages": on}))
+    pdf = PdfText(
+        pages=pages,
+        title=visible.title,  # the metadata title when it is visible on the first page
+        metadata_title=visible.metadata_title,
+        undecodable=undecodable,
+        hidden=visible.hidden,
+        reader=tier1_reader(tier1),
+        builtin_pages=sorted(guarded),
+    )
+    return pdf, sanitize_text(result.title or "").strip()
+
+
+def _read_pdf_visible(path: Path) -> PdfText:
+    """The built-in reader: the visible text of every page (:mod:`orange_core.pdftext.visible`)."""
     from orange_core.pdftext.visible import extract_visible_text
 
     try:
@@ -319,7 +530,62 @@ def read_pdf(path: Path) -> PdfText:
             sum(f.glyphs for f in undecodable),
             ", ".join(sorted({f.font for f in undecodable})),
         )
-    return PdfText(pages=pages, title=title, undecodable=undecodable, hidden=hidden)
+    return PdfText(pages=pages, title=title, metadata_title=meta_title, undecodable=undecodable, hidden=hidden)
+
+
+#: Reader ids of the tier-1 parsers (``orange_core.components.pdf``): ``mineru-<version>``.
+TIER1_READER_PREFIXES = ("mineru-",)
+
+
+def is_tier1_reader(reader: str | None) -> bool:
+    """Whether ``reader`` (a recorded :attr:`PdfText.reader`) names a tier-1 parser."""
+    return bool(reader) and str(reader).startswith(TIER1_READER_PREFIXES)
+
+
+def tier1_reader(tier1: Tier1Parser) -> str:
+    """What a PDF read by tier 1 records as its reader (:attr:`PdfText.reader`): the parser's ``reader_id``
+    and the hidden-text check that chose its pages, ``mineru-4.2.3+visible-1`` — a new
+    :data:`PDF_TEXT_VERSION` reads such PDFs again too."""
+    return f"{tier1.reader_id}+{PDF_TEXT_VERSION}"
+
+
+def tier1_checked(reader: str | None) -> bool:
+    """Whether a recorded tier-1 ``reader`` was checked by today's hidden-text check (:func:`tier1_reader`)."""
+    return is_tier1_reader(reader) and str(reader).endswith(f"+{PDF_TEXT_VERSION}")
+
+
+def tier1_attempt_id(tier1: Tier1Parser) -> str:
+    """What a file whose tier-1 text is not used records (``attempt_id``; ``reader_id`` for parsers without
+    one)."""
+    return str(getattr(tier1, "attempt_id", None) or tier1.reader_id)
+
+
+def tier1_available(tier1: Tier1Parser) -> bool:
+    """Whether tier 1 is worth trying now (``True`` for parsers without ``available()``; never raises)."""
+    check = getattr(tier1, "available", None)
+    if check is None:
+        return True
+    try:
+        return bool(check())
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r"""^(?:
+        microsoft\s+(?:word|powerpoint|excel)\s+-\s.*      # "Microsoft Word - draft.docx"
+      | .*\S\.(?:docx?|pdf|tex|dvi|rtf|odt|ps|pptx?)      # a file name
+      | untitled(?:\s+document)?
+    )$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def usable_pdf_title(title: str) -> bool:
+    """Whether a PDF's title is a real title: not empty and not a placeholder a program wrote
+    (``Microsoft Word - draft.docx``, a file name such as ``main.tex`` or ``paper.pdf``, ``untitled``)."""
+    title = title.strip()
+    return bool(title) and _PLACEHOLDER_TITLE_RE.match(title) is None
 
 
 def pdf_text_changed(path: Path, version: str | None) -> bool:
@@ -344,15 +610,18 @@ def _first_line_title(text: str) -> str:
     return ""
 
 
-def load_source(path: Path) -> LoadedSource:
-    """Load and sanitise one supported file (raises ``KbUnsupportedFile`` / ``KbIngestError``)."""
+def load_source(
+    path: Path, *, tier1: Tier1Parser | None = None, metadata: PdfMetadataSource | None = None
+) -> LoadedSource:
+    """Load and sanitise one supported file (raises ``KbUnsupportedFile`` / ``KbIngestError``).
+    ``tier1`` / ``metadata`` are used for PDFs (:func:`read_pdf`)."""
     media_type = media_type_for(path)
     if media_type is None:
         raise KbUnsupportedFile(
             f"{path.name}: unsupported file type", details={"path": str(path), "reason": "unsupported"}
         )
     if media_type is MediaType.PDF:
-        pdf = read_pdf(path)
+        pdf = read_pdf(path, tier1=tier1, metadata=metadata)
         title = pdf.title or next((_first_line_title(p) for p in pdf.pages if p.strip()), "") or path.stem
         return LoadedSource(
             media_type=media_type,
@@ -361,6 +630,8 @@ def load_source(path: Path) -> LoadedSource:
             pages=pdf.pages,
             undecodable=pdf.undecodable,
             hidden=pdf.hidden,
+            pdf_reader=pdf.reader,
+            pdf_tier1_failed=pdf.tier1_failed,
         )
     try:
         raw = path.read_bytes()
@@ -712,9 +983,12 @@ def ingest_file(
     content_sha256: str,
     pack_id: str | None = None,
     options: ChunkingOptions | None = None,
+    tier1: Tier1Parser | None = None,
+    metadata: PdfMetadataSource | None = None,
 ) -> tuple[Document, list[Chunk]]:
-    """Load + chunk one file into a :class:`Document` and its :class:`Chunk` list."""
-    source = load_source(path)
+    """Load + chunk one file into a :class:`Document` and its :class:`Chunk` list (``tier1`` /
+    ``metadata``: :func:`read_pdf`)."""
+    source = load_source(path, tier1=tier1, metadata=metadata)
     doc_id = f"{layer.value}:{relpath}"
     document = Document(
         doc_id=doc_id,
@@ -728,6 +1002,8 @@ def ingest_file(
         text=source.text,
         undecodable=list(source.undecodable),
         hidden=source.hidden,
+        pdf_text=source.pdf_reader,
+        pdf_tier1_failed=source.pdf_tier1_failed,
     )
     chunks = [
         Chunk(

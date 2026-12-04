@@ -64,8 +64,14 @@ rest, the tables as package data) also holds the visible text of a PDF (`orange_
 hidden text — white, tiny, clipped, off-page, invisible render mode — dropped and reported). Both
 knowledge-base ingestion (`orange_core.kb.ingest`) and the review stage read PDFs through it
 (`orange_core.papers.visible` re-exports it for the review stage); it imports neither, and `orange_core.kb`
-never imports `orange_core.papers` (which imports kb), both as contracts. How the knowledge base is wired
-into the services, indexed in the background and searched: `docs/dev/KNOWLEDGE.md`.
+never imports `orange_core.papers` (which imports kb), both as contracts. `orange_core.components`
+(optional components: install, workers, the `local` models, MinerU and GROBID; `docs/dev/COMPONENTS.md`)
+imports neither kb nor papers (a contract); kb reaches it only lazily, for the tier-1 PDF parser and
+metadata — whose output passes the same visible-text check (`orange_core.kb.ingest.read_pdf`: tier 1's
+text only on pages without hidden glyphs). How the knowledge base is wired into the services (the
+`embedder` / `reranker` roles through `orange_runtime.embeddings.build_embedder` / `build_reranker`, which
+serve `local:` component models and provider APIs alike), indexed in the background and searched:
+`docs/dev/KNOWLEDGE.md`.
 `content/` is located at runtime by `orange_core.resources.content_root()` (`ORANGE_CONTENT_ROOT`
 override → installed wheel `orange_core/_content` → repo checkout `content/`).
 
@@ -110,7 +116,9 @@ routing, locale), `durable.sqlite` (DBOS), `server.json` (0600: pid, port, token
 `server.sock`, `server.lock` (held by the running server), `workspaces.json` (registry id → path),
 `jobs_orphaned.json` (jobs whose workspace was unreachable at recovery), `skills/`, `knowledge/`,
 `memory/`, `venues/imports/`, `cache/` (incl. `server-start.log` of a CLI-spawned server),
-`runtime/` (uv and release wheels downloaded by `packaging/install.sh`).
+`runtime/` (uv and release wheels downloaded by `packaging/install.sh`; `runtime/components/<id>/`: an
+installed optional component with its own uv environment, models, caches, logs and `component.json`,
+`docs/dev/COMPONENTS.md`).
 
 Generated point views (§5.1): while a workspace is open, the server subscribes
 `orange_core.points.views.subscribe_views`, so every point change rewrites
@@ -321,7 +329,8 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts); the instructions carry the project briefing and the names of the conversation's attached files, and its knowledge tools also search those files (`threadId`) |
 | GET/POST/DELETE `/workspaces/{ws}/chat/{thread}/attachments`, DELETE `…/attachments/{name}` | files attached to one conversation (the `session` knowledge layer): list with `limits` / add `{name, content_base64}` or `{path}` (`overwrite?`; 422 `kb.session_attachment_rejected` with `details.reason` `unsupported`, `too_large`, `too_many`, `exists`, …) / remove one / drop them all (the web does this on "New conversation"); `thread` must match `[A-Za-z0-9][A-Za-z0-9_-]{0,127}` |
-| GET `/models`, GET/PUT `/models/routing` | catalog (each model with its catalog `type`); routing per scope `app|project` (`roles` with their `kind`: `chat`, `embedding`, `reranking`, `none`; `fallbacks`, `panels`); a catalog model of the wrong kind for a role → 422 `models.kind_mismatch` (models the catalog does not know are accepted); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
+| GET `/models`, GET/PUT `/models/routing` | catalog (each model with its catalog `type`; plus Orange's own `local:` models, with `installed`, `component` and `dimensions`); routing per scope `app|project` (`roles` with their `kind`: `chat`, `embedding`, `reranking`, `none`; `fallbacks`, `panels`); a catalog or `local:` model of the wrong kind for a role → 422 `models.kind_mismatch`, a `local:` name Orange does not have → 404 `components.unknown_model` (other models the catalog does not know are accepted); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
+| GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent; 409 `components.install_running` while this or another Orange process installs it: remove holds the component's install lock) / self-test (`docs/dev/COMPONENTS.md`) |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
@@ -381,3 +390,8 @@ Origin must equal the server origin for browser requests; `X-Orange-Client` on m
 0600; one-time code → cookie; real-path containment for file endpoints; subprocesses get a clean
 env; keys only in keyring (or passphrase-encrypted file on headless Linux; `ORANGE_SECRET_<ID>`
 env override for CI); zero telemetry (DBOS conductor/OTLP, HF, LanceDB, Logfire all off).
+Optional components download only on an explicit install (hash-locked packages, every Qwen model file
+SHA-256-pinned, digest-pinned GROBID image; install logs are redacted, URL credentials included) and
+run offline: a clean env without keys or proxy, telemetry switches, and a no-network sandbox where the
+OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on 127.0.0.1 only with
+consolidation off, though Docker leaves its container network access (`docs/dev/COMPONENTS.md` §3, §8).

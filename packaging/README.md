@@ -247,9 +247,16 @@ a user name or password is used for the run, printed as `https://***@…` and ne
 `orange_core.mirrors.effective_mirrors` merges a config key > the installer's record > the preset, and
 `component_env` turns the result into `UV_DEFAULT_INDEX`, `UV_PYTHON_INSTALL_MIRROR`, `HF_ENDPOINT`,
 `MODELSCOPE_ENDPOINT` (plus `MODELSCOPE_DOMAIN` for older ModelScope SDKs) and `MINERU_MODEL_SOURCE`
-for the subprocess of an optional component. No component uses it yet (they are not built). The cn
-preset adds `https://hf-mirror.com` (a community mirror) and `https://modelscope.cn` with
-`model_source = "modelscope"`.
+for the subprocess of an optional component: every install step of `orange component install` runs
+with them (`docs/dev/COMPONENTS.md` §3). Unlike Orange's own install, component packages **are**
+hash-checked (`uv pip sync --require-hashes` against `content/components/locks/<id>.txt`), and only the
+pinned files of the Qwen models are downloaded, each checked against its pinned SHA-256 (an extra file
+fails too), so a mirror cannot substitute them. MinerU's own models (`mineru-kit models download`) are
+hashed into `component.json` at install but not pinned in advance (`docs/dev/COMPONENTS.md` §8). The cn preset adds
+`https://hf-mirror.com` (a community mirror) and `https://modelscope.cn` with
+`model_source = "modelscope"`. Removing `~/.orange/runtime/` at uninstall removes the installed
+components too; the GROBID / TeX Live Docker images stay until `orange component remove <id>` (run it
+first) or `docker image rm`.
 
 **No automatic updates.** The installer creates no background job and never upgrades on its own.
 An existing installation is left alone unless you pass `--force`. `orange self update` only prints

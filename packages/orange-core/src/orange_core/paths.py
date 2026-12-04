@@ -120,6 +120,16 @@ class HomePaths:
         return self.root / "cache"
 
     @property
+    def runtime(self) -> Path:
+        """Installer-managed runtime: ``bin/uv``, ``install.toml`` (mirrors), ``components/``."""
+        return self.root / "runtime"
+
+    @property
+    def components(self) -> Path:
+        """Optional components, one folder each (``orange_core.components``; plan §5.16)."""
+        return self.runtime / "components"
+
+    @property
     def secrets_file(self) -> Path:
         """Passphrase-encrypted secrets (headless Linux fallback only)."""
         return self.root / "secrets.enc"

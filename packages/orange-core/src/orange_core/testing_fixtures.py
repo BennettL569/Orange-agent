@@ -6,6 +6,8 @@ Every test automatically runs isolated (autouse ``_orange_isolation``):
 * ``ORANGE_SECRETS_BACKEND=memory`` and all ``ORANGE_SECRET_*`` variables are cleared — the real
   keyring is never used;
 * ``ORANGE_STRICT_REDUCERS=1`` — a reducer exception fails the test instead of being logged;
+* ``ORANGE_DOCKER=off`` and ``ORANGE_UV=off`` — optional components never run the real ``docker`` /
+  ``uv`` (tests inject a fake command runner), and their workers and managers are reset afterwards;
 * the clock override and the i18n locale are reset afterwards.
 
 Fixtures: ``orange_home`` (Path), ``workspace`` (a fresh :class:`~orange_core.workspace.Workspace`,
@@ -37,6 +39,8 @@ def _orange_isolation(
     monkeypatch.setenv("ORANGE_HOME", str(home))
     monkeypatch.setenv("ORANGE_SECRETS_BACKEND", "memory")
     monkeypatch.setenv("ORANGE_STRICT_REDUCERS", "1")
+    monkeypatch.setenv("ORANGE_DOCKER", "off")
+    monkeypatch.setenv("ORANGE_UV", "off")
     for name in list(os.environ):
         if name.startswith("ORANGE_SECRET_") or name == "ORANGE_SECRETS_PASSPHRASE":
             monkeypatch.delenv(name, raising=False)
@@ -46,10 +50,15 @@ def _orange_isolation(
     yield home
     from orange_core import i18n
     from orange_core.clock import set_clock
+    from orange_core.components import set_default_manager, shutdown_all
+    from orange_core.components.pdf import reset_tier1_breakers
 
     set_clock(None)
     i18n.set_locale(None)
     MemoryBackend.reset_shared()
+    shutdown_all()
+    set_default_manager(None)
+    reset_tier1_breakers()
 
 
 @pytest.fixture

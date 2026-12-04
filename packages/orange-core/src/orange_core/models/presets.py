@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from orange_core.components.definitions import LOCAL_PROVIDER_ID
 from orange_core.config import ProviderConfig
 from orange_core.hosts import host_of_url, is_loopback_host
 from orange_core.models.errors import CatalogInvalid, PresetUnknown
@@ -331,6 +332,8 @@ def provider_locality(
 
     * ``this_machine``: ``kind = "local"`` and no ``base_url`` or a loopback one (``localhost``,
       ``127.0.0.1``, ``::1``); an unconfigured id that names a local preset (Ollama, vLLM, LM Studio);
+      the reserved id ``local`` (Orange's own local models, run by optional components:
+      ``local:qwen3-embedding-0.6b`` …; :mod:`orange_core.components.local_models`);
     * ``own_server``: the user set ``self_hosted = true`` for the host ``base_url`` still points to
       (``self_hosted_host``), that host is not a known cloud vendor host, and the connection is
       encrypted or stays on the private network (``https://``, or ``http://`` to a private / LAN
@@ -341,6 +344,8 @@ def provider_locality(
     """
     cfg = providers.get(provider_id)
     if cfg is None:
+        if provider_id == LOCAL_PROVIDER_ID:
+            return "this_machine"
         preset = presets.get(provider_id)
         return "this_machine" if preset is not None and preset.local else "remote"
     host = host_of_url(cfg.base_url)
