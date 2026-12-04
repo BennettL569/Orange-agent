@@ -20,6 +20,7 @@ import re
 import tempfile
 import tomllib
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -79,6 +80,8 @@ __all__ = [
     "read_toml",
     "save_app_config",
     "save_project_config",
+    "set_project_workspace_id",
+    "set_schema_version",
     "validate_project_config",
 ]
 
@@ -721,6 +724,81 @@ def load_project_config(path: Path) -> ProjectConfig:
 def save_project_config(path: Path, config: ProjectConfig) -> None:
     """Atomically write ``orange.toml`` (unknown keys preserved, comments regenerated)."""
     _atomic_write(path, dump_toml(config, header=_PROJECT_HEADER))
+
+
+_TABLE_HEADER_RE = re.compile(r"^\s*\[")
+_SCHEMA_LINE_RE = re.compile(r"^(\s*schema_version\s*=\s*)(\d+)(.*)$")
+_WORKSPACE_ID_LINE_RE = re.compile(r"""^(\s*workspace_id\s*=\s*)(["'])([^"']*)(["'])(.*)$""")
+
+
+def _edit_lines(
+    path: Path, edit: Callable[[list[str]], list[str]], check: Callable[[dict[str, Any]], bool]
+) -> None:
+    """Apply a line edit to a TOML file, keeping comments, layout and line endings. Raises
+    :class:`ConfigError` (and writes nothing) if the edited text does not parse to the wanted value."""
+    text = path.read_bytes().decode("utf-8")
+    lines = text.splitlines(keepends=True)
+    edited = "".join(edit(lines))
+    try:
+        ok = check(tomllib.loads(edited))
+    except tomllib.TOMLDecodeError:
+        ok = False
+    if not ok:
+        raise ConfigError(f"{path}: cannot edit the file in place", details={"path": str(path)})
+    _atomic_write(path, edited)
+
+
+def set_schema_version(path: Path, version: int) -> None:
+    """Set the top-level ``schema_version`` of ``orange.toml`` in place (comments and layout kept;
+    the key is added before the first table when missing). Used by the migration framework."""
+
+    def edit(lines: list[str]) -> list[str]:
+        out = list(lines)
+        for i, line in enumerate(out):
+            if _TABLE_HEADER_RE.match(line):
+                break
+            m = _SCHEMA_LINE_RE.match(line.rstrip("\r\n"))
+            if m:
+                ending = line[len(line.rstrip("\r\n")) :]
+                out[i] = f"{m.group(1)}{version}{m.group(3)}{ending or chr(10)}"
+                return out
+        insert_at = next((i for i, line in enumerate(out) if _TABLE_HEADER_RE.match(line)), len(out))
+        return [*out[:insert_at], f"schema_version = {version}\n\n", *out[insert_at:]]
+
+    _edit_lines(path, edit, lambda data: data.get("schema_version") == version)
+
+
+def set_project_workspace_id(path: Path, workspace_id: str) -> None:
+    """Set ``[project] workspace_id`` of ``orange.toml`` in place (comments and layout kept). Only an
+    import gives a workspace a new id (a copy next to the original); nothing else may change it."""
+    uuid.UUID(workspace_id)
+
+    def edit(lines: list[str]) -> list[str]:
+        out = list(lines)
+        in_project = False
+        for i, line in enumerate(out):
+            stripped = line.strip()
+            if _TABLE_HEADER_RE.match(line):
+                in_project = stripped.split("#", 1)[0].strip() == "[project]"
+                continue
+            m = _WORKSPACE_ID_LINE_RE.match(line.rstrip("\r\n"))
+            if in_project and m:
+                ending = line[len(line.rstrip("\r\n")) :]
+                out[i] = f"{m.group(1)}{m.group(2)}{workspace_id}{m.group(4)}{m.group(5)}{ending or chr(10)}"
+                return out
+        return out
+
+    def check(data: dict[str, Any]) -> bool:
+        project = data.get("project")
+        return isinstance(project, dict) and project.get("workspace_id") == workspace_id
+
+    try:
+        _edit_lines(path, edit, check)
+    except ConfigError:
+        # an unusual layout (e.g. an inline ``project = {…}`` table): rewrite the validated file instead
+        config = load_project_config(path)
+        config.project.workspace_id = workspace_id
+        save_project_config(path, config)
 
 
 def _app_config_path(path: Path | None) -> Path:

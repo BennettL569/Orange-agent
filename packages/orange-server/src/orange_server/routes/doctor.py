@@ -427,7 +427,9 @@ def workspace_checks(
     out: list[dict[str, Any]] = []
     version = ws.config.schema_version
     versions = {"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION}
-    if ws.read_only:
+    if version < SUPPORTED_SCHEMA_VERSION:
+        out.append(_check("schema", "warn", locale, code="workspace.needs_migration", **versions, **base))
+    elif ws.read_only:
         out.append(_check("schema", "error", locale, code="doctor.schema_newer", **versions, **base))
     else:
         out.append(_check("schema", "ok", locale, key="schema_ok", **versions, **base))
@@ -448,6 +450,14 @@ def workspace_checks(
         )
     else:
         out.append(_check("storage", "ok", locale, key="storage_ok", **base))
+    cache = {"cache_path": str(ws.paths.cache_dir), **base}
+    if ws.paths.cache_relocated:
+        out.append(_check("cache", "ok", locale, key="cache_home", **cache))
+    elif warnings:
+        # the cache shares the risky drive: offer to keep it on this computer (orange cache move)
+        out.append(_check("cache", "warn", locale, code="doctor.cache_risky", **cache))
+    else:
+        out.append(_check("cache", "ok", locale, key="cache_workspace", **cache))
     return out
 
 

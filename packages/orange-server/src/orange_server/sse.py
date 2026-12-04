@@ -77,7 +77,7 @@ def _read_since(ws: Workspace, since: int) -> tuple[list[str], int]:
 
 async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIterator[str]:
     """Async iterator of SSE text: replay after ``start``, then live events, pings, until the client
-    disconnects or the server shuts down."""
+    disconnects, the server shuts down or the workspace is closed for maintenance."""
     loop = asyncio.get_running_loop()
     wake: asyncio.Queue[int] = asyncio.Queue()
 
@@ -98,7 +98,7 @@ async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIter
     last_write = time.monotonic()
     try:
         yield f"retry: {RETRY_MS}\n: connected\n\n"
-        while shutting_down is None or not shutting_down.is_set():
+        while not ws.closed and (shutting_down is None or not shutting_down.is_set()):
             while True:
                 frames, last_sent = await run_in_threadpool(_read_since, ws, last_sent)
                 if frames:
@@ -113,6 +113,10 @@ async def event_stream(request: Request, ws: Workspace, start: int) -> AsyncIter
             except TimeoutError:
                 pass
             if shutting_down is not None and shutting_down.is_set():
+                break
+            if getattr(ws, "closed", False):
+                # closed for maintenance (rollback, cache move): end the stream; the client reconnects
+                # with Last-Event-ID and gets the reopened workspace
                 break
             if await request.is_disconnected():
                 break

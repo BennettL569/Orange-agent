@@ -17,6 +17,10 @@ object, though — copy before mutating something another slice may also have st
 remain readable (forward compatibility). The special reducer key ``"*"`` receives every event.
 
 ``entity_rows`` (optional) exposes the slice as rows of ``.orange-cache/state.db`` for SQL queries.
+
+Rollbacks (``workspace.rolled_back``, :mod:`orange_core.events.rollback`): events that a rollback voided
+are applied only to slices registered with ``keep_on_rollback=True`` - facts that a rollback must not
+undo, such as display-id counters (an id is never handed out twice) and money spent (budget).
 """
 
 from __future__ import annotations
@@ -76,6 +80,8 @@ class SliceSpec:
     reducers: Mapping[str, Reducer]
     entity_rows: Callable[[Any], Iterable[EntityRow]] | None = None
     module: str | None = None
+    keep_on_rollback: bool = False
+    """Also apply events that a rollback voided (see the module docstring)."""
 
     def handles(self, event_type: str) -> bool:
         return event_type in self.reducers or WILDCARD in self.reducers
@@ -89,8 +95,12 @@ def register_slice(
     initial: Callable[[], Any],
     reducers: Mapping[str, Reducer],
     entity_rows: Callable[[Any], Iterable[EntityRow]] | None = None,
+    *,
+    keep_on_rollback: bool = False,
 ) -> SliceSpec:
     """Register (or re-register, e.g. on module reload) the slice ``name``.
+
+    ``keep_on_rollback``: the slice also folds events that a rollback voided (counters, budget).
 
     Raises ``ValueError`` if a *different* module already registered the same name, or if the
     name is not a valid identifier (it becomes an attribute of :class:`StateContainer`).
@@ -107,7 +117,12 @@ def register_slice(
     if existing is not None and existing.module != module:
         raise ValueError(f"slice {name!r} already registered by {existing.module}")
     spec = SliceSpec(
-        name=name, initial=initial, reducers=dict(reducers), entity_rows=entity_rows, module=module
+        name=name,
+        initial=initial,
+        reducers=dict(reducers),
+        entity_rows=entity_rows,
+        module=module,
+        keep_on_rollback=keep_on_rollback,
     )
     _registry[name] = spec
     return spec
@@ -149,6 +164,7 @@ class StateContainer:
     def __post_init__(self) -> None:
         self.slices = dict(self.slices)
         self._states: dict[str, Any] = {name: spec.initial() for name, spec in self.slices.items()}
+        self._kept: frozenset[str] = frozenset(n for n, spec in self.slices.items() if spec.keep_on_rollback)
         self._by_type: dict[str, list[tuple[str, Reducer]]] = {}
         self._wildcards: list[tuple[str, Reducer]] = []
         for name, spec in self.slices.items():
@@ -189,11 +205,23 @@ class StateContainer:
         names.update(n for n, _ in self._wildcards)
         return names
 
-    def apply(self, event: Event) -> bool:
-        """Apply one event (ignored if ``event.seq <= last_seq``); returns whether it was applied."""
+    def reset(self) -> None:
+        """Back to the initial state of every slice (``last_seq`` 0), keeping this container object
+        (used to replay the log in place after a rollback)."""
+        self._states = {name: spec.initial() for name, spec in self.slices.items()}
+        self.last_seq = 0
+        self.errors = []
+
+    def apply(self, event: Event, *, in_effect: bool = True) -> bool:
+        """Apply one event (ignored if ``event.seq <= last_seq``); returns whether it was applied.
+
+        ``in_effect=False`` (the event was voided by a rollback) applies it only to the slices
+        registered with ``keep_on_rollback``; ``last_seq`` advances either way."""
         if event.seq <= self.last_seq:
             return False
         for name, reducer in (*self._by_type.get(event.type, ()), *self._wildcards):
+            if not in_effect and name not in self._kept:
+                continue
             try:
                 reducer(self._states[name], event)
             except Exception as exc:

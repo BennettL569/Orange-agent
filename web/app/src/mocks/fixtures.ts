@@ -17,7 +17,9 @@ import type {
   Question,
   RankList,
   ResearchPoint,
+  RollbackChangedFile,
   RunSummary,
+  SnapshotEntry,
   VenuesResponse,
   WorkspaceRef,
   BudgetReport,
@@ -32,6 +34,10 @@ export const workspaces: WorkspaceRef[] = [
     name: 'Neural operators for structural mechanics',
     path: '~/research/neural-operators',
     ui_locale: 'en',
+    storage_warnings: [],
+    cache_location: 'workspace',
+    schema_version: 1,
+    read_only: false,
     last_opened_at: '2026-11-27T08:10:00Z',
   },
   {
@@ -884,4 +890,56 @@ export const runs: RunSummary[] = [
     revision: 1,
     citable: false,
   },
+];
+
+/** Automatic snapshots (`GET …/history`), newest first, with varied structured reasons + one user commit. */
+export const historyEntries: SnapshotEntry[] = [
+  {
+    commit: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+    short: 'a1b2c3d',
+    at: '2026-11-27T07:58:00+00:00',
+    subject: 'Orange snapshot: job J0002 completed, paper W0001 built',
+    author_name: 'Orange',
+    by_orange: true,
+    reasons: [
+      { kind: 'job', subject: 'J0002', value: 'completed' },
+      { kind: 'paper_built', subject: 'W0001' },
+    ],
+  },
+  {
+    commit: 'e4f5a6b7c8d90123456789abcdef0123456789ab',
+    short: 'e4f5a6b',
+    at: '2026-11-26T18:10:00+00:00',
+    subject: 'Orange snapshot: P0006 changed, run R0002 marked for_paper',
+    author_name: 'Orange',
+    by_orange: true,
+    reasons: [
+      { kind: 'point', subject: 'P0006' },
+      { kind: 'run_marked', subject: 'R0002', value: 'for_paper' },
+    ],
+  },
+  {
+    commit: '9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d',
+    short: '9c8d7e6',
+    at: '2026-11-26T12:00:00+00:00',
+    subject: 'Add baseline FEM plate notes',
+    author_name: 'Alice Researcher',
+    by_orange: false,
+    reasons: [],
+  },
+  {
+    commit: '1234abc5678def901234567890abcdef12345678',
+    short: '1234abc',
+    at: '2026-11-25T19:50:00+00:00',
+    subject: 'Orange snapshot: research direction set',
+    author_name: 'Orange',
+    by_orange: true,
+    reasons: [{ kind: 'direction' }],
+  },
+];
+
+export const rollbackChangedFiles: RollbackChangedFile[] = [
+  { status: 'revert', path: 'points/P0006.md' },
+  { status: 'restore', path: 'notes/ablation-plan.md' },
+  { status: 'remove', path: 'papers/W0001/sections/method.tex' },
 ];

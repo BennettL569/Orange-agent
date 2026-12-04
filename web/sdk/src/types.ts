@@ -48,6 +48,8 @@ export type UiLocale = 'en' | 'zh-CN';
 // Workspaces
 // ---------------------------------------------------------------------------------------------
 
+export type CacheLocationKind = 'workspace' | 'home';
+
 export interface WorkspaceRef {
   id: WorkspaceId;
   name: string;
@@ -57,6 +59,12 @@ export interface WorkspaceRef {
   missing?: boolean;
   /** Written by a newer Orange: open read-only (plan §5.19). */
   read_only?: boolean;
+  /** Storage safety warning codes (e.g. `storage.icloud`, `storage.external_drive`). */
+  storage_warnings?: string[];
+  /** Where Orange keeps `.orange-cache/` (`workspace` folder or `home` on this computer). */
+  cache_location?: CacheLocationKind;
+  /** Workspace format version (`orange.toml` `schema_version`). */
+  schema_version?: number;
   last_opened_at?: Timestamp | null;
 }
 
@@ -77,6 +85,118 @@ export interface WorkspaceSummary extends WorkspaceRef {
   running_jobs: Job[];
   budget: BudgetSummary;
   last_seq?: number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cache location & storage safety (plan §5.1, §7)
+// ---------------------------------------------------------------------------------------------
+
+/** GET /workspaces/{ws}/cache */
+export interface CacheInfo {
+  location: CacheLocationKind;
+  path: string;
+  size_bytes: number | null;
+  storage_warnings: string[];
+}
+
+/** Body of POST /workspaces/{ws}/cache/move */
+export interface CacheMoveRequest {
+  to: CacheLocationKind;
+}
+
+/** POST /workspaces/{ws}/cache/move */
+export interface CacheMoveResult {
+  workspace_id: WorkspaceId;
+  from: string;
+  to: string;
+  location: CacheLocationKind;
+  files: number;
+  bytes: number;
+  cache: {
+    location: CacheLocationKind;
+    path: string;
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Version history & rollback (plan §8 Q17, §5.19)
+// ---------------------------------------------------------------------------------------------
+
+export type HistoryStatus = 'ok' | 'no_repo' | 'unavailable';
+
+export interface SnapshotReason {
+  kind: string;
+  subject?: string;
+  value?: string;
+}
+
+export interface SnapshotEntry {
+  commit: string;
+  short: string;
+  at: Timestamp;
+  subject: string;
+  author_name: string;
+  by_orange: boolean;
+  reasons: SnapshotReason[];
+}
+
+export interface HistoryListQuery {
+  limit?: number;
+  skip?: number;
+}
+
+/** GET /workspaces/{ws}/history */
+export interface HistoryList {
+  status: HistoryStatus;
+  items: SnapshotEntry[];
+  has_more: boolean;
+  hide_git: boolean;
+  auto_commit: boolean;
+  last_rollback: Record<string, unknown> | null;
+}
+
+export type RollbackFileStatus = 'revert' | 'restore' | 'remove';
+
+export interface RollbackChangedFile {
+  status: RollbackFileStatus;
+  path: string;
+}
+
+/** GET /workspaces/{ws}/history/{version} */
+export interface RollbackPreview {
+  commit: string;
+  short: string;
+  at: Timestamp;
+  subject: string;
+  reasons: SnapshotReason[];
+  current: boolean;
+  to_seq: number | null;
+  schema_version: number;
+  changed_files: RollbackChangedFile[];
+  changed_total: number;
+  jobs_active: string[];
+  blockers: string[];
+  can_rollback: boolean;
+}
+
+/** Body of POST /workspaces/{ws}/history/{version}/rollback */
+export interface RollbackRequest {
+  confirm: boolean;
+}
+
+/** POST /workspaces/{ws}/history/{version}/rollback */
+export interface RollbackResult {
+  to_commit: string;
+  short: string;
+  at: Timestamp;
+  to_seq: number;
+  before_commit: string | null;
+  before_short: string | null;
+  after_commit: string | null;
+  jobs_marked: string[];
+  changed_files: RollbackChangedFile[];
+  changed_total: number;
+  last_seq: number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1842,6 +1962,9 @@ export const KNOWN_EVENT_TYPES = [
   // foundation
   'workspace.initialized',
   'config.changed',
+  'workspace.imported',
+  'workspace.migrated',
+  'workspace.rolled_back',
   // points
   'point.created',
   'point.updated',

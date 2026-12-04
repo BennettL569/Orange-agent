@@ -126,8 +126,18 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         host.watch_workspace(ows.workspace)
         _workspace_opened(host, ows)
 
+    manager = app_state.workspaces
+    if hasattr(manager, "host_active_jobs"):
+        manager.host_active_jobs = host.maintenance_jobs  # maintenance waits for jobs being started
+    close_hooks = getattr(manager, "on_close", None)
+
+    def on_close(ows: Any) -> None:
+        host.unwatch_workspace(ows.workspace)
+
     if isinstance(hooks, list):
         hooks.append(on_open)
+    if isinstance(close_hooks, list):
+        close_hooks.append(on_close)
     for ows in _opened(app_state):
         host.watch_workspace(ows.workspace)
     extras = getattr(app_state, "extras", None) or {}
@@ -136,6 +146,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         dbos_setup.launch(home=Path(settings.home), polling_interval_s=polling)
     except BaseException:
         _unhook(hooks, on_open)
+        _unhook(close_hooks, on_close)
+        _no_host_jobs(manager)
         uninstall_host(host)
         app_state.on_answer = _noop_answer
         raise
@@ -155,6 +167,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         await host.cancel_all_tasks()
         host.keep_awake.stop_all()
         _unhook(hooks, on_open)
+        _unhook(close_hooks, on_close)
+        _no_host_jobs(manager)
         host.unwatch_all()
         app_state.on_answer = _noop_answer
         try:
@@ -179,6 +193,11 @@ def _unhook(hooks: Any, callback: Any) -> None:
     if isinstance(hooks, list):
         with contextlib.suppress(ValueError):
             hooks.remove(callback)
+
+
+def _no_host_jobs(manager: Any) -> None:
+    if hasattr(manager, "host_active_jobs"):
+        manager.host_active_jobs = lambda _ws: []
 
 
 def _spawn(host: JobHost, coro: Any, name: str) -> None:
@@ -320,7 +339,7 @@ async def start_job(
     async with host.start_lock(ows.id):
         job = await run_in_threadpool(lambda: ows.jobs.create(job_kind, clean, actor=actor))
         key = (ows.id, job.id)
-        host.starting.add(key)
+        host.set_starting(key, True)
         try:
             if job_kind is JobKind.EXPLORE:
                 await _supersede_analyses(host, ows)
@@ -338,7 +357,7 @@ async def start_job(
             )
             raise
         finally:
-            host.starting.discard(key)
+            host.set_starting(key, False)
     return await run_in_threadpool(ows.jobs.get, job.id)
 
 
@@ -532,7 +551,7 @@ async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
         await run_in_threadpool(_check_budget_for_resume, ows, job)
     key = (ows.id, job.id)
     async with host.start_lock(ows.id):
-        host.starting.add(key)  # the reconciliation leaves the job alone meanwhile
+        host.set_starting(key, True)  # the reconciliation leaves the job alone meanwhile
         try:
             job = await run_in_threadpool(ows.jobs.get, job.id)
             if job.state not in resumable:
@@ -554,7 +573,7 @@ async def _resume(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
                 )
                 raise
         finally:
-            host.starting.discard(key)
+            host.set_starting(key, False)
 
 
 def _check_budget_for_resume(ows: Any, job: JobInfo) -> None:

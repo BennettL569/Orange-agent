@@ -10,7 +10,11 @@ Guarantees
   re-entrant for the owning thread and is re-created in a forked child (``os.fork`` /
   ``multiprocessing`` with the ``fork`` start method).
 * **Idempotency**: an event whose ``idem`` key was already written is not written again; the
-  previously written :class:`Event` is returned in its place (also within one batch).
+  previously written :class:`Event` is returned in its place (also within one batch). Rollbacks
+  (``workspace.rolled_back``, :mod:`orange_core.events.rollback`): a key that only events voided by the
+  last rollback used is free again - repeating an action on something the rollback reopened writes a new
+  event -, except for ``budget.*`` ledger events (money spent stays spent, an attempt is never charged
+  twice). Lookups return the newest event with the key that is in effect.
 * **Atomic batches**: one :meth:`EventStore.append` call is one batch. All its events share one
   timestamp, go into one file with a single ``write`` and are ``fsync``-ed before ``append`` returns
   (new files also fsync the directory). When a batch holds more than one event, every line carries
@@ -49,7 +53,7 @@ import re
 import threading
 import uuid
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -59,6 +63,7 @@ from pydantic import ValidationError
 from orange_core.clock import utcnow
 from orange_core.errors import OrangeError, ReadOnlyWorkspace
 from orange_core.events.envelope import ENVELOPE_VERSION, Event, NewEvent
+from orange_core.events.rollback import ROLLED_BACK, effective_predicate, idem_survives_rollback
 from orange_core.ids import new_event_id
 
 __all__ = ["BATCH_END_KEY", "EventLogCorrupted", "EventLogLocked", "EventStore"]
@@ -210,8 +215,11 @@ class EventStore:
         self._tail_name: str | None = None
         self._tail_offset = 0
         self._last_seq = 0
-        self._idem: dict[str, tuple[int, bytes]] = {}
+        # every event written with an idem key, per key in seq order: (seq, type, line)
+        self._idem: dict[str, list[tuple[int, str, bytes]]] = {}
         self._file_first_seq: dict[str, int] = {}
+        self._rollbacks: list[tuple[int, bytes]] = []
+        self._in_effect: tuple[int, Callable[[int], bool]] = (0, effective_predicate(None))
         self._recent.clear()
 
     # --- locking ------------------------------------------------------------------------------
@@ -313,12 +321,32 @@ class EventStore:
                 pending_end = batch_end
         return out, consumed, bool(pending)
 
-    def _index(self, seq: int, idem: str | None, line: bytes, name: str) -> None:
+    def _index(self, seq: int, event_type: str, idem: str | None, line: bytes, name: str) -> None:
         self._last_seq = seq
         if idem is not None:
-            self._idem.setdefault(idem, (seq, line))
+            self._idem.setdefault(idem, []).append((seq, event_type, line))
+        if event_type == ROLLED_BACK:
+            self._rollbacks.append((seq, line))
         self._file_first_seq.setdefault(name, seq)
         self._recent.append((seq, line))
+
+    def _idem_hit(self, idem: str) -> bytes | None:
+        """Under ``_mutex``: the line of the newest event written with ``idem`` that still counts (module
+        docstring: in effect under the last rollback, or a ``budget.*`` ledger event), else ``None``."""
+        hits = self._idem.get(idem)
+        if not hits:
+            return None
+        if self._rollbacks:
+            last_seq, last_line = self._rollbacks[-1]
+            if self._in_effect[0] != last_seq:
+                self._in_effect = (last_seq, effective_predicate(Event.from_json(last_line)))
+            in_effect = self._in_effect[1]
+        else:
+            in_effect = None
+        for seq, event_type, line in reversed(hits):
+            if in_effect is None or in_effect(seq) or idem_survives_rollback(event_type):
+                return line
+        return None
 
     def refresh(self) -> list[Event]:
         """Read lines appended since the last call (by any process); returns the newly seen events."""
@@ -367,7 +395,7 @@ class EventStore:
                         start + consumed,
                     )
                 for event, line in items:
-                    self._index(event.seq, event.idem, line, name)
+                    self._index(event.seq, event.type, event.idem, line, name)
                     new.append(event)
                 self._tail_name = name
                 self._tail_offset = start + consumed
@@ -381,10 +409,36 @@ class EventStore:
             return self._last_seq
 
     def get_by_idem(self, idem: str) -> Event | None:
+        """The event written with ``idem`` that counts (newest in effect, module docstring), or ``None``."""
         self.refresh()
         with self._mutex:
-            hit = self._idem.get(idem)
+            hit = self._idem_hit(idem)
+        return Event.from_json(hit) if hit is not None else None
+
+    def rollbacks(self) -> list[Event]:
+        """Every ``workspace.rolled_back`` event of the log, in ``seq`` order (fresh objects)."""
+        self.refresh()
+        with self._mutex:
+            lines = [line for _, line in self._rollbacks]
+        return [Event.from_json(line) for line in lines]
+
+    def last_rollback(self) -> Event | None:
+        """The last ``workspace.rolled_back`` event (``None`` if the workspace was never rolled back)."""
+        self.refresh()
+        with self._mutex:
+            hit = self._rollbacks[-1] if self._rollbacks else None
         return Event.from_json(hit[1]) if hit is not None else None
+
+    def effective_events(self, since_seq: int = 0) -> Iterator[Event]:
+        """Like :meth:`iter_events`, but without the events a rollback voided (``workspace.rolled_back``,
+        :mod:`orange_core.events.rollback`): for code that scans the log itself instead of reading the
+        projection (explore reports, the writing / reviewing workflows).
+
+        The rollback rule is taken *after* the snapshot of events, so a rollback committed meanwhile is
+        honoured for the events yielded (they are judged by the rule in force now)."""
+        events = self.iter_events(since_seq)
+        in_effect = effective_predicate(self.last_rollback())
+        return (event for event in events if in_effect(event.seq))
 
     def files(self) -> list[Path]:
         return [self.root / n for n in self._month_names()]
@@ -435,8 +489,9 @@ class EventStore:
         """Append events as one atomic batch; returns one :class:`Event` per input.
 
         Inputs whose ``idem`` was already written (earlier, or earlier in this batch) are skipped and
-        the previously written event is returned at their position. The returned objects are fresh
-        copies (JSON-normalized, not shared with the store or the caller's input).
+        the previously written event is returned at their position - unless the last rollback voided every
+        earlier event with that key (module docstring). The returned objects are fresh copies
+        (JSON-normalized, not shared with the store or the caller's input).
         """
         self._check_writable()
         batch: Sequence[NewEvent] = list(events)
@@ -451,9 +506,9 @@ class EventStore:
                 in_batch: dict[str, int] = {}
                 for new in batch:
                     if new.idem is not None:
-                        previous = self._idem.get(new.idem)
+                        previous = self._idem_hit(new.idem)
                         if previous is not None:
-                            plan.append(previous[1])
+                            plan.append(previous)
                             continue
                         if new.idem in in_batch:
                             plan.append(in_batch[new.idem])
@@ -484,7 +539,7 @@ class EventStore:
                     if self._tail_name is not None and name < self._tail_name:
                         name = self._tail_name  # never write into a file older than the newest one
                     items = [
-                        (first + i, new.idem, line)
+                        (first + i, new.type, new.idem, line)
                         for i, (new, line) in enumerate(zip(fresh, lines, strict=True))
                     ]
                     self._write_batch(name, items)
@@ -525,7 +580,7 @@ class EventStore:
                     "event log %s: completed %d event(s) whose final newline was missing", path, len(items)
                 )
                 for event, line in items:
-                    self._index(event.seq, event.idem, line, name)
+                    self._index(event.seq, event.type, event.idem, line, name)
                 self._tail_offset = size + 1
                 return
         if fragment.strip():
@@ -544,11 +599,11 @@ class EventStore:
             )
         os.truncate(path, self._tail_offset)
 
-    def _write_batch(self, name: str, items: list[tuple[int, str | None, bytes]]) -> None:
+    def _write_batch(self, name: str, items: list[tuple[int, str, str | None, bytes]]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / name
         is_new = not path.exists()
-        payload = b"".join(line + b"\n" for _, _, line in items)
+        payload = b"".join(line + b"\n" for _, _, _, line in items)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
         try:
             start = os.fstat(fd).st_size
@@ -567,5 +622,5 @@ class EventStore:
             _fsync_dir(self.root)
         self._tail_name = name
         self._tail_offset = start + len(payload)
-        for seq, idem, line in items:
-            self._index(seq, idem, line, name)
+        for seq, event_type, idem, line in items:
+            self._index(seq, event_type, idem, line, name)

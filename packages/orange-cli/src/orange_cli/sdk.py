@@ -417,6 +417,10 @@ def _endpoint(info: ServerInfo) -> tuple[Any, ...]:
 # ============================================================================================
 
 
+#: Rolling back or moving a cache closes the workspace, copies files and runs git: allow minutes.
+_MAINTENANCE_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
+
+
 class OrangeClient:
     """Synchronous client for the Orange REST + SSE API.
 
@@ -653,6 +657,34 @@ class OrangeClient:
         """``POST /config/reload`` → ``{changed, config, stale_points}``: take in a hand edit of
         ``orange.toml``."""
         return self._post(f"/workspaces/{_seg(ws)}/config/reload", {})
+    # --- cache location, version history ----------------------------------------------------------
+    def cache_info(self, ws: str) -> dict[str, Any]:
+        """``GET /workspaces/{ws}/cache`` → ``{location: workspace|home, path, size_bytes, storage_warnings}``."""
+        return self._get(f"/workspaces/{_seg(ws)}/cache")
+
+    def move_cache(self, ws: str, to: str) -> dict[str, Any]:
+        """``POST /workspaces/{ws}/cache/move`` (``to``: ``home`` | ``workspace``); refused while a job is
+        active (409 ``workspace.jobs_active``)."""
+        return self._post(f"/workspaces/{_seg(ws)}/cache/move", {"to": to}, timeout=_MAINTENANCE_TIMEOUT)
+
+    def history(self, ws: str, *, limit: int = 50, skip: int = 0) -> dict[str, Any]:
+        """``GET /workspaces/{ws}/history`` → ``{status, items: [{commit, short, at, subject, reasons}],
+        has_more, hide_git}`` (newest first)."""
+        return self._get(f"/workspaces/{_seg(ws)}/history", limit=limit, skip=skip)
+
+    def history_version(self, ws: str, version: str) -> dict[str, Any]:
+        """``GET /workspaces/{ws}/history/{version}`` → what a rollback would change (``blockers``,
+        ``changed_files``, ``can_rollback``)."""
+        return self._get(f"/workspaces/{_seg(ws)}/history/{_seg(version)}")
+
+    def rollback(self, ws: str, version: str) -> dict[str, Any]:
+        """``POST /workspaces/{ws}/history/{version}/rollback`` (confirmed) → ``{to_commit, before_commit,
+        jobs_marked, changed_total, last_seq}``."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/history/{_seg(version)}/rollback",
+            {"confirm": True},
+            timeout=_MAINTENANCE_TIMEOUT,
+        )
 
     # --- direction -----------------------------------------------------------------------------
     def get_direction(self, ws: str) -> dict[str, Any]:

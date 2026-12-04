@@ -1,0 +1,77 @@
+# Orange project manifest (plan §5.1). Safe to edit by hand; Orange validates it on load.
+# Changing it marks affected research points as stale. Docs: every key is described in orange_core/config.py.
+
+schema_version = 1
+
+[project]
+workspace_id = "9d3e59c1-1237-42c0-9c33-5fa736e5f368"
+name = "Sample workspace (Orange v0.1.0)"
+created_at = 2026-12-04 03:44:48+00:00
+
+[locale]
+ui_locale = "en"
+agent_language = "en"
+paper_language = "en"
+
+[venues]
+systems = []
+save_threshold = "borderline"
+targets = [
+    { id = "tier/ccf-b-ai-ml-conf", priority = "primary" },
+]
+
+[points]
+verify_mode = "auto"
+verify_depth = "standard"
+ask_policy = "balanced"
+
+[explore]
+max_rounds = 10
+top_k = 3
+idle_rounds_stop = 3
+explorers = [
+    "gap",
+    "transfer",
+    "data",
+]
+cards_per_explorer = 3
+max_hours = 8.0
+exploration_c = 0.5
+candidate_max_unselected_rounds = 3
+
+[budget]
+currency = "CNY"
+usd_to_cny = 7.2
+explore_window = 50.0
+per_point_verify = 10.0
+contract_approval_over = 20.0
+
+[mve]
+wall_clock_hours = 2.0
+gpu_hours = 1.0
+llm_cost_per_point = 10.0
+
+[models.roles]
+
+[models.panels]
+
+[models.fallbacks]
+
+[literature]
+sources = [
+    "openalex",
+    "crossref",
+    "arxiv",
+    "dblp",
+]
+external_search = "keywords_only"
+
+[privacy]
+local_models_only = false
+
+[git]
+auto_commit = true
+hide_in_gui = true
+
+[executors]
+default = "local"

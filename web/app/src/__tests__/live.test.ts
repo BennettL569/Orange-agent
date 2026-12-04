@@ -69,6 +69,9 @@ describe('applyEvent: dependencies core defines', () => {
     ['config.changed', [qk.config('w'), qk.budget('w'), qk.summary('w'), qk.venues('w')]],
     ['venue.targets_changed', [qk.venues('w'), qk.points('w'), qk.summary('w')]],
     ['point.venue_assessed', [qk.points('w'), qk.summary('w')]],
+    ['workspace.rolled_back', [qk.ws('w'), qk.workspaces()]],
+    ['workspace.imported', [qk.ws('w'), qk.workspaces()]],
+    ['workspace.migrated', [qk.ws('w'), qk.workspaces()]],
   ] as const)('%s invalidates its dependants', (type, keys) => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'invalidateQueries');

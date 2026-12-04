@@ -28,6 +28,15 @@ so REST, jobs and conclusions always rank points the same way.
 Workspaces are found through the machine registry ``~/.orange/workspaces.json`` (opening / creating
 one registers it). One id is open at most once: opening a *copy* of an open workspace (same
 ``workspace_id`` in another folder) is refused with ``workspace.duplicate_id`` (409).
+
+Maintenance (:meth:`WorkspaceManager.maintenance`: rolling back to an earlier version, moving the cache)
+needs the workspace closed in this process: it is refused while a job is active
+(``workspace.jobs_active``, 409) or a chat answer is being written (``workspace.chat_active``, 409: a chat run
+keeps writing its conversation and budget markers into the cache folder it found when it started, see
+:meth:`WorkspaceManager.begin_chat`); otherwise the workspace is taken out of service (requests get
+``workspace.busy``, 503), closed (views, snapshots and the job host's subscription are dropped; SSE streams
+end so clients reconnect; writes through a stale reference raise ``workspace.closed``), the operation runs on
+the folder, and the workspace is opened again - also when the operation failed.
 """
 
 from __future__ import annotations
@@ -42,7 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.budget import BudgetService
 from orange_core.config import load_app_config
-from orange_core.errors import ConflictError, ValidationFailed
+from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
 from orange_core.papers import PaperService
@@ -54,6 +63,7 @@ from orange_core.snapshots import subscribe_snapshots
 from orange_core.venues.loader import VenueRegistry
 from orange_core.workspace import (
     Workspace,
+    WorkspaceJobsActive,
     WorkspaceNotFound,
     init_workspace,
     list_registered_workspaces,
@@ -70,6 +80,8 @@ __all__ = [
     "DuplicateWorkspaceId",
     "OpenWorkspace",
     "ServiceFactories",
+    "WorkspaceBusy",
+    "WorkspaceChatActive",
     "WorkspaceManager",
     "WorkspacePathNotAbsolute",
     "optional_import",
@@ -95,6 +107,19 @@ class DuplicateWorkspaceId(ConflictError):
     """Another folder with the same ``workspace_id`` (a copied workspace) is already open."""
 
     code = "workspace.duplicate_id"
+
+
+class WorkspaceBusy(OrangeError):
+    """The workspace is being rolled back or its cache moved (:meth:`WorkspaceManager.maintenance`)."""
+
+    code = "workspace.busy"
+    http_status = 503
+
+
+class WorkspaceChatActive(ConflictError):
+    """Maintenance was refused: a chat answer is still being written (:meth:`WorkspaceManager.begin_chat`)."""
+
+    code = "workspace.chat_active"
 
 
 def optional_import(module: str, attr: str | None = None) -> Any:
@@ -208,6 +233,8 @@ class OpenWorkspace:
         self._unsubscribe_views: Callable[[], None] | None = None
         self._unsubscribe_snapshots: Callable[[], None] | None = None
         self._config_watch_lock = threading.Lock()
+        self.active_chats = 0
+        """Chat runs in progress (:meth:`WorkspaceManager.begin_chat`; changed under the manager's lock)."""
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -434,6 +461,15 @@ class WorkspaceManager:
         self._app_state: AppState | None = None
         self.on_open: list[Callable[[OpenWorkspace], None]] = []
         """Callbacks run once when a workspace is opened (e.g. the durable-job runner)."""
+        self.on_close: list[Callable[[OpenWorkspace], None]] = []
+        """Callbacks run when an open workspace is closed for maintenance (before it is closed)."""
+        self._maintenance: dict[str, Path] = {}
+        self.host_active_jobs: Callable[[str], list[str]] = lambda _ws: []
+
+    @property
+    def strict_reducers(self) -> bool | None:
+        """``strict_reducers`` the workspaces are opened with (``None``: the environment decides)."""
+        return self._strict
 
     def bind(self, app_state: AppState) -> None:
         self._app_state = app_state
@@ -454,6 +490,9 @@ class WorkspaceManager:
 
     def _find_open_by_root(self, root: Path) -> OpenWorkspace | None:
         with self._lock:
+            for ws_id, busy_root in self._maintenance.items():
+                if busy_root == root:
+                    raise self._busy(ws_id)
             for ow in self._open.values():
                 if ow.root == root:
                     return ow
@@ -464,8 +503,17 @@ class WorkspaceManager:
         for ow in self.opened():
             ow.invalidate_services()
 
-    def _register(self, workspace: Workspace) -> OpenWorkspace:
+    def _busy(self, ws_id: str) -> WorkspaceBusy:
+        return WorkspaceBusy(
+            "the workspace is being rolled back or its cache moved; try again in a moment",
+            details={"workspace_id": ws_id},
+        )
+
+    def _register(self, workspace: Workspace, *, reopen: bool = False) -> OpenWorkspace:
         with self._lock:
+            if workspace.id in self._maintenance and not reopen:
+                workspace.close()
+                raise self._busy(workspace.id)
             existing = self._open.get(workspace.id)
             if existing is not None:
                 if existing.workspace is workspace:
@@ -494,9 +542,12 @@ class WorkspaceManager:
     def get(self, ws_id: str) -> OpenWorkspace:
         """The open workspace ``ws_id`` (opened from the registry on first use).
 
-        Raises ``workspace.not_found`` (404) when the id is not registered or its folder is gone.
+        Raises ``workspace.not_found`` (404) when the id is not registered or its folder is gone and
+        ``workspace.busy`` (503) during maintenance.
         """
         with self._lock:
+            if ws_id in self._maintenance:
+                raise self._busy(ws_id)
             ow = self._open.get(ws_id)
         if ow is not None:
             return ow
@@ -510,6 +561,8 @@ class WorkspaceManager:
             )
         with self._key_lock(entry.path):
             with self._lock:
+                if ws_id in self._maintenance:
+                    raise self._busy(ws_id)
                 ow = self._open.get(ws_id)
             if ow is not None:
                 return ow
@@ -597,6 +650,88 @@ class WorkspaceManager:
             items.append(item)
         return items
 
+    # --- maintenance -------------------------------------------------------------------------
+    def in_maintenance(self, ws_id: str) -> bool:
+        with self._lock:
+            return ws_id in self._maintenance
+
+    def begin_chat(self, ow: OpenWorkspace) -> Callable[[], None]:
+        """Register a chat run on ``ow``; returns the function that ends it (call it once the run's response
+        is over; extra calls do nothing). While a run is registered, :meth:`maintenance` is refused with
+        ``workspace.chat_active``: the run writes its conversation (and the budget markers of its model calls)
+        into the cache folder it found when it started. Raises ``workspace.busy`` during maintenance or when
+        ``ow`` was closed for one meanwhile."""
+        with self._lock:
+            if ow.id in self._maintenance or self._open.get(ow.id) is not ow:
+                raise self._busy(ow.id)
+            ow.active_chats += 1
+        done = threading.Event()
+
+        def end() -> None:
+            with self._lock:
+                if not done.is_set():
+                    done.set()
+                    ow.active_chats -= 1
+
+        return end
+
+    def maintenance(self, ws_id: str, operation: Callable[[Path], Any]) -> Any:
+        """Run ``operation(root)`` with the workspace closed in this process (see the module docstring)
+        and return its result. Raises ``workspace.jobs_active`` (409) while a job is active,
+        ``workspace.chat_active`` (409) while a chat answer is being written and ``workspace.busy`` (503)
+        when another maintenance of the workspace runs."""
+        ow = self.get(ws_id)
+        with self._lock:
+            if ws_id in self._maintenance:
+                raise self._busy(ws_id)
+            if ow.active_chats:  # checked under the same lock as begin_chat counts: no run slips in
+                raise WorkspaceChatActive(
+                    "a chat answer is still being written in this workspace; try again when it has finished",
+                    details={"workspace_id": ws_id, "chats": ow.active_chats},
+                )
+            self._maintenance[ws_id] = ow.root  # from here on new requests get workspace.busy
+        try:
+            # Under the write lock: no commit can slip in between the check and closing, and writers
+            # that were waiting for the lock find the workspace closed (``workspace.closed``).
+            with ow.workspace.transaction():
+                jobs = sorted(set(_active_jobs(ow)) | set(self.host_active_jobs(ws_id)))
+                if jobs:
+                    raise WorkspaceJobsActive(
+                        f"stop or finish the active jobs first ({', '.join(jobs)})",
+                        details={"jobs": jobs, "ids": ", ".join(jobs)},
+                    )
+                ow.workspace.close()
+            with self._lock:
+                if self._open.get(ws_id) is ow:
+                    del self._open[ws_id]
+            try:
+                for callback in list(self.on_close):
+                    try:
+                        callback(ow)
+                    except Exception:
+                        log.exception("workspace on_close callback %r failed", callback)
+                ow.close()
+                return operation(ow.root)
+            finally:
+                self._reopen(ws_id, ow.root)
+        finally:
+            with self._lock:
+                self._maintenance.pop(ws_id, None)
+
+    def _reopen(self, ws_id: str, root: Path) -> None:
+        """Open the workspace again after maintenance (``on_open`` callbacks run again). A failure is
+        logged, not raised: it must not hide the operation's result or error; the next request opens the
+        workspace from the registry and reports the problem then."""
+        try:
+            ws = open_workspace(root, strict_reducers=self._strict, register=False)
+        except Exception:
+            log.exception("cannot reopen workspace %s at %s after maintenance", ws_id, root)
+            return
+        try:
+            self._register(ws, reopen=True)
+        except Exception:
+            log.exception("cannot register workspace %s after maintenance", ws_id)
+
     def close_all(self) -> None:
         with self._lock:
             items = list(self._open.values())
@@ -606,3 +741,14 @@ class WorkspaceManager:
                 ow.close()
             except Exception:
                 log.exception("closing workspace %s failed", ow.id)
+
+
+def _active_jobs(ow: OpenWorkspace) -> list[str]:
+    service = ow.jobs
+    if service is None:
+        return []
+    try:
+        return sorted(str(job.id) for job in service.running())
+    except Exception:  # a broken job ledger must not hide active jobs: refuse to be safe
+        log.exception("cannot list the active jobs of %s", ow.id)
+        return ["?"]

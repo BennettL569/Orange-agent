@@ -27,6 +27,9 @@ import type {
   BudgetSummary,
   ChatAttachment,
   ChatAttachmentsResponse,
+  CacheInfo,
+  CacheLocationKind,
+  CacheMoveResult,
   ComputeBackend,
   ComputeBackendsResponse,
   ComputeCheckReport,
@@ -37,6 +40,8 @@ import type {
   Direction,
   ErrorEnvelope,
   ImportRankListRequest,
+  HistoryList,
+  HistoryListQuery,
   Job,
   JobControl,
   JobKind,
@@ -79,6 +84,8 @@ import type {
   ReviewPaperRequest,
   ReviewRoundDetail,
   ReviewRoundsResponse,
+  RollbackPreview,
+  RollbackResult,
   RunListQuery,
   RunSummary,
   SaveApiRequest,
@@ -318,6 +325,19 @@ export function createClient(options: ClientOptions = {}) {
     getConfig: (id: WorkspaceId) => request<ProjectConfig>('GET', `${ws(id)}/config`),
     patchConfig: (id: WorkspaceId, patch: ConfigPatch) =>
       request<ProjectConfig>('PATCH', `${ws(id)}/config`, { body: patch }),
+
+    // -- storage / cache -----------------------------------------------------------------------
+    getCache: (id: WorkspaceId) => request<CacheInfo>('GET', `${ws(id)}/cache`),
+    moveCache: (id: WorkspaceId, to: CacheLocationKind) =>
+      request<CacheMoveResult>('POST', `${ws(id)}/cache/move`, { body: { to } }),
+
+    // -- version history & rollback ------------------------------------------------------------
+    listHistory: (id: WorkspaceId, query: HistoryListQuery = {}) =>
+      request<HistoryList>('GET', `${ws(id)}/history`, { query: { limit: query.limit, skip: query.skip } }),
+    previewRollback: (id: WorkspaceId, commit: string) =>
+      request<RollbackPreview>('GET', `${ws(id)}/history/${seg(commit)}`),
+    rollback: (id: WorkspaceId, commit: string) =>
+      request<RollbackResult>('POST', `${ws(id)}/history/${seg(commit)}/rollback`, { body: { confirm: true } }),
 
     // -- direction -----------------------------------------------------------------------------
     getDirection: (id: WorkspaceId) => request<Direction>('GET', `${ws(id)}/direction`),

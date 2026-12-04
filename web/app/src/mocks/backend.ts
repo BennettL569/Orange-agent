@@ -8,10 +8,12 @@ import {
   ACTIVE_JOB_STATES,
   RESUMABLE_JOB_STATES,
   type AnswerRequest,
+  type CacheLocationKind,
   type ChecklistEntry,
   type EventSourceFactory,
   type EventSourceLike,
   type FetchLike,
+  type HistoryStatus,
   type Job,
   type JobProgress,
   type OrangeEvent,
@@ -27,6 +29,7 @@ import {
   type ResearchPoint,
   type ScoreDimension,
   type ScoreReviewRequest,
+  type SnapshotEntry,
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
@@ -129,6 +132,20 @@ function createState() {
     attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
     papers: createMockPapers(),
+    history: {
+      status: 'ok' as HistoryStatus,
+      hide_git: true,
+      auto_commit: true,
+      items: clone(fx.historyEntries),
+      last_rollback: null as Record<string, unknown> | null,
+      /** Active jobs blocking maintenance (cache move / rollback); empty by default for dev:mock, settable in tests. */
+      activeJobs: [] as string[],
+      /** Extra preview blockers (e.g. `snapshots.schema_mismatch`) for tests. */
+      extraBlockers: [] as string[],
+      changedFiles: clone(fx.rollbackChangedFiles),
+      /** Optional override for `changed_total` (defaults to `changedFiles.length`). */
+      changedTotal: null as number | null,
+    },
   };
 }
 export type MockState = ReturnType<typeof createState>;
@@ -1003,6 +1020,158 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     const sub = path.slice(ws.length);
 
     if (sub === '' && method === 'GET') return json(summary());
+    if (sub === '/cache' && method === 'GET') {
+      const w = state.workspaces[0]!;
+      const loc: CacheLocationKind = w.cache_location ?? 'workspace';
+      return json({
+        location: loc,
+        path: loc === 'home' ? `~/.orange/workspaces/${w.id}` : `${w.path}/.orange-cache`,
+        size_bytes: 1_420_000,
+        storage_warnings: w.storage_warnings ?? [],
+      });
+    }
+    if (sub === '/cache/move' && method === 'POST') {
+      const w = state.workspaces[0]!;
+      if (w.read_only) return error(423, 'workspace.read_only', 'This workspace is read-only.');
+      if (state.history.activeJobs.length > 0) {
+        return error(409, 'workspace.jobs_active', 'Stop or finish the active jobs first.', {
+          jobs: [...state.history.activeJobs],
+          ids: state.history.activeJobs.join(', '),
+        });
+      }
+      const b = body as { to?: CacheLocationKind };
+      const to = b?.to;
+      if (to !== 'home' && to !== 'workspace') {
+        return error(422, 'validation_failed', 'to must be home or workspace', { field: 'to' });
+      }
+      const fromLoc: CacheLocationKind = w.cache_location ?? 'workspace';
+      if (fromLoc === to) return error(409, 'cache.already_there', 'The cache is already there.');
+      const fromPath = fromLoc === 'home' ? `~/.orange/workspaces/${w.id}` : `${w.path}/.orange-cache`;
+      const toPath = to === 'home' ? `~/.orange/workspaces/${w.id}` : `${w.path}/.orange-cache`;
+      w.cache_location = to;
+      return json({
+        workspace_id: w.id,
+        from: fromPath,
+        to: toPath,
+        location: to,
+        files: 18,
+        bytes: 1_420_000,
+        cache: { location: to, path: toPath },
+      });
+    }
+    if (sub === '/history' && method === 'GET') {
+      const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? 50) || 50));
+      const skip = Math.max(0, Number(query.get('skip') ?? 0) || 0);
+      if (state.history.status !== 'ok') {
+        return json({
+          status: state.history.status,
+          items: [],
+          has_more: false,
+          hide_git: state.history.hide_git,
+          auto_commit: state.history.auto_commit,
+          last_rollback: state.history.last_rollback,
+        });
+      }
+      const slice = state.history.items.slice(skip, skip + limit);
+      return json({
+        status: 'ok',
+        items: slice,
+        has_more: skip + limit < state.history.items.length,
+        hide_git: state.history.hide_git,
+        auto_commit: state.history.auto_commit,
+        last_rollback: state.history.last_rollback,
+      });
+    }
+    if ((m = sub.match(/^\/history\/([^/]+)$/)) && method === 'GET') {
+      if (state.history.status === 'no_repo') return error(409, 'snapshots.no_repo', 'This workspace has no version history.');
+      if (state.history.status === 'unavailable') return error(409, 'snapshots.git_unavailable', 'git is not installed.');
+      const ver = decodeURIComponent(m[1]!);
+      const entry = state.history.items.find((x) => x.commit === ver || x.short === ver || x.commit.startsWith(ver));
+      if (!entry) return error(404, 'snapshots.not_found', 'There is no such version of this workspace.');
+      const current = state.history.items[0]?.commit === entry.commit;
+      const blockers = [...state.history.extraBlockers];
+      if (state.history.activeJobs.length > 0) blockers.push('workspace.jobs_active');
+      if (state.workspaces[0]!.read_only) blockers.push('workspace.read_only');
+      const changed = current ? [] : state.history.changedFiles;
+      const changedTotal = current ? 0 : (state.history.changedTotal ?? changed.length);
+      return json({
+        commit: entry.commit,
+        short: entry.short,
+        at: entry.at,
+        subject: entry.subject,
+        reasons: entry.reasons,
+        current,
+        to_seq: Math.max(1, seq - 10),
+        schema_version: state.workspaces[0]!.schema_version ?? 1,
+        changed_files: changed,
+        changed_total: changedTotal,
+        jobs_active: [...state.history.activeJobs],
+        blockers,
+        can_rollback: blockers.length === 0,
+      });
+    }
+    if ((m = sub.match(/^\/history\/([^/]+)\/rollback$/)) && method === 'POST') {
+      const w = state.workspaces[0]!;
+      if (w.read_only) return error(423, 'workspace.read_only', 'This workspace is read-only.');
+      if (state.history.status === 'no_repo') return error(409, 'snapshots.no_repo', 'This workspace has no version history.');
+      if (state.history.status === 'unavailable') return error(409, 'snapshots.git_unavailable', 'git is not installed.');
+      const b = body as { confirm?: boolean };
+      if (b?.confirm !== true) return error(422, 'validation_failed', 'confirm the rollback', { field: 'confirm' });
+      if (state.history.activeJobs.length > 0) {
+        return error(409, 'workspace.jobs_active', 'Stop or finish the active jobs first.', {
+          jobs: [...state.history.activeJobs],
+          ids: state.history.activeJobs.join(', '),
+        });
+      }
+      const ver = decodeURIComponent(m[1]!);
+      const entry = state.history.items.find((x) => x.commit === ver || x.short === ver || x.commit.startsWith(ver));
+      if (!entry) return error(404, 'snapshots.not_found', 'There is no such version of this workspace.');
+      const ts = now();
+      const n = state.history.items.length + 1;
+      const beforeCommit = `b0f0${String(n).padStart(4, '0')}`.padEnd(40, 'a');
+      const beforeShort = beforeCommit.slice(0, 7);
+      const afterCommit = `af7e${String(n + 1).padStart(4, '0')}`.padEnd(40, 'b');
+      const afterShort = afterCommit.slice(0, 7);
+      const date = entry.at.slice(0, 10);
+      const beforeEntry: SnapshotEntry = {
+        commit: beforeCommit,
+        short: beforeShort,
+        at: ts,
+        subject: `Orange snapshot: before rollback to ${entry.short}`,
+        author_name: 'Orange',
+        by_orange: true,
+        reasons: [{ kind: 'before_rollback', subject: entry.short }],
+      };
+      const afterEntry: SnapshotEntry = {
+        commit: afterCommit,
+        short: afterShort,
+        at: ts,
+        subject: `Orange snapshot: rolled back to ${entry.short}${date ? ` (${date})` : ''}`,
+        author_name: 'Orange',
+        by_orange: true,
+        reasons: [{ kind: 'rolled_back', subject: entry.short, ...(date ? { value: date } : {}) }],
+      };
+      state.history.items.unshift(beforeEntry);
+      state.history.items.unshift(afterEntry);
+      const toSeq = Math.max(1, seq - 10);
+      state.history.last_rollback = { to_commit: entry.commit, to_seq: toSeq, before_commit: beforeCommit, ts };
+      emit('workspace.rolled_back', w.id, { to_commit: entry.commit, to_seq: toSeq, before_commit: beforeCommit }, WEB_USER);
+      const changed = state.history.changedFiles;
+      const changedTotal = state.history.changedTotal ?? changed.length;
+      return json({
+        to_commit: entry.commit,
+        short: entry.short,
+        at: entry.at,
+        to_seq: toSeq,
+        before_commit: beforeCommit,
+        before_short: beforeShort,
+        after_commit: afterCommit,
+        jobs_marked: [],
+        changed_files: changed,
+        changed_total: changedTotal,
+        last_seq: seq,
+      });
+    }
     if (sub === '/config' && method === 'GET') return json(state.config);
     if (sub === '/config' && method === 'PATCH') {
       const systems = (body as { venues?: { systems?: unknown } })?.venues?.systems;

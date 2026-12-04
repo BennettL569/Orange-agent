@@ -277,7 +277,7 @@ def _sections_done_by(s: ExploreServices, paper: Any, job_id: str) -> list[str]:
     from orange_core.papers import events as pevents
 
     written: dict[str, str] = {}
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if event.type == pevents.PAPER_SECTION_WRITTEN and event.subject == paper.id:
             section = event.data.get("section")
             if not isinstance(section, str):
@@ -469,7 +469,7 @@ def _outline_answer_pending(s: ExploreServices, paper_id: str) -> dict[str, Any]
 
     stage = OUTLINE_STAGE_PREFIX + paper_id
     last: str | None = None
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if event.type == pevents.PAPER_OUTLINE_PROPOSED and event.subject == paper_id:
             last = None
         elif event.type == "question.answered" and event.subject:
@@ -875,7 +875,7 @@ def _w_needs(s: ExploreServices, paper_id: str, job_id: str) -> list[dict[str, A
 
     by_section: dict[str, list[dict[str, Any]]] = {}
     proposed: set[str] = set()
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if event.subject != paper_id:
             continue
         if event.type == pevents.PAPER_SECTION_WRITTEN:
@@ -1766,7 +1766,7 @@ def report_stopped_write_job(s: ExploreServices, job_id: str, *, outcome: str = 
     proposals: list[dict[str, Any]] = []
     rounds = 0
     prefix = f"{job_id}:"
-    for event in s.workspace.events.iter_events():
+    for event in s.workspace.events.effective_events():
         if event.subject != paper.id:
             continue
         if event.type == pevents.PAPER_SECTION_WRITTEN and event.data.get("job_id") == job_id:

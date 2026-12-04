@@ -5,6 +5,7 @@ import { authStore } from '../auth/authStore';
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  window.sessionStorage.clear();
   authStore.reset();
   window.history.replaceState(null, '', '/');
 });

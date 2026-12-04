@@ -140,6 +140,25 @@ class JobHost:
         with self._tasks_lock:
             return [wid for wid, t in self._tasks.items() if not t.done()]
 
+    def set_starting(self, key: tuple[str, str], starting: bool) -> None:
+        """Mark ``(workspace_id, job_id)`` as being started / resumed (or no longer)."""
+        with self._tasks_lock:
+            if starting:
+                self.starting.add(key)
+            else:
+                self.starting.discard(key)
+
+    def maintenance_jobs(self, workspace_id: str) -> list[str]:
+        """Jobs of the workspace this host is starting or running right now (their ledger state may not
+        say so yet); maintenance of the workspace (rollback, cache move) is refused while there are any."""
+        with self._tasks_lock:
+            jobs = {job for ws, job in self.starting if ws == workspace_id}
+            for wid, task in self._tasks.items():
+                parsed = parse_workflow_id(wid)
+                if parsed and parsed[0] == workspace_id and not task.done():
+                    jobs.add(parsed[1])
+            return sorted(jobs)
+
     def live_workflow_ids_for(self, workspace_id: str, job_id: str) -> list[str]:
         prefix = workflow_prefix(workspace_id, job_id)
         return [wid for wid in self.live_workflow_ids() if wid.startswith(prefix)]
@@ -347,6 +366,14 @@ class JobHost:
 
             unsubscribe = workspace.subscribe(on_events)
             self._watched[key] = (workspace, unsubscribe)
+
+    def unwatch_workspace(self, workspace: Any) -> None:
+        """Stop delivering answers for ``workspace`` (it was closed for maintenance)."""
+        with self._watch_lock:
+            item = self._watched.pop(id(workspace), None)
+        if item is not None:
+            with contextlib.suppress(Exception):
+                item[1]()
 
     def unwatch_all(self) -> None:
         with self._watch_lock:

@@ -512,4 +512,6 @@ register_slice(
         "point.created": _on_point_created,
     },
     entity_rows=_rows,
+    # money spent stays spent: a rollback to an earlier snapshot never gives budget back
+    keep_on_rollback=True,
 )

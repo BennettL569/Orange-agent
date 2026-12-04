@@ -101,7 +101,8 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
  * 2. an error whose `details.reason` is a stable code (`REASON_TEXTS`) → its worded reason, e.g.
  *    `point.invalid_transition` → `points.transition_error.<reason>`,
  *    `point.score_review_refused` → `points.score_review_error.<reason>`;
- * 3. `errors.<code>` formatted with the envelope's `details`;
+ * 3. `errors.<code>` formatted with the envelope's `details` (a `details.reason` code that has the label
+ *    `errors.<code>.reason.<reason>` is replaced by that label);
  * 4. the server's own message (also when a placeholder value is missing).
  */
 export function useErrorText(): (error: unknown) => string {
@@ -115,6 +116,11 @@ export function useErrorText(): (error: unknown) => string {
       if (reasonPrefix && typeof error.details.reason === 'string') {
         const reason = tryT(`${reasonPrefix}.${error.details.reason}`, values);
         if (reason) return reason;
+      }
+      // a reason code with a catalog label (`errors.<code>.reason.<reason>`) is shown in words
+      if (typeof error.details.reason === 'string') {
+        const reason = tryT(`errors.${error.code}.reason.${error.details.reason}`, values);
+        if (reason) values.reason = reason;
       }
       const text = tryT(`errors.${error.code}`, values) ?? tryT(`web.error.code.${error.code}`, values);
       if (text) return text;

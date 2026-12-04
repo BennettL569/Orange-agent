@@ -84,7 +84,7 @@ def collect_job_points(services: ExploreServices, job_id: str) -> list[str]:
     record = services.workspace.state.jobs.get(job_id)
     since = max(0, (record.created_seq if record else 1) - 1)
     out: list[str] = []
-    for event in services.workspace.events.iter_events(since):
+    for event in services.workspace.events.effective_events(since):
         if event.type == "point.created" and event.subject and (event.idem or "").startswith(f"{job_id}:"):
             out.append(event.subject)
     return list(dict.fromkeys(out))
