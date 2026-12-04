@@ -112,6 +112,7 @@ def test_timeout_kills_and_the_next_request_restarts(tmp_path: Path) -> None:
             worker.request("slow", {}, timeout=0.5)
         assert time.monotonic() - started < 10
         assert exc.value.details["component"] == "x" and exc.value.details["log"].endswith("x.log")
+        assert exc.value.details["phase"] == "request"  # a slow request, not a broken worker
         assert not worker.alive
         second = worker.request("fast", {}, timeout=10)["pid"]
         assert second != first
@@ -136,7 +137,7 @@ def test_crash_and_malformed_lines_raise_worker_failed(tmp_path: Path) -> None:
     )
     with pytest.raises(WorkerFailed) as exc:
         crash.request("anything", {}, timeout=10)
-    assert exc.value.details["reason"] == "exited"
+    assert exc.value.details["reason"] == "exited" and exc.value.details["phase"] == "request"
     assert not crash.alive
 
     (tmp_path / "bad").mkdir()
@@ -157,7 +158,7 @@ def test_crash_and_malformed_lines_raise_worker_failed(tmp_path: Path) -> None:
     )
     with pytest.raises(WorkerFailed) as exc2:
         bad.request("anything", {}, timeout=10)
-    assert exc2.value.details["reason"] == "protocol"
+    assert exc2.value.details["reason"] == "protocol" and exc2.value.details["phase"] == "request"
     assert not bad.alive
 
 
@@ -170,7 +171,7 @@ def test_wrong_greeting_and_failed_load(tmp_path: Path) -> None:
     )
     with pytest.raises(WorkerFailed) as exc:
         old.request("x", {}, timeout=10)
-    assert exc.value.details["reason"] == "protocol"
+    assert exc.value.details["reason"] == "protocol" and exc.value.details["phase"] == "start"
     # a real backend that cannot load (no sentence-transformers in the test interpreter)
     real = WorkerProcess(
         "qwen3-embedding",
@@ -192,6 +193,22 @@ def test_wrong_greeting_and_failed_load(tmp_path: Path) -> None:
     with pytest.raises(WorkerFailed) as exc2:
         real.request("embed", {"texts": ["x"]}, timeout=30)
     assert exc2.value.details["reason"] in {"ModuleNotFoundError", "ImportError", "OSError"}
+    assert exc2.value.details["phase"] == "start"
+    # exits while loading, or cannot be started at all: phase "start" too
+    dies = WorkerProcess("x", _script(tmp_path, "import sys\nsys.exit(1)\n"), {}, tmp_path / "d.log")
+    with pytest.raises(WorkerFailed) as exc3:
+        dies.request("x", {}, timeout=10)
+    assert exc3.value.details["reason"] == "exited" and exc3.value.details["phase"] == "start"
+    missing = WorkerProcess("x", [str(tmp_path / "no-such-python")], {}, tmp_path / "m.log")
+    with pytest.raises(WorkerFailed) as exc4:
+        missing.request("x", {}, timeout=10)
+    assert exc4.value.details["reason"] == "start" and exc4.value.details["phase"] == "start"
+    hangs = WorkerProcess(
+        "x", _script(tmp_path, "import time\ntime.sleep(30)\n"), {}, tmp_path / "h.log", start_timeout=0.5
+    )
+    with pytest.raises(WorkerTimeout) as exc5:
+        hangs.request("x", {}, timeout=10)
+    assert exc5.value.details["phase"] == "start"
 
 
 def test_worker_exits_on_stdin_eof(tmp_path: Path) -> None:

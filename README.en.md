@@ -71,8 +71,9 @@ Built:
 - Packaging: the built web UI is inside the wheel (users need no Node). A one-line installer sets
   Orange up as a `uv tool`.
 - Optional components (`orange component install`): local embedding and reranking models (Qwen3 0.6B),
-  MinerU PDF parsing, GROBID, the TeX Live image; downloaded on request, version- and hash-pinned, run
-  offline once installed.
+  MinerU PDF parsing, GROBID (PDF titles), the TeX Live image; downloaded on request, version- and
+  hash-pinned. The local models and MinerU run offline once installed; GROBID runs in Docker on this
+  computer with its online lookups off.
 
 **Not built yet** (planned for M1b / M2):
 

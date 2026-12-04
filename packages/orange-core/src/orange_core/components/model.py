@@ -61,8 +61,9 @@ class ModelArtifact(BaseModel):
     huggingface: HubRef | None = None
     modelscope: HubRef | None = None
     verify_sha256: dict[str, str] = Field(default_factory=dict)
-    """Files (relative to the model folder) Orange checks after the download, whichever hub or mirror
-    served them."""
+    """Every file of the model (relative to the model folder) with its SHA-256: only these files are
+    downloaded, and after the download each must match and no other file may be there (hidden download
+    bookkeeping such as ``.cache/`` aside), whichever hub or mirror served them."""
     license: str
 
 

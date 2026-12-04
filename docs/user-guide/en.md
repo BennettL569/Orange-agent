@@ -135,9 +135,9 @@ You install them when you want them, one by one:
 | Component | What it adds | Download (approx.) |
 |---|---|---|
 | `qwen3-embedding` | a local embedding model (Qwen3-Embedding-0.6B) for the `embedder` role: text vectors computed on this computer | 2.3 GB |
-| `qwen3-reranker` | a local reranking model (Qwen3-Reranker-0.6B) | 2.3 GB |
+| `qwen3-reranker` | a local reranking model (Qwen3-Reranker-0.6B) for the `reranker` role | 2.3 GB |
 | `mineru` | MinerU, a PDF parser with layout analysis (reading order, formulas, tables, scanned pages) for the knowledge base | 2.1 GB |
-| `grobid` | GROBID in Docker: titles, authors and references of PDFs | 0.5 GB |
+| `grobid` | GROBID in Docker: titles for knowledge-base PDFs that have none of their own (authors and references: not used yet) | 0.5 GB |
 | `texlive` | the TeX Live Docker image, for paper builds when TeX is not installed | 2.6 GB |
 
 ```sh
@@ -158,30 +158,38 @@ Good to know:
 
 - **What goes over the network.** Only the installation downloads, from the sources it shows (PyPI or
   your PyPI mirror, Hugging Face / ModelScope or their mirrors from §1.1, Docker Hub). Every package is
-  checked against a hash pinned in Orange, and every model file of the Qwen models against its pinned
-  SHA-256. Afterwards the components run **offline**: their processes get no proxy and no API keys, run in
-  a no-network sandbox where the system offers one (macOS, most Linux systems), and have their telemetry
-  switched off. GROBID runs on this computer with its online lookups (Crossref) switched off.
+  checked against a hash pinned in Orange. For the Qwen models only the pinned files are downloaded, and
+  each must match its pinned SHA-256 (a changed or extra file stops the installation), so a mirror cannot
+  change them. Afterwards the local models and MinerU run **offline**: their processes get no proxy and no
+  API keys, run in a no-network sandbox where the system offers one (macOS, most Linux systems), and have
+  their telemetry switched off. GROBID runs in Docker on this computer, reachable from this computer only,
+  with its online lookups (Crossref) switched off; Docker does not cut the container itself off the
+  network. Paper builds run the TeX Live image without any network access.
 - **Where they go.** Each component gets its own folder under `~/.orange/runtime/components/<id>/`, with
   its own Python environment, models, caches and logs (`logs/install.log`). Removing it frees all of it.
   Docker components (`grobid`, `texlive`) are Docker images instead; they need Docker Desktop or the
   Docker engine running.
 - **Platforms.** The local models and MinerU are available on macOS (Apple silicon) and Linux (x86_64).
-  On Linux the download is larger (torch's CUDA libraries). `[components] device = "cpu"` keeps them off
-  the GPU.
+  On Linux the download is larger (torch's CUDA libraries). `[components] device = "cpu"` keeps them all
+  (MinerU included) off the GPU, for example when MinerU runs out of GPU memory.
 - **MinerU's licence.** MinerU uses the "MinerU Open Source License" (Apache-2.0 with additional terms).
   Read it (`orange component status mineru` shows the link) and accept it with `--accept-license`, or
   answer the question `install` asks.
 - **What changes once installed:**
   - `mineru`: the knowledge base reads PDFs with MinerU instead of the built-in reader. The next index
     update reads your existing PDFs again, which takes a while for many PDFs (about 1.6 s per page on an
-    Apple M4). If MinerU cannot read a file, the built-in reader takes over for that file. To keep the
-    built-in reader: `orange config set --app components.pdf_parser pypdf`.
+    Apple M4). If MinerU cannot read a file, the built-in reader takes over for that file, and MinerU tries
+    it again only when the file changes or MinerU is installed again. If MinerU itself does not work
+    (it cannot start, or crashes on several files in a row), Orange uses the built-in reader for the moment
+    and tries MinerU again about ten minutes later; PDFs MinerU already read keep their MinerU text (also
+    while MinerU is being installed again). To keep the built-in reader:
+    `orange config set --app components.pdf_parser pypdf`.
   - `grobid`: PDFs that the knowledge base reads from then on (new or changed files) get GROBID's title
-    when the PDF itself has none. `components.pdf_metadata off` switches it off.
+    when the PDF itself has no usable title (none, or a placeholder such as “Microsoft Word -
+    draft.docx”). `components.pdf_metadata off` switches it off.
   - `qwen3-embedding` / `qwen3-reranker`: the models `local:qwen3-embedding-0.6b` and
     `local:qwen3-reranker-0.6b` appear in `orange model list` and can be routed to the `embedder` and
-    `reranker` roles (§4.2).
+    `reranker` roles (§4.2). In this version the knowledge base does not use these roles yet.
   - `texlive`: paper builds can use TeX Live in Docker (§15.1).
 - `orange doctor` has an **Optional components** row: which are installed, and which need attention (a
   failed installation, or an installed version that Orange would now install differently: install it
@@ -347,7 +355,9 @@ The `embedder` and `reranker` roles can also run on this computer: install the o
 then `orange model set --app embedder local:qwen3-embedding-0.6b` and `orange model set --app reranker
 local:qwen3-reranker-0.6b`. `orange model list --provider local` shows whether they are installed. In this
 version the knowledge base does not use these roles yet (it searches by keywords); once it does, changing
-the embedding model rebuilds its index.
+the embedding model rebuilds its index. The provider id `local` is reserved for these models: if you added
+a provider of your own as `local` earlier (for example an Ollama server), `orange doctor` warns about it;
+add it again under another id and point your routes to that id.
 
 ### 4.3 The judge panel
 
@@ -730,7 +740,7 @@ with the fonts and pages: searches cannot find what those places say, so read th
 
 With the optional **MinerU** component installed (§1.2), the knowledge base reads PDFs with layout
 analysis instead: reading order, formulas as LaTeX, tables and scanned pages. With **GROBID** it also
-takes a paper's title from GROBID when the PDF has none.
+takes a paper's title from GROBID when the PDF has no usable title of its own.
 
 ### 13.1 Compare PDF parsers on your own papers
 

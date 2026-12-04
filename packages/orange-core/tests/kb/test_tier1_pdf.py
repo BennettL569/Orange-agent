@@ -4,27 +4,70 @@ and a fake metadata source stand in for MinerU and GROBID (nothing is installed 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+import sys
+import textwrap
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from orange_core.components.pdf import BibHeader, Tier1Result
+from orange_core.components import ComponentManager
+from orange_core.components.model import ComponentSpec
+from orange_core.components.pdf import (
+    BibHeader,
+    MinerUParser,
+    Tier1Result,
+    Tier1Unavailable,
+    reset_tier1_breakers,
+)
 from orange_core.components.testing import fake_manager, write_install_record
 from orange_core.config import AppConfig, ComponentsSection
-from orange_core.kb.ingest import PDF_TEXT_VERSION, is_tier1_reader, load_source, read_pdf, read_pdf_best
+from orange_core.kb.ingest import (
+    PDF_TEXT_VERSION,
+    is_tier1_reader,
+    load_source,
+    read_pdf,
+    read_pdf_best,
+    usable_pdf_title,
+)
 from orange_core.kb.model import KbLayer
 from orange_core.kb.retriever import LanceRetriever, SourceFile
 
 
+@pytest.fixture(autouse=True)
+def _closed_breakers() -> Iterator[None]:
+    reset_tier1_breakers()
+    yield
+    reset_tier1_breakers()
+
+
 class FakeTier1:
-    def __init__(self, reader_id: str = "mineru-9.9.9", *, fail: bool = False, title: str = "") -> None:
+    def __init__(
+        self,
+        reader_id: str = "mineru-9.9.9",
+        *,
+        fail: bool = False,
+        title: str = "",
+        unavailable: bool = False,
+        attempt_id: str | None = None,
+    ) -> None:
         self.reader_id = reader_id
+        self.attempt_id = attempt_id or f"{reader_id}@install-1"
         self.fail = fail
         self.title = title
+        self.unavailable = unavailable
+        self.down = False
         self.calls: list[Path] = []
+
+    def available(self) -> bool:
+        return not self.down
 
     def parse(self, path: Path) -> Tier1Result:
         self.calls.append(path)
+        if self.down:
+            raise Tier1Unavailable("backing off", reason="backoff")
+        if self.unavailable:
+            self.down = True  # like the circuit breaker: unusable from now on
+            raise Tier1Unavailable("the worker cannot start", reason="start")
         if self.fail:
             raise RuntimeError("tier 1 cannot read this file")
         return Tier1Result(
@@ -38,8 +81,10 @@ class FakeMetadata:
 
     def __init__(self, title: str | None = "GROBID Title") -> None:
         self.title = title
+        self.calls = 0
 
     def header(self, path: Path) -> BibHeader | None:
+        self.calls += 1
         return BibHeader(title=self.title) if self.title is not None else None
 
 
@@ -75,17 +120,47 @@ def test_read_pdf_uses_tier1_and_sanitises(tmp_path: Path, make_pdf: Callable[..
 
 
 def test_title_precedence(tmp_path: Path, make_pdf: Callable[..., bytes]) -> None:
+    # the PDF's own title wins; GROBID is not even asked then
     pdf = tmp_path / "shells.pdf"
     pdf.write_bytes(make_pdf([["Built-in text"]], title="Metadata Title"))
     assert read_pdf(pdf, tier1=FakeTier1()).title == "Metadata Title"
-    assert read_pdf(pdf, tier1=FakeTier1(), metadata=FakeMetadata()).title == "GROBID Title"
-    assert read_pdf(pdf, metadata=FakeMetadata()).title == "GROBID Title"  # with the built-in reader too
-    assert read_pdf(pdf, tier1=FakeTier1(), metadata=FakeMetadata(None)).title == "Metadata Title"
-    assert read_pdf(pdf, metadata=BrokenMetadata()).title == "Metadata Title"  # never fails the ingest
+    grobid = FakeMetadata()
+    assert read_pdf(pdf, tier1=FakeTier1(), metadata=grobid).title == "Metadata Title"
+    assert read_pdf(pdf, metadata=grobid).title == "Metadata Title"
+    assert grobid.calls == 0
+    # no title of its own: GROBID's, with either reader
     plain = tmp_path / "plain.pdf"
     plain.write_bytes(make_pdf([["Built-in text"]]))
+    assert read_pdf(plain, tier1=FakeTier1(), metadata=FakeMetadata()).title == "GROBID Title"
+    assert read_pdf(plain, metadata=FakeMetadata()).title == "GROBID Title"
     assert read_pdf(plain, tier1=FakeTier1(title="Parser Title")).title == "Parser Title"
+    assert read_pdf(plain, tier1=FakeTier1(), metadata=FakeMetadata(None)).title == "Tier one: plain"
+    assert read_pdf(plain, metadata=BrokenMetadata()).title == ""  # never fails the ingest
     assert load_source(plain, tier1=FakeTier1()).title == "Tier one: plain"
+    # a placeholder a program wrote counts as no title when GROBID has one, and is kept otherwise
+    word = tmp_path / "word.pdf"
+    word.write_bytes(make_pdf([["Built-in text"]], title="Microsoft Word - draft3.docx"))
+    assert read_pdf(word, metadata=FakeMetadata()).title == "GROBID Title"
+    assert read_pdf(word, tier1=FakeTier1(), metadata=FakeMetadata()).title == "GROBID Title"
+    assert read_pdf(word).title == "Microsoft Word - draft3.docx"
+    assert read_pdf(word, metadata=FakeMetadata(None)).title == "Microsoft Word - draft3.docx"
+
+
+@pytest.mark.parametrize(
+    ("title", "usable"),
+    [
+        ("Shell Elements for Thin Plates", True),
+        ("Why I switched to .tex", True),
+        ("", False),
+        ("   ", False),
+        ("Microsoft Word - draft3.docx", False),
+        ("main.tex", False),
+        ("paper.PDF", False),
+        ("Untitled", False),
+    ],
+)
+def test_usable_pdf_title(title: str, usable: bool) -> None:
+    assert usable_pdf_title(title) is usable
 
 
 def test_tier1_failure_falls_back_to_the_builtin_reader(
@@ -94,7 +169,27 @@ def test_tier1_failure_falls_back_to_the_builtin_reader(
     pdf = tmp_path / "x.pdf"
     pdf.write_bytes(make_pdf([["Built-in text"]]))
     text = read_pdf(pdf, tier1=FakeTier1(fail=True))
-    assert text.reader == PDF_TEXT_VERSION and text.tier1_failed == "mineru-9.9.9"
+    # the mark names the parser and its installation: a reinstall retries the file
+    assert text.reader == PDF_TEXT_VERSION and text.tier1_failed == "mineru-9.9.9@install-1"
+    assert not text.tier1_unavailable
+    assert "Built-in text" in text.pages[0]
+
+    class Minimal:  # a parser without attempt_id / available(): its reader id is the mark
+        reader_id = "mineru-1.0.0"
+
+        def parse(self, path: Path) -> Tier1Result:
+            raise RuntimeError("cannot read")
+
+    assert read_pdf(pdf, tier1=Minimal()).tier1_failed == "mineru-1.0.0"  # type: ignore[arg-type]
+
+
+def test_an_unusable_tier1_is_not_held_against_the_file(
+    tmp_path: Path, make_pdf: Callable[..., bytes]
+) -> None:
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(make_pdf([["Built-in text"]]))
+    text = read_pdf(pdf, tier1=FakeTier1(unavailable=True))
+    assert text.reader == PDF_TEXT_VERSION and text.tier1_failed is None and text.tier1_unavailable
     assert "Built-in text" in text.pages[0]
 
 
@@ -175,7 +270,7 @@ async def test_a_tier1_failure_is_not_retried_on_every_sync(
     assert meta is not None
     assert (
         meta.docs["b.pdf"].pdf_text == PDF_TEXT_VERSION
-        and meta.docs["b.pdf"].pdf_tier1_failed == "mineru-9.9.9"
+        and meta.docs["b.pdf"].pdf_tier1_failed == "mineru-9.9.9@install-1"
     )
     again = await r.sync(_sources(root))
     assert not again.changed and again.unchanged == 1
@@ -184,6 +279,14 @@ async def test_a_tier1_failure_is_not_retried_on_every_sync(
     (root / "b.pdf").write_bytes(make_pdf([["Bravo changed"]]))
     assert (await r.sync(_sources(root))).updated == ["b.pdf"]
     assert len(failing.calls) == 2
+    # another installation (same version, installed again) gets another chance
+    reinstalled = FakeTier1(fail=True, attempt_id="mineru-9.9.9@install-2")
+    r1 = LanceRetriever(
+        tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=reinstalled, pdf_metadata=None
+    )
+    assert (await r1.sync(_sources(root))).updated == ["b.pdf"]
+    assert not (await r1.sync(_sources(root))).changed
+    assert len(reinstalled.calls) == 1
     # another tier-1 version gets another chance too
     fixed = FakeTier1("mineru-9.9.10")
     r2 = LanceRetriever(
@@ -214,3 +317,261 @@ async def test_auto_resolution_uses_the_settings(
     assert (await r.sync(_sources(root))).updated == ["c.pdf"]
     meta = r.read_meta()
     assert meta is not None and meta.docs["c.pdf"].pdf_text == PDF_TEXT_VERSION
+
+
+# --- the component itself failing (not a file): nothing is recorded against the files ----------------
+def _pdfs(root: Path, make_pdf: Callable[..., bytes], *names: str) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (root / f"{name}.pdf").write_bytes(make_pdf([[f"{name} built-in"]]))
+
+
+def _scripted_worker(
+    manager: ComponentManager, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str
+) -> Path:
+    """The mineru worker becomes ``body`` (a Python script run by the test interpreter); returns the file
+    each start appends a line to."""
+    starts = tmp_path / "starts.txt"
+    script = tmp_path / "mineru_worker.py"
+    script.write_text(
+        f"STARTS = {str(starts)!r}\nopen(STARTS, 'a').write('start\\n')\n" + textwrap.dedent(body),
+        encoding="utf-8",
+    )
+
+    def argv(spec: ComponentSpec, mode: str, *extra: str) -> list[str]:
+        return [sys.executable, "-I", str(script)]
+
+    monkeypatch.setattr(manager, "runner_argv", argv)
+    return starts
+
+
+_SERVE = """
+import json, os, sys
+print(json.dumps({"type": "ready", "protocol": 1}), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("op") == "shutdown":
+        break
+    name = os.path.basename(msg.get("path", ""))
+    if "crash" in name:
+        os._exit(3)
+    if "bad" in name:
+        print(json.dumps({"id": msg["id"], "ok": False, "error": {"type": "ValueError", "message": "cannot"}}), flush=True)
+        continue
+    print(json.dumps({"id": msg["id"], "ok": True, "pages": ["# MinerU " + name], "title": ""}), flush=True)
+"""
+
+
+def _starts(path: Path) -> int:
+    return len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+
+
+async def test_a_worker_that_cannot_start_is_started_once_and_marks_nothing(
+    tmp_path: Path, make_pdf: Callable[..., bytes], orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a", "b", "c", "d", "e")
+    manager = fake_manager(orange_home)
+    write_install_record(manager, "mineru")
+    broken = tmp_path / "broken"
+    broken.write_text("1", encoding="utf-8")
+    starts = _scripted_worker(
+        manager,
+        monkeypatch,
+        tmp_path,
+        f"import os, sys\nif os.path.exists({str(broken)!r}):\n    sys.exit(1)  # dies while loading\n"
+        + _SERVE,
+    )
+    r = LanceRetriever(
+        tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python",
+        pdf_tier1=MinerUParser(manager), pdf_metadata=None,
+    )
+    try:
+        first = await r.sync(_sources(root))
+        assert sorted(first.added) == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"] and first.failed == {}
+        assert _starts(starts) == 1  # not once per PDF
+        meta = r.read_meta()
+        assert meta is not None
+        assert {d.pdf_text for d in meta.docs.values()} == {PDF_TEXT_VERSION}
+        assert {d.pdf_tier1_failed for d in meta.docs.values()} == {None}
+
+        # within the back-off: no new start, nothing re-read; a new PDF is read by the built-in reader
+        _pdfs(root, make_pdf, "f")
+        second = await r.sync(_sources(root))
+        assert second.added == ["f.pdf"] and second.updated == [] and _starts(starts) == 1
+
+        # the back-off is over and MinerU works again: every PDF is read by MinerU
+        broken.unlink()
+        reset_tier1_breakers()
+        third = await r.sync(_sources(root))
+        assert sorted(third.updated) == ["a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf", "f.pdf"]
+        meta = r.read_meta()
+        assert meta is not None and {d.pdf_text for d in meta.docs.values()} == {"mineru-4.2.3"}
+        assert _starts(starts) == 2
+    finally:
+        manager.pool.shutdown_all()
+
+
+async def test_mineru_removed_during_a_sync_is_retried_after_a_reinstall(
+    tmp_path: Path, make_pdf: Callable[..., bytes], orange_home: Path
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a", "b")
+    manager = fake_manager(orange_home)
+    write_install_record(manager, "mineru")
+    parser = MinerUParser(manager)  # resolved at the start of a sync …
+    manager.record_path("mineru").unlink()  # … then removed / being reinstalled
+    r = LanceRetriever(
+        tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=parser, pdf_metadata=None
+    )
+    try:
+        await r.sync(_sources(root))
+        meta = r.read_meta()
+        assert meta is not None
+        assert {(d.pdf_text, d.pdf_tier1_failed) for d in meta.docs.values()} == {(PDF_TEXT_VERSION, None)}
+
+        # installed again (same version): the files are read by MinerU at the next sync
+        write_install_record(manager, "mineru", installed_at="2026-12-02T08:00:00Z")
+        auto = LanceRetriever(
+            tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python",
+            pdf_tier1=MinerUParser(manager), pdf_metadata=None,
+        )
+        assert sorted((await auto.sync(_sources(root))).updated) == ["a.pdf", "b.pdf"]
+        meta = auto.read_meta()
+        assert meta is not None and {d.pdf_text for d in meta.docs.values()} == {"mineru-4.2.3"}
+    finally:
+        manager.pool.shutdown_all()
+
+
+async def test_a_file_mineru_cannot_read_is_marked_with_the_installation(
+    tmp_path: Path, make_pdf: Callable[..., bytes], orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "bad", "good")
+    manager = fake_manager(orange_home)
+    write_install_record(manager, "mineru")
+    _scripted_worker(manager, monkeypatch, tmp_path, _SERVE)
+    r = LanceRetriever(
+        tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python",
+        pdf_tier1=MinerUParser(manager), pdf_metadata=None,
+    )
+    try:
+        await r.sync(_sources(root))
+        meta = r.read_meta()
+        assert meta is not None
+        assert meta.docs["good.pdf"].pdf_text == "mineru-4.2.3"
+        assert meta.docs["bad.pdf"].pdf_text == PDF_TEXT_VERSION
+        assert meta.docs["bad.pdf"].pdf_tier1_failed == "mineru-4.2.3@2026-12-01T10:00:00Z"
+        assert not (await r.sync(_sources(root))).changed  # not retried on every update
+
+        write_install_record(manager, "mineru", installed_at="2026-12-03T09:00:00Z")  # reinstalled
+        again = LanceRetriever(
+            tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python",
+            pdf_tier1=MinerUParser(manager), pdf_metadata=None,
+        )
+        assert (await again.sync(_sources(root))).updated == ["bad.pdf"]
+    finally:
+        manager.pool.shutdown_all()
+
+
+async def test_crashes_on_consecutive_files_trip_the_breaker(
+    tmp_path: Path, make_pdf: Callable[..., bytes], orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "crash1", "crash2", "crash3", "crash4")
+    manager = fake_manager(orange_home)
+    write_install_record(manager, "mineru")
+    starts = _scripted_worker(manager, monkeypatch, tmp_path, _SERVE)
+    parser = MinerUParser(manager)
+    r = LanceRetriever(
+        tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=parser, pdf_metadata=None
+    )
+    try:
+        await r.sync(_sources(root))
+        meta = r.read_meta()
+        assert meta is not None
+        failed = {rel for rel, d in meta.docs.items() if d.pdf_tier1_failed}
+        assert failed == {"crash1.pdf", "crash2.pdf"}  # the third crash in a row blames MinerU
+        assert not parser.available() and _starts(starts) == 3  # crash4 never started a worker
+    finally:
+        manager.pool.shutdown_all()
+
+
+async def test_tier1_down_keeps_mineru_text_and_skips_rereads(
+    tmp_path: Path, make_pdf: Callable[..., bytes]
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a")
+    db = tmp_path / "db"
+    working = FakeTier1()
+    r = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=working, pdf_metadata=None)
+    await r.sync(_sources(root))
+    # tier 1 is wanted (a newer version, even) but its breaker is open: MinerU's text stays
+    down = FakeTier1("mineru-10.0.0")
+    down.down = True
+    r_down = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=down, pdf_metadata=None)
+    report = await r_down.sync(_sources(root))
+    assert not report.changed and down.calls == []
+    meta = r_down.read_meta()
+    assert meta is not None and meta.docs["a.pdf"].pdf_text == "mineru-9.9.9"
+    assert (await r_down.search("refinement", k=1))[0].doc_id == "project:a.pdf"
+    # only "not wanted" (pdf_parser = "pypdf", MinerU removed) goes back to the built-in reader
+    builtin = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=None, pdf_metadata=None)
+    assert (await builtin.sync(_sources(root))).updated == ["a.pdf"]
+
+
+async def test_tier1_failing_mid_sync_keeps_the_queued_rereads(
+    tmp_path: Path, make_pdf: Callable[..., bytes]
+) -> None:
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a", "b", "c")
+    db = tmp_path / "db"
+    builtin = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=None, pdf_metadata=None)
+    await builtin.sync(_sources(root))
+    failing = FakeTier1(unavailable=True)
+    r = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=failing, pdf_metadata=None)
+    report = await r.sync(_sources(root))
+    assert report.updated == ["a.pdf"] and report.unchanged == 2 and len(failing.calls) == 1
+    meta = r.read_meta()
+    assert meta is not None
+    assert {(d.pdf_text, d.pdf_tier1_failed) for d in meta.docs.values()} == {(PDF_TEXT_VERSION, None)}
+    assert (await r.search("built", k=3))  # b and c kept their rows
+    # tier 1 works again: all three are read by it
+    fixed = FakeTier1()
+    r2 = LanceRetriever(db, KbLayer.PROJECT, root, fts_backend="python", pdf_tier1=fixed, pdf_metadata=None)
+    assert sorted((await r2.sync(_sources(root))).updated) == ["a.pdf", "b.pdf", "c.pdf"]
+
+
+async def test_reinstalling_mineru_does_not_send_pdfs_back_to_the_builtin_reader(
+    tmp_path: Path, make_pdf: Callable[..., bytes], orange_home: Path
+) -> None:
+    from orange_core.components import set_default_manager
+    from orange_core.components.pdf import tier1_pdf_parser
+    from orange_core.components.testing import FakeRunner
+
+    root = tmp_path / "src"
+    _pdfs(root, make_pdf, "a")
+    runner = FakeRunner(block="uv-sync")
+    manager = fake_manager(orange_home, runner=runner)
+    set_default_manager(manager)
+    write_install_record(manager, "mineru")
+    r = LanceRetriever(tmp_path / "db", KbLayer.PROJECT, root, fts_backend="python", pdf_metadata=None)
+    try:
+        await r.sync(_sources(root))
+        meta = r.read_meta()
+        assert meta is not None and meta.docs["a.pdf"].pdf_text == "mineru-4.2.3"
+        manager.install("mineru", accept_license=True)  # an update: the record goes away meanwhile
+        assert runner.started.wait(10)
+        pending = tier1_pdf_parser(AppConfig(), manager)
+        assert pending is not None and not pending.available()
+        _pdfs(root, make_pdf, "b")
+        report = await r.sync(_sources(root))
+        assert report.added == ["b.pdf"] and report.updated == []  # a.pdf keeps its MinerU text
+        meta = r.read_meta()
+        assert meta is not None and meta.docs["a.pdf"].pdf_text == "mineru-4.2.3"
+        assert (meta.docs["b.pdf"].pdf_text, meta.docs["b.pdf"].pdf_tier1_failed) == (PDF_TEXT_VERSION, None)
+    finally:
+        manager.cancel("mineru")
+        manager.pool.shutdown_all()
+    # the installation was cancelled: MinerU is not installed any more, so back to the built-in reader
+    assert (await r.sync(_sources(root))).updated == ["a.pdf"]

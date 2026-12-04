@@ -7,7 +7,14 @@ components are hash-locked in ``content/components/locks/<id>.txt`` (``scripts/l
 * ``qwen3-embedding`` / ``qwen3-reranker`` — Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B (Apache-2.0)
   through sentence-transformers, served to Orange as the ``local`` provider (``local:qwen3-embedding-0.6b``,
   ``local:qwen3-reranker-0.6b``; D8 "嵌入和重排默认用本地的 Qwen3-Embedding-0.6B 和 Qwen3-Reranker-0.6B").
-  Model files are fixed by revision and checked by SHA-256 (the same bytes on both hubs).
+  Model files are fixed by revision, and **every** file the loaders read is checked by SHA-256 (the same
+  bytes on both hubs; verified on 2026-12-04 against the Hugging Face blobs at the pinned revision and
+  ModelScope's file list): only these files are downloaded, and a snapshot with another or an extra file
+  is refused, so a mirror cannot change a pooling setting, a prompt or a chat template either.
+  Qwen3-Reranker-0.6B is a causal LM scored by the log-odds of "yes" against "no"; its pinned revision
+  carries sentence-transformers' own configuration for that (``modules.json`` with a ``LogitScore``
+  module, the default "query" instruction, ``chat_template.jinja``), which sentence-transformers 6.3.0
+  ``CrossEncoder`` loads natively.
 * ``mineru`` — MinerU 4.2.3, tier-1 PDF parser (D8, ``docs/dev/PDF-PARSER-BENCH.md``). Its licence is
   the "MinerU Open Source License" (Apache-2.0 plus extra terms), so the user accepts it explicitly.
   Orange calls it only as a separate program over a pipe (never imported, vendored or linked).
@@ -83,8 +90,18 @@ BUILTIN_COMPONENTS: tuple[ComponentSpec, ...] = (
                     repo="Qwen/Qwen3-Embedding-0.6B", revision="dd3e37eb506b3addbd930037796e25d349ae9010"
                 ),
                 verify_sha256={
+                    "1_Pooling/config.json": "37bf193fa101f19101bfad9c31d3eb0f786e247b7b1e5cb7f007d730eed1ddbd",
+                    "config.json": "b5bf1f51fc45be473a54718cef92448d90a1be001bf9b9a44b8c7f10a19feaa9",
+                    "config_sentence_transformers.json": (
+                        "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961"
+                    ),
+                    "generation_config.json": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb",
+                    "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
                     "model.safetensors": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+                    "modules.json": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
                     "tokenizer.json": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+                    "tokenizer_config.json": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+                    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
                 },
                 license="Apache-2.0",
             ),
@@ -118,8 +135,20 @@ BUILTIN_COMPONENTS: tuple[ComponentSpec, ...] = (
                     repo="Qwen/Qwen3-Reranker-0.6B", revision="0311d7b88fd535395d154b17fe08f85327306508"
                 ),
                 verify_sha256={
+                    "1_LogitScore/config.json": "73e3156450564d8a98b7e47bcf5aace0f29600828b51937da545571e84db3ff3",
+                    "chat_template.jinja": "6f682162495ec5b39fd9005c01b6aa2a74669379fe967039f1e2cbbe8752369d",
+                    "config.json": "d479c427a9ca5295218063d4f9aca4f297ab4ac27487cca7af42c84643d51ef0",
+                    "config_sentence_transformers.json": (
+                        "6a153d6696f78fd588c1c728967f0b773ea869d3c6028f151ce71ebe49140762"
+                    ),
+                    "generation_config.json": "81051cd3f6e77013827148d0b8a6ead93f8ac390d5ab805f849199f0af6a08db",
+                    "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
                     "model.safetensors": "27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b",
+                    "modules.json": "6f13b6b4a89e577b591b2077bca40c67c26541a6740a8809267cb474f90806a9",
+                    "sentence_bert_config.json": "3234ebd224d492cbe8d55d5ec80a3f408451c4db3005bafb64fe1c51c763e01e",
                     "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+                    "tokenizer_config.json": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+                    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
                 },
                 license="Apache-2.0",
             ),

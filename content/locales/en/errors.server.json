@@ -51,5 +51,6 @@
   "errors.config.unknown_key": "“{key}” is not an Orange setting.",
   "errors.doctor.components_none": "No optional components are installed.",
   "errors.doctor.components_attention": "Optional components need attention: {names} (a failed installation, or an update is available). See “orange component status”.",
+  "errors.doctor.reserved_provider_local": "Your settings ({path}) define a provider with the id “{provider}”, which is now reserved for Orange's own local models (optional components): its models no longer appear in “orange model list”, and “local:…” routes now mean Orange's models. Add it again under another id with the same settings (kind {kind}, base URL {base_url}), point your routes to the new id, then remove [providers.local].",
   "errors.doctor.components_unreadable": "Could not read the component status ({error})."
 }

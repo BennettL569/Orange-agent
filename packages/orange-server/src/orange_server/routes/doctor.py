@@ -30,6 +30,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 from orange_core import __version__ as core_version
+from orange_core.components import LOCAL_PROVIDER_ID
 from orange_core.config import SUPPORTED_SCHEMA_VERSION
 from orange_core.i18n import t
 from orange_core.kb import KbLayer, KnowledgeBase
@@ -270,7 +271,29 @@ def machine_checks(
     else:
         out.append(_check("matlab", "info", locale, code="doctor.matlab_missing", tools={}))
     out.append(_components_check(state, locale))
+    reserved = _reserved_provider_check(state, locale)
+    if reserved is not None:
+        out.append(reserved)
     return out
+
+
+def _reserved_provider_check(state: AppState, locale: str) -> dict[str, Any] | None:
+    """A provider configured under the id ``local``, which now names Orange's own local models (optional
+    components): its catalog models are hidden and ``local:…`` routes mean Orange's models. Only shown
+    when there is such a provider."""
+    cfg = state.app_config.providers.get(LOCAL_PROVIDER_ID)
+    if cfg is None:
+        return None
+    return _check(
+        "reserved_provider",
+        "warn",
+        locale,
+        code="doctor.reserved_provider_local",
+        provider=LOCAL_PROVIDER_ID,
+        kind=cfg.kind,
+        base_url=cfg.base_url or "-",
+        path=str(state.config_path),
+    )
 
 
 def _components_check(state: AppState, locale: str) -> dict[str, Any]:

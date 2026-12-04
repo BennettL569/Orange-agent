@@ -9,6 +9,11 @@ loaded, then answers one request per line::
     ← {"id": 3, "ok": false, "error": {"type": "ValueError", "message": "…"}}
 
 and exits at ``{"op": "shutdown"}`` or when its stdin closes (a killed server leaves no orphan worker).
+Every :class:`~orange_core.components.errors.WorkerFailed` / ``WorkerTimeout`` names its ``phase`` in
+``details``: ``"start"`` (the process could not be started, exited or timed out while loading, or greeted
+with an error — nothing to do with a request) or ``"request"`` (while answering one request: an
+``ok: false`` answer, a crash or a timeout on it, a protocol error). Callers such as the tier-1 PDF
+parser tell a broken component from a file it cannot read this way.
 The runner points its file descriptor 1 at stderr before importing any library and writes the protocol
 to a duplicate, so stray prints cannot corrupt it. stderr goes to ``logs/worker.log``.
 
@@ -115,7 +120,12 @@ class WorkerProcess:
             except OSError as exc:
                 raise WorkerFailed(
                     f"cannot start the {self.component} worker: {exc}",
-                    details={"component": self.component, "reason": "start", "log": str(self.log_path)},
+                    details={
+                        "component": self.component,
+                        "reason": "start",
+                        "phase": "start",
+                        "log": str(self.log_path),
+                    },
                 ) from exc
         try:
             ready = self._read_message(self.start_timeout, starting=True)
@@ -131,6 +141,7 @@ class WorkerProcess:
                 details={
                     "component": self.component,
                     "reason": str(error.get("type") or "protocol"),
+                    "phase": "start",
                     "log": str(self.log_path),
                     "message": str(error.get("message") or "")[:500],
                 },
@@ -204,7 +215,12 @@ class WorkerProcess:
                     self._kill()
                     raise WorkerFailed(
                         f"the {self.component} worker stopped",
-                        details={"component": self.component, "reason": "exited", "log": str(self.log_path)},
+                        details={
+                            "component": self.component,
+                            "reason": "exited",
+                            "phase": "request",
+                            "log": str(self.log_path),
+                        },
                     ) from exc
                 try:
                     answer = self._read_message(timeout)
@@ -218,6 +234,7 @@ class WorkerProcess:
                         details={
                             "component": self.component,
                             "reason": "protocol",
+                            "phase": "request",
                             "log": str(self.log_path),
                         },
                     )
@@ -228,6 +245,7 @@ class WorkerProcess:
                         details={
                             "component": self.component,
                             "reason": str(error.get("type") or "error"),
+                            "phase": "request",
                             "log": str(self.log_path),
                             "message": str(error.get("message") or "")[:500],
                         },
@@ -238,6 +256,7 @@ class WorkerProcess:
                 self.last_used = time.monotonic()
 
     def _read_message(self, timeout: float, *, starting: bool = False) -> dict[str, Any]:
+        phase = "start" if starting else "request"
         proc = self._proc
         assert proc is not None and proc.stdout is not None
         deadline = time.monotonic() + timeout
@@ -252,6 +271,7 @@ class WorkerProcess:
                         details={
                             "component": self.component,
                             "seconds": round(timeout),
+                            "phase": phase,
                             "log": str(self.log_path),
                         },
                     )
@@ -268,7 +288,12 @@ class WorkerProcess:
                 f"the {self.component} worker exited"
                 + (" while loading" if starting else "")
                 + (f" (exit code {proc.poll()})" if proc.poll() is not None else ""),
-                details={"component": self.component, "reason": "exited", "log": str(self.log_path)},
+                details={
+                    "component": self.component,
+                    "reason": "exited",
+                    "phase": phase,
+                    "log": str(self.log_path),
+                },
             )
         line, self._buffer = self._buffer.split(b"\n", 1)
         try:
@@ -276,12 +301,22 @@ class WorkerProcess:
         except (UnicodeDecodeError, ValueError) as exc:
             raise WorkerFailed(
                 f"the {self.component} worker sent a malformed line",
-                details={"component": self.component, "reason": "protocol", "log": str(self.log_path)},
+                details={
+                    "component": self.component,
+                    "reason": "protocol",
+                    "phase": phase,
+                    "log": str(self.log_path),
+                },
             ) from exc
         if not isinstance(data, dict):
             raise WorkerFailed(
                 f"the {self.component} worker sent a malformed line",
-                details={"component": self.component, "reason": "protocol", "log": str(self.log_path)},
+                details={
+                    "component": self.component,
+                    "reason": "protocol",
+                    "phase": phase,
+                    "log": str(self.log_path),
+                },
             )
         return data
 

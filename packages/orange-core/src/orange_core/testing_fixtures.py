@@ -51,12 +51,14 @@ def _orange_isolation(
     from orange_core import i18n
     from orange_core.clock import set_clock
     from orange_core.components import set_default_manager, shutdown_all
+    from orange_core.components.pdf import reset_tier1_breakers
 
     set_clock(None)
     i18n.set_locale(None)
     MemoryBackend.reset_shared()
     shutdown_all()
     set_default_manager(None)
+    reset_tier1_breakers()
 
 
 @pytest.fixture

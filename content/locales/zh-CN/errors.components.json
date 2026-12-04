@@ -13,7 +13,7 @@
   "errors.components.install_failed": "{component} 安装失败，出错的步骤是“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”（状态 {exit_code}）。日志见 {log}。",
   "errors.components.install_cancelled": "{component} 的安装已在“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”步骤取消。重新运行安装命令即可从头开始。",
   "errors.components.install_interrupted": "{component} 的安装在“{step, select, prepare {准备} python {配置 Python} packages {安装依赖包} models {下载模型} pull {下载镜像} verify {检查安装结果} done {收尾} other {{step}}}”步骤中断（Orange 被关闭了）。重新运行安装命令即可完成。",
-  "errors.components.model_hash_mismatch": "下载的 {component} 模型文件与锁定的校验值不符（{file}：应为 {expected}，实际为 {got}），因此没有使用。请重试，或在 [mirrors] 中换一个下载源。",
+  "errors.components.model_hash_mismatch": "下载的 {component} 模型文件与锁定的文件清单不符（{file}：应为 {expected}，实际为 {got}；“missing”表示缺少这个文件，“unexpected”表示这个文件不在锁定的清单里），因此没有使用。请重试，或在 [mirrors] 中换一个下载源。",
   "errors.components.worker_failed": "{component} 的本地进程出错（{reason}）。详情见 {log}。",
   "errors.components.worker_timeout": "{component} 的本地进程在 {seconds} 秒内没有响应，已被停止。详情见 {log}。",
   "errors.components.grobid_failed": "无法使用本机 Docker 中的 GROBID：{reason}。"

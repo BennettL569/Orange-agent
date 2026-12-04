@@ -176,6 +176,24 @@ def test_doctor_reports_components(api: Any, manager: ComponentManager) -> None:
     assert "grobid" in zh["components"]["message"] and "需要处理" in zh["components"]["message"]
 
 
+def test_doctor_warns_about_a_provider_named_local(api: Any, state: Any) -> None:
+    from orange_core.config import ProviderConfig
+
+    checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
+    assert "reserved_provider" not in checks  # shown only when there is such a provider
+    # configured before "local" became reserved (e.g. an Ollama server added as "local")
+    old = ProviderConfig(kind="local", base_url="http://localhost:11434/v1")
+    state.update_app_config(
+        state.app_config.model_copy(update={"providers": {**state.app_config.providers, "local": old}})
+    )
+    checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
+    row = checks["reserved_provider"]
+    assert row["status"] == "warn" and row["code"] == "doctor.reserved_provider_local"
+    assert "http://localhost:11434/v1" in row["message"] and "[providers.local]" in row["message"]
+    zh = {c["id"]: c for c in api.get("/api/doctor", params={"locale": "zh-CN"}).json()["checks"]}
+    assert "保留给 Orange 自己的本地模型" in zh["reserved_provider"]["message"]
+
+
 def test_components_settings_through_the_generic_config(api: Any, state: Any, err: Any) -> None:
     response = api.patch("/api/config", {"components": {"pdf_parser": "pypdf", "worker_idle_s": 600}})
     assert response.status_code == 200, response.text

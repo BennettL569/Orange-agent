@@ -7,8 +7,11 @@
 * :func:`install_env` — :func:`base_env` plus the download mirrors
   (:func:`orange_core.mirrors.component_env` of the effective ``[mirrors]``), the user's proxy and CA
   settings and ``UV_EXCLUDE_NEWER``. Installs are the only time a component touches the network.
-* :func:`runtime_env` — :func:`base_env` plus the offline switches (:data:`OFFLINE_ENV`) and no proxy
-  at all. Workers also run under :func:`network_sandbox_prefix` where the OS offers one (macOS
+* :func:`runtime_env` — :func:`base_env` plus the offline switches (:data:`OFFLINE_ENV`), no proxy at
+  all, and the ``[components] device`` choice: ``ORANGE_COMPONENT_DEVICE`` for Orange's runner (the Qwen
+  models) and, for ``cpu``, MinerU's own switches (:data:`CPU_ONLY_ENV`: ``MINERU_DEVICE_MODE``, its table
+  models' ``MINERU_TABLE_DEVICE`` and ``MINERU_LLAMA_CPP_BACKEND``; read by MinerU 4.2.3's
+  ``mineru.model.runtime``). Workers also run under :func:`network_sandbox_prefix` where the OS offers one (macOS
   ``sandbox-exec`` denying all outbound IP traffic; Linux ``unshare -rn``, probed once because Ubuntu
   24.04 restricts unprivileged user namespaces), so a component cannot send anything even if a library
   tried to.
@@ -29,6 +32,7 @@ from orange_core.mirrors import EffectiveMirrors, component_env
 
 __all__ = [
     "BASE_KEEP",
+    "CPU_ONLY_ENV",
     "INSTALL_KEEP",
     "OFFLINE_ENV",
     "PRIVACY_ENV",
@@ -82,6 +86,14 @@ OFFLINE_ENV: dict[str, str] = {
     "MINERU_MODEL_SOURCE": "local",
     "NO_PROXY": "*",
     "no_proxy": "*",
+}
+
+#: ``[components] device = "cpu"``: what keeps MinerU off the GPU (MinerU chooses CUDA / MPS by itself
+#: otherwise; the Qwen models get the device from the runner's ``--device``).
+CPU_ONLY_ENV: dict[str, str] = {
+    "MINERU_DEVICE_MODE": "cpu",
+    "MINERU_TABLE_DEVICE": "cpu",
+    "MINERU_LLAMA_CPP_BACKEND": "cpu",
 }
 
 #: macOS sandbox profile of a component worker: everything allowed except outbound IP traffic
@@ -140,6 +152,8 @@ def runtime_env(
     env = base_env(component_dir, environ)
     env.update(OFFLINE_ENV)
     env["ORANGE_COMPONENT_DEVICE"] = device
+    if device == "cpu":
+        env.update(CPU_ONLY_ENV)
     return env
 
 

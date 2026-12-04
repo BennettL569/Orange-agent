@@ -53,8 +53,8 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 - **部分节点 2 功能**：Web 看板（研究点看板、研究点详情、收件箱、探索面板、方向页、设置、对话）、完整的中英文界面、
   期刊等级画像、探索报告。
 - 打包：Web 构建产物放在 wheel 里（用户不需要 Node），提供一行安装脚本，以 `uv tool` 方式安装。
-- 可选组件（`orange component install`）：本地嵌入和重排模型（Qwen3-0.6B）、MinerU PDF 解析、GROBID、TeX Live 镜像，
-  按需下载，版本和哈希锁定，装好后离线运行。
+- 可选组件（`orange component install`）：本地嵌入和重排模型（Qwen3-0.6B）、MinerU PDF 解析、GROBID（PDF 标题）、
+  TeX Live 镜像，按需下载，版本和哈希锁定。本地模型和 MinerU 装好后离线运行；GROBID 在本机的 Docker 中运行，联网查询关闭。
 
 **尚未实现**（规划中，属于 M1b / M2）：
 

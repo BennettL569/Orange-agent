@@ -50,6 +50,9 @@ HAS_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
         ('curl -H "authorization: token ghx_abcdefgh"', "ghx_abcdefgh"),
         ("sent Bearer abc123def456ghi to the proxy", "abc123def456ghi"),
         ("basic auth Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("Using proxy http://bob:hunter2@proxy.corp:3128", "hunter2"),
+        ("Looking in indexes: https://user:p%40ss@pypi.corp/simple", "p%40ss"),
+        ("ALL_PROXY=socks5h://alice:pa@ss@10.0.0.1:1080 set", "pa@ss"),
     ],
 )
 def test_redact_masks_secrets(text, leak):
@@ -74,10 +77,17 @@ def test_redact_masks_secrets(text, leak):
         "job explore_01M8ENNBMXETPBV79HERMNFBBT resumed",
         "model Qwen3-Coder-480B-A35B-Instruct-FP8 selected",
         "model Llama-4-Maverick-17B-128E-Instruct-FP8",
+        "listening on http://127.0.0.1:8765/api, mail admin@example.org",
+        "ssh://git@github.com/org/repo.git",
     ],
 )
 def test_redact_leaves_ordinary_text(text):
     assert redact(text) == text
+
+
+def test_url_credentials_keep_the_rest_of_the_url():
+    assert redact("Using proxy http://bob:hunter2@proxy.corp:3128") == "Using proxy http://[REDACTED]@proxy.corp:3128"
+    assert redact("https://user:p%40ss@pypi.corp/simple") == "https://[REDACTED]@pypi.corp/simple"
 
 
 def test_registered_values_are_masked():

@@ -28,15 +28,22 @@ Loading
   :class:`~orange_core.components.pdf.Tier1Parser` and the text of every page is MinerU's Markdown
   (layout analysis, reading order, formulas, tables; sanitised like any text, lines not folded).
   :attr:`PdfText.reader` records which reader produced the text (:data:`PDF_TEXT_VERSION` for the
-  built-in reader, ``mineru-<version>`` for tier 1). If tier 1 fails on a file, the built-in reader is
-  used and :attr:`PdfText.tier1_failed` names the tier-1 reader, so the index does not retry it on
-  every update (only when the file or the tier-1 version changes). Nothing is ever downloaded or
-  installed here.
-* **Titles**: a :class:`~orange_core.components.pdf.PdfMetadataSource` (GROBID, when installed) gives
-  the title first; then the PDF metadata title, the tier-1 parser's title or its first Markdown heading,
-  the first line of text, the file name. A PDF indexed before GROBID was installed gets the GROBID
-  title only when it is read again (the file changes, or the index is rebuilt). :func:`read_pdf_best` resolves both helpers from the app settings — the entry point for other
-  callers (e.g. parsing reference PDFs into ``references/parsed/``).
+  built-in reader, ``mineru-<version>`` for tier 1). If tier 1 cannot read *the file*, the built-in
+  reader is used and :attr:`PdfText.tier1_failed` names the tier-1 reader and its installation
+  (:attr:`~orange_core.components.pdf.Tier1Parser.attempt_id`), so the index does not retry it on every
+  update (only when the file changes or tier 1 is installed again). If tier 1 *itself* is unusable
+  (:class:`~orange_core.components.pdf.Tier1Unavailable`: the worker cannot start, the component was
+  removed meanwhile…), the built-in reader is used, nothing is recorded against the file and
+  :attr:`PdfText.tier1_unavailable` is set: the file is read with tier 1 once it works again. Nothing is
+  ever downloaded or installed here.
+* **Titles**: the PDF's own metadata title when it is usable (not empty and not a placeholder such as
+  ``Microsoft Word - draft.docx``, ``paper.pdf`` or ``untitled``: :func:`usable_pdf_title`); else the
+  title of a :class:`~orange_core.components.pdf.PdfMetadataSource` (GROBID, when installed); else the
+  placeholder metadata title, the tier-1 parser's title or its first Markdown heading, the first line of
+  text, the file name. A PDF indexed before GROBID was installed gets the GROBID title only when it is
+  read again (the file changes, or the index is rebuilt). :func:`read_pdf_best` resolves both helpers
+  from the app settings — the entry point for other callers (e.g. parsing reference PDFs into
+  ``references/parsed/``).
 
 Every ``KbIngestError`` carries ``details["reason"]``, one of
 :data:`~orange_core.kb.model.INGEST_REASONS` (``encrypted``, ``invalid_pdf``, ``not_utf8``,
@@ -114,6 +121,9 @@ __all__ = [
     "read_pdf_best",
     "sanitize_text",
     "split_markdown_sections",
+    "tier1_attempt_id",
+    "tier1_available",
+    "usable_pdf_title",
 ]
 
 log = logging.getLogger(__name__)
@@ -260,7 +270,7 @@ class LoadedSource:
     pdf_reader: str | None = None
     """PDFs: the reader that produced the text (:attr:`PdfText.reader`)."""
     pdf_tier1_failed: str | None = None
-    """PDFs: the tier-1 reader that failed on the file (:attr:`PdfText.tier1_failed`)."""
+    """PDFs: the tier-1 parser and installation that could not read the file (:attr:`PdfText.tier1_failed`)."""
 
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\n(?P<meta>.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
@@ -315,7 +325,9 @@ class PdfText:
     pages: list[str]
     """Sanitised text of every page (line breaks folded)."""
     title: str = ""
-    """The document title from the PDF metadata ('' if none)."""
+    """The document title (module docstring, "Titles"; '' if none was found)."""
+    metadata_title: str = ""
+    """The title in the PDF's own document information ('' if none)."""
     undecodable: list[UndecodableFont] = field(default_factory=list)
     """Fonts whose glyphs could not be decoded, with their pages: U+FFFD stands there in ``pages`` (the
     text is incomplete)."""
@@ -323,7 +335,11 @@ class PdfText:
     """Which reader produced :attr:`pages`: :data:`PDF_TEXT_VERSION` (the built-in pypdf reader) or a
     tier-1 parser's ``reader_id`` (``mineru-4.2.3``)."""
     tier1_failed: str | None = None
-    """The tier-1 reader that failed on this file (the built-in reader's text is used instead)."""
+    """The tier-1 parser (its ``attempt_id``) that could not read this file (the built-in reader's text is
+    used instead)."""
+    tier1_unavailable: bool = False
+    """Tier 1 was wanted but is unusable right now (not this file's fault; the built-in reader's text is
+    used and nothing is recorded against the file)."""
 
 
 def read_pdf(
@@ -331,22 +347,32 @@ def read_pdf(
 ) -> PdfText:
     """The text of every page of a PDF, its title and what could not be decoded (module docstring).
 
-    ``tier1``: a tier-1 parser (MinerU) to try first; on any failure the built-in reader is used and
-    :attr:`PdfText.tier1_failed` is set. ``metadata``: a source of bibliographic data (GROBID) whose
-    title wins over the others. Raises :class:`~orange_core.kb.errors.KbIngestError` (``io_error``,
-    ``encrypted``, ``invalid_pdf``) only from the built-in reader."""
+    ``tier1``: a tier-1 parser (MinerU) to try first; when it cannot read the file the built-in reader is
+    used and :attr:`PdfText.tier1_failed` is set, when it is unusable altogether
+    (:class:`~orange_core.components.pdf.Tier1Unavailable`) :attr:`PdfText.tier1_unavailable` is set
+    instead. ``metadata``: a source of bibliographic data (GROBID) whose title is used when the PDF has no
+    usable title of its own (module docstring). Raises :class:`~orange_core.kb.errors.KbIngestError`
+    (``io_error``, ``encrypted``, ``invalid_pdf``) only from the built-in reader."""
     pdf: PdfText | None = None
     tier1_failed: str | None = None
+    tier1_unavailable = False
     if tier1 is not None:
         try:
             pdf = _read_pdf_tier1(path, tier1)
         except Exception as exc:  # tier 1 is an optional extra: the built-in reader is always there
-            log.warning("%s could not read %s (%s); using the built-in reader", tier1.reader_id, path, exc)
-            tier1_failed = tier1.reader_id
+            from orange_core.components.pdf import Tier1Unavailable
+
+            if isinstance(exc, Tier1Unavailable):
+                log.info("%s is unavailable (%s); reading %s with the built-in reader", tier1.reader_id, exc, path)
+                tier1_unavailable = True
+            else:
+                log.warning("%s could not read %s (%s); using the built-in reader", tier1.reader_id, path, exc)
+                tier1_failed = tier1_attempt_id(tier1)
     if pdf is None:
         pdf = _read_pdf_builtin(path)
         pdf.tier1_failed = tier1_failed
-    if metadata is not None:
+        pdf.tier1_unavailable = tier1_unavailable
+    if metadata is not None and not usable_pdf_title(pdf.metadata_title):
         try:
             header = metadata.header(path)
         except Exception as exc:  # the protocol says "never raises"; one bad source must not fail an ingest
@@ -409,12 +435,9 @@ def _read_pdf_tier1(path: Path, tier1: Tier1Parser) -> PdfText:
     pages = [sanitize_text(page).strip() for page in result.pages]
     if not any(pages):
         raise ValueError("the tier-1 parser found no text")
-    title = (
-        _pdf_metadata_title(path)
-        or sanitize_text(result.title).strip()
-        or _markdown_title(pages)
-    )
-    return PdfText(pages=pages, title=title[:500], reader=tier1.reader_id)
+    metadata_title = _pdf_metadata_title(path)
+    title = metadata_title or sanitize_text(result.title).strip() or _markdown_title(pages)
+    return PdfText(pages=pages, title=title[:500], metadata_title=metadata_title, reader=tier1.reader_id)
 
 
 def _read_pdf_builtin(path: Path) -> PdfText:
@@ -473,7 +496,7 @@ def _read_pdf_builtin(path: Path) -> PdfText:
             sum(f.glyphs for f in undecodable),
             ", ".join(sorted({f.font for f in undecodable})),
         )
-    return PdfText(pages=pages, title=title, undecodable=undecodable)
+    return PdfText(pages=pages, title=title, metadata_title=title, undecodable=undecodable)
 
 
 #: Reader ids of the tier-1 parsers (``orange_core.components.pdf``): ``mineru-<version>``.
@@ -483,6 +506,39 @@ TIER1_READER_PREFIXES = ("mineru-",)
 def is_tier1_reader(reader: str | None) -> bool:
     """Whether ``reader`` (a recorded :attr:`PdfText.reader`) names a tier-1 parser."""
     return bool(reader) and str(reader).startswith(TIER1_READER_PREFIXES)
+
+
+def tier1_attempt_id(tier1: Tier1Parser) -> str:
+    """What a file tier 1 cannot read records (``attempt_id``; ``reader_id`` for parsers without one)."""
+    return str(getattr(tier1, "attempt_id", None) or tier1.reader_id)
+
+
+def tier1_available(tier1: Tier1Parser) -> bool:
+    """Whether tier 1 is worth trying now (``True`` for parsers without ``available()``; never raises)."""
+    check = getattr(tier1, "available", None)
+    if check is None:
+        return True
+    try:
+        return bool(check())
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
+_PLACEHOLDER_TITLE_RE = re.compile(
+    r"""^(?:
+        microsoft\s+(?:word|powerpoint|excel)\s+-\s.*      # "Microsoft Word - draft.docx"
+      | .*\S\.(?:docx?|pdf|tex|dvi|rtf|odt|ps|pptx?)      # a file name
+      | untitled(?:\s+document)?
+    )$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def usable_pdf_title(title: str) -> bool:
+    """Whether a PDF's metadata title is a real title: not empty and not a placeholder a program wrote
+    (``Microsoft Word - draft.docx``, a file name such as ``main.tex`` or ``paper.pdf``, ``untitled``)."""
+    title = title.strip()
+    return bool(title) and _PLACEHOLDER_TITLE_RE.match(title) is None
 
 
 def pdf_text_changed(path: Path, version: str | None) -> bool:

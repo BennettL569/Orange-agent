@@ -20,9 +20,12 @@ from orange_core.components.definitions import (
 )
 from orange_core.components.locks import (
     fingerprint,
+    lock_header,
     lock_path,
     lock_problems,
     parse_lock,
+    render_lock,
+    split_lock,
     split_pin,
 )
 from orange_core.components.model import DockerImage
@@ -62,9 +65,15 @@ def test_uv_components_are_exactly_pinned_and_hash_locked(spec) -> None:  # type
     for requirement in spec.requirements:
         name, version = split_pin(requirement)
         assert locked[name] == version
+    # the header records what the lock was resolved for
+    header = lock_header(text)
+    assert header["id"] == spec.id and header["python"] == spec.python
+    assert header["exclude_newer"] == spec.exclude_newer == EXCLUDE_NEWER
+    assert header["pins"] == " ".join(spec.requirements)
     # every requirement line of the lock carries at least one sha256
-    entries = re.split(r"\n(?=[A-Za-z0-9])", text.split("\n", 2)[2])
-    assert entries and all("--hash=sha256:" in e for e in entries if e.strip() and not e.startswith("#"))
+    _lines, body = split_lock(text)
+    entries = re.split(r"\n(?=[A-Za-z0-9])", body)
+    assert entries and all("--hash=sha256:" in e for e in entries if e.strip())
 
 
 def test_exclude_newer_matches_the_workspace_cutoff() -> None:
@@ -97,8 +106,24 @@ def test_models_are_pinned_to_revisions_and_hashes() -> None:
         for model in spec.models:
             for ref in (model.huggingface, model.modelscope):
                 assert ref is not None and re.fullmatch(r"[0-9a-f]{40}", ref.revision), ref
-            assert set(model.verify_sha256) == {"model.safetensors", "tokenizer.json"}
+            # every file the loaders read is pinned, not only the weights (a mirror cannot change a
+            # pooling setting, a prompt or a chat template)
+            assert {
+                "model.safetensors",
+                "config.json",
+                "config_sentence_transformers.json",
+                "modules.json",
+                "tokenizer.json",
+                "tokenizer_config.json",
+                "vocab.json",
+                "merges.txt",
+            } <= set(model.verify_sha256)
+            assert not [f for f in model.verify_sha256 if f.startswith(".") or f == "README.md"]
             assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in model.verify_sha256.values())
+    defs = get_definitions()
+    assert "1_Pooling/config.json" in defs["qwen3-embedding"].models[0].verify_sha256
+    reranker = defs["qwen3-reranker"].models[0].verify_sha256
+    assert {"1_LogitScore/config.json", "sentence_bert_config.json", "chat_template.jinja"} <= set(reranker)
 
 
 def test_docker_images() -> None:
@@ -135,12 +160,57 @@ def test_fingerprint_changes_with_the_pins() -> None:
 
 def test_lock_problems_reports_missing_hashes_and_wrong_versions() -> None:
     spec = get_definitions()["mineru"]
-    bad = "# header\nmineru==4.2.2 \\\n    --hash=sha256:" + "0" * 64 + "\nrequests==2.0.0\n"
+    bad = render_lock(spec, "mineru==4.2.2 \\\n    --hash=sha256:" + "0" * 64 + "\nrequests==2.0.0\n")
     problems = lock_problems(spec, bad)
     assert any("mineru==4.2.3 is locked as '4.2.2'" in p for p in problems)
     assert any("requests has no --hash" in p for p in problems)
+    assert not [p for p in problems if "header" in p]  # the header itself is right
     with pytest.raises(ValueError):
         split_pin("torch>=2")
+
+
+def _without_entry(text: str, name: str) -> str:
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(f"{name}=="):
+            skipping = True
+            continue
+        if skipping and line[:1].isspace():
+            continue
+        skipping = False
+        out.append(line)
+    return "".join(out)
+
+
+def test_lock_check_catches_hand_edits_and_header_drift() -> None:
+    spec = get_definitions()["qwen3-embedding"]
+    path = lock_path(spec)
+    assert path is not None
+    text = path.read_text(encoding="utf-8")
+    assert lock_problems(spec, text) == []
+    # a transitive entry deleted by hand: uv pip sync would install an environment without it
+    assert "\nfilelock==" in text
+    edited = _without_entry(text, "filelock")
+    assert any("the lock body was edited" in p for p in lock_problems(spec, edited))
+    # an arbitrary header
+    _header, body = split_lock(text)
+    problems = lock_problems(spec, "# some comment\n" + body)
+    assert any("does not record body_sha256" in p for p in problems)
+    assert any("does not record exclude_newer" in p for p in problems)
+    # a definition that changed after the lock was made: another cutoff, Python or pin
+    for update, key in (
+        ({"exclude_newer": "2026-12-01T00:00:00Z"}, "exclude_newer"),
+        ({"python": "3.13"}, "python"),
+        ({"requirements": (*spec.requirements[:-1], "modelscope==1.40.4")}, "pins"),
+        ({"id": "other"}, "id"),
+    ):
+        changed = spec.model_copy(update=update)
+        assert any(f"records {key}" in p for p in lock_problems(changed, text)), key
+    # the header of another component's lock
+    reranker = lock_path(get_definitions()["qwen3-reranker"])
+    assert reranker is not None
+    assert any("records id 'qwen3-reranker'" in p for p in lock_problems(spec, reranker.read_text(encoding="utf-8")))
 
 
 def test_lock_script_check_passes() -> None:

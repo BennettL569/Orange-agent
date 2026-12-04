@@ -222,7 +222,8 @@ class Document(BaseModel):
     """PDFs: the reader that produced ``text`` — :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` (built-in
     pypdf reader) or a tier-1 parser id such as ``mineru-4.2.3`` (``None`` for text formats)."""
     pdf_tier1_failed: str | None = None
-    """PDFs: the tier-1 parser that failed on the file (the built-in reader's text is used instead)."""
+    """PDFs: the tier-1 parser and installation (``attempt_id``) that could not read the file (the built-in
+    reader's text is used instead; ``None`` also when tier 1 itself was unusable)."""
 
 
 class Chunk(BaseModel):

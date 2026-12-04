@@ -276,6 +276,12 @@ def component_status(
 # install / cancel / remove
 # ============================================================================================
 
+#: What runs offline differs: uv components (sandboxed workers) vs the Docker images.
+_PRIVACY_NOTES = {
+    "grobid": "cli.component.privacy_note_grobid",
+    "texlive": "cli.component.privacy_note_texlive",
+}
+
 _NEXT_HINTS = {
     "qwen3-embedding": "cli.component.next.qwen3_embedding",
     "qwen3-reranker": "cli.component.next.qwen3_reranker",
@@ -299,7 +305,7 @@ def _show_plan(state: CliState, c: dict[str, Any]) -> None:
     state.print(render.kv_table(rows))
     if c.get("kind") == "docker":
         state.text(msg("cli.component.docker_note"), style="dim")
-    state.text(msg("cli.component.privacy_note"), style="dim")
+    state.text(msg(_PRIVACY_NOTES.get(str(c.get("id")), "cli.component.privacy_note")), style="dim")
 
 
 def _follow(state: CliState, client: OrangeClient, component_id: str) -> dict[str, Any]:

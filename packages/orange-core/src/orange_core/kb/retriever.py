@@ -17,11 +17,16 @@ built-in reader's :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION`, or a tier-1 p
 ``mineru-4.2.3`` when the optional MinerU component is installed — ``orange_core.components.pdf``).
 Re-indexing is incremental by content hash; an unchanged PDF read by another reader than the one
 wanted now is read again when (a) tier 1 is wanted and has not already failed on it
-(``pdf_tier1_failed``: a file tier 1 cannot read is not retried on every update, only after it changes
-or with another tier-1 version), (b) the built-in reader is wanted and tier 1 had read it (MinerU was
-removed or ``[components] pdf_parser = "pypdf"``), or (c) it was indexed by an older built-in version
-that reads it differently (it has a font that version decodes,
-:func:`~orange_core.kb.ingest.pdf_text_changed`); the others are only stamped. A configuration difference (another embedding model, chunker, schema,
+(``pdf_tier1_failed`` holds the tier-1 parser *and its installation*: a file tier 1 cannot read is not
+retried on every update, only after it changes or tier 1 is installed again), (b) the built-in reader is
+wanted and tier 1 had read it (MinerU was removed or ``[components] pdf_parser = "pypdf"``), or (c) it
+was indexed by an older built-in version that reads it differently (it has a font that version decodes,
+:func:`~orange_core.kb.ingest.pdf_text_changed`); the others are only stamped. When tier 1 is wanted
+but **unusable right now** (its circuit breaker is open: the worker could not start, the component
+vanished meanwhile…; ``orange_core.components.pdf``), neither (a) nor (b) applies — PDFs MinerU read
+keep their MinerU text — and new or changed PDFs are read with the built-in reader without a failure
+mark, so they are read with tier 1 once it works again; if tier 1 becomes unusable during a sync, the
+files queued only for a tier-1 re-read keep their entry. A configuration difference (another embedding model, chunker, schema,
 backend) makes the index ``needs_rebuild`` and the next :meth:`LanceRetriever.sync` rebuilds it from
 scratch (plan §D8: "换嵌入模型会触发重建索引"). Supplying **no** embedder is not a model change: an
 index with vectors is then left alone (``sync`` raises :class:`~orange_core.kb.errors.KbEmbedderMissing`
@@ -99,6 +104,8 @@ from orange_core.kb.ingest import (
     ingest_file,
     is_tier1_reader,
     pdf_text_changed,
+    tier1_attempt_id,
+    tier1_available,
 )
 from orange_core.kb.model import INGEST_REASONS, Chunk, Hit, KbLayer, KbProblem, KbProblemCode, MediaType
 from orange_core.pdftext.fonts import UndecodableFont
@@ -212,8 +219,9 @@ class IndexedDoc(BaseModel):
     """The reader a PDF was read with: a built-in :data:`~orange_core.kb.ingest.PDF_TEXT_VERSION` or a
     tier-1 parser id (``mineru-4.2.3``) (``None``: before versions were recorded, or not a PDF)."""
     pdf_tier1_failed: str | None = None
-    """The tier-1 parser that failed on this PDF (its text is the built-in reader's; not retried until the
-    file or the tier-1 version changes)."""
+    """The tier-1 parser and installation (``attempt_id``, ``mineru-4.2.3@<installed_at>``) that could not
+    read this PDF (its text is the built-in reader's; not retried until the file changes or tier 1 is
+    installed again)."""
 
 
 class IndexMeta(BaseModel):
@@ -414,12 +422,14 @@ class LanceRetriever:
         return tier1, metadata  # type: ignore[return-value]
 
     @staticmethod
-    async def _pdf_reread(src: SourceFile, old: IndexedDoc, tier1: Tier1Parser | None) -> bool:
+    async def _pdf_reread(
+        src: SourceFile, old: IndexedDoc, tier1: Tier1Parser | None, *, tier1_down: bool = False
+    ) -> bool:
         """Whether an unchanged PDF, read by another reader than the one wanted now, is read again
-        (module docstring, rules (a) to (c))."""
+        (module docstring, rules (a) to (c); ``tier1_down``: tier 1 is wanted but unusable right now)."""
         if tier1 is not None:
-            if old.pdf_tier1_failed != tier1.reader_id:
-                return True  # (a) tier 1 has not tried this file yet
+            if not tier1_down and old.pdf_tier1_failed != tier1_attempt_id(tier1):
+                return True  # (a) tier 1 has not tried this file (with this installation) yet
         elif is_tier1_reader(old.pdf_text):
             return True  # (b) back to the built-in reader
         if is_tier1_reader(old.pdf_text) or old.pdf_text == PDF_TEXT_VERSION:
@@ -692,7 +702,10 @@ class LanceRetriever:
         report.removed = sorted(rel for rel in meta.docs if rel not in by_rel)
         tier1, pdf_metadata = await asyncio.to_thread(self._pdf_readers)
         wanted = tier1.reader_id if tier1 is not None else PDF_TEXT_VERSION
+        # tier 1 wanted but unusable right now (circuit breaker open): keep what each PDF has
+        tier1_down = tier1 is not None and not await asyncio.to_thread(tier1_available, tier1)
         todo: list[SourceFile] = []
+        reread_only: set[str] = set()  # unchanged PDFs queued only to be read by tier 1
         for rel in sorted(by_rel):
             src = by_rel[rel]
             old = meta.docs.get(rel)
@@ -703,9 +716,11 @@ class LanceRetriever:
                 report.updated.append(rel)
                 todo.append(src)
             elif old.error is None and old.media_type is MediaType.PDF and old.pdf_text != wanted:
-                if await self._pdf_reread(src, old, tier1):
+                if await self._pdf_reread(src, old, tier1, tier1_down=tier1_down):
                     report.updated.append(rel)
                     todo.append(src)
+                    if tier1 is not None:
+                        reread_only.add(rel)
                 else:
                     if not is_tier1_reader(old.pdf_text) and old.pdf_text != PDF_TEXT_VERSION:
                         meta.docs[rel] = old.model_copy(update={"pdf_text": PDF_TEXT_VERSION})
@@ -718,6 +733,12 @@ class LanceRetriever:
         rows: list[dict[str, Any]] = []
         chunks_all: list[Chunk] = []
         for src in todo:
+            if tier1_down and src.relpath in reread_only:
+                # tier 1 became unusable during this sync: reading it with the built-in reader again
+                # would change nothing (or downgrade an older tier-1 text); keep its entry
+                report.updated.remove(src.relpath)
+                report.unchanged += 1
+                continue
             try:
                 document, chunks = await asyncio.to_thread(
                     ingest_file,
@@ -751,6 +772,14 @@ class LanceRetriever:
                 pdf_text=(document.pdf_text or PDF_TEXT_VERSION) if document.media_type is MediaType.PDF else None,
                 pdf_tier1_failed=document.pdf_tier1_failed,
             )
+            if (
+                tier1 is not None
+                and not tier1_down
+                and document.media_type is MediaType.PDF
+                and not tier1_available(tier1)
+            ):
+                tier1_down = True
+                log.warning("the tier-1 PDF parser is unusable; the rest of this sync uses the built-in reader")
             if document.undecodable:
                 problem = _partly_unreadable_problem(self.layer, src.relpath, document.undecodable)
                 log.warning("indexed %s with text missing: %s", src.path, problem.message)

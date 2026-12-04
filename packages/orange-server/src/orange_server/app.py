@@ -19,6 +19,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from orange_core.components import LOCAL_PROVIDER_ID
 from orange_core.events import load_all_slices
 from orange_core.paths import ENV_ORANGE_HOME, orange_home
 from orange_core.runtime_api import AgentRuntime
@@ -98,6 +99,13 @@ def create_app(
         if demo is not None:
             state.runtime_factory = demo
     attach_components(state)  # the server's component manager; its processes stop at shutdown
+    if LOCAL_PROVIDER_ID in state.app_config.providers:
+        log.warning(
+            "[providers.%s] in %s uses the id reserved for Orange's own local models: its models are hidden "
+            "and 'local:' routes now mean Orange's models; add it again under another id (see orange doctor)",
+            LOCAL_PROVIDER_ID,
+            state.config_path,
+        )
 
     extra_routers: list[Any] = []
     jobs_lifespan: Callable[[AppState], Any] | None = None

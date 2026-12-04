@@ -121,6 +121,9 @@ def _mask_token(match: re.Match[str]) -> str:
 
 
 _PATTERNS: list[tuple[re.Pattern[str], Any]] = [
+    # credentials in a URL: scheme://user:password@host (proxy and mirror URLs in install logs). The
+    # password may contain a raw "@": everything up to the last "@" before the host is masked.
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/?#@:'\"<>]+:[^\s/?#'\"<>]*@"), rf"\1{_MASK}@"),
     # Authorization / Proxy-Authorization headers (any scheme)
     (
         re.compile(
@@ -175,7 +178,8 @@ def register_secret_value(value: str) -> None:
 
 
 def redact(text: str) -> str:
-    """Mask API keys, bearer tokens, ``key=value`` secrets, long hex/base64 tokens and registered values."""
+    """Mask API keys, bearer tokens, ``key=value`` secrets, URL credentials (``scheme://user:password@``),
+    long hex/base64 tokens and registered values."""
     if not text:
         return text
     with _known_lock:

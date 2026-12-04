@@ -15,9 +15,10 @@ Steps (each an argv list in the install environment of :func:`orange_core.compon
 its output appended to ``logs/install.log``):
 
 * uv: ``prepare`` → ``python`` (``uv venv --managed-python --python 3.12``) → ``packages`` (``uv pip sync
-  --require-hashes <lock>``) → ``models`` (the runner's ``download`` mode per model, then Orange checks the
-  pinned sha256 itself; MinerU: ``mineru-kit models download --tier basic``) → ``verify`` (the runner's
-  ``selftest``, offline and in the network sandbox) → ``done``;
+  --require-hashes <lock>``) → ``models`` (the runner's ``download`` mode per model, fetching only the
+  pinned files; then Orange checks that the model folder holds exactly those files with their pinned
+  sha256 — :meth:`ComponentManager._verify_model`; MinerU: ``mineru-kit models download --tier basic``)
+  → ``verify`` (the runner's ``selftest``, offline and in the network sandbox) → ``done``;
 * docker: ``prepare`` → ``pull`` → ``verify`` (``docker image inspect``) → ``done``.
 
 Installs run in a background thread (one at a time); :meth:`ComponentManager.cancel` kills the running
@@ -334,6 +335,13 @@ class ComponentManager:
             if self._active is not None and self._active.id == component_id:
                 return False
         return self.read_record(component_id) is not None
+
+    def is_installing(self, component_id: str) -> bool:
+        """Being installed right now, by this process or another Orange process on the same home."""
+        with self._lock:
+            if self._active is not None and self._active.id == component_id:
+                return True
+        return self._installing_elsewhere(component_id)
 
     def require_installed(self, component_id: str, *, model: str | None = None) -> InstallRecord:
         spec = self.spec(component_id)
@@ -828,18 +836,49 @@ class ComponentManager:
             order.append("modelscope")
         return [s for s in order if getattr(artifact, s) is not None]
 
-    def _verify_model(self, mdir: Path, artifact: ModelArtifact) -> dict[str, str] | None:
-        """sha256 of the pinned files when all match, else ``None`` (missing files included)."""
-        hashes: dict[str, str] = {}
+    @staticmethod
+    def _model_files(mdir: Path) -> list[str]:
+        """The files of a model folder the loaders could read: everything but hidden paths (``.cache/`` of
+        huggingface_hub, ModelScope's ``.msc`` / ``.mdl`` / ``.mv`` / ``._____temp``, Orange's own
+        marker), relative POSIX paths."""
+        out: list[str] = []
+        if not mdir.is_dir():
+            return out
+        for path in sorted(mdir.rglob("*")):
+            rel = path.relative_to(mdir)
+            if any(part.startswith(".") for part in rel.parts) or not (path.is_file() or path.is_symlink()):
+                continue
+            out.append(rel.as_posix())
+        return out
+
+    def _model_problem(self, mdir: Path, artifact: ModelArtifact) -> tuple[str, str, str] | None:
+        """The first file that breaks the pins — ``(file, expected, got)`` with ``got`` ``"missing"`` or
+        ``"unexpected"`` for a missing or an extra file — or ``None`` when the folder holds exactly the
+        pinned files with their pinned sha256."""
         for rel, expected in artifact.verify_sha256.items():
             path = mdir / rel
-            if not path.is_file():
-                return None
+            if path.is_symlink() or not path.is_file():
+                return rel, expected, "missing"
             got = _sha256(path)
             if got != expected:
-                return None
-            hashes[rel] = got
-        return hashes
+                return rel, expected, got
+        for rel in self._model_files(mdir):
+            if rel not in artifact.verify_sha256:
+                return rel, "-", "unexpected"
+        return None
+
+    def _verify_model(self, mdir: Path, artifact: ModelArtifact) -> dict[str, str] | None:
+        """sha256 of the pinned files when the folder holds exactly them, all matching; else ``None``."""
+        if self._model_problem(mdir, artifact) is not None:
+            return None
+        return dict(artifact.verify_sha256)
+
+    def _remove_unpinned(self, ctx: _Ctx, mdir: Path, artifact: ModelArtifact) -> None:
+        """Delete files an earlier download left that are not pinned (before downloading again)."""
+        for rel in self._model_files(mdir):
+            if rel not in artifact.verify_sha256:
+                self._log(ctx, f"{artifact.name}: removing the unpinned file {rel}")
+                (mdir / rel).unlink(missing_ok=True)
 
     def _step_models(self, ctx: _Ctx) -> None:
         if ctx.spec.model_download == "mineru":
@@ -867,8 +906,15 @@ class ComponentManager:
         last: ComponentError | None = None
         for source in self._model_sources(ctx, artifact):
             ref = getattr(artifact, source)
+            self._remove_unpinned(ctx, mdir, artifact)
             spec_json = json.dumps(
-                {"name": artifact.name, "source": source, "repo": ref.repo, "revision": ref.revision}
+                {
+                    "name": artifact.name,
+                    "source": source,
+                    "repo": ref.repo,
+                    "revision": ref.revision,
+                    "files": sorted(artifact.verify_sha256),
+                }
             )
             try:
                 self._run(ctx, self.runner_argv(ctx.spec, "download", "--spec", spec_json))
@@ -878,41 +924,27 @@ class ComponentManager:
                 self._log(ctx, f"{artifact.name}: download from {source} failed ({exc.message})")
                 last = exc
                 continue
-            hashes = self._verify_model(mdir, artifact)
-            if hashes is None:
-                bad = self._first_mismatch(mdir, artifact)
+            bad = self._model_problem(mdir, artifact)
+            if bad is not None:
+                what = "is not a pinned file" if bad[2] == "unexpected" else "does not match its pinned sha256"
                 last = ModelHashMismatch(
-                    f"{artifact.name}: {bad[0]} does not match its pinned sha256",
+                    f"{artifact.name}: {bad[0]} {what}",
                     details={"component": ctx.spec.id, "file": bad[0], "expected": bad[1], "got": bad[2]},
                 )
                 self._log(ctx, f"{artifact.name}: {last.message} (from {source})")
                 continue
+            hashes = dict(artifact.verify_sha256)
             marker.write_text(json.dumps({"source": source, "revision": ref.revision}), encoding="utf-8")
             return self._installed_model(artifact, mdir, source, ref.revision, hashes)
         assert last is not None
         raise last
 
-    def _first_mismatch(self, mdir: Path, artifact: ModelArtifact) -> tuple[str, str, str]:
-        for rel, expected in artifact.verify_sha256.items():
-            path = mdir / rel
-            got = _sha256(path) if path.is_file() else "missing"
-            if got != expected:
-                return rel, expected, got
-        return "?", "?", "?"  # pragma: no cover - only called after a mismatch
-
     def _installed_model(
         self, artifact: ModelArtifact, mdir: Path, source: str, revision: str | None, hashes: dict[str, str]
     ) -> InstalledModel:
         files: dict[str, ModelFile] = {}
-        for path in sorted(mdir.rglob("*")):
-            if (
-                not path.is_file()
-                or ".cache" in path.relative_to(mdir).parts
-                or path.name == _MODEL_SOURCE_FILE
-            ):
-                continue
-            rel = path.relative_to(mdir).as_posix()
-            files[rel] = ModelFile(size=path.stat().st_size, sha256=hashes.get(rel))
+        for rel in self._model_files(mdir):
+            files[rel] = ModelFile(size=(mdir / rel).stat().st_size, sha256=hashes.get(rel))
         return InstalledModel(name=artifact.name, source=source, revision=revision, files=files)  # type: ignore[arg-type]
 
     def _mineru_models(self, ctx: _Ctx) -> None:
@@ -1014,13 +1046,30 @@ class ComponentManager:
 
     # --- remove / check -----------------------------------------------------------------------------
     def remove(self, component_id: str) -> None:
-        """Delete ``component_id`` (idempotent; refused while it is being installed)."""
+        """Delete ``component_id`` (idempotent). Refused (:class:`InstallRunning`) while it is being installed
+        — by this process or by another Orange process on the same home: the component's install lock is
+        held for the whole removal, so no installation can start meanwhile either."""
         spec = self.spec(component_id)
         with self._lock:
             if self._active is not None and self._active.id == spec.id:
                 raise InstallRunning(
                     f"{spec.id} is being installed", details={"component": spec.id, "running": spec.id}
                 )
+        ensure_private_dir(self.root)
+        file_lock = FileLock(str(self.root / f".{spec.id}.lock"))
+        try:
+            file_lock.acquire(timeout=0)
+        except Timeout as exc:
+            raise InstallRunning(
+                f"{spec.id} is being installed by another Orange process",
+                details={"component": spec.id, "running": spec.id},
+            ) from exc
+        try:
+            self._remove_locked(spec)
+        finally:
+            file_lock.release()
+
+    def _remove_locked(self, spec: ComponentSpec) -> None:
         for hook in self._stop_hooks.get(spec.id, []):
             hook()
         self.pool.stop(self._pool_key(spec.id))

@@ -121,9 +121,9 @@ Orange 有些部分体积大、只对一部分用户有用，所以不随安装�
 | 组件 | 用途 | 下载量（约） |
 |---|---|---|
 | `qwen3-embedding` | 本地嵌入模型（Qwen3-Embedding-0.6B），供 `embedder` 角色使用：在本机计算文本向量 | 2.3 GB |
-| `qwen3-reranker` | 本地重排模型（Qwen3-Reranker-0.6B） | 2.3 GB |
+| `qwen3-reranker` | 本地重排模型（Qwen3-Reranker-0.6B），供 `reranker` 角色使用 | 2.3 GB |
 | `mineru` | MinerU：带版面分析的 PDF 解析器（阅读顺序、公式、表格、扫描页），供知识库使用 | 2.1 GB |
-| `grobid` | Docker 中的 GROBID：读出 PDF 的标题、作者和参考文献 | 0.5 GB |
+| `grobid` | Docker 中的 GROBID：为本身没有标题的知识库 PDF 提供标题（作者和参考文献暂未使用） | 0.5 GB |
 | `texlive` | TeX Live 的 Docker 镜像：本机没有安装 TeX 时用来编译论文 | 2.6 GB |
 
 ```sh
@@ -141,24 +141,28 @@ orange component remove mineru
 需要了解的几点：
 
 - **哪些内容会联网。** 只有安装时会下载，来源就是安装前列出的那些（PyPI 或你的 PyPI 镜像、Hugging Face / ModelScope
-  或 1.1 节里设置的镜像、Docker Hub）。每个软件包都要和 Orange 锁定的哈希值一致，Qwen 模型的每个文件也要和锁定的
-  SHA-256 一致。装好之后组件**离线运行**：它们的进程拿不到代理设置和任何 API 密钥；系统支持时（macOS、大多数 Linux）
-  还会在禁止联网的沙箱里运行；它们的遥测全部关闭。GROBID 在本机运行，它的联网查询（Crossref）是关闭的。
+  或 1.1 节里设置的镜像、Docker Hub）。每个软件包都要和 Orange 锁定的哈希值一致。Qwen 模型只下载锁定清单里的文件，
+  每个文件都要和锁定的 SHA-256 一致（有文件被改动或多出文件，安装就会停止），所以镜像无法替换它们。装好之后本地模型和
+  MinerU **离线运行**：它们的进程拿不到代理设置和任何 API 密钥；系统支持时（macOS、大多数 Linux）还会在禁止联网的沙箱里
+  运行；它们的遥测全部关闭。GROBID 在本机的 Docker 中运行，只有本机能访问它，它的联网查询（Crossref）是关闭的；但 Docker
+  不会切断容器本身的网络。编译论文时，TeX Live 镜像在没有任何网络的容器中运行。
 - **装在哪里。** 每个组件在 `~/.orange/runtime/components/<id>/` 下有自己的文件夹，里面是它自己的 Python 环境、模型、
   缓存和日志（`logs/install.log`）。移除组件会把这些全部删掉。Docker 组件（`grobid`、`texlive`）则是 Docker 镜像，
   需要 Docker Desktop 或 Docker Engine 在运行。
 - **支持的平台。** 本地模型和 MinerU 支持 macOS（Apple 芯片）和 Linux（x86_64）。Linux 上的下载量更大（torch 的 CUDA 库）。
-  设置 `[components] device = "cpu"` 可以不用 GPU。
+  设置 `[components] device = "cpu"` 可以让它们（包括 MinerU）都不用 GPU，例如 MinerU 用完显存时。
 - **MinerU 的许可。** MinerU 采用“MinerU Open Source License”（Apache-2.0 加上附加条款）。请先阅读条款
   （`orange component status mineru` 里有链接），再用 `--accept-license` 表示同意，或者回答 `install` 提出的问题。
 - **装好之后有什么变化：**
   - `mineru`：知识库改用 MinerU 读取 PDF，不再用内置读取器。下次更新索引时会重新读取已有的 PDF，PDF 多时需要一段时间
-    （在 Apple M4 上每页约 1.6 秒）。MinerU 读不了的文件会自动改用内置读取器。想继续用内置读取器：
+    （在 Apple M4 上每页约 1.6 秒）。MinerU 读不了的文件会自动改用内置读取器，并且只有在文件改动或重新安装 MinerU 之后
+    才会再用 MinerU 试一次。如果是 MinerU 本身出了问题（无法启动，或者连续几个文件都崩溃），Orange 会暂时改用内置读取器，
+    大约十分钟后再试 MinerU；MinerU 已经读过的 PDF 保留 MinerU 的文本（重新安装 MinerU 期间也是如此）。想继续用内置读取器：
     `orange config set --app components.pdf_parser pypdf`。
-  - `grobid`：此后知识库读取的 PDF（新增或改动的文件）如果本身没有标题信息，会使用 GROBID 读出的标题。
-    `components.pdf_metadata off` 可以关掉。
+  - `grobid`：此后知识库读取的 PDF（新增或改动的文件）如果本身没有可用的标题（没有标题，或者只是“Microsoft Word -
+    draft.docx”这类占位文字），会使用 GROBID 读出的标题。`components.pdf_metadata off` 可以关掉。
   - `qwen3-embedding` / `qwen3-reranker`：`orange model list` 里会出现 `local:qwen3-embedding-0.6b` 和
-    `local:qwen3-reranker-0.6b`，可以指定给 `embedder` 和 `reranker` 角色（见 4.2）。
+    `local:qwen3-reranker-0.6b`，可以指定给 `embedder` 和 `reranker` 角色（见 4.2）。这个版本的知识库还没有用到这两个角色。
   - `texlive`：编译论文时可以使用 Docker 中的 TeX Live（见 15.1）。
 - `orange doctor` 有一行 **可选组件**：列出已安装的组件，以及需要处理的组件（安装失败，或者已安装的版本和 Orange
   现在要安装的不一样：重新安装即可更新）。
@@ -314,7 +318,8 @@ orange model set --app venue_assessor      dashscope:qwen-max
 `embedder` 和 `reranker` 两个角色也可以在本机运行：先安装对应的可选组件（见 1.2），再运行
 `orange model set --app embedder local:qwen3-embedding-0.6b` 和 `orange model set --app reranker local:qwen3-reranker-0.6b`。
 `orange model list --provider local` 会显示它们是否已安装。这个版本的知识库还没有用到这两个角色（目前按关键词检索）；
-用上之后，更换嵌入模型会重建知识库索引。
+用上之后，更换嵌入模型会重建知识库索引。提供方 id `local` 专门留给这些模型：如果你以前把自己的提供方（例如 Ollama 服务）
+添加成了 `local`，`orange doctor` 会提醒你；请换一个 id 重新添加，并把路由改到新的 id。
 
 ### 4.3 评审团
 
@@ -626,7 +631,7 @@ orange skill list                       # 按层级列出：内置、用户、�
 内容，请在 PDF 里阅读。
 
 安装可选组件 **MinerU** 之后（见 1.2），知识库改用版面分析读取 PDF：阅读顺序、LaTeX 形式的公式、表格和扫描页。
-安装 **GROBID** 之后，PDF 本身没有标题信息时，知识库会使用 GROBID 读出的标题。
+安装 **GROBID** 之后，PDF 本身没有可用的标题时，知识库会使用 GROBID 读出的标题。
 
 ### 13.1 用自己的论文比较 PDF 解析器
 

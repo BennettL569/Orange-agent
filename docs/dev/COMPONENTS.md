@@ -6,9 +6,9 @@ some users need are **optional components**. Nothing about them is downloaded un
 | id | provides | what it is | how it runs | licence |
 |---|---|---|---|---|
 | `qwen3-embedding` | `embedder` | Qwen3-Embedding-0.6B through sentence-transformers 6.3.0 / torch 2.15.0 | its own uv environment, a long-lived worker process | Apache-2.0 (code and weights) |
-| `qwen3-reranker` | `reranker` | Qwen3-Reranker-0.6B (a cross-encoder) through the same stack | as above | Apache-2.0 |
+| `qwen3-reranker` | `reranker` | Qwen3-Reranker-0.6B (a causal LM scored by its "yes" / "no" logits) through sentence-transformers' `CrossEncoder` | as above | Apache-2.0 |
 | `mineru` | `pdf_parser` | MinerU 4.2.3, the tier-1 PDF parser (pipeline backend, models of the `basic` tier) | its own uv environment, a worker process | `LicenseRef-MinerU-Open-Source-License`: needs explicit acceptance |
-| `grobid` | `pdf_metadata` | GROBID 0.9.1 (CRF image, amd64 + arm64), title / authors / DOI / references of PDFs | a Docker container on the loopback interface | Apache-2.0 |
+| `grobid` | `pdf_metadata` | GROBID 0.9.1 (CRF image, amd64 + arm64): titles of knowledge-base PDFs (the client also parses authors, DOI and references; nothing uses them yet) | a Docker container on the loopback interface | Apache-2.0 |
 | `texlive` | `tex` | the TeX Live image the safe paper build uses when no TeX is installed (`docs/dev/WRITING.md`) | the existing Docker engine of `orange_core.papers.engine` | TeX Live's free licences |
 
 The code is in `orange_core.components` (framework-free, part of orange-core); the REST routes in
@@ -23,15 +23,30 @@ reranker factories in `orange_runtime.embeddings`.
   --generate-hashes --exclude-newer <cutoff>` over the component's requirements). It is installed with
   `uv pip sync --require-hashes`, so a mirror cannot substitute a package. The cutoff is the workspace's
   `[tool.uv] exclude-newer` (`EXCLUDE_NEWER`; a test keeps it ≤ the root one), and installs also set
-  `UV_EXCLUDE_NEWER`. `scripts/lock_components.py` writes the locks; `--check` (CI-safe, no network)
-  verifies that every lock still matches its definition (header with requirements, cutoff, sha256).
-  Locks resolve for `darwin-arm64` and `linux-x86_64`, the two platforms the uv components support.
-* **Model files:** a Hugging Face revision and a ModelScope revision per model (the same bytes, checked on
-  2026-12-04), and the SHA-256 of every file Orange loads. The runner's `download` mode fetches the
-  revision; Orange then hashes the files itself, and a mismatch fails the install
-  (`components.model_hash_mismatch`) before anything is used. MinerU downloads its own models
-  (`mineru-kit models download --tier basic`); Orange records their sizes and SHA-256 in
-  `component.json` but cannot pin them in advance (see §7).
+  `UV_EXCLUDE_NEWER`. `scripts/lock_components.py` writes the locks. Each starts with a header that
+  records the component id, the top-level pins, the Python version, the cutoff and the SHA-256 of the
+  rest of the file (`locks.render_lock`). `--check` (CI-safe, no network) verifies that the header
+  matches the definition (id, pins, Python, cutoff), that the body still has the recorded SHA-256 (a
+  hand edit, such as a deleted transitive entry, fails), that every entry carries a `--hash`, and that
+  every top-level pin is locked at its version. It cannot re-resolve the dependency tree offline: after
+  changing a definition, run the script without `--check` (network). `--rehead` rewrites only the
+  headers (it refuses a lock resolved for other top-level pins). Locks resolve for `darwin-arm64` and
+  `linux-x86_64`, the two platforms the uv components support.
+* **Model files:** a Hugging Face revision and a ModelScope revision per Qwen model, and the SHA-256 of
+  **every** file of the snapshot the loaders read (weights, `config.json`, `modules.json`,
+  `config_sentence_transformers.json` with the prompts, `1_Pooling/config.json` / `1_LogitScore/config.json`,
+  `sentence_bert_config.json`, the tokenizer files, `chat_template.jinja`, `generation_config.json`).
+  Checked on 2026-12-04: the Hugging Face blobs at the pinned revision (their git blob ids match) and
+  ModelScope's file list at its revision have the same bytes; only `README.md`, `.gitattributes` and
+  ModelScope's own `configuration.json` differ, and they are neither downloaded nor loaded. The runner's
+  `download` mode fetches only the pinned files (`allow_patterns`); Orange then checks that the model
+  folder holds exactly those files with their SHA-256 (hidden download bookkeeping such as
+  huggingface_hub's `.cache/` or ModelScope's `.msc` / `.mdl` / `.mv` aside). A changed, missing or
+  extra file fails the install (`components.model_hash_mismatch`, `got` = the hash, `missing` or
+  `unexpected`) before anything is used, so a mirror cannot change a pooling setting, a prompt or a chat
+  template either. Unpinned files an earlier download left are removed before the next download. MinerU
+  downloads its own models (`mineru-kit models download --tier basic`); Orange records their sizes and
+  SHA-256 in `component.json` but cannot pin them in advance (see §8).
 * **Docker images:** GROBID by digest (`grobid/grobid:0.9.1-crf@sha256:…`); TeX Live by tag
   (`texlive/texlive:TL2025-historic`, a frozen historic release), overridable with
   `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper build does (a test keeps the two equal).
@@ -73,7 +88,10 @@ otherwise), each step an argv list (no shell):
 
 Cancel (`POST …/cancel`, Ctrl-C in `orange component install`) kills the running step's process group.
 Model files that a failed or repeated install finds intact are kept, so a retry does not download them
-again. `remove` deletes the folder (Docker: `docker image rm`); it refuses while an install runs.
+again. `remove` deletes the folder (Docker: `docker image rm`). It refuses (`components.install_running`,
+409) while the component is being installed by this or another Orange process on the same home: it takes
+the component's install lock (`runtime/components/.<id>.lock`, the one `install` holds) and keeps it for
+the whole removal, so no installation can start meanwhile either.
 
 ## 3. Privacy and isolation
 
@@ -119,9 +137,24 @@ Its models are listed by `GET /models` (and `orange model list`) with `installed
 | model | type | dimensions |
 |---|---|---|
 | `local:qwen3-embedding-0.6b` | embedding | 1024; `dimensions=n` truncates (Matryoshka, n ≥ 32, re-normalised) and the embedder's `model_id` becomes `local:qwen3-embedding-0.6b@<n>` |
-| `local:qwen3-reranker-0.6b` | reranking | scores are sigmoid(logit) of the cross-encoder |
+| `local:qwen3-reranker-0.6b` | reranking | P("yes"): the sigmoid of the log-odds of "yes" against "no" |
 
-`provider_locality("local")` is `this_machine`, so `[privacy] local_models_only` accepts them. The role
+Qwen3-Reranker-0.6B is published as a causal LM that answers "yes" or "no" to an instruction template.
+Its pinned revision carries sentence-transformers' own configuration for that: `modules.json` with a
+`LogitScore` module (`true_token_id` "yes", `false_token_id` "no": the score is the log-odds), the
+default "query" instruction in `config_sentence_transformers.json`, and `chat_template.jinja`.
+sentence-transformers 6.3.0 (`sentence_transformers.cross_encoder.modules.logit_score`, checked in its
+wheel) loads it natively with `CrossEncoder`, so no head is initialised at random; the runner applies a
+sigmoid, which gives P("yes") of the model card's two-way softmax. The install self-test still checks that
+a relevant document is ranked above an irrelevant one.
+
+`provider_locality("local")` is `this_machine`, so `[privacy] local_models_only` accepts them.
+
+**Migration.** Before this version `local` was an ordinary provider id. A settings file that still has
+`[providers.local]` loads, but that provider's catalog models are no longer listed and `local:…` routes
+mean Orange's own models. `orange doctor` shows a `reserved_provider` warning
+(`doctor.reserved_provider_local`, with the provider's kind and base URL) and the server logs it at start:
+add the provider again under another id, move the routes, remove `[providers.local]`. The role
 wiring (another work package; today the server's `KnowledgeBase` is still built without an embedder)
 calls the factories in `orange_runtime.embeddings`:
 
@@ -151,20 +184,41 @@ its dimensions) changes the index's `embedder_model_id`, which makes the KB inde
 `orange_core.components.pdf`:
 
 * `tier1_pdf_parser(config, manager)` returns a `MinerUParser` when `[components] pdf_parser = "auto"`
-  and `mineru` is installed, else `None`. `pdf_parser = "pypdf"` keeps the built-in reader.
+  and `mineru` is installed; while `mineru` is being installed (by this or another Orange process:
+  `ComponentManager.is_installing`) an always-unavailable stand-in, so an update does not send every
+  PDF back to the built-in reader and then through MinerU again; else `None`. `pdf_parser = "pypdf"`
+  keeps the built-in reader.
 * `orange_core.components.grobid.pdf_metadata_source(config, manager)` returns the GROBID service when
   `[components] pdf_metadata = "auto"`, `grobid` is installed and Docker runs.
 * `orange_core.kb.ingest.read_pdf(path, tier1=, metadata=)` reads with tier 1 and falls back to the
-  built-in reader when tier 1 fails (the failure is logged and recorded, never raised). Title
-  precedence: the PDF's own metadata title, then GROBID's title, then the first Markdown heading of the
-  tier-1 text, then the built-in heuristics. `read_pdf_best(path)` resolves both itself; it is the entry
-  point for other callers (for example parsing reference PDFs).
+  built-in reader when tier 1 fails (logged, never raised). Title precedence: the PDF's own metadata
+  title when it is usable (`usable_pdf_title`: not empty and not a placeholder a program wrote, such as
+  `Microsoft Word - draft.docx`, a file name like `main.tex` or `untitled`), else GROBID's title (GROBID is
+  only asked then), else the placeholder metadata title, the tier-1 parser's title or the first Markdown
+  heading of the tier-1 text, then the built-in heuristics (first line, file name). `read_pdf_best(path)`
+  resolves both itself; it is the entry point for other callers (for example parsing reference PDFs;
+  no such pipeline calls it yet).
+* **A file tier 1 cannot read vs. tier 1 itself failing** (`orange_core.components.pdf`). An `ok: false`
+  answer about the file, a crash or a timeout while parsing it, or no text is the file's failure: the
+  index records `pdf_tier1_failed` = the parser's `attempt_id` (`mineru-4.2.3@<installed_at>`), and the
+  file is not retried until it changes or MinerU is installed again. Everything else is MinerU's own
+  failure (`Tier1Unavailable`): the worker cannot start, exits or times out while loading its models
+  (worker errors carry `details.phase = "start"`), the component is not installed (removed or being
+  reinstalled during the sync), a protocol error, an unexpected exception, or crashes / timeouts on
+  `CRASH_LIMIT` (3) files in a row. Then nothing is recorded against the file, it is read with the
+  built-in reader, and a circuit breaker keeps tier 1 off in this process for `RETRY_AFTER_S` (600 s;
+  `parse` fails at once and no worker is started), keyed by the Orange home and the installation, so a
+  reinstall closes it. A worker that cannot start is therefore started once per sync at most, not once
+  per PDF.
 * `LanceRetriever(…, pdf_tier1="auto", pdf_metadata="auto")` resolves them at every `sync`. The index
   records per PDF which reader produced its text (`pdf_text`: `mineru-4.2.3` or the built-in version)
   and `pdf_tier1_failed`. An unchanged PDF is read again when (a) tier 1 is wanted and has not already
-  failed on it, (b) the built-in reader is wanted and tier 1 had read it, or (c) an older built-in
-  version would read it differently. A file tier 1 cannot read is not retried until it changes or the
-  tier-1 version changes.
+  failed on it with this installation, (b) the built-in reader is wanted (`pdf_parser = "pypdf"`, MinerU
+  not installed) and tier 1 had read it, or (c) an older built-in version would read it differently.
+  While tier 1 is wanted but its breaker is open, neither (a) nor (b) applies: PDFs MinerU read keep their
+  MinerU text, and new or changed PDFs get the built-in reader's text without a failure mark, so the next
+  sync after the breaker closes reads them with MinerU. If the breaker opens during a sync, the PDFs that
+  were queued only to be read by tier 1 keep their entry.
 
 The server's KB construction is unchanged: the default `"auto"` picks the components up by itself.
 
@@ -176,7 +230,7 @@ The server's KB construction is unchanged: the default `"auto"` picks the compon
 |---|---|---|
 | `pdf_parser` | `auto` | `auto` (MinerU when installed) / `pypdf` (always the built-in reader) |
 | `pdf_metadata` | `auto` | `auto` (GROBID when installed and Docker runs) / `off` |
-| `device` | `auto` | `auto` (CUDA, then Apple MPS, then CPU) / `cpu` |
+| `device` | `auto` | `auto` (CUDA, then Apple MPS, then CPU) / `cpu`: the Qwen models get it from the runner's `--device`; MinerU, which chooses its device itself, gets `MINERU_DEVICE_MODE=cpu`, `MINERU_TABLE_DEVICE=cpu` and `MINERU_LLAMA_CPP_BACKEND=cpu` (`components.env.CPU_ONLY_ENV`; the variables MinerU 4.2.3's `mineru.model.runtime` reads) |
 | `worker_idle_s` | `300` | 30 to 86400: idle seconds before a worker or the GROBID container stops |
 
 REST (all under `/api`, bearer or cookie, `X-Orange-Client` on mutations): `GET /components`,
@@ -225,6 +279,18 @@ the licence files inside the wheels.
 
 ## 8. Known limitations
 
+* **The knowledge base does not use the local embedder or reranker yet.** `local:qwen3-embedding-0.6b`
+  and `local:qwen3-reranker-0.6b` can be routed to the `embedder` / `reranker` roles, and
+  `orange_runtime.embeddings` builds them, but the server's knowledge base is still built without an
+  embedder and does not rerank: the role wiring is a later work package. The component descriptions and
+  install hints say so.
+* **GROBID: titles only.** Only the header title is used (for PDFs without a usable title of their own).
+  `GrobidService.references()` and the parsed authors / DOI have no caller yet, and `read_pdf_best`, the
+  entry point for reference PDFs, has no caller either.
+* **A file that crashed MinerU stays marked.** A crash or timeout on one file marks that file (it is not
+  retried until it changes or MinerU is reinstalled). When MinerU crashes on every file (a GPU / MPS
+  problem), the first `CRASH_LIMIT - 1` files of that sync are marked before the breaker blames MinerU;
+  reinstalling MinerU or rebuilding the index gives them another chance.
 * **First index update after installing MinerU is slow.** The KB syncs lazily (on refresh or search),
   so the first sync after `orange component install mineru` reads every PDF again through MinerU, in the
   request that triggered it (1.6 s per page on an Apple M4 with MPS in `PDF-PARSER-BENCH.md`; slower on
@@ -238,7 +304,9 @@ the licence files inside the wheels.
   shows (the disk-space check still applies).
 * **GROBID container network.** Docker's default bridge network gives the container outbound network
   access (a published port needs it). Consolidation is off, so GROBID itself sends nothing; the
-  remaining trust is in the pinned image.
+  remaining trust is in the pinned image. `orange component install grobid` says so (its privacy note
+  differs from the uv components', which run in a no-network sandbox where the OS has one; the TeX Live
+  image runs with `--network none` in paper builds).
 * **Not executed in tests:** the real backends (sentence-transformers, MinerU, the GROBID image) were
   never run by the test suite; tests use the runner's fake backend and a fake command runner. The pins,
   hashes and revisions were checked against the registries on 2026-12-04.

@@ -249,8 +249,10 @@ a user name or password is used for the run, printed as `https://***@…` and ne
 `MODELSCOPE_ENDPOINT` (plus `MODELSCOPE_DOMAIN` for older ModelScope SDKs) and `MINERU_MODEL_SOURCE`
 for the subprocess of an optional component: every install step of `orange component install` runs
 with them (`docs/dev/COMPONENTS.md` §3). Unlike Orange's own install, component packages **are**
-hash-checked (`uv pip sync --require-hashes` against `content/components/locks/<id>.txt`) and model
-files are checked against pinned SHA-256s, so a mirror cannot substitute them. The cn preset adds
+hash-checked (`uv pip sync --require-hashes` against `content/components/locks/<id>.txt`), and only the
+pinned files of the Qwen models are downloaded, each checked against its pinned SHA-256 (an extra file
+fails too), so a mirror cannot substitute them. MinerU's own models (`mineru-kit models download`) are
+hashed into `component.json` at install but not pinned in advance (`docs/dev/COMPONENTS.md` §8). The cn preset adds
 `https://hf-mirror.com` (a community mirror) and `https://modelscope.cn` with
 `model_source = "modelscope"`. Removing `~/.orange/runtime/` at uninstall removes the installed
 components too; the GROBID / TeX Live Docker images stay until `orange component remove <id>` (run it

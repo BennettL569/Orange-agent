@@ -256,6 +256,25 @@ def test_install_no_follow_and_already_installed(server: FakeServer) -> None:
     assert again.exit_code == 0 and t("cli.component.already_installed", "en", id="texlive") in again.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+@pytest.mark.parametrize(
+    ("cid", "note"),
+    [
+        ("qwen3-embedding", "cli.component.privacy_note"),
+        ("grobid", "cli.component.privacy_note_grobid"),  # Docker does not cut its network: say so
+        ("texlive", "cli.component.privacy_note_texlive"),
+    ],
+)
+def test_install_plan_states_what_runs_offline(server: FakeServer, lang: str, cid: str, note: str) -> None:
+    server.json("GET", f"/components/{cid}", view(cid))
+    server.json("POST", f"/components/{cid}/install", view(cid, "installing"), status=202)
+    result = run_cli(["component", "install", cid, "--yes", "--no-follow", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert t(note, lang) in result.output
+    others = {"cli.component.privacy_note", "cli.component.privacy_note_grobid", "cli.component.privacy_note_texlive"}
+    assert not [k for k in others - {note} if t(k, lang) in result.output]
+
+
 def test_ctrl_c_cancels_on_the_server(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
     server.json(
         "GET",

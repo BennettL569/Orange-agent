@@ -98,6 +98,7 @@ def test_uv_install_runs_the_pinned_steps(manager: ComponentManager, runner: Fak
         "source": "huggingface",
         "repo": "Qwen/Qwen3-Embedding-0.6B",
         "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+        "files": sorted(spec.models[0].verify_sha256),  # only the pinned files are fetched
     }
     record = _record(manager, "qwen3-embedding")
     assert record["schema_version"] == 1 and record["id"] == "qwen3-embedding"
@@ -110,7 +111,8 @@ def test_uv_install_runs_the_pinned_steps(manager: ComponentManager, runner: Fak
         model["source"] == "huggingface" and model["revision"] == "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
     )
     assert model["files"]["model.safetensors"]["sha256"] == spec.models[0].verify_sha256["model.safetensors"]
-    assert "config.json" in model["files"]
+    assert "config.json" in model["files"] and "1_Pooling/config.json" in model["files"]
+    assert not [f for f in model["files"] if f.startswith(".")]  # download bookkeeping is not recorded
     assert not manager.state_path("qwen3-embedding").exists()
     log = manager.log_path("qwen3-embedding").read_text(encoding="utf-8")
     assert "step 1/6: prepare" in log and "installed" in log
@@ -206,6 +208,29 @@ def test_model_hash_mismatch_fails_without_a_record(manager: ComponentManager, r
     ] * 2  # HF, then ModelScope
 
 
+def test_a_modified_config_file_fails_the_install(manager: ComponentManager, runner: FakeRunner) -> None:
+    # a mirror serving another pooling setting: the self-test would still pass, the pins do not
+    runner.model_files["Qwen3-Embedding-0.6B"]["1_Pooling/config.json"] = b'{"pooling_mode_mean_tokens": true}'
+    view = manager.install("qwen3-embedding", background=False)
+    assert view.state == "failed" and view.error is not None
+    assert view.error.code == "components.model_hash_mismatch"
+    assert view.error.details["file"] == "1_Pooling/config.json"
+    assert not manager.record_path("qwen3-embedding").exists()
+
+
+def test_an_unpinned_file_fails_the_install(manager: ComponentManager, runner: FakeRunner) -> None:
+    runner.model_files["Qwen3-Embedding-0.6B"]["added_tokens.json"] = b'{"<x>": 1}'
+    view = manager.install("qwen3-embedding", background=False)
+    assert view.state == "failed" and view.error is not None
+    assert view.error.code == "components.model_hash_mismatch"
+    assert view.error.details["file"] == "added_tokens.json" and view.error.details["got"] == "unexpected"
+    # a later download that brings only the pinned files succeeds: the stale extra file is removed first
+    del runner.model_files["Qwen3-Embedding-0.6B"]["added_tokens.json"]
+    assert manager.install("qwen3-embedding", background=False).state == "installed"
+    mdir = manager.component_dir("qwen3-embedding") / "models" / "Qwen3-Embedding-0.6B"
+    assert not (mdir / "added_tokens.json").exists()
+
+
 def test_models_are_kept_across_a_reinstall(manager: ComponentManager, runner: FakeRunner) -> None:
     assert manager.install("qwen3-embedding", background=False).state == "installed"
     runner.calls.clear()
@@ -249,7 +274,7 @@ def test_install_log_is_redacted(manager: ComponentManager, runner: FakeRunner, 
         [
             "/bin/sh",
             "-c",
-            "echo 'proxy https://user:sk-abcdefghijklmnopqrstuvwx@proxy.example'; "
+            "echo 'proxy https://user:hunter2@proxy.example:3128'; "
             "printf 'progress 10%%\\rprogress 100%%\\r\\n'; echo done",
         ],
         env={"PATH": "/usr/bin:/bin"},
@@ -258,7 +283,7 @@ def test_install_log_is_redacted(manager: ComponentManager, runner: FakeRunner, 
     )
     text = log.read_text(encoding="utf-8")
     assert code == 0
-    assert "sk-abcdefghijklmnopqrstuvwx" not in text
+    assert "hunter2" not in text and "https://[REDACTED]@proxy.example:3128" in text
     assert "progress 100%" in text and "progress 10%" not in text
     assert text.rstrip().endswith("done")
 
@@ -400,6 +425,49 @@ def test_remove_is_idempotent(manager: ComponentManager) -> None:
     manager.remove("qwen3-embedding")
 
 
+def test_remove_is_refused_while_another_process_installs(
+    orange_home: Path, runner: FakeRunner, defs: dict[str, Any]
+) -> None:
+    """Two managers on one home stand for two Orange processes (a second server)."""
+    installer = fake_manager(orange_home, runner=runner, definitions=defs)
+    other = fake_manager(orange_home, runner=FakeRunner(), definitions=defs)
+    runner.block = "uv-sync"
+    installer.install("qwen3-embedding")
+    try:
+        assert runner.started.wait(10)
+        assert other.status("qwen3-embedding").state == "installing"
+        with pytest.raises(InstallRunning):
+            other.install("qwen3-embedding")
+        with pytest.raises(InstallRunning) as exc:
+            other.remove("qwen3-embedding")
+        assert exc.value.details == {"component": "qwen3-embedding", "running": "qwen3-embedding"}
+        cdir = other.component_dir("qwen3-embedding")
+        assert (cdir / "logs" / "install.log").is_file() and other.state_path("qwen3-embedding").is_file()
+    finally:
+        installer.cancel("qwen3-embedding")
+    # the installation has ended: removing works and takes everything
+    other.remove("qwen3-embedding")
+    assert not other.component_dir("qwen3-embedding").exists()
+    assert installer.status("qwen3-embedding").state == "not_installed"
+
+
+def test_no_install_starts_while_a_removal_holds_the_lock(
+    manager: ComponentManager, runner: FakeRunner, orange_home: Path, defs: dict[str, Any]
+) -> None:
+    write_install_record(manager, "qwen3-embedding")
+    other = fake_manager(orange_home, runner=FakeRunner(), definitions=defs)
+    seen: list[str] = []
+
+    def hook() -> None:  # runs inside remove(), while the lock is held
+        with pytest.raises(InstallRunning):
+            other.install("qwen3-embedding")
+        seen.append("refused")
+
+    manager.add_stop_hook("qwen3-embedding", hook)
+    manager.remove("qwen3-embedding")
+    assert seen == ["refused"] and not manager.component_dir("qwen3-embedding").exists()
+
+
 # --- docker components ------------------------------------------------------------------------------
 def test_docker_install_pulls_the_pinned_image(manager: ComponentManager, runner: FakeRunner) -> None:
     view = manager.install("grobid", background=False)
@@ -480,3 +548,12 @@ def test_device_setting_reaches_the_worker(orange_home: Path) -> None:
     argv = mgr.runner_argv(spec, "serve")
     assert argv[argv.index("--device") + 1] == "cpu"
     assert mgr.runtime_env(spec)["ORANGE_COMPONENT_DEVICE"] == "cpu"
+    # MinerU does not read Orange's switch: it gets its own (MINERU_DEVICE_MODE & co.)
+    mineru = mgr.spec("mineru")
+    env = mgr.runtime_env(mineru)
+    assert env["MINERU_DEVICE_MODE"] == "cpu" and env["MINERU_TABLE_DEVICE"] == "cpu"
+    assert env["MINERU_LLAMA_CPP_BACKEND"] == "cpu"
+    argv = mgr.runner_argv(mineru, "serve")
+    assert argv[argv.index("--device") + 1] == "cpu"
+    auto = fake_manager(orange_home)  # device = "auto": MinerU chooses itself
+    assert "MINERU_DEVICE_MODE" not in auto.runtime_env(mineru)

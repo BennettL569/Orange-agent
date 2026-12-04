@@ -5,8 +5,9 @@
 It uses the standard library plus the packages of the component's environment (imported lazily, inside
 the backends). Modes:
 
-* ``download --spec JSON`` (install step, network allowed): fetch one model snapshot from Hugging Face or
-  ModelScope at a fixed revision into ``<DIR>/models/<name>``; prints one JSON result line.
+* ``download --spec JSON`` (install step, network allowed): fetch the files ``spec["files"]`` of one model
+  from Hugging Face or ModelScope at a fixed revision into ``<DIR>/models/<name>`` (nothing else of the
+  repository); prints one JSON result line. Orange checks every file's SHA-256 afterwards.
 * ``selftest`` (install step and ``orange component status --check``; offline): load the model, run one
   small request, print one JSON line ``{"ok": true, …}``.
 * ``serve``: the worker. Prints ``{"type": "ready", "protocol": 1, …}`` after loading, then answers one
@@ -16,9 +17,12 @@ Before anything else the runner duplicates its stdout for the protocol and point
 stderr, so prints and progress bars of the libraries end up in the worker log, never in the protocol.
 
 Tasks: ``embed`` (sentence-transformers ``SentenceTransformer``, Qwen3-Embedding; queries get the model's
-"query" prompt), ``rerank`` (sentence-transformers ``CrossEncoder``, Qwen3-Reranker; sigmoid scores in
-0..1), ``parse`` (MinerU's parser SDK ``mineru.parser.MinerUParser``, tier ``basic``, per-page Markdown —
-never the ``mineru`` CLI, whose telemetry is on by default; ``docs/dev/PDF-PARSER-BENCH.md``).
+"query" prompt), ``rerank`` (sentence-transformers ``CrossEncoder``, Qwen3-Reranker; its pinned revision configures a
+``LogitScore`` module — the log-odds of "yes" against "no" under the model's instruction template — so the
+sigmoid of the score is P(yes), in 0..1), ``parse`` (MinerU's parser SDK ``mineru.parser.MinerUParser``, tier ``basic``, per-page Markdown —
+never the ``mineru`` CLI, whose telemetry is on by default; ``docs/dev/PDF-PARSER-BENCH.md``; with
+``--device cpu`` MinerU's ``MINERU_DEVICE_MODE`` / ``MINERU_TABLE_DEVICE`` / ``MINERU_LLAMA_CPP_BACKEND``
+are set to ``cpu`` before it is imported).
 ``--backend fake`` (tests only) needs no third-party package.
 """
 
@@ -201,7 +205,10 @@ class RealRerank:
 class RealParse:
     dimensions = None
 
-    def __init__(self) -> None:
+    def __init__(self, device: str | None = None) -> None:
+        if device == "cpu":  # MinerU picks CUDA / MPS by itself unless told (mineru.model.runtime.device)
+            for key in ("MINERU_DEVICE_MODE", "MINERU_TABLE_DEVICE", "MINERU_LLAMA_CPP_BACKEND"):
+                os.environ[key] = "cpu"
         from mineru.parser import MinerUParser
 
         self.parser = MinerUParser(tier="basic", parse_mode="auto", image_analysis=False)
@@ -244,7 +251,7 @@ def _load(args: argparse.Namespace, device: str) -> Any:
         return RealEmbed(_model_dir(args), device)
     if args.task == "rerank":
         return RealRerank(_model_dir(args), device)
-    return RealParse()
+    return RealParse(args.device)
 
 
 def _tiny_pdf(text: str) -> bytes:
@@ -275,18 +282,19 @@ def _tiny_pdf(text: str) -> bytes:
 def _download(args: argparse.Namespace, out: Any) -> int:
     spec = json.loads(args.spec)
     source, repo, revision = spec["source"], spec["repo"], spec["revision"]
+    files = [str(f) for f in spec.get("files") or []] or None  # exact paths: only the pinned files
     local_dir = str(Path(args.component_dir) / "models" / spec["name"])
     Path(local_dir).mkdir(parents=True, exist_ok=True)
     if source == "huggingface":
         from huggingface_hub import snapshot_download
 
-        path = snapshot_download(repo_id=repo, revision=revision, local_dir=local_dir)
+        path = snapshot_download(repo_id=repo, revision=revision, local_dir=local_dir, allow_patterns=files)
     elif source == "modelscope":
         try:
             from modelscope.hub.snapshot_download import snapshot_download as ms_download
         except ImportError:
             from modelscope import snapshot_download as ms_download
-        path = ms_download(repo, revision=revision, local_dir=local_dir)
+        path = ms_download(repo, revision=revision, local_dir=local_dir, allow_patterns=files)
     else:
         raise ValueError(f"unknown model source {source!r}")
     _send(out, {"ok": True, "source": source, "repo": repo, "revision": revision, "path": str(path)})

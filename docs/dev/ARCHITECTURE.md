@@ -267,7 +267,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/workspaces/{ws}/events` | SSE; `id:` = event seq; resume with `Last-Event-ID` or `?since=` |
 | POST `/workspaces/{ws}/chat` | AG-UI run (foreground orchestrator agent; approvals as interrupts) |
 | GET `/models`, GET/PUT `/models/routing` | catalog (plus Orange's own `local:` models, with `installed` and `component`); routing per scope `app|project` (`roles`, `fallbacks`, `panels`); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
-| GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent) / self-test (`docs/dev/COMPONENTS.md`) |
+| GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent; 409 `components.install_running` while this or another Orange process installs it: remove holds the component's install lock) / self-test (`docs/dev/COMPONENTS.md`) |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
 | GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
@@ -316,7 +316,8 @@ Origin must equal the server origin for browser requests; `X-Orange-Client` on m
 0600; one-time code → cookie; real-path containment for file endpoints; subprocesses get a clean
 env; keys only in keyring (or passphrase-encrypted file on headless Linux; `ORANGE_SECRET_<ID>`
 env override for CI); zero telemetry (DBOS conductor/OTLP, HF, LanceDB, Logfire all off).
-Optional components download only on an explicit install (hash-locked packages, SHA-256-checked
-models, digest-pinned GROBID image) and run offline: a clean env without keys or proxy, telemetry
-switches, and a no-network sandbox where the OS has one (macOS `sandbox-exec`, Linux `unshare -rn`);
-GROBID listens on 127.0.0.1 only with consolidation off (`docs/dev/COMPONENTS.md` §3).
+Optional components download only on an explicit install (hash-locked packages, every Qwen model file
+SHA-256-pinned, digest-pinned GROBID image; install logs are redacted, URL credentials included) and
+run offline: a clean env without keys or proxy, telemetry switches, and a no-network sandbox where the
+OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on 127.0.0.1 only with
+consolidation off, though Docker leaves its container network access (`docs/dev/COMPONENTS.md` §3, §8).

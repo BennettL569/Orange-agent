@@ -15,6 +15,7 @@ from orange_core.components.testing import FakeRunner, fake_manager
 
 WEIGHTS = b"fake weights"
 TOKENIZER = b'{"fake": "tokenizer"}'
+POOLING = b'{"pooling_mode_lasttoken": true}'
 
 
 def fake_definitions() -> dict[str, ComponentSpec]:
@@ -36,6 +37,8 @@ def fake_definitions() -> dict[str, ComponentSpec]:
                     verify_sha256={
                         "model.safetensors": hashlib.sha256(WEIGHTS).hexdigest(),
                         "tokenizer.json": hashlib.sha256(TOKENIZER).hexdigest(),
+                        "1_Pooling/config.json": hashlib.sha256(POOLING).hexdigest(),
+                        "config.json": hashlib.sha256(b"{}").hexdigest(),
                     },
                     license=m.license,
                 )
@@ -47,7 +50,13 @@ def fake_definitions() -> dict[str, ComponentSpec]:
 
 
 def model_files() -> dict[str, dict[str, bytes]]:
-    files = {"model.safetensors": WEIGHTS, "tokenizer.json": TOKENIZER, "config.json": b"{}"}
+    files = {
+        "model.safetensors": WEIGHTS,
+        "tokenizer.json": TOKENIZER,
+        "1_Pooling/config.json": POOLING,
+        "config.json": b"{}",
+        ".cache/huggingface/download/model.safetensors.metadata": b"hub bookkeeping",  # hidden: ignored
+    }
     return {"Qwen3-Embedding-0.6B": dict(files), "Qwen3-Reranker-0.6B": dict(files)}
 
 

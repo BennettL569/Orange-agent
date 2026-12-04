@@ -51,5 +51,6 @@
   "errors.config.unknown_key": "“{key}”不是 Orange 的设置项。",
   "errors.doctor.components_none": "尚未安装可选组件。",
   "errors.doctor.components_attention": "这些可选组件需要处理：{names}（安装失败，或有可用更新）。请运行“orange component status”查看。",
+  "errors.doctor.reserved_provider_local": "你的设置（{path}）里有一个 id 为“{provider}”的提供方，而这个 id 现在保留给 Orange 自己的本地模型（可选组件）：它的模型不再出现在“orange model list”里，“local:…”路由也会被当作 Orange 的本地模型。请用同样的设置（类型 {kind}，地址 {base_url}）换一个 id 重新添加，把路由改到新的 id，再删除 [providers.local]。",
   "errors.doctor.components_unreadable": "无法读取组件状态（{error}）。"
 }
