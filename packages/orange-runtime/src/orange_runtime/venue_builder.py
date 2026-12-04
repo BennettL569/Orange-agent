@@ -41,58 +41,72 @@ from orange_core.venues.builder import (
 )
 from orange_core.venues.schema import VenueProfile, VenueType
 
-__all__ = ["build_parser", "main", "run"]
+__all__ = ["build_parser", "help_locale", "main", "run"]
 
 Printer = Callable[[str], None]
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="orange-venue-builder",
-        description="Draft or refresh venue profiles for human review (plan 5.21).",
-    )
+def build_parser(locale: str = "en") -> argparse.ArgumentParser:
+    """The command line; every description and help text in ``locale`` (``venues.builder.help.*``)."""
+
+    def h(name: str) -> str:
+        return t(f"venues.builder.help.{name}", locale).replace("%", "%%")  # argparse formats help with %
+
+    parser = argparse.ArgumentParser(prog="orange-venue-builder", description=h("description"))
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--out", default="venue-drafts", help="output folder (default: ./venue-drafts)")
-        p.add_argument(
-            "--model", help="PROVIDER:MODEL for the extraction (default: the venue_assessor routing)"
-        )
-        p.add_argument("--no-llm", action="store_true", help="OpenAlex data only, no page extraction")
-        p.add_argument("--locale", help="language of the messages and the review checklist (en, zh-CN)")
-        p.add_argument("--date", help="retrieval date YYYY-MM-DD (default: today)")
-        p.add_argument("--allow-host", action="append", default=[], help="extra host a page may redirect to")
+        p.add_argument("--out", default="venue-drafts", help=h("out"))
+        p.add_argument("--model", help=h("model"))
+        p.add_argument("--no-llm", action="store_true", help=h("no_llm"))
+        p.add_argument("--locale", help=h("locale"))
+        p.add_argument("--date", help=h("date"))
+        p.add_argument("--allow-host", action="append", default=[], help=h("allow_host"))
 
-    draft = sub.add_parser("draft", help="draft a new venue profile")
-    draft.add_argument("--id", required=True, help="profile id, venue/<slug>")
-    draft.add_argument("--name", help="venue name (searched on OpenAlex when no --issn / --openalex-id)")
-    draft.add_argument("--issn", help="ISSN or e-ISSN")
-    draft.add_argument("--openalex-id", help="OpenAlex source id (S…)")
-    draft.add_argument("--type", choices=[v.value for v in VenueType], default="journal", help="venue type")
+    draft = sub.add_parser("draft", help=h("draft"), description=h("draft"))
+    draft.add_argument("--id", required=True, help=h("id"))
+    draft.add_argument("--name", help=h("name"))
+    draft.add_argument("--issn", help=h("issn"))
+    draft.add_argument("--openalex-id", help=h("openalex_id"))
+    draft.add_argument("--type", choices=[v.value for v in VenueType], default="journal", help=h("type"))
     draft.add_argument(
         "--discipline",
         choices=["cs", "engineering", "science", "general"],
         default="general",
-        help="broad field",
+        help=h("discipline"),
     )
-    draft.add_argument("--guide", help="URL of the author guide / call for papers")
-    draft.add_argument("--ai-policy", help="URL of the generative-AI policy")
-    draft.add_argument("--scope", help="URL of the aims & scope page (default: the guide)")
-    draft.add_argument("--like", help="tier profile whose Orange-authored estimates are copied (tier/…)")
+    draft.add_argument("--guide", help=h("guide"))
+    draft.add_argument("--ai-policy", help=h("ai_policy"))
+    draft.add_argument("--scope", help=h("scope"))
+    draft.add_argument("--like", help=h("like"))
     common(draft)
 
-    refresh = sub.add_parser("refresh", help="refresh existing profiles (diff + version bump)")
-    refresh.add_argument("paths", nargs="*", help="profile YAML files")
-    refresh.add_argument("--all", action="store_true", help="every specific venue profile of --root")
-    refresh.add_argument("--root", help="profile folder for --all (default: the built-in venue profiles)")
-    refresh.add_argument(
-        "--auto-only", action="store_true", help="only the auto-generated fields (topics, exemplars)"
-    )
-    refresh.add_argument(
-        "--pages", action="store_true", help="also read the profile's pages again (LLM extraction)"
-    )
+    refresh = sub.add_parser("refresh", help=h("refresh"), description=h("refresh"))
+    refresh.add_argument("paths", nargs="*", help=h("paths"))
+    refresh.add_argument("--all", action="store_true", help=h("all"))
+    refresh.add_argument("--root", help=h("root"))
+    refresh.add_argument("--auto-only", action="store_true", help=h("auto_only"))
+    refresh.add_argument("--pages", action="store_true", help=h("pages"))
     common(refresh)
     return parser
+
+
+def help_locale(argv: Sequence[str], app_config: Any = None) -> str:
+    """The language of the help texts, known before the arguments are parsed: ``--locale X`` /
+    ``--locale=X`` in ``argv``, else the app's UI language (``~/.orange/config.toml``), else English."""
+    for k, arg in enumerate(argv):
+        if arg == "--locale" and k + 1 < len(argv):
+            return normalize_locale(argv[k + 1])
+        if arg.startswith("--locale="):
+            return normalize_locale(arg.split("=", 1)[1])
+    try:
+        if app_config is None:
+            from orange_core.config import load_app_config
+
+            app_config = load_app_config()
+        return normalize_locale(app_config.locale.ui_locale)
+    except Exception:  # an unreadable config never blocks the tool
+        return "en"
 
 
 def _today(args: argparse.Namespace, today: date | None) -> date:
@@ -301,8 +315,9 @@ async def run(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point ``orange-venue-builder``."""
-    parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args_list = list(argv) if argv is not None else sys.argv[1:]
+    parser = build_parser(help_locale(args_list))
+    args = parser.parse_args(args_list)
     return asyncio.run(run(args))
 
 

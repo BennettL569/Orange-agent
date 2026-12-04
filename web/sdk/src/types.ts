@@ -531,7 +531,10 @@ export interface FineAssessment {
   target: string | null;
   /** An `assess` job starts in the background. */
   planned: boolean;
-  /** Why not: disabled | no_primary_venue | venue_not_found | up_to_date | already_running | unavailable. */
+  /**
+   * Why not: disabled | no_primary_venue | venue_not_found | tier_target | legacy_scores | not_scored |
+   * up_to_date | already_running | unavailable.
+   */
   reason: string | null;
 }
 

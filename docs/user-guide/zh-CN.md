@@ -469,10 +469,12 @@ orange venue target remove tier/sci-q2-ml-datasci-journal
 保存规则：一个研究点只要在**任一**目标上达到 `venues.save_threshold`（默认 `borderline`，即“接近”）就会保留。
 否则状态为“未达任何目标”（below_bar），并附上每个目标的差距清单。
 
-**两步式期刊/会议评估。** 验证时，Orange 用 `venue_assessor` 模型对你的目标做一次快速评估（你用
-`orange point add --venue` 给出的期刊/会议会最先评估）。更细致的**精评估**由整个评审团扮演该期刊/会议的模拟审稿人。
-你选定一个点后它会自动开始（针对你确认的主目标，前提是 Orange 有它的画像；可用
-`orange config set venues.assess_on_select false` 关闭），也可以随时手动发起：
+**两步式期刊/会议评估。** 验证时，Orange 用 `venue_assessor` 模型对你的目标做一次快速评估。你用
+`orange point add --venue` 给出的期刊/会议也会评估（最先评估），结论和其他目标一起显示，但是否保留研究点只由你配置的目标决定
+（即上面的保存规则；没有配置目标时，好的研究点照旧保留）。更细致的**精评估**由整个评审团扮演该期刊/会议的模拟审稿人。
+你选定一个点后它会自动开始，针对你确认的主目标，前提是 Orange 有这个期刊/会议本身的画像（`venue/…`；像
+`tier/ccf-b-ai-ml-conf` 这样的等级类画像在验证时已经评估过，不会自动精评估；评分使用旧版评分标准的研究点需要先重新评分）。
+可用 `orange config set venues.assess_on_select false` 关闭。你也可以随时针对任意期刊/会议或等级类画像手动发起：
 
 ```sh
 orange point assess P0007 --venue jcp                # 一个点，一个期刊/会议

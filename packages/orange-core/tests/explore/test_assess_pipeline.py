@@ -3,6 +3,8 @@ job, its planning helpers, and the user's own venue during verification."""
 
 from __future__ import annotations
 
+import re
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,10 +25,13 @@ from orange_core.explore.demo import demo_handler
 from orange_core.explore.pipelines import assess_pipeline, verify_pipeline
 from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobState
+from orange_core.kb.testing import HashEmbedder
+from orange_core.literature.http import record_literature_call
 from orange_core.points import Action, PointStatus
 from orange_core.runtime_api import AgentCall
 from orange_core.shared_types import EvidenceType
 from orange_core.testing import FakeRuntime
+from orange_core.venues.similarity import clear_vector_cache
 from orange_core.workspace import Workspace
 
 PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
@@ -140,6 +145,30 @@ def test_fine_assessment_plan(workspace: Workspace) -> None:
     assert fine_assessment_plan(s.points.get(pid), cfg, s.venues).reason == "up_to_date"
 
 
+def test_fine_assessment_is_for_specific_venues_and_assessable_points(workspace: Workspace) -> None:
+    s = _services(workspace)
+    cfg = s.workspace.config
+    # a tier primary target: tiers are the coarse screen (D11a option C), no automatic panel run
+    tiered = _verified(s)
+    s.points.transition(
+        tiered,
+        Action.SELECT,
+        direction_confirmed=True,
+        primary_venue="tier/ccf-b-ai-ml-conf",
+        actor=Actor.user(),
+    )
+    plan = fine_assessment_plan(s.points.get(tiered), cfg, s.venues)
+    assert plan.as_json() == {"target": "tier/ccf-b-ai-ml-conf", "planned": False, "reason": "tier_target"}
+    # scores of an older rubric: the job would skip the point, so nothing is planned
+    legacy = _verified(s, "Retrieval reranking with small cross-encoders")
+    s.points.transition(
+        legacy, Action.SELECT, direction_confirmed=True, primary_venue="jcp", actor=Actor.user()
+    )
+    s.points.record_scores(legacy, GOOD, "v0-old")
+    plan = fine_assessment_plan(s.points.get(legacy), cfg, s.venues)
+    assert plan.as_json() == {"target": "venue/jcp", "planned": False, "reason": "legacy_scores"}
+
+
 # --- the job -----------------------------------------------------------------------------------------
 
 
@@ -229,6 +258,83 @@ async def test_verification_assesses_the_users_venue_first(workspace: Workspace)
     assert "venue/jcp" in {v.target_id for v in s.points.get(pid).venue_fit}
 
 
+def _fake_assessor(levels: dict[str, str], seen: list[str]) -> Any:
+    """Stand-in for ``pipelines._assess_venue``: a verdict of the given level per target (``error`` → a
+    failed assessment)."""
+
+    async def fake(s: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        target = payload["target"]
+        seen.append(target)
+        level = levels[target]
+        if level == "error":
+            return {"error": "venue.assessment_failed"}
+        version = s.venues.get(target).profile_version
+        return {"verdict": {"target_id": target, "level": level, "profile_version": version}}
+
+    return fake
+
+
+async def _verify_user_point(s: Any, venue: str | None = "jcp") -> tuple[str, Any]:
+    pid = s.points.add_user_point(
+        "Self-consistency voting for multi-hop questions on HotpotQA data",
+        hypothesis="Voting over 5 samples improves exact match by 2 points.",
+        method="Sample 5 chains and majority-vote the answer.",
+        venue=venue,
+    ).id
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid])
+    )
+    return pid, result
+
+
+async def test_the_users_venue_does_not_decide_the_save_rule(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without configured targets a good point is kept even when its own venue is judged below the bar
+    (the verdict is recorded all the same)."""
+    seen: list[str] = []
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor({"venue/jcp": "below"}, seen))
+    s = _services(workspace, runtime=_verifying_runtime([]), targets=[])
+    pid, result = await _verify_user_point(s)
+    assert result.outcomes[pid] == "verified", result
+    assert seen == ["venue/jcp"]
+    point = s.points.get(pid)
+    assert point.status is PointStatus.VERIFIED
+    assert [(v.target_id, v.level.value) for v in point.venue_fit] == [("venue/jcp", "below")]
+
+
+async def test_a_failed_assessment_of_the_users_venue_keeps_the_point(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor({"venue/jcp": "error"}, seen))
+    s = _services(workspace, runtime=_verifying_runtime([]), targets=[])
+    pid, result = await _verify_user_point(s)
+    assert result.outcomes[pid] == "verified" and seen == ["venue/jcp"]
+    kinds = [f.kind for f in s.workspace.state.memory.latest(30)]
+    assert "venue_failed" in kinds
+
+
+async def test_the_configured_targets_still_decide_and_are_assessed(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quick depth: a user venue that meets the bar does not end the loop early; the configured primary
+    target is assessed and decides (below → below_bar)."""
+    seen: list[str] = []
+    levels = {"venue/jcp": "meets", "tier/ccf-a-ai-ml-conf": "below"}
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor(levels, seen))
+    s = _services(
+        workspace,
+        runtime=_verifying_runtime([]),
+        targets=[VenueTarget(id="tier/ccf-a-ai-ml-conf", priority="primary")],
+    )
+    pid, result = await _verify_user_point(s)
+    assert seen == ["venue/jcp", "tier/ccf-a-ai-ml-conf"]
+    assert result.outcomes[pid] == "below_bar", result
+    assert {v.target_id: v.level.value for v in s.points.get(pid).venue_fit} == levels
+
+
 async def test_runs_recorded_without_the_setting_keep_their_steps(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -254,3 +360,200 @@ async def test_runs_recorded_without_the_setting_keep_their_steps(
     )
     assert result.outcomes[pid] == "verified"
     assert "venue/jcp" not in calls
+
+
+# --- resume and budgets ------------------------------------------------------------------------------
+
+
+def _counting_runtime(calls: list[str], on_call: Any = None) -> FakeRuntime:
+    """DEMO answers; every venue_assessor call is counted per point (``on_call(point_id, calls)`` runs
+    before the answer)."""
+
+    def handler(call: AgentCall[Any]) -> Any:
+        if call.prompt_ref.startswith("venue_assessor."):
+            pid = str(call.attribution.point_id if call.attribution else "?")
+            calls.append(pid)
+            if on_call is not None:
+                on_call(pid, calls)
+        return demo_handler(call)
+
+    return FakeRuntime(default=handler, usd_per_1k_tokens=0.002)
+
+
+def _assessed_events(s: Any, pid: str) -> list[Any]:
+    return [
+        e for e in s.workspace.events.iter_events() if e.type == "point.venue_assessed" and e.subject == pid
+    ]
+
+
+async def test_a_resumed_job_does_not_assess_recorded_targets_again(workspace: Workspace) -> None:
+    calls: list[str] = []
+    holder: dict[str, Any] = {}
+
+    def pause_once(pid: str, _calls: list[str]) -> None:
+        if not holder.get("paused"):  # the user pauses while the first point is assessed
+            holder["paused"] = True
+            holder["s"].jobs.request_control(holder["job"], "pause", actor=Actor.user())
+
+    s = _services(workspace, runtime=_counting_runtime(calls, pause_once))
+    holder["s"] = s
+    a = _verified(s, "First idea about voting")
+    b = _verified(s, "Second idea about retrieval")
+    job = s.jobs.create("assess", {"point_ids": [a, b]}, actor=Actor.user())
+    holder["job"] = job.id
+    params = AssessParams(job_id=job.id, point_ids=[a, b])
+
+    first = await assess_pipeline(AutoAnswerJobContext(s, job.id), s, params)
+    assert first.outcome == "paused" and s.jobs.get(job.id).state is JobState.PAUSED
+    level_a = first.outcomes[a]["tier/ccf-c-ai-ml-conf"]
+    assert level_a in {"meets", "borderline", "below"} and calls.count(b) == 0
+    calls_a, charges_a = calls.count(a), len(s.budget.charges(job_id=job.id))
+    assert calls_a > 0 and len(_assessed_events(s, a)) == 1
+
+    s.jobs.request_control(job.id, "run", actor=Actor.user())
+    second = await assess_pipeline(AutoAnswerJobContext(s, job.id), s, params)  # a new workflow (attempt 1)
+    assert second.outcome == "done" and s.jobs.get(job.id).state is JobState.COMPLETED
+    assert calls.count(a) == calls_a  # no new call for the point recorded before the pause
+    assert second.outcomes[a] == {"tier/ccf-c-ai-ml-conf": level_a}  # reported from the record
+    assert second.outcomes[b]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}
+    assert len(_assessed_events(s, a)) == 1 and len(_assessed_events(s, b)) == 1
+    assert len(s.budget.charges(job_id=job.id)) == charges_a + calls.count(b)  # only the second point's calls
+    assert second.summary["assessed"] == 2
+    found = [f for f in s.workspace.state.memory.latest(30) if f.kind == "venue_assessed"]
+    assert len(found) == 2  # one finding per assessed target, none repeated by the resume
+
+
+async def test_a_job_paused_by_its_budget_continues_where_it_stopped(workspace: Workspace) -> None:
+    calls: list[str] = []
+    holder: dict[str, Any] = {}
+
+    def exhaust_on_second_point(pid: str, _calls: list[str]) -> None:
+        if pid == holder["b"] and not holder.get("exhausted"):
+            holder["exhausted"] = True  # the job budget runs out while the second point is assessed
+            holder["s"].budget.set_limit("job", holder["job"], 0.0, actor=Actor.user())
+
+    s = _services(workspace, runtime=_counting_runtime(calls, exhaust_on_second_point))
+    holder["s"] = s
+    a = _verified(s, "First idea about voting")
+    b = holder["b"] = _verified(s, "Second idea about retrieval")
+    job = s.jobs.create("assess", {"point_ids": [a, b]}, actor=Actor.user())
+    holder["job"] = job.id
+    params = AssessParams(job_id=job.id, point_ids=[a, b])
+
+    first = await assess_pipeline(AutoAnswerJobContext(s, job.id), s, params)
+    assert first.outcome == "paused" and first.reason == "budget"
+    assert first.outcomes[a]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}
+    assert not _assessed_events(s, b)
+    calls_a = calls.count(a)
+
+    s.budget.set_limit("job", job.id, None, actor=Actor.user())  # the user raises the budget
+    s.jobs.request_control(job.id, "run", actor=Actor.user())
+    second = await assess_pipeline(AutoAnswerJobContext(s, job.id), s, params)
+    assert second.outcome == "done" and s.jobs.get(job.id).state is JobState.COMPLETED
+    assert calls.count(a) == calls_a  # the raised budget is not spent on the finished point
+    assert second.outcomes[b]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}
+    assert len(_assessed_events(s, a)) == 1 and len(_assessed_events(s, b)) == 1
+
+
+async def test_a_point_budget_stops_only_that_point(workspace: Workspace) -> None:
+    calls: list[str] = []
+    s = _services(workspace, runtime=_counting_runtime(calls))
+    poor = _verified(s, "First idea about voting")
+    rich = _verified(s, "Second idea about retrieval")
+    s.budget.set_limit("point", poor, 0.0, actor=Actor.user())
+    job = s.jobs.create("assess", {"point_ids": [poor, rich]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[poor, rich])
+    )
+    assert result.outcome == "done" and s.jobs.get(job.id).state is JobState.COMPLETED
+    assert result.outcomes[poor] == {"tier/ccf-c-ai-ml-conf": "budget"}
+    assert result.outcomes[rich]["tier/ccf-c-ai-ml-conf"] in {"meets", "borderline", "below"}
+    assert calls.count(poor) == 0 and not _assessed_events(s, poor)
+    findings = [f for f in s.workspace.state.memory.latest(30) if f.kind == "point_budget"]
+    assert findings and poor in findings[0].text
+
+
+# --- scope similarity through the real pipeline path (plan §5.4 item 2.1) --------------------------
+
+ABSTRACTS = [
+    "We present a discontinuous Galerkin scheme for compressible turbulent flow with shock capturing.",
+    "A neural operator learns the solution map of the Navier-Stokes equations for turbulent channel flow.",
+    "Physics-informed neural networks approximate solutions of partial differential equations in fluid dynamics.",
+    "A lattice Boltzmann method simulates multiphase flow in porous media with high accuracy.",
+    "We study reduced order models for turbulent flows using proper orthogonal decomposition and neural networks.",
+    "An implicit time integration scheme for stiff kinetic equations in plasma physics.",
+]
+
+
+class _VenueWorks:
+    """Literature service stand-in: the venue's recent works (OpenAlex records with abstracts). Each request
+    is counted like a real one (``record_literature_call``)."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def source(self, name: str) -> object | None:
+        return object() if name == "openalex" else None
+
+    async def venue_source(self, query: str) -> tuple[dict[str, Any] | None, None]:
+        record_literature_call("openalex")
+        self.calls.append(f"venue_source:{query}")
+        return {"id": "https://openalex.org/S148709879"}, None
+
+    async def source_works(
+        self, sid: str, *, filters: Any = None, limit: int = 50, sort: Any = None
+    ) -> list[dict[str, Any]]:
+        record_literature_call("openalex")
+        self.calls.append(f"source_works:{sid}")
+        rows = []
+        for i, text in enumerate(ABSTRACTS):
+            words = text.split()
+            rows.append(
+                {
+                    "id": f"https://openalex.org/W{i}",
+                    "doi": f"https://doi.org/10.1016/j.jcp.2024.{i}",
+                    "title": " ".join(words[:6]),
+                    "abstract_inverted_index": {w: [k] for k, w in enumerate(words)},
+                    "cited_by_count": 100 - i,
+                }
+            )
+        return rows
+
+    async def works_by_doi(self, dois: list[str]) -> list[Any]:
+        record_literature_call("openalex")
+        return []
+
+
+async def test_the_scope_similarity_reaches_the_recorded_verdict(workspace: Workspace) -> None:
+    """``ExploreServices.embedder()`` (the knowledge base's embedder) → ``_assess_venue`` →
+    ``assess_point_detailed(scope_similarity=…)`` → the recorded judgment record; its OpenAlex requests
+    are one ``budget.literature_used`` of stage ``venue_assess``."""
+    clear_vector_cache()
+    lit = _VenueWorks()
+    embedder = HashEmbedder()
+    cfg = workspace.config.model_copy(deep=True)
+    cfg.venues.targets = []
+    workspace.save_config(cfg)
+    s = make_demo_services(
+        workspace,
+        runtime=FakeRuntime(default=demo_handler, usd_per_1k_tokens=0.002),
+        literature=lit,
+        kb=SimpleNamespace(embedder=embedder),
+    )
+    s.demo = False  # the similarity is never computed in demo mode
+    assert s.embedder() is embedder
+    pid = _verified(s)
+    job = s.jobs.create("assess", {"point_ids": [pid], "targets": ["jcp"]}, actor=Actor.user())
+    result = await assess_pipeline(
+        AutoAnswerJobContext(s, job.id), s, AssessParams(job_id=job.id, point_ids=[pid], targets=["jcp"])
+    )
+    assert result.outcomes[pid]["venue/jcp"] in {"meets", "borderline", "below"}, result
+    assert lit.calls == ["source_works:S148709879"]  # the profile's OpenAlex id: no ISSN lookup
+    verdict = next(v for v in s.points.get(pid).venue_fit if v.target_id == "venue/jcp")
+    scope = verdict.record.scope
+    assert scope.similarity is not None and 0.0 <= scope.similarity <= 1.0
+    assert scope.similarity_works == len(ABSTRACTS)
+    assert scope.similarity_model == embedder.model_id
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}", scope.similarity_window or "")
+    uses = [u for u in s.budget.literature_uses(job_id=job.id) if u.stage == "venue_assess"]
+    assert len(uses) == 1 and uses[0].point_id == pid and uses[0].requests == {"openalex": 1}

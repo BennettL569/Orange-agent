@@ -4,7 +4,6 @@ into the built-in profiles; OpenAlex and pages are mocked (no network)."""
 from __future__ import annotations
 
 import json
-import shutil
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -110,7 +109,15 @@ async def test_draft_with_llm_reads_pages(tmp_path: Path) -> None:
 async def test_refresh_auto_only_writes_a_draft_and_leaves_the_file(tmp_path: Path) -> None:
     _mock_openalex(respx.mock)
     src = tmp_path / "jcp.yaml"
-    shutil.copy(content_root() / "kb-venues" / "venues" / "jcp.yaml", src)
+    # the built-in profile as it was before its auto fields were first drafted
+    data = yaml.safe_load((content_root() / "kb-venues" / "venues" / "jcp.yaml").read_text(encoding="utf-8"))
+    data.pop("openalex_id", None)
+    data["exemplars"] = []
+    data["scope"].pop("topic_distribution", None)
+    data["profile_version"] = "2026.11.0"
+    for name in ("openalex_id", "scope.topic_distribution", "exemplars"):
+        data["field_provenance"].pop(name, None)
+    src.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
     before = src.read_bytes()
     code, out, err = await _run(
         ["refresh", str(src), "--auto-only", "--no-llm", "--out", str(tmp_path / "out")]
@@ -167,3 +174,29 @@ def test_main_help() -> None:
     with pytest.raises(SystemExit) as info:
         main(["--help"])
     assert info.value.code == 0
+
+
+def test_help_follows_the_locale(capsys: pytest.CaptureFixture[str]) -> None:
+    zh = build_parser("zh-CN")
+    assert "供人工审核" in zh.format_help()  # the description
+    with pytest.raises(SystemExit) as info:
+        main(["draft", "--locale", "zh-CN", "--help"])
+    assert info.value.code == 0
+    text = capsys.readouterr().out
+    assert "画像 id，格式 venue/<slug>" in text and "只用 OpenAlex 数据" in text
+    assert "profile id" not in text
+    with pytest.raises(SystemExit):
+        main(["refresh", "--locale=en", "--help"])
+    assert "only the auto-generated fields" in capsys.readouterr().out
+
+
+def test_help_locale() -> None:
+    from types import SimpleNamespace
+
+    from orange_runtime.venue_builder import help_locale
+
+    app = SimpleNamespace(locale=SimpleNamespace(ui_locale="zh-CN"))
+    assert help_locale(["draft", "--locale", "en"], app) == "en"
+    assert help_locale(["draft", "--locale=zh"], app) == "zh-CN"
+    assert help_locale(["draft"], app) == "zh-CN"  # the app's UI language
+    assert help_locale(["draft"], SimpleNamespace()) == "en"  # an unreadable config: English

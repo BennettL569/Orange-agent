@@ -8,9 +8,10 @@ ways get verdicts later, both through the ``assess`` job (``assess_pipeline`` in
   for points that are already verified. :func:`assess_plan` says which points qualify,
   :func:`default_targets` which targets are assessed when none are named.
 * **Fine assessment after selection** (D11a option C, §5.2 "选择时确认主目标"): selecting a point confirms its
-  primary venue; when that venue has a profile, a background ``assess`` job assesses the point against it with
-  the whole judge panel (:func:`fine_assessment_plan` decides; the server's ``AutoAssessor`` starts it;
-  ``[venues] assess_on_select`` turns it off).
+  primary venue; when that venue has a profile of its own (``venue/…``; a tier primary target gets none: tiers
+  are the coarse screen), a background ``assess`` job assesses the point against it with the whole judge panel
+  (:func:`fine_assessment_plan` decides; the server's ``AutoAssessor`` starts it; ``[venues] assess_on_select``
+  turns it off).
 
 The job records verdicts only: it never changes a point's status, its save-rule outcome or its ``stale`` flag
 (a re-check by verification does that).
@@ -160,9 +161,12 @@ def resolve_targets(registry: Any, targets: Sequence[str]) -> tuple[list[str], l
 class FineAssessment:
     """What happens after a point is selected (D11a option C): ``planned`` → an ``assess`` job against
     ``target``; otherwise ``reason``: ``disabled`` (``[venues] assess_on_select = false``),
-    ``no_primary_venue``, ``venue_not_found`` (the primary venue has no profile), ``up_to_date`` (a fine
-    verdict — at least :data:`FINE_JUDGES` judges — for it exists with the profile's current version and the
-    point is not stale), ``already_running``."""
+    ``no_primary_venue``, ``venue_not_found`` (the primary venue has no profile), ``tier_target`` (the primary
+    target is a tier profile: tiers are the coarse screen of verification, the fine pass is for a specific
+    venue; ``orange point assess`` still assesses a tier on demand), ``legacy_scores`` / ``not_scored`` (the
+    point cannot be assessed now, :func:`assess_skip_reason`), ``up_to_date`` (a fine verdict — at least
+    :data:`FINE_JUDGES` judges — for it exists with the profile's current version and the point is not
+    stale), ``already_running``."""
 
     target: str | None = None
     planned: bool = False
@@ -205,9 +209,15 @@ def fine_assessment_plan(
     if target is None:
         return FineAssessment(reason="venue_not_found")
     try:
-        current_version = registry.get(target).profile_version
+        profile = registry.get(target)
     except Exception:
         return FineAssessment(reason="venue_not_found")
+    if str(getattr(profile.kind, "value", profile.kind)) != "venue":
+        return FineAssessment(target=target, reason="tier_target")
+    skip = assess_skip_reason(point)
+    if skip is not None:
+        return FineAssessment(target=target, reason=skip)  # the job would skip it (e.g. legacy_scores)
+    current_version = profile.profile_version
     existing = [v for v in point.venue_fit if same_target(v.target_id, target)]
     if (
         existing

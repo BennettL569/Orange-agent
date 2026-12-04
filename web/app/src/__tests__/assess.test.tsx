@@ -30,7 +30,20 @@ describe('fine venue assessment (plan D11a option C)', () => {
     expect(within(venues).queryByTestId('assess-venues')).toBeNull();
   });
 
-  it('says that selecting a point starts the fine assessment', async () => {
+  it('says that selecting a point starts the fine assessment against a specific venue', async () => {
+    const backend = createMockBackend();
+    backend.state.venues.targets.push({ id: 'neurips', priority: 'secondary', profile_id: 'neurips' });
+    const { user } = renderApp(wsPath('/points'), { backend });
+    const card = await screen.findByTestId('card-P0001');
+    await user.click(within(card).getByRole('button', { name: /Select P0001/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Select P0001' });
+    await user.click(await within(dialog).findByRole('radio', { name: /NeurIPS/ }));
+    await user.click(within(dialog).getByLabelText('This is still my research direction.'));
+    await user.click(within(dialog).getByRole('button', { name: 'Select point' }));
+    expect(await screen.findByText(/Orange now assesses P0001 against its primary venue/)).toBeTruthy();
+  });
+
+  it('starts no automatic fine assessment for a tier primary target', async () => {
     const { user } = renderApp(wsPath('/points'));
     const card = await screen.findByTestId('card-P0001');
     await user.click(within(card).getByRole('button', { name: /Select P0001/ }));
@@ -38,7 +51,8 @@ describe('fine venue assessment (plan D11a option C)', () => {
     await within(dialog).findByRole('radio', { name: /CCF-B/ });
     await user.click(within(dialog).getByLabelText('This is still my research direction.'));
     await user.click(within(dialog).getByRole('button', { name: 'Select point' }));
-    expect(await screen.findByText(/Orange now assesses P0001 against its primary venue/)).toBeTruthy();
+    expect(await screen.findByText(/No automatic fine assessment: the primary target is a tier/)).toBeTruthy();
+    expect(screen.queryByText(/Orange now assesses P0001/)).toBeNull();
   });
 
   it('names the basis of the scope similarity in the judgment record', async () => {

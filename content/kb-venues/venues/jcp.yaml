@@ -1,9 +1,10 @@
-# Venue profile venue/jcp. Every factual field has field_provenance (fetched 2026-11-27).
+# Venue profile venue/jcp. Every factual field has field_provenance (fetched 2026-11-27; openalex_id,
+# scope.topic_distribution and exemplars drafted by orange-venue-builder on 2026-12-04, pending human review).
 # Schema: orange_core.venues.schema.VenueProfile (JSON Schema: schemas/venues/profile.schema.json).
 id: venue/jcp
 schema_version: 1
 kind: venue
-profile_version: 2026.11.0
+profile_version: 2026.12.0
 name:
   en: Journal of Computational Physics
   zh: Journal of Computational Physics（计算物理杂志）
@@ -11,6 +12,7 @@ venue_type: journal
 discipline: science
 issn: 0021-9991
 eissn: 1090-2716
+openalex_id: S148709879
 publisher: Elsevier BV
 systems:
   openalex:
@@ -37,6 +39,73 @@ scope:
   - Gas Dynamics and Kinetic Theory
   - Matrix Theory and Algorithms
   - Electromagnetic Scattering and Analysis
+  topic_distribution:
+    source: S148709879
+    from_year: 2023
+    to_year: 2025
+    works: 2179
+    topics:
+    - id: T10173
+      name: Computational Fluid Dynamics and Aerodynamics
+      share: 0.2056
+      count: 448
+    - id: T11206
+      name: Model Reduction and Neural Networks
+      share: 0.1762
+      count: 384
+    - id: T10339
+      name: Advanced Numerical Methods in Computational Mathematics
+      share: 0.1207
+      count: 263
+    - id: T11382
+      name: Fluid Dynamics and Heat Transfer
+      share: 0.0454
+      count: 99
+    - id: T11012
+      name: Gas Dynamics and Kinetic Theory
+      share: 0.0441
+      count: 96
+    - id: T11751
+      name: Lattice Boltzmann Simulation Studies
+      share: 0.0294
+      count: 64
+    - id: T11416
+      name: Numerical Solvers for Ordinary Differential Equations
+      share: 0.0285
+      count: 62
+    - id: T11694
+      name: Fluid Dynamics Simulations and Interactions
+      share: 0.0252
+      count: 55
+    - id: T12100
+      name: Advanced Mathematical Modeling in Engineering
+      share: 0.0197
+      count: 43
+    - id: T10739
+      name: Electromagnetic Scattering and Analysis
+      share: 0.0161
+      count: 35
+    - id: T11205
+      name: Numerical methods in inverse problems
+      share: 0.0138
+      count: 30
+    - id: T11087
+      name: Solidification and crystal growth phenomena
+      share: 0.0133
+      count: 29
+    - id: T12304
+      name: Radiative Heat Transfer Studies
+      share: 0.0128
+      count: 28
+    - id: T10792
+      name: Matrix Theory and Algorithms
+      share: 0.011
+      count: 24
+    - id: T10514
+      name: Numerical methods in engineering
+      share: 0.0096
+      count: 21
+    retrieved_at: '2026-12-04'
 article_types: []
 length: null
 template: null
@@ -78,7 +147,12 @@ ai_policy:
   retrieved_at: '2026-11-27'
   expires_at: null
 warnings: []
-exemplars: []
+exemplars:
+- 10.1016/j.jcp.2023.112052
+- 10.1016/j.jcp.2022.111902
+- 10.1016/j.jcp.2024.112783
+- 10.1016/j.jcp.2023.112056
+- 10.1016/j.jcp.2024.113515
 field_provenance:
   name:
     source_url: https://api.openalex.org/sources/issn:0021-9991
@@ -120,6 +194,21 @@ field_provenance:
     retrieved_at: '2026-11-27'
     verified_by: llm-extracted from the source page on 2026-11-27; pending human review (plan 5.21)
     expires_at: null
+  openalex_id:
+    source_url: https://api.openalex.org/sources/S148709879
+    retrieved_at: '2026-12-04'
+    verified_by: 'orange-venue-builder 1: OpenAlex data — pending human review (plan 5.21)'
+    expires_at: '2028-12-04'
+  scope.topic_distribution:
+    source_url: https://api.openalex.org/works?filter=primary_location.source.id:S148709879,publication_year:2023-2025&group_by=primary_topic.id
+    retrieved_at: '2026-12-04'
+    verified_by: 'orange-venue-builder 1: OpenAlex data — pending human review (plan 5.21)'
+    expires_at: '2028-12-04'
+  exemplars:
+    source_url: https://api.openalex.org/works?filter=primary_location.source.id:S148709879,publication_year:2023-2025,has_doi:true,is_retracted:false,is_paratext:false&sort=cited_by_count:desc
+    retrieved_at: '2026-12-04'
+    verified_by: 'orange-venue-builder 1: OpenAlex data — pending human review (plan 5.21)'
+    expires_at: '2028-12-04'
 disclaimer:
   en: Facts carry sources (field_provenance). Evidence bar, dimension weights and criterion weights are Orange-authored
     estimates, not official standards.

@@ -529,10 +529,15 @@ Save rule: a point is kept when it reaches `venues.save_threshold` on **any** ta
 `borderline`). Otherwise its status is "below the bar", with a list of gaps for every target.
 
 **Venue assessment in two steps.** Verification checks a point against your targets quickly (the
-`venue_assessor` models; a venue you gave with `orange point add --venue` is checked first). The careful
-check, the **fine assessment**, has the whole judge panel review the point as simulated reviewers of one
-venue. It runs by itself after you select a point (against the primary venue you confirmed, when Orange has
-a profile of it; switch it off with `orange config set venues.assess_on_select false`), or whenever you ask:
+`venue_assessor` models). A venue you gave with `orange point add --venue` is checked too, first, and its
+verdict is shown with the others, but only your targets decide whether the point is kept (the save rule
+above; without targets a good point is kept as before). The careful check, the **fine assessment**, has
+the whole judge panel review the point as simulated reviewers of one venue. It runs by itself after you
+select a point, against the primary venue you confirmed when Orange has a profile of that venue itself
+(`venue/…`; a tier such as `tier/ccf-b-ai-ml-conf` was already checked during verification and gets no
+automatic fine assessment, and a point scored under an older rubric must be re-scored first). Switch it off
+with `orange config set venues.assess_on_select false`. You can also ask for it whenever you like, for any
+venue or tier:
 
 ```sh
 orange point assess P0007 --venue jcp                # one point, one venue

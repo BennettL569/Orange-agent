@@ -60,7 +60,17 @@ class FakeLit:
 
 
 def _jcp() -> VenueProfile:
-    return VenueRegistry().get("venue/jcp")
+    """The built-in JCP profile without its auto-generated fields (as before its first refresh)."""
+    jcp = VenueRegistry().get("venue/jcp")
+    auto = ("openalex_id", "scope.topic_distribution", "exemplars")
+    return jcp.model_copy(
+        update={
+            "openalex_id": None,
+            "exemplars": [],
+            "scope": jcp.scope.model_copy(update={"topic_distribution": None}),
+            "field_provenance": {k: v for k, v in jcp.field_provenance.items() if k not in auto},
+        }
+    )
 
 
 def test_source_id_normalisation() -> None:

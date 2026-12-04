@@ -1084,6 +1084,8 @@
   "web.points.assess.started": "Assessing {count, plural, one {# point} other {# points}} in job {id}.",
   "web.points.fine_assessment.planned": "Orange now assesses {id} against its primary venue with the whole judge panel (background job).",
   "web.points.fine_assessment.venue_not_found": "The primary venue has no profile, so there is no fine assessment.",
+  "web.points.fine_assessment.legacy_scores": "No fine assessment: the scores of {id} use an older rubric. Re-score it first.",
+  "web.points.fine_assessment.tier_target": "No automatic fine assessment: the primary target is a tier, which verification has checked already. Use “Assess venues” on the point for a judge-panel assessment.",
   "web.settings.venues.assess_on_select": "Fine assessment when a point is selected",
   "web.settings.venues.assess_on_select_hint": "The whole judge panel assesses the point against its primary venue (needs a profile of that venue; costs model calls)."
 }

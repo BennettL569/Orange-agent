@@ -1442,13 +1442,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (failed) return failed;
       if (m[2] === 'select') {
         // routes/points.py: the answer says whether the fine assessment starts (plan D11a)
-        const known = state.venues.profiles.some((x) => x.id === p.primary_venue);
+        const profile = state.venues.profiles.find((x) => x.id === p.primary_venue);
         const on = (state.config.venues as { assess_on_select?: boolean } | undefined)?.assess_on_select ?? true;
         const fine = !on
-          ? { target: known ? p.primary_venue : null, planned: false, reason: 'disabled' }
-          : known
-            ? { target: p.primary_venue, planned: true, reason: null }
-            : { target: null, planned: false, reason: 'venue_not_found' };
+          ? { target: profile ? p.primary_venue : null, planned: false, reason: 'disabled' }
+          : !profile
+            ? { target: null, planned: false, reason: 'venue_not_found' }
+            : profile.kind !== 'venue'
+              ? { target: p.primary_venue, planned: false, reason: 'tier_target' }
+              : p.legacy_scores
+                ? { target: p.primary_venue, planned: false, reason: 'legacy_scores' }
+                : { target: p.primary_venue, planned: true, reason: null };
         return json({ ...detail(p), fine_assessment: fine });
       }
       return json(detail(p));

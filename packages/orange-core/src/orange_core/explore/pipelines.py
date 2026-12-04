@@ -1389,14 +1389,28 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
         "venue_assessor", stage="venue_assess", job_id=payload.get("job_id"), point_id=payload.get("point_id")
     )
     # §5.4 item 2.1: embedding similarity to the venue's recent papers (None without an embedder, in demo
-    # mode, offline without a cached answer, …; computed inside this step, so the step sequence is unchanged)
-    similarity = await venue_scope_similarity(
-        profile,
-        payload["point"],
-        literature=s.literature,
-        embedder=s.embedder(),
-        today=utcnow().date(),
-        demo=s.demo,
+    # mode, offline without a cached answer, …; computed inside this step, so the step sequence is unchanged).
+    # Its OpenAlex requests are counted like every other lookup (``budget.literature_used``, stage
+    # ``venue_assess``; M0 P1-4 cost baseline).
+    with count_literature_calls() as calls:
+        similarity = await venue_scope_similarity(
+            profile,
+            payload["point"],
+            literature=s.literature,
+            embedder=s.embedder(),
+            today=utcnow().date(),
+            demo=s.demo,
+        )
+    await _record_literature_use(
+        s,
+        calls,
+        {
+            "job_id": payload.get("job_id"),
+            "point_id": payload.get("point_id"),
+            "stage": "venue_assess",
+            "card": None,
+            "idem": payload.get("idem"),
+        },
     )
     try:
         verdict = await assess_point(
@@ -2388,20 +2402,24 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     verdicts: list[dict[str, Any]] = []
     meets = True
     venue_failed = False
+    # the save rule's targets: the configured ones only (an empty list keeps every good point)
     targets = st["targets"]
+    user_target: str | None = None
     user_venue = (snap.get("user_inputs") or {}).get("venue")
     if provisional.outcome is PointStatus.VERIFIED and st.get("assess_user_venue") and user_venue:
-        # the venue the user named for this point (``orange point add --venue``) is its primary target
+        # the venue the user named for this point (``orange point add --venue``) is assessed first and its
+        # verdict recorded, but it does not decide whether the point is kept (the save rule)
         uv = await run.step(f"{tag}:user_venue", _user_venue_target, s, str(user_venue), targets)
-        if uv.get("target"):
-            targets = [{"id": uv["target"], "priority": "primary"}, *targets]
-    if provisional.outcome is PointStatus.VERIFIED and targets:
+        user_target = uv.get("target") or None
+    if provisional.outcome is PointStatus.VERIFIED and (targets or user_target):
+        ordered = ([{"id": user_target, "priority": None}] if user_target else []) + _targets_by_priority(
+            targets
+        )
         await run.progress(
             tag,
             "assessing",
-            agents=[run.agent("venue_assessor", "assessing", point_id=pid, targets=len(targets))],
+            agents=[run.agent("venue_assessor", "assessing", point_id=pid, targets=len(ordered))],
         )
-        ordered = _targets_by_priority(targets)
         point_like = {
             "id": pid,
             "title": snap["title"],
@@ -2418,13 +2436,21 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         from orange_core.shared_types import VenueVerdict
         from orange_core.venues.save_rule import save_decision
 
+        def target_verdicts() -> list[VenueVerdict]:
+            """The configured targets' verdicts (the user's own venue never counts for the save rule)."""
+            return [
+                VenueVerdict.model_validate(v)
+                for v in verdicts
+                if user_target is None or str(v.get("target_id") or "") != user_target
+            ]
+
         for k, target in enumerate(ordered):
             if (
                 depth != "deep"
-                and verdicts
-                and save_decision(
-                    [VenueVerdict.model_validate(v) for v in verdicts], targets, st["save_threshold"]
-                ).saved
+                and targets
+                and target["id"] != user_target
+                and (counted := target_verdicts())
+                and save_decision(counted, targets, st["save_threshold"]).saved
             ):
                 break  # quick / standard: the save rule is met on one target already (plan §5.4)
             name = f"{tag}:venue:{k}"
@@ -2449,13 +2475,13 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
                 findings.append(
                     _finding("venue_failed", point_id=pid, target=target["id"], error=res.get("error"))
                 )
-        if verdicts:
-            decision = save_decision(
-                [VenueVerdict.model_validate(v) for v in verdicts], targets, st["save_threshold"]
-            )
-            meets = decision.saved
-        else:
-            venue_failed = True
+        if targets:
+            counted = target_verdicts()
+            if counted:
+                meets = save_decision(counted, targets, st["save_threshold"]).saved
+            else:
+                venue_failed = True  # no configured target could be assessed
+        # without configured targets the user's venue is recorded only: ``meets`` stays True
     final = classify_verification(
         dims,
         evidence_type=EvidenceType.REASONING,
@@ -3218,9 +3244,48 @@ def _assess_point_like(point: Any) -> dict[str, Any]:
     }
 
 
-def _assess_load(s: ExploreServices, pid: str, targets: list[str] | None) -> dict[str, Any]:
+def _assess_record_idem(job_id: str, attempt: int, tag: str, target: str) -> str:
+    """Idempotency key of the event that records ``target``'s verdict in attempt ``attempt`` of an assess
+    job (target-based, so a later attempt finds it whatever the order of the targets)."""
+    return f"{job_id}:a{attempt}:{tag}:record:{target}"
+
+
+def _assessed_earlier(
+    s: ExploreServices, job_id: str | None, attempt: int, tag: str, targets: Sequence[str]
+) -> dict[str, str]:
+    """``{target: level}`` of the targets an earlier attempt of this job recorded already (a paused, budget-
+    paused or orphaned job that is resumed does not assess or charge them again)."""
+    from orange_core.venues.save_rule import same_target
+
+    if not job_id or attempt <= 0:
+        return {}
+    done: dict[str, str] = {}
+    for target in targets:
+        for n in range(attempt - 1, -1, -1):  # the newest attempt that recorded it
+            event = s.workspace.events.get_by_idem(_assess_record_idem(job_id, n, tag, target))
+            if event is None:
+                continue
+            verdicts = (event.data or {}).get("verdicts") or []
+            level = next(
+                (v.get("level") for v in verdicts if same_target(str(v.get("target_id") or ""), target)), None
+            )
+            if level:
+                done[target] = str(level)
+                break
+    return done
+
+
+def _assess_load(
+    s: ExploreServices,
+    pid: str,
+    targets: list[str] | None,
+    job_id: str | None = None,
+    attempt: int = 0,
+    tag: str = "",
+) -> dict[str, Any]:
     """Re-check that ``pid`` can be assessed now (its status may have changed since the job started) and
-    resolve its targets: the named ones (unknown → ``unknown``), else :func:`default_targets`."""
+    resolve its targets: the named ones (unknown → ``unknown``), else :func:`default_targets`. ``done``: the
+    targets an earlier attempt of this job assessed and recorded already, with their level."""
     from orange_core.explore.assess_job import assess_skip_reason, default_targets, resolve_targets
 
     point = s.points.get(pid) if s.points.exists(pid) else None
@@ -3231,7 +3296,13 @@ def _assess_load(s: ExploreServices, pid: str, targets: list[str] | None) -> dic
         resolved, unknown = resolve_targets(s.venues, targets)
     else:
         resolved, unknown = default_targets(point, s.workspace.config, s.venues), []
-    return {"point": _assess_point_like(point), "title": point.title, "targets": resolved, "unknown": unknown}
+    return {
+        "point": _assess_point_like(point),
+        "title": point.title,
+        "targets": resolved,
+        "unknown": unknown,
+        "done": _assessed_earlier(s, job_id, attempt, tag, resolved),
+    }
 
 
 def _record_assessed(s: ExploreServices, pid: str, verdict: dict[str, Any], idem: str) -> dict[str, Any]:
@@ -3245,11 +3316,16 @@ def _record_assessed(s: ExploreServices, pid: str, verdict: dict[str, Any], idem
 async def _assess_point(
     run: _Run, pid: str, tag: str, targets: list[str] | None, panel: list[dict[str, Any]], per: dict[str, str]
 ) -> None:
-    """Assess one point against its targets, one durable step per target plus one to record the verdict
-    (a paused or interrupted job keeps what it finished). Fills ``per`` (target → outcome)."""
+    """Assess one point against its targets, one durable step per target plus one to record the verdict.
+    Fills ``per`` (target → outcome).
+
+    A resumed job (a pause, a job / project budget pause, an orphan resume: a new workflow, attempt + 1) does
+    not assess a target again that an earlier attempt of the same job recorded: its outcome is the recorded
+    level, with no new call, charge, event or finding. Failed targets and targets not reached are assessed."""
     s = run.s
     st = run.acc.settings
-    loaded = await run.step(f"{tag}:load", _assess_load, s, pid, targets)
+    job_id = run.job_id if run.has_job else None
+    loaded = await run.step(f"{tag}:load", _assess_load, s, pid, targets, job_id, run.attempt, tag)
     if loaded.get("skip"):
         per["*"] = f"skipped:{loaded['skip']}"
         return
@@ -3260,13 +3336,22 @@ async def _assess_point(
         if not per:
             per["*"] = "skipped:no_targets"
         return
+    done: dict[str, str] = dict(loaded.get("done") or {})
+    for target in ids:
+        if target in done:
+            per[target] = done[target]
+    todo = [target for target in ids if target not in done]
+    if not todo:
+        return
     await run.progress(
-        tag, "assessing", agents=[run.agent("venue_assessor", "assessing", point_id=pid, targets=len(ids))]
+        tag, "assessing", agents=[run.agent("venue_assessor", "assessing", point_id=pid, targets=len(todo))]
     )
     extra = [m["model"] for m in panel]
     findings: list[dict[str, Any]] = []
     try:
         for j, target in enumerate(ids):
+            if target in done:
+                continue  # recorded by an earlier attempt of this job
             name = f"{tag}:venue:{j}"
             res = await run.step(
                 name,
@@ -3288,7 +3373,14 @@ async def _assess_point(
                 per[target] = f"failed:{res.get('error') or 'error'}"
                 findings.append(_finding("venue_failed", point_id=pid, target=target, error=res.get("error")))
                 continue
-            await run.step(f"{tag}:record:{j}", _record_assessed, s, pid, verdict, run.idem(tag, "record", j))
+            await run.step(
+                f"{tag}:record:{j}",
+                _record_assessed,
+                s,
+                pid,
+                verdict,
+                _assess_record_idem(run.job_id, run.attempt, tag, target),
+            )
             per[target] = str(verdict.get("level"))
             findings.append(
                 _finding(

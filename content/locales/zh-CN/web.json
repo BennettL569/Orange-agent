@@ -1084,6 +1084,8 @@
   "web.points.assess.started": "已在任务 {id} 中评估 {count} 个研究点。",
   "web.points.fine_assessment.planned": "Orange 正在用整个评审团针对主目标评估 {id}（后台任务）。",
   "web.points.fine_assessment.venue_not_found": "主目标没有画像，因此不做精评估。",
+  "web.points.fine_assessment.legacy_scores": "不做精评估：{id} 的评分使用的是旧版评分标准，请先重新评分。",
+  "web.points.fine_assessment.tier_target": "不自动做精评估：主目标是等级类画像，验证时已经评估过。如需评审团评估，请在研究点页面使用“评估期刊/会议”。",
   "web.settings.venues.assess_on_select": "选定研究点时做精评估",
   "web.settings.venues.assess_on_select_hint": "由整个评审团针对主目标评估该研究点（需要该期刊/会议的画像；会产生模型调用费用）。"
 }

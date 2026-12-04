@@ -78,6 +78,8 @@ class FakeLit:
         self, sid: str, *, filters: Any = None, limit: int = 50, sort: Any = None
     ) -> list[dict[str, Any]]:
         self.calls.append(f"source_works:{sid}:{(filters or {}).get('from_publication_date')}")
+        if self.error:
+            raise self.error
         return list(self.rows)
 
     async def works_by_doi(self, dois: list[str]) -> list[Work]:

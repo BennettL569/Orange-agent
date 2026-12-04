@@ -182,8 +182,13 @@ They are never fetched while a point is assessed and never written to the built-
 builder (§7) drafts them, a person reviews them, and the monthly workflow
 `.github/workflows/venue-refresh.yml` only uploads drafts as an artifact. Each field carries
 `field_provenance` (source URL = the OpenAlex request, retrieved / expires dates, `verified_by` = "pending
-human review" until a reviewer replaces it). As of this change no built-in profile has been refreshed yet:
-the first refresh needs that human-reviewed pull request.
+human review" until a reviewer replaces it). Built-in state: `venue/jcp` carries the three fields since
+2026-12-04 (`orange-venue-builder refresh --auto-only --no-llm`, ISSN 0021-9991 → `S148709879`; profile
+2026.12.0, pending human review in its pull request). `venue/neurips` and `venue/iclr` have no ISSN, and
+the builder never picks a source by name for a refresh: a maintainer sets their `openalex_id` after
+checking it (an exact-name `draft --name` finds `S4363606243` "neural information processing systems",
+ISSN 1049-5258, and `S4306419637` "International Conference on Learning Representations", whose works
+are largely arXiv records), then runs the refresh. Tier profiles have no single source and no exemplars.
 
 ## 7. `orange-venue-builder` (§5.21 "venue-builder 半自动工具")
 
@@ -213,17 +218,27 @@ orange-venue-builder refresh --all --auto-only --no-llm --out venue-drafts   # w
   how it was obtained, quote check; dropped values, unknown article types, failed pages, empty fields,
   next steps). Writing into the built-in folder is refused (exit 2); git is never run. `--no-llm` reads
   OpenAlex only; LLM use is printed at the end. Exit codes: 0 done, 1 some profile failed, 2 usage error.
+* Language: the help texts (`venues.builder.help.*`), messages and the review checklist follow `--locale`
+  (en, zh-CN), else the UI language of `~/.orange/config.toml`; argparse's own words ("usage", "options")
+  stay English.
 
 ## 8. Fine assessment and scope similarity (D11a option C, §5.4 item 2.1)
 
 **Fine assessment.** Verification assesses a verified point against the configured targets with the
-`venue_assessor` models (plus, since this change, the venue the user named with the point, as its primary
-target; runs recorded before keep their steps). The fine assessment is the `assess` job
-(`explore.pipelines.assess_pipeline`, helpers in `explore.assess_job`): the judge panel joins the
-`venue_assessor` models as simulated reviewers, one verdict per point and target, verdicts only. It
-starts on demand (`orange point assess`, `POST …/points:assess`, the web's "Assess venues") or after a
-point is selected (`AutoAssessor`, `[venues] assess_on_select`, default on) when the primary venue has a
-profile and no panel verdict (≥ 3 judges) of the profile's current version exists.
+`venue_assessor` models. Since this change it also assesses the venue the user named with the point
+(first; runs recorded before keep their steps) and records that verdict, but the user's venue does **not**
+decide whether the point is kept: the save rule (§5.4 item 4), the quick / standard early stop and the
+`venue_assessment_failed` outcome use the configured targets only, and a project without targets keeps
+good points as before. The fine assessment is the `assess` job (`explore.pipelines.assess_pipeline`,
+helpers in `explore.assess_job`): the judge panel joins the `venue_assessor` models as simulated
+reviewers, one verdict per point and target, verdicts only. It starts on demand (`orange point assess`,
+`POST …/points:assess`, the web's "Assess venues"; any venue or tier profile) or after a point is
+selected (`AutoAssessor`, `[venues] assess_on_select`, default on) when the primary venue has a profile
+of its own (`venue/…` — a tier primary target gets no automatic fine pass, reason `tier_target`: tiers
+are the coarse screen of D11a option C), the point can be assessed (current-rubric scores; else the skip
+reason, e.g. `legacy_scores`) and no panel verdict (≥ 3 judges) of the profile's current version exists.
+A resumed `assess` job does not assess a target again that an earlier attempt recorded
+(EXPLORE-PIPELINE §3).
 
 **Scope similarity.** `venues.similarity.venue_scope_similarity` embeds the point (title, problem,
 hypothesis, method, claimed increment) and up to 50 works the venue published in the last three years
@@ -235,4 +250,6 @@ value), at least 5 works, and never fails an assessment (any error → no value,
 cached in memory per embedder model (LRU, 4096 texts). The judgment record stores the value with
 `similarity_works`, `similarity_model` and `similarity_window` (`YYYY-MM-DD..YYYY-MM-DD` or `exemplars`);
 `record_text.similarity_line` words it. Embedding calls are not charged to the budget ledger (they are
-small and the embedder role has no per-call price).
+small and the embedder role has no per-call price); the OpenAlex requests of the similarity are counted
+like every other lookup (one `budget.literature_used` per assessment step, stage `venue_assess`,
+COST-BASELINE.md).

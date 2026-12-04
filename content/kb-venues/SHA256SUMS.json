@@ -17,7 +17,7 @@
     "tiers/sci-q2-ml-datasci-journal.yaml": "890f8454b3bd6fba1002f00a81889e3683fcbe2bf5cc3eccbdf607e9b901e0c8",
     "tiers/workshop-preprint.yaml": "b661b9bf7ba278fca428b28acf225e1053f87d05e50923c9e7888505f1c326b8",
     "venues/iclr.yaml": "7a3f0e16ac939da7e96429986a485b98c5fc340e2cd1ba578d8d05d21f5083d8",
-    "venues/jcp.yaml": "ead82da38c4e1a724501af4fa3b3951ea958b5d2be2292fdac79fac9c0def239",
+    "venues/jcp.yaml": "3e77ad1fc383e2b5b733838b339ce08484830b1d8b199ad19fa1f9cb82551b92",
     "venues/neurips.yaml": "e892a56d5634b54a4c7fb6e704989fa91d4ad58d27a4e436788cee49e260e584"
   },
   "schema_version": 1

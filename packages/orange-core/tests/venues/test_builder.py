@@ -260,10 +260,27 @@ async def test_name_only_is_never_resolved_by_guessing(tmp_path: Path) -> None:
     assert len(info.value.candidates) == 3
 
 
+_AUTO_FIELDS = ("openalex_id", "scope.topic_distribution", "exemplars")
+
+
+def _without_auto_fields(profile: VenueProfile) -> VenueProfile:
+    """``profile`` as it was before its auto-generated fields were first drafted (the built-in profile may
+    carry them already)."""
+    return profile.model_copy(
+        update={
+            "openalex_id": None,
+            "exemplars": [],
+            "scope": profile.scope.model_copy(update={"topic_distribution": None}),
+            "field_provenance": {k: v for k, v in profile.field_provenance.items() if k not in _AUTO_FIELDS},
+            "profile_version": "2026.11.0",
+        }
+    )
+
+
 @respx.mock
 async def test_refresh_auto_only(tmp_path: Path) -> None:
     _mock_openalex(respx.mock)
-    jcp = VenueRegistry().get("venue/jcp")
+    jcp = _without_auto_fields(VenueRegistry().get("venue/jcp"))
     lit = _literature(tmp_path)
     result = await refresh_profile(jcp, literature=lit, today=TODAY, auto_only=True)
     assert set(result.diff or []) == {"openalex_id", "scope.topic_distribution", "exemplars"}

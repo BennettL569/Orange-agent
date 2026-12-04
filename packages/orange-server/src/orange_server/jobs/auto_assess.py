@@ -1,15 +1,16 @@
 """Fine assessment after selection (plan D11a option C, §5.2 "选择时确认主目标").
 
 Selecting a point confirms its primary venue. When ``[venues] assess_on_select`` is on (the default) and that
-venue has a profile, the job host starts an ``assess`` job (actor ``system:auto_assess``, params ``{point_ids:
-[pid], targets: [target], trigger: "selected"}``): the whole judge panel plus the ``venue_assessor`` models
-assess the point against the venue's own profile.
+venue has a profile of its own (``venue/…``, not a tier), the job host starts an ``assess`` job (actor
+``system:auto_assess``, params ``{point_ids: [pid], targets: [target], trigger: "selected"}``): the whole judge
+panel plus the ``venue_assessor`` models assess the point against the venue's own profile.
 
 The host watches every open workspace (:meth:`JobHost.watch_workspace`), so any writer of the select starts it
 (REST route, chat tool, CLI through the server). For a ``point.transitioned`` event with ``to == "selected"`` it
 waits :data:`AUTO_ASSESS_DEBOUNCE_S`, re-reads the point and asks
-:func:`orange_core.explore.assess_job.fine_assessment_plan` (disabled, no profile, a current fine verdict
-exists, or a live ``assess`` job covers it already → nothing starts). Errors are logged, never raised.
+:func:`orange_core.explore.assess_job.fine_assessment_plan` (disabled, no profile, a tier target, a point
+the job would skip, a current fine verdict exists, or a live ``assess`` job covers it already → nothing
+starts). Errors are logged, never raised.
 """
 
 from __future__ import annotations

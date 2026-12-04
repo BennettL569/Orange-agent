@@ -126,6 +126,8 @@ def test_point_select_names_the_fine_assessment(server: FakeServer, lang: str) -
     [
         ({"target": None, "planned": False, "reason": "venue_not_found"}, "cli.point.fine_assessment.venue_not_found", {"venue": "Some Journal"}),
         ({"target": "Some Journal", "planned": False, "reason": "disabled"}, "cli.point.fine_assessment.skipped", {"reason": "disabled"}),
+        ({"target": "tier/ccf-b-ai-ml-conf", "planned": False, "reason": "tier_target"}, "cli.point.fine_assessment.skipped", {"reason": "tier_target"}),
+        ({"target": "venue/jcp", "planned": False, "reason": "legacy_scores"}, "cli.point.fine_assessment.skipped", {"reason": "legacy_scores"}),
     ],
 )  # fmt: skip
 def test_point_select_explains_why_there_is_none(

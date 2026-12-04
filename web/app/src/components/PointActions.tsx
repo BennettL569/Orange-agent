@@ -67,6 +67,8 @@ export function PointActions({
           const fine = action === 'select' ? updated?.fine_assessment : null;
           if (fine?.planned) toast.push({ kind: 'info', message: t('web.points.fine_assessment.planned', { id: point.id }) });
           else if (fine?.reason === 'venue_not_found') toast.push({ kind: 'info', message: t('web.points.fine_assessment.venue_not_found') });
+          else if (fine?.reason === 'legacy_scores') toast.push({ kind: 'info', message: t('web.points.fine_assessment.legacy_scores', { id: point.id }) });
+          else if (fine?.reason === 'tier_target') toast.push({ kind: 'info', message: t('web.points.fine_assessment.tier_target') });
           if (action === 'purge') onPurged?.();
         },
         onError: (err) => {

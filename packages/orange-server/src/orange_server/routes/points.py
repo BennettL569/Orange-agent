@@ -14,8 +14,9 @@
   unchanged. The action only queues the point: ``POST …/points:verify`` starts a verification job.
   ``select`` also answers ``fine_assessment: {target, planned, reason}`` (plan D11a option C): ``planned``
   → the job host starts an ``assess`` job against the primary venue's profile in the background; else
-  ``reason`` = ``disabled`` / ``no_primary_venue`` / ``venue_not_found`` / ``up_to_date`` /
-  ``already_running`` / ``unavailable`` (no job host).
+  ``reason`` = ``disabled`` / ``no_primary_venue`` / ``venue_not_found`` / ``tier_target`` (a tier primary
+  target: no automatic fine pass) / ``legacy_scores`` / ``not_scored`` (the job would skip the point) /
+  ``up_to_date`` / ``already_running`` / ``unavailable`` (no job host).
 * ``POST …/points/{pid}/{start_work|advance_stage|complete}`` — the work stages after ``selected``
   (plan §5.2): ``advance_stage`` takes ``stage`` (``planning … reviewing``); going back to an earlier
   stage needs a ``reason`` (409 ``point.invalid_transition``, ``details.reason =
