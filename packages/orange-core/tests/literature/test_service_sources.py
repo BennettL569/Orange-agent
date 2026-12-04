@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus
@@ -13,12 +14,20 @@ from urllib.parse import unquote_plus
 import httpx
 import pytest
 import respx
+from orange_core.clock import frozen_clock
 from orange_core.config import ApiConfig, AppConfig, LiteratureSection
 from orange_core.literature.errors import LookupUnsupported, OfflineCacheMiss
 from orange_core.literature.http import DEFAULT_SOURCES
+from orange_core.literature.identifiers import KeyScheme
 from orange_core.literature.keywords import extract_keywords, keywords_only
 from orange_core.literature.model import Work, WorkIds
-from orange_core.literature.service import IssueCode, LiteratureService, VerificationIssue, VerificationMethod
+from orange_core.literature.service import (
+    IssueCode,
+    LiteratureService,
+    VerificationIssue,
+    VerificationMethod,
+    _unchecked_issues,
+)
 from orange_core.literature.sources.europepmc import EUROPEPMC_BASE, title_query
 from orange_core.literature.sources.opencitations import OPENCITATIONS_BASE
 from orange_core.literature.sources.openreview import OPENREVIEW_API
@@ -385,6 +394,96 @@ async def test_verify_by_openreview_id(tmp_path: Path) -> None:
         await svc.get("openreview:gbxhesw4UH")
 
 
+#: The sources of a project created before Europe PMC and OpenReview were added.
+OLD_SOURCES = ["openalex", "crossref", "arxiv", "dblp"]
+
+
+@respx.mock
+async def test_pmid_without_europepmc_is_uncheckable_not_missing(tmp_path: Path) -> None:
+    epmc = respx.get(url__startswith=EUROPEPMC_BASE).mock(
+        return_value=httpx.Response(200, json=load("europepmc.article.med.json"))
+    )
+    svc = make(tmp_path, OLD_SOURCES)
+    r = await svc.verify_reference(pmid="32015507")
+    assert not r.verified and not r.exists and r.lookups == []  # nothing could be asked
+    assert [(i.code, i.blocking, i.details) for i in r.issues] == [
+        (
+            IssueCode.IDENTIFIER_UNCHECKABLE,
+            True,
+            {"identifier": "pmid:32015507", "reason": "disabled", "source": "europepmc"},
+        )
+    ]
+    for locale in ("en", "zh-CN"):
+        message = r.issues[0].message(locale)
+        assert "europepmc" in message and "pmid:32015507" in message
+    with pytest.raises(LookupUnsupported) as err:
+        await svc.get("pmid:32015507")
+    assert err.value.details == {"key": "pmid:32015507", "source": "europepmc", "reason": "disabled"}
+    assert epmc.call_count == 0
+    # the work found by a claimed DOI does not carry the PMID: still unchecked (it may be another paper's)
+    doi = "10.1038/s41586-020-2012-7"
+    title = "A pneumonia outbreak associated with a new coronavirus of probable bat origin"
+    respx.get(url__regex=CR_ONE).mock(
+        return_value=httpx.Response(200, json=crossref_message(doi, title, "Zhou", 2020))
+    )
+    both = await make(tmp_path / "b", ["crossref"]).verify_reference(doi=doi, pmid="32015507")
+    assert both.exists and not both.verified
+    assert [i.code for i in both.blocking_issues] == [IssueCode.IDENTIFIER_UNCHECKABLE]
+    # OpenReview ids name their service too; get() says why it cannot look one up
+    respx.get(CR).mock(return_value=httpx.Response(200, json={"message": {"items": []}}))
+    r2 = await make(tmp_path / "c", ["crossref"]).verify_reference(openreview="gbxhesw4UH", title=title)
+    assert {"reason": "disabled", "source": "openreview"}.items() <= next(
+        i.details for i in r2.issues if i.code is IssueCode.IDENTIFIER_UNCHECKABLE
+    ).items()
+    with pytest.raises(LookupUnsupported) as no_lookup:
+        await svc.get("openreview:gbxhesw4UH")
+    assert no_lookup.value.details["reason"] == "no_anonymous_lookup"
+
+
+async def test_an_unchecked_identifier_is_confirmed_by_the_work_found_otherwise() -> None:
+    title = "A pneumonia outbreak associated with a new coronavirus of probable bat origin"
+    doi = "10.1038/s41586-020-2012-7"
+    work = Work(
+        ids=WorkIds(doi=doi, pmid="32015507"),
+        title=title,
+        year=2020,
+        sources_seen=["openalex"],
+    )
+    fake = FakeLiteratureService([work])  # no Europe PMC: a PMID cannot be looked up
+    alone = await fake.verify_reference(pmid="32015507")
+    assert [i.code for i in alone.issues] == [IssueCode.IDENTIFIER_UNCHECKABLE]
+    confirmed = await fake.verify_reference(doi=doi, pmid="32015507")
+    assert confirmed.verified and confirmed.issues == []
+    other = await fake.verify_reference(doi=doi, pmid="11111111")
+    assert not other.verified and [i.code for i in other.blocking_issues] == [IssueCode.IDENTIFIER_CONFLICT]
+    assert other.blocking_issues[0].details["keys"] == f"pmid:11111111, doi:{doi}"
+    assert _unchecked_issues([(KeyScheme.DBLP, "conf/x/Y20")], None)[0].details == {
+        "identifier": "dblp:conf/x/Y20",
+        "reason": "disabled",
+        "source": "dblp",
+    }
+
+
+@respx.mock
+async def test_doi_org_does_not_exist_is_cached_for_a_day_only(tmp_path: Path) -> None:
+    ra = respx.get(url__regex=RA).mock(
+        return_value=httpx.Response(200, json=load("doi.ra.does_not_exist.json"))
+    )
+    with frozen_clock(datetime(2026, 12, 4, 12, 0, tzinfo=UTC)) as clock:
+        svc = make(tmp_path, ["crossref"])
+        assert (await svc._doi_registry(SCIPY)).exists is False
+        clock.advance(timedelta(hours=23))
+        assert (await svc._doi_registry(SCIPY)).exists is False and ra.call_count == 1  # cached
+        # a day later the DOI is asked again (a freshly minted DOI gets registered), not after 30 days
+        clock.advance(timedelta(hours=2))
+        ra.mock(return_value=httpx.Response(200, json=load("doi.ra.datacite.json")))
+        assert (await svc._doi_registry(SCIPY)).agency == "DataCite" and ra.call_count == 2
+        # a registration keeps doi.org's long freshness
+        clock.advance(timedelta(days=29))
+        assert (await svc._doi_registry(SCIPY)).agency == "DataCite" and ra.call_count == 2
+        await svc.http.aclose()
+
+
 # ============================================================================================
 # DataCite layer
 # ============================================================================================
@@ -683,6 +782,16 @@ async def test_unpaywall_fills_a_missing_open_access_copy_only_with_an_email(tmp
     request = unpaywall.calls.last.request
     assert request.url.params["email"] == "me@lab.org"
     assert await svc.get(f"doi:{doi}") is not None and unpaywall.call_count == 1  # only with enrich
+    # open_access (the get_work tool): Unpaywall only, one request, only with a contact e-mail
+    no_mail = await make(tmp_path / "c", ["crossref"]).get(f"doi:{doi}", open_access=True)
+    assert no_mail is not None and no_mail.oa_pdf_url is None and unpaywall.call_count == 1
+    with_mail = make(tmp_path / "d", ["crossref"], mailto="me@lab.org")
+    oa = await with_mail.get(f"doi:{doi}", open_access=True)
+    assert oa is not None and oa.oa_pdf_url == "https://example.org/resnet.pdf" and unpaywall.call_count == 2
+    # a failing Unpaywall leaves the work as it is
+    unpaywall.mock(return_value=httpx.Response(503))
+    kept = await make(tmp_path / "e", ["crossref"], mailto="me@lab.org").get(f"doi:{doi}", open_access=True)
+    assert kept is not None and kept.oa_pdf_url is None
 
 
 @respx.mock
@@ -712,9 +821,12 @@ async def test_off_mode_keeps_every_new_service_on_the_cache(tmp_path: Path) -> 
     assert not r.verified and IssueCode.OFFLINE in [i.code for i in r.issues]
     await svc.citation_neighbours(SEEDS)
     # the DataCite layer and the DOI cross-check (doi.org, DataCite) and Unpaywall stay on the cache too
-    assert await svc.get(f"doi:{SCIPY}", enrich=True) is None
+    # (none of these sources looks DOIs up, and doi.org has no cached answer: "cannot check", not "none")
+    with pytest.raises(LookupUnsupported) as unsupported:
+        await svc.get(f"doi:{SCIPY}", enrich=True)
+    assert unsupported.value.details["reason"] == "disabled"
     r2 = await svc.verify_reference(doi=SCIPY)
-    assert not r2.verified
+    assert not r2.verified and IssueCode.NOT_FOUND not in [i.code for i in r2.issues]
     assert all(route.call_count == 0 for route in routes)
 
 
@@ -737,9 +849,16 @@ def test_new_issue_messages_render_for_every_reason(locale: str) -> None:
     for reason in ("needs_title", "disabled"):
         issue = VerificationIssue(
             code=IssueCode.IDENTIFIER_UNCHECKABLE,
-            details={"identifier": "openreview:gbxhesw4UH", "reason": reason},
+            details={"identifier": "openreview:gbxhesw4UH", "reason": reason, "source": "openreview"},
         )
         message = issue.message(locale)
         assert "openreview:gbxhesw4UH" in message and "{" not in message
         seen.add(message)
-    assert len(seen) == 6  # one distinct explanation per reason
+    # ``disabled`` names the service that would check the identifier
+    pmid = VerificationIssue(
+        code=IssueCode.IDENTIFIER_UNCHECKABLE,
+        details={"identifier": "pmid:32015507", "reason": "disabled", "source": "europepmc"},
+    ).message(locale)
+    assert "pmid:32015507" in pmid and "europepmc" in pmid and "OpenReview" not in pmid and "{" not in pmid
+    seen.add(pmid)
+    assert len(seen) == 7  # one distinct explanation per reason (and per service)

@@ -84,7 +84,7 @@
   "literature.issue.source_error": "无法连接 {source}（{code}），核验不完整。",
   "literature.issue.offline": "{source} 在离线状态下不可用，本地也没有缓存结果。",
   "literature.issue.unverifiable_registry": "DOI {identifier} 由 {agency} 注册，Orange 无法读取该机构的记录，因此无法核验这条引用。请人工确认。",
-  "literature.issue.identifier_uncheckable": "{reason, select, disabled {{identifier} 只能在 OpenReview 上核验，但本项目的文献来源中没有 OpenReview。请把 openreview 加入文献来源，或改引正式发表版或 arXiv 版。} other {OpenReview 不允许按编号查询论文，因此 {identifier} 只能和论文标题一起核验。请补充标题，或改引正式发表版或 arXiv 版。}}",
+  "literature.issue.identifier_uncheckable": "{reason, select, disabled {{identifier} 只能在 {source} 上核验，但本项目的文献来源中没有 {source}。请把 {source} 加入文献来源（设置 → 文献来源），或改用这篇文献的其他标识符。} other {OpenReview 不允许按编号查询论文，因此 {identifier} 只能和论文标题一起核验。请补充标题，或改引正式发表版或 arXiv 版。}}",
   "literature.issue.doi_unconfirmed": "{reason, select, not_registered {DOI {doi} 未在任何 DOI 注册机构登记，报告它的来源有误。请检查这个 DOI。} other_work {DOI {doi} 登记的是另一篇文献，报告它的来源有误。请检查这个 DOI。} dropped {某个来源报告的 DOI {doi} 并未登记给这篇文献，已将其去掉。} other {暂时无法向注册机构确认 DOI {doi}（{code}），请联网后重新核验。}}",
   "literature.library.not_citable": "[@{citekey}] 尚未核验，暂不能引用。",
   "literature.library.retracted": "[@{citekey}] 对应的文献已撤稿，不能引用。",

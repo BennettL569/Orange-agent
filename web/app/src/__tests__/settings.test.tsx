@@ -393,8 +393,10 @@ describe('literature APIs (GET /apis: usage and rate-limit status)', () => {
     expect(within(openreview).getByText(/asked Orange to slow down/)).toBeTruthy();
     expect(within(within(section).getByTestId('api-europepmc')).getByText(/18 of 20 requests left in the current window/)).toBeTruthy();
     expect(within(within(section).getByTestId('api-arxiv')).getByText(/At most one request every 3 s/)).toBeTruthy();
+    // Unpaywall has no e-mail of its own but uses the Crossref / OpenAlex one: ready, not "needs an e-mail"
     const unpaywall = within(section).getByTestId('api-unpaywall');
-    expect(within(unpaywall).getByText('Needs a contact e-mail')).toBeTruthy();
+    expect(within(unpaywall).queryByText('Needs a contact e-mail')).toBeNull();
+    expect(within(unpaywall).getByText(/Uses me@example\.edu/)).toBeTruthy();
     expect(within(unpaywall).getByText(/Today: 0 \/ 100,000 requests/)).toBeTruthy();
 
     // Semantic Scholar: off, its terms shown; the switch turns it on

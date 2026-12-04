@@ -231,3 +231,94 @@ async def test_verify_reference_by_pmid_and_get_work_of_an_openreview_id(
     assert "title" in unsupported["note"]
     assert not uncheckable["verified"]
     assert [i["code"] for i in uncheckable["issues"]] == ["identifier_uncheckable"]
+
+
+async def test_get_work_and_verify_reference_of_an_id_no_enabled_source_can_look_up(
+    ctx: ToolContext, tmp_path: Path
+) -> None:
+    """The project's sources are OpenAlex and Crossref (no Europe PMC): a PubMed id is "cannot be
+    checked here", never "does not exist"."""
+    with respx.mock() as router:  # nothing may be sent
+        out = await tools.get_work(ctx, "pmid:32015507")
+        checked = await tools.verify_reference(ctx, pmid="32015507")
+        assert not router.calls
+    assert_json_safe(out, tmp_path)
+    assert out["found"] is False and out["error"] == "literature.lookup_unsupported"
+    assert out["reason"] == "disabled" and out["source"] == "europepmc"
+    assert "europepmc" in out["note"] and "OpenReview" not in out["note"]
+    assert not checked["verified"] and not checked["exists"]
+    assert [i["code"] for i in checked["issues"]] == ["identifier_uncheckable"]
+    assert "europepmc" in checked["issues"][0]["message"]
+
+
+async def test_get_work_adds_an_open_access_link_with_a_contact_email(
+    services: ToolServices, tmp_path: Path
+) -> None:
+    from orange_core.config import LiteratureSection
+    from orange_core.literature.sources.unpaywall import UNPAYWALL_BASE
+
+    section = LiteratureSection(sources=["crossref"], mailto="me@lab.org")
+    literature = LiteratureService(make_test_http(tmp_path / "oa", max_retries=0), section)
+    ctx = tool_context(ToolServices.wrap(services, literature=literature))
+    unpaywall_record = {  # handmade, Unpaywall's /v2/<doi> shape
+        "doi": ZHOU_DOI,
+        "title": ZHOU_TITLE,
+        "year": 2020,
+        "z_authors": [{"given": "Peng", "family": "Zhou"}],
+        "best_oa_location": {"url_for_pdf": "https://example.org/zhou2020.pdf"},
+    }
+    with respx.mock() as router:
+        router.get(url__regex=r"https://api\.crossref\.org/works/.+").mock(
+            return_value=httpx.Response(200, json=crossref_zhou())
+        )
+        unpaywall = router.get(url__startswith=UNPAYWALL_BASE).mock(
+            return_value=httpx.Response(200, json=unpaywall_record)
+        )
+        out = await tools.get_work(ctx, f"doi:{ZHOU_DOI}")
+    assert out["found"] is True and out["work"]["oa_pdf_url"] == "https://example.org/zhou2020.pdf"
+    assert unpaywall.call_count == 1
+
+
+async def test_search_results_known_only_to_openreview_carry_a_note(
+    services: ToolServices, tmp_path: Path
+) -> None:
+    from orange_core.config import LiteratureSection
+    from orange_core.literature.sources.openreview import OPENREVIEW_API
+
+    section = LiteratureSection(sources=["openreview"])
+    literature = LiteratureService(make_test_http(tmp_path / "or", max_retries=0), section)
+    ctx = tool_context(ToolServices.wrap(services, literature=literature))
+    with respx.mock() as router:
+        router.get(f"{OPENREVIEW_API}/notes/search").mock(
+            return_value=httpx.Response(200, json=openreview_notes())
+        )
+        out = await tools.search_literature(ctx, "secure code generation retrieval")
+    assert [item["key"] for item in out["items"]] == ["openreview:gbxhesw4UH"]
+    assert out["openreview_note"] == tools.OPENREVIEW_KEY_NOTE and "title" in out["openreview_note"]
+
+
+RESCUE_TITLE = "RESCUE: Retrieval Augmented Secure Code Generation"
+
+
+def openreview_notes(forum: str = "gbxhesw4UH", title: str = RESCUE_TITLE) -> dict[str, Any]:
+    """OpenReview's ``/notes/search`` answer with one submission (handmade after the recorded one)."""
+    return {
+        "count": 1,
+        "notes": [
+            {
+                "id": forum,
+                "forum": forum,
+                "cdate": 1758000000000,
+                "mdate": 1758000000000,
+                "pdate": 1758000000000,
+                "invitations": ["ICLR.cc/2026/Conference/-/Submission"],
+                "content": {
+                    "title": {"value": title},
+                    "authors": {"value": ["Weisong Shi", "Ada Lovelace"]},
+                    "abstract": {"value": "Secure code generation with retrieval augmented generation."},
+                    "venue": {"value": "ICLR 2026 Conference Submission"},
+                    "venueid": {"value": "ICLR.cc/2026/Conference/Submission"},
+                },
+            }
+        ],
+    }

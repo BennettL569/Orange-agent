@@ -5,7 +5,7 @@
   "errors.point.invalid_flag": "这个标记不能直接设置。",
   "errors.point.invalid_panel": "评审组至少需要 3 个评审，来自至少 2 个模型家族。",
   "errors.point.view_missing": "这个研究点的 point.md 文件不存在，请先刷新生成视图。",
-  "errors.point.unverified_reference": "只能引用已核验的 DOI、arXiv、OpenAlex 或 DBLP 文献。",
+  "errors.point.unverified_reference": "只能引用已核验的 DOI、arXiv、OpenAlex、DBLP、PubMed 或 OpenReview 文献。",
   "errors.point.invalid_score": "每个分数都必须引用证据；验证前的分数还必须由合格的评审组给出。",
   "errors.point.upgrade_experiment_missing": "推理验证必须写明升级为实验验证所需要做的最小实验。",
   "errors.point.score_review_refused": "这个分数不能复核。",

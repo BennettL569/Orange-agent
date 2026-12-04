@@ -854,6 +854,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         configured: true,
         enabled,
         mailto: b.mailto ?? existing?.mailto ?? null,
+        mailto_effective: b.mailto ?? existing?.mailto_effective ?? existing?.mailto ?? null,
         key_present: Boolean(b.api_key) || Boolean(existing?.key_present),
         rate_limit: status ? { ...status, state: enabled ? (status.state === 'off' ? ('idle' as const) : status.state) : ('off' as const) } : status,
       };

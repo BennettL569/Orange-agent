@@ -903,6 +903,7 @@ class LiteratureHttp:
         expected_credits: int = 0,
         request_timeout: float | None = None,
         retry_timeouts: bool = True,
+        negative: Callable[[HttpResponse], bool] | None = None,
     ) -> HttpResponse:
         """Send (or serve from cache) one request.
 
@@ -916,6 +917,8 @@ class LiteratureHttp:
         cached entries older than that (e.g. retraction checks want answers from the last day).
         ``request_timeout`` (seconds) overrides the client's timeout for this request; ``retry_timeouts=False``
         fails client and server timeouts at once instead of retrying them (module docstring).
+        ``negative``: says whether a successful answer means "unknown" (doi.org answers 200 for a DOI that
+        does not exist); such an answer is cached like a 404, for :data:`NEGATIVE_TTL` only.
         """
         if service not in ALL_SERVICES:
             raise ValueError(f"unknown literature service {service!r}")
@@ -974,9 +977,8 @@ class LiteratureHttp:
                 self.service_usage.note_error(service, exc.code)
             raise
         if cache and self.cache is not None and resp.status_code in _CACHEABLE_STATUSES:
-            life = (
-                NEGATIVE_TTL if resp.status_code == 404 else (ttl or self.ttl.get(service, timedelta(days=1)))
-            )
+            unknown = resp.status_code == 404 or (negative is not None and negative(result))
+            life = NEGATIVE_TTL if unknown else (ttl or self.ttl.get(service, timedelta(days=1)))
             self.cache.put(key, service=service, method=method, response=result, ttl=life)
         return result
 
@@ -1027,7 +1029,9 @@ class LiteratureHttp:
                         details={"source": service, "url": shown, "error": type(exc).__name__},
                     ) from exc
                 delay = self._backoff(attempt)
-                self._log(service, status=None, error=SourceUnavailable.code, retry_after=delay)
+                # Orange's own back-off, not the service's request: held by this process's limiter but not
+                # recorded as a back-off the service asked for (the status shows "not answering")
+                self._log(service, status=None, error=SourceUnavailable.code)
                 limiter.defer(delay)
                 attempt += 1
                 await self._sleep(delay)
@@ -1066,7 +1070,15 @@ class LiteratureHttp:
             delay = retry_after if retry_after is not None else self._backoff(attempt)
             log.info("%s answered %s; retrying in %.1fs", service, resp.status_code, delay)
             limiter.defer(delay)  # every request of the bucket waits, not only this one
-            self._log(service, status=resp.status_code, headers=resp.headers, error=error, retry_after=delay)
+            # recorded as the service's request only when it asked: a Retry-After, or "too many requests"
+            asked = retry_after is not None or resp.status_code == 429
+            self._log(
+                service,
+                status=resp.status_code,
+                headers=resp.headers,
+                error=error,
+                retry_after=delay if asked else None,
+            )
             attempt += 1
             await self._sleep(delay)
 

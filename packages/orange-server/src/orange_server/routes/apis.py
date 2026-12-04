@@ -14,6 +14,7 @@ service off app-wide; Semantic Scholar (non-commercial terms) is off until an en
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body
@@ -168,6 +169,22 @@ def _status(kind: str, *, enabled: bool, keyed: bool, mailto: bool) -> dict[str,
     return status.model_dump(mode="json")
 
 
+def effective_mailto(apis: Mapping[str, ApiConfig], kind: str, cfg: ApiConfig | None) -> str | None:
+    """The contact e-mail ``kind`` is sent with, as far as the app config decides it: the entry's own,
+    else — for the services that take one (``MAILTO_SERVICES``: Crossref, OpenAlex, Unpaywall) — that
+    of an enabled entry of such a service (the app-level part of
+    :meth:`orange_core.literature.service.LiteratureSettings.resolve`; a project's ``[literature]
+    mailto`` comes first when a project runs)."""
+    if cfg is not None and cfg.mailto:
+        return cfg.mailto
+    if kind not in MAILTO_SERVICES:
+        return None
+    return next(
+        (a.mailto for a in apis.values() if a.enabled and a.mailto and a.kind.lower() in MAILTO_SERVICES),
+        None,
+    )
+
+
 def api_json(state: AppState, api_id: str, cfg: ApiConfig | None) -> dict[str, Any]:
     kind = cfg.kind if cfg is not None else api_id
     known = KNOWN_APIS.get(kind, {})
@@ -179,8 +196,9 @@ def api_json(state: AppState, api_id: str, cfg: ApiConfig | None) -> dict[str, A
             key_present = False
     extra = cfg.model_extra or {} if cfg is not None else {}
     mailto = cfg.mailto if cfg is not None else None
+    used_mailto = effective_mailto(state.app_config.apis, kind, cfg)
     enabled = _enabled(kind, cfg)
-    status = _status(kind, enabled=enabled, keyed=key_present, mailto=bool(mailto))
+    status = _status(kind, enabled=enabled, keyed=key_present, mailto=bool(used_mailto))
     credits = None
     if status is not None and status.get("credits_limit") is not None:
         credits = {
@@ -191,7 +209,7 @@ def api_json(state: AppState, api_id: str, cfg: ApiConfig | None) -> dict[str, A
     ready = (
         enabled
         and (known.get("key") != "required" or key_present)
-        and (known.get("mailto") != "required" or bool(mailto))
+        and (known.get("mailto") != "required" or bool(used_mailto))
     )
     return {
         "id": api_id,
@@ -204,6 +222,8 @@ def api_json(state: AppState, api_id: str, cfg: ApiConfig | None) -> dict[str, A
         "key_present": key_present,
         "key_ref": cfg.key_ref if cfg is not None else None,
         "mailto": mailto,
+        # the address actually sent (this entry's, else another polite-pool entry's); null: none
+        "mailto_effective": used_mailto,
         "base_url": (cfg.base_url if cfg is not None else None) or known.get("base_url"),
         "enabled": enabled,
         "ready": ready,
@@ -229,14 +249,41 @@ def list_apis(state: StateDep) -> dict[str, Any]:
     return items(out)
 
 
+def _switch_targets(current: AppConfig, body: SaveApiRequest) -> list[str]:
+    """The existing entries a request that only switches a known API on or off by its kind applies to
+    (``{"id": "semantic_scholar", "enabled": true}`` while ``[apis.s2]`` has ``kind =
+    "semantic_scholar"``): every entry of that kind, when no entry has the requested id. Empty for any
+    other request (it creates or updates ``[apis.<id>]`` as usual)."""
+    if body.enabled is None or body.id in current.apis or body.id not in KNOWN_APIS:
+        return []
+    if any(v is not None for v in (body.api_key, body.mailto, body.base_url, body.label)):
+        return []
+    if body.kind is not None and body.kind.strip().lower() != body.id:
+        return []
+    return [aid for aid, cfg in current.apis.items() if cfg.kind.strip().lower() == body.id]
+
+
 @router.post("/apis")
 def save_api(state: StateDep, body: Annotated[SaveApiRequest, Body()]) -> dict[str, Any]:
-    """Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed)."""
+    """Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed).
+
+    A request that only switches a known API on or off (``id`` = its kind, ``enabled``, nothing else)
+    while no entry has that id but entries of that kind exist switches those entries instead of creating
+    a second one (``orange api enable semantic_scholar`` after ``orange api add s2 --kind
+    semantic_scholar``); the answer is the first switched entry (its own ``id``)."""
     if not _ID_RE.match(body.id):
         raise ValidationFailed("API ids are lower-case letters, digits, '-' and '_'", details={"field": "id"})
     saved: dict[str, ApiConfig] = {}
+    saved_id: dict[str, str] = {}
 
     def edit(current: AppConfig) -> AppConfig:  # read-modify-write of config.toml as it is on disk
+        targets = _switch_targets(current, body)
+        if targets:
+            apis = dict(current.apis)
+            for aid in targets:
+                apis[aid] = apis[aid].model_copy(update={"enabled": body.enabled})
+            saved["cfg"], saved_id["id"] = apis[targets[0]], targets[0]
+            return current.model_copy(update={"apis": apis})
         existing = current.apis.get(body.id)
         kind = (body.kind or (existing.kind if existing else None) or body.id).strip().lower()
         mailto = body.mailto.strip() if body.mailto is not None else (existing.mailto if existing else None)
@@ -273,7 +320,7 @@ def save_api(state: StateDep, body: Annotated[SaveApiRequest, Body()]) -> dict[s
 
     state.edit_app_config(edit)
     cfg = saved["cfg"]
-    return api_json(state, body.id, cfg)
+    return api_json(state, saved_id.get("id", body.id), cfg)
 
 
 def _probe(state: AppState, api_id: str, cfg: ApiConfig | None) -> tuple[str, dict[str, str]] | None:
@@ -285,7 +332,7 @@ def _probe(state: AppState, api_id: str, cfg: ApiConfig | None) -> tuple[str, di
         return None
     base = ((cfg.base_url if cfg is not None else None) or known["base_url"]).rstrip("/")
     key = state.secrets.get(cfg.key_ref) if cfg is not None and cfg.key_ref else None
-    mailto = cfg.mailto if cfg is not None else None
+    mailto = effective_mailto(state.app_config.apis, kind, cfg)
     headers = {
         "User-Agent": user_agent(mailto if kind in MAILTO_SERVICES else None),
         "Accept": "application/json",
@@ -366,7 +413,7 @@ def test_api(state: StateDep, api_id: str) -> dict[str, Any]:
     if cfg is None and api_id not in KNOWN_APIS:
         raise NotConfigured(f"no API {api_id!r} is configured", details={"api": api_id})
     kind = cfg.kind if cfg is not None else api_id
-    if kind == "unpaywall" and not (cfg and cfg.mailto):
+    if kind == "unpaywall" and not effective_mailto(state.app_config.apis, kind, cfg):
         return {
             "ok": False,
             "code": "apis.mailto_required",

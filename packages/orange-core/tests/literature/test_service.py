@@ -145,6 +145,30 @@ def test_settings_semantic_scholar_opt_in_and_helpers() -> None:
     assert "semantic_scholar" not in LiteratureSettings.resolve(LiteratureSection(), opted).sources
 
 
+def test_settings_an_enabled_entry_wins_over_a_switched_off_one_of_the_same_kind() -> None:
+    """``orange api add s2 --kind semantic_scholar --key-stdin`` (starts off) next to an enabled
+    ``[apis.semantic_scholar]``: Semantic Scholar is on, with the key stored under ``s2``."""
+    section = LiteratureSection(sources=["openalex", "semantic_scholar", "crossref"])
+    app = AppConfig(
+        apis={
+            "s2": ApiConfig(kind="semantic_scholar", key_ref="api.s2", enabled=False),
+            "semantic_scholar": ApiConfig(kind="semantic_scholar", enabled=True),
+            "cr-off": ApiConfig(kind="crossref", enabled=False),
+            "cr": ApiConfig(kind="crossref"),
+        }
+    )
+    s = LiteratureSettings.resolve(section, app)
+    assert s.sources == ["openalex", "semantic_scholar", "crossref"]
+    assert s.semantic_scholar_key_ref == "api.s2"
+    # every entry of a kind switched off: the kind is off, and its key is not used
+    only_off = AppConfig(apis={"oa-off": ApiConfig(kind="openalex", key_ref="api.oa", enabled=False)})
+    off = LiteratureSettings.resolve(LiteratureSection(sources=["openalex", "crossref"]), only_off)
+    assert off.sources == ["crossref"] and off.openalex_key_ref is None
+    s2_only = AppConfig(apis={"s2": ApiConfig(kind="semantic_scholar", key_ref="api.s2", enabled=False)})
+    s2_off = LiteratureSettings.resolve(section, s2_only)
+    assert "semantic_scholar" not in s2_off.sources and s2_off.semantic_scholar_key_ref is None
+
+
 @respx.mock
 async def test_api_key_and_mailto_are_wired(tmp_path: Path) -> None:
     route = respx.get(OA).mock(return_value=httpx.Response(200, json={"results": []}))

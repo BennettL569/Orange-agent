@@ -1970,6 +1970,9 @@ export interface ApiInfo {
   configured: boolean;
   key_present: boolean;
   mailto?: string | null;
+  /** The contact e-mail actually sent: this entry's, else that of another enabled Crossref / OpenAlex /
+   *  Unpaywall entry (Crossref, OpenAlex and Unpaywall only). */
+  mailto_effective?: string | null;
   base_url?: string | null;
   enabled: boolean;
   /** Enabled and has what it needs (a required key / e-mail). */

@@ -347,6 +347,14 @@ def test_api_enable_disable(bare_server: FakeServer, lang: str) -> None:
     assert result.exit_code == 0, result.output
     assert body(save) == {"id": "europepmc", "enabled": False}
     assert t("cli.api.disabled", lang, id="europepmc") in result.output
+    # the server switched an entry saved under another id (``[apis.s2]``): the confirmation names it
+    bare_server.json(
+        "POST", "/apis", {"id": "s2", "kind": "semantic_scholar", "enabled": True, "terms": "non_commercial"}
+    )
+    result = run_cli(["api", "enable", "semantic_scholar", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(save) == {"id": "semantic_scholar", "enabled": True}
+    assert t("cli.api.enabled", lang, id="s2") in " ".join(result.output.split())
 
 
 def test_json_output_never_contains_secrets(bare_server: FakeServer) -> None:

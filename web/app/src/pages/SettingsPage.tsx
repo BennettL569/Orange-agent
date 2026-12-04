@@ -1772,8 +1772,11 @@ function ApiRow({ api }: { api: ApiInfo }) {
         {(takesKey || takesMailto) &&
           (api.configured ? <Badge tone="success">{t('web.settings.apis.configured')}</Badge> : <Badge>{t('web.settings.apis.not_configured')}</Badge>)}
         {takesKey && api.key_present && <Badge tone="success">{label('models.status.key_present')}</Badge>}
-        {api.mailto_required && !api.mailto && <Badge tone="warning">{t('web.settings.apis.needs_mailto')}</Badge>}
+        {api.mailto_required && !(api.mailto_effective ?? api.mailto) && <Badge tone="warning">{t('web.settings.apis.needs_mailto')}</Badge>}
         {api.mailto && <span className="muted font-mono text-xs">{api.mailto}</span>}
+        {!api.mailto && api.mailto_effective && (
+          <span className="muted text-xs">{t('web.settings.apis.mailto_shared', { mailto: api.mailto_effective })}</span>
+        )}
         {!api.rate_limit && typeof api.usage_today === 'number' && (
           <span className="muted text-xs">{t('web.settings.apis.usage', { used: api.usage_today, limit: api.daily_limit ?? '∞' })}</span>
         )}

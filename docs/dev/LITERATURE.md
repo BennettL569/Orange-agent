@@ -24,7 +24,7 @@ OpenDraft DOI rule). This page describes the design; the module docstrings of
 | `doi` | helper | `service.py` | `https://doi.org/ra/<doi>`: which registration agency holds a DOI, or that it does not exist |
 | `datacite` | helper | `sources/datacite.py` | the record of a DOI that doi.org names DataCite for (§7) |
 | `opencitations` | helper | `sources/opencitations.py` | CC0 citation graph (Index API v2) and metadata (Meta API) when OpenAlex's graph is not available (§9) |
-| `unpaywall` | helper | `sources/unpaywall.py` | an open-access copy of a DOI in `get(…, enrich=True)`; only with a contact e-mail |
+| `unpaywall` | helper | `sources/unpaywall.py` | an open-access copy of a DOI in `get(…, open_access=True)` (the `get_work` tool) or `get(…, enrich=True)`; only with a contact e-mail |
 
 *Search sources* are what `[literature] sources` lists (`SEARCH_SOURCES`): keyword search, the title
 lookups of the citation gate and identifier lookups. *Helpers* (`HELPER_SERVICES`) only answer questions
@@ -42,8 +42,17 @@ those stay byte-for-byte stable.
   enabled `[apis.<id>] kind = "semantic_scholar"` entry on this machine (`orange api enable
   semantic_scholar`, Settings → APIs; a new entry of that kind starts disabled) **and** the name in the
   project's `sources`. `LiteratureSettings.resolve` drops it otherwise; the connector is not even built.
+  `orange api enable semantic_scholar` (a `POST /apis` that only switches `enabled` for a known kind)
+  switches the existing entries of that kind when no entry is called `semantic_scholar` — e.g. the
+  `[apis.s2]` that `orange api add s2 --kind semantic_scholar --key-stdin` created — instead of adding a
+  second, keyless entry.
 * An `[apis.<id>]` entry with `enabled = false` switches any service off app-wide (search source or
-  helper). Unpaywall is used only when a contact e-mail is configured (it refuses requests without one).
+  helper), unless another entry of the same kind is enabled (an enabled entry wins). The key of a kind
+  comes from an enabled entry first, else from a switched-off entry of that kind. Unpaywall is used only
+  when a contact e-mail is configured (it refuses requests without one): the project's `[literature]
+  mailto`, else that of an enabled Crossref / OpenAlex / Unpaywall entry. `GET /apis` reports the address
+  a polite-pool service is sent with as `mailto_effective` (the app-level part of that rule), computes
+  `ready` and runs the test request with it.
 * `LiteratureSettings.helpers` lists the enabled helpers; `LiteratureService.helper(name)` returns one only
   when it is enabled.
 
@@ -89,7 +98,8 @@ usage record of §4.
 
 Cached successful answers stay fresh for 7 days (OpenAlex, arXiv, OpenReview, Europe PMC, OpenCitations,
 Semantic Scholar, Unpaywall) or 30 days (Crossref, dblp, doi.org, DataCite); a 404 for one day
-(`DEFAULT_TTL`, `NEGATIVE_TTL`).
+(`DEFAULT_TTL`, `NEGATIVE_TTL`). So is doi.org's "DOI does not exist", which comes as HTTP 200
+(`request(…, negative=…)`): a freshly minted DOI is not reported as unregistered for a month.
 
 **Back-off.** A 429 / 5xx answer or a network error pushes its bucket's next slot by the `Retry-After`
 (header, or OpenAlex's `retryAfter` body field) or by the exponential back-off delay
@@ -97,14 +107,16 @@ Semantic Scholar, Unpaywall) or 30 days (Crossref, dblp, doi.org, DataCite); a 4
 `max_retry_after` (60 s) is in force, requests of the bucket are refused locally, without being sent:
 `SourceRateLimited` with `details.retry_after` (seconds left) and `details.local = true`. The limiter
 remembers the back-off (`backoff_remaining`), and `RateLimiterRegistry.peek` / `backoff_remaining` expose
-it without creating limiters.
+it without creating limiters. Only a back-off the service asked for — a `Retry-After`, or Orange's delay
+after a 429 — is written to the usage record of §4; Orange's own back-off after a network error or a 5xx
+without `Retry-After` is held by the limiter only.
 
 ## 4. Today's usage and the rate-limit status (plan §5.9, §7)
 
 `orange_core.literature.usage.LiteratureUsageStore` keeps, per UTC day and service, in
 `~/.orange/cache/literature_usage.json` (file-locked, 31 days): the requests sent over the network (every
 attempt, retries included; cache hits are not written), 429 answers, failures, the latest status and
-outcome, the latest error, the longest back-off of the day, and the limits the service reports in its
+outcome, the latest error, the longest back-off the service asked for that day, and the limits the service reports in its
 headers (`x-ratelimit-remaining|limit|reset`, `ratelimit-remaining|limit|reset`, `ratelimit-policy:
 20;w=60`, Crossref's `x-rate-limit-limit` + `x-rate-limit-interval`). OpenAlex's `x-ratelimit-*` headers
 count credits, so OpenAlex keeps its own `OpenAlexUsageStore` for credits. Writing never raises. Tests use
@@ -117,7 +129,8 @@ a store under `tmp_path` (`make_test_http`), the evals one in their scratch dire
 |---|---|
 | `off` | switched off, or Semantic Scholar not opted in (decided by the caller) |
 | `exhausted` | OpenAlex has no credits left today (or answered with its daily budget) |
-| `backing_off` | a `Retry-After` / back-off is in force: `until`, `retry_after_s` |
+| `unavailable` (backing off) | Orange backs off on its own after a recent server or network failure (`until`, `retry_after_s` set; the service asked for nothing) |
+| `backing_off` | a back-off the service asked for (`Retry-After`, a 429) is in force: `until`, `retry_after_s` |
 | `auth_failed` | the latest outcome today was a 401 |
 | `blocked` | the latest outcome today was a 403 or a bot wall |
 | `unavailable` | the latest outcome, less than 15 minutes ago, was a server or network failure |
@@ -128,7 +141,8 @@ a store under `tmp_path` (`make_test_http`), the evals one in their scratch dire
 Besides the state: `requests_today`, `rate_limited_today`, `errors_today`, `interval_s` (Orange's own
 pacing of the main bucket: Crossref's polite pool with an e-mail, Semantic Scholar's keyed bucket with a
 key), `last_request_at`, `last_limited_at`, `last_error`, the service-reported `remaining` / `limit` /
-`window_s` / `reset_at`, and for OpenAlex `credits_used` / `credits_remaining` / `credits_limit`.
+`window_s` / `reset_at` (`remaining` and `reset_at` are dropped once `reset_at` has passed: that window
+is over), and for OpenAlex `credits_used` / `credits_remaining` / `credits_limit`.
 
 `GET /apis` (`orange_server/routes/apis.py`) lists every known service (`KNOWN_APIS`: role, base URL,
 key and e-mail requirements, `opt_in`, `terms`) with `enabled`, `ready`, `usage_today` (requests — the
@@ -136,7 +150,8 @@ earlier page showed OpenAlex requests against the daily *credit* limit), `daily_
 **request** limit, only Unpaywall), `credits` (OpenAlex: `{used, remaining, limit}`) and `rate_limit` (the
 status). `POST /apis/{id}/test` makes one light request per service and records its outcome as a request
 of the day. `orange api list` shows requests, credits and the localized state; `orange api enable|disable
-<id>` writes `[apis.<id>] enabled`. Settings → APIs groups the rows (search sources, identifier helpers,
+<id>` writes `[apis.<id>] enabled` (for a known kind without an entry of that id: the entries of that
+kind, §1). Settings → APIs groups the rows (search sources, identifier helpers,
 other APIs), shows the badge, today's requests, credits, pacing and the reported window, an on/off switch
 and the test button, and refreshes every 30 s.
 
@@ -148,7 +163,21 @@ existing key changes. `parse_identifier` accepts `pmid:` / `PMID: …`, PubMed a
 OpenReview forum / pdf URLs; a bare number is never taken for a PMID. Different PMIDs conflict like
 DOIs; different OpenReview forums conflict only when neither record is a preprint record. Library entries
 carry the CSL `PMID` variable (read back too); a DataCite *Software* record is `WorkType.SOFTWARE` (CSL
-`software`, BibTeX `@misc`).
+`software`, BibTeX `@misc`). Research points accept verified `pmid:` and `openreview:` works as closest
+work and refutation (`points/service.py`), and the explore pipeline's anti-hallucination scrubbing of
+free text (`explore/pipelines.py`, `papers/pack.py`: `_KEY_RE`) recognises both key forms.
+
+**An identifier no enabled source can look up** (a PMID in a project whose sources list neither Europe PMC
+nor an opted-in Semantic Scholar — every project created before Europe PMC existed —, a dblp key without
+dblp, an arXiv id without arXiv and OpenAlex, a DOI without OpenAlex, Crossref and a DataCite record) is
+never reported as `not_found`: nothing was asked. `verify_reference` gives `identifier_uncheckable` with
+`reason = disabled` and `source` = the service to add (`europepmc` for a PMID, `crossref` for a DOI …),
+unless the work found by another claimed identifier or by the title carries that identifier (then the
+claim is confirmed; a work that carries another identifier of the same scheme gives
+`identifier_conflict`). `get()` raises `LookupUnsupported` with `details.reason = "disabled"` and
+`details.source`; the `get_work` tool tells the agent which source the user must add, and a closest
+work whose `openalex:` key cannot be looked up (OpenAlex not among the sources) is refused as
+`identifier_uncheckable`.
 
 ## 6. OpenReview: anonymous access only
 
@@ -158,9 +187,12 @@ v2) answers 403 `ChallengeRequiredError` (a bot check), and a search for the id 
 raises `LookupUnsupported`, and `verify_reference(openreview=…)` checks the id through a title lookup on
 OpenReview: the note with that forum id must be among the hits (issue `identifier_uncheckable` with
 `reason = needs_title` when no title was claimed, `disabled` when OpenReview is not among the project's
-sources). The capability tool asks the agent to cite the published or arXiv version instead. The
-OpenReview **account** (bulk review downloads) belongs to the M2 calibration work and is not part of this
-layer.
+sources; `details.source = "openreview"`). `get()` raises `LookupUnsupported` with `details.reason =
+"no_anonymous_lookup"`. `search_literature` adds an `openreview_note` when OpenReview-only works are among
+the results, and a closest work with an `openreview:` key is recorded with its title
+(`ClosestWorkInput.title` → `verify_reference(openreview=…, title=…)`); without a title the tool asks for
+it or for the published or arXiv version. The OpenReview **account** (bulk review downloads) belongs to
+the M2 calibration work and is not part of this layer.
 
 ## 7. DataCite verification layer
 

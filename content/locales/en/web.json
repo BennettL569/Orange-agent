@@ -1072,6 +1072,7 @@
   "web.settings.apis.enable_aria": "Use {name}",
   "web.settings.apis.turned_on": "{name} turned on.",
   "web.settings.apis.turned_off": "{name} turned off: Orange no longer calls it.",
+  "web.settings.apis.mailto_shared": "Uses {mailto} (the contact e-mail of another literature API)",
   "web.settings.apis.needs_mailto": "Needs a contact e-mail",
   "web.settings.apis.configure_aria": "Configure {name}",
   "web.settings.apis.terms_fallback": "This service has its own terms of use; read them before you turn it on.",

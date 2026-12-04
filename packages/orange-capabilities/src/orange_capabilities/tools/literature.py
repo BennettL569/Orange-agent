@@ -35,7 +35,7 @@ from orange_capabilities._common import (
     services_of,
 )
 
-__all__ = ["get_work", "search_literature", "verify_reference", "work_row"]
+__all__ = ["OPENREVIEW_KEY_NOTE", "get_work", "search_literature", "verify_reference", "work_row"]
 
 MAX_RESULTS = 20
 _ISSUE_LOCALE = "en"
@@ -49,6 +49,11 @@ _OUTAGES: tuple[type[LiteratureError], ...] = (
     OfflineCacheMiss,
 )
 _OUTAGE_NOTE = "The literature services cannot be reached right now; tell the user or continue without them."
+#: Shown with search results that contain works known only to OpenReview.
+OPENREVIEW_KEY_NOTE = (
+    'Works with an "openreview:" key exist only on OpenReview, which Orange can check only together with '
+    "the title: pass the title with the key when you record one as a closest work."
+)
 
 
 def _outage(exc: LiteratureError) -> dict[str, Any]:
@@ -140,6 +145,8 @@ async def search_literature(
     }
     if results.source_errors:
         out["source_errors"] = dict(results.source_errors)
+    if any(w.key.startswith("openreview:") for w in results.works):
+        out["openreview_note"] = OPENREVIEW_KEY_NOTE
     return out
 
 
@@ -199,22 +206,36 @@ async def get_work(
     ctx: ToolContext, key: Annotated[str, Field(min_length=1, max_length=300)]
 ) -> dict[str, Any]:
     """Look up one work by key or identifier ("doi:…", "arxiv:…", "openalex:W…", "dblp:…", "pmid:…", a
-    DOI or an arXiv / PubMed URL) and return its details with a longer abstract. OpenReview ids cannot
-    be looked up: search for the paper's title instead.
+    DOI or an arXiv / PubMed URL) and return its details with a longer abstract and, when one is known,
+    a legal open-access PDF link ("oa_pdf_url"). OpenReview ids cannot be looked up: search for the
+    paper's title instead.
 
     Args:
         key: Work key or identifier.
     """
     literature = require(services_of(ctx), "literature")
     try:
-        work = await literature.get(key.strip())
+        work = await literature.get(key.strip(), open_access=True)
     except LookupUnsupported as exc:
-        return {
-            "found": False,
-            "key": key.strip(),
-            "error": exc.code,
-            "note": "OpenReview ids cannot be looked up; use search_literature with the paper's title.",
-        }
+        source = str(exc.details.get("source") or "")
+        reason = str(exc.details.get("reason") or "")
+        if reason == "disabled":
+            note = (
+                f"No enabled literature source can look this kind of id up: the user must add {source} to "
+                "the project's literature sources. Meanwhile use search_literature with the paper's title."
+            )
+        else:
+            note = "OpenReview ids cannot be looked up; use search_literature with the paper's title."
+        return prune(
+            {
+                "found": False,
+                "key": key.strip(),
+                "error": exc.code,
+                "reason": reason or None,
+                "source": source or None,
+                "note": note,
+            }
+        )
     except _OUTAGES as exc:
         return {"found": False, "key": key.strip()} | _outage(exc)
     if work is None:

@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from orange_core.literature.errors import SourceRateLimited
+from orange_core.literature.errors import SourceRateLimited, SourceUnavailable
 from orange_core.literature.http import (
     MAILTO_SERVICES,
     OpenAlexUsageStore,
@@ -151,6 +151,47 @@ def test_api_status_states(tmp_path: Path) -> None:
         openalex.state == "exhausted" and openalex.credits_remaining == 0 and openalex.credits_limit == 100000
     )
     assert status("openalex", openalex_keyed=True).state == "idle"  # the keyed account is another budget
+
+
+def test_a_window_that_has_ended_is_not_shown(tmp_path: Path) -> None:
+    limiters = RateLimiterRegistry(clock=FakeTimer())
+    usage = LiteratureUsageStore(tmp_path / "usage.json")
+    at = datetime(2026, 12, 4, 1, 0, tzinfo=UTC)
+    headers = {"ratelimit-policy": "20;w=60", "ratelimit-remaining": "0", "ratelimit-reset": "60"}
+    usage.record("openreview", status=200, headers=headers, now=at)
+    during = api_status("openreview", now=at + timedelta(seconds=30), limiters=limiters, usage=usage)
+    assert (during.remaining, during.limit, during.reset_at) == (0, 20, at + timedelta(seconds=60))
+    # ten hours later "0 of 20 left" says nothing about the current window: dropped, the policy stays
+    later = api_status("openreview", now=at + timedelta(hours=10), limiters=limiters, usage=usage)
+    assert (later.remaining, later.reset_at, later.limit, later.window_s) == (None, None, 20, 60.0)
+    assert later.state == "ok"
+
+
+@respx.mock
+async def test_orange_s_own_back_off_is_not_recorded_as_the_service_s_request(tmp_path: Path) -> None:
+    http = make_test_http(tmp_path, max_retries=1)
+    url = f"{EUROPEPMC_BASE}/search"
+    route = respx.get(url).mock(side_effect=httpx.ConnectError("down"))
+    with pytest.raises(SourceUnavailable):
+        await http.request("europepmc", url, params={"query": "a"})
+    day = http.service_usage.today("europepmc")
+    assert day is not None and day.requests == 2 and day.backoff_until is None
+    assert day.last_outcome == SourceUnavailable.code
+    # while this process still holds its own back-off: "not answering", with the wait — not "the
+    # service asked Orange to slow down"
+    http.limiters.get("europepmc").defer(5)
+    status = api_status("europepmc", limiters=http.limiters, usage=http.service_usage)
+    assert status.state == "unavailable" and status.retry_after_s is not None and status.until is not None
+    # a 5xx without Retry-After: Orange's back-off too; a 429 is the service asking (recorded)
+    route.side_effect = [httpx.Response(503), httpx.Response(200, json={"hitCount": 0})]
+    await http.request("europepmc", url, params={"query": "b"})
+    day = http.service_usage.today("europepmc")
+    assert day is not None and day.backoff_until is None
+    route.side_effect = [httpx.Response(429), httpx.Response(200, json={"hitCount": 0})]
+    await http.request("europepmc", url, params={"query": "c"})
+    day = http.service_usage.today("europepmc")
+    assert day is not None and day.backoff_until is not None
+    await http.aclose()
 
 
 def test_service_buckets() -> None:

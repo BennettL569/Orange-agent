@@ -513,7 +513,8 @@ orange api disable europepmc             # switch a service off on this computer
 
 With `--mailto`, OpenAlex and Crossref serve your requests from their polite pool, which is more
 reliable. Your e-mail goes only to OpenAlex, Crossref and Unpaywall (which requires it), never to the
-other services.
+other services. One address is enough: Unpaywall uses the e-mail of your Crossref or OpenAlex entry when
+it has none of its own (Settings shows "Uses …" next to it).
 
 **Which services Orange asks.** A new project searches OpenAlex, Crossref, arXiv, dblp, OpenReview and
 Europe PMC (which covers PubMed), in that order: `literature.sources`, or Settings → Literature sources.
@@ -521,9 +522,12 @@ A project created with an earlier version keeps its list; add the new sources wi
 `orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc"]'`.
 Besides the search sources Orange uses helpers that only receive identifiers: doi.org (which agency
 registered a DOI), DataCite (data and software DOIs, such as Zenodo's), OpenCitations (the citation graph
-when OpenAlex is switched off or out of credits) and Unpaywall (open-access copies, only with your
-e-mail). `literature.external_search` applies to all of them: with the default `keywords_only` only
-keywords and identifiers leave your computer; with `off` Orange answers from its cache only.
+when OpenAlex is switched off or out of credits) and Unpaywall (a legal open-access PDF link when the
+agent looks a paper up, only with your e-mail). `literature.external_search` applies to all of them: with
+the default `keywords_only` only keywords and identifiers leave your computer; with `off` Orange answers
+from its cache only. PubMed ids (`pmid:…`) are looked up at Europe PMC: in a project whose sources do not
+include `europepmc`, Orange says it cannot check them (add `europepmc` to the sources) rather than
+calling them unknown.
 
 **Semantic Scholar** is used only when you turn it on twice, because its API terms allow
 non-commercial use only: switch it on for this computer, then add it to the project's sources.
@@ -535,15 +539,19 @@ orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", 
 ```
 
 Without a key it shares a public pool with every other user and often answers "too many requests".
+`orange api enable semantic_scholar` also switches on an entry you saved under another name (for
+example `orange api add s2 --kind semantic_scholar --key-stdin`); the confirmation names that entry.
 
 **Rate limits and today's usage.** Orange spaces its requests to each service, keeps answers in its
 cache (7 or 30 days, depending on the service) and waits when a service asks it to; while a service
 wants a wait longer than a minute, Orange does not send to it at all and reports the request as rate
 limited. `orange api list` and Settings → Literature and other APIs show for every service whether it
 is on, today's requests (OpenAlex: the credits used and left) and its status (Settings also shows
-Orange's pacing and how many requests the service says are left in its current window): **OK**, **Not used today**, **Waiting N s** (the service asked Orange to slow
+Orange's pacing and how many requests the service says are left in its current window, until that
+window ends): **OK**, **Not used today**, **Waiting N s** (the service asked Orange to slow
 down), **Rate limited**, **Used up today** (OpenAlex credits; they reset at 00:00 UTC), **Key
-rejected**, **Blocked** (a block or bot check), **Not answering**, **Off**. The counts are kept per day
+rejected**, **Blocked** (a block or bot check), **Not answering** (also while Orange waits before
+retrying after a failed request), **Off**. The counts are kept per day
 in `~/.orange/cache/literature_usage.json`.
 
 The target venues decide which standards venue assessment applies:
@@ -1326,7 +1334,9 @@ orange paper mark W1 submittable                # only when every check passes
   for another work, fails the reference that cites it ("Check the DOI"), and is left out of a work found
   by its title. When the registry cannot be reached, verify again later. An OpenReview id
   (`openreview:…`) can only be checked together with the paper's title (OpenReview does not answer
-  look-ups by id without an account); citing the published or arXiv version is better.
+  look-ups by id without an account); citing the published or arXiv version is better. An id that none
+  of the project's sources can look up (a PubMed id without `europepmc`) is reported as "can only be
+  checked on …", not as missing: add that source, or cite another identifier.
 - **Safe build.** Before LaTeX runs, Orange refuses section text that could read or write files or
   run programs (`\write18`, `\input{/etc/…}`, `\catcode`, `\directlua`, `\string` …), checks the
   citations and that every figure has a `.provenance.json` saying it was produced by code from named

@@ -68,7 +68,7 @@ class ServiceDayUsage(BaseModel):
     last_error_at: datetime | None = None
     last_rate_limited_at: datetime | None = None
     backoff_until: datetime | None = None
-    """End of the longest ``Retry-After`` / back-off seen today."""
+    """End of the longest back-off a service asked for today (``Retry-After``, or after a 429)."""
     remaining: int | None = None
     """Requests left in the service's current window, as its headers said."""
     limit: int | None = None
@@ -211,8 +211,9 @@ class LiteratureUsageStore:
         now: datetime | None = None,
     ) -> ServiceDayUsage | None:
         """One request sent over the network: its HTTP ``status`` (``None`` after a network error),
-        the response ``headers``, the ``error`` code when it failed, and the ``Retry-After`` /
-        back-off seconds Orange now waits."""
+        the response ``headers``, the ``error`` code when it failed, and ``retry_after``: the seconds of
+        a back-off the service asked for (its ``Retry-After``, or Orange's delay after a 429) — not
+        Orange's own back-off after a network or server failure."""
         now = now or utcnow()
         limits = (
             parse_rate_headers(headers, now=now)

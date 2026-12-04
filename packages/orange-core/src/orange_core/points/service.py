@@ -16,8 +16,8 @@ primary-target composite score (§5.3.1 "hard gates + weighted score + pinned").
 Write-time rules (§5.3): every score cites evidence; pre-verification scores (N, S, F, V, C) come
 from a valid judge panel (≥3 judges, ≥2 model families, paraphrased prompts when prompt refs are
 recorded) and are re-aggregated here, so mean / disagreement / needs-human-review never come from the
-caller; ``closest_work`` and ``refuted_by`` only hold verified DOI / arXiv / OpenAlex / DBLP works; a
-reasoning-verified point names the minimal experiment that would upgrade it.
+caller; ``closest_work`` and ``refuted_by`` only hold verified DOI / arXiv / OpenAlex / DBLP / PubMed /
+OpenReview works; a reasoning-verified point names the minimal experiment that would upgrade it.
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ VERIFY_ACTIONS: dict[PointStatus, Action] = {
     PointStatus.REJECTED: Action.RECHECK,
 }
 #: Canonical work keys from a real literature lookup (shared_types.WorkRef).
-_WORK_KEY_RE = re.compile(r"(doi|arxiv|openalex|dblp):\S+")
+_WORK_KEY_RE = re.compile(r"(doi|arxiv|openalex|dblp|pmid|openreview):\S+")
 
 
 class PointNotFound(NotFoundError):
@@ -151,7 +151,7 @@ class InvalidFlag(ValidationFailed):
 
 class UnverifiedReference(ValidationFailed):
     """``closest_work`` / ``refuted_by`` cites a work that is not verified or whose key is not a
-    ``doi:`` / ``arxiv:`` / ``openalex:`` / ``dblp:`` id (plan §5.3, §5.7)."""
+    ``doi:`` / ``arxiv:`` / ``openalex:`` / ``dblp:`` / ``pmid:`` / ``openreview:`` id (plan §5.3, §5.7)."""
 
     code = "point.unverified_reference"
 
@@ -197,8 +197,8 @@ def _check_work_refs(field: str, refs: Iterable[WorkRef | None]) -> None:
     ]
     if bad:
         raise UnverifiedReference(
-            f"{field} may only cite verified DOI / arXiv / OpenAlex / DBLP works; rejected: "
-            + ", ".join(repr(k) for k in bad),
+            f"{field} may only cite verified DOI / arXiv / OpenAlex / DBLP / PubMed / OpenReview works; "
+            "rejected: " + ", ".join(repr(k) for k in bad),
             details={"field": field, "keys": bad},
         )
 

@@ -891,7 +891,8 @@ export const apis: ApiInfo[] = [
   literatureApi('doi', 'doi.org (DOI registration agencies)', 'helper', 0.5, {}, { requests_today: 3 }),
   literatureApi('datacite', 'DataCite', 'helper', 0.5),
   literatureApi('opencitations', 'OpenCitations', 'helper', 1, { accepts_key: true, key_optional: true }),
-  literatureApi('unpaywall', 'Unpaywall', 'helper', 1, { ready: false, accepts_mailto: true, mailto_required: true, daily_limit: 100000 }),
+  // no e-mail of its own: it uses the one of the Crossref / OpenAlex entries
+  literatureApi('unpaywall', 'Unpaywall', 'helper', 1, { accepts_mailto: true, mailto_required: true, mailto_effective: 'me@example.edu', daily_limit: 100000 }),
 ];
 
 /** `GET /compute/backends`: this computer + one SSH GPU server (execution is planned, not built). */

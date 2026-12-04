@@ -1072,6 +1072,7 @@
   "web.settings.apis.enable_aria": "使用 {name}",
   "web.settings.apis.turned_on": "已开启 {name}。",
   "web.settings.apis.turned_off": "已关闭 {name}：Orange 不会再调用它。",
+  "web.settings.apis.mailto_shared": "使用 {mailto}（另一个文献 API 的联系邮箱）",
   "web.settings.apis.needs_mailto": "需要联系邮箱",
   "web.settings.apis.configure_aria": "配置 {name}",
   "web.settings.apis.terms_fallback": "该服务有自己的使用条款，开启前请先阅读。",

@@ -384,3 +384,86 @@ async def test_closest_work_by_pubmed_id_and_openreview_id(services: ToolService
         )
     assert err.value.details["issues"] == ["identifier_uncheckable"]
     assert services.points.get(point.id).revision == revision
+    assert "title" in str(err.value)
+
+
+async def test_closest_work_by_openreview_key_with_its_title(services: ToolServices, tmp_path: Path) -> None:
+    """An OpenReview-only work (no DOI, no arXiv id) from search_literature can be recorded: its key is
+    checked together with its title."""
+    from orange_capabilities.testing import tool_context
+    from orange_core.config import LiteratureSection
+    from orange_core.literature import LiteratureService
+    from orange_core.literature.sources.openreview import OPENREVIEW_API
+    from orange_core.literature.testing import make_test_http
+
+    title = "RESCUE: Retrieval Augmented Secure Code Generation"
+    note = {
+        "id": "gbxhesw4UH",
+        "forum": "gbxhesw4UH",
+        "cdate": 1758000000000,
+        "mdate": 1758000000000,
+        "pdate": 1758000000000,
+        "invitations": ["ICLR.cc/2026/Conference/-/Submission"],
+        "content": {
+            "title": {"value": title},
+            "authors": {"value": ["Weisong Shi"]},
+            "venue": {"value": "ICLR 2026 Conference Submission"},
+            "venueid": {"value": "ICLR.cc/2026/Conference/Submission"},
+        },
+    }  # handmade after the recorded /notes/search answer
+    literature = LiteratureService(
+        make_test_http(tmp_path / "openreview", max_retries=0), LiteratureSection(sources=["openreview"])
+    )
+    ctx = tool_context(ToolServices.wrap(services, literature=literature))
+    point = services.points.add_user_point("Secure code generation idea")
+    with respx.mock() as router:
+        search = router.get(f"{OPENREVIEW_API}/notes/search").mock(
+            return_value=httpx.Response(200, json={"count": 1, "notes": [note]})
+        )
+        with pytest.raises(ReferenceNotVerified) as err:  # without the title: nothing to check it by
+            await tools.update_point(
+                ctx,
+                point.id,
+                PointPatch(closest_work=[ClosestWorkInput(key="openreview:gbxhesw4UH")]),
+                expected_revision=point.revision,
+            )
+        assert err.value.details["issues"] == ["identifier_uncheckable"] and "title" in str(err.value)
+        assert search.call_count == 0
+        out = await tools.update_point(
+            ctx,
+            point.id,
+            PointPatch(closest_work=[ClosestWorkInput(key="openreview:gbxhesw4UH", title=title)]),
+            expected_revision=point.revision,
+        )
+        # a title of another note: the id is not among the hits, so it is not verified
+        with pytest.raises(ReferenceNotVerified):
+            await tools.update_point(
+                ctx,
+                point.id,
+                PointPatch(closest_work=[ClosestWorkInput(key="openreview:zzzzzzzzzz", title=title)]),
+                expected_revision=services.points.get(point.id).revision,
+            )
+    assert out["changed"] == ["closest_work"]
+    stored = services.points.get(point.id).closest_work
+    assert [(w.key, w.verified, w.title) for w in stored] == [("openreview:gbxhesw4UH", True, title)]
+
+
+async def test_closest_work_by_openalex_key_without_openalex(services: ToolServices, tmp_path: Path) -> None:
+    from orange_capabilities.testing import tool_context
+    from orange_core.config import LiteratureSection
+    from orange_core.literature import LiteratureService
+    from orange_core.literature.testing import make_test_http
+
+    literature = LiteratureService(
+        make_test_http(tmp_path / "no-openalex", max_retries=0), LiteratureSection(sources=["crossref"])
+    )
+    ctx = tool_context(ToolServices.wrap(services, literature=literature))
+    point = services.points.add_user_point("Some idea")
+    with pytest.raises(ReferenceNotVerified) as err:
+        await tools.update_point(
+            ctx,
+            point.id,
+            PointPatch(closest_work=[ClosestWorkInput(key="openalex:W2626778328")]),
+            expected_revision=point.revision,
+        )
+    assert err.value.details["issues"] == ["identifier_uncheckable"]

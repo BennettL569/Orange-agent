@@ -9,11 +9,16 @@
 * for OpenAlex, today's credits (:class:`~orange_core.literature.http.OpenAlexUsageStore`).
 
 States, first match wins: ``off`` (the caller says the service is disabled or not opted in),
-``exhausted`` (OpenAlex has no credits left today), ``backing_off`` (a ``Retry-After`` / back-off is in
+``exhausted`` (OpenAlex has no credits left today), ``unavailable`` while Orange backs off on its own
+after a recent server or network failure (``until`` set; the service asked for nothing),
+``backing_off`` (a back-off the service asked for — ``Retry-After`` or "too many requests" — is in
 force: ``until``), ``auth_failed`` / ``blocked`` (the latest outcome today was a 401 / a 403 or bot wall),
 ``unavailable`` (the latest outcome, less than :data:`RECENT` ago, was a server or network failure),
 ``rate_limited`` (a 429 less than :data:`RECENT` ago), ``ok`` (used today, latest outcome fine), ``idle``
 (no request today).
+
+The window the service reported (``remaining`` of ``limit`` until ``reset_at``) is dropped once
+``reset_at`` has passed (``limit`` and ``window_s`` stay).
 """
 
 from __future__ import annotations
@@ -120,6 +125,9 @@ def api_status(
             record.window_s,
             record.reset_at,
         )
+        if out.reset_at is not None and out.reset_at <= now:
+            # that window is over: what was left in it says nothing about the current one
+            out.remaining, out.reset_at = None, None
     exhausted = False
     if service == "openalex":
         day = (openalex_usage or OpenAlexUsageStore()).today(
@@ -135,8 +143,10 @@ def api_status(
     # the longest back-off in force: this process's limiters, or a Retry-After recorded today
     waits = [limiters.backoff_remaining(b) for b in SERVICE_BUCKETS.get(service, (service,))]
     wait = max(waits, default=0.0)
+    asked = 0.0  # the part of it the service asked for (recorded with the request)
     if record is not None and record.backoff_until is not None and record.backoff_until > now:
-        wait = max(wait, (record.backoff_until - now).total_seconds())
+        asked = (record.backoff_until - now).total_seconds()
+        wait = max(wait, asked)
     if wait > 0:
         out.until = now + timedelta(seconds=wait)
         out.retry_after_s = round(wait, 1)
@@ -144,17 +154,21 @@ def api_status(
     outcome_at = record.last_outcome_at if record is not None else None
     recent = outcome_at is not None and now - outcome_at <= RECENT
     limited_recently = out.last_limited_at is not None and now - out.last_limited_at <= RECENT
+    failed_recently = outcome == SourceUnavailable.code and recent
     if not enabled:
         out.state = "off"
     elif exhausted or outcome == CreditsExhausted.code:
         out.state = "exhausted"
+    elif wait > 0 and asked <= 0 and failed_recently:
+        # Orange's own back-off after a network or server failure: the service asked for nothing
+        out.state = "unavailable"
     elif wait > 0:
         out.state = "backing_off"
     elif outcome == SourceAuthFailed.code:
         out.state = "auth_failed"
     elif outcome == SourceBlocked.code:
         out.state = "blocked"
-    elif outcome == SourceUnavailable.code and recent:
+    elif failed_recently:
         out.state = "unavailable"
     elif limited_recently:
         out.state = "rate_limited"

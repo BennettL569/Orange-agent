@@ -3,7 +3,8 @@
 ``GET /v2/<doi>?email=<contact>`` — Unpaywall requires a real contact e-mail on every request, so Orange
 calls it only when the user configured one (``[literature] mailto`` or the ``mailto`` of an
 ``[apis.<id>]`` entry); it is used to fill in a missing open-access PDF link when a work is looked up
-with ``enrich`` (``orange lit get --enrich``). The e-mail is never written to logs, caches or error
+with ``open_access`` or ``enrich`` (:meth:`~orange_core.literature.service.LiteratureService.get`; the
+agents' ``get_work`` tool asks for it). The e-mail is never written to logs, caches or error
 details (``email`` is a secret parameter of :mod:`~orange_core.literature.http`). 404 for a DOI Unpaywall
 does not know. Documented limit: 100,000 requests a day; Orange sends at most one a second.
 """

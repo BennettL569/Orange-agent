@@ -483,7 +483,9 @@ def _set_api_enabled(ctx: typer.Context, api_id: str, enabled: bool) -> None:
     info = state.client().set_api_enabled(api_id, enabled)
 
     def show() -> None:
-        state.text(msg("cli.api.enabled" if enabled else "cli.api.disabled", id=api_id), style="green")
+        # the entry actually switched (``enable semantic_scholar`` switches an ``[apis.s2]`` of that kind)
+        shown = str(info.get("id") or api_id)
+        state.text(msg("cli.api.enabled" if enabled else "cli.api.disabled", id=shown), style="green")
         if enabled and info.get("terms") == "non_commercial":
             state.text(msg("literature.api_status.semantic_scholar_terms"), style="yellow")
 

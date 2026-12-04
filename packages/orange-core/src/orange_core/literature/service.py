@@ -85,6 +85,7 @@ from orange_core.literature.http import (
     HELPER_SERVICES,
     MAILTO_SERVICES,
     SEARCH_SOURCES,
+    HttpResponse,
     LiteratureHttp,
     RateLimiterRegistry,
     Sleep,
@@ -165,7 +166,9 @@ _RESOLVERS: dict[KeyScheme, tuple[str, ...]] = {
     # OpenReview ids cannot be looked up anonymously; they are checked through the title
     KeyScheme.OPENREVIEW: (),
 }
-#: A "not found" from this source ends the lookup chain (it is the registry of that identifier).
+#: A "not found" from this source ends the lookup chain (it is the registry of that identifier). It is
+#: also the service an ``identifier_uncheckable`` issue names when no enabled source can look the
+#: identifier up (``details.source``).
 _AUTHORITATIVE: dict[KeyScheme, str] = {
     KeyScheme.DOI: "crossref",
     KeyScheme.ARXIV: "arxiv",
@@ -192,7 +195,12 @@ DOI_RA_URL = "https://doi.org/ra"
 
 
 class LiteratureSettings(BaseModel):
-    """Effective literature settings: project ``[literature]`` merged with app-level ``[apis.*]``."""
+    """Effective literature settings: project ``[literature]`` merged with app-level ``[apis.*]``.
+
+    A service is switched off app-wide when an ``[apis.<id>]`` entry of its kind has ``enabled = false``
+    and no other entry of that kind is enabled (an enabled entry wins). Semantic Scholar is used only
+    when an entry of that kind is enabled. A key is taken from an enabled entry of the kind first, else
+    from a switched-off entry of a kind that another entry switches on."""
 
     sources: list[str] = Field(default_factory=lambda: list(DEFAULT_SOURCES))
     """Enabled search sources in preference order (names outside
@@ -225,25 +233,32 @@ class LiteratureSettings(BaseModel):
         sources = [s for s in dict.fromkeys(section.sources) if s in SEARCH_SOURCES]
         mailto = section.mailto
         key_refs: dict[str, str] = {}
-        disabled: set[str] = set()
+        # a key stored under a switched-off entry of a kind that another entry switches on
+        spare_key_refs: dict[str, str] = {}
+        switched_off: set[str] = set()
         opted_in: set[str] = set()
         for api in app.apis.values() if app else ():
             kind = api.kind.lower()
+            key_ref = api.key_ref if kind in ("openalex", "semantic_scholar", "opencitations") else None
             if not api.enabled:
                 if kind in ALL_SERVICES:
-                    disabled.add(kind)
+                    switched_off.add(kind)
+                if key_ref:
+                    spare_key_refs.setdefault(kind, key_ref)
                 continue
             opted_in.add(kind)
-            if (
-                kind in ("openalex", "semantic_scholar", "opencitations")
-                and api.key_ref
-                and kind not in key_refs
-            ):
-                key_refs[kind] = api.key_ref
+            if key_ref:
+                key_refs.setdefault(kind, key_ref)
             if mailto is None and api.mailto and kind in MAILTO_SERVICES:
                 mailto = api.mailto
+        # a service is off only when no entry of its kind switches it on (``orange api enable
+        # semantic_scholar`` next to a switched-off ``[apis.s2]`` entry turns Semantic Scholar on)
+        disabled = switched_off - opted_in
         if "semantic_scholar" not in opted_in:  # non-commercial terms: never without an explicit opt-in
             disabled.add("semantic_scholar")
+        for kind, ref in spare_key_refs.items():
+            if kind not in disabled:
+                key_refs.setdefault(kind, ref)
         extra = section.model_extra or {}
         return cls(
             sources=[s for s in sources if s not in disabled],
@@ -407,9 +422,13 @@ class IssueCode(StrEnum):
     DataCite's record instead). Blocking — the reference is not verified — but not evidence of a
     fabrication: confirm it by hand (``manual``). ``details``: ``identifier``, ``agency``."""
     IDENTIFIER_UNCHECKABLE = "identifier_uncheckable"
-    """An identifier Orange can only check through the title (an OpenReview id): no title was claimed
-    (``reason = needs_title``), or the service is not enabled for the project (``disabled``). Blocking.
-    ``details``: ``identifier``, ``reason``."""
+    """A claimed identifier Orange could not check. ``reason = needs_title``: an OpenReview id without a
+    claimed title (OpenReview ids are checked through the title). ``reason = disabled``: no enabled
+    source of the project can look the identifier up (OpenReview for an OpenReview id, Europe PMC for a
+    PubMed id …); ``source`` names the service to add to the literature sources — not evidence that the
+    work does not exist, and not reported when the work found by another identifier or by its title
+    carries the claimed identifier. Blocking. ``details``: ``identifier``, ``reason``, ``source``
+    (``disabled`` only)."""
     DOI_UNCONFIRMED = "doi_unconfirmed"
     """DOI cross-check (module docstring): the work's DOI came from an aggregator and its registry does
     not confirm it. ``details.reason``: ``not_registered`` (no registration agency holds it) or
@@ -490,6 +509,34 @@ class VerificationResult(BaseModel):
 
 def _issue(issue_code: IssueCode, /, *, blocking: bool = True, **details: Any) -> VerificationIssue:
     return VerificationIssue(code=issue_code, blocking=blocking, details=details)
+
+
+def _unchecked_issues(
+    unchecked: Sequence[tuple[KeyScheme, str]], work: Work | None
+) -> list[VerificationIssue]:
+    """Issues of claimed identifiers that no enabled source could look up. A work found otherwise (by
+    another identifier or by title) that carries the claimed identifier confirms it (no issue); one
+    that carries another identifier of the same scheme contradicts it (``identifier_conflict``);
+    otherwise the identifier is ``identifier_uncheckable`` (``reason = "disabled"``, ``source``: the
+    service to enable)."""
+    out: list[VerificationIssue] = []
+    for scheme, value in unchecked:
+        key = make_key(scheme, value)
+        have = getattr(work.ids, scheme.value, None) if work is not None else None
+        if isinstance(have, str) and have.lower() == value.lower():
+            continue
+        if work is not None and isinstance(have, str) and have:
+            out.append(_issue(IssueCode.IDENTIFIER_CONFLICT, keys=f"{key}, {work.key}"))
+            continue
+        out.append(
+            _issue(
+                IssueCode.IDENTIFIER_UNCHECKABLE,
+                identifier=key,
+                reason="disabled",
+                source=_AUTHORITATIVE[scheme],
+            )
+        )
+    return out
 
 
 def _error_issue(exc: LiteratureError, source: str | None = None) -> VerificationIssue:
@@ -764,6 +811,17 @@ class LiteratureService:
 
     def source(self, name: str) -> LiteratureSource | None:
         return self._sources.get(name) if name in self.enabled_sources else None
+
+    def _lookup_sources(self, scheme: KeyScheme) -> list[str]:
+        """The enabled sources that can look an identifier of ``scheme`` up, in lookup order. Empty when
+        none is enabled (a PubMed id in a project without Europe PMC): the identifier is then
+        *uncheckable*, never "not found"."""
+        out: list[str] = []
+        for name in _RESOLVERS[scheme]:
+            src = self.source(name)
+            if src is not None and scheme in src.schemes:
+                out.append(name)
+        return out
 
     def helper(self, name: str) -> Any:
         """An enabled identifier helper (``datacite``, ``opencitations``, ``unpaywall``), else ``None``."""
@@ -1138,15 +1196,19 @@ class LiteratureService:
         return True
 
     # --- lookups ------------------------------------------------------------------------------
-    async def get(self, key: str, *, enrich: bool = False) -> Work | None:
+    async def get(self, key: str, *, enrich: bool = False, open_access: bool = False) -> Work | None:
         """Look a work up by key (``doi:``/``arxiv:``/``openalex:``/``dblp:``/``pmid:``) or a bare
         identifier/URL.
 
-        Raises :class:`InvalidIdentifier` for malformed input and :class:`LookupUnsupported` for an
-        OpenReview id (OpenReview does not answer anonymous id lookups); returns ``None`` when the
-        registry of that identifier does not know it. A DOI that Crossref and OpenAlex do not know is
-        looked up at DataCite when doi.org names DataCite as its agency. ``enrich=True`` merges in the
-        other services' records (and Unpaywall's open-access copy, with a contact e-mail).
+        Raises :class:`InvalidIdentifier` for malformed input and :class:`LookupUnsupported` when no
+        enabled service can look the identifier up: an OpenReview id (``details.reason =
+        "no_anonymous_lookup"``: OpenReview does not answer anonymous id lookups), or an identifier whose
+        services are not among the project's sources (``reason = "disabled"``, ``source`` names the
+        service, e.g. ``europepmc`` for a PubMed id). Returns ``None`` when the registry of that
+        identifier does not know it. A DOI that Crossref and OpenAlex do not know is looked up at
+        DataCite when doi.org names DataCite as its agency. ``enrich=True`` merges in the other
+        services' records and Unpaywall's open-access copy; ``open_access=True`` asks only Unpaywall
+        (one request, only with a contact e-mail and only when no record has an open-access copy).
         """
         parsed = parse_identifier(key)
         if parsed is None:
@@ -1155,14 +1217,28 @@ class LiteratureService:
         if scheme is KeyScheme.OPENREVIEW:
             raise LookupUnsupported(
                 "OpenReview ids cannot be looked up; search for the paper's title instead",
-                details={"key": make_key(scheme, value), "source": "openreview"},
+                details={
+                    "key": make_key(scheme, value),
+                    "source": "openreview",
+                    "reason": "no_anonymous_lookup",
+                },
             )
+        resolvers = self._lookup_sources(scheme)
         with self._scope():
-            work = await self._resolve(scheme, value)
+            work = await self._resolve(scheme, value) if resolvers else None
             if work is None and scheme is KeyScheme.DOI and not is_arxiv_doi(value):
                 work, _ = await self._datacite_record(value)
+            if work is None and not resolvers:
+                source = _AUTHORITATIVE[scheme]
+                raise LookupUnsupported(
+                    f"no enabled literature source can look {scheme.value} ids up; add {source} to the "
+                    "project's literature sources",
+                    details={"key": make_key(scheme, value), "source": source, "reason": "disabled"},
+                )
             if work is not None and enrich:
                 work = await self._enrich(work, open_access=True)
+            elif work is not None and open_access:
+                work = await self._open_access(work)
         return work
 
     async def _resolve(
@@ -1205,21 +1281,18 @@ class LiteratureService:
         sent = f"ra:{doi}"
         try:
             resp = await self.http.request(
-                "doi", f"{DOI_RA_URL}/{quote(doi, safe='/')}", headers={"User-Agent": user_agent()}
+                "doi",
+                f"{DOI_RA_URL}/{quote(doi, safe='/')}",
+                headers={"User-Agent": user_agent()},
+                # "does not exist" comes as a 200: cached for a day only (a fresh DOI gets registered)
+                negative=lambda r: _parse_doi_registry(r).exists is False,
             )
         except LiteratureError as exc:
             _trace(trace, "doi", sent, error=exc.code)
             return DoiRegistration(error=exc.code)
-        data = resp.json_or_none() if resp.ok else None
-        entry = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
-        agency = entry.get("RA") if isinstance(entry.get("RA"), str) and entry["RA"].strip() else None
-        _trace(trace, "doi", sent, count=1 if agency else 0)
-        if agency:
-            return DoiRegistration(agency=agency.strip(), exists=True)
-        status = str(entry.get("status") or "").lower()
-        if "does not exist" in status or "invalid" in status:
-            return DoiRegistration(exists=False)
-        return DoiRegistration(error=None if resp.ok else f"http_{resp.status}")
+        registration = _parse_doi_registry(resp)
+        _trace(trace, "doi", sent, count=1 if registration.agency else 0)
+        return registration
 
     async def _registration_agency(self, doi: str, trace: list[SourceQuery] | None = None) -> str | None:
         """The registration agency holding ``doi`` when it is **not** Crossref (sent only for a DOI that
@@ -1293,19 +1366,26 @@ class LiteratureService:
                 records.append(other)
                 done.add(name)
         merged = merge_works(records)
-        unpaywall = self.helper("unpaywall") if open_access else None
-        doi = merged.ids.doi
-        if isinstance(unpaywall, UnpaywallSource) and doi and not is_arxiv_doi(doi) and not merged.oa_pdf_url:
-            sent = f"doi:{doi}"
-            try:
-                found = await unpaywall.get(KeyScheme.DOI, doi)
-            except LiteratureError as exc:
-                _trace(trace, "unpaywall", sent, error=exc.code)
-            else:
-                _trace(trace, "unpaywall", sent, count=0 if found is None else 1)
-                if found is not None and found.oa_pdf_url and same_work(merged, found):
-                    merged = merged.model_copy(update={"oa_pdf_url": found.oa_pdf_url})
-        return merged
+        return await self._open_access(merged, trace) if open_access else merged
+
+    async def _open_access(self, work: Work, trace: list[SourceQuery] | None = None) -> Work:
+        """``work`` with Unpaywall's open-access PDF link when it has none: one request, only when the
+        ``unpaywall`` helper is enabled (a contact e-mail is configured) and the work has a DOI that is
+        not an arXiv DOI. A failed request leaves the work as it is."""
+        unpaywall = self.helper("unpaywall")
+        doi = work.ids.doi
+        if not isinstance(unpaywall, UnpaywallSource) or not doi or is_arxiv_doi(doi) or work.oa_pdf_url:
+            return work
+        sent = f"doi:{doi}"
+        try:
+            found = await unpaywall.get(KeyScheme.DOI, doi)
+        except LiteratureError as exc:
+            _trace(trace, "unpaywall", sent, error=exc.code)
+            return work
+        _trace(trace, "unpaywall", sent, count=0 if found is None else 1)
+        if found is not None and found.oa_pdf_url and same_work(work, found):
+            return work.model_copy(update={"oa_pdf_url": found.oa_pdf_url})
+        return work
 
     # --- retractions --------------------------------------------------------------------------
     async def retraction_status(self, doi: str) -> RetractionStatus:
@@ -1392,7 +1472,9 @@ class LiteratureService:
         """Check that a claimed reference exists and matches (citation gate, plan §5.11).
 
         Rules (:func:`~orange_core.literature.matching.check_candidate`): the DOI / arXiv id / dblp key /
-        PMID must resolve (a DataCite DOI against DataCite's record); an OpenReview id must be the id of
+        PMID must resolve (a DataCite DOI against DataCite's record; one that no enabled source can look
+        up — a PMID without Europe PMC — is ``identifier_uncheckable``, never ``not_found``, unless the work
+        found otherwise carries it); an OpenReview id must be the id of
         the note a title lookup on OpenReview finds (OpenReview has no anonymous id lookup); a claimed
         title must reach the length-dependent similarity threshold **and** have the same content words;
         claimed author surnames must overlap ≥ 50 %; a claimed year must be within ±1 of a publication
@@ -1430,6 +1512,8 @@ class LiteratureService:
         score: float | None = None
         candidates: list[Work] = []
         claimed_doi = normalize_doi(doi) if doi else None
+        # claimed identifiers no enabled source can look up: confirmed only by a work found otherwise
+        unchecked: list[tuple[KeyScheme, str]] = []
         with self._scope():
             for raw, scheme, how in (
                 (doi, KeyScheme.DOI, VerificationMethod.DOI),
@@ -1449,8 +1533,10 @@ class LiteratureService:
                     issues.append(_issue(IssueCode.INVALID_IDENTIFIER, identifier=raw))
                     continue
                 key = make_key(scheme, norm)
+                key_scheme, key_value = _split(key)  # (a DOI of an arXiv paper is an arXiv id)
+                resolvers = self._lookup_sources(key_scheme)
                 try:
-                    found = await self._resolve(*_split(key), lookups)
+                    found = await self._resolve(key_scheme, key_value, lookups) if resolvers else None
                 except InvalidIdentifier:
                     issues.append(_issue(IssueCode.INVALID_IDENTIFIER, identifier=raw))
                     continue
@@ -1466,6 +1552,11 @@ class LiteratureService:
                         # fabrication, but nothing Orange can check it against
                         issues.append(_issue(IssueCode.UNVERIFIABLE_REGISTRY, identifier=key, agency=agency))
                         continue
+                if found is None and not resolvers:
+                    # nothing could have answered (e.g. a PubMed id in a project without Europe PMC):
+                    # not evidence that the work does not exist
+                    unchecked.append((key_scheme, key_value))
+                    continue
                 if found is None:
                     issues.append(_issue(IssueCode.NOT_FOUND, identifier=key))
                     continue
@@ -1519,6 +1610,8 @@ class LiteratureService:
                         issues.append(_issue(IssueCode.NOT_FOUND, identifier=title))
             elif not (doi or arxiv or dblp or pmid or openreview):
                 issues.append(_issue(IssueCode.INSUFFICIENT_INPUT))
+
+            issues.extend(_unchecked_issues(unchecked, work))
 
             if work is not None and self.settings.doi_cross_check:
                 work, cross_issues = await self._doi_cross_check(work, claimed_doi=claimed_doi, trace=lookups)
@@ -1680,7 +1773,11 @@ class LiteratureService:
             return None, [_issue(IssueCode.IDENTIFIER_UNCHECKABLE, identifier=key, reason="needs_title")]
         src = self.source("openreview")
         if src is None or not callable(getattr(src, "search_title", None)):
-            return None, [_issue(IssueCode.IDENTIFIER_UNCHECKABLE, identifier=key, reason="disabled")]
+            return None, [
+                _issue(
+                    IssueCode.IDENTIFIER_UNCHECKABLE, identifier=key, reason="disabled", source="openreview"
+                )
+            ]
         terms = extract_keywords(title) if self.settings.external_search != "full" else None
         sent = _title_sent("openreview", title, terms)
         if not sent:
@@ -1909,6 +2006,20 @@ def _source_limit(per_source: int | Mapping[str, int] | None, name: str, default
     if isinstance(per_source, Mapping):
         return int(per_source.get(name, default))
     return int(per_source or default)
+
+
+def _parse_doi_registry(resp: HttpResponse) -> DoiRegistration:
+    """doi.org's registration-agency answer (``[{"DOI", "RA"}]``, or ``[{"DOI", "status": "DOI does not
+    exist"}]`` with HTTP 200)."""
+    data = resp.json_or_none() if resp.ok else None
+    entry = data[0] if isinstance(data, list) and data and isinstance(data[0], dict) else {}
+    agency = entry.get("RA") if isinstance(entry.get("RA"), str) and entry["RA"].strip() else None
+    if agency:
+        return DoiRegistration(agency=agency.strip(), exists=True)
+    status = str(entry.get("status") or "").lower()
+    if "does not exist" in status or "invalid" in status:
+        return DoiRegistration(exists=False)
+    return DoiRegistration(error=None if resp.ok else f"http_{resp.status}")
 
 
 def _split(key: str) -> tuple[KeyScheme, str]:
