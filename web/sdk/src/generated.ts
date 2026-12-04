@@ -251,6 +251,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points:pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Point Pdf
+         * @description Store one PDF for a point about to be added; the answer goes into ``pdfs: [{stored: …}]`` of
+         *     ``POST …/points`` (one PDF per request keeps every body under the server's size cap).
+         */
+        post: operations["upload_point_pdf_api_workspaces__ws__points_pdf_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/points/{pid}": {
         parameters: {
             query?: never;
@@ -2644,7 +2665,8 @@ export interface components {
         };
         /**
          * PdfUpload
-         * @description A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine.
+         * @description A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a
+         *     PDF uploaded before (``stored``). Exactly one of the three.
          */
         PdfUpload: {
             /**
@@ -2659,6 +2681,8 @@ export interface components {
              * @description Or an absolute path of a PDF on this machine
              */
             path?: string | null;
+            /** @description Or a PDF uploaded with POST …/points:pdf */
+            stored?: components["schemas"]["StoredPdf"] | null;
         };
         /** PointActionRequest */
         PointActionRequest: {
@@ -2962,6 +2986,35 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * StoredPdf
+         * @description A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``).
+         */
+        StoredPdf: {
+            /**
+             * Path
+             * @description references/pdf/<sha256[:12]>-<name>.pdf
+             */
+            path: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /**
+         * UploadPdfRequest
+         * @description One PDF for a point about to be added (``POST …/points:pdf``).
+         */
+        UploadPdfRequest: {
+            /**
+             * Name
+             * @description File name
+             */
+            name: string;
+            /**
+             * Content Base64
+             * @description At most 10 MiB of PDF
+             */
+            content_base64: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -3543,6 +3596,44 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AddPointRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_point_pdf_api_workspaces__ws__points_pdf_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadPdfRequest"];
             };
         };
         responses: {

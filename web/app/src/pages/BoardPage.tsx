@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
 import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
@@ -22,7 +22,7 @@ import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSE
 import { useVenueName } from '../components/venueNames';
 import { PACK_MAX_POINTS, PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
-import { MAX_POINT_PDFS, pointPdfProblem, readAsBase64 } from '../lib/files';
+import { MAX_POINT_PDFS, pointPdfProblem } from '../lib/files';
 import { batchVerifiable, BOARD_COLUMNS, confirmableDraft, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
@@ -637,10 +637,13 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
     setPdfs(reason ? [] : picked);
   };
 
-  const submit = async (e: FormEvent) => {
+  // One point per submit: a second click before the button is disabled (the PDFs are being read and
+  // uploaded inside the mutation) must not add the point twice.
+  const sending = useRef(false);
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!idea.trim() || pdfProblem) return;
-    const uploads = await Promise.all(pdfs.map(async (f) => ({ name: f.name, content_base64: await readAsBase64(f) })));
+    if (!idea.trim() || pdfProblem || add.isPending || sending.current) return;
+    sending.current = true;
     const list = (text: string) =>
       text
         .split(/[\n,]+/)
@@ -653,7 +656,7 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
         method: method.trim() || undefined,
         datasets: list(datasets).length ? list(datasets) : undefined,
         papers: list(papers),
-        pdfs: uploads.length ? uploads : undefined,
+        files: pdfs,
         venue: venue || undefined,
         draft: true,
       },
@@ -662,6 +665,9 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
           toast.push({ kind: 'success', message: t(p.status === 'draft' ? 'web.points.add.drafting' : 'web.points.add.done', { id: p.id }) });
           onClose();
           if (p.id) void navigate(`/w/${encodeURIComponent(ws)}/points/${encodeURIComponent(p.id)}`);
+        },
+        onSettled: () => {
+          sending.current = false;
         },
       },
     );
@@ -683,7 +689,7 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
         </>
       }
     >
-      <form id="add-point" onSubmit={(e) => void submit(e)}>
+      <form id="add-point" onSubmit={submit}>
         <Field label={t('web.points.add.idea')} htmlFor={ids.idea} hint={t('web.points.add.idea_hint')}>
           <textarea id={ids.idea} className="input min-h-20" value={idea} onChange={(e) => setIdea(e.target.value)} required rows={3} />
         </Field>

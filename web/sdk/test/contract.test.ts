@@ -60,6 +60,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   listPoints: (c) => c.listPoints('w1'),
   getPoint: (c) => c.getPoint('w1', 'P0001'),
   addPoint: (c) => c.addPoint('w1', { idea: 'x' }),
+  uploadPointPdf: (c) => c.uploadPointPdf('w1', { name: 'a.pdf', content_base64: 'JVBERi0=' }),
   editPoint: (c) => c.editPoint('w1', 'P0001', 1, { title: 'T' }),
   syncPoint: (c) => c.syncPoint('w1', 'P0001'),
   confirmPoint: (c) => c.confirmPoint('w1', 'P0001', { revision: 1 }),

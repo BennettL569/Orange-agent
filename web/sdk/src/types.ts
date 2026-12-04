@@ -622,10 +622,30 @@ export interface PointListQuery {
   archived?: boolean;
 }
 
-/** A PDF uploaded with a point (≤ 10 MiB; at most 5 per point). */
-export interface PdfUpload {
+/**
+ * A PDF given with a point (at most 5 per point): its content (≤ 10 MiB), or — what the web sends — a
+ * PDF uploaded before with {@link UploadPointPdfRequest} (`stored`), so that no request carries more than
+ * one PDF (the server caps every request body at 16 MiB).
+ */
+export type PdfUpload = { name: string; content_base64: string } | { name?: string; stored: StoredPdf };
+
+/** A PDF stored for a point (`POST …/points:pdf` answers it): `references/pdf/<sha256[:12]>-<name>.pdf`. */
+export interface StoredPdf {
+  path: string;
+  sha256: string;
+}
+
+/** Body of POST /workspaces/{ws}/points:pdf: one PDF of at most 10 MiB. */
+export interface UploadPointPdfRequest {
   name: string;
   content_base64: string;
+}
+
+/** Answer of POST /workspaces/{ws}/points:pdf (core `ReferencePdf`). */
+export interface UploadedPointPdf extends StoredPdf {
+  /** The file name to show. */
+  name: string;
+  size: number;
 }
 
 /** Body of POST /workspaces/{ws}/points (core `PointService.add_user_point`). */
@@ -646,6 +666,18 @@ export interface AddPointRequest {
   draft?: boolean;
 }
 
+/**
+ * The whole validation plan as a card edit sends it: every text field a string (core `ValidationPlan`
+ * refuses `null`; an empty field is `''`).
+ */
+export type ValidationPatch = {
+  kind: ValidationKind;
+  mve_plan: string;
+  success_threshold: string;
+  kill_criteria: string;
+  upgrade_experiment: string;
+};
+
 /** Card fields the user may edit (core `EDITABLE_FIELDS`; a type alias: the server takes any JSON object). */
 export type PointPatch = {
   title?: string;
@@ -654,7 +686,7 @@ export type PointPatch = {
   motivation?: string;
   method?: string;
   claimed_delta?: string;
-  validation?: Validation;
+  validation?: ValidationPatch;
   resources?: Resources;
   risks?: string[];
 };
@@ -694,7 +726,10 @@ export interface DraftJobProgress {
   duplicates?: { title: string; duplicate_of: string; similarity: number }[];
   /** point id → drafted | needs_input | failed | budget | not_found | skipped:<status> */
   outcomes?: Record<string, string>;
+  /** The import source was longer than the extraction reads (60 000 characters): the rest was left out. */
   truncated?: boolean;
+  /** A PDF source had text a reader cannot see, which was left out. */
+  hidden_text_removed?: boolean;
 }
 
 /** Body of POST /workspaces/{ws}/points/{pid}/{action}. */

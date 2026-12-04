@@ -164,10 +164,15 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   (finding `draft_needs_input`); the answer route starts a new `draft` job for a draft whose blocking
   questions are all answered. A failed call ⇒ `DraftInfo.error = draft_failed`, budget ⇒ `budget`.
   `POST …/points:import` first runs `import:read` / `import:extract` (`explorer/extract_points`, at most
-  `max_points` ≤ 30 ideas; a paper id is kept only when it occurs in the source text) /
+  `max_points` ≤ 30 ideas; the source is untrusted data and reaches the prompt HTML-escaped — like the
+  PDF excerpts of `complete_card` — so its text cannot close the `<source>` block; the text the model
+  copies is unescaped again; a paper id is kept only when it occurs in the source text) /
   `import:dedupe` (title + idea similarity against every point incl. archived, and between the
   extracted ideas: `file:<n>`) / `import:create` (one transaction, idempotency key
-  `<job>:import:<n>`, `ImportOrigin` on the point; a PDF source is attached to each created point);
+  `<job>:import:<n>`, `ImportOrigin` on the point; a PDF source is attached to each created point;
+  the job keeps a `PdfCache` (`explore.references`, by path + SHA-256), so that PDF is parsed once —
+  in `import:read` — and identified once — in the first draft's `:refs` — not once per point; a
+  failed lookup is not cached, a resumed job starts with an empty cache);
   `import:done` makes a resumed job skip the creation. `confirm_draft` (route `POST …/confirm`)
   moves `draft` → `unverified`, cancels the draft's open questions and queues the point with reason
   `verify_mode_auto` in auto mode.

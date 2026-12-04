@@ -910,6 +910,9 @@ orange point import proposal.pdf --no-wait
 On the web: **Import ideas** on the board (a file or pasted text). The notes are read by the `explorer`
 model like the rest of the card (they leave your computer only to the model you configured); a PDF is
 read on this machine first, with hidden text left out. Every imported idea is then drafted as above.
+The import's job page lists the drafts it added, the ideas it left out as duplicates (with the point
+each one repeats) and says when the source was cut: only its first 60,000 characters are read, so import
+a long document's later part (e.g. a paper's future work) separately.
 
 ## 9. The inbox
 

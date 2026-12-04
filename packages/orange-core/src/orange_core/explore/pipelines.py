@@ -51,6 +51,7 @@ from orange_core.explore.contracts import (
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
 from orange_core.explore.references import (
+    PdfCache,
     ResolvedReferences,
     closest_from_references,
     merge_references,
@@ -113,6 +114,7 @@ __all__ = [
     "DEDUPE_THRESHOLD",
     "KNOWN_PERSPECTIVES",
     "METERED_SEARCHES",
+    "NON_PERSPECTIVE_EXPLORERS",
     "PROGRESS_PHASES",
     "VERIFY_QUERIES",
     "VERIFY_WORKS",
@@ -151,6 +153,9 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 KNOWN_PERSPECTIVES: tuple[str, ...] = ("gap", "transfer", "data")
+#: ``explorer.*`` prompts that are not exploration perspectives (a card completion, the import's
+#: extraction): never run as a perspective, even when ``[explore] explorers`` names them.
+NON_PERSPECTIVE_EXPLORERS: frozenset[str] = frozenset({"complete_card", "extract_points"})
 #: Stable ``job.progress`` phases (``progress.phase``; message ``explore.phase.<phase>``).
 PROGRESS_PHASES: tuple[str, ...] = (
     "starting",
@@ -869,7 +874,7 @@ def _explore_settings(
     explorers = [
         p
         for p in dict.fromkeys(cfg.explore.explorers)
-        if p != "complete_card" and f"explorer.{p}" in available
+        if p not in NON_PERSPECTIVE_EXPLORERS and f"explorer.{p}" in available
     ] or list(KNOWN_PERSPECTIVES)
     progress = start.get("progress") or {}
     if params.budget is not None:
@@ -1050,14 +1055,20 @@ MAX_REFERENCE_WORKS = 5
 
 
 async def _point_references(
-    s: ExploreServices, pid: str, usage: dict[str, Any], draft_only: bool = False
+    s: ExploreServices,
+    pid: str,
+    usage: dict[str, Any],
+    draft_only: bool = False,
+    pdf_cache: PdfCache | None = None,
 ) -> dict[str, Any]:
     """Step body (``<tag>:refs``): resolve the point's papers and PDFs that have no resolution yet
     (:mod:`orange_core.explore.references`), record the resolutions — and, while the card has no closest
     work, the resolved works as its closest works — and return the ``papers`` text of the card completion
     (``{"papers": str, "recorded": bool}``; the text may hold PDF excerpts: it stays in the step result,
     the point's events carry only metadata). ``draft_only``: nothing is recorded once the point is no
-    longer a draft (the user confirmed it meanwhile)."""
+    longer a draft (the user confirmed it meanwhile). ``pdf_cache``: the job's
+    :class:`~orange_core.explore.references.PdfCache` (the draft job: an imported PDF is parsed and
+    identified once for all the points created from it)."""
     if not s.points.exists(pid):
         return {"papers": "none", "recorded": False}
     user = s.points.get(pid).user_inputs
@@ -1068,7 +1079,7 @@ async def _point_references(
         fresh = ResolvedReferences()
         if papers or pdfs:
             fresh = await resolve_references(
-                s.literature, s.workspace.root, papers, pdfs, app_config=s.app_config
+                s.literature, s.workspace.root, papers, pdfs, app_config=s.app_config, pdf_cache=pdf_cache
             )
         redone = {(r.kind == "pdf", r.pdf_path if r.kind == "pdf" else r.input) for r in fresh.references}
         earlier = user.model_copy(
@@ -1081,7 +1092,9 @@ async def _point_references(
                 "pdfs": [p for p in user.pdfs if p not in pdfs],
             }
         )
-        context = await reference_context(s.literature, s.workspace.root, earlier, app_config=s.app_config)
+        context = await reference_context(
+            s.literature, s.workspace.root, earlier, app_config=s.app_config, pdf_cache=pdf_cache
+        )
     await _record_literature_use(s, calls, usage)
     merged = merge_references(user.references, fresh.references)
     recorded = False

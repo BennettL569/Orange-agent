@@ -758,6 +758,63 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points:pdf": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Upload Point Pdf",
+        "description": "Store one PDF for a point about to be added; the answer goes into ``pdfs: [{stored: …}]`` of\n``POST …/points`` (one PDF per request keeps every body under the server's size cap).",
+        "operationId": "upload_point_pdf_api_workspaces__ws__points_pdf_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPdfRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Upload Point Pdf Api Workspaces  Ws  Points Pdf Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/points/{pid}": {
       "get": {
         "tags": [
@@ -8544,11 +8601,22 @@
             ],
             "title": "Path",
             "description": "Or an absolute path of a PDF on this machine"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoredPdf"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Or a PDF uploaded with POST …/points:pdf"
           }
         },
         "type": "object",
         "title": "PdfUpload",
-        "description": "A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine."
+        "description": "A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a\nPDF uploaded before (``stored``). Exactly one of the three."
       },
       "PointActionRequest": {
         "properties": {
@@ -9353,6 +9421,52 @@
           "kind"
         ],
         "title": "StartJobRequest"
+      },
+      "StoredPdf": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 400,
+            "title": "Path",
+            "description": "references/pdf/<sha256[:12]>-<name>.pdf"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "title": "StoredPdf",
+        "description": "A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``)."
+      },
+      "UploadPdfRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "description": "File name"
+          },
+          "content_base64": {
+            "type": "string",
+            "maxLength": 14680064,
+            "title": "Content Base64",
+            "description": "At most 10 MiB of PDF"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "content_base64"
+        ],
+        "title": "UploadPdfRequest",
+        "description": "One PDF for a point about to be added (``POST …/points:pdf``)."
       },
       "ValidationError": {
         "properties": {

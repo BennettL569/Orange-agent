@@ -4,13 +4,19 @@
 * ``GET …/points/{pid}`` → the core ``ResearchPoint`` plus computed ``composite``, ``composites``,
   ``primary_target``, ``legacy_scores``, ``passes_gates``, ``needs_human_review``, ``highest_target``
 * ``POST …/points`` ``{idea, title?, hypothesis?, method?, dataset?, datasets?, papers?, pdfs?, venue?, draft?}``
-  → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5
-  ``{name, content_base64}`` (≤ 10 MiB each) or ``{path}`` (an absolute local path, ≤ 50 MiB), stored as
+  → 201 point (+ ``draft_job``). ``papers``: DOIs, arXiv ids, OpenAlex / DBLP keys or titles; ``pdfs``: at most 5,
+  each one of ``{name, content_base64}`` (≤ 10 MiB), ``{path}`` (an absolute local path, ≤ 50 MiB) or
+  ``{name?, stored: {path, sha256}}`` (a PDF uploaded before with ``POST …/points:pdf``), stored as
   ``references/pdf/<sha256[:12]>-<name>.pdf`` (422 ``points.pdf_rejected``, ``details.reason`` ``not_pdf`` /
   ``too_large`` / ``too_many`` / ``invalid_base64`` / ``not_a_file`` / ``empty``). ``venue``: a venue or tier
   profile id (422 ``venues.not_found``); the canonical id is stored. ``draft: true`` (plan §5.2.1): the point
   starts as a card **draft** and a ``draft`` job completes the card (``draft_job``: its id, ``null`` when no job
   host runs); the user then confirms it. Without it (the default, as before) the point is ``unverified``.
+* ``POST …/points:pdf`` ``{name, content_base64}`` → 201 ``{name, path, sha256, size}``: stores one PDF (≤ 10 MiB)
+  under ``references/pdf/`` for a point about to be added (``pdfs: [{stored: {path, sha256}}]``). A browser
+  uploads each PDF in its own request: every request body stays under the server's 16 MiB cap, so five PDFs
+  of 10 MiB each can be given. The same file twice is stored once; a PDF no point uses stays in the
+  git-ignored folder. Refusals as for ``pdfs`` above.
 * ``POST …/points/{pid}/confirm`` ``{revision?, patch?}`` → 200 point: confirms a card draft (``draft`` →
   ``unverified``, queued at once with ``[points] verify_mode = "auto"``) with the edits of ``patch`` applied
   first; its open questions are withdrawn. Stale ``revision`` → 409 ``conflict``; not a draft → 409
@@ -44,8 +50,9 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+import re
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query, Response
@@ -55,8 +62,11 @@ from orange_core.explore.references import (
     MAX_PATH_PDF_BYTES,
     MAX_PDFS,
     MAX_UPLOAD_PDF_BYTES,
+    REFERENCE_PDF_DIR,
     PdfRejected,
+    SourceMissing,
     store_reference_pdf,
+    stored_file,
 )
 from orange_core.points import Action, InvalidTransition, PointStatus, PurgeNotConfirmed, ResearchPoint
 from orange_core.points.drafting import confirm_draft
@@ -98,12 +108,28 @@ class PointBudgetExhausted(ConflictError):
     code = "budget.point_exhausted"
 
 
+class StoredPdf(BaseModel):
+    """A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``)."""
+
+    path: str = Field(max_length=400, description="references/pdf/<sha256[:12]>-<name>.pdf")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class PdfUpload(BaseModel):
-    """A PDF given with a point: its content (``name`` + ``content_base64``) or a file on this machine."""
+    """A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a
+    PDF uploaded before (``stored``). Exactly one of the three."""
 
     name: str | None = Field(default=None, max_length=255, description="File name (with content_base64)")
     content_base64: str | None = Field(default=None, max_length=MAX_PDF_BASE64_CHARS)
     path: LocalPath | None = Field(default=None, description="Or an absolute path of a PDF on this machine")
+    stored: StoredPdf | None = Field(default=None, description="Or a PDF uploaded with POST …/points:pdf")
+
+
+class UploadPdfRequest(BaseModel):
+    """One PDF for a point about to be added (``POST …/points:pdf``)."""
+
+    name: str = Field(min_length=1, max_length=255, description="File name")
+    content_base64: str = Field(max_length=MAX_PDF_BASE64_CHARS, description="At most 10 MiB of PDF")
 
 
 class AddPointRequest(BaseModel):
@@ -254,13 +280,16 @@ def store_point_pdfs(ow: OpenWorkspace, uploads: list[PdfUpload]) -> list[Refere
         raise PdfRejected(
             f"at most {MAX_PDFS} PDFs per research point", details={"reason": "too_many", "max": MAX_PDFS}
         )
-    files: list[tuple[str, bytes, int]] = []
+    files: list[tuple[str, bytes, int] | ReferencePdf] = []
     for upload in uploads:
-        if (upload.content_base64 is None) == (upload.path is None):
+        given = [upload.content_base64, upload.path, upload.stored]
+        if sum(value is not None for value in given) != 1:
             raise PdfRejected(
-                "send either content_base64 (with name) or path for each PDF", details={"reason": "empty"}
+                "send one of content_base64 (with name), path or stored for each PDF", details={"reason": "empty"}
             )
-        if upload.path is not None:
+        if upload.stored is not None:
+            files.append(stored_point_pdf(ow, upload.stored, upload.name))
+        elif upload.path is not None:
             name, data = read_local_file(upload.path, MAX_PATH_PDF_BYTES, PdfRejected, (".pdf",))
             files.append((name, data, MAX_PATH_PDF_BYTES))
         else:
@@ -268,16 +297,57 @@ def store_point_pdfs(ow: OpenWorkspace, uploads: list[PdfUpload]) -> list[Refere
             data = decode_base64(upload.content_base64 or "", PdfRejected, name)
             files.append((name, data, MAX_UPLOAD_PDF_BYTES))
     # every file is checked before any is stored
-    for name, data, limit in files:
-        if not data:
-            raise PdfRejected(f"{name}: the file is empty", details={"reason": "empty", "name": name})
-        if len(data) > limit:
-            raise PdfRejected(
-                f"{name} is larger than {limit} bytes", details={"reason": "too_large", "name": name, "max": limit}
-            )
-        if not data.lstrip()[:5] == b"%PDF-":
-            raise PdfRejected(f"{name}: not a PDF file", details={"reason": "not_pdf", "name": name})
-    return [store_reference_pdf(ow.workspace.root, name, data, max_bytes=limit) for name, data, limit in files]
+    for entry in files:
+        if not isinstance(entry, ReferencePdf):
+            _check_pdf(*entry)
+    return [
+        entry
+        if isinstance(entry, ReferencePdf)
+        else store_reference_pdf(ow.workspace.root, entry[0], entry[1], max_bytes=entry[2])
+        for entry in files
+    ]
+
+
+def _check_pdf(name: str, data: bytes, limit: int) -> None:
+    if not data:
+        raise PdfRejected(f"{name}: the file is empty", details={"reason": "empty", "name": name})
+    if len(data) > limit:
+        raise PdfRejected(
+            f"{name} is larger than {limit} bytes", details={"reason": "too_large", "name": name, "max": limit}
+        )
+    if not data.lstrip()[:5] == b"%PDF-":
+        raise PdfRejected(f"{name}: not a PDF file", details={"reason": "not_pdf", "name": name})
+
+
+_STORED_PREFIX = re.compile(r"^[0-9a-f]{12}-")
+
+
+def stored_point_pdf(ow: OpenWorkspace, stored: StoredPdf, name: str | None = None) -> ReferencePdf:
+    """The :class:`ReferencePdf` of a PDF uploaded before (``POST …/points:pdf``): a file directly in
+    ``references/pdf/`` of this workspace that still has ``stored.sha256``; 422 ``points.pdf_rejected``
+    (``not_a_file``) otherwise. ``name``: the name to show (default: the stored file's, without its hash)."""
+    rel = PurePosixPath(stored.path)
+    shown = Path((name or "").replace("\\", "/")).name[:255] or _STORED_PREFIX.sub("", rel.name) or rel.name
+    if rel.parent != PurePosixPath(REFERENCE_PDF_DIR) or rel.suffix.lower() != ".pdf":
+        raise PdfRejected(
+            f"{shown}: not a PDF stored for a research point", details={"reason": "not_a_file", "name": shown}
+        )
+    try:
+        path = stored_file(ow.workspace.root, str(rel), stored.sha256)
+    except SourceMissing as exc:
+        raise PdfRejected(
+            f"{shown}: the stored PDF is missing or was changed", details={"reason": "not_a_file", "name": shown}
+        ) from exc
+    with path.open("rb") as fh:
+        head = fh.read(1024)
+    _check_pdf(shown, head, MAX_PATH_PDF_BYTES)
+    size = path.stat().st_size
+    if size > MAX_PATH_PDF_BYTES:
+        raise PdfRejected(
+            f"{shown} is larger than {MAX_PATH_PDF_BYTES} bytes",
+            details={"reason": "too_large", "name": shown, "max": MAX_PATH_PDF_BYTES},
+        )
+    return ReferencePdf(name=shown, path=str(rel), sha256=stored.sha256, size=size)
 
 
 def _add_point(ow: OpenWorkspace, body: AddPointRequest, actor: Any) -> ResearchPoint:
@@ -325,6 +395,15 @@ async def add_point(
     data = await run_in_threadpool(lambda: point_detail(ow, ow.points.get(point.id)))
     data["draft_job"] = draft_job
     return data
+
+
+@router.post("/workspaces/{ws}/points:pdf", status_code=201)
+def upload_point_pdf(ow: WorkspaceDep, body: Annotated[UploadPdfRequest, Body()]) -> dict[str, Any]:
+    """Store one PDF for a point about to be added; the answer goes into ``pdfs: [{stored: …}]`` of
+    ``POST …/points`` (one PDF per request keeps every body under the server's size cap)."""
+    data = decode_base64(body.content_base64, PdfRejected, body.name)
+    _check_pdf(body.name, data, MAX_UPLOAD_PDF_BYTES)
+    return store_reference_pdf(ow.workspace.root, body.name, data).model_dump(mode="json")
 
 
 @router.get("/workspaces/{ws}/points/{pid}")

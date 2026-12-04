@@ -4,6 +4,7 @@ import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
   AcceptReviewRequest,
   AddPointRequest,
+  PdfUpload,
   AddProviderRequest,
   AnswerRequest,
   AppConfigPatch,
@@ -36,6 +37,7 @@ import type {
   WorkspaceId,
   WritePaperRequest,
 } from '@orange/sdk';
+import { readAsBase64 } from '../lib/files';
 import type { OneTimeSecret } from '../lib/secret';
 import { useClient } from '../services';
 import { qk } from './keys';
@@ -618,11 +620,27 @@ export const useRescore = (ws: WorkspaceId) => {
   });
 };
 
+/** What the add dialog submits: the point, and the PDF files picked in the browser. */
+export type AddPointInput = AddPointRequest & { files?: readonly File[] };
+
+/**
+ * Add a point. The picked PDFs are read and uploaded one per request first (`POST …/points:pdf`), so no
+ * request body carries more than one PDF (the server caps bodies at 16 MiB), then the point is posted
+ * with the stored PDFs. Everything runs inside the mutation: it is pending from the first click.
+ */
 export const useAddPoint = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: AddPointRequest) => client.addPoint(ws, body),
+    mutationFn: async ({ files = [], ...body }: AddPointInput) => {
+      const stored: PdfUpload[] = [];
+      for (const file of files) {
+        const up = await client.uploadPointPdf(ws, { name: file.name, content_base64: await readAsBase64(file) });
+        stored.push({ name: up.name, stored: { path: up.path, sha256: up.sha256 } });
+      }
+      const pdfs = [...(body.pdfs ?? []), ...stored];
+      return client.addPoint(ws, { ...body, pdfs: pdfs.length ? pdfs : undefined });
+    },
     onSuccess: (p) => qc.setQueryData(qk.point(ws, p.id), p),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
@@ -707,7 +725,9 @@ export const useImportPoints = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: ImportPointsRequest) => client.importPoints(ws, body),
+    /** `file`: read here (inside the mutation, so it is pending from the first click) and sent as base64. */
+    mutationFn: async ({ file, ...body }: ImportPointsRequest & { file?: File }) =>
+      client.importPoints(ws, file ? { ...body, name: file.name, content_base64: await readAsBase64(file) } : body),
     onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
     onSettled: () => void qc.invalidateQueries({ queryKey: qk.jobs(ws) }),
   });

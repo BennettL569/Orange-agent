@@ -21,6 +21,10 @@ are prompt data only (:class:`ResolvedReferences`); they live in step results, n
 
 Also here: storing an uploaded PDF or an import source (:func:`store_reference_pdf`, :func:`store_import_source`)
 and reading it back with its hash checked (:func:`stored_file`).
+
+A job that meets the same stored PDF several times — an import attaches its source PDF to every idea it
+creates — passes a :class:`PdfCache`: the PDF is then parsed once and identified once per job, not once per
+point.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import hashlib
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -58,6 +63,7 @@ __all__ = [
     "MAX_UPLOAD_PDF_BYTES",
     "REFERENCE_PDF_DIR",
     "ImportRejected",
+    "PdfCache",
     "PdfRejected",
     "ResolvedReferences",
     "SourceMissing",
@@ -124,6 +130,17 @@ class ResolvedReferences(BaseModel):
     references: list[ReferenceResolution] = Field(default_factory=list)
     pdf_texts: dict[str, str] = Field(default_factory=dict)
     abstracts: dict[str, str] = Field(default_factory=dict)
+
+
+@dataclass
+class PdfCache:
+    """What one job learnt about stored reference PDFs, keyed by ``(path, sha256)``: their visible text
+    (parsed once) and their resolution (identified once; a failed lookup — status ``error`` — is not kept,
+    so the next point tries again). Job steps get their arguments unserialized, so a job keeps one in
+    memory; a resumed job starts with an empty one."""
+
+    texts: dict[tuple[str, str], PdfText] = field(default_factory=dict)
+    resolutions: dict[tuple[str, str], ReferenceResolution] = field(default_factory=dict)
 
 
 # --- storing and reading files ----------------------------------------------------------------
@@ -206,11 +223,21 @@ def stored_file(base: Path, relative: str, digest: str) -> Path:
     return path
 
 
-def read_reference_pdf(root: Path, pdf: ReferencePdf, app_config: Any = None) -> PdfText:
-    """The visible text of a stored reference PDF (:func:`~orange_core.kb.ingest.read_pdf_best`)."""
+def read_reference_pdf(
+    root: Path, pdf: ReferencePdf, app_config: Any = None, cache: PdfCache | None = None
+) -> PdfText:
+    """The visible text of a stored reference PDF (:func:`~orange_core.kb.ingest.read_pdf_best`); with
+    ``cache``, a PDF this job read before is not parsed again (its hash is still checked)."""
     if not pdf.path.startswith(f"{REFERENCE_PDF_DIR}/"):
         raise SourceMissing(f"{pdf.path} is not a stored reference PDF", details={"path": pdf.path})
-    return read_pdf_best(stored_file(root, pdf.path, pdf.sha256), app_config)
+    path = stored_file(root, pdf.path, pdf.sha256)
+    key = (pdf.path, pdf.sha256)
+    if cache is not None and key in cache.texts:
+        return cache.texts[key]
+    text = read_pdf_best(path, app_config)
+    if cache is not None:
+        cache.texts[key] = text
+    return text
 
 
 # --- what is still to resolve -------------------------------------------------------------------
@@ -365,10 +392,34 @@ async def _resolve_text(literature: Any, value: str, out: ResolvedReferences) ->
 
 
 async def _resolve_pdf(
-    literature: Any, root: Path, pdf: ReferencePdf, out: ResolvedReferences, app_config: Any
+    literature: Any,
+    root: Path,
+    pdf: ReferencePdf,
+    out: ResolvedReferences,
+    app_config: Any,
+    cache: PdfCache | None = None,
+) -> ReferenceResolution:
+    key = (pdf.path, pdf.sha256)
+    if cache is not None and key in cache.resolutions:
+        if (known := cache.texts.get(key)) is not None:
+            out.pdf_texts[pdf.path] = "\n\n".join(known.pages)[:MAX_PDF_EXCERPT]
+        return cache.resolutions[key].model_copy(update={"input": pdf.name}, deep=True)
+    resolution = await _read_and_identify_pdf(literature, root, pdf, out, app_config, cache)
+    if cache is not None and resolution.status != "error":
+        cache.resolutions[key] = resolution
+    return resolution
+
+
+async def _read_and_identify_pdf(
+    literature: Any,
+    root: Path,
+    pdf: ReferencePdf,
+    out: ResolvedReferences,
+    app_config: Any,
+    cache: PdfCache | None,
 ) -> ReferenceResolution:
     try:
-        text = await asyncio.to_thread(read_reference_pdf, root, pdf, app_config)
+        text = await asyncio.to_thread(read_reference_pdf, root, pdf, app_config, cache)
     except KbIngestError as exc:
         reason = str((exc.details or {}).get("reason") or exc.code)
         return ReferenceResolution(
@@ -418,19 +469,26 @@ async def resolve_references(
     pdfs: Sequence[ReferencePdf],
     *,
     app_config: Any = None,
+    pdf_cache: PdfCache | None = None,
 ) -> ResolvedReferences:
     """Resolve ``papers`` (identifiers or titles) and read and identify ``pdfs`` (stored under ``root``).
-    One failing reference never fails the others: it gets status ``error`` / ``unreadable``."""
+    One failing reference never fails the others: it gets status ``error`` / ``unreadable``. ``pdf_cache``:
+    the job's :class:`PdfCache` (a PDF it parsed / identified before is not parsed / looked up again)."""
     out = ResolvedReferences()
     for value in papers:
         out.references.append(await _resolve_text(literature, value, out))
     for pdf in pdfs:
-        out.references.append(await _resolve_pdf(literature, root, pdf, out, app_config))
+        out.references.append(await _resolve_pdf(literature, root, pdf, out, app_config, pdf_cache))
     return out
 
 
 async def reference_context(
-    literature: Any, root: Path, user: UserInputs, *, app_config: Any = None
+    literature: Any,
+    root: Path,
+    user: UserInputs,
+    *,
+    app_config: Any = None,
+    pdf_cache: PdfCache | None = None,
 ) -> ResolvedReferences:
     """The prompt data of references resolved earlier (``user.references``): abstracts of the resolved
     works (one lookup each, usually cached) and the visible text of the stored PDFs. Failures leave a
@@ -452,7 +510,7 @@ async def reference_context(
         if pdf.path in out.pdf_texts:
             continue
         try:
-            text = await asyncio.to_thread(read_reference_pdf, root, pdf, app_config)
+            text = await asyncio.to_thread(read_reference_pdf, root, pdf, app_config, pdf_cache)
         except (KbIngestError, SourceMissing, OSError):
             continue
         out.pdf_texts[pdf.path] = "\n\n".join(text.pages)[:MAX_PDF_EXCERPT]

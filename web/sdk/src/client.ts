@@ -17,6 +17,8 @@ import type {
   ImportPointsRequest,
   PointPatch,
   PointSyncResult,
+  UploadedPointPdf,
+  UploadPointPdfRequest,
   AddProviderRequest,
   AiUseView,
   AnswerRequest,
@@ -364,6 +366,9 @@ export function createClient(options: ClientOptions = {}) {
       normalizePoint(await request<RawPoint>('GET', `${ws(id)}/points/${seg(pid)}`)),
     addPoint: async (id: WorkspaceId, body: AddPointRequest): Promise<ResearchPoint> =>
       normalizePoint(await request<JsonResponse<'/api/workspaces/{ws}/points', 'post'>>('POST', `${ws(id)}/points`, { body })),
+    /** Store one PDF for a point about to be added (≤ 10 MiB); send it as `pdfs: [{name, stored}]`. */
+    uploadPointPdf: (id: WorkspaceId, body: UploadPointPdfRequest) =>
+      request<UploadedPointPdf>('POST', `${ws(id)}/points:pdf`, { body }),
     /** Edit card fields (`revision` stale → 409 `conflict`); returns the updated point. */
     editPoint: async (id: WorkspaceId, pid: string, revision: number, patch: PointPatch) =>
       normalizePoint(await request<RawPoint>('PATCH', `${ws(id)}/points/${seg(pid)}`, { body: { revision, patch } })),

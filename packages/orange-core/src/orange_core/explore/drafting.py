@@ -23,6 +23,7 @@ points does not extract again.
 
 from __future__ import annotations
 
+import html
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -46,7 +47,9 @@ from orange_core.explore.pipelines import (
 from orange_core.explore.references import (
     REFERENCE_PDF_DIR,
     ImportRejected,
+    PdfCache,
     SourceMissing,
+    read_reference_pdf,
     stored_file,
 )
 from orange_core.explore.schemas import ExtractedPoints
@@ -81,8 +84,18 @@ class DraftFailed(OrangeError):
     http_status = 502
 
 
-def _read_import_source(s: Any, source: dict[str, Any]) -> dict[str, Any]:
-    """Step body: the visible text of the stored import source, or ``{"error", "reason"}``."""
+def _source_pdf(src: ImportSource) -> ReferencePdf | None:
+    """The import source as the reference PDF it is attached as (a PDF stored under ``references/pdf/``)."""
+    if src.media_type == "pdf" and src.base == "workspace" and src.path.startswith(f"{REFERENCE_PDF_DIR}/"):
+        return ReferencePdf(name=src.name, path=src.path, sha256=src.sha256, size=src.size)
+    return None
+
+
+def _read_import_source(
+    s: Any, source: dict[str, Any], pdf_cache: PdfCache | None = None
+) -> dict[str, Any]:
+    """Step body: the visible text of the stored import source, or ``{"error", "reason"}``. A PDF goes
+    into the job's ``pdf_cache``: the drafts of the ideas found in it do not parse it again."""
     src = ImportSource.model_validate(source)
     base = s.workspace.root if src.base == "workspace" else s.workspace.paths.cache_dir
     try:
@@ -91,8 +104,14 @@ def _read_import_source(s: Any, source: dict[str, Any]) -> dict[str, Any]:
         return {"error": SourceMissing.code, "reason": "missing_or_changed"}
     meta: dict[str, Any] = {}
     if src.media_type == "pdf":
+        attached = _source_pdf(src)
         try:
-            pdf = read_pdf_best(path, s.app_config)
+            if attached is not None:
+                pdf = read_reference_pdf(s.workspace.root, attached, s.app_config, pdf_cache)
+            else:
+                pdf = read_pdf_best(path, s.app_config)
+        except SourceMissing:
+            return {"error": SourceMissing.code, "reason": "missing_or_changed"}
         except KbIngestError as exc:
             return {
                 "error": ImportRejected.code,
@@ -156,9 +175,8 @@ def _create_imported(
     """Step body: create the kept ideas as drafts (one transaction; idempotent per job and index). A PDF
     source is attached to each as a reference PDF."""
     src = ImportSource.model_validate(source)
-    pdfs: list[ReferencePdf] = []
-    if src.media_type == "pdf" and src.base == "workspace" and src.path.startswith(f"{REFERENCE_PDF_DIR}/"):
-        pdfs = [ReferencePdf(name=src.name, path=src.path, sha256=src.sha256, size=src.size)]
+    attached = _source_pdf(src)
+    pdfs = [attached] if attached is not None else []
     created: list[str] = []
     with s.workspace.transaction():
         for item in items:
@@ -270,19 +288,19 @@ def _fill_draft(s: Any, pid: str, out: dict[str, Any], job_id: str, idem: str) -
     return {"outcome": "drafted", "filled": filled}
 
 
-async def _draft_point(run: _Run, pid: str, tag: str) -> str:
+async def _draft_point(run: _Run, pid: str, tag: str, pdf_cache: PdfCache | None = None) -> str:
     """Card draft of one point; returns its outcome (``drafted`` | ``needs_input`` | ``failed`` |
     ``budget`` | ``not_found`` | ``skipped:<status>``). The point's own budget running out stops only
-    this point; a job or project budget pauses the job."""
+    this point; a job or project budget pauses the job. ``pdf_cache``: the job's (a PDF shared by several
+    points — an import's source — is parsed and identified once)."""
     s = run.s
     check = await run.step(f"{tag}:check", _draft_check, s, pid, run.job_id, run.idem(tag, "start"))
     if check.get("skip"):
         return str(check["skip"])
     try:
         name = f"{tag}:refs"
-        refs = await run.step(
-            name, _point_references, s, pid, _literature_usage(run, name, DRAFT_STAGE, pid), True
-        )
+        usage = _literature_usage(run, name, DRAFT_STAGE, pid)
+        refs = await run.step(name, _point_references, s, pid, usage, True, pdf_cache)
         snap = await run.step(f"{tag}:load", _load_point, s, pid)
         if snap is None:
             return "not_found"
@@ -323,11 +341,28 @@ async def _draft_point(run: _Run, pid: str, tag: str) -> str:
     return str(filled["outcome"])
 
 
+def _unescaped(item: dict[str, Any]) -> dict[str, Any]:
+    """An extracted idea with the text it copied from the (HTML-escaped) source unescaped again."""
+    out = dict(item)
+    for key in ("title", "idea", "hypothesis", "method"):
+        if isinstance(out.get(key), str):
+            out[key] = html.unescape(out[key])
+    for key in ("datasets", "papers"):
+        if isinstance(out.get(key), list):
+            out[key] = [html.unescape(x) if isinstance(x, str) else x for x in out[key]]
+    return out
+
+
 async def _import(
-    run: _Run, params: DraftParams, duplicates: list[dict[str, Any]], info: dict[str, Any]
+    run: _Run,
+    params: DraftParams,
+    duplicates: list[dict[str, Any]],
+    info: dict[str, Any],
+    pdf_cache: PdfCache | None = None,
 ) -> list[str]:
     """Extract, deduplicate and create the ideas of the import source; returns the new points' ids
-    (``duplicates`` and ``info`` — ``truncated``, ``hidden_text_removed`` — are filled in)."""
+    (``duplicates`` and ``info`` — ``truncated``, ``hidden_text_removed`` — are filled in). The source is
+    untrusted data: it reaches the prompt HTML-escaped, so its text cannot close the ``<source>`` block."""
     s = run.s
     assert params.source is not None
     source = params.source.model_dump(mode="json")
@@ -338,7 +373,7 @@ async def _import(
         "import", "importing", agents=[run.agent("explorer", "importing", source=params.source.name)]
     )
     await run.control("import:control")
-    read = await run.step("import:read", _read_import_source, s, source)
+    read = await run.step("import:read", _read_import_source, s, source, pdf_cache)
     if read.get("error") == SourceMissing.code:
         raise SourceMissing(
             f"{params.source.name} is missing or was changed", details={"path": params.source.path}
@@ -357,8 +392,8 @@ async def _import(
             "explorer.extract_points",
             {
                 "direction": direction,
-                "source_name": params.source.name,
-                "text": read["text"],
+                "source_name": html.escape(params.source.name, quote=False),
+                "text": html.escape(read["text"], quote=False),
                 "max_points": params.max_points,
             },
             ExtractedPoints,
@@ -372,9 +407,11 @@ async def _import(
             details={"reason": err.get("code"), "name": params.source.name},
         )
     items = [
-        {**item, "index": i, "papers": _in_source(item.get("papers") or [], read["text"])}
+        {**_unescaped(item), "index": i}
         for i, item in enumerate(res["output"].get("points") or [])
     ][: params.max_points]
+    for item in items:
+        item["papers"] = _in_source(item.get("papers") or [], read["text"])
     plan = await run.step("import:dedupe", _dedupe_import, s, items)
     duplicates.extend(plan["duplicates"])
     info["truncated"] = bool(read.get("truncated"))
@@ -394,6 +431,8 @@ async def draft_pipeline(ctx: Any, services: Any, params: DraftParams) -> DraftR
     created: list[str] = []
     duplicates: list[dict[str, Any]] = []
     info: dict[str, Any] = {}
+    # an import attaches its PDF to every idea it creates: parse and identify it once for the job
+    pdf_cache = PdfCache()
 
     def report() -> dict[str, Any]:
         """What clients show of the job (in ``job.progress``: the job JSON has no result)."""
@@ -418,7 +457,7 @@ async def draft_pipeline(ctx: Any, services: Any, params: DraftParams) -> DraftR
         run.max_rounds = 1
         ids = list(dict.fromkeys(params.point_ids))
         if params.source is not None:
-            created.extend(await _import(run, params, duplicates, info))
+            created.extend(await _import(run, params, duplicates, info, pdf_cache))
             ids += [pid for pid in created if pid not in ids]
             run.acc.added_count, run.acc.dropped_count = len(created), len(duplicates)
         if ids:
@@ -430,7 +469,7 @@ async def draft_pipeline(ctx: Any, services: Any, params: DraftParams) -> DraftR
             )
         for k, pid in enumerate(ids):
             await run.control(f"d{k}:control")
-            outcomes[pid] = await _draft_point(run, pid, f"d{k}:{pid}")
+            outcomes[pid] = await _draft_point(run, pid, f"d{k}:{pid}", pdf_cache)
         await run.progress("draft", "done", verdict="done", extra=report())
         await run.set_state("draft:completed", JobState.COMPLETED)
         return make("done", None)

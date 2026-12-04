@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { ResearchPoint } from '@orange/sdk';
 import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
-import { createMockBackend } from '../mocks/backend';
+import { cardPatchErrors, createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, WS_ID, wsPath } from '../test/renderApp';
 import { cardPatch } from '../components/PointDrafts';
 import { draftState } from '../lib/points';
@@ -23,11 +23,15 @@ describe('card drafts (plan §5.2.1)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(wsPath('/points/P0011')));
 
+    // the PDF goes in its own request first; the point names the stored file
+    const [upload] = requestsTo(backend, 'POST', /\/points:pdf$/);
+    expect(upload?.body).toMatchObject({ name: 'notes.pdf' });
+    expect(atob((upload?.body as { content_base64: string }).content_base64)).toMatch(/^%PDF-/);
     const [req] = requestsTo(backend, 'POST', /\/points$/);
     const body = req?.body as Record<string, unknown>;
     expect(body).toMatchObject({ idea: 'Sparse attention for rail fatigue', datasets: ['CASP15', 'PDB'], papers: ['arXiv:1706.03762'], draft: true });
-    expect((body.pdfs as { name: string; content_base64: string }[])[0]).toMatchObject({ name: 'notes.pdf' });
-    expect(atob((body.pdfs as { content_base64: string }[])[0]!.content_base64)).toMatch(/^%PDF-/);
+    expect(body.pdfs).toEqual([{ name: 'notes.pdf', stored: { path: expect.stringMatching(/^references\/pdf\/.*-notes\.pdf$/), sha256: expect.any(String) } }]);
+    expect(JSON.stringify(body)).not.toMatch(/content_base64/);
 
     const panel = await screen.findByTestId('draft-panel');
     expect(within(panel).getByTestId('draft-state').textContent).toMatch(/The card draft is ready/);
@@ -42,6 +46,30 @@ describe('card drafts (plan §5.2.1)', () => {
     const [confirm] = requestsTo(backend, 'POST', /\/points\/P0011\/confirm$/);
     expect(confirm?.body).toEqual({ revision: 1 });
     expect(backend.state.points.find((p) => p.id === 'P0011')?.status).toBe('unverified');
+  });
+
+  it('uploads each PDF in its own request and adds the point once, also when submitted twice', async () => {
+    const { user, backend, router } = renderApp(wsPath('/points'));
+    await screen.findByTestId('card-P0001');
+    await user.click(screen.getByRole('button', { name: '+ Add research point' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add a research point' });
+    await user.type(within(dialog).getByLabelText('Your idea'), 'Two papers');
+    await user.upload(within(dialog).getByLabelText('PDFs of related papers (optional)'), [pdf('a.pdf', 40), pdf('b.pdf', 60)]);
+    // two submits back to back, before the dialog re-renders with the button disabled
+    const form = dialog.querySelector('form#add-point')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/\/points\/P\d{4}$/));
+    const uploads = requestsTo(backend, 'POST', /\/points:pdf$/);
+    expect(uploads.map((r) => (r.body as { name: string }).name)).toEqual(['a.pdf', 'b.pdf']);
+    const posts = requestsTo(backend, 'POST', /\/points$/);
+    expect(posts).toHaveLength(1);
+    const pdfs = (posts[0]!.body as { pdfs: { name: string; stored: { path: string } }[] }).pdfs;
+    expect(pdfs.map((x) => [x.name, x.stored.path.endsWith(`-${x.name}`)])).toEqual([
+      ['a.pdf', true],
+      ['b.pdf', true],
+    ]);
+    expect(backend.state.points.filter((p) => p.title === 'Two papers')).toHaveLength(1);
   });
 
   it('refuses more than five PDFs before anything is sent', async () => {
@@ -71,6 +99,58 @@ describe('card drafts (plan §5.2.1)', () => {
     expect(req?.body).toEqual({ max_points: 10, text: '- Sparse attention', name: 'notes.md' });
   });
 
+  it('imports a file once, also when submitted twice', async () => {
+    const { user, backend, router } = renderApp(wsPath('/points'));
+    await screen.findByTestId('card-P0001');
+    await user.click(screen.getByRole('button', { name: 'Import ideas' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Import research ideas' });
+    await user.upload(within(dialog).getByLabelText('File'), new File(['- Sparse attention'], 'ideas.md', { type: 'text/markdown' }));
+    const form = dialog.querySelector('form#import-points')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(router.state.location.pathname).toMatch(/\/explore\/J\d{4}$/));
+    const posts = requestsTo(backend, 'POST', /\/points:import$/);
+    expect(posts).toHaveLength(1);
+    const body = posts[0]!.body as { name: string; content_base64: string };
+    expect(body.name).toBe('ideas.md');
+    expect(atob(body.content_base64)).toBe('- Sparse attention');
+  });
+
+  it('lists what an import added and left out, and says when the source was cut', async () => {
+    const backend = createMockBackend();
+    const job = backend.state.jobs[0]!;
+    backend.state.jobs.unshift({
+      ...job,
+      id: 'J0099',
+      kind: 'draft',
+      state: 'completed',
+      params: { source: { name: 'paper.pdf' }, max_points: 10 },
+      progress: {
+        ...job.progress!,
+        phase: 'done',
+        points_added: 1,
+        points_dropped: 2,
+        created: ['P0001'],
+        duplicates: [
+          { title: 'Sparse attention again', duplicate_of: 'P0002', similarity: 0.93 },
+          { title: 'Twice in the file', duplicate_of: 'file:0', similarity: 0.97 },
+        ],
+        truncated: true,
+      } as typeof job.progress,
+    });
+    renderApp(wsPath('/explore/J0099'), { backend });
+    const result = await screen.findByTestId('draft-job-result');
+    expect(within(result).getByTestId('draft-job-truncated').textContent).toMatch(/longer than 60,000 characters/);
+    const created = within(result).getByTestId('draft-job-created');
+    expect(within(created).getByRole('link', { name: 'P0001' }).getAttribute('href')).toBe(wsPath('/points/P0001'));
+    const title = backend.state.points.find((p) => p.id === 'P0001')!.title;
+    await waitFor(() => expect(created.textContent).toContain(title));
+    const dups = within(result).getByTestId('draft-job-duplicates');
+    expect(dups.textContent).toMatch(/Sparse attention again.*duplicate of.*P0002/);
+    expect(within(dups).getByRole('link', { name: 'P0002' })).toBeTruthy();
+    expect(dups.textContent).toMatch(/Twice in the file.*repeats an earlier idea of the same file/);
+  });
+
   it('edits the card with its revision and keeps the user values on a conflict', async () => {
     const backend = createMockBackend();
     const { user } = renderApp(wsPath('/points/P0002'), { backend });
@@ -93,6 +173,32 @@ describe('card drafts (plan §5.2.1)', () => {
     expect(patches.map((r) => (r.body as { revision: number }).revision)).toEqual([opened, opened + 1]);
     expect((patches[1]!.body as { patch: Record<string, unknown> }).patch).toEqual({ hypothesis: 'My hypothesis' });
     expect(point.hypothesis).toBe('My hypothesis');
+  });
+
+  it('saves a stop criterion of a point whose upgrade experiment is empty (no null is sent)', async () => {
+    const backend = createMockBackend();
+    const point = backend.state.points.find((p) => p.id === 'P0002')!;
+    point.validation = { ...point.validation, upgrade_experiment: null, success_threshold: null };
+    const { user } = renderApp(wsPath('/points/P0002'), { backend });
+    await screen.findByRole('heading', { level: 1 });
+    await user.click(screen.getByRole('button', { name: 'Edit card' }));
+    const dialog = await screen.findByRole('dialog', { name: /Edit the card of P0002/ });
+    await user.type(within(dialog).getByLabelText('Stop criteria'), 'No gain on two seeds');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const [req] = requestsTo(backend, 'PATCH', /\/points\/P0002$/);
+    const sent = (req!.body as { patch: { validation: Record<string, unknown> } }).patch.validation;
+    expect(sent).toMatchObject({ kill_criteria: 'No gain on two seeds', upgrade_experiment: '', success_threshold: '' });
+    expect(Object.values(sent).every((v) => typeof v === 'string')).toBe(true);
+    expect(point.validation.kill_criteria).toBe('No gain on two seeds');
+  });
+
+  it('the mock refuses what the server refuses in a card patch', () => {
+    expect(cardPatchErrors({ validation: { kind: 'undecided', mve_plan: 'x', upgrade_experiment: null } })).toEqual([
+      { loc: 'validation.upgrade_experiment', msg: 'Input should be a valid string' },
+    ]);
+    expect(cardPatchErrors({ resources: { datasets: ['A'], compute: null, est_cost_cny: null } })).toHaveLength(1);
+    expect(cardPatchErrors({ hypothesis: 'H', risks: ['r'], resources: { datasets: [], compute: '', est_cost_cny: 3 } })).toEqual([]);
   });
 
   it('discards the edits after a conflict and shows the new version', async () => {
@@ -179,5 +285,23 @@ describe('draft helpers', () => {
     expect(cardPatch(point, { ...form, hypothesis: 'H', datasets: 'A', kill_criteria: ' < 1 point ' })).toEqual({
       validation: { kind: 'undecided', mve_plan: 'Run it', success_threshold: '', kill_criteria: '< 1 point', upgrade_experiment: 'U' },
     });
+  });
+
+  it('never sends null in the validation plan (the SDK reads an empty field as null)', () => {
+    const point = {
+      title: 'T',
+      problem: null,
+      hypothesis: null,
+      motivation: null,
+      method: null,
+      claimed_delta: null,
+      resources: { datasets: [], compute: '', est_cost_cny: null },
+      validation: { kind: 'reasoning', mve_plan: null, success_threshold: null, kill_criteria: null, upgrade_experiment: null },
+      risks: [],
+    } as unknown as ResearchPoint;
+    const form = { title: 'T', problem: '', hypothesis: '', motivation: '', method: '', claimed_delta: '', datasets: '', compute: '', mve_plan: '', success_threshold: '', kill_criteria: 'Stop', risks: '' };
+    const patch = cardPatch(point, form);
+    expect(patch).toEqual({ validation: { kind: 'reasoning', mve_plan: '', success_threshold: '', kill_criteria: 'Stop', upgrade_experiment: '' } });
+    expect(cardPatchErrors(patch)).toEqual([]);
   });
 });

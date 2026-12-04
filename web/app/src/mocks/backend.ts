@@ -128,6 +128,8 @@ function createState() {
     runs: clone(fx.runs),
     budgetReport: clone(fx.budgetReport),
     packs: [] as string[],
+    /** sha256 of the PDFs uploaded with `POST …/points:pdf` (a point may then name them as `stored`). */
+    uploadedPdfs: new Set<string>(),
     /** Chat attachments per conversation (thread id). */
     attachments: new Map<string, { name: string; size: number; media_type: 'md' | 'txt' | 'pdf' }[]>(),
     archivedFrom: new Map<string, PointStatus>(),
@@ -155,6 +157,40 @@ const json = (body: unknown, status = 200) =>
 const error = (status: number, code: string, message: string, details: Record<string, unknown> = {}) =>
   json({ error: { code, message, details } }, status);
 const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/**
+ * What the server's point model refuses in a card patch (`PointService.edit` / confirm): every text
+ * field — also inside `validation` and `resources` — must be a string, `risks` / `datasets` lists of
+ * strings. Returns the errors as the server lists them (`details.errors`), empty when the patch is fine.
+ */
+export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; msg: string }[] {
+  const errors: { loc: string; msg: string }[] = [];
+  const isStr = (v: unknown) => typeof v === 'string';
+  const strings = (v: unknown) => Array.isArray(v) && v.every(isStr);
+  const need = (ok: boolean, loc: string, msg = 'Input should be a valid string') => {
+    if (!ok) errors.push({ loc, msg });
+  };
+  for (const k of ['title', 'problem', 'hypothesis', 'motivation', 'method', 'claimed_delta']) if (k in patch) need(isStr(patch[k]), k);
+  if ('risks' in patch) need(strings(patch.risks), 'risks', 'Input should be a valid list');
+  const nested = (name: string, value: unknown, fields: string[]) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return need(false, name, 'Input should be a valid dictionary');
+    const v = value as Record<string, unknown>;
+    for (const k of fields) if (k in v) need(isStr(v[k]), `${name}.${k}`);
+    return undefined;
+  };
+  if ('validation' in patch) {
+    nested('validation', patch.validation, ['mve_plan', 'success_threshold', 'kill_criteria', 'upgrade_experiment']);
+    const kind = (patch.validation as Record<string, unknown> | null)?.kind;
+    if (kind !== undefined) need(kind === 'experiment' || kind === 'reasoning' || kind === 'undecided', 'validation.kind', 'Input should be a valid enum member');
+  }
+  if ('resources' in patch) {
+    nested('resources', patch.resources, ['compute']);
+    const r = patch.resources as Record<string, unknown> | null;
+    if (r && 'datasets' in r) need(strings(r.datasets), 'resources.datasets', 'Input should be a valid list');
+    if (r && 'est_cost_cny' in r) need(r.est_cost_cny === null || typeof r.est_cost_cny === 'number', 'resources.est_cost_cny', 'Input should be a valid number');
+  }
+  return errors;
+}
 
 function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...target };
@@ -1327,6 +1363,16 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           .map(summaryRow),
       });
     }
+    if (sub === '/points:pdf' && method === 'POST') {
+      // one PDF per request, like the server (≤ 10 MiB; stored under references/pdf/)
+      const b = body as { name?: string; content_base64?: string };
+      if (!b?.name || !b.content_base64) return error(422, 'points.pdf_rejected', 'The file is empty.', { reason: 'empty' });
+      if (!b.name.toLowerCase().endsWith('.pdf')) return error(422, 'points.pdf_rejected', 'Not a PDF file.', { reason: 'not_pdf', name: b.name });
+      if (b.content_base64.length > 14 * 1024 * 1024) return error(422, 'points.pdf_rejected', 'The file is too large.', { reason: 'too_large', name: b.name });
+      const sha256 = b.content_base64.length.toString(16).padStart(64, '0');
+      state.uploadedPdfs.add(sha256);
+      return json({ name: b.name, path: `references/pdf/${sha256.slice(0, 12)}-${b.name}`, sha256, size: Math.floor((b.content_base64.length * 3) / 4) }, 201);
+    }
     if (sub === '/points' && method === 'POST') {
       const b = body as {
         idea?: string;
@@ -1335,13 +1381,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         method?: string;
         datasets?: string[];
         papers?: string[];
-        pdfs?: { name: string; content_base64: string }[];
+        pdfs?: { name?: string; content_base64?: string; stored?: { path: string; sha256: string } }[];
         venue?: string;
         draft?: boolean;
       };
       const idea = (b.idea ?? '').trim();
       if (!idea) return error(422, 'validation_failed', 'the idea must not be empty', { fields: ['idea'] });
       if ((b.pdfs ?? []).length > 5) return error(422, 'points.pdf_rejected', 'At most 5 PDFs per point.', { reason: 'too_many' });
+      if ((b.pdfs ?? []).some((f) => f.stored && !state.uploadedPdfs.has(f.stored.sha256)))
+        return error(422, 'points.pdf_rejected', 'The stored PDF is missing.', { reason: 'not_a_file' });
+      const pdfName = (f: { name?: string; stored?: { path: string } }) => f.name ?? f.stored?.path.split('/').pop() ?? 'paper.pdf';
+      const pdfPath = (f: { name?: string; stored?: { path: string } }) => f.stored?.path ?? `references/pdf/000000000000-${pdfName(f)}`;
       if (b.venue && !fx.venues.targets.some((x) => x.id === b.venue) && !fx.venues.profiles.some((x) => x.id === b.venue))
         return error(422, 'venues.not_found', `No venue or tier profile "${b.venue}".`, { id: b.venue });
       const ts = now();
@@ -1375,7 +1425,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           dataset: null,
           datasets: b.datasets ?? [],
           papers: b.papers ?? [],
-          pdfs: (b.pdfs ?? []).map((f) => ({ name: f.name, path: `references/pdf/000000000000-${f.name}`, sha256: '0'.repeat(64), size: f.content_base64.length })),
+          pdfs: (b.pdfs ?? []).map((f) => ({
+            name: pdfName(f),
+            path: pdfPath(f),
+            sha256: f.stored?.sha256 ?? '0'.repeat(64),
+            size: f.content_base64?.length ?? 1,
+          })),
           references: [
             ...(b.papers ?? []).map((x) => ({
               input: x,
@@ -1389,12 +1444,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
               issues: [],
             })),
             ...(b.pdfs ?? []).map((f) => ({
-              input: f.name,
+              input: pdfName(f),
               kind: 'pdf' as const,
               status: 'read' as const,
               work: null,
-              pdf_path: `references/pdf/000000000000-${f.name}`,
-              pdf_title: f.name.replace(/\.pdf$/i, ''),
+              pdf_path: pdfPath(f),
+              pdf_title: pdfName(f).replace(/\.pdf$/i, ''),
               pages: 1,
               hidden_text_removed: false,
               issues: [],
@@ -1419,6 +1474,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (b.revision !== undefined && b.revision !== p.revision)
         return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b.revision}).`, { expected: b.revision, actual: p.revision });
       if (p.status !== 'draft') return error(409, 'point.invalid_transition', `${p.id} is not a draft.`, { reason: 'not_allowed' });
+      const refused = cardPatchErrors(b.patch ?? {});
+      if (refused.length) return error(422, 'validation_failed', 'invalid point patch', { errors: refused });
       Object.assign(p, b.patch ?? {});
       const ts = now();
       p.history.push({ from: 'draft', to: 'unverified', action: 'confirm', actor: WEB_USER, reason: null, ts });
@@ -1438,6 +1495,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const b = body as { revision?: number; patch?: Record<string, unknown> };
       if (b?.revision !== p.revision)
         return error(409, 'conflict', `${p.id} was changed elsewhere (revision ${p.revision}, request had ${b?.revision}).`, { expected: b?.revision, actual: p.revision });
+      const refused = cardPatchErrors(b.patch ?? {});
+      if (refused.length) return error(422, 'validation_failed', 'invalid point patch', { errors: refused });
       Object.assign(p, b.patch ?? {}, { revision: p.revision + 1, updated_at: now() });
       emit('point.updated', p.id, { fields: Object.keys(b.patch ?? {}) }, WEB_USER);
       return json(detail(p));

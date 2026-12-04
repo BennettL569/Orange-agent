@@ -4,6 +4,7 @@ import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
 import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
 import { JobStateBadge } from '../components/domain';
+import { DraftJobResult } from '../components/PointDrafts';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -288,6 +289,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
               />
               <Stat label={t('web.explore.spent')} value={formatMoney(p.spent, currency)} testId="stat-spent" />
             </dl>
+
+            {j.kind === 'draft' && <DraftJobResult ws={ws} job={j} />}
 
             <div>
               <p className="mb-1 flex justify-between text-sm">

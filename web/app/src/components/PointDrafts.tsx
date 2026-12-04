@@ -4,12 +4,12 @@
  * (`draft` → `unverified`). Also: importing ideas from notes / a PDF as drafts, editing a card with
  * the revision the form was opened on, and syncing the user's edits of `point.md`.
  */
-import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ACTIVE_JOB_STATES, type ImportPointsRequest, type PointPatch, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
-import { useConfirmPoints, useDraftJob, useEditPoint, useImportPoints, usePoint, useRedraftPoint, useSyncPoint, useVenues } from '../api/hooks';
+import { ACTIVE_JOB_STATES, type DraftJobProgress, type ImportPointsRequest, type Job, type PointPatch, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
+import { useConfirmPoints, useDraftJob, useEditPoint, useImportPoints, usePoint, usePoints, useRedraftPoint, useSyncPoint, useVenues } from '../api/hooks';
 import { useT } from '../i18n/useT';
-import { IMPORT_ACCEPT, importFileProblem, isPdfName, readAsBase64 } from '../lib/files';
+import { IMPORT_ACCEPT, importFileProblem, isPdfName } from '../lib/files';
 import { draftState } from '../lib/points';
 import { safeHttpUrl, workKeyUrl } from '../lib/safeUrl';
 import { useToast } from './Toasts';
@@ -177,13 +177,16 @@ export function cardPatch(base: ResearchPoint, form: FormFields): PointPatch {
   const patch: PointPatch = {};
   for (const k of TEXT_FIELDS) if (form[k].trim() !== before[k].trim()) patch[k] = form[k].trim();
   if (form.datasets !== before.datasets || form.compute !== before.compute)
-    patch.resources = { ...base.resources, datasets: lines(form.datasets), compute: form.compute.trim() };
+    patch.resources = { datasets: lines(form.datasets), compute: form.compute.trim(), est_cost_cny: base.resources.est_cost_cny ?? null };
+  // The whole plan, every text field a string: the SDK reads an empty field as `null`, which the
+  // server's model refuses (422), so the fields the form does not show are sent as they are, or `''`.
   if (VALIDATION_FIELDS.some((k) => form[k].trim() !== before[k].trim()))
     patch.validation = {
-      ...base.validation,
+      kind: base.validation.kind,
       mve_plan: form.mve_plan.trim(),
       success_threshold: form.success_threshold.trim(),
       kill_criteria: form.kill_criteria.trim(),
+      upgrade_experiment: base.validation.upgrade_experiment ?? '',
     };
   if (form.risks !== before.risks) patch.risks = lines(form.risks);
   return patch;
@@ -362,14 +365,15 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
     setFile(reason ? null : f);
   };
 
-  const submit = async (e: FormEvent) => {
+  // One job per submit, also when Import is clicked again while the file is read (inside the mutation).
+  const sending = useRef(false);
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!file && !text.trim()) return;
-    const body: ImportPointsRequest = { max_points: max, ...(venue ? { venue } : {}) };
-    if (file) {
-      body.name = file.name;
-      body.content_base64 = await readAsBase64(file);
-    } else {
+    if ((!file && !text.trim()) || start.isPending || sending.current) return;
+    sending.current = true;
+    const body: ImportPointsRequest & { file?: File } = { max_points: max, ...(venue ? { venue } : {}) };
+    if (file) body.file = file;
+    else {
       body.text = text;
       body.name = 'notes.md';
     }
@@ -378,6 +382,9 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
         toast.push({ kind: 'success', message: t('web.points.import.started', { id: job.id }) });
         onClose();
         void navigate(`/w/${encodeURIComponent(ws)}/explore/${encodeURIComponent(job.id)}`);
+      },
+      onSettled: () => {
+        sending.current = false;
       },
     });
   };
@@ -398,7 +405,7 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
         </>
       }
     >
-      <form id="import-points" onSubmit={(e) => void submit(e)} className="grid gap-2">
+      <form id="import-points" onSubmit={submit} className="grid gap-2">
         <p className="muted text-sm">{t('web.points.import.intro')}</p>
         <Field label={t('web.points.import.file')} htmlFor={ids.file} hint={t('web.points.import.file_hint')}>
           <input id={ids.file} type="file" accept={IMPORT_ACCEPT} onChange={onFile} />
@@ -435,5 +442,79 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
         )}
       </form>
     </Dialog>
+  );
+}
+
+/** Characters of an import source the extraction reads (core `drafting.MAX_IMPORT_CHARS`). */
+const MAX_IMPORT_CHARS = 60_000;
+
+type Duplicate = NonNullable<DraftJobProgress['duplicates']>[number];
+const isDuplicate = (d: unknown): d is Duplicate =>
+  Boolean(d) && typeof (d as Duplicate).title === 'string' && typeof (d as Duplicate).duplicate_of === 'string';
+
+/**
+ * What an import (a `draft` job with a source) did, from its `progress`: the drafts it added, the ideas it
+ * left out as duplicates (of which point, or of an earlier idea of the same file) and whether the source
+ * was cut. Nothing for a draft job of points the user added (no source, nothing created).
+ */
+export function DraftJobResult({ ws, job }: { ws: WorkspaceId; job: Job }) {
+  const { t, formatNumber } = useT();
+  const points = usePoints(ws, true);
+  const progress = (job.progress ?? {}) as DraftJobProgress;
+  const created = Array.isArray(progress.created) ? progress.created.filter((x): x is string => typeof x === 'string') : [];
+  const duplicates = Array.isArray(progress.duplicates) ? progress.duplicates.filter(isDuplicate) : [];
+  const isImport = Boolean(job.params?.source);
+  if (!isImport && created.length === 0 && duplicates.length === 0) return null;
+  const titles = new Map((points.data ?? []).map((p) => [p.id, p.title]));
+  const base = `/w/${encodeURIComponent(ws)}/points`;
+  const pointLink = (id: string) => (
+    <Link to={`${base}/${encodeURIComponent(id)}`} className="font-mono">
+      {id}
+    </Link>
+  );
+  const none = job.state === 'completed' && created.length === 0 && duplicates.length === 0;
+  return (
+    <div className="grid gap-3" data-testid="draft-job-result">
+      <h3 className="label">{t('web.points.import.result.title')}</h3>
+      {progress.truncated === true && (
+        <p role="status" className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="draft-job-truncated">
+          {t('web.points.import.result.truncated', { max: formatNumber(MAX_IMPORT_CHARS) })}
+        </p>
+      )}
+      {progress.hidden_text_removed === true && <p className="muted text-sm">{t('web.points.import.result.hidden_text')}</p>}
+      {none && <p className="muted text-sm">{t('web.points.import.result.none')}</p>}
+      {created.length > 0 && (
+        <div>
+          <p className="text-sm font-medium">{t('web.points.import.result.created', { count: created.length })}</p>
+          <ul className="mt-1 grid gap-1 text-sm" data-testid="draft-job-created">
+            {created.map((id) => (
+              <li key={id} className="flex flex-wrap items-baseline gap-2">
+                {pointLink(id)} <span>{titles.get(id) ?? ''}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {duplicates.length > 0 && (
+        <div>
+          <p className="text-sm font-medium">{t('web.points.import.result.duplicates', { count: duplicates.length })}</p>
+          <ul className="mt-1 grid gap-1 text-sm" data-testid="draft-job-duplicates">
+            {duplicates.map((d, i) => (
+              <li key={`${d.duplicate_of}-${i}`} className="flex flex-wrap items-baseline gap-2">
+                <span>{d.title}</span>
+                {d.duplicate_of.startsWith('file:') ? (
+                  <span className="muted">{t('web.points.import.result.duplicate_in_file')}</span>
+                ) : (
+                  <span className="muted">
+                    {t('web.points.import.result.duplicate_of')} {pointLink(d.duplicate_of)}
+                    {titles.get(d.duplicate_of) ? ` ${titles.get(d.duplicate_of)}` : ''}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
