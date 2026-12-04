@@ -280,6 +280,13 @@ All notable changes to Orange are listed here. The format follows
   under a new salt, and its header names only the terms every profile keeps; the `incomplete` mark of
   a fixture's profiles follows the exchanges recorded before it had profiles (`no_abstract_profiles`)
   instead of never clearing.
+- **Evals: novelty fixtures complete, first held-out result** (2026-12-04, after the OpenAlex credit
+  reset; `docs/dev/NOVELTY-RETRIEVAL.md` §9). np-02's two declared list calls were recorded
+  (novelty-prior: 0 misses, offline recall@10 still 1.0 with the same ranks), and novelty-fresh was
+  re-recorded with abstract profiles and pruned (144 exchanges, no declared misses, no `incomplete`
+  mark; its offline replay equals the live run item by item). The six post-freeze cards, which no
+  design decision looked at, run live with all services: recall@10 **6/6**, every source at rank 1
+  (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
 

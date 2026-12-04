@@ -1,7 +1,8 @@
 # Novelty-prior retrieval: diagnosis, changes and measurements (M0 P0-1 item 1)
 
-Status of 2026-11-29 (orange-core 0.1.0 + this change and its review fixes, section 7, and the abstract
-profiles that let the offline gate replay the live ranking, section 8; measured 2026-11-28/29). Plan
+Status of 2026-12-04 (orange-core 0.1.0 + this change and its review fixes, section 7, and the abstract
+profiles that let the offline gate replay the live ranking, section 8; measured 2026-11-28/29; fixtures
+completed and the first held-out result measured on 2026-12-04, section 9). Plan
 references: §5.5 (novelty check),
 §5.8 (保密模式: only keywords leave the machine), §5.14 (eval gates), M0 P0-1 ① (10 published ideas →
 find ≥ 8 with the right paper).
@@ -19,7 +20,7 @@ returned metadata is fine. No default was changed.
 |---|---|---|
 | gold `evals/datasets/novelty-prior.v0.jsonl` | 10 (5 CS/AI, 5 comp. sci./eng.) | the *development* set of `orange_core.literature.queries` (`evals/README.md`) |
 | reviewer's held-out cards (outside the repository, sha256 `fb73cd8f…`) | 5 (Titans, Native Sparse Attention, DeepSeek-R1, Aardvark Weather, MatterGen) | diagnosed item by item (the task asked for it) and **used to choose between the design variants of section 3** — no longer held out |
-| post-freeze check cards (outside the repository, sha256 `3979da3d…`) | 6 (Mamba, KAN, Chronos, Aurora, MatterSim, GINO) | written after the design was frozen and before any retrieval was run on them; not used for any decision. Written by the same agent that wrote the heuristics, so **not blind**. Measured only without OpenAlex (no credits left): the citation stage, which alone found 5 of the 15 other sources, did not run on them — the shipped design has **no** held-out result yet (section 7) |
+| post-freeze check cards (outside the repository, sha256 `3979da3d…`) | 6 (Mamba, KAN, Chronos, Aurora, MatterSim, GINO) | written after the design was frozen and before any retrieval was run on them; not used for any decision. Written by the same agent that wrote the heuristics, so **not blind**. First measured without OpenAlex only (no credits left on 2026-11-29); measured with all services on 2026-12-04: **6/6** at rank 1 (section 9) |
 
 The honest reading: gold and reviewer numbers after the change are development numbers; the
 post-freeze set is the only one no decision looked at, and it is small and not blind. A frozen v1 written
@@ -171,6 +172,7 @@ rule-based gate of novelty-prior; the expansion needs a real model and was not m
 | gold (10, development set) | **0.2** (2/10: np-03 rank 1, np-08 rank 1) | **1.0** (10/10) | 1.0 (10/10) |
 | reviewer's cards (5, used for design choices) | **0/5** | **4/5** (hn-03 rank 34) | 4/5 (hn-03 rank 54) |
 | post-freeze cards (6), Crossref + arXiv only (OpenAlex not measured: no credits left) | 1/6 | 5/6 (pf-03 not in the pool) | – |
+| post-freeze cards (6), all services (2026-12-04, section 9) | 1/6 | **6/6** (all rank 1) | 6/6 |
 | gold, Crossref + arXiv only | 3/10 | 6/10 | – |
 | reviewer's cards, Crossref + arXiv only | 0/5 | 2/5 | – |
 
@@ -236,7 +238,8 @@ np-09, hn-01, hn-02, hn-04); with the citation graph it adds nothing measurable 
   same recipe (GRPO on a base model, rule-based rewards, emerging long reasoning) in the card's own
   words, and their abstracts match the card better than the original's. A popularity or "earliest
   work" prior could fix this item, but it would be fitted to it; not adopted.
-* **pf-03 (Chronos)**, measured without OpenAlex only: in no answer list of any query.
+* **pf-03 (Chronos)**, measured without OpenAlex only: in no answer list of any query. (With all services,
+  2026-12-04: rank 1, found by an OpenAlex all-terms search; section 9.)
 * **The numbers are development numbers.** The heuristics of `build_queries` were developed on the
   gold set (two rounds, `evals/README.md`), and the reviewer's cards were used to choose between the
   variants of section 3. The post-freeze cards were looked at by no decision, but they are only six, were
@@ -442,7 +445,8 @@ An independent review of this change found seven problems. What was done about e
    any-term query, the citation stage, the local ordering and a precise title match without abstract
    each have an assertion, and switching any of the three stages off fails it (checked). It runs in
    the fast suite, so CI catches a regression of those stages; the offline recall@10 still does not.
-6. **No held-out result for the shipped design.** Still true. The post-freeze cards need a run with
+6. **No held-out result for the shipped design.** Done on 2026-12-04 (section 9): 6/6 at rank 1 with all
+   services; still six non-blind cards. The text below is the state of 2026-11-29. The post-freeze cards need a run with
    all services (about 6 × 43 credits for both variants with `--deep`, 6 × 23 for `--variants current`
    alone) after an OpenAlex credit reset;
    on 2026-11-29 the budget was used up (0 of 1000 left after the novelty-fresh amendment). Until then,
@@ -637,3 +641,69 @@ report, with a note, and fails the fixture test); a change of the tokeniser must
 `terms.PROFILE_VERSION` (stored profiles of another version are ignored, so their works count as records
 without abstract until the fixture is rebuilt). No privacy default changed: profiles exist only in eval
 fixtures; the pipeline builds them from the text on this machine and never stores or sends one.
+
+## 9. Recordings after the credit reset, and the first held-out result (2026-12-04)
+
+The OpenAlex keyless budget was full again on 2026-12-04 (`x-ratelimit-remaining: 1000` at 02:55 UTC,
+free singleton request, no contact data, no key). Everything that sections 4.4, 7 (item 6) and 8.4 left
+for "after the reset" was done that day; no Orange code changed.
+
+**Fixtures.**
+
+* **novelty-prior** — `uv run python evals/run.py novelty-prior --record-missing` recorded np-02's two
+  declared OpenAlex list calls (the co-referenced list and the co-citing pair, 2 credits; profiles written
+  at recording time, abstracts `null`) and removed the `not_recorded` declaration: 224 exchanges, 0
+  misses, 0 declared. Offline recall@10 stays **1.0** with the same ranks (1, 2, 1, 1, 1, 1, 2, 2, 1, 2);
+  np-02 stays at rank 2, now measured with its complete lookup.
+* **novelty-fresh** — re-recorded with `uv run python evals/run.py novelty-fresh --record` (about 115 credits;
+  every abstract replaced by its profile at recording time), then pruned with
+  `uv run python evals/rebuild_fixture.py novelty-fresh` (215 → 144 exchanges). The header has no
+  `incomplete` and no `not_recorded` mark any more, and both notes of its report (6 unrecorded list calls,
+  no profiles) are gone. Its offline replay equals the live recording run item by item (every field of
+  `novelty-fresh.json` except timings) — the live order with abstracts is now what the offline gate
+  replays. Demo-critic numbers: `false_refutation_rate` 0.0 (info), 23 works dropped after the cutoff
+  (11 before: the abstract-aware order and the new seeds pull in more post-cutoff work, which the cutoff
+  then removes), 2 undated (share 0.014).
+* **citation-fake** — unchanged (all 95 items identical).
+
+| offline (`evals/run.py novelty-prior novelty-fresh citation-fake --offline`) | before (section 8.4) | 2026-12-04 |
+|---|---|---|
+| novelty-prior `recall_at_10` | 1.0, 2 declared misses | **1.0**, 0 misses (fixture digest `dea9ff342e680a97`) |
+| novelty-fresh | 6 declared misses; no profiles | 0 misses; profiles; replay = live (digest `9c568fec2347c17d`) |
+| citation-fake detection / false reject | 1.0 / 0.0 | identical (digest `1728ad6d16996bb7`) |
+
+`evals/tests` (146 tests, including the undeclared-miss and profile-vocabulary checks) pass on the new
+fixtures; the regression comparison with the summary of the old fixtures (`--baseline`) reports nothing.
+
+**Held-out result of the shipped design (section 7, item 6).** The six post-freeze cards (sha256
+`3979da3d…`, section "Sets") were run live with all services:
+`uv run python evals/diagnose_novelty.py postfreeze_ideas.json --raw-dir … --live --deep` (both variants;
+257 credits) and, for comparison, `--privacy full --variants current` (198 credits). The raw recording
+(abstracts kept) is outside the repository in `../Orange-agent-eval-recordings/novelty-2026-12-04/`
+(a copy of the 2026-11-29 `raw/` plus the new exchanges; `SHA256SUMS`, `README.md` and the three
+diagnosis outputs there).
+
+| item | source (field) | 0.1.0 baseline | **now, `keywords_only`, all services** | found now by (rank in that list) | pool | now, Crossref + arXiv only (replay) | now, `full` |
+|---|---|---|---|---|---|---|---|
+| pf-01 | Mamba (cs_ai) | 20 | **1** | openalex any 6, arxiv 17, arxiv 9 | 344 | 1 | 1 |
+| pf-02 | KAN (cs_ai) | 23 | **1** | arxiv 12, arxiv 7 | 352 | 2 | 1 |
+| pf-03 | Chronos (cs_ai) | not in pool | **1** | openalex 20 | 276 | not in pool | 1 |
+| pf-04 | Aurora (comp_sci_eng) | 14 | **1** | arxiv 3, arxiv 5, arxiv 5 | 296 | 1 | 1 |
+| pf-05 | MatterSim (comp_sci_eng) | 1 | **1** | openalex any 1, arxiv any 1, openalex 1, arxiv 1 | 356 | 1 | 1 |
+| pf-06 | GINO (comp_sci_eng) | 14 | **1** | openalex any 1, arxiv any 17, openalex 2, arxiv 12, arxiv 3 | 359 | 1 | 1 |
+| recall@10 | | **1/6** | **6/6** | | | 5/6 | 6/6 |
+
+(The baseline column is 0.1.0 with all services; section 4.1's "1/6" was 0.1.0 on Crossref + arXiv only,
+which this replay gives as 1/6 too.) pf-03 (Chronos), which no Crossref or arXiv answer contained, is
+found by an OpenAlex all-terms search (rank 20 there) and ordered first by the local ranking.
+
+How far this carries: it is the first result on cards that no design decision looked at, and every
+source is at rank 1. It is still **six** cards, written by the agent that wrote the heuristics (not
+blind), all paraphrases of well-known, well-cited 2024 papers with arXiv abstracts — the easy case
+(section 4.3). The citation stage found none of the six alone this time. A frozen, blind v1 with
+little-cited, non-arXiv and abstract-less sources remains the condition for using recall@10 in a gate
+decision (needs a person who has not seen the heuristics).
+
+Credits used on 2026-12-04, from the `x-ratelimit-remaining` readings (1000 → 883 → 626 → 428): about
+117 for both fixtures (2 for novelty-prior, the rest for novelty-fresh), 257 for the held-out run (both
+variants, `--deep`) and 198 for its `full` comparison — 572 of 1000.

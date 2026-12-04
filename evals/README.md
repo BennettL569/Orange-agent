@@ -147,9 +147,8 @@ Fixtures are sanitised before they are written (`orange_evals/httpfixtures.py`):
   run that recorded them and its citation stage expands from the same seeds (checked on every raw
   recording of 2026-11-28/29: 56/56 identical rankings, `evals/replay_equivalence.py`). The header
   holds the salt and the hashed card vocabulary; a replay reports card terms the profiles do not cover
-  (`abstract_profile_uncovered_terms`, a note), and a fixture without profiles (novelty-fresh today:
-  its OpenAlex searches and list calls were recorded, sanitised, before profiles existed) gets a note
-  that its replay cannot order by abstracts. The salt is public, so the restriction to card terms is
+  (`abstract_profile_uncovered_terms`, a note), and a fixture without profiles (novelty-fresh until
+  its re-recording on 2026-12-04) gets a note that its replay cannot order by abstracts. The salt is public, so the restriction to card terms is
   what protects the abstracts, and `tests/test_httpfixtures.py` enforces it: the header vocabulary
   must be exactly the hashes of the set's current card terms and every profile key one of them.
   Re-sanitising (`evals/rebuild_fixture.py <set>`) drops the keys of terms the cards lost and re-hashes
@@ -432,6 +431,13 @@ recall@10 **1.0**, every source at its live rank, with 2 declared misses (np-02'
 calls; no credits left that day). novelty-fresh keeps a fixture without profiles until it is
 re-recorded (`evals/run.py novelty-fresh --record`, about 115 credits); its offline numbers are
 unchanged. citation-fake is unchanged except for the removed contact data (all 95 items identical).
+
+**After the credit reset (2026-12-04, `docs/dev/NOVELTY-RETRIEVAL.md` §9).** np-02's two list calls were
+recorded (`--record-missing`; novelty-prior: 0 misses, recall@10 still 1.0 with the same ranks) and
+novelty-fresh was re-recorded with profiles (`--record`, then `evals/rebuild_fixture.py novelty-fresh`:
+144 exchanges, no declared misses, no `incomplete` mark; its replay equals the live run item by item).
+The post-freeze cards, run live with all services, give 6/6 at rank 1 — the first held-out number, still
+six non-blind cards.
 
 ## Reports
 
