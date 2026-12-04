@@ -122,6 +122,7 @@ export function WorkspaceLayout() {
             </NavItem>
             <NavItem to={`${base}/points`}>{t('web.nav.points')}</NavItem>
             <NavItem to={`${base}/papers`}>{t('web.nav.papers')}</NavItem>
+            <NavItem to={`${base}/results`}>{t('web.nav.results')}</NavItem>
             <NavItem to={`${base}/inbox`}>
               {t('web.nav.inbox')}
               {open > 0 && (

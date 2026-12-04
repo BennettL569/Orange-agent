@@ -25,6 +25,14 @@ export const qk = {
   budgetReport: (ws: WorkspaceId) => ['ws', ws, 'budget', 'report'] as const,
   runs: (ws: WorkspaceId) => ['ws', ws, 'runs'] as const,
   runList: (ws: WorkspaceId, point?: string) => ['ws', ws, 'runs', 'list', point ?? 'all'] as const,
+  /** Dataset registry + data manifest (`dataset.*` events; run imports change `runs_data_differs`). */
+  datasets: (ws: WorkspaceId) => ['ws', ws, 'datasets'] as const,
+  /** Figures and tables of `results/` (files, no events: refreshed after Orange's own changes and run marks). */
+  results: (ws: WorkspaceId) => ['ws', ws, 'results'] as const,
+  figures: (ws: WorkspaceId) => ['ws', ws, 'results', 'figures'] as const,
+  figure: (ws: WorkspaceId, name: string) => ['ws', ws, 'results', 'figures', 'detail', name] as const,
+  tables: (ws: WorkspaceId) => ['ws', ws, 'results', 'tables'] as const,
+  table: (ws: WorkspaceId, name: string) => ['ws', ws, 'results', 'tables', 'detail', name] as const,
   venues: (ws: WorkspaceId, locale?: string) => (locale ? (['ws', ws, 'venues', locale] as const) : (['ws', ws, 'venues'] as const)),
   /** Paper projects: every `paper.*` event invalidates the whole group (lists, details and their parts). */
   papers: (ws: WorkspaceId) => ['ws', ws, 'papers'] as const,

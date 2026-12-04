@@ -108,6 +108,22 @@ come from the shared catalog:
 | `papers.review.check.<code>` and `.fix` | Orange's own findings (hidden_text, todo_left, unverified_citekey, …; args from the item) | ✓ | Items of origin `check` |
 | `points.rigor.<item>` | the rigor checklist items | ✓ | Rigor verdicts of a round |
 
+## Data & figures (`data.*`, `papers.figure.*`, `repro.*`; docs/dev/COMPUTE.md §11–12, WRITING.md §7)
+
+The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.results.json`, incl. `web.nav.results`).
+
+| Key pattern | Values | Present | Used for |
+|---|---|---|---|
+| `data.kind.<kind>` | raw, processed | ✓ | Dataset kind column |
+| `data.status.<status>` | ok, changed, missing | ✓ | Whether a dataset's files changed since its fingerprint |
+| `data.warning.<code>` | symlink_skipped, dir_skipped, special_file_skipped, unsafe_name_skipped, manifest_not_written (arg `path` from `code:path`) | ✓ | Warnings after an import or registration |
+| `papers.figure.<code>` → `web.results.figure.problem.<code>` | figure_provenance_missing, figure_provenance_invalid, figure_provenance_mismatch, figure_generated; figure_unreadable (web) | ✓ | Why a figure's provenance is not valid (args `figure`, `detail`), worded as the build does |
+| `web.results.warning.<code>` | no_numeric_label, label_ascii_fallback, runs_capped, missing, duplicate_entries (arg `detail`) | ✓ | Chart / table selection warnings (`code:detail`) |
+| `web.results.repro.reason.<reason>` → `repro.readme.snapshot_<reason>` | missing, link, outside_workspace, too_large, unreadable, not_a_file, too_many, not_found, void; code-snapshot reasons | ✓ | What a reproduction package left out |
+| `web.results.repro.warning.<code>` | provenance_partial, data_manifest_differs, files_changed, code_missing_commit, code_no_repo, code_too_large, code_failed, file_excluded (args `run`, `detail`) | ✓ | Reproduction-package warnings |
+| `compute.mark.<mark>` | for_paper, void | ✓ | Marks of the runs a figure or table names, and of the runs to choose |
+| `errors.data.*`, `errors.results.*`, `errors.repro.*` | path_invalid (`details.reason`), already_registered, ambiguous_values, figure_exists, … | ✓ | Refusals |
+
 ## Jobs and direction (owner: explore)
 
 `job.progress` carries stable keys (contract b): `progress.phase` and `progress.agents[].activity_key` (+ `args`).

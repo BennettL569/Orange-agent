@@ -13,6 +13,7 @@ import { OverviewPage } from './pages/OverviewPage';
 import { PaperDetailPage } from './pages/PaperDetailPage';
 import { PapersPage } from './pages/PapersPage';
 import { PointDetailPage } from './pages/PointDetailPage';
+import { ResultsPage } from './pages/ResultsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WorkspacesPage } from './pages/WorkspacesPage';
 
@@ -59,6 +60,7 @@ export const routes: RouteObject[] = [
           { path: 'points/:pid', element: <PointDetailPage /> },
           { path: 'papers', element: <PapersPage /> },
           { path: 'papers/:pid', element: <PaperDetailPage /> },
+          { path: 'results', element: <ResultsPage /> },
           { path: 'inbox', element: <InboxPage /> },
           { path: 'explore', element: <ExplorePage /> },
           { path: 'explore/:jid', element: <ExplorePage /> },

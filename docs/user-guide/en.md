@@ -918,7 +918,14 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - overview and point board;
 - point detail, with the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
-  references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5);
+  references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5); a
+  paper's page also has an **Export reproduction package** button (14.5);
+- **Data & figures**: the datasets with their source, licence, version, size, SHA-256 and whether their
+  files changed (import, register, edit, rehash, unregister), the state of `data/MANIFEST.sha256` and
+  the runs that recorded other data (14.3); the figures of `results/figures/` with their provenance
+  status, a preview and the plotted values, **Chart from the ledger** and **Record provenance…** for
+  figures made elsewhere; the tables of `results/tables/` with their LaTeX source and **Table from the
+  ledger** (14.4); reproduction packages of a paper or of chosen runs, with a download link (14.5);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report;
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
@@ -1214,6 +1221,9 @@ orange data remove D0002          # unregister; the files stay
   tells whether the data are still the same (14.2).
 - Limits: 100 000 files and 64 GB per import, and 256 MB must stay free on the disk. Links, `.git` folders and
   files that are not regular files are skipped and listed.
+- On the web, **Data & figures** (11) lists the datasets and the manifest and does the same: **Import
+  dataset…** (a path on the computer where Orange runs), **Register existing…**, **Edit**, **Rehash**,
+  **Unregister** and **Write manifest and datasheet**.
 
 ### 14.4 Figures and tables from the ledger
 
@@ -1250,6 +1260,9 @@ orange table show main
   number check. With `--paper` the table is also copied into that paper (`papers/W0001-…/tables/<name>.tex`;
   every value must be one of the paper's values); include it with `\input{tables/<name>}`.
 - Orange never overwrites a figure or table you made; its own charts and tables only with `--overwrite`.
+- On the web, **Data & figures** (11) shows every figure's provenance status, a preview and, for an Orange
+  chart, the plotted values with their ledger entries; **Chart from the ledger**, **Record provenance…** and
+  **Table from the ledger** do what the commands above do.
 
 ### 14.5 Reproduction package
 
@@ -1274,6 +1287,8 @@ and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the 
   SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
 - The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing
   folder or file.
+- On the web: **Export reproduction package** on a paper's page, or **Reproduction package** on **Data &
+  figures** for a paper or chosen runs; a zip can then be downloaded.
 
 ## 15. Writing package
 

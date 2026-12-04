@@ -1852,6 +1852,23 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   `papers.status_reason.<code>`, a user's reason is shown as written).
 * Live updates: every `paper.*` event (and `question.*`, `run.*`) invalidates the query group
   `['ws', <ws>, 'papers']`; the job bar follows `job.progress` like the exploration panel.
+* **Data & figures** (`/w/<ws>/results`, `ResultsPage.tsx` with `DatasetsPanel.tsx`, `FiguresPanel.tsx`,
+  `TablesPanel.tsx`, `ReproPanel.tsx`; hooks in `api/resultsHooks.ts`): the dataset registry and
+  `data/MANIFEST.sha256` (COMPUTE.md §11; import / register / edit with `revision` / rehash / unregister
+  after a confirmation, "write manifest and datasheet" when it is stale, the runs of
+  `runs_data_differs`); figures with their provenance status (`problem` worded by `papers.figure.<code>`,
+  like the build), the runs they name with their current marks, a preview (`<img>` of
+  `…/figures/{name}/preview`) and, for an Orange chart, the plotted values with their ledger entries;
+  "Chart from the ledger" (citable runs only; a `results.ambiguous_values` refusal offers one button per
+  split of `details.splits`), "Record provenance…" for a figure made elsewhere (code over runs / entries,
+  or the author's illustration); tables with their LaTeX source and CSV, "Table from the ledger"
+  (optionally copied into a paper, showing the `\input` line); reproduction packages of a paper or of
+  chosen runs (§12 of COMPUTE.md) with the download link, contents, what was left out and warnings. The
+  paper page has the same export for its paper. `dataset.*` events refresh the registry; `run.*` events
+  also refresh figures and tables (a voided run invalidates the figures that show it; a table shows the run's
+  mark) and the datasets' `runs_data_differs`.
+  Strings `web.results.*` (`content/locales/<locale>/web.results.json`); tests
+  `web/app/src/__tests__/results.test.tsx` against `mocks/resultsMock.ts` + `mocks/resultsFixtures.ts`.
 * Strings: `web.paper.*`, `web.papers.*` (en + zh-CN); domain messages are the shared `papers.*` keys
   (`web/I18N_KEYS_USED.md`).
 * Tests: `web/app/src/__tests__/papers.test.tsx` (list, start from the list view and the point page, AI
