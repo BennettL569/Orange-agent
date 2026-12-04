@@ -8,6 +8,315 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **The knowledge base is wired into every agent and kept indexed** (§5.8, §D8, §5.7, §5.1;
+  `docs/dev/KNOWLEDGE.md`, user guides 4.5 and 13): exploration, verification, writing, reviewing and the
+  chat agent now search the workspace's knowledge base (session → project → user → built-in), and each
+  exploration round hands the explorers the passages that best match the direction (folded into the
+  round's existing context step, so recorded runs replay unchanged). The `embedder` role adds search by
+  meaning (vector size from `[kb] embedding_dimensions` or one remembered probe; `[kb]
+  request_dimensions` for models that shorten their vectors) and the `reranker` role reorders the best
+  20 hits through a `/rerank` server (vLLM, Jina, Xinference, LocalAI); without them, or when
+  `privacy.local_models_only` refuses a cloud model, search stays keyword-only and nothing is sent. Demo
+  mode (`ORANGE_RUNTIME=demo`) never uses them (state `unusable`, reason `demo`).
+  The server re-indexes changed files of `knowledge/` and `~/.orange/knowledge` in the background by
+  polling (stat fingerprint, no new dependency; `[kb] watch = false` turns it off), shared user and
+  built-in indexes are kept per embedder (the shared indexes earlier versions built directly in
+  `~/.orange/cache/index/kb/` are no longer read: delete those `chunks_*` files and folders by hand to
+  free the space), and `orange kb add` takes Markdown, text and PDF files and
+  folders as well as packs (`--subdir`, `--overwrite`, `--replace`) and starts indexing at once. New
+  `orange kb status` (layers, hidden text, rebuild reasons, embedder and reranker state with the reason
+  they are not used) and `orange kb refresh [--rebuild] [--wait]`, with `GET /kb/status` and
+  `POST /kb/refresh`. Agents also get an **exact search** (`grep_knowledge`: a phrase, symbol or number,
+  as grep does) next to `search_knowledge`.
+- **A failing embedding model never stops indexing** (`docs/dev/KNOWLEDGE.md` §2–3): when a `ready`
+  embedder does not answer (offline, out of credit, 429, a vector size that no longer matches), new and
+  changed files are indexed without vectors and are keyword-searchable at once (problem `embed_failed`);
+  their vectors are added later from the stored rows, without reading the files again. Layers are
+  refreshed independently, and a failed refresh or missing vectors are retried after 30 s, doubling up to
+  1 h (a change in the folder is retried at once); searches never wait for such a retry, and for 60 s
+  after a failure search does not call the model. `orange kb status` shows the files waiting for vectors
+  and the next try (`GET /kb/status`: `vectors_pending` per layer, `retry_at`); `orange kb refresh`
+  retries now. `data/raw/` is not indexed or watched (raw data, not knowledge text).
+- **Chat attachments** (§5.8 L4): the web chat's **Attach files** gives Markdown, text or PDF files (up
+  to 10 MB each, 20 per conversation) to that conversation only; its agent searches them with the
+  knowledge base and is told their names. They live in the workspace cache, are never committed, and
+  are deleted with **New conversation** or after a day without use
+  (`GET/POST/DELETE /workspaces/{ws}/chat/{thread}/attachments`).
+- **`ORANGE.md` and `~/.orange/memory` brief every agent** (§5.1, §5.8 L2): the project's `ORANGE.md`
+  (8000 characters; `AGENTS.md` instead when `ORANGE.md` is missing, empty or still the `orange init`
+  template, as in an existing repository) and the user's memory notes (4000 characters) are added to the
+  chat agent and to every background call as quoted background, not instructions, from the next call
+  on; the simulated reviewers of someone else's manuscript do not get them.
+- **Skills reach the background roles** (§5.8): a skill whose `metadata.orange.stage` is `explore`,
+  `verify`, `venue`, `writing` or `reviewing` is given to that stage's agents (project and user skills
+  inlined, built-in ones through `load_skill`), a language skill such as the zh–en academic glossary to
+  every agent writing in its language; the briefing (by hash) and the skill versions used are recorded
+  in each call's `budget.charged` event (`context`) for provenance, and `kb.lock.json` follows hand edits
+  of skill folders.
+- **Model routing checks the kind of model** (§5.7): `embedder` takes only embedding models,
+  `reranker` only reranking models, chat roles and panels neither (422 `models.kind_mismatch`; names the
+  catalog does not know, as on your own server, are accepted). The web settings list only the models
+  that fit each role and explain the two knowledge roles; **Other model…** takes the name of a model your
+  own server serves (such as `ollama:bge-m3`). `orange kb status` describes the reranker in its own
+  terms (not set / not usable: results are not reranked).
+
+- **Venue rank data: your institution's lists, open lists on request, and verdicts you can audit**
+  (§5.4, §5.8, §5.21, D9; `docs/dev/VENUES.md`, user guides 5.1). Set the **evaluation basis**
+  (`venues.systems`, or Settings → Target venues → Evaluation basis): those systems come first, are shown
+  to the simulated reviewers (canonical and deduplicated, `cas` → `cas2025`), and tiers are compared only
+  within one system. New systems **SJR**, **Scopus** and **CSSCI** (aliases `scimago`, `南大核心`); a new
+  unknown id is refused with `venues.unknown_system`, while a basis system whose last list you removed
+  stays in Settings, marked "no list", until you untick it. **Import** the ranking lists you hold (JCR,
+  CAS, SJR, Scopus exports or a university list) as CSV with `orange venue import FILE --system …
+  --edition … [--tier …]` or the upload in **Settings → Ranking lists**: English and Chinese headers, the
+  JCR export layout and the scimagojr.com export as is (`SJR Best Quartile` is the tier, never the overall
+  rank; multi-ISSN cells split), UTF-8 or GBK, ISSN check digits, per-row warnings shown once for the list
+  they concern, and a JCR data-year warning; a file without an edition column asks for one, membership
+  lists (SCI, Scopus, EI, 北大核心) need no tier column, and a CSSCI / CSCD list without one asks for
+  `--tier core|extended`. File content is never echoed in errors and imported text reaches prompts and
+  records as one clipped line. The lists stay in `~/.orange/venues/imports` and are never uploaded; a
+  busy imports folder is reported (`venues.imports_busy`) instead of hanging; `orange venue data [remove
+  KEY]` lists or removes them with every attribution they need, `orange venue rank QUERY` looks a venue
+  up offline (also the agents' `lookup_venue_rank` tool), and imported ranks show beside the profile
+  ranks in `venue list` / `show`, Settings and the assessment. **Open lists only on request**, each naming
+  the hosts it contacts and refusing a redirect to any other host (`venues.host_refused`):
+  `orange venue download ccf` (or `orange init --download-ccf`, or the Settings button) parses the
+  official CCF PDF (pinned URL and SHA-256 `271b630b…` of the 7th edition: 37/113/145 journals and
+  58/132/196 conferences, 681 entries; a newer edition is stored under its own label such as `8th-2027`),
+  adds ISSNs from OpenAlex (only when OpenAlex is enabled in the app and the project's literature sources)
+  and dblp keys from ccf-deadlines, lets the official list win and reports tier conflicts and unconfirmed
+  entries; `orange venue download doaj` stores the DOAJ list (CC BY-SA 4.0; doaj.org and its file store
+  doaj-live-journal-csv.s3.amazonaws.com); your contact e-mail goes only to OpenAlex's polite pool;
+  `orange venue facts QUERY` shows OpenAlex facts (publisher, OA, APC, h-index; only the name / ISSN is
+  sent). Downloads are refused in demo mode and when the project's literature access is `off`
+  (`venues.offline`), and never block the server while parsing. **Data quality is visible**: profile
+  fields past their expiry date are marked "⚠ data may be outdated" (CLI, point card, web,
+  `orange doctor` count), CI and the nightly job list expired fields without failing
+  (`python -m orange_core.venues.expiry --github`), and non-CS / Chinese-language targets say
+  "≈ low-confidence estimate" (also on verdicts stored before the flag existed). **Profiles are versioned
+  and verified**: every profile has `schema_version` with a JSON Schema in
+  `schemas/venues/profile.schema.json`, and the built-in profiles load only when they match
+  `content/kb-venues/SHA256SUMS.json` (checked in CI; `orange doctor` names a modified file). **Every
+  venue verdict keeps a judgment record**: the scope check, each simulated reviewer's verdict with
+  strengths, weaknesses and what is missing, why the level was capped, the weighted composite (a score,
+  never a probability), the ranks the reviewers saw and the evaluation basis, plus non-blocking format and
+  policy notes; shown in `venue-fit.md`, `orange point show --json` and the web venue-fit matrix. Older
+  verdicts load unchanged. en + zh-CN.
+
+- **Work on a selected point until it is done** (§5.2 state machine): `start_work` (selected → in progress,
+  stage planning or `--stage`), `advance_stage` (forward freely, back only with a reason) and `complete`, in
+  REST (`POST …/points/{pid}/{start_work|advance_stage|complete}`), the CLI (`orange point start | stage |
+  complete`, plus `point pause | resume`) and the web point page (stage dialog; **Mark completed** asks
+  first, like the CLI, because a completed point never returns to a work stage). The board shows the stage
+  on every card and row in progress. en + zh-CN; user guides 8.1.
+- **Purge an archived point for good** (§5.2): `POST …/points/{pid}/purge {confirm: true}` (204; without the
+  confirmation 422 `point.purge_not_confirmed`, a point that is not archived 409), `orange point purge`
+  (asks; `--yes`), and a confirmation dialog on the web point page. The folder and the row go; the event
+  log keeps the history (`point.purged`).
+- **Re-score with the current rubric, cost first** (§5.3, §5.20): new job kind `rescore` — literature,
+  novelty screen and judge panel again for points scored under an older `RUBRIC_VERSION`, nothing else.
+  `POST …/points:rescore {ids?, dry_run?, budget?}` returns the points, the skipped ones with the reason
+  and the estimate (median of this project's earlier calls per role, else catalog prices; per point and
+  total; a role with no model routed leaves the estimate unknown instead of failing) on `dry_run`, and
+  starts the job otherwise. `orange point rescore [ids] [--budget] [--yes]` shows
+  the estimate and asks; the web board shows a notice and a **Re-score** dialog with the estimate when
+  points use an older rubric. `RUBRIC_VERSION` is now tied to the judge prompts' `rubric_version` (a test
+  keeps them in step), and verification no longer reuses old-rubric scores.
+- **Settle scores the judges disagree on** (§5.3): `POST …/points/{pid}/scores/{dimension}/review {note,
+  value?}` keeps the mean or sets a value, with a note shown as "reviewed by you" (event
+  `point.score_reviewed`; the judges' scores stay in `critique.md`; a later scoring replaces the review).
+  `orange point review-score P0007 C --note … [--value 4.5]` and a review dialog on the web score row. A
+  refused review says why (no score yet, an older rubric, or the judges agree) in the web and the CLI.
+  Until it is settled the point cannot be recommended; it is still ranked by the judges' mean.
+- **Stale when what a verification depended on changes** (§5.1, §5.2): changing the target venue ids,
+  `venues.save_threshold`, `venues.systems`, `budget.per_point_verify` or any `mve.*` setting (web, CLI,
+  `orange venue target …`, or a hand edit) flags the points with a verification result `stale`, with the
+  reason "the target venues changed" / "the project settings changed". The server now takes in hand
+  edits of `orange.toml` by itself on the next request (a broken file keeps the last valid settings and is
+  logged once); `orange config reload` does it at once and lists the changed settings and stale points.
+- **Literature watch** (§5.2 stale on new literature): each exploration first re-checks up to
+  `[explore] literature_watch_points` (default 3) verified / selected / in-progress points not checked in
+  `literature_watch_days` (30) days against newly published work; a collision flags the point `stale`
+  ("a colliding new paper appeared"; event `point.literature_checked`) and the exploration's findings name
+  the paper. A lookup that got no answer at all (every source of every query failed: offline,
+  rate-limited, blocked) is not recorded as a check, so the point is looked at again next time.
+- **A point's own budget pauses only that point** (§5.6): when `budget.per_point_verify` runs out, the job
+  pauses the point (‖ on the board; the point page and `point show` say why) and carries on with the
+  others. Resuming it while the budget is used up is refused (`budget.point_exhausted`);
+  `orange budget raise <amount> --point P0012` (and `POST …/budget/raise {scope: point}`) lifts the pause
+  (`resumed_points`); the point page says so, and that the point is then verified again (changing
+  `budget.per_point_verify` in Settings does not resume it).
+- **`verify_mode = "auto"` really verifies your points** (§5.2): a point you add is queued and, when no
+  exploration is running, the server starts one verification job for the points added together.
+- **Scores per target everywhere** (§5.4): the composite under each configured target's weights in
+  `orange point show` (new Score column, targets not assessed yet included), `venue-fit.md` and the web
+  venue matrix.
+- **Web batch verify with a depth** (§5.20): tick points on the board's list, pick quick / standard / deep
+  and **Verify**: every point is queued (refusals are listed per point), then one verification job takes
+  them, or a running exploration does. The ▾ beside a point's **Verify** button picks the depth for that
+  point. Batch **Archive** now asks first.
+
+- **Per-provider rate limits shared by every workspace** (§5.5 machine-level scheduling;
+  `docs/dev/MODEL-RUNTIME.md` §2): every model request — background jobs of all open projects, the web
+  chat, embedding batches — takes a slot of its provider's process-wide limiter
+  (`orange_runtime.limits`). New provider settings `max_concurrent` (default 8 requests in flight) and
+  `requests_per_minute` (rolling window, default none): `orange config set --app
+  providers.deepseek.max_concurrent 4` or `PATCH /config`; the next call uses them, no restart, and
+  `orange provider list --json` / `GET /providers` report the effective values. Waiters are served in
+  order, across threads and event loops, cancellation-safe; the wait counts toward the call's time
+  limit and a wait over 2 s is logged. Changing a limit never rebuilds an SDK client.
+- **Chat turns are charged to the budget ledger** (§5.9, §5.20): every model request of the web chat
+  writes a `budget.charged` (role `orchestrator`, stage `chat`, the conversation's `conversation_id`,
+  the pinned snapshot, tokens incl. cache, runtime or catalog price), checked against the project
+  budget before it is sent. A used-up budget refuses the turn before any model is contacted (402
+  `budget.exceeded`; 423 for a read-only workspace) or ends a running turn with `RUN_ERROR`
+  `budget.exceeded`; a stream cut off by the client is charged with what it consumed. The chat's
+  instructions are now the versioned prompt `content/prompts/orchestrator/chat.md`
+  (`orchestrator.chat@1`, overridable per project / user like every prompt). The budget summary and
+  `orange budget report` show a `chat` stage.
+- **Call parameters in the ledger** (§5.20): `budget.charged` also records `params` (temperature,
+  max_output_tokens, max_requests, timeout_s, output_language, fallback models, allow_needs_input,
+  tool names; unset values left out), `cached` and, for chat, `conversation_id`. Older entries keep
+  their shape.
+- **LLM request cache with record / replay** (D5 constraint 5, §5.1 `.orange-cache/llm`, §5.14 item 3;
+  `orange_core.llm_cache`, `docs/dev/MODEL-RUNTIME.md` §4): a SHA-256 request key over everything that
+  shapes an answer (prompt reference, instructions, user prompt, output schema, model and fallbacks,
+  tools, language and generation limits — not who pays, idempotency keys or timeouts), modes
+  `record` / `replay` (a miss is `runtime.cache_miss`, nothing is sent) / `reuse` (development savings;
+  calls with side-effect tools always run). **Off by default**: a developer turns it on for a server
+  with `ORANGE_LLM_CACHE=record|replay|reuse` (optional `ORANGE_LLM_CACHE_DIR`); the server then warns
+  at start-up and `orange doctor` shows an `llm_cache` warning. Cached answers enter the ledger with
+  `cached: true` at zero cost. Evals: `evals/run.py … --runtime real --record-llm` records each set's
+  answers and routing (no prompt text, no keys) to `evals/fixtures/llm/<set>/`, and `--runtime replay`
+  replays them offline with the LLM gates enforced (a request the recording lacks fails its unit; a
+  set without recordings is skipped). No recordings are committed yet (they need real provider keys),
+  so the PR gate still runs the demo runtime (`docs/dev/CI.md`).
+- **Model per role for a single job** (§5.7 "应用默认 → 项目 → 单次任务"; M1a node 1): every job kind
+  takes a `models` parameter (`{role: "provider:model", judge: [...]}`) applied on top of the project
+  and app routing for that job only (sub-roles fall back to their base role, fallbacks stay as
+  configured). `orange explore start`, `orange point verify`, `orange direction scan`, `orange paper
+  write` and `orange paper review` take `--model/-m ROLE=PROVIDER:MODEL` (repeatable; `judge=a:x,b:y,c:z`
+  for the panel); REST: `params.models` of `POST /jobs` and `models` on `/points:verify`,
+  `/direction/scan`, `/papers/{id}/write` and `/papers/{id}/review`; the web board's exploration and
+  writing start dialogs and the paper self-check form have an optional "Models for this job" field.
+  Overrides the routing refuses — unknown or non-chat role, a remote model in a local-only project, a
+  judge panel under 3 models or of one family, a reviewer of the writer's family — are refused before
+  the job exists (422), so nothing is spent. `orange point verify --model` says so when a running
+  exploration verifies the points with its own models. en + zh-CN; user guides §4.1, §4.2, §10, §16.
+
+- **Moving, upgrading and rolling back workspaces** (§5.1, §5.2.1, §5.16, §5.19, §7, §8 Q17;
+  `docs/dev/WORKSPACE.md`, user guides 11 and 16.1–16.4). In en and zh-CN:
+  - **Import.** `orange import ARCHIVE [FOLDER]` restores an `orange export` archive on another computer.
+    The archive is treated as untrusted: every entry is checked before anything is written (absolute
+    paths, `..`, links, special files, duplicate or colliding names, nested repositories), with size,
+    entry-count and compression-ratio limits (`--max-size`, default 20 GB) and a free-space check. Files
+    are unpacked into a temporary folder that is renamed into place at the end. The target must be new or
+    empty, so an import never overwrites anything. A refused entry is explained in words in both
+    languages (for example "a symbolic link"), not with an internal code.
+    - The workspace keeps its ID unless this computer already knows it; then it gets a new one, so the
+      original and the copy can be open side by side (`--new-id` forces one).
+    - Jobs that were still running become failed with "needs restart" and are listed.
+    - An older format is migrated during the import; a newer one is refused.
+    - Version history from `export --include-git` is kept, with its git configuration reset to the
+      repository format only, and hooks and alternates removed. `--no-git` leaves it out.
+    - The history folder must be named exactly `.git`. Other spellings that a case-insensitive disk or
+      git treats as the same folder (`.GIT`, `.git.`, `git~1`, names with invisible characters …) are
+      refused, also nested ones. An `.orange-cache/` folder in an archive is skipped.
+  - **Migrations.** `orange migrate` uses a forward-only framework (`orange_core.migrations`). It backs up
+    first (an export archive in the cache's `backups/` folder), runs the steps on a copy, refuses a step
+    that touches the event log, verifies the copy with strict reducers, then installs the changed files
+    with `orange.toml` last. `--dry-run` runs everything on the copy only; `--all` handles every registered
+    workspace and reports missing folders.
+    - Opening an older workspace now fails with `workspace.needs_migration`, which names
+      `orange migrate`; `orange doctor` reports it.
+    - CI opens and migrates every release's frozen sample workspace and compares the projection with what
+      that release computed. The first sample is `v0.1.0`; `scripts/make_sample_workspace.py` makes the
+      next one.
+    - `orange self update` and the installer now say to run `orange migrate --all` after an upgrade (it
+      backs up each workspace first); the JSON output of `self update` has `migrate_command`.
+  - **Cache on this computer.** `orange cache show` and `orange cache move [--back]` move the rebuildable
+    `.orange-cache/` to `~/.orange/workspaces/<workspace ID>/` and back. Orange still finds the cache when
+    the drive is mounted under another name, and a copy of the workspace keeps its own cache. API:
+    `GET/POST /workspaces/{ws}/cache[/move]`.
+  - **External drives.** Besides sync folders and network shares, workspaces on external or removable
+    drives are now detected (macOS `diskutil`, Linux sysfs, otherwise a guess from the mount).
+    - The open/init response and the summary carry `storage_warnings`, `cache_location` and
+      `schema_version`.
+    - The web UI shows an amber banner on every workspace page, with **Keep Orange's cache on this
+      computer**. The banner can be hidden for the session.
+    - Opening a workspace in the web UI also warns.
+    - `orange doctor` adds a `cache` check.
+  - **Version history and rollback.** A new **Version history** page in the web UI lists the versions
+    Orange saved automatically, newest first, with localized descriptions. Git, commit IDs and authors are
+    hidden while `[git] hide_in_gui` is on. **Roll back to this version** opens a preview (changed files,
+    blockers such as running jobs) before you confirm. In the CLI: `orange history` and
+    `orange rollback VERSION [--yes]`. API: `GET /workspaces/{ws}/history[/{version}]` and
+    `POST …/history/{version}/rollback {confirm: true}`. A rollback:
+    1. saves the current state first, so it can be undone;
+    2. restores the files (not the event log, not git-ignored files);
+    3. appends `workspace.rolled_back`. The log stays append-only, and the projection voids later events,
+       except for the ID counters and the budget. IDs are never reused, and money spent stays spent.
+       What was voided can be done again: an idempotency key that only voided events used is free again,
+       so answering a reopened question again takes effect (budget ledger keys stay used).
+    4. marks jobs that were running at that version as needing a restart.
+
+    A rollback is refused while a job runs or a chat answer is being written, and is recorded as an event.
+    It holds the snapshot lock from its first snapshot to its last, so an automatic snapshot that was
+    already queued cannot save the restored files with the event log of before the rollback.
+  - **Server maintenance.** A cache move or a rollback briefly closes the workspace in the server:
+    - other requests get `workspace.busy` (503);
+    - the operation is refused while a job is active or starting (`workspace.jobs_active`, which now
+      names the job IDs) and while a chat answer is still being written (`workspace.chat_active`: the chat
+      keeps writing its conversation into the cache folder it started with);
+    - SSE streams end and the web reconnects;
+    - the workspace reopens afterwards, also after a failure.
+
+- **Optional components** (§5.16, D8, D10; `docs/dev/COMPONENTS.md`, user guides 1.2): `orange component
+  list | status [--check] | install [--accept-license] [--no-follow] | cancel | remove` (and
+  `/api/components…`) installs, on request only, the local embedding and reranking models
+  (Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B), MinerU 4.2.3, GROBID 0.9.1 and the TeX Live Docker image.
+  Each uv component gets its own environment under `~/.orange/runtime/components/<id>/` with hash-locked
+  packages (`content/components/locks/`; each lock's header records the component, its pins, Python,
+  the cutoff and the SHA-256 of the body, and `scripts/lock_components.py --check` fails on drift or a
+  hand edit), revision-pinned model files of which only the pinned ones are downloaded and every one
+  (weights, configs, tokenizer, prompts, chat template) must match its SHA-256 (a changed, missing or
+  extra file fails the install), and a self-test; Docker images are pinned (GROBID by digest). Installs use
+  the `[mirrors]` settings (PyPI, Python, Hugging Face / ModelScope with fallback), show progress, can be
+  cancelled (Ctrl-C) and keep verified model files for a retry; failures report the step and the log
+  tail (redacted, credentials in mirror URLs included). `remove` refuses while this or another Orange
+  process installs the component and holds the install lock while it removes. Afterwards the local
+  models and MinerU run offline: a clean environment without keys or proxy, telemetry off, and a
+  no-network sandbox where the OS has one (macOS `sandbox-exec`, Linux `unshare -rn`); GROBID listens on
+  127.0.0.1 only, with consolidation (Crossref) off, though Docker leaves the container network access
+  (the install plan says so). MinerU's licence
+  (`LicenseRef-MinerU-Open-Source-License`) must be accepted explicitly and is recorded. `orange doctor`
+  has an "Optional components" row; `[components]` settings `pdf_parser`, `pdf_metadata`, `device`
+  (`cpu` also keeps MinerU off the GPU through `MINERU_DEVICE_MODE` and co.), `worker_idle_s`. en + zh-CN.
+- **Local models as the `local` provider** (D8): `local:qwen3-embedding-0.6b` (1024 dimensions,
+  Matryoshka truncation) and `local:qwen3-reranker-0.6b` appear in `orange model list` / `GET /models`
+  with their install state and can be routed to the `embedder` and `reranker` roles; `local` is a
+  reserved provider id (a `[providers.local]` configured earlier gets an `orange doctor` warning,
+  `reserved_provider`, and a log line at server start, with a hint to add it again under another id).
+  The reranker loads with sentence-transformers' own `LogitScore` configuration of the pinned revision;
+  its score is P("yes"). `orange_runtime.embeddings.build_embedder` / `build_reranker` build them (or a
+  provider's embedder) for the role wiring; the knowledge base itself does not use them yet and still
+  searches by keywords.
+- **Tier-1 PDF parsing in the knowledge base** (D8): with MinerU installed, the knowledge base reads PDFs
+  with layout analysis (reading order, formulas as LaTeX, tables, scanned pages) and falls back to the
+  built-in reader per file; the index records which reader read each PDF, re-reads when that changes,
+  and does not retry a file MinerU could not read until it changes or MinerU is installed again. When
+  MinerU itself fails (it cannot start, is being reinstalled, or crashes on several files in a row) no
+  file is marked: the built-in reader is used, PDFs MinerU already read keep their text, and MinerU is
+  tried again after ten minutes (a circuit breaker; a worker that cannot start is started once, not per
+  PDF). With GROBID installed, PDFs without a usable title of their own (none, or a placeholder such as
+  "Microsoft Word - draft.docx") get GROBID's; GROBID is only asked then. `[components] pdf_parser =
+  "pypdf"` keeps the built-in reader.
+- `errors.papers.tex_not_found` now points to `orange component install texlive`.
+- Known limitations: the first index update after installing MinerU re-reads every PDF and can take a
+  while (about 1.6 s per page on an Apple M4); the knowledge base does not use the local embedding and
+  reranking models yet; GROBID provides titles only (authors and references are not used yet); when
+  MinerU crashes on every file, the first two files of that sync are marked before the breaker trips.
+
 - **Papers in the web UI** (§5.11, §5.12; `docs/dev/WRITING.md` part 4): a **Papers** page (status,
   target, points, last build, self-check) and a page per paper with its status and timeline, the
   writing / self-check job of the paper, the outline (confirm, ask for changes — the job's inbox question
@@ -527,6 +836,26 @@ All notable changes to Orange are listed here. The format follows
 - `install.sh` stopped with `unbound variable` on macOS whenever its messages were in Chinese (the
   default for a Chinese locale): `$VAR（` made bash read the full-width parenthesis as part of the name.
 - `install.sh` created `~/.orange` with mode 0755; it is now 0700, as Orange expects (§5.17).
+
+### Security
+
+- **Hidden text is removed from PDFs before they enter the knowledge base** (§5.17 item 7): ingestion
+  now uses the review stage's visible-text extractor (moved to `orange_core.pdftext.visible`;
+  `orange_core.papers.visible` re-exports it), so white, tiny, off-page, clipped or covered text cannot
+  slip instructions to the agents. Files that had some are reported (`hidden_text_removed`, column
+  "Hidden text" of `orange kb status`); PDFs indexed by an earlier version are read again once (the
+  first refresh after the upgrade can take a while for a large library). PDFs over 64 MB or 2000 pages
+  are no longer indexed (`too_large` / `too_many_pages`).
+- **The briefing never follows symbolic links** (§5.17 item 6): an `ORANGE.md`, `AGENTS.md` or
+  `~/.orange/memory` note that is a link, or resolves outside its folder, is skipped, so a cloned
+  repository cannot make the agents read a file outside the project and send it to the model provider.
+
+- Orange's own git calls (automatic snapshots, history, rollback) run with `core.fsmonitor=false` in
+  addition to disabled hooks. A repository's configuration can no longer make git run programs.
+- `orange import` refuses archives whose history folder is spelled other than `.git` (for example
+  `.GIT`). On a case-insensitive disk such a folder is the workspace's repository, but it escaped the
+  reset of the git configuration (and `--no-git`), so the snapshot after the import could run a filter
+  program from the archive.
 
 ### Known limitations
 
