@@ -8,6 +8,9 @@
 * Skills: ``orange_core.skills.skill_dirs(workspace)`` (project -> user -> builtin).
 * History is server-held in ``<workspace>/.orange-cache/sessions/conversations.sqlite``
   (``threadId`` = conversation id).
+* A run is registered with the workspace manager from the start of the request until its response is over
+  (also when the client goes away or the run fails), so moving the cache or rolling back is refused
+  meanwhile (``workspace.chat_active``, :meth:`~orange_server.workspaces.WorkspaceManager.begin_chat`).
 * Unauthenticated requests never reach this handler (the security middleware answers 401, which the
   web UI needs to notice an expired session).
 * Demo mode (``ORANGE_RUNTIME=demo``) answers with a short scripted AG-UI stream that explains the
@@ -22,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -31,6 +34,7 @@ from orange_core.i18n import t
 from orange_core.runtime_api import CallAttribution
 from orange_core.secrets import redact
 from starlette.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from orange_server.routes import StateDep
 
@@ -65,12 +69,38 @@ async def chat(request: Request, state: StateDep, ws: str) -> Response:
     locale = _locale(ow)
     if getattr(state.settings, "runtime_mode", "real") == "demo":
         return await demo_stream(request, locale)
-    agent = await run_in_threadpool(_build_agent, state, ow)
-    from orange_runtime.agui import dispatch_agui
-    from orange_runtime.conversations import SqliteConversationStore
+    end = state.workspaces.begin_chat(ow)
+    try:
+        agent = await run_in_threadpool(_build_agent, state, ow)
+        from orange_runtime.agui import dispatch_agui
+        from orange_runtime.conversations import SqliteConversationStore
 
-    store = SqliteConversationStore.for_workspace(ow.workspace)
-    return await dispatch_agui(request, agent, conversation_store=store, locale=locale)
+        store = SqliteConversationStore.for_workspace(ow.workspace)
+        response = await dispatch_agui(request, agent, conversation_store=store, locale=locale)
+    except BaseException:
+        end()
+        raise
+    return _EndsChat(response, end)
+
+
+class _EndsChat(Response):
+    """Sends ``inner`` unchanged and ends the chat run once it is over - streamed to the end, failed, or
+    cancelled because the client went away (``try``/``finally`` around the whole ASGI call, so the run
+    also ends when the stream never started)."""
+
+    def __init__(self, inner: Response, end: Callable[[], None]) -> None:
+        # no Response.__init__: status, headers and body are the inner response's
+        self.inner = inner
+        self._end = end
+        self.status_code = inner.status_code
+        self.raw_headers = inner.raw_headers
+        self.background = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            self._end()
 
 
 def _build_agent(state: Any, ow: Any) -> Any:

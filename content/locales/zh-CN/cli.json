@@ -403,7 +403,7 @@
   "cli.doctor.msg.cache_risky": "缓存和工作空间在同一个有风险的磁盘上（{path}）。可以用“orange cache move”把它放到本机。",
   "cli.self.current": "已安装版本：{version}",
   "cli.self.never_auto": "Orange 从不在后台自动更新。如需更新，请运行：",
-  "cli.self.after_update": "更新后请用“orange server stop”重启服务，下次运行命令时会自动启动。",
+  "cli.self.after_update": "更新后请用“orange server stop”重启服务，下次运行命令时会自动启动。如果 Orange 随后提示某个工作空间需要迁移，请运行“orange migrate --all”：它会先备份每个工作空间。",
   "cli.direction.title": "研究方向（第 {revision} 版）",
   "cli.direction.kind.rough": "粗略",
   "cli.direction.kind.coarse": "粗略",

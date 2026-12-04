@@ -48,4 +48,28 @@ describe('useErrorText', () => {
     // a link in the paper folder is named as such, not "not a section" or "no outline is waiting"
     expect(screen.getByTestId('e8').textContent).toMatch(/^sections\/method\.tex is a link, or lies outside the paper folder\./);
   });
+
+  it('shows the reason of a refused archive entry in words, in every locale', () => {
+    const errors = [
+      new ApiError(422, 'import.unsafe_member', 'x', { member: 'proj/x', reason: 'link' }),
+      new ApiError(422, 'import.unsafe_member', 'x', { member: 'proj/.GIT/config', reason: 'repository_name' }),
+    ];
+    const { unmount } = render(
+      <I18nProvider initialLocale="en">
+        <Probe errors={errors} />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('e0').textContent).toBe(
+      'The archive was refused: the entry proj/x is not allowed (a symbolic link).',
+    );
+    expect(screen.getByTestId('e1').textContent).toMatch(/another spelling of the “\.git” folder/);
+    unmount();
+    render(
+      <I18nProvider initialLocale="zh-CN">
+        <Probe errors={errors} />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('e0').textContent).toBe('已拒绝导入此压缩包：其中的条目 proj/x 不被允许（符号链接）。');
+    expect(screen.getByTestId('e1').textContent).not.toMatch(/repository_name/);
+  });
 });

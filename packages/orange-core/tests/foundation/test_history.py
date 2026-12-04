@@ -140,3 +140,53 @@ def test_unknown_version_and_no_repo(git_ws, tmp_path):
             rollback(plain, "abcd", actor=USER)
     finally:
         plain.close()
+
+
+def test_a_queued_snapshot_waits_until_the_rollback_is_complete(git_ws, monkeypatch):
+    """A background snapshot that was already waiting must not commit the restored files together with the
+    event log of before the rollback."""
+    import subprocess
+    import threading
+
+    from orange_core import history as history_mod
+
+    ws = git_ws
+    root = ws.root
+    _add(ws, "First idea about retrieval")
+    snapshot(root, "Orange snapshot: P0001 changed")
+    target = list_snapshots(root)[1][0].commit
+    _add(ws, "Second idea about distillation")
+    (root / "direction" / "direction.md").write_text("Version two\n", encoding="utf-8")
+
+    original = history_mod._restore
+    queued: list[threading.Thread] = []
+    blocked: list[bool] = []
+
+    def restore(path, commit):
+        if not queued:  # the first restore: a job ends and the server queues a snapshot meanwhile
+            thread = threading.Thread(target=snapshot, args=(root, "Orange snapshot: job J0099 completed"))
+            queued.append(thread)
+            thread.start()
+            thread.join(timeout=0.3)
+            blocked.append(thread.is_alive())
+        original(path, commit)
+        queued[0].join(timeout=0.3)
+        blocked.append(queued[0].is_alive())
+
+    monkeypatch.setattr(history_mod, "_restore", restore)
+    result = rollback(ws, target, actor=USER)
+    queued[0].join(timeout=30)
+    assert blocked == [True, True]
+    newer = subprocess.run(
+        ["git", "rev-list", f"{result['before_commit']}..HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert newer
+    for commit in newer:
+        found = subprocess.run(
+            ["git", "grep", "-q", "workspace.rolled_back", commit, "--", ".orange/events"], cwd=root
+        )
+        assert found.returncode == 0, commit

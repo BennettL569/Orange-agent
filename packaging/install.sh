@@ -662,6 +662,7 @@ EOF
   完整步骤见 docs/user-guide/zh-CN.md
 
 Orange 不会自动更新。升级时请带 --force 和新的 --version / --source 重新运行本脚本。
+升级后请运行 orange server stop，再运行 orange migrate --all（它会先备份每个工作空间，再迁移格式较旧的工作空间）。
 EOF
 else
   cat <<EOF
@@ -694,5 +695,7 @@ Use real models (leave demo mode first):
   Full walk-through: docs/user-guide/en.md
 
 Orange never updates itself. To upgrade, run this installer again with --force and the new --version / --source.
+After an upgrade, run "orange server stop", then "orange migrate --all" (it backs up each workspace before it
+migrates the ones in an older format).
 EOF
 fi

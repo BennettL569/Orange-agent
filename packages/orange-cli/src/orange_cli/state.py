@@ -411,9 +411,24 @@ def _error_fields(details: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(f for f in out if f and f != "body"))
 
 
+def _reason_label(code: str, details: dict[str, Any]) -> str | None:
+    """The catalog label ``errors.<code>.reason.<details.reason>`` of a reason code (``None`` without one),
+    so a localized message never shows a raw code such as ``case_conflict``."""
+    reason = details.get("reason")
+    if not isinstance(reason, str) or not reason:
+        return None
+    key = f"errors.{code}.reason.{reason}"
+    text = t(key, **_scalar_args(details))
+    return None if text == key else text
+
+
 def localized_error(code: str, message: str, details: dict[str, Any]) -> str:
     key = f"errors.{code}"
-    text = t(key, **_scalar_args(details))
+    args = _scalar_args(details)
+    reason = _reason_label(code, details)
+    if reason is not None:
+        args["reason"] = reason
+    text = t(key, **args)
     return message if text == key else text
 
 
@@ -478,7 +493,9 @@ def fail(
         if isinstance(reason, str) and reason:
             if transition:  # a stable code (points.transition_error.<reason>)
                 reason = label(f"points.transition_error.{reason}", reason)
-            if reason != text:
+            else:  # errors.<code>.reason.<reason>, when the catalog labels the code
+                reason = _reason_label(code, details) or reason
+            if reason != text and reason not in text:
                 state.err.print(
                     f"  {msg('cli.error.reason', reason=reason)}",
                     style="dim",

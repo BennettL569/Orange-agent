@@ -15,7 +15,10 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
-git problem is logged and swallowed. Commits are authored by ``Orange <orange@localhost>`` with hooks
+git problem is logged and swallowed. Snapshots of one workspace are serialised by a per-folder,
+re-entrant lock (:func:`snapshot_lock`); a rollback (:mod:`orange_core.history`) holds it from its
+"before" snapshot to its final one, so a snapshot that was already queued cannot commit restored files
+together with the event log of before the rollback. Commits are authored by ``Orange <orange@localhost>`` with hooks
 and signing disabled, so a user's git setup cannot make them hang. ``auto_commit = false`` (read at
 each trigger) turns them off.
 """
@@ -27,7 +30,8 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -35,7 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from orange_core.events import Event
     from orange_core.workspace import Workspace
 
-__all__ = ["SnapshotResult", "snapshot", "snapshot_reason", "subscribe_snapshots"]
+__all__ = ["SnapshotResult", "snapshot", "snapshot_lock", "snapshot_reason", "subscribe_snapshots"]
 
 log = logging.getLogger(__name__)
 
@@ -46,17 +50,32 @@ AUTHOR_EMAIL = "orange@localhost"
 _TERMINAL_JOB_STATES = frozenset({"completed", "failed", "cancelled"})
 _GIT_TIMEOUT_S = 120
 
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
-def _lock_for(root: Path) -> threading.Lock:
-    key = str(root)
+def _lock_for(root: Path) -> threading.RLock:
+    try:
+        key = str(Path(root).resolve())
+    except OSError:  # pragma: no cover - an unreadable path keeps its absolute spelling
+        key = str(Path(root).absolute())
     with _locks_guard:
         lock = _locks.get(key)
         if lock is None:
-            lock = _locks[key] = threading.Lock()
+            lock = _locks[key] = threading.RLock()
         return lock
+
+
+@contextmanager
+def snapshot_lock(root: Path | str) -> Iterator[None]:
+    """Hold the snapshot lock of the workspace at ``root``: no snapshot of this process runs meanwhile
+    (re-entrant, so :func:`snapshot` may be called inside).
+
+    Lock order: a caller that also holds the event-log lock (``Workspace.transaction``) takes that one
+    first. :func:`snapshot` only runs git and never takes the event-log lock, so there is no inversion -
+    keep it that way."""
+    with _lock_for(Path(root)):
+        yield
 
 
 def _env() -> dict[str, str]:

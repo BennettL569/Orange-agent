@@ -117,6 +117,32 @@ def test_import_refuses_an_existing_folder_and_unsafe_archives(
     assert t("errors.import.too_large", lang) in result.output
 
 
+@pytest.mark.parametrize("lang", LOCALES)
+def test_an_unsafe_member_is_explained_in_words(tmp_path: Path, orange_home: Path, lang: str) -> None:
+    """The reason is a catalog label (``errors.import.unsafe_member.reason.<code>``), never a raw code."""
+    import stat
+
+    archive, _ = _archive(tmp_path, forget=True)
+    with zipfile.ZipFile(archive) as src:
+        root = json.loads(src.read("orange-export.json"))["root"]
+    evil = tmp_path / "link.orange.zip"
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(evil, "w") as dst:
+        for item in src.infolist():
+            dst.writestr(item, src.read(item))
+        link = zipfile.ZipInfo(f"{root}/x")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        dst.writestr(link, "/etc/passwd")
+    result = run_cli(["import", str(evil), str(tmp_path / "evil"), "--lang", lang])
+    assert result.exit_code == 1
+    reason = t("errors.import.unsafe_member.reason.link", lang)
+    expected = t("errors.import.unsafe_member", lang, member=f"{root}/x", reason=reason)
+    output = " ".join(result.output.split())
+    assert " ".join(expected.split()) in output
+    assert output.count(reason) == 1  # not repeated on a reason line
+    if lang != "en":  # (English output also shows the technical message, which names the code)
+        assert "link" not in output
+
+
 def test_parse_size() -> None:
     assert parse_size("20G") == 20 * 1024**3
     assert parse_size("512MB") == 512 * 1024**2

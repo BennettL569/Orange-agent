@@ -116,6 +116,32 @@ def test_maintenance_is_refused_while_a_job_is_active(
     assert api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"}).status_code == 200
 
 
+def test_maintenance_is_refused_while_a_chat_answer_is_written(
+    api: Any, state: Any, ws_id: str, ow: Any, err: Any
+) -> None:
+    """A chat run writes its conversation into the cache folder it found when it started."""
+    from orange_server.workspaces import WorkspaceBusy
+
+    end = state.workspaces.begin_chat(ow)
+    error = err(api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"}), 409, "workspace.chat_active")
+    assert error["details"]["chats"] == 1
+    err(
+        api.post(f"/api/workspaces/{ws_id}/history/abcdef1/rollback", {"confirm": True}),
+        409,
+        "workspace.chat_active",
+    )
+    assert state.workspaces.get(ws_id) is ow and not ow.workspace.closed  # untouched, still open
+    assert (ow.root / ".orange-cache").is_dir()
+    end()
+    end()  # ending twice changes nothing
+    assert ow.active_chats == 0
+    assert api.post(f"/api/workspaces/{ws_id}/cache/move", {"to": "home"}).status_code == 200
+
+    # a chat cannot start on a reference to the object that maintenance closed
+    with pytest.raises(WorkspaceBusy):
+        state.workspaces.begin_chat(ow)
+
+
 def test_requests_during_maintenance_get_busy_and_the_workspace_reopens(
     api: Any, state: Any, ws_id: str, ow: Any, err: Any
 ) -> None:

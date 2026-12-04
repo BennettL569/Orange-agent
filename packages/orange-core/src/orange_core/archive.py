@@ -23,7 +23,11 @@ Import
   :data:`EXPORT_FORMAT`, a safe ``root``), ``<root>/orange.toml`` (its ``schema_version`` not newer than this
   Orange), and every member - absolute paths, drive letters, backslashes, NUL, ``..``, names outside the
   root, links / devices / anything that is not a plain file or folder, duplicates and names that collide
-  case-insensitively or after Unicode normalisation are refused (``import.unsafe_member``);
+  case-insensitively or after Unicode normalisation are refused (``import.unsafe_member``, the reason codes
+  are :data:`UNSAFE_REASONS`);
+* the cache is never imported: members below ``<root>/.orange-cache/`` (any spelling that a case-insensitive
+  file system treats as that name) are skipped - exports never contain it, and an archive must not pre-seed
+  ``state.db``, chat sessions or indexes;
 * size limits: the declared total (default 20 GiB), the member count, the compression ratio, and the bytes
   actually read - a member that yields more than it declared is a corrupt archive (zip bomb with lying
   headers); free disk space is checked first;
@@ -44,8 +48,16 @@ like ``git clone`` treats a remote repository - its objects and refs are kept, i
 Orange runs git in every workspace (snapshots), and a repository's own configuration or hooks could make git
 run programs (``core.fsmonitor``, filter drivers, ``include.path`` …), so :func:`_sanitize_repository`
 rewrites ``.git/config`` with only the repository-format keys and removes hooks, alternates and per-worktree
-configuration. A ``.git`` anywhere below the top folder (a nested repository) is refused. With ``git=False``
-(``orange import --no-git``) the history is dropped and no repository is created.
+configuration. With ``git=False`` (``orange import --no-git``) the history is dropped and no repository is
+created.
+
+The repository folder must be named exactly ``.git``. Any other name that a file system or git may treat as
+``.git`` (:func:`_names_repository`: other letter case - the same folder on macOS's and Windows' default
+case-insensitive file systems -, trailing dots or spaces, ignorable Unicode code points, the NTFS short name
+``git~1``, an NTFS stream suffix) is refused (reason ``repository_name``): such a folder would escape the
+sanitising and ``--no-git``, and the snapshot after the import would run git with the archive's own
+configuration. A repository name anywhere below the top folder (a nested repository) is refused as well
+(reason ``nested_repository``).
 """
 
 from __future__ import annotations
@@ -67,13 +79,16 @@ from typing import Any
 from orange_core import __version__ as CORE_VERSION
 from orange_core.clock import utcnow
 from orange_core.errors import ConflictError, OrangeError, ValidationFailed
+from orange_core.paths import CACHE_DIR_NAME
 
 __all__ = [
+    "CORRUPT_REASONS",
     "DEFAULT_MAX_BYTES",
     "EXCLUDED_PATTERNS",
     "EXPORT_FORMAT",
     "EXPORT_SUFFIX",
     "MANIFEST_NAME",
+    "UNSAFE_REASONS",
     "ArchiveCorrupt",
     "ArchiveNewerVersion",
     "ArchiveTooLarge",
@@ -106,6 +121,29 @@ MAX_MEMBERS = 200_000
 MAX_COMPRESSION_RATIO = 1000
 _RATIO_MIN_BYTES = 1024**2
 _COPY_CHUNK = 1024 * 1024
+
+#: ``details.reason`` codes of :class:`ArchiveUnsafeMember` (each has the catalog label
+#: ``errors.import.unsafe_member.reason.<code>``).
+UNSAFE_REASONS = (
+    "nul",
+    "backslash",
+    "absolute",
+    "drive",
+    "parent",
+    "bad_name",
+    "outside_root",
+    "nested_repository",
+    "repository_name",
+    "link",
+    "special_file",
+    "duplicate",
+    "case_conflict",
+    "encrypted",
+    "file_folder_conflict",
+)
+#: ``details.reason`` codes of :class:`ArchiveCorrupt` for a damaged member
+#: (labels ``errors.import.corrupt.reason.<code>``).
+CORRUPT_REASONS = ("damaged", "size_mismatch")
 
 
 # ============================================================================================
@@ -351,6 +389,32 @@ def _unsafe(member: str, reason: str) -> ArchiveUnsafeMember:
     )
 
 
+#: Code points HFS+ ignores in names (git's ``is_hfs_dotgit``): ``.g\u200cit`` is ``.git`` there.
+_HFS_IGNORABLE = frozenset(
+    [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
+)
+
+
+def _fold(name: str) -> str:
+    """``name`` as a case-insensitive, normalising file system (or git's checks) may see it: NFC, without
+    HFS-ignorable code points, cut at an NTFS stream suffix (``:``), without trailing dots and spaces
+    (NTFS), case-folded."""
+    text = unicodedata.normalize("NFC", name)
+    text = "".join(ch for ch in text if ord(ch) not in _HFS_IGNORABLE)
+    text = text.split(":", 1)[0].rstrip(". ")
+    return text.casefold()
+
+
+def _names_repository(name: str) -> bool:
+    """Whether a file system or git may treat the path component ``name`` as ``.git`` (see the module
+    docstring; ``git~1`` is the NTFS short name of ``.git``)."""
+    return _fold(name) in (".git", "git~1")
+
+
+def _names_cache(name: str) -> bool:
+    return _fold(name) == CACHE_DIR_NAME
+
+
 def _safe_component(name: str) -> bool:
     return (
         bool(name) and name not in (".", "..") and "/" not in name and "\\" not in name and "\x00" not in name
@@ -423,7 +487,10 @@ def _check_members(zf: zipfile.ZipFile, root: str, max_bytes: int) -> tuple[list
             raise _unsafe(name, "parent" if ".." in parts else "bad_name")
         if parts[0] != root:
             raise _unsafe(name, "outside_root")
-        if any(p.casefold() == ".git" for p in parts[2:]):
+        if len(parts) > 1 and parts[1] != ".git" and _names_repository(parts[1]):
+            # ``.GIT`` is ``.git`` on a case-insensitive file system, but would escape the sanitising
+            raise _unsafe(name, "repository_name")
+        if any(_names_repository(p) for p in parts[2:]):
             # only the workspace's own repository (<root>/.git) may come along: git looks into nested
             # repositories (submodule status) and would use their configuration
             raise _unsafe(name, "nested_repository")
@@ -444,6 +511,8 @@ def _check_members(zf: zipfile.ZipFile, root: str, max_bytes: int) -> tuple[list
         folded[key] = rel_text
         if info.flag_bits & 0x1:
             raise _unsafe(name, "encrypted")
+        if len(parts) > 1 and _names_cache(parts[1]):
+            continue  # the rebuildable cache is never imported (module docstring)
         if not is_dir:
             if info.file_size > _RATIO_MIN_BYTES and info.file_size > MAX_COMPRESSION_RATIO * max(
                 info.compress_size, 1
@@ -578,8 +647,11 @@ def _sanitize_repository(root: Path) -> None:
     if not git_dir.is_dir() or git_dir.is_symlink():
         return
     kept: dict[str, dict[str, str]] = {"core": {}, "extensions": {}}
+    config = git_dir / "config"
+    if config.is_dir() and not config.is_symlink():
+        shutil.rmtree(config)  # a folder where the configuration belongs: replaced below
     try:
-        text = (git_dir / "config").read_text(encoding="utf-8", errors="replace")
+        text = config.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
     section: str | None = None
@@ -601,9 +673,13 @@ def _sanitize_repository(root: Path) -> None:
         if values:
             lines.append(f"[{name}]\n")
             lines.extend(f"\t{k} = {v}\n" for k, v in values.items())
-    (git_dir / "config").write_text("".join(lines), encoding="utf-8")
+    config.write_text("".join(lines), encoding="utf-8")
     for rel in ("config.worktree", "commondir", "objects/info/alternates", "objects/info/http-alternates"):
-        (git_dir / rel).unlink(missing_ok=True)
+        path = git_dir / rel
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
     hooks = git_dir / "hooks"
     if hooks.exists():
         shutil.rmtree(hooks)
@@ -727,6 +803,10 @@ def import_workspace(
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.importing-", dir=parent))
         try:
             files, size = _extract(zf, members, staging)
+            # defence in depth: only the exact ``.git`` may be a repository folder (validated above)
+            for entry in os.listdir(staging):
+                if entry != ".git" and _names_repository(entry):
+                    raise _unsafe(f"{root_name}/{entry}", "repository_name")
             if git_history == "kept":
                 _sanitize_repository(staging)
             result = ImportResult(

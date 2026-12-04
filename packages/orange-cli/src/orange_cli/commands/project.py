@@ -66,6 +66,8 @@ open_browser = webbrowser.open
 #: How to upgrade (README "Updates"): run the installer again. ``uv tool upgrade`` would re-resolve the
 #: original install source (a release wheel) and keep the same version.
 UPDATE_COMMAND = "sh packaging/install.sh --force"
+#: What to run after an update (plan §5.16): migrate every registered workspace, each backed up first.
+MIGRATE_ALL_COMMAND = "orange migrate --all"
 
 
 # ============================================================================================
@@ -824,6 +826,8 @@ def self_update(ctx: typer.Context, beta: Annotated[bool, typer.Option("--beta")
         "channel": "beta" if beta else "stable",
         "command": command,
         "mirror_args": mirror_args,
+        # plan §5.16: after an update, workspaces in an older format are migrated (backup first)
+        "migrate_command": MIGRATE_ALL_COMMAND,
     }
 
     def show() -> None:

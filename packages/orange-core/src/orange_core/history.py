@@ -22,6 +22,10 @@ A rollback
    every job that was active at that version ``failed`` with reason ``jobs.needs_restart``;
 5. takes a snapshot of the result.
 
+Steps 2-5 hold the snapshot lock (:func:`orange_core.snapshots.snapshot_lock`), so a snapshot queued before
+the rollback (the server's background snapshots) waits until the rollback is complete and can never commit
+the restored files together with the event log of before the rollback.
+
 The caller must make sure no other object of this process has the workspace open (the server closes it
 first: ``WorkspaceManager.maintenance``).
 """
@@ -39,7 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, ReadOnlyWorkspace, ValidationFailed
-from orange_core.snapshots import AUTHOR_EMAIL, _env, _lock_for, snapshot
+from orange_core.snapshots import AUTHOR_EMAIL, _env, snapshot, snapshot_lock
 
 if TYPE_CHECKING:  # pragma: no cover
     from orange_core.events import Actor
@@ -451,7 +455,7 @@ def preview_rollback(ws: Workspace, commit: str) -> dict[str, Any]:
 
 
 def _restore(root: Path, commit: str) -> None:
-    with _lock_for(root):
+    with snapshot_lock(root):
         _git(root, "restore", f"--source={commit}", "--staged", "--worktree", "--", ".", _EXCLUDE_EVENTS)
 
 
@@ -477,42 +481,45 @@ def rollback(ws: Workspace, commit: str, *, actor: Actor | None = None) -> dict[
         info = _git(root, "log", "-1", "--format=%h%x1f%aI", full).stdout.strip().split("\x1f")
         short, at = [*info, "", ""][:2]
         changed = _changed_files(root, full)
-        saved = snapshot(root, f"Orange snapshot: before rollback to {short}")
-        before = _head(root)
-        if saved not in ("committed", "nothing") or before is None:
-            raise RollbackFailed(
-                "the current state could not be saved first, so nothing was rolled back",
-                details={"version": short, "snapshot": saved},
+        # held from the snapshot before to the one after (module docstring); inside the transaction
+        # (event-log lock first, then the snapshot lock: snapshot() never takes the event-log lock)
+        with snapshot_lock(root):
+            saved = snapshot(root, f"Orange snapshot: before rollback to {short}")
+            before = _head(root)
+            if saved not in ("committed", "nothing") or before is None:
+                raise RollbackFailed(
+                    "the current state could not be saved first, so nothing was rolled back",
+                    details={"version": short, "snapshot": saved},
+                )
+            try:
+                _restore(root, full)
+            except (OSError, subprocess.SubprocessError) as exc:
+                detail = getattr(exc, "stderr", "") or ""
+                log.warning(
+                    "rollback of %s to %s failed: %s %s", root, short, type(exc).__name__, str(detail)[:300]
+                )
+                if before:
+                    try:
+                        _restore(root, before)
+                    except (OSError, subprocess.SubprocessError):
+                        log.exception("restoring %s after a failed rollback failed", root)
+                raise RollbackFailed(
+                    "the files could not be restored; nothing was changed", details={"version": short}
+                ) from exc
+            effective = effective_ranges_at(ws.events.rollbacks(), seq)
+            ws.commit(
+                NewEvent(
+                    type=ROLLED_BACK,
+                    idem=f"rollback:{before}:{full}:{ws.state.last_seq}",
+                    actor=actor or Actor.user("cli"),
+                    subject=ws.id,
+                    data={"to_commit": full, "to_seq": seq, "before_commit": before, "effective": effective},
+                )
             )
-        try:
-            _restore(root, full)
-        except (OSError, subprocess.SubprocessError) as exc:
-            detail = getattr(exc, "stderr", "") or ""
-            log.warning(
-                "rollback of %s to %s failed: %s %s", root, short, type(exc).__name__, str(detail)[:300]
-            )
-            if before:
-                try:
-                    _restore(root, before)
-                except (OSError, subprocess.SubprocessError):
-                    log.exception("restoring %s after a failed rollback failed", root)
-            raise RollbackFailed(
-                "the files could not be restored; nothing was changed", details={"version": short}
-            ) from exc
-        effective = effective_ranges_at(ws.events.rollbacks(), seq)
-        ws.commit(
-            NewEvent(
-                type=ROLLED_BACK,
-                idem=f"rollback:{before}:{full}:{ws.state.last_seq}",
-                actor=actor or Actor.user("cli"),
-                subject=ws.id,
-                data={"to_commit": full, "to_seq": seq, "before_commit": before, "effective": effective},
-            )
-        )
-        marked = _mark_jobs(ws)
-        date = at[:10] if at else ""
-        snapshot(root, f"Orange snapshot: rolled back to {short}" + (f" ({date})" if date else ""))
-        after = _head(root)
+            marked = _mark_jobs(ws)
+            date = at[:10] if at else ""
+            snapshot(root, f"Orange snapshot: rolled back to {short}" + (f" ({date})" if date else ""))
+            after = _head(root)
     return {
         "to_commit": full,
         "short": short,

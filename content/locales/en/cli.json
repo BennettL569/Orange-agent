@@ -403,7 +403,7 @@
   "cli.doctor.msg.cache_risky": "The cache is on the same risky drive as the workspace ({path}). Keep it on this computer with “orange cache move”.",
   "cli.self.current": "Installed version: {version}",
   "cli.self.never_auto": "Orange never updates itself in the background. To update, run:",
-  "cli.self.after_update": "Afterwards restart the server with “orange server stop”; it starts again on the next command.",
+  "cli.self.after_update": "Afterwards restart the server with “orange server stop”; it starts again on the next command. If Orange then says that a workspace needs migration, run “orange migrate --all”: it backs up each workspace first.",
   "cli.direction.title": "Research direction (revision {revision})",
   "cli.direction.kind.rough": "rough",
   "cli.direction.kind.coarse": "rough",

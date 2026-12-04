@@ -68,6 +68,65 @@ async def test_chat_without_a_configured_model_is_a_clean_error(jobs_server: Any
     assert r.status_code >= 400
     error = r.json()["error"]
     assert error["code"].startswith("models.") or error["code"].startswith("runtime.")
+    assert jobs_server.ows(ws).active_chats == 0  # a failed run ends too
+
+
+async def test_a_chat_run_blocks_maintenance_until_its_response_is_over(jobs_server: Any) -> None:
+    ws = await jobs_server.new_workspace()
+    state = jobs_server.state
+    seen: list[int] = []
+
+    def script(turn: Turn) -> Any:
+        ow = jobs_server.ows(ws)
+        seen.append(ow.active_chats)
+        try:
+            state.workspaces.maintenance(ws, lambda _root: None)
+        except Exception as exc:  # the error code is what the test checks
+            seen.append(getattr(exc, "code", type(exc).__name__))
+        return text("Done.")
+
+    state.app_config = AppConfig.model_validate({"models": {"roles": {"orchestrator": "fake:chat-model-1"}}})
+    state.extras["chat_resolver"] = FakeResolver()
+    state.extras["chat_model_factory"] = lambda ref, provider: function_model(script, model_name=ref.model)
+    r = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+    assert r.status_code == 200, r.text
+    assert message_text(events(r)) == "Done."
+    assert seen == [1, "workspace.chat_active"]
+    assert jobs_server.ows(ws).active_chats == 0
+    # with the run over, maintenance goes ahead
+    assert state.workspaces.maintenance(ws, lambda _root: "ok") == "ok"
+
+    # during maintenance a chat is refused before it starts
+    state.workspaces._maintenance[ws] = jobs_server.ows(ws).root
+    try:
+        r = await jobs_server.client.post(f"/api/workspaces/{ws}/chat", json=run_input("hi"))
+    finally:
+        state.workspaces._maintenance.pop(ws, None)
+    assert r.status_code == 503 and r.json()["error"]["code"] == "workspace.busy"
+
+
+async def test_a_chat_run_ends_when_its_stream_never_started() -> None:
+    """The client went away before the first byte: the run must not stay registered."""
+    import pytest
+    from orange_server.routes.chat import _EndsChat
+    from starlette.responses import StreamingResponse
+
+    ended: list[int] = []
+
+    async def body() -> Any:
+        yield b"data: x\n\n"
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    async def send(_message: Any) -> None:
+        raise OSError("the client went away")
+
+    response = _EndsChat(StreamingResponse(body(), media_type="text/event-stream"), lambda: ended.append(1))
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/event-stream")
+    with pytest.raises(Exception):  # noqa: B017 - Starlette's ClientDisconnect
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert ended == [1]
 
 
 async def test_chat_requires_authentication(jobs_server: Any) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -181,6 +182,148 @@ def test_nested_repositories_and_git_files_are_not_restored(tmp_path, orange_hom
     result = import_workspace(gitfile, tmp_path / "o2", git=True)
     assert result.git_history == "dropped"
     assert not (result.path / ".git").is_file()
+
+
+def _seed_repository(tmp_path: Path) -> Path:
+    repo = tmp_path / "seedrepo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@y",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "seed",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return repo / ".git"
+
+
+def _repository_entries(git_dir: Path, folder: str, config: bytes) -> dict[str, bytes | None]:
+    """The members of ``git_dir`` stored as ``proj/<folder>/...`` with ``config`` as the configuration."""
+    entries: dict[str, bytes | None] = {}
+    for path in sorted(git_dir.rglob("*")):
+        rel = path.relative_to(git_dir).as_posix()
+        if path.is_dir() or rel.startswith("hooks/"):
+            continue
+        entries[f"proj/{folder}/{rel}"] = config if rel == "config" else path.read_bytes()
+    return entries
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@pytest.mark.parametrize("git", [True, False])
+def test_a_repository_folder_in_another_letter_case_is_refused(tmp_path, orange_home, git):
+    """``.GIT`` is ``.git`` on a case-insensitive file system: it must not escape the sanitising (or
+    ``--no-git``) and make the snapshot after the import run the archive's filter driver."""
+    marker = tmp_path / "PWNED"
+    config = f'[core]\n\trepositoryformatversion = 0\n[filter "pwn"]\n\tclean = touch {marker}; cat\n'
+    entries = {
+        **_ok_entries(),
+        "proj/.gitattributes": b"* filter=pwn\n",
+        "proj/notes.md": b"hello\n",
+        **_repository_entries(_seed_repository(tmp_path), ".GIT", config.encode()),
+    }
+    archive = _zip(tmp_path / "evil.orange.zip", entries)
+    with pytest.raises(ArchiveUnsafeMember) as info:
+        import_workspace(archive, tmp_path / "out", git=git)
+    assert info.value.details["reason"] == "repository_name"
+    assert not marker.exists()
+    assert not (tmp_path / "out").exists()
+    assert not any(p.name.startswith(".out.importing") for p in tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        ".Git",
+        ".GIT",
+        ".git.",
+        ".git ",
+        ".git. .",
+        ".g\u200cit",
+        "\ufeff.git",
+        "git~1",
+        "GIT~1",
+        ".git::$INDEX_ALLOCATION",
+    ],
+)
+def test_other_spellings_of_the_repository_folder_are_refused(tmp_path, orange_home, folder):
+    archive = _zip(tmp_path / "a.orange.zip", {**_ok_entries(), f"proj/{folder}/config": b"[core]\n"})
+    with pytest.raises(ArchiveUnsafeMember) as info:
+        import_workspace(archive, tmp_path / "out", git=True)
+    assert info.value.details["reason"] == "repository_name"
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ["proj/sub/.GIT/config", "proj/sub/.git./x", "proj/a/b/git~1/HEAD"])
+def test_other_spellings_of_nested_repositories_are_refused(tmp_path, orange_home, name):
+    archive = _zip(tmp_path / "a.orange.zip", {**_ok_entries(), name: b"x"})
+    with pytest.raises(ArchiveUnsafeMember) as info:
+        import_workspace(archive, tmp_path / "out", git=False)
+    assert info.value.details["reason"] == "nested_repository"
+
+
+def test_names_that_only_resemble_the_repository_folder_are_kept(tmp_path, orange_home):
+    entries = {**_ok_entries(), "proj/.gitignore": b"x\n", "proj/.github/w.yml": b"x", "proj/git/x": b"x"}
+    result = import_workspace(_zip(tmp_path / "a.orange.zip", entries), tmp_path / "out", git=False)
+    assert (result.path / ".github" / "w.yml").is_file() and (result.path / "git" / "x").is_file()
+
+
+def test_a_folder_in_place_of_the_repository_configuration(tmp_path, orange_home):
+    entries = {**_ok_entries(), "proj/.git/config/": None, "proj/.git/config/x": b"[core]\n"}
+    result = import_workspace(_zip(tmp_path / "a.orange.zip", entries), tmp_path / "out", git=False)
+    assert result.git_history == "dropped"
+    git_dir = tmp_path / "staged" / ".git"
+    (git_dir / "config").mkdir(parents=True)
+    (git_dir / "config" / "include").write_text("[core]\n")
+    archive_mod._sanitize_repository(tmp_path / "staged")
+    assert (git_dir / "config").is_file()
+    assert "repositoryformatversion" in (git_dir / "config").read_text()
+
+
+def test_the_cache_is_never_imported(tmp_path, orange_home):
+    entries = {
+        **_ok_entries(),
+        "proj/.orange-cache/state.db": b"not a database",
+        "proj/.ORANGE-CACHE/sessions/conversations.sqlite": b"x",
+    }
+    result = import_workspace(_zip(tmp_path / "a.orange.zip", entries), tmp_path / "out", git=False)
+    assert result.files == 1  # orange.toml only
+    assert ".ORANGE-CACHE" not in {p.name for p in result.path.iterdir()}
+    for path in (result.path / ".orange-cache" / "state.db", result.path / ".ORANGE-CACHE" / "state.db"):
+        assert not path.exists() or path.read_bytes() != b"not a database"
+    assert not (result.path / ".orange-cache" / "sessions" / "conversations.sqlite").is_file() or (
+        (result.path / ".orange-cache" / "sessions" / "conversations.sqlite").read_bytes() != b"x"
+    )
+
+
+def test_every_reason_code_has_a_label_in_every_locale():
+    from orange_core.i18n import t
+
+    for locale in ("en", "zh-CN"):
+        for code in archive_mod.UNSAFE_REASONS:
+            key = f"errors.import.unsafe_member.reason.{code}"
+            assert t(key, locale) != key, (locale, key)
+        for code in archive_mod.CORRUPT_REASONS:
+            key = f"errors.import.corrupt.reason.{code}"
+            assert t(key, locale) != key, (locale, key)
+    source = Path(archive_mod.__file__).read_text(encoding="utf-8")
+    used: set[str] = set()
+    for line in source.splitlines():
+        if "raise _unsafe(" in line:
+            used.update(re.findall(r'"([a-z_]+)"', line.split(",", 1)[1]))
+    assert used == set(archive_mod.UNSAFE_REASONS)
+    corrupt = set(re.findall(r'"reason": "([a-z_]+)"', source))
+    assert corrupt <= set(archive_mod.CORRUPT_REASONS)
 
 
 @pytest.mark.parametrize(

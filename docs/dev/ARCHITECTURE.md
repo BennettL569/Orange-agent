@@ -159,7 +159,10 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
   `register_slice(..., keep_on_rollback=True)`: the display-id counters (no id is handed out twice) and the
   budget (money spent stays spent). `Projector` replays from scratch when it applies or catches up over a
   rollback. Code that reads raw events to build user-visible content uses
-  `EventStore.effective_events()`.
+  `EventStore.effective_events()`. Idempotency follows the rule: a key that only voided events used is
+  free again (`append` writes a new event, `get_by_idem` returns the newest event with the key that is in
+  effect), so an action repeated on something the rollback reopened takes effect; `budget.*` ledger events
+  keep their keys (`events.rollback.IDEM_SURVIVES_ROLLBACK_PREFIXES`).
 * Slice owners: `workspace.*`, `config.*` → foundation; `point.*` → points; `question.*`,
   `assumption.*` → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
   `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments;

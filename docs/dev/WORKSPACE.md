@@ -26,6 +26,16 @@ The module docstring is the specification. In short:
   collisions, nested `.git` folders). Size limits apply to the declared total, the member count, the
   compression ratio and the bytes actually read. Orange writes each file itself (never `extractall`),
   into a temporary sibling of the destination that is renamed into place only when it is complete.
+  The `details.reason` codes are `archive.UNSAFE_REASONS`; each has the catalog label
+  `errors.import.unsafe_member.reason.<code>` (CLI and web show the label, never the code).
+* Only a folder named exactly `.git` is the archive's repository. A component that a file system or git
+  may treat as `.git` (`_names_repository`: NFC, HFS-ignorable code points removed, cut at `:`, trailing
+  dots and spaces stripped, case-folded; `.git` or the NTFS short name `git~1`) is refused: as the top
+  folder (`repository_name`; on case-insensitive APFS/NTFS `.GIT` *is* `.git` and would escape the
+  sanitising and `--no-git`) and anywhere deeper (`nested_repository`). The staging folder's real entries
+  are checked again after extraction.
+* Members below `<root>/.orange-cache/` (any spelling that folds to it) are skipped: exports never contain
+  the cache, and an archive must not pre-seed `state.db`, chat sessions or indexes.
 * After extraction: an older format is migrated (no backup; the archive is the backup). The id is kept
   unless this machine knows it (registry, relocated cache) or `--new-id` is given. Jobs that were active
   become `failed` with reason `jobs.needs_restart`. `workspace.imported` is recorded, a snapshot is taken,
@@ -125,6 +135,11 @@ plus `cache`: warn while the cache is still in a risky workspace folder).
    was active at that version `failed` with `jobs.needs_restart`;
 5. takes a snapshot of the result.
 
+Steps 2-5 hold the per-folder snapshot lock (`snapshots.snapshot_lock`, re-entrant). A background snapshot
+that was queued before the rollback (the server's snapshot thread) therefore waits for the whole rollback
+and never commits restored files together with the event log of before the rollback. Lock order: the
+event-log lock (transaction) first, then the snapshot lock; `snapshot()` never takes the event-log lock.
+
 **The log stays append-only.** The projection rule (ARCHITECTURE.md §4): the last `workspace.rolled_back`
 event R decides. An event is in effect iff `seq >= R.seq` or its seq is in `R.data.effective`. Events that
 are not in effect are folded only into slices registered with `keep_on_rollback=True`: the display-id
@@ -134,6 +149,15 @@ writing and review stages) use `EventStore.effective_events()`. `Projector.apply
 a batch contains a rollback; `load()` does the same when it catches up over one written by another
 process.
 
+**Idempotency follows the same rule** (`EventStore`, `events/rollback.py`): an idempotency key that only
+events voided by the last rollback used is free again, and lookups (`append`, `get_by_idem`) return the
+newest event with the key that is in effect. Repeating an action on something the rollback reopened
+(answering a reopened question again: `answer:<qid>:scope`, `…:reask`, `…:clarified:<q>`; saving a paper
+revision again; `QuestionService._replayed` keys) therefore writes a new event instead of silently
+returning the voided one. Exception: `budget.*` ledger events keep their keys
+(`IDEM_SURVIVES_ROLLBACK_PREFIXES`) - the budget slice keeps folding them, and `MeteredRuntime` counts
+execution attempts by key, so an attempt is never charged twice.
+
 ## 6. Closing a workspace in the server (`WorkspaceManager.maintenance`)
 
 Moving the cache and rolling back must not run while this process has the workspace open.
@@ -141,6 +165,11 @@ Moving the cache and rolling back must not run while this process has the worksp
 
 * marks the workspace as under maintenance: new requests for it (and opening its folder) get 503
   `workspace.busy`;
+* refuses with 409 `workspace.chat_active` while a chat run is registered on the open workspace
+  (`begin_chat`, counted in `OpenWorkspace.active_chats` under the manager's lock, so the check and a new
+  run cannot interleave). `POST /workspaces/{ws}/chat` registers its run before building the agent and ends
+  it when the whole response is over (streamed, failed or cancelled; `_EndsChat` wraps the ASGI call): the
+  run writes its conversation and its budget in-flight markers into the cache folder it found at the start;
 * inside the workspace's write transaction, refuses with 409 `workspace.jobs_active` when a job of the
   ledger is active or the job host is starting or running one (`host_active_jobs`), then closes the
   `Workspace` object. Writers that were waiting for the lock get `workspace.closed`, and SSE streams of the
@@ -154,10 +183,10 @@ Moving the cache and rolling back must not run while this process has the worksp
 | Method & path | Purpose |
 |---|---|
 | GET `/workspaces/{ws}/cache` | `{location: workspace|home, path, size_bytes, storage_warnings}` |
-| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
+| POST `/workspaces/{ws}/cache/move` | `{to: home|workspace}` → `{workspace_id, from, to, location, files, bytes, cache}`; 409 `workspace.jobs_active` / `workspace.chat_active` / `cache.already_there` / `cache.in_use`, 503 `workspace.busy` |
 | GET `/workspaces/{ws}/history?limit=&skip=` | `{status: ok|no_repo|unavailable, items, has_more, hide_git, auto_commit, last_rollback}` |
 | GET `/workspaces/{ws}/history/{version}` | rollback preview: `changed_files` (max 500), `changed_total`, `jobs_active`, `blockers`, `can_rollback`; changes nothing |
-| POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}` |
+| POST `/workspaces/{ws}/history/{version}/rollback` | `{confirm: true}` (required) → `{to_commit, before_commit, after_commit, jobs_marked, changed_total, last_seq, …}`; 409 `workspace.jobs_active` / `workspace.chat_active`, 503 `workspace.busy` |
 
 Events: `workspace.imported`, `workspace.migrated`, `workspace.rolled_back`. The web invalidates every
 query of the workspace on each of them.
@@ -165,8 +194,10 @@ query of the workspace on each of them.
 ## 8. Tests
 
 * core: `tests/foundation/test_archive.py`, `test_migrations.py`, `test_sample_workspaces.py`,
-  `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`;
-* server: `orange-server/tests/core/test_maintenance_api.py`;
+  `test_cache_location.py`, `test_storage_external.py`, `test_history.py`, `test_rollback_projection.py`,
+  `test_rollback_idempotency.py`;
+* server: `orange-server/tests/core/test_maintenance_api.py`, `orange-server/tests/jobs/test_chat.py`
+  (chat runs block maintenance);
 * CLI: `orange-cli/tests/cli/test_cli_maintenance.py`;
-* web: `web/app/src/__tests__/history.test.tsx`, `storage.test.tsx`, `live.test.ts`,
-  `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).
+* web: `web/app/src/__tests__/history.test.tsx`, `storage.test.tsx`, `live.test.ts`, `errors.test.tsx`
+  (reason labels), `web/sdk/test/sse.test.ts` (reconnect after the server ends a stream).

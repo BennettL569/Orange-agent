@@ -29,7 +29,9 @@ one registers it). One id is open at most once: opening a *copy* of an open work
 
 Maintenance (:meth:`WorkspaceManager.maintenance`: rolling back to an earlier version, moving the cache)
 needs the workspace closed in this process: it is refused while a job is active
-(``workspace.jobs_active``, 409); otherwise the workspace is taken out of service (requests get
+(``workspace.jobs_active``, 409) or a chat answer is being written (``workspace.chat_active``, 409: a chat run
+keeps writing its conversation and budget markers into the cache folder it found when it started, see
+:meth:`WorkspaceManager.begin_chat`); otherwise the workspace is taken out of service (requests get
 ``workspace.busy``, 503), closed (views, snapshots and the job host's subscription are dropped; SSE streams
 end so clients reconnect; writes through a stale reference raise ``workspace.closed``), the operation runs on
 the folder, and the workspace is opened again - also when the operation failed.
@@ -75,6 +77,7 @@ __all__ = [
     "OpenWorkspace",
     "ServiceFactories",
     "WorkspaceBusy",
+    "WorkspaceChatActive",
     "WorkspaceManager",
     "WorkspacePathNotAbsolute",
     "optional_import",
@@ -104,6 +107,12 @@ class WorkspaceBusy(OrangeError):
 
     code = "workspace.busy"
     http_status = 503
+
+
+class WorkspaceChatActive(ConflictError):
+    """Maintenance was refused: a chat answer is still being written (:meth:`WorkspaceManager.begin_chat`)."""
+
+    code = "workspace.chat_active"
 
 
 def optional_import(module: str, attr: str | None = None) -> Any:
@@ -202,6 +211,8 @@ class OpenWorkspace:
         self._services_gen_lock = threading.Lock()
         self._unsubscribe_views: Callable[[], None] | None = None
         self._unsubscribe_snapshots: Callable[[], None] | None = None
+        self.active_chats = 0
+        """Chat runs in progress (:meth:`WorkspaceManager.begin_chat`; changed under the manager's lock)."""
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -545,14 +556,40 @@ class WorkspaceManager:
         with self._lock:
             return ws_id in self._maintenance
 
+    def begin_chat(self, ow: OpenWorkspace) -> Callable[[], None]:
+        """Register a chat run on ``ow``; returns the function that ends it (call it once the run's response
+        is over; extra calls do nothing). While a run is registered, :meth:`maintenance` is refused with
+        ``workspace.chat_active``: the run writes its conversation (and the budget markers of its model calls)
+        into the cache folder it found when it started. Raises ``workspace.busy`` during maintenance or when
+        ``ow`` was closed for one meanwhile."""
+        with self._lock:
+            if ow.id in self._maintenance or self._open.get(ow.id) is not ow:
+                raise self._busy(ow.id)
+            ow.active_chats += 1
+        done = threading.Event()
+
+        def end() -> None:
+            with self._lock:
+                if not done.is_set():
+                    done.set()
+                    ow.active_chats -= 1
+
+        return end
+
     def maintenance(self, ws_id: str, operation: Callable[[Path], Any]) -> Any:
         """Run ``operation(root)`` with the workspace closed in this process (see the module docstring)
-        and return its result. Raises ``workspace.jobs_active`` (409) while a job is active and
-        ``workspace.busy`` (503) when another maintenance of the workspace runs."""
+        and return its result. Raises ``workspace.jobs_active`` (409) while a job is active,
+        ``workspace.chat_active`` (409) while a chat answer is being written and ``workspace.busy`` (503)
+        when another maintenance of the workspace runs."""
         ow = self.get(ws_id)
         with self._lock:
             if ws_id in self._maintenance:
                 raise self._busy(ws_id)
+            if ow.active_chats:  # checked under the same lock as begin_chat counts: no run slips in
+                raise WorkspaceChatActive(
+                    "a chat answer is still being written in this workspace; try again when it has finished",
+                    details={"workspace_id": ws_id, "chats": ow.active_chats},
+                )
             self._maintenance[ws_id] = ow.root  # from here on new requests get workspace.busy
         try:
             # Under the write lock: no commit can slip in between the check and closing, and writers

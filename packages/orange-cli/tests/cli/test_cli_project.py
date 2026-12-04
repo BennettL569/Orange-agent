@@ -689,12 +689,16 @@ def test_self_update_prints_command_only(lang: str, monkeypatch: pytest.MonkeyPa
     assert result.exit_code == 0
     assert "sh packaging/install.sh --force" in result.output
     assert t("cli.self.never_auto", lang) in result.output
+    # plan §5.16: after the update, workspaces in an older format are migrated (backed up first)
+    assert " ".join(t("cli.self.after_update", lang).split()) in " ".join(result.output.split())
+    assert "orange migrate --all" in t("cli.self.after_update", lang)
     data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
     assert data == {
         "channel": "beta",
         "command": "sh packaging/install.sh --force --version VERSION",
         "current_version": __version__,
         "mirror_args": [],
+        "migrate_command": "orange migrate --all",
     }
 
 

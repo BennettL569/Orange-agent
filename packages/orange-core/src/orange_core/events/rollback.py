@@ -19,6 +19,14 @@ When a rollback to seq N is written, ``effective`` is computed from the log as i
 (:func:`effective_ranges_at`): ``[[1, N]]`` without an earlier rollback, else the ranges of the last
 rollback R' with ``R'.seq <= N`` plus ``[R'.seq, N]``. Nested rollbacks and rolling back a rollback are
 therefore exact, and only the last rollback event is needed to replay the log.
+
+Idempotency keys follow the same rule (:class:`~orange_core.events.store.EventStore`): a key that only
+voided events used is free again, so repeating an action on something the rollback reopened (answering a
+reopened question again, saving a paper revision again …) writes a new event instead of returning the voided
+one. Lookups by key return the newest event with that key that is in effect. The exception are the events of
+:data:`IDEM_SURVIVES_ROLLBACK_PREFIXES` (:func:`idem_survives_rollback`): the budget ledger, whose slice
+keeps folding voided events - money spent stays spent, and an execution attempt of an LLM call is never
+charged twice.
 """
 
 from __future__ import annotations
@@ -30,15 +38,25 @@ from typing import Any
 from orange_core.events.envelope import Event
 
 __all__ = [
+    "IDEM_SURVIVES_ROLLBACK_PREFIXES",
     "ROLLED_BACK",
     "effective_predicate",
     "effective_ranges_at",
+    "idem_survives_rollback",
     "is_rollback",
     "merge_ranges",
     "parse_ranges",
 ]
 
 ROLLED_BACK = "workspace.rolled_back"
+#: Event types (prefixes) whose idempotency keys stay used when a rollback voids the event (module
+#: docstring): the budget ledger.
+IDEM_SURVIVES_ROLLBACK_PREFIXES: tuple[str, ...] = ("budget.",)
+
+
+def idem_survives_rollback(event_type: str) -> bool:
+    """Whether an event of this type keeps its idempotency key even when a rollback voided it."""
+    return event_type.startswith(IDEM_SURVIVES_ROLLBACK_PREFIXES)
 
 
 def is_rollback(event: Event) -> bool:

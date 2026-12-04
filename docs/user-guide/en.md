@@ -1275,7 +1275,11 @@ place at the end, so a failed import leaves nothing behind.
   a newer Orange is refused: update Orange first.
 - **Version history.** An archive made with `orange export --include-git` contains the version history.
   It is kept, but its git settings are reset for safety (only the repository format is kept, and hooks
-  are removed). Without git, or with `--no-git`, the workspace starts without history.
+  are removed). Without git, or with `--no-git`, the workspace starts without history. The history folder
+  must be named exactly `.git`: an archive with another spelling of it (`.GIT`, `.git.`, …, the same folder
+  on a case-insensitive disk) is refused, because its settings would not be reset.
+- **Cache.** An export never contains `.orange-cache/`; if an archive does, that folder is skipped and the
+  cache is rebuilt.
 
 ### 16.2 Workspaces on a synced folder or an external drive: where the cache lives
 
@@ -1293,8 +1297,8 @@ orange cache move --back     # move it back into the workspace folder
 Your research data (events, points, papers, `orange.toml`) stays in the workspace folder; only the cache
 moves. If the drive is mounted under another name later, Orange still finds the cache. A copy of the
 workspace in another folder uses its own `.orange-cache/`. The move is refused while a job of the
-workspace is running. The server closes the workspace for a moment and opens it again, and open web pages
-reconnect by themselves.
+workspace is running, and while a chat answer is still being written (wait until it has finished). The
+server closes the workspace for a moment and opens it again, and open web pages reconnect by themselves.
 
 ### 16.3 Version history and rollback
 
@@ -1315,11 +1319,15 @@ A rollback:
    (the command prints its ID);
 2. brings the files back to the chosen version;
 3. brings the research state back. The research log keeps every entry, but what happened after that
-   version no longer counts. New points, runs and papers still get new IDs; IDs are never reused.
+   version no longer counts. New points, runs and papers still get new IDs; IDs are never reused. Money
+   spent on model calls stays counted in the budget.
 4. marks jobs that were running at that version as failed with "needs restart".
 
-A rollback is refused while a job is running (stop or finish it first), for a read-only workspace, and for
-a version saved by an older or newer Orange format.
+What no longer counts can be done again: for example, a question that was answered after that version is
+open again, and a new answer to it takes effect.
+
+A rollback is refused while a job is running (stop or finish it first), while a chat answer is still being
+written, for a read-only workspace, and for a version saved by an older or newer Orange format.
 
 ### 16.4 Upgrading the workspace format
 
@@ -1331,6 +1339,10 @@ orange migrate --dry-run     # try the migration on a copy; nothing changes
 orange migrate               # back up, migrate, check, then replace the changed files
 orange migrate --all         # every workspace registered on this computer
 ```
+
+After you upgrade Orange (`orange self update` prints the command), stop the server with
+`orange server stop` and run `orange migrate --all` when Orange reports that a workspace needs migration;
+the installer and `orange self update` remind you of this.
 
 `orange migrate` first writes a backup (an export archive in the cache's `backups/` folder). It runs the
 migration on a copy, checks that the research state can still be read, and only then replaces the changed
