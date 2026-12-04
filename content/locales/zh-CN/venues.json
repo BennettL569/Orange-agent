@@ -144,5 +144,7 @@
   "venues.warning.discontinued": "已被数据库停止收录",
   "venues.warning.predatory_suspected": "疑似掠夺性期刊",
   "venues.warning.on_hold": "收录被暂停（On Hold）",
-  "venues.warning.suppressed": "被 JCR 除名（Suppressed）"
+  "venues.warning.suppressed": "被 JCR 除名（Suppressed）",
+  "venues.import.more_warnings": "另有 {count} 条警告未列出。",
+  "venues.import.ccf_new_edition": "CCF 网站提供的是 {edition} 版目录，已作为单独的列表保存。Orange 测试过的是第七版（2026）：请抽查几条记录。"
 }

@@ -2,8 +2,10 @@
 Journals, with ISSNs, APC and licence facts.
 
 Downloaded only on an explicit user action (``orange venue download doaj``, the web button) from
-:data:`DOAJ_CSV_URL` (a redirect to DOAJ's current export, about 25 MB), streamed with a size cap and
-stored as system ``doaj``, tier ``listed``, edition = the download date. A new download replaces the
+:data:`DOAJ_CSV_URL` (a redirect to DOAJ's current export on Amazon S3, about 25 MB; only the hosts in
+:data:`DOAJ_HOSTS` are contacted, a redirect elsewhere is refused), streamed with a size cap and
+stored as system ``doaj``, tier ``listed``, edition = the download date. Parsing and writing run in a
+worker thread (off the server's event loop). A new download replaces the
 previous one. The metadata is CC BY-SA 4.0: wherever it is shown, Orange shows the attribution
 ``venues.attribution.doaj`` ("Data: DOAJ (doaj.org), CC BY-SA 4.0").
 
@@ -14,6 +16,7 @@ Journal license,…,APC,APC information URL,APC amount,…``.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 from collections.abc import Mapping
@@ -134,21 +137,15 @@ def records_from_doaj_csv(
 
 
 async def _download(client: httpx.AsyncClient, url: str, limit: int) -> bytes:
-    try:
-        async with client.stream("GET", url) as response:
-            if response.status_code >= 400:
-                raise VenueImportError(f"{url} returned HTTP {response.status_code}", details={"url": url})
-            declared = response.headers.get("Content-Length")
-            if declared and declared.isdigit() and int(declared) > limit:
-                raise VenueImportError(f"{url} is larger than {limit} bytes", details={"url": url})
-            buf = bytearray()
-            async for part in response.aiter_bytes():
-                buf.extend(part)
-                if len(buf) > limit:
-                    raise VenueImportError(f"{url} is larger than {limit} bytes", details={"url": url})
-            return bytes(buf)
-    except httpx.HTTPError as exc:
-        raise VenueImportError(f"request to {url} failed: {exc}", details={"url": url}) from exc
+    from urllib.parse import urlparse
+
+    from orange_core.venues.fetch import fetch
+
+    hosts = (*DOAJ_HOSTS, (urlparse(url).hostname or "").lower())
+    response = await fetch(client, url, hosts=hosts, limit=limit)
+    if response.status >= 400:
+        raise VenueImportError(f"{url} returned HTTP {response.status}", details={"url": url})
+    return response.content
 
 
 async def download_doaj(
@@ -158,9 +155,13 @@ async def download_doaj(
     url: str = DOAJ_CSV_URL,
     max_bytes: int = MAX_DOAJ_BYTES,
 ) -> list[ImportResult]:
-    """Download the DOAJ journal CSV and store it, replacing earlier DOAJ downloads. ``client`` must
-    follow redirects (DOAJ redirects to its current export)."""
+    """Download the DOAJ journal CSV and store it, replacing earlier DOAJ downloads. Redirects (DOAJ
+    redirects to its current export) are followed only to :data:`DOAJ_HOSTS`."""
     data = await _download(client, url, max_bytes)
+    return await asyncio.to_thread(_store, data, url, home)
+
+
+def _store(data: bytes, url: str, home: Path | None) -> list[ImportResult]:
     records = records_from_doaj_csv(data, source_url=url)
     results = write_records(records, home=home)
     keep = {f"doaj-{edition_slug(r.edition)}.jsonl" for r in results}

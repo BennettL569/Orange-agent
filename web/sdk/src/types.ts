@@ -684,6 +684,11 @@ export interface EvaluationSystemInfo {
   imported?: number;
   /** Not in the registry (its tiers cannot be ordered). */
   custom?: boolean;
+  /**
+   * A custom system of the evaluation basis whose last list was removed: still listed so it can be taken
+   * out of the basis; it cannot be added again without a list.
+   */
+  missing?: boolean;
 }
 
 export const TARGET_PRIORITIES = ['primary', 'secondary', 'fallback'] as const;
@@ -725,12 +730,19 @@ export interface RankList {
   sources: string[];
   licenses: string[];
   retrieved_at?: Timestamp | null;
-  attribution?: string | null;
-  /** Localized attribution line (DOAJ CC BY-SA 4.0, ccf-deadlines MIT, …). */
-  attribution_text?: string | null;
+  /** Every `venues.attribution.<key>` the list needs (a CCF list mixes the official PDF, OpenAlex and ccf-deadlines). */
+  attributions?: string[];
+  /** Localized attribution lines (DOAJ CC BY-SA 4.0, ccf-deadlines MIT, …), one per key. */
+  attribution_texts?: (string | null)[];
   /** Entries not confirmed by the official list (CCF). */
   unconfirmed?: number;
   custom?: boolean;
+}
+
+/** `GET /venues/imports`: the lists, and the hosts each download may contact (shown before it starts). */
+export interface RankListsResponse {
+  items: RankList[];
+  downloads?: Partial<Record<'ccf' | 'doaj', string[]>>;
 }
 
 /** A non-fatal import finding (`message` localized for `?locale=`). */
@@ -764,6 +776,8 @@ export interface ImportRankListRequest {
   source?: string;
   license?: string;
   venue_type?: 'journal' | 'conference';
+  /** Tier of rows without one (a CSSCI / CSCD list without a level column: `core` / `extended`). */
+  tier?: string;
   /** Record `venue.imported` in this workspace. */
   workspace?: WorkspaceId;
 }

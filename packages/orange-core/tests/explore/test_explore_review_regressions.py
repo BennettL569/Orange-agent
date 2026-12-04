@@ -442,6 +442,37 @@ async def test_quick_depth_stops_assessing_once_the_save_rule_is_met(workspace: 
     assert set(calls) == {"tier/ccf-b-ai-ml-conf"}  # the fallback target was not needed
 
 
+async def test_the_evaluation_basis_reaches_the_judgment_record_canonically(workspace: Workspace) -> None:
+    """``[venues] systems = ["jcr", "cas", "jcr"]``: the judges and the record see the canonical,
+    deduplicated basis, and the record keeps the rank imported for the target."""
+    from orange_core.venues.importers import import_csv
+
+    import_csv(
+        b"name,issn,tier\nJournal of Computational Physics,0021-9991,Q1\n", system="jcr", edition="JCR 2025"
+    )
+    calls: list[str] = []
+    runtime = _venue_runtime({"venue/jcp": "meets"}, calls)
+    cfg = workspace.config.model_copy(deep=True)
+    cfg.venues.systems = ["jcr", "cas", "jcr"]
+    workspace.save_config(cfg)
+    s = _services(workspace, runtime=runtime, targets=[VenueTarget(id="venue/jcp")])
+    pid = _user_point(s)
+    job = s.jobs.create("verify", {}, actor=Actor.user())
+    result = await verify_pipeline(
+        AutoAnswerJobContext(s, job.id), s, VerifyParams(job_id=job.id, point_ids=[pid])
+    )
+
+    assert result.outcomes[pid] == "verified", result
+    (verdict,) = s.points.get(pid).venue_fit
+    assert verdict.record is not None
+    assert verdict.record.systems == ["jcr", "cas2025"]
+    imported = [r for r in verdict.record.ranks if r.origin == "import"]
+    assert [(r.system, r.tier, r.edition) for r in imported] == [("jcr", "Q1", "JCR 2025")]
+    prompts = [c.instructions + c.user_prompt for c in runtime.calls if c.prompt_ref.startswith("venue_assessor.")]
+    assert prompts and all("[imported list]" in p for p in prompts)
+    assert any("JCR 2025" in p for p in prompts)
+
+
 # --------------------------------------------------------------------------------------------
 # explorers, hallucinated keys, progress
 # --------------------------------------------------------------------------------------------

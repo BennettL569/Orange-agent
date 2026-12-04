@@ -355,30 +355,39 @@ Orange 自带等级档案，但不附带有许可限制的名单。请把你有�
 ```sh
 orange venue import jcr2025.csv --system jcr --edition "JCR 2025"
 orange venue import school-list.csv                   # 列：name、issn、system、tier、edition
+orange venue import scimagojr2024.csv --system sjr --edition "SJR 2024"   # 直接导入 scimagojr.com 的导出文件
+orange venue import cssci.csv --system cssci --edition 2025 --tier core   # 没有等级列的名单
 orange venue data                                     # 本机上的名单
 orange venue data remove jcr-jcr-2025
 orange venue rank 0021-9991                           # 按 ISSN、名称或简称查询（离线）
 ```
 
 可识别的列：`name`、`issn`、`eissn`、`abbr`、`system`、`tier`、`edition`、`source`（也能识别中文
-表头和 JCR 导出格式）；UTF-8 或 GBK 编码。文件没有版本列时需要 `--edition`。JCR 的版本常按数据年份
-命名（2026 年 6 月发布的版本含 2025 年数据），Orange 会提醒你按单位的习惯填写版本。名单保存在
-`~/.orange/venues/imports`；有许可限制的名单仅供你本人使用，Orange 不会上传或分享。网页端在
-**设置 → 分级名单** 中提供同样的功能（上传、删除）。
+表头、JCR 导出格式和 SCImago 导出格式：等级取 `SJR Best Quartile`，绝不会把总排名 `Rank` 当作分区）；
+UTF-8 或 GBK 编码。文件没有版本列时需要 `--edition`。收录类名单（SCI、Scopus、EI、北大核心）不需要
+等级列；没有等级列的 CSSCI 或 CSCD 名单，请用 `--tier core`（来源）或 `--tier extended`（扩展）
+说明所有行的等级。JCR 的版本常按数据年份命名（2026 年 6 月发布的版本含 2025 年数据），Orange 会提醒
+你按单位的习惯填写版本。名单保存在 `~/.orange/venues/imports`；有许可限制的名单仅供你本人使用，Orange
+不会上传或分享。网页端在 **设置 → 分级名单** 中提供同样的功能（上传时可填等级、删除）。如果删除了
+评价依据中某个自定义体系的最后一份名单，设置页会保留它的勾选并标注“无名单”，直到你取消勾选。
 
 **公开名单**只在你要求时下载，每条命令都会列出要访问的主机，不发送任何项目信息。
 
 ```sh
 orange venue download ccf      # CCF 官方目录（www.ccf.org.cn），ISSN 来自 api.openalex.org，另访问 ccfddl.com
-orange venue download doaj     # DOAJ 期刊名单（doaj.org，约 25 MB；CC BY-SA 4.0）
+orange venue download doaj     # DOAJ 期刊名单（doaj.org 及其文件存储 doaj-live-journal-csv.s3.amazonaws.com，约 25 MB；CC BY-SA 4.0）
 orange init my-project --download-ccf                 # 在初始化时执行同样的 CCF 下载
 orange venue facts "Journal of Computational Physics" # OpenAlex 信息（CC0）：出版社、开放获取、APC、h 指数
 ```
 
+下载只访问它列出的主机：重定向到其他主机会被拒绝。只有在启用 OpenAlex 时（设置 → API，以及项目的
+文献来源），CCF 下载才会访问 OpenAlex；你的联系邮箱只发送给 OpenAlex 的礼貌访问池，不会发给其他主机。
+
 CCF 下载会读取官方 PDF（校验其 SHA-256 是否与测试过的版本一致），并报告与公开数据匹配的条目数、
-等级不一致的条目，以及官方目录未确认的条目。`literature.external_search` 为 `off` 的项目和演示模式
-会拒绝下载；此时 `venue facts` 只读缓存。来自这些来源的数据会注明出处（DOAJ CC BY-SA 4.0、
-ccf-deadlines MIT、OpenAlex CC0）。
+等级不一致的条目，以及官方目录未确认的条目。CCF 发布新版目录时，名单会按新版本保存（如 `8th-2027`）
+并附提示。`literature.external_search` 为 `off` 的项目和演示模式会拒绝下载；此时 `venue facts` 只读
+缓存。来自这些来源的数据会注明所需的全部出处（CCF 名单：官方目录与 ccf-deadlines MIT；DOAJ
+CC BY-SA 4.0；OpenAlex CC0）。
 
 **期刊/会议和结论上的标记。** 档案数据有到期日（录用率、评审标准、AI 使用政策等）。
 `orange venue list`/`show`、`orange point show` 和网页端会标出，`orange doctor` 会统计数据可能过时的档案数：

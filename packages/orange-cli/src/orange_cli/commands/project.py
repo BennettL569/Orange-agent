@@ -152,7 +152,9 @@ def init_cmd(
 def _init_download_ccf(state: AppState, root: Path) -> dict[str, Any]:
     """``orange init --download-ccf``: open the new workspace on the server and download the CCF list
     there. Never raises: ``{ok: True, results}`` or ``{ok: False, code, error}``."""
-    state.note(msg("cli.venue.download.hosts", hosts="www.ccf.org.cn, api.openalex.org, ccfddl.com"))
+    from orange_cli.commands.venues import download_hosts
+
+    state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts("ccf"))))
     try:
         client = state.client()
         ref = client.open_workspace(root, init=False)

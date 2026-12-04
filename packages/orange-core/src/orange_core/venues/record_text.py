@@ -100,10 +100,10 @@ def record_lines(
         out.append(f"{bullet}{t('venues.record.caps', locale)}: {caps}")
     if record.composite is not None:
         out.append(f"{bullet}{t('venues.record.composite', locale, value=f'{record.composite:g}')}")
-    if record.ranks:
-        out.append(f"{bullet}{t('venues.record.ranks', locale, ranks=rank_text(record.ranks, locale))}")
+    if record.ranks:  # imported tiers and editions are text from a file: escaped like model text
+        out.append(f"{bullet}{t('venues.record.ranks', locale, ranks=e(rank_text(record.ranks, locale)))}")
     if record.systems:
-        basis = sep.join(system_label(s, locale) for s in record.systems)
+        basis = e(sep.join(system_label(s, locale) for s in record.systems))
         out.append(f"{bullet}{t('venues.record.basis', locale, systems=basis)}")
     if record.prompt_refs:
         out.append(f"{bullet}{t('venues.record.prompts', locale, refs=', '.join(record.prompt_refs))}")

@@ -6,7 +6,7 @@ Imported lists live in ``<ORANGE_HOME>/venues/imports/<system>-<edition-slug>.js
 ships the CCF PDF, JCR / CAS tables, DOAJ or ccf-deadlines data; downloads are explicit user actions
 (:mod:`orange_core.venues.ccf`, :mod:`orange_core.venues.doaj`).
 
-* :func:`list_rank_lists` — every imported list with its count, sources, licences and attribution;
+* :func:`list_rank_lists` — every imported list with its count, sources, licences and attributions;
 * :func:`import_rank_csv` — import a CSV export (JCR, CAS, a university list, …) and, in a workspace,
   record ``venue.imported`` (append-only, idempotent per file and time);
 * :func:`save_downloaded` — store downloaded records the same way;
@@ -35,7 +35,7 @@ from orange_core.venues.importers import (
     lookup_rank,
     write_records,
 )
-from orange_core.venues.ranks import attribution_for
+from orange_core.venues.ranks import attributions_for, sort_attributions
 from orange_core.venues.systems import SYSTEMS
 
 __all__ = [
@@ -61,7 +61,9 @@ class RankListInfo(BaseModel):
     sources: list[str] = Field(default_factory=list)
     licenses: list[str] = Field(default_factory=list)
     retrieved_at: datetime | None = None
-    attribution: str | None = None  # venues.attribution.<key>
+    #: every ``venues.attribution.<key>`` the list's records need (a CCF list mixes the official PDF,
+    #: OpenAlex and ccf-deadlines data), in display order
+    attributions: list[str] = Field(default_factory=list)
     unconfirmed: int = (
         0  # records not confirmed by the official list (CCF: from ccf-deadlines / OpenAlex only)
     )
@@ -70,7 +72,7 @@ class RankListInfo(BaseModel):
 
 def _info(path: Path, records: Sequence[RankRecord]) -> RankListInfo:
     first = records[0]
-    attributions = {a for a in (attribution_for(r) for r in records) if a}
+    attributions = {a for r in records for a in attributions_for(r)}
     return RankListInfo(
         key=path.stem,
         system=first.system,
@@ -79,7 +81,7 @@ def _info(path: Path, records: Sequence[RankRecord]) -> RankListInfo:
         sources=sorted({r.source for r in records}),
         licenses=sorted({r.license for r in records if r.license}),
         retrieved_at=max(r.retrieved_at for r in records),
-        attribution=sorted(attributions)[0] if len(attributions) == 1 else None,
+        attributions=sort_attributions(attributions),
         unconfirmed=sum(1 for r in records if (r.extra or {}).get("unconfirmed")),
         custom=first.system not in SYSTEMS,
     )
@@ -116,6 +118,7 @@ def import_rank_csv(
     source: str | None = None,
     license: str | None = None,
     venue_type: str | None = None,
+    tier: str | None = None,
     home: Path | None = None,
     workspace: Any = None,
     actor: Any = None,
@@ -129,6 +132,7 @@ def import_rank_csv(
         source=source,
         license=license,
         venue_type=venue_type,
+        tier=tier,
         home=home,
     )
     record_results(workspace, results, actor)

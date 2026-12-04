@@ -7,7 +7,8 @@
 * :func:`effective_ranks` — the profile's own ranks and the imported ones as one list, the systems of
   the project's evaluation basis (``[venues] systems``) first, in their configured order.
 * :func:`attribution_for` — the attribution a displayed record needs (DOAJ CC BY-SA 4.0, ccf-deadlines
-  MIT, OpenAlex CC0), as a key of ``venues.attribution.<key>``.
+  MIT, OpenAlex CC0), as a key of ``venues.attribution.<key>``; :func:`attributions_for` adds the
+  sources an official CCF entry was enriched from.
 """
 
 from __future__ import annotations
@@ -25,12 +26,15 @@ from orange_core.venues.schema import ProfileKind, VenueProfile, VenueType
 from orange_core.venues.systems import SYSTEMS, canonical_system_id, tier_index
 
 __all__ = [
+    "ATTRIBUTION_ORDER",
     "EffectiveRank",
     "attribution_for",
+    "attributions_for",
     "effective_ranks",
     "order_systems",
     "rank_json",
     "ranks_for_profile",
+    "sort_attributions",
 ]
 
 
@@ -49,6 +53,33 @@ def attribution_for(record: Any) -> str | None:
     if "openalex.org" in source:
         return "openalex"
     return None
+
+
+#: display order of attribution lines
+ATTRIBUTION_ORDER = ("ccf_official", "openalex", "ccfddl", "doaj")
+
+
+def attributions_for(record: Any) -> list[str]:
+    """Every attribution key ``record`` needs: its own source (:func:`attribution_for`) and the open
+    sources an official CCF entry was enriched from (ISSNs from OpenAlex, dblp keys from ccf-deadlines)."""
+    keys: set[str] = set()
+    own = attribution_for(record)
+    if own:
+        keys.add(own)
+    extra = getattr(record, "extra", None) or {}
+    for source in (extra.get("enriched_from") or []) if isinstance(extra, dict) else []:
+        text = str(source).casefold()
+        if "ccfddl" in text or "ccf-deadlines" in text:
+            keys.add("ccfddl")
+        elif "openalex.org" in text:
+            keys.add("openalex")
+    return sort_attributions(keys)
+
+
+def sort_attributions(keys: Any) -> list[str]:
+    """Attribution keys in :data:`ATTRIBUTION_ORDER` (unknown keys last, alphabetically)."""
+    order = {k: i for i, k in enumerate(ATTRIBUTION_ORDER)}
+    return sorted(set(keys), key=lambda k: (order.get(k, len(order)), k))
 
 
 def _tier_order(system: str, tier: str) -> int:

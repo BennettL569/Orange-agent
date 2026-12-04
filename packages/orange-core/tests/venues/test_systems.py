@@ -267,7 +267,8 @@ def test_aliases_work_in_comparisons():
 
 def test_d9_user_import_systems_sjr_scopus_cssci():
     assert normalize_tier("sjr", "Q2") == "Q2"
-    assert normalize_tier("sjr", "2") == "Q2"
+    with pytest.raises(InvalidTier):  # an overall SJR rank ("2") is never a quartile
+        normalize_tier("sjr", "2")
     assert normalize_tier("scimago", "sjr q1") == "Q1"
     assert normalize_tier("scopus", "收录") == "indexed"
     assert normalize_tier("cssci", "扩展版") == "extended"

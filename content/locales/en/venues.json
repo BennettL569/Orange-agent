@@ -144,5 +144,7 @@
   "venues.warning.discontinued": "coverage discontinued by an index",
   "venues.warning.predatory_suspected": "suspected predatory publishing",
   "venues.warning.on_hold": "indexing on hold",
-  "venues.warning.suppressed": "suppressed from the JCR"
+  "venues.warning.suppressed": "suppressed from the JCR",
+  "venues.import.more_warnings": "{count, plural, one {# more warning is} other {# more warnings are}} not listed.",
+  "venues.import.ccf_new_edition": "The CCF site now offers the {edition} edition of the list; it is stored as its own list. Orange was tested with the 7th edition (2026): check a few entries."
 }

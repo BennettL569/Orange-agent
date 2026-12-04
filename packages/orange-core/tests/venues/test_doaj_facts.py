@@ -15,7 +15,7 @@ from orange_core.literature.service import LiteratureService
 from orange_core.literature.testing import make_test_http
 from orange_core.venues.data import list_rank_lists
 from orange_core.venues.doaj import DOAJ_CSV_URL, DOAJ_LICENSE, download_doaj, records_from_doaj_csv
-from orange_core.venues.errors import VenueImportError
+from orange_core.venues.errors import VenueHostRefused, VenueImportError
 from orange_core.venues.facts import facts_from_openalex, lookup_venue_facts
 from orange_core.venues.importers import imports_dir, lookup_rank
 from orange_core.venues.ranks import rank_json
@@ -59,24 +59,40 @@ def test_records_from_doaj_csv():
         records_from_doaj_csv(b"Name,Other\nx,y\n")
 
 
+S3 = "https://doaj-live-journal-csv.s3.amazonaws.com/doaj_journalcsv_20261103_utf8.csv?X-Amz-Signature=x"
+
+
 async def test_download_doaj_replaces_the_previous_download(orange_home):
     root = imports_dir()
     root.mkdir(parents=True, exist_ok=True)
     (root / "doaj-2026-01-01.jsonl").write_text("", encoding="utf-8")
     with respx.mock(assert_all_called=True) as mock:
-        mock.get(DOAJ_CSV_URL).mock(
-            return_value=httpx.Response(307, headers={"Location": "https://doaj-live.example/export.csv"})
-        )
-        mock.get("https://doaj-live.example/export.csv").mock(
-            return_value=httpx.Response(200, content=(HEADER + ROWS).encode("utf-8"))
-        )
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        mock.get(DOAJ_CSV_URL).mock(return_value=httpx.Response(307, headers={"Location": S3}))
+        s3 = mock.get(S3).mock(return_value=httpx.Response(200, content=(HEADER + ROWS).encode("utf-8")))
+        async with httpx.AsyncClient() as client:
             results = await download_doaj(client)
     assert [(r.system, r.count) for r in results] == [("doaj", 2)]
     assert [p.name for p in root.glob("doaj-*.jsonl")] == [Path(results[0].path).name]
     assert [r.tier for r in lookup_rank("1234-5679")] == ["listed"]
     lists = list_rank_lists()
-    assert lists[0].attribution == "doaj"
+    assert lists[0].attributions == ["doaj"]
+    # the contact e-mail never goes to DOAJ / Amazon S3
+    assert "mailto" not in s3.calls.last.request.headers["User-Agent"]
+
+
+async def test_download_doaj_refuses_a_redirect_to_an_unnamed_host(orange_home):
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(DOAJ_CSV_URL).mock(
+            return_value=httpx.Response(307, headers={"Location": "https://doaj-live.example/export.csv"})
+        )
+        other = mock.get("https://doaj-live.example/export.csv").mock(return_value=httpx.Response(200))
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(VenueHostRefused) as exc:
+                await download_doaj(client)
+    assert not other.called  # refused before anything was sent there
+    assert exc.value.details["host"] == "doaj-live.example"
+    assert exc.value.code == "venues.host_refused"
+    assert list_rank_lists() == []
 
 
 async def test_download_doaj_size_cap(orange_home):

@@ -349,7 +349,21 @@ def _scores_table(point: Mapping[str, Any]) -> Table:
     return table
 
 
-def _venue_table(point: Mapping[str, Any]) -> Table | None:
+def _fit_flags(fit: Mapping[str, Any], targets: Mapping[str, Any] | None) -> tuple[bool, list[str]]:
+    """``(low_confidence_only, stale_fields)`` of one verdict. A verdict made before these flags existed
+    (no judgment record) takes the low-confidence flag of its target; a verdict without expired fields
+    shows the target profile's current ones (as the web does)."""
+    target = _dict((targets or {}).get(str(fit.get("target_id"))))
+    low = bool(fit.get("low_confidence_only")) or (
+        fit.get("record") is None and bool(target.get("low_confidence_only"))
+    )
+    stale = [str(x) for x in _items(fit.get("stale_fields")) if x] or [
+        str(x) for x in _items(target.get("stale_fields")) if x
+    ]
+    return low, stale
+
+
+def _venue_table(point: Mapping[str, Any], targets: Mapping[str, Any] | None = None) -> Table | None:
     fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
     if not fits:
         return None
@@ -365,9 +379,10 @@ def _venue_table(point: Mapping[str, Any]) -> Table | None:
         gaps = _items(fit.get("gaps"))
         level = fit.get("level")
         confidence = Text(confidence_label(fit.get("confidence")))
-        if fit.get("low_confidence_only"):
+        low, stale = _fit_flags(fit, targets)
+        if low:
             confidence.append(" ≈", style="yellow")
-        if _items(fit.get("stale_fields")):
+        if stale:
             confidence.append(" ⚠", style="yellow")
         table.add_row(
             Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else ""),
@@ -379,16 +394,16 @@ def _venue_table(point: Mapping[str, Any]) -> Table | None:
     return table
 
 
-def _venue_notes(point: Mapping[str, Any]) -> list[Text]:
+def _venue_notes(point: Mapping[str, Any], targets: Mapping[str, Any] | None = None) -> list[Text]:
     """Footnotes of the venue matrix: ``≈`` low-confidence estimate (no public review data to
     calibrate the target, plan §5.4 item 5) and ``⚠`` profile data that had expired when the verdict
     was made (§5.21), with the fields."""
     fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
     lines: list[Text] = []
-    if any(f.get("low_confidence_only") for f in fits):
+    if any(_fit_flags(f, targets)[0] for f in fits):
         lines.append(Text("≈ " + msg("venues.confidence.low_estimate"), style="dim"))
     for fit in fits:
-        stale = [str(x) for x in _items(fit.get("stale_fields")) if x]
+        stale = _fit_flags(fit, targets)[1]
         if stale:
             lines.append(
                 Text(
@@ -444,7 +459,12 @@ def _closest_table(point: Mapping[str, Any]) -> Table | None:
     return table
 
 
-def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | None = None) -> RenderableType:
+def point_detail(
+    point: Mapping[str, Any],
+    currency_info: Mapping[str, Any] | None = None,
+    *,
+    targets: Mapping[str, Any] | None = None,
+) -> RenderableType:
     """Card view: header, conclusion line, 7 dimension bars with ±, venue matrix, closest work."""
     parts: list[RenderableType] = []
     head = Text(f"{s(point.get('id'))}  ", style="bold")
@@ -500,11 +520,11 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
     parts.append(Text(msg("cli.point.scores"), style="bold underline"))
     parts.append(_scores_table(point))
 
-    venue = _venue_table(point)
+    venue = _venue_table(point, targets)
     parts.append(Text(""))
     parts.append(Text(msg("cli.point.venues"), style="bold underline"))
     parts.append(venue if venue is not None else Text(msg("points.view.no_verdicts"), style="dim"))
-    parts.extend(_venue_notes(point))
+    parts.extend(_venue_notes(point, targets))
     parts.extend(_gap_lines(point))
 
     closest = _closest_table(point)

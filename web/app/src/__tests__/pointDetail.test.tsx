@@ -1,5 +1,6 @@
 import { screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { createMockBackend } from '../mocks/backend';
 import { renderApp, wsPath } from '../test/renderApp';
 
 describe('point detail', () => {
@@ -132,6 +133,30 @@ describe('point detail: §5.3.1 signals', () => {
     expect(text).toMatch(/Weaknesses: Single material/);
     expect(text).toMatch(/deepseek:deepseek-v3\.2 \(stance 2\) dropped out: timeout/);
     expect(text).not.toMatch(/%|probability of/i);
+  });
+
+  it('takes the low-confidence flag from the target for a verdict without a judgment record', async () => {
+    const backend = createMockBackend();
+    const fit = backend.state.points.find((p) => p.id === 'P0001')!.venue_fit!.find((f) => f.target_id === 'cas-q2')!;
+    delete fit.low_confidence_only;
+    expect(fit.record).toBeUndefined();
+    renderApp(wsPath('/points/P0001'), { backend });
+    const venues = await screen.findByRole('region', { name: 'Venue fit' });
+    const cas = await within(venues).findByTestId('venue-cas-q2');
+    expect(within(cas).getByTestId('venue-low-estimate').textContent).toMatch(/Low-confidence estimate/);
+    expect(within(venues).getByText(/^≈ Low-confidence estimate/)).toBeTruthy();
+  });
+
+  it('names a custom evaluation system by its id in the judgment record', async () => {
+    const backend = createMockBackend();
+    const fit = backend.state.points.find((p) => p.id === 'P0001')!.venue_fit!.find((f) => f.target_id === 'ccf-b')!;
+    fit.record = { ...fit.record!, systems: ['ccf', 'uni_list'], ranks: [{ system: 'uni_list', tier: 'T1', origin: 'import' }] };
+    const { user } = renderApp(wsPath('/points/P0001'), { backend });
+    const venues = await screen.findByRole('region', { name: 'Venue fit' });
+    const record = within(await within(venues).findByTestId('venue-ccf-b')).getByTestId('venue-record');
+    await user.click(within(record).getByText('Judgment record'));
+    expect(record.textContent).toMatch(/uni_list: T1/);
+    expect(record.textContent).toMatch(/Evaluation basis: CCF recommended list, uni_list/);
   });
 
   it('shows needs-human-review on the closed row and in the header', async () => {

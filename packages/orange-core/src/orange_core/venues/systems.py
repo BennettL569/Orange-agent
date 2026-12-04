@@ -177,8 +177,12 @@ SYSTEMS: dict[str, EvaluationSystem] = {
             data=DataAvailability.USER_IMPORT,
             license="SCImago Journal & Country Rank (Scopus data); user import only",
             source_url="https://www.scimagojr.com/",
-            aliases={"1": "Q1", "2": "Q2", "3": "Q3", "4": "Q4"},
-            notes="Best quartile of the journal over its subject categories, as exported from scimagojr.com.",
+            # no "1".."4" aliases: a scimagojr.com export has an overall "Rank" column (1, 2, 3, …) that
+            # must never be read as a quartile; the quartile is the "SJR Best Quartile" column (Q1..Q4)
+            notes=(
+                "Best quartile of the journal over its subject categories: the 'SJR Best Quartile' column "
+                "of a scimagojr.com export (journals without a quartile are skipped)."
+            ),
         ),
         EvaluationSystem(
             id="sci",

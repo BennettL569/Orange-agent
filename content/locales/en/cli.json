@@ -950,5 +950,6 @@
   "cli.paper.review_external.remote_used": "Remote models were used for this run, as you confirmed.",
   "cli.job.kind.review": "Self-check",
   "cli.budget.stage.review": "Pre-submission self-check",
-  "cli.budget.stage.review_external": "Review aid (someone else's manuscript)"
+  "cli.budget.stage.review_external": "Review aid (someone else's manuscript)",
+  "cli.opt.venue.import.tier": "Tier of rows without one, e.g. core or extended for a CSSCI / CSCD list. Single-tier lists (SCI, Scopus, EI, PKU core) need none."
 }

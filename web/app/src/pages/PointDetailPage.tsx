@@ -387,7 +387,10 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
     return (pa ? PRIORITY_ORDER[pa] : 3) - (pb ? PRIORITY_ORDER[pb] : 3);
   });
   const anySpread = rows.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
-  const anyLowOnly = rows.some((f) => f.low_confidence_only);
+  // a verdict made before the flag existed (no judgment record) takes its target's flag (§5.4 item 5)
+  const lowOnlyOf = (f: VenueFit) =>
+    !!f.low_confidence_only || (!f.record && !!targets.find((x) => x.id === f.target_id)?.low_confidence_only);
+  const anyLowOnly = rows.some(lowOnlyOf);
   // the verdict's expired fields; else the target profile's current ones (§5.21)
   const staleOf = (f: VenueFit) =>
     f.stale_fields && f.stale_fields.length > 0 ? f.stale_fields : (targets.find((x) => x.id === f.target_id)?.stale_fields ?? []);
@@ -464,8 +467,8 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                           <div className="mt-1 text-xs" data-testid="venue-notes">
                             <span className="font-medium">{label('venues.record.notes')}:</span>
                             <ul className="list-disc pl-5">
-                              {notes.map((n) => (
-                                <li key={n.code}>{tryT(`venues.feasibility.${n.code}`, n.params ?? {}) ?? n.message}</li>
+                              {notes.map((n, i) => (
+                                <li key={`${n.code}-${i}`}>{tryT(`venues.feasibility.${n.code}`, n.params ?? {}) ?? n.message}</li>
                               ))}
                             </ul>
                           </div>
@@ -476,7 +479,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                   </td>
                   <td>
                     <ConfidenceText confidence={f.confidence} />
-                    {f.low_confidence_only && (
+                    {lowOnlyOf(f) && (
                       <span data-testid="venue-low-estimate">
                         <span aria-hidden="true"> ≈</span>
                         <span className="sr-only">{label('venues.confidence.low_estimate')}</span>
@@ -505,7 +508,9 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
 
 /** How a venue verdict was reached (§5.4 item 3): scope check, simulated reviewers, caps, ranks seen. */
 function JudgmentRecordView({ record }: { record: NonNullable<VenueFit['record']> }) {
-  const { label, formatNumber } = useT();
+  const { label, tryT, formatNumber } = useT();
+  // a custom system (a university list) has no catalogue name: show its id as imported
+  const systemName = (id: string) => tryT(`venues.system.${id}`) ?? id;
   const sep = ', ';
   const lines: { key: string; text: string }[] = [];
   if (record.scope) {
@@ -526,13 +531,13 @@ function JudgmentRecordView({ record }: { record: NonNullable<VenueFit['record']
     const ranks = record.ranks
       .map((r) => {
         const meta = [r.edition, r.origin === 'import' ? label('venues.rank.imported') : null].filter(Boolean);
-        return `${label(`venues.system.${r.system}`)}: ${r.tier}${meta.length > 0 ? ` (${meta.join(sep)})` : ''}`;
+        return `${systemName(r.system)}: ${r.tier}${meta.length > 0 ? ` (${meta.join(sep)})` : ''}`;
       })
       .join(sep);
     lines.push({ key: 'ranks', text: label('venues.record.ranks', { ranks }) });
   }
   if (record.systems.length > 0)
-    lines.push({ key: 'basis', text: label('venues.record.basis', { systems: record.systems.map((s) => label(`venues.system.${s}`)).join(sep) }) });
+    lines.push({ key: 'basis', text: label('venues.record.basis', { systems: record.systems.map(systemName).join(sep) }) });
   if (record.prompt_refs.length > 0) lines.push({ key: 'prompts', text: label('venues.record.prompts', { refs: record.prompt_refs.join(sep) }) });
   return (
     <details className="mt-2 text-xs" data-testid="venue-record">

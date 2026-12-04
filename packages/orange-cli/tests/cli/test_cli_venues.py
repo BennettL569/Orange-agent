@@ -476,6 +476,34 @@ def test_venue_import_sends_the_path_and_shows_warnings(
     assert data["results"][0]["warnings"][1]["code"] == "jcr_year_warning"
 
 
+def test_venue_import_tier_option_and_need_tier(server: FakeServer, tmp_path: Path) -> None:
+    csv = tmp_path / "cssci.csv"
+    csv.write_text("期刊名称,ISSN\n管理世界,1002-5502\n", encoding="utf-8")
+    server.error("POST", "/venues/imports", "venues.import_failed", 422, "no tier column", hint_tier="tier")
+    for lang in LOCALES:
+        result = run_cli(["venue", "import", str(csv), "--system", "cssci", "--edition", "2025", "--lang", lang])
+        assert result.exit_code == 1
+        assert _flat(t("errors.cli.venue.import.need_tier", lang, file="cssci.csv")) in _flat(result.output)
+    done = _import_result(system="cssci", edition="2025", count=1, total=1, skipped=0, warnings=[])
+    route = server.json("POST", "/venues/imports", {"results": [done], "items": []}, status=201)
+    args = ["venue", "import", str(csv), "--system", "cssci", "--edition", "2025", "--tier", "core"]
+    assert run_cli(args).exit_code == 0
+    assert body(route)["tier"] == "core"
+
+
+def test_venue_import_shows_a_warning_of_several_lists_once(server: FakeServer, tmp_path: Path) -> None:
+    csv = tmp_path / "mixed.csv"
+    csv.write_text("name,system,tier,edition\nA,jcr,Q1,JCR 2025\nB,sjr,Q2,SJR 2024\n", encoding="utf-8")
+    note = {"code": "encoding_fallback", "row": None, "message": "Read as GB18030."}
+    results = [
+        _import_result(warnings=[note]),
+        _import_result(system="sjr", edition="SJR 2024", warnings=[note]),
+    ]
+    server.json("POST", "/venues/imports", {"results": results, "items": []}, status=201)
+    out = run_cli(["venue", "import", str(csv)]).output
+    assert out.count("Read as GB18030.") == 1
+
+
 def test_venue_import_outside_a_workspace_and_errors(
     tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -509,7 +537,7 @@ def test_venue_data_lists_and_removes(server: FakeServer, lang: str) -> None:
             "sources": ["https://www.ccf.org.cn/x.pdf"],
             "licenses": ["China Computer Federation (CCF); official list"],
             "retrieved_at": "2026-12-04T08:00:00Z",
-            "attribution": "ccf_official",
+            "attributions": ["ccf_official", "ccfddl"],
             "unconfirmed": 3,
             "custom": False,
         }
@@ -520,7 +548,9 @@ def test_venue_data_lists_and_removes(server: FakeServer, lang: str) -> None:
     out = _flat(result.output)
     assert "ccf-7th" in out and "640" in out and "2026-12-04" in out
     assert _flat(t("venues.data.unconfirmed", lang, count=3)) in out
+    # a mixed-source list needs every attribution line
     assert _flat(t("venues.attribution.ccf_official", lang)) in out
+    assert _flat(t("venues.attribution.ccfddl", lang)) in out
     server.json("GET", "/venues/imports", {"items": []})
     assert _flat(t("cli.venue.data.none", lang)) in _flat(run_cli(["venue", "data", "--lang", lang]).output)
     remove = server.json("DELETE", "/venues/imports/ccf-7th", {"removed": lists[0]})
@@ -593,7 +623,9 @@ def test_venue_download_doaj_and_refusal(server: FakeServer) -> None:
     doaj = _import_result(system="doaj", edition="2026-12-04", count=20000, warnings=[])
     server.json("POST", "/venues/downloads/doaj", {"results": [doaj], "items": []}, status=201)
     out = _flat(run_cli(["venue", "download", "doaj"]).output)
-    assert _flat(t("cli.venue.download.hosts", "en", hosts="doaj.org")) in out
+    # the hosts come from orange_core (DOAJ_HOSTS), the S3 redirect target included
+    hosts = "doaj.org, doaj-live-journal-csv.s3.amazonaws.com"
+    assert _flat(t("cli.venue.download.hosts", "en", hosts=hosts)) in out
     assert _flat(t("venues.attribution.doaj", "en")) in out
     server.error("POST", "/venues/downloads/doaj", "venues.offline", 409, "off", reason="external_search_off")
     result = run_cli(["venue", "download", "doaj"])

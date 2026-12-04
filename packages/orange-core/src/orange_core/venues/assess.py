@@ -134,6 +134,7 @@ MAX_GAPS = 12
 # judgment-record clipping: events and point records stay small
 RECORD_TEXT_CHARS = 1500
 RECORD_ITEM_CHARS = 400
+RECORD_SOURCE_CHARS = 300
 RECORD_ITEMS = 10
 
 #: Reviewer stances, one per judge (cycled). Different wording per judge reduces shared prompt bias.
@@ -841,7 +842,29 @@ def _models_for(router_fn: RouterFn, role: str) -> list[ModelRef]:
 def _rank_label(system: str, tier: str, edition: str | None) -> str:
     from orange_core.venues.systems import system_label
 
-    return f"{system_label(system, 'en')}: {tier}" + (f" ({edition})" if edition else "")
+    edition = _rank_edition(edition)
+    return f"{system_label(system, 'en')}: {_rank_tier(tier)}" + (f" ({edition})" if edition else "")
+
+
+def _rank_tier(tier: Any) -> str:
+    """An imported tier as it may appear in a prompt or record: one line, at most 40 characters (a custom
+    list's tier is free text from a file the user did not write)."""
+    from orange_core.venues.importers import TIER_CHARS, clean_text
+
+    return clean_text(tier, TIER_CHARS)
+
+
+def _rank_edition(edition: Any) -> str | None:
+    from orange_core.venues.importers import EDITION_CHARS, clean_text
+
+    return clean_text(edition, EDITION_CHARS) or None
+
+
+def _rank_source(source: Any) -> str | None:
+    """An imported list's source label in the record: one line, at most 300 characters."""
+    from orange_core.venues.importers import clean_text
+
+    return clean_text(source, RECORD_SOURCE_CHARS) or None
 
 
 def _tier_note(profile: VenueProfile, ranks: Sequence[Any] = (), systems: Sequence[str] = ()) -> str:
@@ -857,7 +880,7 @@ def _tier_note(profile: VenueProfile, ranks: Sequence[Any] = (), systems: Sequen
         if (rec.system, rec.tier) in seen:
             continue
         seen.add((rec.system, rec.tier))
-        extra.append(f"{_rank_label(rec.system, rec.tier, rec.edition)} [imported list]")
+        extra.append(f"{_rank_label(_rank_tier(rec.system), rec.tier, rec.edition)} [imported list]")
     ranks_text = ", ".join([*own, *extra]) or "none recorded"
     if profile.kind == ProfileKind.TIER:
         note = (
@@ -921,7 +944,13 @@ def _judgment_record(
         for s, rk in profile.systems.items()
     ]
     imported = [
-        VerdictRank(system=r.system, tier=r.tier, edition=r.edition, source=r.source or None, origin="import")
+        VerdictRank(
+            system=_rank_tier(r.system),
+            tier=_rank_tier(r.tier),
+            edition=_rank_edition(r.edition),
+            source=_rank_source(r.source),
+            origin="import",
+        )
         for r in ranks
     ]
     return JudgmentRecord(

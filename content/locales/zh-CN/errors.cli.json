@@ -43,5 +43,6 @@
   "errors.cli.budget.invalid_since": "“{value}”不是日期。请用 YYYY-MM-DD 格式，例如 2026-11-01。",
   "errors.cli.paper.write.no_job": "论文 {id} 还没有写作任务。用 orange paper write {id} 启动一个。",
   "errors.cli.paper.outline.one_action": "--confirm 和 --revise 只能二选一。",
-  "errors.cli.paper.outline.note_required": "--revise 需要附上说明，写明要改什么。"
+  "errors.cli.paper.outline.note_required": "--revise 需要附上说明，写明要改什么。",
+  "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。"
 }

@@ -396,8 +396,9 @@ export interface paths {
         };
         /**
          * List Imports
-         * @description The imported ranking lists: ``{items: [{key, system, label, edition, count, sources, licenses,
-         *     retrieved_at, attribution, attribution_text, unconfirmed, custom}]}``.
+         * @description The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,
+         *     edition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,
+         *     custom}], downloads: {ccf: [host…], doaj: [host…]}}``.
          */
         get: operations["list_imports_api_venues_imports_get"];
         put?: never;
@@ -405,7 +406,9 @@ export interface paths {
          * Import List
          * @description Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into
          *     ``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,
-         *     row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``.
+         *     row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
+         *     CSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;
+         *     errors never echo the file's content.
          */
         post: operations["import_list_api_venues_imports_post"];
         delete?: never;
@@ -467,7 +470,8 @@ export interface paths {
         /**
          * Download Ccf
          * @description Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with
-         *     ISSNs from OpenAlex and dblp keys / CORE ranks from ccf-deadlines. ``{results, report, items}``.
+         *     ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,
+         *     items}``.
          */
         post: operations["download_ccf_api_venues_downloads_ccf_post"];
         delete?: never;
@@ -1976,6 +1980,11 @@ export interface components {
              * @description Edition, e.g. “JCR 2025”
              */
             edition?: string | null;
+            /**
+             * Tier
+             * @description Tier of rows without one (e.g. CSSCI “core” / “extended”)
+             */
+            tier?: string | null;
             /** Source */
             source?: string | null;
             /** License */

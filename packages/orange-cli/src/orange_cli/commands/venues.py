@@ -754,11 +754,14 @@ class DownloadSource(StrEnum):
     doaj = "doaj"
 
 
-#: hosts each download contacts (printed before anything is fetched)
-_DOWNLOAD_HOSTS = {
-    "ccf": ("www.ccf.org.cn", "api.openalex.org", "ccfddl.com"),
-    "doaj": ("doaj.org",),
-}
+def download_hosts(which: str) -> tuple[str, ...]:
+    """The hosts a download may contact (printed before anything is fetched), from the downloaders
+    themselves; the server refuses any other host, redirects included."""
+    from orange_core.venues.ccf import CCF_HOSTS
+    from orange_core.venues.doaj import DOAJ_HOSTS
+
+    return {"ccf": CCF_HOSTS, "doaj": DOAJ_HOSTS}[which]
+
 #: row-level import warnings shown per list (the rest is counted); file-level ones are always shown
 _MAX_ROW_WARNINGS = 15
 
@@ -771,10 +774,20 @@ def _in_workspace(state: AppState, fn: Any) -> Any:
     return state.ws_call(fn)
 
 
-def _warning_lines(state: AppState, warnings: list[Any]) -> None:
+def _warning_lines(state: AppState, warnings: list[Any], seen: set[tuple[Any, ...]] | None = None) -> None:
     """Import warnings: the JCR data-year warning stands out in its own paragraph; row warnings are
-    capped (the count of the rest is shown)."""
-    items = [w for w in warnings if isinstance(w, dict)]
+    capped (the count of the rest is shown). ``seen`` (shared by the results of one import) drops a
+    warning already shown for another list."""
+    items = []
+    for w in warnings:
+        if not isinstance(w, dict):
+            continue
+        key = (w.get("code"), w.get("row"), w.get("message"))
+        if seen is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        items.append(w)
     rows = [w for w in items if w.get("row") is not None]
     for w in items:
         if w.get("row") is not None:
@@ -809,15 +822,23 @@ def venue_import(
     source: Annotated[str | None, typer.Option("--source")] = None,
     license: Annotated[str | None, typer.Option("--license")] = None,
     venue_type: Annotated[ListType | None, typer.Option("--type")] = None,
+    tier: Annotated[str | None, typer.Option("--tier")] = None,
 ) -> None:
     """Import a CSV rank list into ``~/.orange/venues/imports`` (``POST /venues/imports`` with the
-    file's absolute path; the server reads it on this machine)."""
+    file's absolute path; the server reads it on this machine). ``--tier`` fills rows without a tier
+    (a CSSCI / CSCD list without a level column); single-tier lists (SCI, Scopus, EI) need none."""
     state = get_state(ctx)
     path = file.expanduser().resolve()
     if not path.is_file():
         raise CliError("cli.venue.import.no_file", f"{path} is not a file", details={"path": str(path)})
     body: dict[str, Any] = {"path": str(path)}
-    for key, value in (("system", system), ("edition", edition), ("source", source), ("license", license)):
+    for key, value in (
+        ("system", system),
+        ("edition", edition),
+        ("source", source),
+        ("license", license),
+        ("tier", tier),
+    ):
         if value is not None and value.strip():
             body[key] = value.strip()
     if venue_type is not None:
@@ -836,10 +857,13 @@ def venue_import(
             raise CliError("cli.venue.import.need_edition", exc.message, details={"file": path.name}) from exc
         if exc.code == "venues.import_failed" and details.get("hint_system") and system is None:
             raise CliError("cli.venue.import.need_system", exc.message, details={"file": path.name}) from exc
+        if exc.code == "venues.import_failed" and details.get("hint_tier") and tier is None:
+            raise CliError("cli.venue.import.need_tier", exc.message, details={"file": path.name}) from exc
         raise
     results = _results(data)
 
     def show() -> None:
+        seen: set[tuple[Any, ...]] = set()
         for result in results:
             state.text(
                 msg(
@@ -855,7 +879,7 @@ def venue_import(
                 state.text(
                     "  " + msg("cli.venue.import.skipped", count=int(result["skipped"])), style="yellow"
                 )
-            _warning_lines(state, result.get("warnings") or [])
+            _warning_lines(state, result.get("warnings") or [], seen)
         state.text(msg("cli.venue.import.licence_note"), style="dim")
 
     state.result({"results": results, "items": _lists(data)}, show)
@@ -893,8 +917,19 @@ def _render_lists(state: AppState, lists: list[dict[str, Any]]) -> None:
             render.cell("; ".join(str(x) for x in licences)),
         )
     state.print(table)
-    for line in _attribution_lines(lists):
+    for line in _list_attribution_lines(lists):
         state.text(line, style="dim")
+
+
+def _list_attribution_lines(lists: list[dict[str, Any]]) -> list[str]:
+    """Every attribution the lists need (a CCF list mixes the official PDF, OpenAlex and ccf-deadlines
+    data), once each, in the server's order."""
+    keys: list[str] = []
+    for item in lists:
+        for key in item.get("attributions") or []:
+            if isinstance(key, str) and key and key not in keys:
+                keys.append(key)
+    return [label(f"venues.attribution.{k}", k) for k in keys]
 
 
 @data_app.callback(invoke_without_command=True)
@@ -1019,7 +1054,7 @@ def venue_download(ctx: typer.Context, source: Annotated[DownloadSource, typer.A
     project is sent. A project whose literature access is off refuses (``venues.offline``)."""
     state = get_state(ctx)
     which = source.value
-    state.note(msg("cli.venue.download.hosts", hosts=", ".join(_DOWNLOAD_HOSTS[which])))
+    state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts(which))))
     client = state.client()
     data = _in_workspace(
         state, lambda ws: client.download_venue_list(which, workspace=ws, locale=state.locale)
@@ -1029,6 +1064,7 @@ def venue_download(ctx: typer.Context, source: Annotated[DownloadSource, typer.A
     attributions = _download_attributions(which, results, report)
 
     def show() -> None:
+        seen: set[tuple[Any, ...]] = set()
         for result in results:
             state.text(
                 msg(
@@ -1039,7 +1075,7 @@ def venue_download(ctx: typer.Context, source: Annotated[DownloadSource, typer.A
                 ),
                 style="green",
             )
-            _warning_lines(state, result.get("warnings") or [])
+            _warning_lines(state, result.get("warnings") or [], seen)
         if report is not None:
             state.text(_report_line(report))
         for line in attributions:

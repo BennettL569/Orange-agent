@@ -197,8 +197,9 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     const { user, backend } = renderApp(wsPath('/settings'));
     const section = await screen.findByRole('region', { name: 'Ranking lists' });
     const downloads = within(section).getByTestId('rank-downloads');
-    expect(within(downloads).getByText(/www\.ccf\.org\.cn \(official list\), api\.openalex\.org and ccfddl\.com/)).toBeTruthy();
-    expect(within(downloads).getByText(/Contacts doaj\.org/)).toBeTruthy();
+    // the hosts come from the server (GET /venues/imports → downloads), the S3 redirect target included
+    expect(await within(downloads).findByText(/Contacts www\.ccf\.org\.cn, api\.openalex\.org, ccfddl\.com \(the official list/)).toBeTruthy();
+    expect(within(downloads).getByText(/Contacts doaj\.org, doaj-live-journal-csv\.s3\.amazonaws\.com \(about 25 MB\)/)).toBeTruthy();
     expect(requestsTo(backend, 'POST', /^\/venues\/downloads\//)).toHaveLength(0);
 
     await user.click(within(downloads).getByRole('button', { name: 'Download the CCF list' }));
@@ -207,7 +208,12 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     expect(within(result).getByTestId('ccf-report').textContent).toBe(
       'Official CCF list: used. Official entries: 3; matched with open data: 2; tier differences: 0; unconfirmed: 1.',
     );
-    expect(within(result).getByText(/official CCF list \(ccf\.org\.cn\), downloaded by you/)).toBeTruthy();
+    // every attribution of the mixed-source list, in the result and in the table
+    expect(within(result).getAllByTestId('ranking-attribution').map((x) => x.textContent)).toEqual([
+      'Data: official CCF list (ccf.org.cn), downloaded by you; not redistributed',
+      'Data: ccf-deadlines (ccfddl.com), MIT licence',
+    ]);
+    await waitFor(() => expect(within(within(section).getByTestId('rank-lists')).getAllByTestId('rank-list-attribution')).toHaveLength(2));
     expect(requestsTo(backend, 'POST', /^\/venues\/downloads\/ccf$/)[0]?.body).toEqual({ workspace: backend.state.workspaces[0]!.id });
     await waitFor(() => expect(within(section).getByText('1 entry not confirmed by the official list')).toBeTruthy());
 
@@ -215,6 +221,71 @@ describe('venue data (evaluation basis, flags, ranking lists)', () => {
     backend.failNext('POST', /^\/venues\/downloads\/doaj$/, 409, 'venues.offline', 'offline');
     await user.click(within(downloads).getByRole('button', { name: 'Download the DOAJ list' }));
     expect((await within(downloads).findByRole('alert')).textContent).toMatch(/Downloads are off/);
+  });
+
+  it('keeps a basis system whose list was removed untickable only one way', async () => {
+    const backend = createMockBackend();
+    backend.state.config.venues!.systems = ['ccf', 'cas', 'abdc'];
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Target venues' });
+    const row = await within(section).findByTestId('basis-abdc');
+    const box = within(row).getByRole('checkbox') as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(false);
+    expect(within(row).getByText('no list').getAttribute('title')).toMatch(/last imported list of this system was removed/);
+    // adding another system resends the stale id, and the server accepts it
+    await user.click(within(section).getByRole('checkbox', { name: /JCR quartile/ }));
+    await waitFor(() => expect(backend.state.config.venues?.systems).toEqual(['ccf', 'cas2025', 'abdc', 'jcr']));
+    await user.click(box);
+    await waitFor(() => expect(requestsTo(backend, 'PATCH', /\/config$/).at(-1)?.body).toEqual({ venues: { systems: ['ccf', 'cas2025', 'jcr'] } }));
+    await waitFor(() => expect(within(section).queryByTestId('basis-abdc')).toBeNull());
+  });
+
+  it('asks for the tier of a two-level list without a tier column', async () => {
+    const backend = createMockBackend();
+    backend.state.venues.available_systems!.push({ id: 'cssci', label: 'CSSCI', kind: 'ranked', tiers: ['core', 'extended'], data: 'user_import', imported: 0, custom: false });
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const form = within(section).getByTestId('rank-import');
+    const csv = '期刊名称,ISSN\n管理世界,1002-5502\n';
+    await user.upload(within(form).getByLabelText('CSV file'), new File([csv], 'cssci.csv', { type: 'text/csv' }));
+    await user.selectOptions(within(form).getByLabelText('System'), 'cssci');
+    await user.type(within(form).getByLabelText('Edition'), '2025');
+    await user.click(within(form).getByRole('button', { name: 'Import' }));
+    expect((await within(form).findByRole('alert')).textContent).toMatch(/no tier column/);
+    await user.type(within(form).getByLabelText('Tier'), 'core');
+    await user.click(within(form).getByRole('button', { name: 'Import' }));
+    await within(form).findByTestId('ranking-result');
+    expect(requestsTo(backend, 'POST', /^\/venues\/imports$/).at(-1)?.body).toMatchObject({ system: 'cssci', edition: '2025', tier: 'core' });
+  });
+
+  it('shows a warning repeated by several written lists once', async () => {
+    const backend = createMockBackend();
+    const encoding = { code: 'encoding_fallback', row: null, message: 'Read as GB18030.' };
+    const jcrNote = { code: 'jcr_year_warning', row: null, message: 'JCR editions are often labelled by data year.' };
+    const original = backend.fetch;
+    // an import that wrote two lists, each carrying the file's warnings
+    backend.fetch = (async (input, init) => {
+      const res = await original(input, init);
+      if (init?.method === 'POST' && /\/venues\/imports(\?|$)/.test(String(input))) {
+        const body = (await res.json()) as Record<string, unknown>;
+        body.results = [
+          { system: 'jcr', edition: 'JCR 2025', count: 1, total: 1, replaced: 0, skipped: 0, warnings: [encoding, jcrNote] },
+          { system: 'sjr', edition: 'SJR 2024', count: 1, total: 1, replaced: 0, skipped: 0, warnings: [encoding, jcrNote] },
+        ];
+        return new Response(JSON.stringify(body), { status: 201, headers: { 'Content-Type': 'application/json' } });
+      }
+      return res;
+    }) as typeof backend.fetch;
+    const { user } = renderApp(wsPath('/settings'), { backend });
+    const section = await screen.findByRole('region', { name: 'Ranking lists' });
+    const form = within(section).getByTestId('rank-import');
+    const csv = 'name,system,tier,edition\nA,jcr,Q1,JCR 2025\nB,sjr,Q2,SJR 2024\n';
+    await user.upload(within(form).getByLabelText('CSV file'), new File([csv], 'mixed.csv', { type: 'text/csv' }));
+    await user.click(within(form).getByRole('button', { name: 'Import' }));
+    const result = await within(form).findByTestId('ranking-result');
+    expect(within(result).getAllByRole('note')).toHaveLength(1);
+    expect(within(result).getByText('Notes on the file (1)')).toBeTruthy();
   });
 });
 

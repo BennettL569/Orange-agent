@@ -1,6 +1,7 @@
 """The official CCF list downloader (orange_core.venues.ccf). The real PDF is never bundled: the parser is
-tested on synthetic positioned text that mimics its layout; ``ORANGE_CCF_PDF=<path>`` additionally
-parses a local copy of the official file."""
+tested on synthetic positioned text that mimics its layout and on a small recorded excerpt of the real
+file's text runs (``fixtures/ccf7-excerpt.json``: the title page and the first rows of two tables);
+``ORANGE_CCF_PDF=<path>`` additionally parses a local copy of the official file and checks its totals."""
 
 from __future__ import annotations
 
@@ -21,10 +22,13 @@ from orange_core.venues.ccf import (
     check_entries,
     dblp_key,
     download_ccf,
+    find_official_pdf,
     find_official_pdf_link,
+    official_edition,
     parse_ccf_official_chunks,
     reconcile,
     report_path,
+    title_year,
 )
 from orange_core.venues.errors import VenueImportError
 from orange_core.venues.importers import (
@@ -359,14 +363,22 @@ async def test_download_ccf_fails_when_nothing_is_available(orange_home, fake_pd
     not os.environ.get("ORANGE_CCF_PDF"), reason="set ORANGE_CCF_PDF to a local copy of the list"
 )
 def test_parse_the_official_pdf():
-    from orange_core.venues.ccf import CCF7_PDF_SHA256, parse_ccf_official_pdf
+    """The pinned file (SHA-256 271b630b…) parses to journals 37/113/145 and conferences 58/132/196
+    (681 entries), as docs/dev/VENUES.md §4 states; every section is numbered 1..n without a gap."""
+    from orange_core.venues.ccf import CCF7_PDF_SHA256, _chunks_from_pdf, parse_ccf_official_pdf
 
     data = Path(os.environ["ORANGE_CCF_PDF"]).read_bytes()
     entries = parse_ccf_official_pdf(data)
     by = {(e.kind, e.abbr): e for e in entries}
     assert by[("conference", "ICLR")].tier == "A"
     assert by[("conference", "IJCAI")].tier == "B"
+    sections: dict[tuple[str, str, str], list[int]] = {}
+    for e in entries:
+        sections.setdefault((e.field, e.kind, e.tier), []).append(e.number)
+    assert all(sorted(n) == list(range(1, len(n) + 1)) for n in sections.values())
     if __import__("hashlib").sha256(data).hexdigest() == CCF7_PDF_SHA256:
+        assert title_year(_chunks_from_pdf(data)) == 2026
+        assert len(sections) == 60 and len(entries) == 681
         counts = check_entries(entries)
         assert counts == {
             "journal-A": 37,
@@ -376,3 +388,113 @@ def test_parse_the_official_pdf():
             "conference-B": 132,
             "conference-C": 196,
         }
+
+
+# ----------------------------------------------------------------------------- recorded excerpt
+
+EXCERPT = Path(__file__).resolve().parent / "fixtures" / "ccf7-excerpt.json"
+
+
+def test_recorded_excerpt_of_the_official_pdf_parses_exactly():
+    data = json.loads(EXCERPT.read_text(encoding="utf-8"))
+    chunks = [Chunk(page=p, x=x, y=y, size=size, text=text) for p, x, y, size, text in data["chunks"]]
+    entries = parse_ccf_official_chunks(chunks)
+    assert [e.model_dump() for e in entries] == data["expected"]
+    assert title_year(chunks) == 2026
+    rows = [(e.kind, e.tier, e.number, e.abbr, e.dblp) for e in entries]
+    assert rows[:4] == [
+        ("journal", "A", 1, "TOCS", "journals/tocs"),
+        ("journal", "A", 2, "TOS", "journals/tos"),
+        ("journal", "A", 3, "TCAD", "journals/tcad"),
+        ("journal", "A", 4, "TC", "journals/tc"),
+    ]
+    assert [r[3] for r in rows[4:]] == ["PPoPP", "FAST", "DAC", "HPCA", "MICRO", "SC"]
+    by = {e.abbr: e for e in entries}
+    # names wrapped over two lines are joined; publishers stay out of the name
+    assert by["TCAD"].name == "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+    assert by["PPoPP"].name == "ACM SIGPLAN Symposium on Principles & Practice of Parallel Programming"
+    assert by["MICRO"].publisher == "IEEE/ACM" and by["PPoPP"].dblp == "conf/ppopp"
+    assert {e.field for e in entries} == {"计算机体系结构/并行与分布计算/存储系统"}
+
+
+# ----------------------------------------------------------------------------- edition, hosts
+
+
+def test_official_edition_label():
+    assert official_edition(7, 2026) == "7th-2026"
+    assert official_edition(7, None) == "7th-2026"
+    assert official_edition(None, 2026) == "7th-2026"
+    assert official_edition(8, 2027) == "8th-2027"
+    assert official_edition(8, None) == "8th"
+    assert official_edition(None, 2028) == "2028"
+    assert official_edition(None, None, pinned_file=True) == "7th-2026"
+    with pytest.raises(VenueImportError):
+        official_edition(None, None)
+    page = (
+        '<a href="/ccf/contentcore/resource/download?ID=7" title="第七版中国计算机学会推荐国际学术会议和期刊目录（正式版）">7</a>'
+        '<a href="/ccf/contentcore/resource/download?ID=8" title="第八版中国计算机学会推荐国际学术会议和期刊目录（正式版）">8</a>'
+    )
+    url, text = find_official_pdf(page) or ("", "")
+    assert url.endswith("ID=8") and "第八版" in text
+
+
+async def test_a_new_edition_is_stored_under_its_own_label(orange_home, fake_pdf):
+    page = '<a href="/ccf/contentcore/resource/download?ID=EIGHT" title="第八版中国计算机学会推荐国际学术会议和期刊目录（正式版）">8</a>'
+    pdf_url = "https://www.ccf.org.cn/ccf/contentcore/resource/download?ID=EIGHT"
+    with respx.mock() as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text=page))
+        mock.get(pdf_url).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0)
+    assert outcome.report.edition == "8th"
+    official = next(r for r in outcome.results if r.system == "ccf" and r.edition == "8th")
+    assert "ccf_new_edition" in {w.code for w in official.warnings}
+    assert all(r.edition == "8th" for r in read_records(Path(official.path)) if (r.extra or {}).get("official"))
+    assert report_path(edition="8th").is_file() and not report_path().exists()
+    # the 7th edition label is never used for the new list's official entries
+    assert [r.edition for r in lookup_rank("PACT", systems=["ccf"])] == ["8th"]
+
+
+async def test_a_redirect_to_an_unnamed_host_is_refused(orange_home, fake_pdf):
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html>moved</html>"))
+        mock.get(CCF7_PDF_URL).mock(
+            return_value=httpx.Response(302, headers={"Location": "https://files.example.net/ccf.pdf"})
+        )
+        elsewhere = mock.get("https://files.example.net/ccf.pdf").mock(
+            return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic")
+        )
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0)
+    assert not elsewhere.called
+    assert not outcome.report.official and "files.example.net" in (outcome.report.official_error or "")
+    ccf_result = next(r for r in outcome.results if r.system == "ccf")
+    assert "ccf_official_unavailable" in {w.code for w in ccf_result.warnings}
+
+
+async def test_the_contact_email_goes_to_openalex_only(orange_home, fake_pdf):
+    with respx.mock() as mock:
+        landing = mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        pdf = mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            await download_ccf(client, delay_s=0, mailto="someone@example.org")
+        calls = {str(c.request.url).split("?")[0]: c.request.headers["User-Agent"] for c in mock.calls}
+    assert "someone@example.org" not in landing.calls.last.request.headers["User-Agent"]
+    assert "someone@example.org" not in pdf.calls.last.request.headers["User-Agent"]
+    assert "someone@example.org" not in calls[CCFDDL_ALLCONF_URL]
+    assert "someone@example.org" in calls[f"{OPENALEX_BASE}/source-lists"]
+
+
+async def test_openalex_can_be_left_out(orange_home, fake_pdf):
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(CCF_LANDING_URL).mock(return_value=httpx.Response(200, text="<html></html>"))
+        mock.get(CCF7_PDF_URL).mock(return_value=httpx.Response(200, content=b"%PDF-1.4 synthetic"))
+        _mock_open_sources(mock)
+        async with httpx.AsyncClient() as client:
+            outcome = await download_ccf(client, delay_s=0, openalex=False)
+        hosts = {c.request.url.host for c in mock.calls}
+    assert "api.openalex.org" not in hosts and "api.openalex.org" not in outcome.report.hosts
+    assert outcome.report.official

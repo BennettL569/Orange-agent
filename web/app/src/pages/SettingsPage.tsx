@@ -437,20 +437,27 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
         <p className="muted mb-2 text-xs">{t('web.settings.basis.intro')}</p>
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
           {systems.map((s) => (
-            <label key={s.id} className="inline-flex items-center gap-2">
+            <label key={s.id} className="inline-flex items-center gap-2" data-testid={`basis-${s.id}`}>
               <input
                 type="checkbox"
                 checked={basis.includes(s.id)}
-                disabled={patch.isPending}
+                // a system whose list was removed can only be taken out of the basis
+                disabled={patch.isPending || (!!s.missing && !basis.includes(s.id))}
                 onChange={(e) => toggleSystem(s.id, e.target.checked)}
               />
               <span>{s.label}</span>
-              {(s.custom || (s.imported ?? 0) > 0) && (
-                <span className="muted text-xs">
-                  {[s.custom && t('web.settings.basis.custom'), (s.imported ?? 0) > 0 && t('web.settings.basis.imported', { count: s.imported })]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
+              {s.missing ? (
+                <Badge tone="warning" title={t('web.settings.basis.missing_title')}>
+                  {t('web.settings.basis.missing')}
+                </Badge>
+              ) : (
+                (s.custom || (s.imported ?? 0) > 0) && (
+                  <span className="muted text-xs">
+                    {[s.custom && t('web.settings.basis.custom'), (s.imported ?? 0) > 0 && t('web.settings.basis.imported', { count: s.imported })]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )
               )}
             </label>
           ))}
@@ -510,10 +517,29 @@ function RankResults({
 }) {
   const { t } = useT();
   const listLabel = (system: string) => response.items.find((i) => i.system === system)?.label ?? system;
-  const warnings = response.results.flatMap((r) => r.warnings);
+  // one warning per finding, even when an import wrote several lists
+  const seen = new Set<string>();
+  const warnings = response.results
+    .flatMap((r) => r.warnings)
+    .filter((w) => {
+      const key = `${w.code}\u0000${w.row ?? ''}\u0000${w.message}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   const jcr = warnings.filter((w) => w.code === 'jcr_year_warning');
   const others = warnings.filter((w) => w.code !== 'jcr_year_warning');
   const report = 'report' in response ? response.report : undefined;
+  // every attribution the written lists need (a CCF list mixes the official PDF and ccf-deadlines), once
+  const written = response.items.filter((i) => response.results.some((r) => r.system === i.system && r.edition === i.edition));
+  const attributions = [
+    ...new Set(
+      [
+        'attribution_text' in response ? response.attribution_text : null,
+        ...written.flatMap((i) => i.attribution_texts ?? []),
+      ].filter((x): x is string => !!x),
+    ),
+  ];
   return (
     <div className="mt-3 text-sm" data-testid="ranking-result">
       {response.results.map((r) => (
@@ -533,8 +559,8 @@ function RankResults({
           })}
         </p>
       )}
-      {jcr.map((w) => (
-        <p key={w.code} role="note" className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
+      {jcr.map((w, i) => (
+        <p key={`${w.code}-${i}`} role="note" className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>
           {w.message}
         </p>
       ))}
@@ -551,7 +577,11 @@ function RankResults({
           </ul>
         </details>
       )}
-      {'attribution_text' in response && response.attribution_text && <p className="muted mt-1 text-xs">{response.attribution_text}</p>}
+      {attributions.map((text, i) => (
+        <p key={i} className="muted mt-1 text-xs" data-testid="ranking-attribution">
+          {text}
+        </p>
+      ))}
     </div>
   );
 }
@@ -587,7 +617,7 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
         <Loading />
       ) : lists.isError ? (
         <ErrorState error={lists.error} onRetry={() => void lists.refetch()} />
-      ) : lists.data.length === 0 ? (
+      ) : lists.data.items.length === 0 ? (
         <EmptyState>{t('web.settings.ranking.empty')}</EmptyState>
       ) : (
         <div className="overflow-x-auto">
@@ -605,7 +635,7 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
               </tr>
             </thead>
             <tbody>
-              {lists.data.map((l) => (
+              {lists.data.items.map((l) => (
                 <tr key={l.key} data-testid={`rank-list-${l.key}`}>
                   <th scope="row" className="font-medium">
                     {l.label}
@@ -621,7 +651,13 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
                   <td className="whitespace-nowrap">{l.retrieved_at ? formatDate(l.retrieved_at, { year: 'numeric', month: 'short', day: 'numeric' }) : '—'}</td>
                   <td className="text-xs">
                     {l.licenses.length > 0 ? l.licenses.join(', ') : '—'}
-                    {l.attribution_text && <span className="muted block">{l.attribution_text}</span>}
+                    {(l.attribution_texts ?? []).map((text, i) =>
+                      text ? (
+                        <span key={i} className="muted block" data-testid="rank-list-attribution">
+                          {text}
+                        </span>
+                      ) : null,
+                    )}
                   </td>
                   <td className="text-right">
                     <button
@@ -641,7 +677,7 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
         </div>
       )}
       <RankImportForm ws={ws} />
-      <RankDownloads ws={ws} />
+      <RankDownloads ws={ws} hosts={lists.data?.downloads} />
       <Dialog
         open={confirm !== null}
         onClose={() => setConfirm(null)}
@@ -672,11 +708,13 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
   const fileId = useId();
   const systemId = useId();
   const editionId = useId();
+  const tierId = useId();
   const licenseId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [system, setSystem] = useState('');
   const [edition, setEdition] = useState('');
+  const [tier, setTier] = useState('');
   const [license, setLicense] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const systems = venues.data?.available_systems ?? [];
@@ -685,6 +723,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
     if (isApiError(err) && err.code === 'venues.import_failed') {
       if (err.details.hint === 'edition') return t('web.settings.ranking.import.need_edition');
       if (err.details.hint_system) return t('web.settings.ranking.import.need_system');
+      if (err.details.hint_tier) return t('web.settings.ranking.import.need_tier');
     }
     return errorText(err);
   };
@@ -710,6 +749,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
         filename: file.name,
         system: system || undefined,
         edition: edition.trim() || undefined,
+        tier: tier.trim() || undefined,
         license: license.trim() || undefined,
       },
       {
@@ -749,6 +789,9 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
         <Field label={t('web.settings.ranking.import.edition')} hint={t('web.settings.ranking.import.edition_hint')} htmlFor={editionId}>
           <input id={editionId} className="input w-40" value={edition} onChange={(e) => setEdition(e.target.value)} />
         </Field>
+        <Field label={t('web.settings.ranking.import.tier')} hint={t('web.settings.ranking.import.tier_hint')} htmlFor={tierId}>
+          <input id={tierId} className="input w-32" value={tier} onChange={(e) => setTier(e.target.value)} />
+        </Field>
         <Field label={t('web.settings.ranking.import.license')} htmlFor={licenseId}>
           <input id={licenseId} className="input w-40" value={license} onChange={(e) => setLicense(e.target.value)} />
         </Field>
@@ -769,8 +812,11 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
   );
 }
 
-/** Explicit downloads of the open lists (never automatic); each button names the hosts it contacts. */
-function RankDownloads({ ws }: { ws: WorkspaceId }) {
+/**
+ * Explicit downloads of the open lists (never automatic); each button names the hosts it contacts, as the
+ * server lists them (`GET /venues/imports` → `downloads`). Until they are known, nothing can be started.
+ */
+function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<'ccf' | 'doaj', string[]>> }) {
   const { t } = useT();
   const download = useDownloadRankList(ws);
   const errorText = useErrorText();
@@ -783,14 +829,17 @@ function RankDownloads({ ws }: { ws: WorkspaceId }) {
     <div className="mt-5" data-testid="rank-downloads">
       <h3 className="mb-2 text-sm font-semibold">{t('web.settings.ranking.download.title')}</h3>
       <div className="grid gap-3 sm:grid-cols-2">
-        {sources.map((s) => (
-          <div key={s.id}>
-            <button type="button" className="btn" disabled={download.isPending} onClick={() => download.mutate(s.id)}>
-              {running === s.id ? t('web.settings.ranking.download.running') : t(s.button)}
-            </button>
-            <p className="muted mt-1 text-xs">{t(s.hosts)}</p>
-          </div>
-        ))}
+        {sources.map((s) => {
+          const named = hosts?.[s.id] ?? [];
+          return (
+            <div key={s.id}>
+              <button type="button" className="btn" disabled={download.isPending || named.length === 0} onClick={() => download.mutate(s.id)}>
+                {running === s.id ? t('web.settings.ranking.download.running') : t(s.button)}
+              </button>
+              {named.length > 0 && <p className="muted mt-1 text-xs">{t(s.hosts, { hosts: named.join(', ') })}</p>}
+            </div>
+          );
+        })}
       </div>
       {download.isError && (
         <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">

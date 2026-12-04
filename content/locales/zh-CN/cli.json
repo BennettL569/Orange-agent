@@ -950,5 +950,6 @@
   "cli.paper.review_external.remote_used": "按照你的确认，这一次使用了远程模型。",
   "cli.job.kind.review": "投稿前自查",
   "cli.budget.stage.review": "投稿前自查",
-  "cli.budget.stage.review_external": "审稿辅助（别人的稿件）"
+  "cli.budget.stage.review_external": "审稿辅助（别人的稿件）",
+  "cli.opt.venue.import.tier": "没有等级的行使用的等级，如 CSSCI / CSCD 名单的 core（来源/核心）或 extended（扩展）。只有一个等级的名单（SCI、Scopus、EI、北大核心）无需填写。"
 }

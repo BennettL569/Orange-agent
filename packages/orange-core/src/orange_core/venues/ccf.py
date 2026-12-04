@@ -6,7 +6,9 @@ button, or ``orange init --download-ccf``) :func:`download_ccf` fetches:
 1. the official PDF from www.ccf.org.cn — the link is read from the "By category" page
    (:data:`CCF_LANDING_URL`); if the page has no recognisable link the pinned URL
    (:data:`CCF7_PDF_URL`) is used. The PDF is checked against the pinned SHA-256: a different file is a
-   warning (``ccf_pdf_changed``; CCF may publish errata), not an error;
+   warning (``ccf_pdf_changed``; CCF may publish errata), not an error. The edition stored with the
+   records comes from the file itself (:func:`official_edition`: 第N版 of the link text, the year on the
+   title page), so a newer edition is never stored under the 7th edition's label;
 2. the open sources the plain downloader uses (:func:`orange_core.venues.importers.collect_ccf_open_records`):
    CCF journal lists from OpenAlex (CC0, with ISSNs) and conferences + CORE ranks from ccf-deadlines (MIT,
    with dblp keys);
@@ -18,6 +20,10 @@ non-official CCF records without an official match are kept but marked ``extra.u
 official step fails (network, unexpected file, parse sanity check), the open sources are written as
 before with the warning ``ccf_official_unavailable``.
 
+Only the hosts in :data:`CCF_HOSTS` are contacted (redirects to other hosts are refused,
+:mod:`orange_core.venues.fetch`); the PDF is parsed and the records written in a worker thread, off the
+server's event loop.
+
 The PDF parser (:func:`parse_ccf_official_pdf`) reads text positions with pypdf: the table header row
 gives the column centres; rows are anchored by their number; wrapped names, publishers ("IEEE/" +
 "ACM"), abbreviations ("SIG-" + "METRICS") and URLs are joined; pages without a header continue the
@@ -27,6 +33,7 @@ changed instead of writing a wrong list.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import itertools
@@ -73,7 +80,9 @@ __all__ = [
     "CcfReport",
     "dblp_key",
     "download_ccf",
+    "find_official_pdf",
     "find_official_pdf_link",
+    "official_edition",
     "parse_ccf_official_chunks",
     "parse_ccf_official_pdf",
     "reconcile",
@@ -90,6 +99,8 @@ CCF7_PDF_URL = (
 )
 CCF7_PDF_SHA256 = "271b630b576bf8a4f802e767f5694caded93680e22b3a19bef7902591c45c1d3"
 CCF7_PDF_BYTES = 346777
+CCF7_EDITION_NUMBER = 7
+CCF7_YEAR = 2026
 CCF_OFFICIAL_LICENSE = (
     "China Computer Federation (CCF); official list, downloaded by the user, not redistributed"
 )
@@ -97,7 +108,9 @@ CCF_HOSTS = ("www.ccf.org.cn", "api.openalex.org", "ccfddl.com")
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 _LINK_TITLE_RE = re.compile(r"推荐国际学术会议和期刊目录")
-_EXPECTED_MIN = {  # sanity floor per (kind, tier); the 7th edition has 37/103/140 journals, 56/129/190 conferences
+# sanity floor per (kind, tier); the pinned 7th-edition PDF parses to journals A/B/C 37/113/145 and
+# conferences 58/132/196 (681 entries; every one of the 60 sections is numbered 1..n without a gap)
+_EXPECTED_MIN = {
     ("journal", "A"): 20,
     ("journal", "B"): 50,
     ("journal", "C"): 70,
@@ -133,28 +146,75 @@ class _Links(HTMLParser):
             self._href = None
 
 
-def find_official_pdf_link(html: str, base_url: str = CCF_LANDING_URL) -> str | None:
-    """The absolute URL of the official list on the CCF "By category" page: an ``<a>`` whose title or
-    text names the recommended list and whose target is on ccf.org.cn. Prefers the 正式版 (final)
-    edition and the newest 第N版. ``None`` when there is no such link."""
+def find_official_pdf(html: str, base_url: str = CCF_LANDING_URL) -> tuple[str, str] | None:
+    """``(url, link text)`` of the official list on the CCF "By category" page: an ``<a>`` whose title
+    or text names the recommended list and whose target is on www.ccf.org.cn (the host the download
+    names). Prefers the 正式版 (final) edition and the newest 第N版. ``None`` when there is no such link."""
     parser = _Links()
     try:
         parser.feed(html)
     except Exception:
         return None
-    candidates: list[tuple[int, int, str]] = []
+    candidates: list[tuple[int, int, str, str]] = []
     for href, text in parser.links:
         if not href or not _LINK_TITLE_RE.search(text):
             continue
         url = urljoin(base_url, href)
         host = (urlparse(url).hostname or "").lower()
-        if urlparse(url).scheme != "https" or not (host == "ccf.org.cn" or host.endswith(".ccf.org.cn")):
+        if urlparse(url).scheme != "https" or host != _CCF_SITE:
             continue
         edition = _edition_number(text)
-        candidates.append((1 if "正式版" in text else 0, edition, url))
+        candidates.append((1 if "正式版" in text else 0, edition, url, text))
     if not candidates:
         return None
-    return max(candidates)[2]
+    best = max(candidates, key=lambda c: (c[0], c[1]))
+    return best[2], best[3]
+
+
+def find_official_pdf_link(html: str, base_url: str = CCF_LANDING_URL) -> str | None:
+    """The URL part of :func:`find_official_pdf`."""
+    found = find_official_pdf(html, base_url)
+    return found[0] if found else None
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def official_edition(number: int | None, year: int | None, *, pinned_file: bool = False) -> str:
+    """The edition label of a downloaded official list: ``7th-2026`` (:data:`CCF_EDITION`) for the
+    pinned file or the 7th edition of 2026; ``<N>th-<year>`` / ``<N>th`` for another 第N版; ``<year>``
+    when only the title-page year is known. Raises :class:`VenueImportError` when neither the link nor
+    the file says which edition it is (the list is then not stored under a guessed label)."""
+    if pinned_file:
+        return CCF_EDITION
+    if number and year:
+        if number == CCF7_EDITION_NUMBER and year == CCF7_YEAR:
+            return CCF_EDITION
+        return f"{_ordinal(number)}-{year}"
+    if number:
+        return CCF_EDITION if number == CCF7_EDITION_NUMBER else _ordinal(number)
+    if year:
+        return CCF_EDITION if year == CCF7_YEAR else str(year)
+    raise VenueImportError(
+        "the edition of the CCF list cannot be determined (no 第N版 in the link, no year on the title page)",
+        details={"reason": "unknown_edition"},
+    )
+
+
+_CCF_SITE = "www.ccf.org.cn"
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}(?=\s*年)")
+
+
+def title_year(chunks: Sequence[Chunk]) -> int | None:
+    """The year printed on the title page (``（2026年）``), or ``None``."""
+    pages = sorted({c.page for c in chunks})
+    if not pages:
+        return None
+    text = "".join(c.text for c in chunks if c.page == pages[0])
+    m = _YEAR_RE.search(text)
+    return int(m.group(0)) if m else None
 
 
 _CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -528,10 +588,19 @@ def check_entries(entries: Sequence[CcfEntry]) -> dict[str, int]:
 
 def parse_ccf_official_pdf(data: bytes, *, check: bool = True) -> list[CcfEntry]:
     """Entries of the official CCF list PDF. ``check`` applies :func:`check_entries`."""
+    return _parse_pdf(data, check=check)[0]
+
+
+def _parse_pdf(data: bytes, *, check: bool = True) -> tuple[list[CcfEntry], int | None]:
+    """``(entries, title-page year)`` of the official PDF (CPU work: run it in a thread)."""
     try:
         chunks = _chunks_from_pdf(data)
     except Exception as exc:
         raise VenueImportError(f"the CCF list PDF cannot be read: {exc}") from exc
+    return _entries_checked(chunks, check), title_year(chunks)
+
+
+def _entries_checked(chunks: Sequence[Chunk], check: bool) -> list[CcfEntry]:
     entries = parse_ccf_official_chunks(chunks)
     if check:
         check_entries(entries)
@@ -682,41 +751,50 @@ class CcfDownload(BaseModel):
     report: CcfReport
 
 
-async def _get_bytes(client: httpx.AsyncClient, url: str, limit: int) -> bytes:
-    try:
-        async with client.stream("GET", url) as response:
-            if response.status_code >= 400:
-                raise VenueImportError(f"{url} returned HTTP {response.status_code}", details={"url": url})
-            buf = bytearray()
-            async for part in response.aiter_bytes():
-                buf.extend(part)
-                if len(buf) > limit:
-                    raise VenueImportError(f"{url} is larger than {limit} bytes", details={"url": url})
-            return bytes(buf)
-    except httpx.HTTPError as exc:
-        raise VenueImportError(f"request to {url} failed: {exc}", details={"url": url}) from exc
+def _host(url: str | None) -> str | None:
+    if not url:
+        return None
+    return (urlparse(url).hostname or "").lower() or None
+
+
+async def _get_bytes(client: httpx.AsyncClient, url: str, limit: int, hosts: Sequence[str]) -> bytes:
+    from orange_core.venues.fetch import fetch
+
+    response = await fetch(client, url, hosts=hosts, limit=limit)
+    if response.status >= 400:
+        raise VenueImportError(f"{url} returned HTTP {response.status}", details={"url": url})
+    return response.content
 
 
 async def _official(
     client: httpx.AsyncClient, landing_url: str | None, pdf_url: str | None, report: CcfReport
-) -> list[CcfEntry]:
+) -> tuple[list[CcfEntry], str]:
+    """Entries of the official PDF and the edition they belong to (:func:`official_edition`)."""
+    hosts = tuple(h for h in {_CCF_SITE, _host(landing_url), _host(pdf_url)} if h)
     url = pdf_url
+    link_text = ""
     if url is None and landing_url:
         try:
-            html = (await _get_bytes(client, landing_url, MAX_PAGE_BYTES)).decode("utf-8", "replace")
-            url = find_official_pdf_link(html, landing_url)
+            html = (await _get_bytes(client, landing_url, MAX_PAGE_BYTES, hosts)).decode("utf-8", "replace")
+            found = find_official_pdf(html, landing_url)
+            if found is not None:
+                url, link_text = found
             report.link_from_page = url is not None
         except VenueImportError as exc:
             log.info("CCF landing page unavailable (%s); using the pinned PDF URL", exc.message)
+    pinned_url = url is None
     url = url or CCF7_PDF_URL
-    data = await _get_bytes(client, url, MAX_PDF_BYTES)
+    data = await _get_bytes(client, url, MAX_PDF_BYTES, hosts)
     if not data.startswith(b"%PDF"):
         raise VenueImportError("the CCF download is not a PDF file", details={"url": url})
     report.pdf_url = url
     report.pdf_bytes = len(data)
     report.pdf_sha256 = hashlib.sha256(data).hexdigest()
     report.checksum_matches_pinned = report.pdf_sha256 == CCF7_PDF_SHA256
-    return parse_ccf_official_pdf(data)
+    entries, year = await asyncio.to_thread(_parse_pdf, data)
+    number = _edition_number(link_text) or (CCF7_EDITION_NUMBER if pinned_url else 0)
+    edition = official_edition(number or None, year, pinned_file=bool(report.checksum_matches_pinned))
+    return entries, edition
 
 
 async def download_ccf(
@@ -742,9 +820,10 @@ async def download_ccf(
     report.hosts = [h for h, on in zip(CCF_HOSTS, (official, openalex, ccfddl), strict=True) if on]
     warnings: list[ImportWarning] = []
     entries: list[CcfEntry] = []
+    edition = CCF_EDITION
     if official:
         try:
-            entries = await _official(client, landing_url, pdf_url, report)
+            entries, edition = await _official(client, landing_url, pdf_url, report)
         except VenueImportError as exc:
             report.official_error = exc.message
             warnings.append(_warning("ccf_official_unavailable", reason=exc.message))
@@ -770,7 +849,7 @@ async def download_ccf(
             warnings.append(_warning("ccf_enrichment_unavailable", reason=exc.message))
     if entries:
         records, merged = reconcile(
-            entries, others, pdf_url=report.pdf_url or CCF7_PDF_URL, retrieved_at=when
+            entries, others, pdf_url=report.pdf_url or CCF7_PDF_URL, retrieved_at=when, edition=edition
         )
         merged.hosts, merged.link_from_page = report.hosts, report.link_from_page
         merged.pdf_sha256, merged.pdf_bytes = report.pdf_sha256, report.pdf_bytes
@@ -778,6 +857,8 @@ async def download_ccf(
         report = merged
         if report.checksum_matches_pinned is False:
             warnings.append(_warning("ccf_pdf_changed", sha256=report.pdf_sha256 or ""))
+        if edition != CCF_EDITION:
+            warnings.append(_warning("ccf_new_edition", edition=edition))
         if report.tier_conflicts:
             warnings.append(_warning("ccf_tier_conflicts", count=len(report.tier_conflicts)))
         if report.unconfirmed:
@@ -786,10 +867,15 @@ async def download_ccf(
         records = others
     if not records:
         raise VenueImportError("no CCF records were downloaded", details={"error": str(open_error or "")})
-    results = write_records(records, home=home)
+    results = await asyncio.to_thread(write_records, records, home=home)
+    official_key = ("ccf", edition) if entries else None
+    first_ccf = next((r for r in results if r.system == "ccf"), None)
     for result in results:
-        result.warnings = [*warnings, *result.warnings] if result.system == "ccf" else list(result.warnings)
-    _write_report(report, home)
+        mine = (result.system, result.edition) == official_key or (
+            official_key is None and result is first_ccf
+        )
+        result.warnings = [*warnings, *result.warnings] if mine else list(result.warnings)
+    await asyncio.to_thread(_write_report, report, home)
     return CcfDownload(results=results, report=report)
 
 

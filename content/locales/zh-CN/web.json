@@ -499,9 +499,9 @@
   "web.settings.ranking.import.warnings": "文件说明",
   "web.settings.ranking.download.title": "下载公开名单",
   "web.settings.ranking.download.ccf": "下载 CCF 目录",
-  "web.settings.ranking.download.ccf_hosts": "会访问 www.ccf.org.cn（官方目录）、api.openalex.org 和 ccfddl.com，不发送任何项目信息。",
+  "web.settings.ranking.download.ccf_hosts": "会访问 {hosts}（官方目录、ISSN 和会议信息），不发送任何项目信息。",
   "web.settings.ranking.download.doaj": "下载 DOAJ 名单",
-  "web.settings.ranking.download.doaj_hosts": "会访问 doaj.org（约 25 MB），不发送任何项目信息。",
+  "web.settings.ranking.download.doaj_hosts": "会访问 {hosts}（约 25 MB），不发送任何项目信息。",
   "web.settings.ranking.download.running": "正在下载……",
   "web.settings.ranking.download.done": "已为 {system}（{edition}）保存 {count} 条。",
   "web.settings.ranking.download.report": "CCF 官方目录：{official, select, yes {已使用} other {未使用}}。官方条目 {entries} 条；与公开数据匹配 {matched} 条；等级不一致 {conflicts} 条；未确认 {unconfirmed} 条。",
@@ -904,5 +904,10 @@
   "web.paper.history.references_proposed": "推荐了 {count} 篇文献",
   "web.paper.history.reference_accepted": "接受推荐文献 {proposal_id}（{citekey}）",
   "web.paper.history.reference_dismissed": "忽略推荐文献 {proposal_id}",
-  "web.paper.gates.unavailable": "paper.toml 修正之前无法运行这些检查。"
+  "web.paper.gates.unavailable": "paper.toml 修正之前无法运行这些检查。",
+  "web.settings.basis.missing": "无名单",
+  "web.settings.basis.missing_title": "该体系最后一份导入的名单已被删除。取消勾选即可将它移出评价依据；重新导入名单后可再次加入。",
+  "web.settings.ranking.import.tier": "等级",
+  "web.settings.ranking.import.tier_hint": "仅当文件没有等级列时填写，如 core（来源）或 extended（扩展）（CSSCI / CSCD）。SCI、Scopus 和 EI 名单无需填写。",
+  "web.settings.ranking.import.need_tier": "该文件没有等级列。请填写所有行的等级，如 core 或 extended（CSSCI / CSCD）。"
 }

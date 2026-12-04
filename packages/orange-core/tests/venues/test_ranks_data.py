@@ -54,7 +54,7 @@ def test_list_and_remove_rank_lists(tmp_path):
     import_rank_csv(tmp_path / "jcr.csv", system="jcr", edition="JCR 2025", home=tmp_path)
     lists = list_rank_lists(tmp_path)
     assert [(i.key, i.system, i.count, i.custom) for i in lists] == [("jcr-jcr-2025", "jcr", 2, False)]
-    assert lists[0].licenses and lists[0].attribution is None
+    assert lists[0].licenses and lists[0].attributions == []
     assert [r.tier for r in search_ranks("0021-9991", home=tmp_path)] == ["Q1"]
     removed = remove_rank_list("jcr-jcr-2025", home=tmp_path)
     assert removed.count == 2 and list_rank_lists(tmp_path) == []

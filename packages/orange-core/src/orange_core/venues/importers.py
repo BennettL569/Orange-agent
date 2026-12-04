@@ -32,7 +32,9 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+import unicodedata
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,7 @@ import yaml
 from pydantic import BaseModel, Field, ValidationError
 
 from orange_core.clock import utcnow
-from orange_core.venues.errors import InvalidTier, VenueImportError
+from orange_core.venues.errors import ImportsBusy, InvalidTier, VenueImportError
 from orange_core.venues.schema import VenueType, issn_checksum_ok, normalize_issn
 from orange_core.venues.systems import SYSTEMS, canonical_system_id, get_system, normalize_tier, tier_index
 
@@ -58,6 +60,7 @@ __all__ = [
     "OpenAlexList",
     "RankRecord",
     "ccf_lists_from_openalex",
+    "clean_text",
     "collect_ccf_open_records",
     "download_ccf",
     "edition_slug",
@@ -203,16 +206,35 @@ def _atomic_write(path: Path, lines: Iterable[str]) -> None:
     _CACHE.clear()
 
 
-def imports_lock(home: Path | None = None) -> Any:
+#: seconds :func:`imports_lock` waits for another process before giving up (``venues.imports_busy``)
+IMPORTS_LOCK_TIMEOUT_S = 30.0
+
+
+@contextmanager
+def imports_lock(home: Path | None = None, *, timeout: float | None = None) -> Iterator[None]:
     """Inter-process lock of the imports folder (an import from the CLI and one from the server may
-    run at the same time; each read-merge-write of a file must not interleave)."""
+    run at the same time; each read-merge-write of a file must not interleave). Raises
+    :class:`~orange_core.venues.errors.ImportsBusy` (409) when another process holds it longer than
+    ``timeout`` seconds (default :data:`IMPORTS_LOCK_TIMEOUT_S`)."""
     import filelock
 
     from orange_core.paths import ensure_private_dir
 
     root = imports_dir(home)
     ensure_private_dir(root)
-    return filelock.FileLock(str(root / ".imports.lock"), timeout=30)
+    wait = IMPORTS_LOCK_TIMEOUT_S if timeout is None else timeout
+    lock = filelock.FileLock(str(root / ".imports.lock"), timeout=wait)
+    try:
+        lock.acquire()
+    except filelock.Timeout as exc:
+        raise ImportsBusy(
+            "another Orange process is changing the ranking lists; try again in a moment",
+            details={"timeout_s": wait},
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def write_records(records: Sequence[RankRecord], *, home: Path | None = None) -> list[ImportResult]:
@@ -402,6 +424,7 @@ _HEADER_ALIASES: dict[str, str] = {
     "类型": "venue_type",
     # kept in ``extra`` only (JCR "Category" is the subject category, never the tier)
     "category": "category",
+    "categories": "category",
     "subjectcategory": "category",
     "webofsciencecategories": "category",
     "学科": "category",
@@ -410,11 +433,27 @@ _HEADER_ALIASES: dict[str, str] = {
     "中科院分区": "tier",
     "大类分区": "tier",
 }
-# Quartile columns ("JIF Quartile", "Quartile", "IF Quartile(2024)", "JCR分区") beat generic tier
-# columns ("Rank", "Tier", "分区") when a file has both.
-_QUARTILE_HEADER_RE = re.compile(r"^(?:jif|if|jcr)?(?:quartile|分区)\d*$")
+# Quartile columns ("JIF Quartile", "Quartile", "IF Quartile(2024)", "JCR分区", "SJR Best Quartile")
+# beat generic tier columns ("Tier", "分区"), which beat a bare "Rank" column. A "Rank" column is used
+# only when the file has no other tier column: in a scimagojr.com export it is the journal's overall
+# position (1, 2, 3, …), never its quartile.
+_QUARTILE_HEADER_RE = re.compile(r"^(?:sjr|jif|if|jcr)?(?:best)?(?:quartile|分区)\d*$")
 _TIER_PRIORITY_QUARTILE = 0
 _TIER_PRIORITY_GENERIC = 1
+_TIER_PRIORITY_RANK = 2
+_RANK_HEADERS = frozenset({"rank"})
+#: cells that mean "no value" (scimagojr.com writes "-" for journals without a quartile)
+_EMPTY_CELLS = frozenset({"-", "--", "—", "–", "n/a"})
+#: length limits of imported text (it reaches prompts, Markdown files and the UI; see :func:`clean_text`)
+NAME_CHARS = 300
+ABBR_CHARS = 60
+TIER_CHARS = 40
+EDITION_CHARS = 80
+SOURCE_CHARS = 500
+LICENSE_CHARS = 300
+CATEGORY_CHARS = 300
+#: row warnings kept per result; the rest is summarised by one ``more_warnings`` warning
+MAX_ROW_WARNINGS = 100
 _JCR_INDEX_EDITIONS = frozenset({"scie", "sci", "ssci", "esci", "ahci", "a&hci"})
 _SYSTEM_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _UNKNOWN_LICENSE = "unknown (user import)"
@@ -431,7 +470,47 @@ def _header_field(header: str) -> tuple[str | None, int]:
     if _QUARTILE_HEADER_RE.match(norm) and norm not in ("分区",):
         return "tier", _TIER_PRIORITY_QUARTILE
     field = _HEADER_ALIASES.get(norm)
-    return field, (_TIER_PRIORITY_GENERIC if field == "tier" else 0)
+    if field == "tier":
+        return field, _TIER_PRIORITY_RANK if norm in _RANK_HEADERS else _TIER_PRIORITY_GENERIC
+    return field, 0
+
+
+def clean_text(value: Any, limit: int) -> str:
+    """``value`` as one line of at most ``limit`` characters: control and format characters (newlines,
+    tabs, line / paragraph separators, bidi controls) become spaces, the ends are stripped, and a longer
+    text is clipped with "…". Imported text reaches the judges' prompts, ``venue-fit.md`` and the UI, so
+    it must not carry line breaks or unbounded length."""
+    text = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") and ch not in "\u200c\u200d" else ch
+        for ch in str(value or "")
+    ).strip()
+    return text if len(text) <= limit else text[: max(limit - 1, 0)].rstrip() + "…"
+
+
+def _split_issns(value: str) -> tuple[list[str], list[str]]:
+    """``(issns, bad)`` of one ISSN cell: one ISSN (``0018-9448``, ``ISSN 0018-9448``) or several
+    separated by commas, semicolons, slashes or spaces (scimagojr.com: ``"15424863, 00079235"``)."""
+    whole = normalize_issn(value)
+    if whole is not None:
+        return [whole], []
+    good: list[str] = []
+    bad: list[str] = []
+    for part in (x.strip() for x in re.split(r"[,;/|]", value)):
+        if not part:
+            continue
+        norm = normalize_issn(part)
+        if norm is not None:
+            good.append(norm)
+            continue
+        tokens = [
+            t for t in part.split() if t.casefold().rstrip(":") not in ("issn", "eissn", "e-issn", "p-issn")
+        ]
+        found = [normalize_issn(t) for t in tokens]
+        if tokens and all(found):
+            good.extend(x for x in found if x)
+        else:
+            bad.append(part)
+    return good, bad
 
 
 def _detect_delimiter(text: str) -> str:
@@ -485,21 +564,31 @@ def import_csv(
     source: str | None = None,
     license: str | None = None,
     venue_type: VenueType | str | None = None,
+    tier: str | None = None,
     home: Path | None = None,
 ) -> list[ImportResult]:
     """Import a ranking CSV into ``<ORANGE_HOME>/venues/imports``; returns one result per file written.
 
-    ``system`` / ``source`` fill empty cells (and columns that are absent). An explicit ``edition``
-    wins over an ``Edition`` column (JCR exports use that column for SCIE / SSCI, which is stored in
-    ``extra["index"]`` instead); without it the column is used. Rows without a name, system, tier or
-    edition are skipped with a warning; tiers are normalised and validated for known systems (system
-    aliases such as ``cas`` → ``cas2025`` are resolved); unknown systems are accepted (custom lists)
-    with a warning. ISSNs are normalised; malformed ones are dropped and check-digit mismatches kept,
-    both with a warning. ``license`` defaults to the system's registered licence (``"unknown (user
-    import)"`` for custom systems). Byte uploads without ``source`` get a content-derived source
-    (``csv:upload-<sha256 prefix>``) so two different uploads never replace each other.
+    ``system`` / ``source`` / ``tier`` fill empty cells (and columns that are absent). An explicit
+    ``edition`` wins over an ``Edition`` column (JCR exports use that column for SCIE / SSCI, which is
+    stored in ``extra["index"]`` instead); without it the column is used. A system with a single tier
+    (SCI, Scopus, EI, 北大核心: "indexed" / "core") needs no tier column. Rows without a name, system,
+    tier or edition are skipped with a warning; tiers are normalised and validated for known systems
+    (system aliases such as ``cas`` → ``cas2025`` are resolved); unknown systems are accepted (custom
+    lists) with a warning. ISSNs are normalised (a cell may hold two: print, then electronic);
+    malformed ones are dropped and check-digit mismatches kept, both with a warning. Text is cleaned
+    and clipped (:func:`clean_text`). ``license`` defaults to the system's registered licence
+    (``"unknown (user import)"`` for custom systems). Byte uploads without ``source`` get a
+    content-derived source (``csv:upload-<sha256 prefix>``) so two different uploads never replace each
+    other.
+
+    Each result carries the warnings of its own rows; warnings about the whole file (encoding) are on
+    every result, and row warnings that belong to no written list (an invalid system) on the first.
+    Error details never echo the file's content (a path may name any readable file).
     """
-    warnings: list[ImportWarning] = []
+    file_warnings: list[ImportWarning] = []
+    row_warnings: list[tuple[tuple[str, str] | None, ImportWarning]] = []
+    skipped_by: dict[tuple[str, str] | None, int] = {}
     if isinstance(source_file, bytes):
         raw = source_file
         label = f"upload-{hashlib.sha256(raw).hexdigest()[:12]}"
@@ -517,11 +606,25 @@ def import_csv(
         except ValueError:
             raise VenueImportError(
                 f"invalid venue type {venue_type!r}",
-                details={"venue_type": str(venue_type), "allowed": [v.value for v in VenueType]},
+                details={"venue_type": clean_text(venue_type, 40), "allowed": [v.value for v in VenueType]},
+            ) from None
+    default_system = _system_id(system or "")
+    default_tier = clean_text(tier, TIER_CHARS) if tier is not None and str(tier).strip() else None
+    if default_tier is not None and default_system in SYSTEMS:
+        try:
+            default_tier = normalize_tier(default_system, default_tier)
+        except InvalidTier:
+            raise VenueImportError(
+                f"invalid tier {default_tier!r} for {default_system}",
+                details={
+                    "tier": default_tier,
+                    "system": default_system,
+                    "allowed": list(SYSTEMS[default_system].tiers),
+                },
             ) from None
     text, encoding = _decode(raw)
     if encoding == "gbk":
-        warnings.append(_warning("encoding_fallback", encoding="GBK"))
+        file_warnings.append(_warning("encoding_fallback", encoding="GBK"))
     reader = csv.reader(io.StringIO(text), delimiter=_detect_delimiter(text))
     try:
         header = next(reader)
@@ -533,106 +636,148 @@ def import_csv(
     for index, (field, _prio) in sorted(enumerate(mapped), key=lambda it: (it[1][1], it[0])):
         if field is not None:
             by_field.setdefault(field, []).append(index)
+    if "tier" in by_field and any(mapped[i][1] < _TIER_PRIORITY_RANK for i in by_field["tier"]):
+        # a bare "Rank" column is an overall position when the file names its tiers elsewhere
+        by_field["tier"] = [i for i in by_field["tier"] if mapped[i][1] < _TIER_PRIORITY_RANK]
     if "name" not in by_field:
-        raise VenueImportError("the CSV file has no name column", details={"file": label, "header": header})
+        raise VenueImportError(
+            "the CSV file has no name column",
+            details={"file": label, "columns": len(header), "recognised": sorted(by_field)},
+        )
     retrieved_at = utcnow()
-    default_source = source or f"csv:{label}"
+    default_source = clean_text(source, SOURCE_CHARS) if source else f"csv:{clean_text(label, 200)}"
+    clean_license = clean_text(license, LICENSE_CHARS) if license else None
+    clean_edition = clean_text(edition, EDITION_CHARS) if edition and str(edition).strip() else None
     records: list[RankRecord] = []
-    skipped = 0
     unknown_systems: set[str] = set()
+
+    def row_warning(key: tuple[str, str] | None, code: str, rowno: int, **params: Any) -> None:
+        row_warnings.append((key, _warning(code, at=rowno, row=rowno, **params)))
+
+    def skip(key: tuple[str, str] | None) -> None:
+        skipped_by[key] = skipped_by.get(key, 0) + 1
+
     for rowno, row in enumerate(reader, start=2):
         if not any(cell.strip() for cell in row):
             continue
         cells: dict[str, str] = {}
         for field, indexes in by_field.items():
             for index in indexes:
-                if index < len(row) and row[index].strip():
-                    cells[field] = row[index].strip()
+                value = row[index].strip() if index < len(row) else ""
+                if value and value.casefold() not in _EMPTY_CELLS:
+                    cells[field] = value
                     break
-        name = cells.get("name")
-        sys_id = _system_id(cells.get("system") or system or "")
-        tier_raw = cells.get("tier")
+        name = clean_text(cells.get("name"), NAME_CHARS) or None
+        sys_id = _system_id(cells.get("system") or default_system)
+        tier_raw = clean_text(cells.get("tier"), TIER_CHARS) or None
+        if tier_raw is None and (
+            cells.get("system") is None or _system_id(cells["system"]) == default_system
+        ):
+            tier_raw = default_tier
+        if tier_raw is None and sys_id in SYSTEMS and len(SYSTEMS[sys_id].tiers) == 1:
+            tier_raw = SYSTEMS[sys_id].tiers[0]  # membership lists (SCI, Scopus, EI, 北大核心)
         extra: dict[str, Any] = {}
-        column_edition = cells.get("edition")
+        column_edition = clean_text(cells.get("edition"), EDITION_CHARS) or None
         if sys_id == "jcr" and column_edition and column_edition.casefold() in _JCR_INDEX_EDITIONS:
             extra["index"] = column_edition.upper()
             column_edition = None
-        ed = edition or column_edition
+        ed = clean_edition or column_edition
+        key = (sys_id, ed) if sys_id and ed else None
         if cells.get("category"):
-            extra["category"] = cells["category"]
+            extra["category"] = clean_text(cells["category"], CATEGORY_CHARS)
         missing = [
             k for k, v in (("name", name), ("system", sys_id), ("tier", tier_raw), ("edition", ed)) if not v
         ]
         if missing:
-            warnings.append(_warning("missing_field", at=rowno, row=rowno, fields=", ".join(missing)))
-            skipped += 1
+            row_warning(key, "missing_field", rowno, fields=", ".join(missing))
+            skip(key)
             continue
         assert name is not None and tier_raw is not None and ed is not None
         if sys_id in SYSTEMS:
             try:
-                tier = normalize_tier(sys_id, tier_raw)
+                tier_value = normalize_tier(sys_id, tier_raw)
             except InvalidTier:
-                warnings.append(_warning("invalid_tier", at=rowno, row=rowno, tier=tier_raw, system=sys_id))
-                skipped += 1
+                row_warning(key, "invalid_tier", rowno, tier=tier_raw, system=sys_id)
+                skip(key)
                 continue
-        elif _SYSTEM_RE.match(sys_id):
-            tier = tier_raw
+        elif _SYSTEM_RE.match(sys_id) and len(sys_id) <= 64:
+            tier_value = tier_raw
             if sys_id not in unknown_systems:
                 unknown_systems.add(sys_id)
-                warnings.append(_warning("unknown_system", system=sys_id))
+                row_warnings.append((key, _warning("unknown_system", system=sys_id)))
         else:
-            warnings.append(_warning("invalid_system", at=rowno, row=rowno, system=sys_id))
-            skipped += 1
+            row_warning(None, "invalid_system", rowno, system=clean_text(sys_id, 40))
+            skip(None)
             continue
-        issns: dict[str, str | None] = {}
+        issns: dict[str, str | None] = {"issn": None, "eissn": None}
+        found: list[tuple[str, str]] = []  # (column, issn)
         for field in ("issn", "eissn"):
             value = cells.get(field)
-            norm = normalize_issn(value) if value else None
-            if value and norm is None:
-                warnings.append(_warning("bad_issn", at=rowno, row=rowno, issn=value))
-            elif norm is not None and not issn_checksum_ok(norm):
-                warnings.append(_warning("issn_checksum", at=rowno, row=rowno, issn=norm))
-            issns[field] = norm
+            if not value:
+                continue
+            good, bad = _split_issns(value)
+            for part in bad:
+                row_warning(key, "bad_issn", rowno, issn=clean_text(part, 40))
+            found.extend((field, x) for x in good)
+        for field, norm in found:
+            slot = field if issns[field] is None else ("eissn" if issns["eissn"] is None else None)
+            if slot is None or norm in issns.values():
+                continue
+            issns[slot] = norm
+            if not issn_checksum_ok(norm):
+                row_warning(key, "issn_checksum", rowno, issn=norm)
         registered = SYSTEMS[sys_id].license if sys_id in SYSTEMS else None
+        abbr = clean_text(cells.get("abbr"), ABBR_CHARS) or None
         records.append(
             RankRecord(
                 name=name,
                 issn=issns["issn"],
                 eissn=issns["eissn"],
-                abbr=cells.get("abbr"),
+                abbr=abbr,
                 system=sys_id,
-                tier=tier,
+                tier=tier_value,
                 edition=ed,
-                source=cells.get("source") or default_source,
+                source=clean_text(cells.get("source"), SOURCE_CHARS) or default_source,
                 retrieved_at=retrieved_at,
-                license=license or registered or _UNKNOWN_LICENSE,
+                license=clean_license or registered or _UNKNOWN_LICENSE,
                 venue_type=_venue_type(cells.get("venue_type")) or default_type,
                 extra=extra,
             )
         )
-    for sys_id, ed in sorted({(r.system, r.edition) for r in records}):
-        if sys_id == "jcr":
-            warnings.append(_warning("jcr_year_warning", system="jcr", edition=ed))
+    written = sorted({(r.system, r.edition) for r in records})
+    jcr_warnings = {
+        (sys_id, ed): _warning("jcr_year_warning", system="jcr", edition=ed)
+        for sys_id, ed in written
+        if sys_id == "jcr"
+    }
     if not records:
+        all_warnings = [*file_warnings, *(w for _, w in row_warnings)]
         details: dict[str, Any] = {
             "file": label,
-            "skipped": skipped,
-            "warnings": [w.model_dump() for w in warnings[:20]],
+            "skipped": sum(skipped_by.values()),
+            "warnings": [w.model_dump() for w in all_warnings[:20]],
         }
-        if edition is None and any("edition" in str(w.params.get("fields", "")) for w in warnings):
-            details["hint"] = "edition"  # the file has no edition column: pass one (--edition / the form field)
-        if system is None and any("system" in str(w.params.get("fields", "")) for w in warnings):
+        missing_fields = " ".join(str(w.params.get("fields", "")) for w in all_warnings)
+        if edition is None and "edition" in missing_fields:
+            details["hint"] = (
+                "edition"  # the file has no edition column: pass one (--edition / the form field)
+            )
+        if system is None and "system" in missing_fields:
             details["hint_system"] = "system"
+        if tier is None and "tier" in missing_fields:
+            details["hint_tier"] = "tier"  # e.g. a CSSCI / CSCD list without a level column: pass --tier
         raise VenueImportError("no valid rows in the CSV file", details=details)
     results = write_records(records, home=home)
-    for result in results:
-        result.warnings = [
-            w
-            for w in warnings
-            if w.code != "jcr_year_warning"
-            or (w.params.get("system") == result.system and w.params.get("edition") == result.edition)
-        ]
-        result.skipped = skipped
+    for i, result in enumerate(results):
+        mine = (result.system, result.edition)
+        rows = [w for k, w in row_warnings if k == mine or (i == 0 and (k is None or k not in written))]
+        if len(rows) > MAX_ROW_WARNINGS:
+            more = len(rows) - MAX_ROW_WARNINGS
+            rows = [*rows[:MAX_ROW_WARNINGS], _warning("more_warnings", count=more)]
+        result.warnings = [*file_warnings, *rows, *([jcr_warnings[mine]] if mine in jcr_warnings else [])]
+        result.skipped = skipped_by.get(mine, 0) + (
+            sum(n for k, n in skipped_by.items() if k is None or k not in written) if i == 0 else 0
+        )
     return results
 
 
@@ -800,18 +945,32 @@ def records_from_ccfddl(
 # --------------------------------------------------------------------------------------------
 
 
-async def _get_json(client: httpx.AsyncClient, url: str, params: Mapping[str, Any] | None = None) -> Any:
-    try:
-        response = await client.get(url, params=params)
-    except httpx.HTTPError as exc:
-        raise VenueImportError(f"request to {url} failed: {exc}", details={"url": url}) from exc
-    if response.status_code >= 400:
-        details: dict[str, Any] = {"url": url, "status": response.status_code}
-        if response.status_code == 401 and "openalex" in url:
+#: largest JSON answer read from OpenAlex / ccf-deadlines
+MAX_JSON_BYTES = 20 * 1024 * 1024
+
+
+async def _get_json(
+    client: httpx.AsyncClient,
+    url: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    mailto: str | None = None,
+) -> Any:
+    """GET JSON from ``url``; only the host of ``url`` itself may be contacted (redirects to another
+    host are refused, see :func:`orange_core.venues.fetch.fetch`)."""
+    from urllib.parse import urlparse
+
+    from orange_core.venues.fetch import fetch
+
+    host = (urlparse(url).hostname or "").lower()
+    response = await fetch(client, url, hosts=(host,), limit=MAX_JSON_BYTES, params=params, mailto=mailto)
+    if response.status >= 400:
+        details: dict[str, Any] = {"url": url, "status": response.status}
+        if response.status == 401 and "openalex" in url:
             details["hint"] = "OpenAlex needs an API key for this request (paging past page 1 without a key)"
-        if response.status_code == 429:
-            details["retry_after"] = response.headers.get("Retry-After")
-        raise VenueImportError(f"{url} returned HTTP {response.status_code}", details=details)
+        if response.status == 429:
+            details["retry_after"] = {k.lower(): v for k, v in response.headers.items()}.get("retry-after")
+        raise VenueImportError(f"{url} returned HTTP {response.status}", details=details)
     try:
         return response.json()
     except ValueError as exc:
@@ -853,7 +1012,7 @@ async def collect_ccf_open_records(
     if openalex:
         await pause()
         lists = ccf_lists_from_openalex(
-            await _get_json(client, f"{openalex_base}/source-lists", {**common, "per_page": 100})
+            await _get_json(client, f"{openalex_base}/source-lists", {**common, "per_page": 100}, mailto=mailto)
         )
         for tier in ("A", "B", "C"):
             meta = lists.get(tier)
@@ -871,6 +1030,7 @@ async def collect_ccf_open_records(
                         "page": page,
                         "select": "id,display_name,issn_l,issn,type,host_organization_name,listed_in",
                     },
+                    mailto=mailto,
                 )
                 batch = records_from_openalex_sources(payload, tier=tier, list_meta=meta, retrieved_at=when)
                 collected.extend(batch)

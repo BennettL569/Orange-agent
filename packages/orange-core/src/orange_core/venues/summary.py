@@ -71,9 +71,15 @@ def profile_summary(
     }
 
 
-def available_systems(locale: str, *, home: Path | None = None) -> list[dict[str, Any]]:
+def available_systems(
+    locale: str, *, home: Path | None = None, basis: Sequence[str] | None = None
+) -> list[dict[str, Any]]:
     """Every registered evaluation system plus the custom systems found in imported lists (their tiers
-    cannot be ordered): ``[{id, label, kind, tiers, data, license, cs_only, imported, custom}]``."""
+    cannot be ordered): ``[{id, label, kind, tiers, data, license, cs_only, imported, custom, missing}]``.
+
+    ``basis`` is the project's evaluation basis: a custom system in it whose last list was removed is
+    still listed, with ``missing: true``, so a client can show it and let the user take it out of the
+    basis (it can no longer be added)."""
     imported: dict[str, int] = {}
     for summary in list_imports(home):
         imported[summary.system] = imported.get(summary.system, 0) + summary.count
@@ -88,23 +94,32 @@ def available_systems(locale: str, *, home: Path | None = None) -> list[dict[str
             "cs_only": s.cs_only,
             "imported": imported.get(s.id, 0),
             "custom": False,
+            "missing": False,
         }
         for s in list_systems()
     ]
     for system_id in sorted(imported):
         if canonical_system_id(system_id) in SYSTEMS:
             continue
-        out.append(
-            {
-                "id": system_id,
-                "label": system_id,
-                "kind": None,
-                "tiers": [],
-                "data": "user_import",
-                "license": None,
-                "cs_only": False,
-                "imported": imported[system_id],
-                "custom": True,
-            }
-        )
+        out.append(_custom(system_id, imported[system_id], missing=False))
+    listed = {entry["id"] for entry in out}
+    for system_id in dict.fromkeys(canonical_system_id(s) for s in basis or ()):
+        if system_id and system_id not in listed:
+            out.append(_custom(system_id, 0, missing=True))
+            listed.add(system_id)
     return out
+
+
+def _custom(system_id: str, count: int, *, missing: bool) -> dict[str, Any]:
+    return {
+        "id": system_id,
+        "label": system_id,
+        "kind": None,
+        "tiers": [],
+        "data": "user_import",
+        "license": None,
+        "cs_only": False,
+        "imported": count,
+        "custom": True,
+        "missing": missing,
+    }

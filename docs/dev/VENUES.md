@@ -53,9 +53,13 @@ their tiers (ranked or membership), data origin and licence. Aliases resolve on 
 system.
 
 `[venues] systems` in `orange.toml` is the project's **evaluation basis**: the systems the user's
-institution uses. `PATCH …/config` canonicalises the ids and refuses one that is neither registered
-nor found in an imported list (422 `venues.unknown_system`). Basis systems are listed first
-everywhere, are shown to the simulated reviewers, and flag imported ranks `in_basis`.
+institution uses. `PATCH …/config` canonicalises the ids and refuses a *new* id that is neither
+registered nor found in an imported list (422 `venues.unknown_system`); ids already in the basis stay
+accepted, so removing the last list of a custom basis system never locks the basis (the web resends the
+whole list). `GET …/venues` lists such a system in `available_systems` with `missing: true`: Settings
+shows it ticked with a "no list" badge, and it can only be unticked. Basis systems are listed first
+everywhere, are shown to the simulated reviewers (canonical and deduplicated, also in the verify
+pipeline: `["jcr", "cas"]` is recorded as `["jcr", "cas2025"]`), and flag imported ranks `in_basis`.
 
 ## 3. Ranking lists the user holds
 
@@ -71,12 +75,33 @@ and the CLI (outside a workspace) use:
 | `search_ranks` | `orange venue rank QUERY`, `GET /venues/ranks`, the `lookup_venue_rank` capability tool |
 | `ranks.ranks_for_profile` | imported ranks of a profile (by ISSN, then normalised name / short name) |
 
-CSV import (`importers.py`): header synonyms in English and Chinese and the JCR export layout; UTF-8
-with a GBK fallback (a warning); ISSN check digits; per-row warnings (`venues.import.*`, localized
-by `ImportWarning.text`). A file without an edition column needs `edition` (422
-`venues.import_failed`, `details.hint = "edition"`). JCR editions get `jcr_year_warning` (data year
-vs release year). An import in a workspace records `venue.imported` (append-only, idempotency key per
-file and time); removing a list records nothing (the lists are not per project).
+CSV import (`importers.py`): header synonyms in English and Chinese, the JCR export layout and the
+SCImago (scimagojr.com) export (`;`-separated, `SJR Best Quartile` read as the tier, `-` as empty, a
+multi-ISSN cell such as `"15424863, 00079235"` split into ISSN and e-ISSN, `Categories` as the category;
+the overall `Rank` column is never read as a quartile: a bare `Rank` column has the lowest priority and
+`sjr` accepts only `Q1`–`Q4`); UTF-8 with a GBK fallback (a warning); ISSN check digits; per-row
+warnings (`venues.import.*`, localized by `ImportWarning.text`), attached only to the list the row
+belongs to (file-level warnings to every list; at most 100, then `venues.import.more_warnings`; the CLI
+and the web show a repeated warning once). A file without an edition column needs `edition` (422
+`venues.import_failed`, `details.hint = "edition"`). A single-tier system (`sci`, `scopus`, `ei`,
+`pku_core`, `doaj`, `openalex`) needs no tier column; `tier` (`orange venue import --tier`, the
+Settings field, the route's `tier`) fills empty or absent tier cells, normalised and checked; a
+two-level list (`cssci`, `cscd`) without a tier column and without `tier` fails with
+`details.hint_tier = "tier"`. JCR editions get `jcr_year_warning` (data year vs release year).
+
+Untrusted text: names, abbreviations, tiers, editions, sources and categories are stored as one line
+(control characters and line breaks removed) and clipped (`importers.clean_text`; tier 40, edition 80
+characters); the same clipping applies where an imported rank reaches a prompt (`assess._tier_note`) or
+the judgment record, and `record_lines` escapes rank texts. Errors never echo file content: a file
+without a name column reports its column count and the recognised fields, cell values in warnings are
+clipped to 40 characters, and `POST /venues/imports {path}` accepts only `.csv` / `.tsv` / `.txt`.
+
+The imports folder is written under a file lock with a 30 s timeout (`IMPORTS_LOCK_TIMEOUT_S`); a
+busy folder is 409 `venues.imports_busy` (CLI: the same localized message). An import in a workspace
+records `venue.imported` (append-only, idempotency key per file and time); removing a list records
+nothing (the lists are not per project). `RankListInfo.attributions` lists every attribution key the
+list's records need (`ranks.attributions_for`, in `ATTRIBUTION_ORDER`): a CCF list mixes the official
+PDF, OpenAlex ISSNs and ccf-deadlines data, and `orange venue data` / Settings show every line.
 
 ## 4. Open data downloads
 
@@ -85,23 +110,39 @@ Only on an explicit user action, never at start-up or in a background job:
 | Source | Command / route | Hosts | Licence, attribution |
 |---|---|---|---|
 | Official CCF list (PDF, 7th edition) | `orange venue download ccf`, `orange init --download-ccf`, Settings button, `POST /venues/downloads/ccf` | www.ccf.org.cn | not redistributed (`venues.attribution.ccf_official`) |
-| CCF journals with ISSNs | same download | api.openalex.org | CC0 (`venues.attribution.openalex`) |
+| CCF journals with ISSNs | same download, only when OpenAlex is enabled (app `[apis]` and the project's `literature.sources`) | api.openalex.org | CC0 (`venues.attribution.openalex`) |
 | CCF conferences, dblp keys, CORE ranks | same download | ccfddl.com | MIT (`venues.attribution.ccfddl`) |
-| DOAJ journal list | `orange venue download doaj`, Settings button, `POST /venues/downloads/doaj` | doaj.org (`DOAJ_CSV_URL`, ~25 MB, size-capped stream) | CC BY-SA 4.0 (`venues.attribution.doaj`) |
+| DOAJ journal list | `orange venue download doaj`, Settings button, `POST /venues/downloads/doaj` | doaj.org, which redirects to doaj-live-journal-csv.s3.amazonaws.com (`DOAJ_CSV_URL`, ~25 MB, size-capped stream) | CC BY-SA 4.0 (`venues.attribution.doaj`) |
 | Venue facts | `orange venue facts QUERY`, `GET /venues/facts` | api.openalex.org (name / ISSN only) | CC0 |
 
 Pinned values (`ccf.py`): the landing page `CCF_LANDING_URL`, the fallback `CCF7_PDF_URL` and
-`CCF7_PDF_SHA256 = 271b630b…c45c1d3` (346,777 bytes; parsed counts: journals A/B/C 37/103/140,
-conferences A/B/C 56/129/190). A different PDF is a warning (`ccf_pdf_changed`), not an error. The
+`CCF7_PDF_SHA256 = 271b630b…c45c1d3` (346,777 bytes; parsed counts: journals A/B/C 37/113/145,
+conferences A/B/C 58/132/196, 681 entries; each of the 60 sections is numbered 1..n without a gap).
+`tests/venues/fixtures/ccf7-excerpt.json` is a recorded excerpt of the file's positioned text (the
+title page and the first rows of one journal and one conference table) that the parser must turn into
+exactly the recorded entries. A different PDF is a warning (`ccf_pdf_changed`), not an error. The
 official PDF wins over the open sources (`ccf.reconcile`): tier conflicts are reported, open-only
 entries are kept and marked `unconfirmed`. If the official step fails, the open sources are written
 with `ccf_official_unavailable`.
 
+Edition: the landing page's newest "第N版 … 目录" link names the edition; the year comes from the
+link text or the PDF's title page (`ccf.official_edition`: `7th-2026` for the pinned file, `8th-2027`,
+`8th` without a year). A list whose edition cannot be derived is refused (`unknown_edition`) rather
+than stored under the 7th edition's label; an edition other than `CCF_EDITION` adds
+`venues.import.ccf_new_edition` and its own report (`ccf-<edition>.report.json`).
+
+Hosts: every request of a download, redirects included, goes through `venues.fetch.fetch`, which
+follows redirects itself and refuses a host outside the download's list before anything is sent (502
+`venues.host_refused`). The lists are `CCF_HOSTS` and `DOAJ_HOSTS`; `GET /venues/imports` returns them
+as `downloads` so the CLI and Settings name them before a download starts. PDF / CSV parsing and the
+writes run in a worker thread (`asyncio.to_thread`), so a download never blocks the server.
+
 Privacy: the routes refuse downloads in demo mode and when the project's
 `literature.external_search` is `off` (409 `venues.offline`); `venue facts` then reads the literature
-cache only. Requests carry the literature User-Agent and the polite-pool `mailto`, nothing about the
-project. Tests inject an `httpx.MockTransport` through `state.extras["venues.http_transport"]`; no
-test touches the network.
+cache only. Requests carry the literature User-Agent; the polite-pool `mailto` is added only for
+api.openalex.org and api.crossref.org (`fetch.headers_for`), never for the CCF site, ccfddl.com, doaj.org
+or a redirect target. Nothing about the project is sent. Tests inject an `httpx.MockTransport` through
+`state.extras["venues.http_transport"]`; no test touches the network.
 
 ## 5. Verdicts and the judgment record
 

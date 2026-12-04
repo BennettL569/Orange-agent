@@ -8,5 +8,7 @@
   "errors.venues.assessment_failed": "期刊适配判断失败：没有任何评审返回结果。",
   "errors.venues.import_not_found": "没有这个键对应的已导入分级目录。",
   "errors.venues.offline": "下载已关闭：文献联网访问设为关闭，或 Orange 正在演示模式下运行。",
-  "errors.venues.download_failed": "无法下载或读取该分级目录。"
+  "errors.venues.download_failed": "无法下载或读取该分级目录。",
+  "errors.venues.imports_busy": "另一个 Orange 进程正在修改排名列表，本次没有做任何改动，请稍后再试。",
+  "errors.venues.host_refused": "下载被重定向到一个事先未列出的主机。Orange 没有访问该主机，也没有下载任何内容。"
 }

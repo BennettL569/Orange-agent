@@ -86,6 +86,75 @@ def test_evaluation_basis_is_validated_and_canonicalised(api: Any, ws_id: str, e
     assert r.status_code == 200, r.text
 
 
+def test_removing_the_last_list_of_a_basis_system_does_not_lock_the_basis(
+    api: Any, ws_id: str, err: Any
+) -> None:
+    custom = "Name,System,Tier,Edition\nSome Journal,abdc,A*,2025\n"
+    assert api.post("/api/venues/imports", {"content_base64": _b64(custom)}).status_code == 201
+    key = api.get("/api/venues/imports").json()["items"][0]["key"]
+    assert api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"systems": ["abdc"]}}).status_code == 200
+    assert api.delete(f"/api/venues/imports/{key}").status_code == 200
+    venues = api.get(f"/api/workspaces/{ws_id}/venues").json()
+    assert venues["systems"] == ["abdc"]
+    stale = next(s for s in venues["available_systems"] if s["id"] == "abdc")
+    assert stale["missing"] is True and stale["custom"] is True and stale["imported"] == 0
+    # the web resends the whole basis: keeping the stale id while adding CCF is accepted …
+    r = api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"systems": ["abdc", "ccf"]}})
+    assert r.status_code == 200, r.text
+    # … and so is taking it out; afterwards it cannot come back without a list
+    r = api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"systems": ["ccf"]}})
+    assert r.status_code == 200, r.text
+    assert all(s["id"] != "abdc" for s in api.get(f"/api/workspaces/{ws_id}/venues").json()["available_systems"])
+    err(
+        api.patch(f"/api/workspaces/{ws_id}/config", {"venues": {"systems": ["ccf", "abdc"]}}),
+        422,
+        "venues.unknown_system",
+    )
+
+
+def test_import_tier_option_suffixes_and_no_content_echo(api: Any, tmp_path: Path, err: Any) -> None:
+    cssci = tmp_path / "cssci.csv"
+    cssci.write_text("期刊名称,ISSN\n管理世界,1002-5502\n", encoding="utf-8")
+    e = err(
+        api.post("/api/venues/imports", {"path": str(cssci), "system": "cssci", "edition": "2025"}),
+        422,
+        "venues.import_failed",
+    )
+    assert e["details"]["hint_tier"] == "tier"
+    body = {"path": str(cssci), "system": "cssci", "edition": "2025", "tier": "core"}
+    r = api.post("/api/venues/imports", body)
+    assert r.status_code == 201, r.text
+    assert api.get("/api/venues/ranks", params={"q": "1002-5502"}).json()["items"][0]["tier"] == "core"
+    secret = tmp_path / "id_token"
+    secret.write_text("TOP-SECRET-TOKEN-abc123,second\n", encoding="utf-8")
+    e = err(api.post("/api/venues/imports", {"path": str(secret)}), 422, "venues.import_failed")
+    assert e["details"]["reason"] == "suffix"
+    renamed = tmp_path / "secret.txt"
+    renamed.write_text("TOP-SECRET-TOKEN-abc123,second\n", encoding="utf-8")
+    r = api.post("/api/venues/imports", {"path": str(renamed), "system": "jcr", "edition": "2025"})
+    assert r.status_code == 422 and "TOP-SECRET" not in r.text
+
+
+def test_imports_lists_name_the_download_hosts(api: Any) -> None:
+    data = api.get("/api/venues/imports").json()
+    assert data["downloads"]["doaj"] == ["doaj.org", "doaj-live-journal-csv.s3.amazonaws.com"]
+    assert data["downloads"]["ccf"] == ["www.ccf.org.cn", "api.openalex.org", "ccfddl.com"]
+
+
+def test_a_busy_imports_folder_is_409(api: Any, err: Any, monkeypatch: Any) -> None:
+    import filelock
+    from orange_core.venues import importers
+
+    monkeypatch.setattr(importers, "IMPORTS_LOCK_TIMEOUT_S", 0.05)
+    importers.imports_dir().mkdir(parents=True, exist_ok=True)
+    with filelock.FileLock(str(importers.imports_dir() / ".imports.lock")):
+        err(
+            api.post("/api/venues/imports", {"content_base64": _b64(JCR_CSV), "system": "jcr", "edition": "1"}),
+            409,
+            "venues.imports_busy",
+        )
+
+
 def test_venues_view_reports_the_basis_with_canonical_ids(api: Any, ws_id: str, ow: Any) -> None:
     """A hand-written ``systems = ["cas", …]`` matches the ``cas2025`` entry of ``available_systems``."""
     toml = ow.workspace.root / "orange.toml"
@@ -151,11 +220,20 @@ def synthetic_pdf(monkeypatch: Any) -> None:
 
 
 def test_download_ccf(api: Any, state: Any, ws_id: str, ow: Any, synthetic_pdf: None) -> None:
-    state.extras["venues.http_transport"] = httpx.MockTransport(_ccf_handler)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _ccf_handler(request)
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
     state.extras["venues.delay_s"] = 0
     r = api.post("/api/venues/downloads/ccf", {"workspace": ws_id})
     assert r.status_code == 201, r.text
     data = r.json()
+    lists = {i["key"]: i for i in data["items"]}
+    assert lists["ccf-7th-2026"]["attributions"] == ["ccf_official", "ccfddl"]
+    assert len(lists["ccf-7th-2026"]["attribution_texts"]) == 2
     assert data["report"]["official"] is True and data["report"]["counts"] == {"conference-A": 1}
     assert data["report"]["pdf_url"] == ccf.CCF7_PDF_URL
     codes = {w["code"] for res in data["results"] for w in res["warnings"]}
@@ -166,6 +244,40 @@ def test_download_ccf(api: Any, state: Any, ws_id: str, ow: Any, synthetic_pdf: 
         ("ccf", "A", "ccf_official")
     ]
     assert ranks["attributions"] and "ccf.org.cn" in ranks["attributions"][0]
+
+
+def test_download_ccf_respects_a_disabled_openalex_and_keeps_the_email_private(
+    api: Any, state: Any, ws_id: str, synthetic_pdf: None
+) -> None:
+    from orange_core.config import ApiConfig
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _ccf_handler(request)
+
+    state.extras["venues.http_transport"] = httpx.MockTransport(handler)
+    state.extras["venues.delay_s"] = 0
+    state.app_config.apis["contact"] = ApiConfig(kind="crossref", mailto="someone@example.org")
+    state.app_config.apis["openalex"] = ApiConfig(kind="openalex", enabled=False)
+    r = api.post("/api/venues/downloads/ccf", {"workspace": ws_id})
+    assert r.status_code == 201, r.text
+    assert "api.openalex.org" not in {x.url.host for x in seen}
+    assert r.json()["report"]["hosts"] == ["www.ccf.org.cn", "ccfddl.com"]
+    assert all("someone@example.org" not in x.headers["User-Agent"] for x in seen)
+    # enabled in the app but left out of the project's literature sources: not contacted either
+    del state.app_config.apis["openalex"]
+    api.patch(f"/api/workspaces/{ws_id}/config", {"literature": {"sources": ["crossref", "arxiv"]}})
+    seen.clear()
+    assert api.post("/api/venues/downloads/ccf", {"workspace": ws_id}).status_code == 201
+    assert seen and "api.openalex.org" not in {x.url.host for x in seen}
+    # otherwise OpenAlex is asked, with the contact e-mail for its polite pool only
+    seen.clear()
+    assert api.post("/api/venues/downloads/ccf", {}).status_code == 201
+    openalex = [x for x in seen if x.url.host == "api.openalex.org"]
+    assert openalex and all("someone@example.org" in x.headers["User-Agent"] for x in openalex)
+    assert all("someone@example.org" not in x.headers["User-Agent"] for x in seen if x not in openalex)
 
 
 def test_downloads_refused_offline_and_in_demo_mode(
@@ -192,15 +304,18 @@ def test_download_failure_is_502(api: Any, state: Any, err: Any, synthetic_pdf: 
     err(api.post("/api/venues/downloads/doaj", {}), 502, "venues.download_failed")
 
 
-def test_download_doaj(api: Any, state: Any) -> None:
+def test_download_doaj(api: Any, state: Any, err: Any) -> None:
     csv = (
         "Journal title,URL in DOAJ,Journal ISSN (print version),Journal EISSN (online version),APC\n"
         "Open Physics Journal,https://doaj.org/toc/abc,1234-5679,,Yes\n"
     )
+    seen: list[httpx.Request] = []
+    target = {"location": "https://doaj-live-journal-csv.s3.amazonaws.com/doaj_journalcsv.csv?X-Amz-Signature=x"}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
         if request.url.host == "doaj.org":
-            return httpx.Response(307, headers={"Location": "https://doaj-live.example/x.csv"})
+            return httpx.Response(307, headers={"Location": target["location"]})
         return httpx.Response(200, content=csv.encode("utf-8"))
 
     state.extras["venues.http_transport"] = httpx.MockTransport(handler)
@@ -208,7 +323,15 @@ def test_download_doaj(api: Any, state: Any) -> None:
     assert r.status_code == 201, r.text
     data = r.json()
     assert data["results"][0]["count"] == 1 and "CC BY-SA 4.0" in data["attribution_text"]
-    assert data["items"][0]["attribution"] == "doaj"
+    assert data["items"][0]["attributions"] == ["doaj"]
+    assert "CC BY-SA 4.0" in data["items"][0]["attribution_texts"][0]
+    assert [x.url.host for x in seen] == ["doaj.org", "doaj-live-journal-csv.s3.amazonaws.com"]
+    # a redirect to a host the download does not name is refused before anything is sent there
+    seen.clear()
+    target["location"] = "https://doaj-live.example/x.csv"
+    e = err(api.post("/api/venues/downloads/doaj", {}), 502, "venues.host_refused")
+    assert e["details"]["host"] == "doaj-live.example"
+    assert [x.url.host for x in seen] == ["doaj.org"]
 
 
 SOURCE = {

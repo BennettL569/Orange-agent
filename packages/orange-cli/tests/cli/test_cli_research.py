@@ -716,6 +716,7 @@ def test_point_list_empty(server: FakeServer) -> None:
 @pytest.mark.parametrize("lang", LOCALES)
 def test_point_show(server: FakeServer, lang: str) -> None:
     route = server.json("GET", server.wpath("/points/P0007"), POINT)
+    server.json("GET", server.wpath("/venues"), {"targets": []})
     result = run_cli(["point", "show", "7", "--lang", lang])
     assert result.exit_code == 0, result.output
     assert route.called
@@ -1184,6 +1185,7 @@ def test_point_show_prints_closest_work_title_verbatim(server: FakeServer) -> No
     """Regression: `[/INST]` in a paper title crashed `point show` with a MarkupError."""
     work = {"key": "doi:10.1/[a-z]", "title": TRAP, "year": 2025, "verified": False}
     server.json("GET", server.wpath("/points/P0007"), {**POINT, "closest_work": [work]})
+    server.json("GET", server.wpath("/venues"), {"targets": []})
     result = run_cli(["point", "show", "P0007"], env={"COLUMNS": "250"})
     assert result.exit_code == 0, result.output
     assert TRAP in result.output and "doi:10.1/[a-z]" in result.output
@@ -1229,6 +1231,7 @@ def test_point_show_marks_low_confidence_and_stale_verdicts(server: FakeServer, 
         {"target_id": "ccf-a", "level": "meets", "gaps": [], "confidence": "medium"},
     ]
     server.json("GET", server.wpath("/points/P0007"), {**POINT, "venue_fit": fits})
+    server.json("GET", server.wpath("/venues"), {"targets": [{"id": "ccf-a", "low_confidence_only": False}]})
     result = run_cli(["point", "show", "7", "--lang", lang])
     assert result.exit_code == 0, result.output
     out = " ".join(result.output.split())
@@ -1241,3 +1244,37 @@ def test_point_show_marks_low_confidence_and_stale_verdicts(server: FakeServer, 
     assert t("venues.feasibility.ai_policy_stale", lang) not in out
     data = json.loads(run_cli(["--json", "point", "show", "7"]).stdout)
     assert data["venue_fit"][0]["record"]["judges"][0]["model"] == "fake:judge"
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_point_show_takes_the_target_flags_for_an_old_verdict(server: FakeServer, lang: str) -> None:
+    """A verdict stored before the per-verdict flags existed (no judgment record) is marked from its
+    target's current flags (GET …/venues); a verdict with a record keeps its own flag."""
+    old = {"target_id": "cas-q2", "level": "meets", "gaps": [], "confidence": "low"}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "venue_fit": [old]})
+    venues = server.json(
+        "GET",
+        server.wpath("/venues"),
+        {
+            "targets": [
+                {"id": "cas-q2", "low_confidence_only": True, "stale_fields": ["review_criteria"]},
+                {"id": "jcp", "low_confidence_only": True, "stale_fields": []},
+            ]
+        },
+    )
+    result = run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    assert venues.called
+    out = " ".join(result.output.split())
+    assert "≈ " + " ".join(t("venues.confidence.low_estimate", lang).split()) in out
+    assert "⚠ cas-q2: " + t("venues.stale.fields", lang, fields="review_criteria") in out
+    # --json shows the stored verdicts only, without asking for the targets
+    venues.reset()
+    assert json.loads(run_cli(["--json", "point", "show", "7"]).stdout)["venue_fit"] == [old]
+    assert not venues.called
+    # a verdict with a judgment record has its own flag: no target lookup, no ≈
+    new = {"target_id": "jcp", "level": "meets", "gaps": [], "confidence": "medium", "record": {"judges": []}}
+    server.json("GET", server.wpath("/points/P0007"), {**POINT, "venue_fit": [new]})
+    out = " ".join(run_cli(["point", "show", "7", "--lang", lang], env={"COLUMNS": "200"}).output.split())
+    assert " ".join(t("venues.confidence.low_estimate", lang).split()) not in out
+    assert not venues.called

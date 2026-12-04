@@ -383,33 +383,45 @@ JCR, CAS, SJR or Scopus export, or your university's own list) as CSV:
 ```sh
 orange venue import jcr2025.csv --system jcr --edition "JCR 2025"
 orange venue import school-list.csv                   # columns name, issn, system, tier, edition
+orange venue import scimagojr2024.csv --system sjr --edition "SJR 2024"   # the scimagojr.com export as is
+orange venue import cssci.csv --system cssci --edition 2025 --tier core   # a list without a tier column
 orange venue data                                     # the lists on this computer
 orange venue data remove jcr-jcr-2025
 orange venue rank 0021-9991                           # look a venue up by ISSN, name or short name (offline)
 ```
 
 Recognised columns: `name`, `issn`, `eissn`, `abbr`, `system`, `tier`, `edition`, `source` (Chinese
-headers and the JCR export layout too); UTF-8 or GBK. A file without an edition column needs
-`--edition`. JCR editions are often labelled by data year (the release of June 2026 holds 2025
-data): Orange warns you so that you name the edition the way your institution does. The lists stay
-in `~/.orange/venues/imports`; licensed lists are for your own use and Orange never uploads or shares
-them. In the web board the same is in **Settings → Ranking lists** (upload, remove).
+headers, the JCR export and the SCImago export too: its `SJR Best Quartile` is the tier, never the
+overall `Rank`); UTF-8 or GBK. A file without an edition column needs `--edition`. Membership lists
+(SCI, Scopus, EI, 北大核心) need no tier column; for a CSSCI or CSCD list without one, say the level
+of every row with `--tier core` or `--tier extended`. JCR editions are often labelled by data year
+(the release of June 2026 holds 2025 data): Orange warns you so that you name the edition the way
+your institution does. The lists stay in `~/.orange/venues/imports`; licensed lists are for your own
+use and Orange never uploads or shares them. In the web board the same is in **Settings → Ranking
+lists** (upload with an optional tier, remove). If you remove the last list of a custom system that
+is in your evaluation basis, Settings keeps it ticked with a "no list" badge until you untick it.
 
 **Open lists** are downloaded only when you ask for it, and each command names the hosts it
 contacts. Nothing about your project is sent.
 
 ```sh
 orange venue download ccf      # official CCF list (www.ccf.org.cn), ISSNs from api.openalex.org, ccfddl.com
-orange venue download doaj     # DOAJ journal list (doaj.org, about 25 MB; CC BY-SA 4.0)
+orange venue download doaj     # DOAJ journal list (doaj.org and its file store doaj-live-journal-csv.s3.amazonaws.com, about 25 MB; CC BY-SA 4.0)
 orange init my-project --download-ccf                 # the same CCF download, as an init step
 orange venue facts "Journal of Computational Physics" # OpenAlex facts (CC0): publisher, OA, APC, h-index
 ```
 
+A download contacts only the hosts it names: a redirect to any other host is refused. The CCF download
+asks OpenAlex only when OpenAlex is enabled (Settings → APIs, and the project's literature sources),
+and your contact e-mail goes only to OpenAlex's polite pool, never to the other hosts.
+
 The CCF download reads the official PDF (its SHA-256 is checked against the tested version) and
 reports how many entries matched the open data, which tiers differ and which entries the official
-list does not confirm. A project whose `literature.external_search` is `off`, and demo mode, refuse
-downloads; `venue facts` then answers from the cache only. Data from these sources is shown with its
-attribution (DOAJ CC BY-SA 4.0, ccf-deadlines MIT, OpenAlex CC0).
+list does not confirm. When the CCF publishes a new edition, the list is stored under that edition
+(e.g. `8th-2027`) with a note. A project whose `literature.external_search` is `off`, and demo mode,
+refuse downloads; `venue facts` then answers from the cache only. Data from these sources is shown
+with every attribution it needs (a CCF list: the official list and ccf-deadlines MIT; DOAJ CC BY-SA
+4.0; OpenAlex CC0).
 
 **Marks on venues and verdicts.** Profile data has expiry dates (acceptance rates, review criteria,
 AI-use policy …). `orange venue list`/`show`, `orange point show` and the web board mark it, and

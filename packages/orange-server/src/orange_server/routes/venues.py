@@ -6,12 +6,16 @@
   (``~/.orange/venues/imports``): list, import a CSV (a local path or an upload), remove one.
 * ``GET /venues/ranks?q=`` — imported ranks of a venue by ISSN, name or short name.
 * ``POST /venues/downloads/ccf``, ``POST /venues/downloads/doaj`` — explicit downloads (refused with
-  409 ``venues.offline`` in demo mode and for a workspace whose literature access is off).
+  409 ``venues.offline`` in demo mode and for a workspace whose literature access is off). Only the
+  hosts listed by ``GET /venues/imports`` (``downloads``) are contacted; OpenAlex only when it is
+  enabled (app ``[apis]`` and the project's ``literature.sources``); the user's contact e-mail goes
+  to OpenAlex only. Parsing and writing run in a worker thread.
 * ``GET /venues/facts?q=`` — OpenAlex facts of a venue (only the name / ISSN is sent).
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
@@ -22,7 +26,13 @@ import httpx
 from fastapi import APIRouter, Body, Query
 from orange_core.errors import ValidationFailed
 from orange_core.i18n import t
-from orange_core.venues.errors import VenueDownloadFailed, VenueImportError, VenueNotFound, VenuesOffline
+from orange_core.venues.errors import (
+    VenueDownloadFailed,
+    VenueHostRefused,
+    VenueImportError,
+    VenueNotFound,
+    VenuesOffline,
+)
 from pydantic import BaseModel, Field, model_validator
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
@@ -37,6 +47,8 @@ MAX_IMPORT_FILE_BYTES = 32 * 1024 * 1024
 MAX_UPLOAD_BYTES = 11 * 1024 * 1024
 #: ``state.extras`` key of an ``httpx`` transport used for the downloads (tests inject a mock)
 TRANSPORT_EXTRA = "venues.http_transport"
+#: suffixes of a ranking list read by path (a mistyped path must not read some other file)
+IMPORT_SUFFIXES = (".csv", ".tsv", ".txt")
 
 
 def profile_json(
@@ -83,7 +95,7 @@ def get_venues(
         "profiles": profiles,
         "targets": targets,
         "systems": basis,
-        "available_systems": available_systems(loc),
+        "available_systems": available_systems(loc, basis=basis),
         "save_threshold": ow.workspace.config.venues.save_threshold,
         "problems": list(registry.problems),
     }
@@ -105,7 +117,7 @@ def _list_json(info: Any, locale: str) -> dict[str, Any]:
 
     data = info.model_dump(mode="json")
     data["label"] = system_label(info.system, locale) if not info.custom else info.system
-    data["attribution_text"] = _attribution(info.attribution, locale)
+    data["attribution_texts"] = [_attribution(k, locale) for k in info.attributions]
     return data
 
 
@@ -115,14 +127,23 @@ def _result_json(result: Any, locale: str) -> dict[str, Any]:
     return data
 
 
+def download_hosts() -> dict[str, list[str]]:
+    """The hosts each download may contact (shown before a download starts)."""
+    from orange_core.venues.ccf import CCF_HOSTS
+    from orange_core.venues.doaj import DOAJ_HOSTS
+
+    return {"ccf": list(CCF_HOSTS), "doaj": list(DOAJ_HOSTS)}
+
+
 @router.get("/venues/imports")
 def list_imports(state: StateDep, locale: Annotated[str | None, Query()] = None) -> dict[str, Any]:
-    """The imported ranking lists: ``{items: [{key, system, label, edition, count, sources, licenses,
-    retrieved_at, attribution, attribution_text, unconfirmed, custom}]}``."""
+    """The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,
+    edition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,
+    custom}], downloads: {ccf: [host…], doaj: [host…]}}``."""
     from orange_core.venues.data import list_rank_lists
 
     loc = _locale(state, locale)
-    return items([_list_json(i, loc) for i in list_rank_lists()])
+    return items([_list_json(i, loc) for i in list_rank_lists()], downloads=download_hosts())
 
 
 class ImportListRequest(BaseModel):
@@ -133,6 +154,9 @@ class ImportListRequest(BaseModel):
     filename: str | None = Field(default=None, max_length=255)
     system: str | None = Field(default=None, max_length=64, description="Evaluation system (jcr, cas, …)")
     edition: str | None = Field(default=None, max_length=64, description="Edition, e.g. “JCR 2025”")
+    tier: str | None = Field(
+        default=None, max_length=40, description="Tier of rows without one (e.g. CSSCI “core” / “extended”)"
+    )
     source: str | None = Field(default=None, max_length=500)
     license: str | None = Field(default=None, max_length=300)
     venue_type: Literal["journal", "conference"] | None = None
@@ -150,6 +174,11 @@ def _read_upload(body: ImportListRequest) -> Path | bytes:
         path = Path(body.path).expanduser()
         if not path.is_absolute():
             raise ValidationFailed("the path must be absolute", details={"path": body.path})
+        if path.suffix.lower() not in IMPORT_SUFFIXES:
+            raise VenueImportError(
+                "only .csv, .tsv and .txt files can be imported",
+                details={"path": str(path), "allowed": list(IMPORT_SUFFIXES), "reason": "suffix"},
+            )
         try:
             size = path.stat().st_size
         except OSError as exc:
@@ -180,7 +209,9 @@ def import_list(
 ) -> dict[str, Any]:
     """Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into
     ``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,
-    row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``."""
+    row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
+    CSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;
+    errors never echo the file's content."""
     from orange_core.venues.data import import_rank_csv, list_rank_lists
 
     loc = _locale(state, locale)
@@ -196,6 +227,7 @@ def import_list(
         source=source,
         license=body.license,
         venue_type=body.venue_type,
+        tier=body.tier,
         workspace=ws,
         actor=actor,
     )
@@ -258,30 +290,34 @@ def _require_network(state: AppState, ws: Any) -> None:
         )
 
 
-def _client(state: AppState) -> httpx.AsyncClient:
+def _client(state: AppState, *, follow_redirects: bool = False) -> httpx.AsyncClient:
+    """The downloads' HTTP client: the plain User-Agent (no contact e-mail; :mod:`orange_core.venues.fetch`
+    adds it for OpenAlex only), redirects followed by the downloaders themselves (host-checked)."""
     from orange_core.literature.http import user_agent
-    from orange_core.literature.service import LiteratureSettings
 
-    settings = LiteratureSettings.resolve(None, state.app_config)
     return httpx.AsyncClient(
-        follow_redirects=True,
+        follow_redirects=follow_redirects,
         timeout=httpx.Timeout(60.0, connect=15.0),
-        headers={"User-Agent": user_agent(settings.mailto)},
+        headers={"User-Agent": user_agent()},
         transport=state.extras.get(TRANSPORT_EXTRA),
     )
 
 
-def _openalex_credentials(state: AppState) -> tuple[str | None, str | None]:
+def _openalex_settings(state: AppState, ws: Any) -> tuple[bool, str | None, str | None]:
+    """``(enabled, api_key, mailto)``: OpenAlex is used only when the app config does not disable it
+    (``[apis.<id>] kind = "openalex", enabled = false``) and the project's ``literature.sources`` lists
+    it."""
     from orange_core.literature.service import LiteratureSettings
 
-    settings = LiteratureSettings.resolve(None, state.app_config)
+    section = ws.config.literature if ws is not None else None
+    settings = LiteratureSettings.resolve(section, state.app_config)
     key = None
     if settings.openalex_key_ref:
         try:
             key = state.secrets.get(settings.openalex_key_ref)
         except Exception:
             key = None
-    return key, settings.mailto
+    return "openalex" in settings.sources, key, settings.mailto
 
 
 @router.post("/venues/downloads/ccf", status_code=201)
@@ -292,26 +328,34 @@ async def download_ccf(
     locale: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
     """Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with
-    ISSNs from OpenAlex and dblp keys / CORE ranks from ccf-deadlines. ``{results, report, items}``."""
+    ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,
+    items}``."""
     from orange_core.venues.ccf import download_ccf as run
     from orange_core.venues.data import list_rank_lists, record_results
 
     loc = _locale(state, locale)
     ws = state.workspaces.get(body.workspace).workspace if body.workspace else None
     _require_network(state, ws)
-    key, mailto = _openalex_credentials(state)
+    use_openalex, key, mailto = _openalex_settings(state, ws)
     try:
         async with _client(state) as client:
             outcome = await run(
-                client, api_key=key, mailto=mailto, delay_s=state.extras.get("venues.delay_s", 1.0)
+                client,
+                openalex=use_openalex,
+                api_key=key,
+                mailto=mailto,
+                delay_s=state.extras.get("venues.delay_s", 1.0),
             )
+    except VenueHostRefused:
+        raise
     except VenueImportError as exc:
         raise VenueDownloadFailed(exc.message, details=exc.details) from exc
-    record_results(ws, outcome.results, actor)
+    await asyncio.to_thread(record_results, ws, outcome.results, actor)
+    lists = await asyncio.to_thread(list_rank_lists)
     return {
         "results": [_result_json(r, loc) for r in outcome.results],
         "report": outcome.report.model_dump(mode="json"),
-        "items": [_list_json(i, loc) for i in list_rank_lists()],
+        "items": [_list_json(i, loc) for i in lists],
     }
 
 
@@ -332,12 +376,15 @@ async def download_doaj(
     try:
         async with _client(state) as client:
             results = await run(client)
+    except VenueHostRefused:
+        raise
     except VenueImportError as exc:
         raise VenueDownloadFailed(exc.message, details=exc.details) from exc
-    record_results(ws, results, actor)
+    await asyncio.to_thread(record_results, ws, results, actor)
+    lists = await asyncio.to_thread(list_rank_lists)
     return {
         "results": [_result_json(r, loc) for r in results],
-        "items": [_list_json(i, loc) for i in list_rank_lists()],
+        "items": [_list_json(i, loc) for i in lists],
         "attribution_text": _attribution("doaj", loc),
     }
 
@@ -365,7 +412,9 @@ async def venue_facts(
         app_config=state.app_config,
         secrets=state.secrets,
         offline=state.settings.runtime_mode == "demo",
-        client=_client(state) if state.extras.get(TRANSPORT_EXTRA) is not None else None,
+        client=_client(state, follow_redirects=True)
+        if state.extras.get(TRANSPORT_EXTRA) is not None
+        else None,
     )
     async with service:
         facts = await lookup_venue_facts(service, q)

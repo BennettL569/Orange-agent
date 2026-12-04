@@ -89,6 +89,11 @@ const LIST_LABELS: Record<string, string> = {
   cas2025: 'CAS journal ranking 2025 (final edition)',
   doaj: 'DOAJ',
 };
+/** Hosts each download may contact (`GET /venues/imports` → `downloads`; CCF_HOSTS / DOAJ_HOSTS in orange_core). */
+const DOWNLOAD_HOSTS = {
+  ccf: ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
+  doaj: ['doaj.org', 'doaj-live-journal-csv.s3.amazonaws.com'],
+};
 /** `cas` → `cas2025`, like orange_core.venues.systems.canonical_system_id. */
 const canonicalSystem = (id: string) => {
   const v = id.trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -859,7 +864,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
 
     // ranking lists (app-level, ~/.orange/venues/imports)
-    if (path === '/venues/imports' && method === 'GET') return json({ items: state.rankLists });
+    if (path === '/venues/imports' && method === 'GET') return json({ items: state.rankLists, downloads: DOWNLOAD_HOSTS });
     if (path === '/venues/imports' && method === 'POST') {
       const b = body as ImportRankListRequest;
       if (!b?.content_base64 === !b?.path) return error(422, 'validation_failed', 'give exactly one of path and content_base64');
@@ -868,6 +873,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const header = (lines[0] ?? '').toLowerCase().split(',');
       if (!b.edition && !header.includes('edition'))
         return error(422, 'venues.import_failed', 'no edition column', { hint: 'edition' });
+      if ((b.system === 'cssci' || b.system === 'cscd') && !b.tier && !header.includes('tier'))
+        return error(422, 'venues.import_failed', 'no tier column', { hint_tier: 'tier' });
       const system = b.system ?? 'jcr';
       const edition = b.edition ?? 'unknown';
       const count = Math.max(lines.length - 1, 0);
@@ -882,8 +889,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         sources: [b.source ?? `csv:${b.filename ?? 'upload.csv'}`],
         licenses: b.license ? [b.license] : [],
         retrieved_at: now(),
-        attribution: null,
-        attribution_text: null,
+        attributions: [],
+        attribution_texts: [],
         unconfirmed: 0,
         custom: !(system in LIST_LABELS),
       };
@@ -907,9 +914,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const system = which;
       const edition = which === 'ccf' ? '2026' : '2026-12-04';
       const count = which === 'ccf' ? 3 : 2;
-      const attribution = which === 'ccf' ? 'ccf_official' : 'doaj';
-      const attribution_text =
-        which === 'ccf' ? 'Data: official CCF list (ccf.org.cn), downloaded by you; not redistributed' : 'Data: DOAJ (doaj.org), CC BY-SA 4.0';
+      const attributions = which === 'ccf' ? ['ccf_official', 'ccfddl'] : ['doaj'];
+      const attribution_texts =
+        which === 'ccf'
+          ? ['Data: official CCF list (ccf.org.cn), downloaded by you; not redistributed', 'Data: ccf-deadlines (ccfddl.com), MIT licence']
+          : ['Data: DOAJ (doaj.org), CC BY-SA 4.0'];
+      const attribution_text = which === 'doaj' ? attribution_texts[0] : undefined;
       const list: RankList = {
         key: `${system}-${edition}`,
         system,
@@ -919,8 +929,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         sources: [which === 'ccf' ? 'ccf-official:2026' : 'doaj:csv'],
         licenses: which === 'ccf' ? [] : ['CC BY-SA 4.0'],
         retrieved_at: now(),
-        attribution,
-        attribution_text,
+        attributions,
+        attribution_texts,
         unconfirmed: which === 'ccf' ? 1 : 0,
         custom: false,
       };
@@ -967,7 +977,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (sub === '/config' && method === 'PATCH') {
       const systems = (body as { venues?: { systems?: unknown } })?.venues?.systems;
       if (Array.isArray(systems)) {
-        const known = new Set((state.venues.available_systems ?? []).map((x) => x.id));
+        // like the server: new ids must be known; ids already in the basis stay accepted
+        const known = new Set([
+          ...(state.venues.available_systems ?? []).filter((x) => !x.missing).map((x) => x.id),
+          ...(state.config.venues?.systems ?? []).map(canonicalSystem),
+        ]);
         const bad = systems.find((x) => typeof x !== 'string' || !known.has(canonicalSystem(x)));
         if (bad !== undefined) return error(422, 'venues.unknown_system', `unknown evaluation system ${String(bad)}`, { system: String(bad) });
         (body as { venues: { systems: string[] } }).venues.systems = [...new Set(systems.map((x) => canonicalSystem(String(x))))];
@@ -1020,7 +1034,11 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (sub === '/venues' && method === 'GET') {
       const systems = [...new Set((state.config.venues?.systems ?? []).map(canonicalSystem))];
-      return json({ ...state.venues, systems });
+      const listed = (state.venues.available_systems ?? []).filter((x) => !x.missing);
+      const missing = systems
+        .filter((id) => !listed.some((x) => x.id === id))
+        .map((id) => ({ id, label: id, kind: null, tiers: [], data: 'user_import', imported: 0, custom: true, missing: true }));
+      return json({ ...state.venues, systems, available_systems: [...listed, ...missing] });
     }
     if (sub === '/budget' && method === 'GET') return json(state.budget);
     if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);

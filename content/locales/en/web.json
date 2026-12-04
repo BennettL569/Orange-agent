@@ -499,9 +499,9 @@
   "web.settings.ranking.import.warnings": "Notes on the file",
   "web.settings.ranking.download.title": "Download open lists",
   "web.settings.ranking.download.ccf": "Download the CCF list",
-  "web.settings.ranking.download.ccf_hosts": "Contacts www.ccf.org.cn (official list), api.openalex.org and ccfddl.com. Nothing about your project is sent.",
+  "web.settings.ranking.download.ccf_hosts": "Contacts {hosts} (the official list, ISSNs and conference data). Nothing about your project is sent.",
   "web.settings.ranking.download.doaj": "Download the DOAJ list",
-  "web.settings.ranking.download.doaj_hosts": "Contacts doaj.org (about 25 MB). Nothing about your project is sent.",
+  "web.settings.ranking.download.doaj_hosts": "Contacts {hosts} (about 25 MB). Nothing about your project is sent.",
   "web.settings.ranking.download.running": "Downloading …",
   "web.settings.ranking.download.done": "Saved {count, plural, one {# entry} other {# entries}} for {system} ({edition}).",
   "web.settings.ranking.download.report": "Official CCF list: {official, select, yes {used} other {not used}}. Official entries: {entries}; matched with open data: {matched}; tier differences: {conflicts}; unconfirmed: {unconfirmed}.",
@@ -904,5 +904,10 @@
   "web.paper.history.references_proposed": "{count, plural, one {# reference proposed} other {# references proposed}}",
   "web.paper.history.reference_accepted": "Reference {proposal_id} accepted ({citekey})",
   "web.paper.history.reference_dismissed": "Reference {proposal_id} dismissed",
-  "web.paper.gates.unavailable": "The checks cannot run until paper.toml is valid again."
+  "web.paper.gates.unavailable": "The checks cannot run until paper.toml is valid again.",
+  "web.settings.basis.missing": "no list",
+  "web.settings.basis.missing_title": "The last imported list of this system was removed. Untick it to take it out of the evaluation basis; it can be added again after you import a list.",
+  "web.settings.ranking.import.tier": "Tier",
+  "web.settings.ranking.import.tier_hint": "Only for a file without a tier column, e.g. core or extended (CSSCI / CSCD). SCI, Scopus and EI lists need none.",
+  "web.settings.ranking.import.need_tier": "This file has no tier column. Enter the tier of every row, e.g. core or extended (CSSCI / CSCD)."
 }

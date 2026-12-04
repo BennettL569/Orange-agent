@@ -8,5 +8,7 @@
   "errors.venues.assessment_failed": "The venue assessment failed: no judge returned a result.",
   "errors.venues.import_not_found": "No imported ranking list with this key.",
   "errors.venues.offline": "Downloads are off: literature network access is set to off, or Orange runs in demo mode.",
-  "errors.venues.download_failed": "The ranking list could not be downloaded or read."
+  "errors.venues.download_failed": "The ranking list could not be downloaded or read.",
+  "errors.venues.imports_busy": "Another Orange process is changing the ranking lists. Nothing was changed; try again in a moment.",
+  "errors.venues.host_refused": "The download was redirected to a host it does not name. Orange did not contact that host and nothing was downloaded."
 }

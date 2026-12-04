@@ -50,10 +50,11 @@ def _check_new_targets(ow: Any, patch: dict[str, Any]) -> None:
             )
 
 
-def _check_systems(patch: dict[str, Any]) -> None:
+def _check_systems(ow: Any, patch: dict[str, Any]) -> None:
     """Canonicalise ``venues.systems`` in ``patch`` (``cas`` → ``cas2025``, ``scimago`` → ``sjr``) and
-    refuse ids that are neither registered nor found in an imported ranking list (422
-    ``venues.unknown_system``)."""
+    refuse **new** ids that are neither registered nor found in an imported ranking list (422
+    ``venues.unknown_system``). Ids already in the basis stay accepted: removing the last list of a
+    custom system must not lock the basis (every later change resends the whole list)."""
     from orange_core.venues.errors import UnknownBasisSystem
     from orange_core.venues.importers import list_imports
     from orange_core.venues.systems import canonical_system_id, is_known_system
@@ -65,10 +66,11 @@ def _check_systems(patch: dict[str, Any]) -> None:
     if not isinstance(systems, list) or not all(isinstance(s, str) for s in systems):
         raise ValidationFailed("venues.systems must be a list of system ids", details={"field": "venues.systems"})
     imported = {summary.system for summary in list_imports()}
+    current = {canonical_system_id(str(s)) for s in ow.workspace.config.venues.systems}
     out: list[str] = []
     for i, raw in enumerate(systems):
         sid = canonical_system_id(raw.strip())
-        if not (is_known_system(sid) or sid in imported):
+        if not (is_known_system(sid) or sid in imported or sid in current):
             raise UnknownBasisSystem(
                 f"unknown evaluation system {raw!r}",
                 details={"system": raw, "field": f"venues.systems.{i}", "imported": sorted(imported)},
@@ -114,7 +116,7 @@ def patch_project_config(
             "project.workspace_id cannot be changed", details={"key": "project.workspace_id"}
         )
     _check_new_targets(ow, patch)
-    _check_systems(patch)
+    _check_systems(ow, patch)
     with ow.workspace.transaction():
         new_config = patch_config(ow.workspace.config, patch)
         events = ow.workspace.save_config(new_config, actor=actor)

@@ -1314,7 +1314,7 @@
           "venues"
         ],
         "summary": "List Imports",
-        "description": "The imported ranking lists: ``{items: [{key, system, label, edition, count, sources, licenses,\nretrieved_at, attribution, attribution_text, unconfirmed, custom}]}``.",
+        "description": "The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,\nedition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,\ncustom}], downloads: {ccf: [host…], doaj: [host…]}}``.",
         "operationId": "list_imports_api_venues_imports_get",
         "parameters": [
           {
@@ -1364,7 +1364,7 @@
           "venues"
         ],
         "summary": "Import List",
-        "description": "Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into\n``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,\nrow, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``.",
+        "description": "Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into\n``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,\nrow, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a\nCSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;\nerrors never echo the file's content.",
         "operationId": "import_list_api_venues_imports_post",
         "parameters": [
           {
@@ -1570,7 +1570,7 @@
           "venues"
         ],
         "summary": "Download Ccf",
-        "description": "Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with\nISSNs from OpenAlex and dblp keys / CORE ranks from ccf-deadlines. ``{results, report, items}``.",
+        "description": "Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with\nISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,\nitems}``.",
         "operationId": "download_ccf_api_venues_downloads_ccf_post",
         "parameters": [
           {
@@ -6620,6 +6620,19 @@
             ],
             "title": "Edition",
             "description": "Edition, e.g. “JCR 2025”"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier",
+            "description": "Tier of rows without one (e.g. CSSCI “core” / “extended”)"
           },
           "source": {
             "anyOf": [

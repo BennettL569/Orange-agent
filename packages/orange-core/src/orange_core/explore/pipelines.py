@@ -898,7 +898,9 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
         "currency": cfg.budget.currency,
         "targets": [{"id": t.id, "priority": t.priority} for t in cfg.venues.targets],
         "save_threshold": cfg.venues.save_threshold,
-        "systems": list(cfg.venues.systems),
+        # canonical ids (``cas`` -> ``cas2025``), deduplicated: the judges and ``verdict.record`` see the
+        # same system ids as GET …/venues and the locale catalogue
+        "systems": _basis_systems(cfg.venues.systems),
         "constraints": (
             f"Minimal verification experiment limits: at most {cfg.mve.wall_clock_hours:g} h wall-clock, "
             f"{cfg.mve.gpu_hours:g} GPU-hours (CPU only if no GPU), {cfg.mve.llm_cost_per_point:g} "
@@ -909,6 +911,12 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
 
 
 _common_settings = common_settings
+
+
+def _basis_systems(systems: Iterable[str]) -> list[str]:
+    from orange_core.venues.systems import canonical_system_id
+
+    return [s for s in dict.fromkeys(canonical_system_id(str(x)) for x in systems) if s]
 
 
 def _panel(s: ExploreServices) -> list[dict[str, Any]]:
@@ -1310,7 +1318,7 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
         profile = s.venues.get(payload["target"])
     except VenueNotFound:
         return {"error": "venue.not_found"}
-    systems = [str(x) for x in payload.get("systems") or []]
+    systems = _basis_systems(payload.get("systems") or [])
     try:
         ranks = ranks_for_profile(profile)
     except (OSError, ValueError):  # an unreadable imports folder never blocks an assessment

@@ -172,7 +172,13 @@ def set_targets(
         raise ValidationFailed(
             "save_threshold must be 'borderline' or 'meets'", details={"save_threshold": save_threshold}
         )
-    unknown = [s for s in systems or () if not is_known_system(s)]
+    if systems is not None:
+        from orange_core.venues.importers import list_imports
+
+        imported = {summary.system for summary in list_imports()}
+        current = {canonical_system_id(str(x)) for x in ws.config.venues.systems}
+        allowed = imported | current  # custom lists, and ids already in the basis (their list may be gone)
+    unknown = [s for s in systems or () if not (is_known_system(s) or canonical_system_id(s) in allowed)]
     if unknown:
         raise ValidationFailed(f"unknown evaluation systems: {unknown}", details={"systems": unknown})
     if systems is not None:
