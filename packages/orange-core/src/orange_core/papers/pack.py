@@ -55,12 +55,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from orange_core import __version__ as ORANGE_VERSION
 from orange_core.clock import utcnow
 from orange_core.compute.record import RunRecord
-from orange_core.errors import PermissionDenied
+from orange_core.errors import OrangeError, PermissionDenied
 from orange_core.experiments.model import RunMark, RunSummary
 from orange_core.experiments.service import ExperimentService
 from orange_core.i18n import normalize_locale
@@ -763,42 +763,67 @@ def _internal_dirs(ws: Workspace) -> list[Path]:
     return [ws.paths.dot_orange.resolve(), ws.paths.cache_dir.resolve(), (ws.root / ".git").resolve()]
 
 
-def resolve_destination(ws: Workspace, out: str | os.PathLike[str] | None, name: str, *, as_zip: bool) -> Path:
-    """Where the package goes: ``papers/packs/<name>[.zip]`` by default; ``out`` must be absolute
-    (``~`` allowed). An existing folder ``out`` receives ``<name>[.zip]`` inside it. Refused: a
-    destination inside the workspace's ``.orange``, ``.orange-cache`` or ``.git``, a missing parent
-    folder, and anything that already exists."""
+@dataclass(frozen=True)
+class PackErrors:
+    """The error classes of an export package's destination and write (the writing package's by
+    default; ``orange_core.repro`` passes its own)."""
+
+    invalid: type[OrangeError] = PackDestinationInvalid
+    exists: type[OrangeError] = PackDestinationExists
+    failed: type[OrangeError] = PackWriteFailed
+
+
+WRITING_PACK_ERRORS = PackErrors()
+
+
+def resolve_destination(
+    ws: Workspace,
+    out: str | os.PathLike[str] | None,
+    name: str,
+    *,
+    as_zip: bool,
+    default_dir: Path | None = None,
+    errors: PackErrors = WRITING_PACK_ERRORS,
+) -> Path:
+    """Where the package goes: ``papers/packs/<name>[.zip]`` by default (``default_dir`` for other
+    packages); ``out`` must be absolute (``~`` allowed). An existing folder ``out`` receives
+    ``<name>[.zip]`` inside it. Refused: a destination inside the workspace's ``.orange``,
+    ``.orange-cache`` or ``.git``, a missing parent folder, and anything that already exists."""
     file_name = f"{name}.zip" if as_zip else name
     if out is None or str(out) == "":
-        directory = packs_dir(ws)
+        directory = default_dir if default_dir is not None else packs_dir(ws)
         directory.mkdir(parents=True, exist_ok=True)
         dest = directory / file_name
     else:
         raw = Path(os.path.expanduser(str(out)))
         if not raw.is_absolute():
-            raise PackDestinationInvalid(
+            raise errors.invalid(
                 "the destination must be an absolute path", details={"path": str(out), "reason": "not_absolute"}
             )
         dest = raw / file_name if raw.is_dir() else raw
     parent = dest.parent
     if not parent.is_dir():
-        raise PackDestinationInvalid(
+        raise errors.invalid(
             f"the folder {parent} does not exist", details={"path": str(dest), "reason": "parent_missing"}
         )
     real_parent = parent.resolve()
     for internal in _internal_dirs(ws):
         if real_parent == internal or internal in real_parent.parents:
-            raise PackDestinationInvalid(
-                "a writing package cannot go into Orange's internal folders",
+            raise errors.invalid(
+                "a package cannot go into Orange's internal folders",
                 details={"path": str(dest), "reason": "internal"},
             )
     dest = real_parent / dest.name
     if dest.exists() or dest.is_symlink():
-        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+        raise errors.exists(f"{dest} already exists", details={"path": str(dest)})
     return dest
 
 
-def _zip_bytes(pack: WritingPack, top: str) -> bytes:
+class _Package(Protocol):
+    def all_files(self) -> dict[str, bytes]: ...
+
+
+def _zip_bytes(pack: _Package, top: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path, data in pack.all_files().items():
@@ -809,12 +834,15 @@ def _zip_bytes(pack: WritingPack, top: str) -> bytes:
     return buf.getvalue()
 
 
-def write_pack(pack: WritingPack, dest: Path, *, as_zip: bool) -> PackWriteResult:
-    """Write ``pack`` to ``dest`` (folder, or zip with one top folder named after the destination).
+def write_pack(
+    pack: _Package, dest: Path, *, as_zip: bool, errors: PackErrors = WRITING_PACK_ERRORS
+) -> PackWriteResult:
+    """Write ``pack`` (anything with ``all_files()``) to ``dest`` (folder, or zip with one top folder
+    named after the destination).
 
     Never overwrites: the result appears under its final name only when complete."""
     if dest.exists() or dest.is_symlink():
-        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+        raise errors.exists(f"{dest} already exists", details={"path": str(dest)})
     all_files = pack.all_files()
     total = sum(len(b) for b in all_files.values())
     try:
@@ -828,7 +856,7 @@ def write_pack(pack: WritingPack, dest: Path, *, as_zip: bool) -> PackWriteResul
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.chmod(tmp, 0o644)
-                _rename_new(Path(tmp), dest)
+                _rename_new(Path(tmp), dest, errors)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
@@ -840,24 +868,24 @@ def write_pack(pack: WritingPack, dest: Path, *, as_zip: bool) -> PackWriteResul
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
                 os.chmod(tmp_dir, 0o755)
-                _rename_new(tmp_dir, dest)
+                _rename_new(tmp_dir, dest, errors)
             except BaseException:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 raise
-    except (PackDestinationExists, PermissionDenied):
+    except (OrangeError, PermissionDenied):
         raise
     except OSError as exc:
-        raise PackWriteFailed(
-            f"cannot write the writing package to {dest}: {exc.strerror or exc}",
+        raise errors.failed(
+            f"cannot write the package to {dest}: {exc.strerror or exc}",
             details={"path": str(dest), "reason": "no_space" if exc.errno == 28 else "write_failed"},
         ) from exc
     return PackWriteResult(path=dest, zip=as_zip, files=len(all_files), bytes=total)
 
 
-def _rename_new(src: Path, dest: Path) -> None:
+def _rename_new(src: Path, dest: Path, errors: PackErrors = WRITING_PACK_ERRORS) -> None:
     """Rename ``src`` to ``dest`` unless ``dest`` appeared meanwhile (never replaces it)."""
     if dest.exists() or dest.is_symlink():
-        raise PackDestinationExists(f"{dest} already exists", details={"path": str(dest)})
+        raise errors.exists(f"{dest} already exists", details={"path": str(dest)})
     os.rename(src, dest)
 
 

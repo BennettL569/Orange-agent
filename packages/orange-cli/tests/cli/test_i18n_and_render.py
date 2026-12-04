@@ -22,8 +22,9 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 def _catalog(locale: str) -> dict[str, str]:
     out: dict[str, str] = {}
-    for name in ("cli.json", "errors.cli.json"):
-        out.update(json.loads((LOCALES_ROOT / locale / name).read_text(encoding="utf-8")))
+    folder = LOCALES_ROOT / locale
+    for path in sorted([*folder.glob("cli*.json"), *folder.glob("errors.cli*.json")]):
+        out.update(json.loads(path.read_text(encoding="utf-8")))
     return out
 
 

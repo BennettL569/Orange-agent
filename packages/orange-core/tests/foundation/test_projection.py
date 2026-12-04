@@ -265,6 +265,7 @@ def test_slice_modules_list():
         "orange_core.kb.events",
         "orange_core.experiments.events",
         "orange_core.papers.events",
+        "orange_core.datasets.events",
     ]
 
 

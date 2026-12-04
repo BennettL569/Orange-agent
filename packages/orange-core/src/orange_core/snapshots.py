@@ -11,7 +11,9 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
 * a run was imported or marked (``run.imported``, ``run.marked``: the ledger and ``run.json``
   change with them);
 * a paper was created, built successfully, or changed status (``paper.created``, ``paper.built``
-  with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point).
+  with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point);
+* the dataset registry changed (any ``dataset.*`` event: ``data/MANIFEST.sha256`` and
+  ``data/DATASHEET.md`` change with it; the data files themselves are git-ignored).
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
@@ -167,6 +169,8 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             reasons.append(f"paper {event.subject} built")
         elif event.type == "paper.status_changed" and event.subject:
             reasons.append(f"paper {event.subject} {data.get('to')}")
+        elif event.type.startswith("dataset.") and event.subject:
+            reasons.append(f"dataset {event.subject} {event.type.removeprefix('dataset.')}")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

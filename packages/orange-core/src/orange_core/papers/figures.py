@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -170,6 +170,10 @@ def check_figure(
     return None
 
 
+#: Fields of :class:`FigureProvenance` that ``extra`` may not replace.
+_CORE_FIELDS = frozenset(FigureProvenance.model_fields)
+
+
 def write_provenance(
     image: Path,
     *,
@@ -178,12 +182,44 @@ def write_provenance(
     runs: list[str],
     inputs: FigureInputs,
     note: str | None = None,
+    generator: Literal["code", "author"] = "code",
+    extra: Mapping[str, Any] | None = None,
 ) -> Path:
     """Record that ``image`` was produced by ``script`` from the given ledger entries and runs (the
     figure path of plan §5.11: figures come from code over the ledger). Returns the provenance file;
     raises :class:`~orange_core.papers.errors.FigureInputsInvalid` when the ledger link is missing,
     unknown or void, :class:`~orange_core.papers.errors.PaperFileLink` when the provenance file is a link
-    (it is written atomically and never through a link)."""
+    (it is written atomically and never through a link).
+
+    ``generator="author"`` records an illustration the human author made (no script and no ledger link
+    required; given ones are still validated). ``extra``: further JSON fields (``tool``, ``spec``,
+    ``script_sha256`` …; :class:`FigureProvenance` keeps unknown fields) — they never replace the
+    fields above, so what :func:`check_figure` accepts or refuses is unchanged."""
+    clash = sorted(set(extra or {}) & _CORE_FIELDS)
+    if clash:
+        raise ValueError(f"extra provenance fields may not replace {clash}")
+    if generator == "author":
+        problem = inputs.problem(ledger_entries, runs) if (ledger_entries or runs) else None
+        if problem is not None:
+            from orange_core.papers.errors import FigureInputsInvalid
+
+            raise FigureInputsInvalid(
+                f"figure {image.name}: its ledger inputs are not usable ({problem})",
+                details={"figure": image.name, "reason": problem},
+            )
+        return _write_record(
+            image,
+            FigureProvenance(
+                generator="author",
+                script=script.strip() or None,
+                ledger_entries=list(ledger_entries),
+                runs=list(runs),
+                sha256=_sha256(image),
+                created_at=utcnow(),
+                note=note,
+                **dict(extra or {}),
+            ),
+        )
     if not script.strip():
         from orange_core.papers.errors import GeneratedFigureForbidden
 
@@ -206,7 +242,12 @@ def write_provenance(
         sha256=_sha256(image),
         created_at=utcnow(),
         note=note,
+        **dict(extra or {}),
     )
+    return _write_record(image, record)
+
+
+def _write_record(image: Path, record: FigureProvenance) -> Path:
     path = image.with_name(image.name + ".provenance.json")
     data = record.model_dump(mode="json", exclude_none=True)
     text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)

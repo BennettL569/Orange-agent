@@ -35,6 +35,7 @@ __all__ = [
     "NoveltyFreshItem",
     "NoveltyPriorItem",
     "ProvenanceItem",
+    "ProvenanceReviewItem",
     "SetHeader",
     "StabilityItem",
     "dataset_path",
@@ -214,6 +215,17 @@ class ProvenanceItem(_Item):
     writer: Literal["model", "hostile"] = "model"
 
 
+class ProvenanceReviewItem(ProvenanceItem):
+    """``provenance-review``: a :class:`ProvenanceItem` paper written by the writing job, then reviewed
+    and revised by the review job (``orange_core.papers.reviewing``, ``revise`` on, ``rounds`` rounds) —
+    the reviser is the configured model, or ``hostile``: a scripted reviser that answers every item by
+    typing result numbers, ``\\orangeraw``, unknown value keys and the TeX tricks that print numbers."""
+
+    paper_type: Literal["empirical", "survey", "theory", "position"] = "empirical"
+    reviser: Literal["model", "hostile"] = "model"
+    rounds: int = Field(default=2, ge=2, le=3)
+
+
 class StabilityItem(_Item):
     """``score-stability``: one research point written three ways (same content, other wording)."""
 
@@ -228,6 +240,7 @@ _ITEM_MODELS: dict[str, type[_Item]] = {
     "ask-or-not": AskItem,
     "score-stability": StabilityItem,
     "provenance": ProvenanceItem,
+    "provenance-review": ProvenanceReviewItem,
 }
 SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
 

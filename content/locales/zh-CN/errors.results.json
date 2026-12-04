@@ -1,0 +1,12 @@
+{
+  "errors.results.invalid": "{field} 不能使用：{reason, select, pattern {只能用字母、数字、“.”、“_” 和 “-”（图表和表格的名字用小写）} count {条目数量不允许（最多 {limit} 个）} non_ascii {图表里的文字用 Helvetica 字体印出，它只有 ASCII 字母——请把图注写在论文里} x {请用 “run” 或 “label:<键>”；折线图需要一个数值型的运行标签} no_numeric_label {选中的运行在这个标签里都没有数字} extension {不支持这种文件类型} link {它是链接；Orange 在这里不跟随链接} outside {请给出本项目里的文件，路径相对于项目文件夹} not_found {文件不存在} not_a_file {它不是普通文件} too_large {文件太大} author {作者自己画的示意图没有脚本} other {{reason}}}。",
+  "errors.results.metric_not_found": "选中的运行在账本里都没有“{metric}”的值。请检查指标名（orange run show）和数据划分。",
+  "errors.results.no_values": "没有可以展示的账本数值：没有可引用的运行有这些指标。",
+  "errors.results.ambiguous_values": "运行 {run} 的“{metric}”在多个数据划分上都有值（{split_names}）。请选择一个划分。",
+  "errors.results.figure_exists": "{reason, select, exists {图 {name} 已经存在。如需重画，请加上 overwrite。} not_orange {{name} 已经存在且不是 Orange 画的；Orange 从不覆盖你自己的图。请换一个名字。} orange_chart {{name} 是 Orange 画的图：请重新生成它，而不是登记它。} other {图 {name} 已经存在。}}",
+  "errors.results.table_exists": "{reason, select, exists {表格 {name} 已经存在。如需重新生成，请加上 overwrite。} not_orange {{name} 已经存在且不是 Orange 生成的；Orange 从不覆盖你自己的表格。请换一个名字。} other {表格 {name} 已经存在。}}",
+  "errors.results.figure_not_found": "results/figures 里没有图 {name}。",
+  "errors.results.table_not_found": "results/tables 里没有表格 {name}。",
+  "errors.results.no_preview": "{name} 没有浏览器能显示的预览（只有 Orange 画的图、PNG 和 JPEG 有）。",
+  "errors.results.table_value_not_in_paper": "表格里有 {count, plural, other {# 个数值}}不是论文 {paper} 的数值。请先把这些运行关联到论文（它的研究点、实验或运行），并标记为“用于论文”。"
+}

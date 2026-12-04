@@ -1,8 +1,10 @@
 # CI gate: the same checks as scripts/check_all.sh. Policy and details: docs/dev/CI.md.
 #   python      ubuntu + macOS: lock check, frozen hash-locked install, ruff, import boundaries (§5.15),
 #               i18n catalogs (§5.13), dependency + vendored-code licenses (D12, D1'), fast tests (§5.14)
-#   tex         ubuntu: TeX Live from apt; only the tests that compile with TeX (needs_tex / uses_tex, none
-#               may skip: ORANGE_REQUIRE_TEX=1) and the provenance eval on built PDFs (WRITING.md §6)
+#   tex         ubuntu: TeX Live + biber from apt; only the tests that compile with TeX (needs_tex / uses_tex,
+#               none may skip: ORANGE_REQUIRE_TEX=1) and the provenance evals on built PDFs, after the writing
+#               job and after the review job's revisions (WRITING.md §6, §9)
+#   (tex-docker.yml: the same builds in the TeX Live Docker image, weekly and on build changes)
 #   web         Node + pnpm from web/package.json: frozen install, typecheck, lint, test, build, licenses
 #   eval-gate   PRs that touch prompts / skills / scoring / model defaults: offline eval suite (demo runtime)
 #               on the PR and its base; fails only when the PR is worse than the base (§5.14). It checks the
@@ -113,8 +115,9 @@ jobs:
   # is skipped and every uses_tex test takes its branch without TeX. This job installs TeX Live from
   # the runner's Ubuntu archive (ubuntu-latest = 26.04 on 2026-11-29: TeX Live 2025, Debian layout) and runs exactly
   # those tests with ORANGE_REQUIRE_TEX=1, under which a TeX test that does not run fails
-  # (orange_core.testing_tex), then the provenance eval, whose papers must all be built and measured
-  # on their PDFs.
+  # (orange_core.testing_tex), then the provenance evals (provenance: after the writing job;
+  # provenance-review: after the review job revised the papers), whose papers must all be built and
+  # measured on their PDFs.
   tex:
     name: tex (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -139,9 +142,11 @@ jobs:
       # texlive-base; texlive-luatex brings luaotfload, without which Debian's lualatex link cannot
       # run; texlive-bibtex-extra holds gbt7714; texlive-fonts-recommended holds ZapfDingbats (pzdr),
       # which hyperref's XeTeX driver loads; unicode-data holds ScriptExtensions.txt, without which
-      # luaotfload stops at load time. No biber: the Chinese template takes the gbt7714
-      # fallback, as on the development Mac (whose biber does not start). No poppler-utils: nothing
-      # calls pdftotext (PDF text is read with pypdf).
+      # luaotfload stops at load time. biber: the Chinese template's first choice is biblatex-gb7714-2015
+      # with biber (Debian's texlive-bibtex-extra holds biblatex and biblatex-gb7714-2015; the biber
+      # package matches the archive's biblatex); the gbt7714 BibTeX fallback is what the development Mac
+      # uses (its biber does not start) and is covered by the same tests. No poppler-utils: nothing calls
+      # pdftotext (PDF text is read with pypdf).
       - name: Install TeX Live (apt, minimal)
         run: |
           sudo rm -f /var/lib/man-db/auto-update  # no man-db trigger run for TeX's man pages
@@ -149,22 +154,23 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern \
             texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra \
-            texlive-fonts-recommended unicode-data
+            texlive-fonts-recommended unicode-data biber
 
       - name: TeX is complete (no TeX test may skip)
         run: |
           missing=0
-          for prog in latexmk pdflatex xelatex lualatex luaotfload-tool bibtex kpsewhich; do
+          for prog in latexmk pdflatex xelatex lualatex luaotfload-tool bibtex biber kpsewhich; do
             command -v "$prog" >/dev/null || { echo "::error title=TeX::$prog is not on PATH"; missing=1; }
           done
           for file in lmodern.sty natbib.sty plainnat.bst ctexart.cls ctex-fontset-fandol.def \
               FandolSong-Regular.otf gbt7714.sty gbt7714-numerical.bst luaotfload.sty pzdr.tfm \
-              ScriptExtensions.txt; do
+              ScriptExtensions.txt biblatex.sty gb7714-2015.bbx gb7714-2015.cbx; do
             kpsewhich "$file" >/dev/null || { echo "::error title=TeX::kpsewhich does not find $file"; missing=1; }
           done
           if [[ "$missing" != 0 ]]; then exit 1; fi
           pdflatex --version | sed -n 1p
           latexmk -v | sed -n '/Version/p'
+          biber --version  # biber must start: a biber test that cannot run it would fail (testing_tex)
           echo "TeX trees the recorder check accepts reads from (with the system font folders):"
           kpsewhich "-expand-path=\$TEXMF:\$TEXMFCNF:\$TEXMFROOT:\$OSFONTDIR" | tr ':' '\n'
 
@@ -182,7 +188,7 @@ jobs:
         run: uv run --frozen pytest -m "(needs_tex or uses_tex) and not live" -q -rs
 
       # Runs even when the tests failed: its failures list names the numbers found in the PDFs.
-      - name: Provenance eval (demo runtime, offline; every paper built and measured on its PDF)
+      - name: Provenance evals (demo runtime, offline; every paper built, revised where reviewed, measured on its PDF)
         if: ${{ !cancelled() }}
         run: |
           out="$RUNNER_TEMP/evals-provenance"
@@ -190,23 +196,30 @@ jobs:
           # The scratch workspaces stay (under evals-scratch) so a failure can upload the PDFs.
           export TMPDIR="$RUNNER_TEMP/evals-scratch"
           mkdir -p "$TMPDIR"
-          uv run --frozen python evals/run.py provenance --runtime demo --offline --keep-scratch --out "$out" || rc=$?
+          uv run --frozen python evals/run.py provenance provenance-review --runtime demo --offline --keep-scratch \
+            --out "$out" || rc=$?
           summary="$(find "$out" -name summary.json -print -quit)"
-          # The report's provenance part, with the items the system got wrong and the numbers found.
+          # The report's provenance parts, with the items the system got wrong and the numbers found.
           sed -n '/^## provenance/,$p' "$(dirname "$summary")/summary.md"
           python3 - "$summary" <<'PY'
           import json
           import sys
 
           sets = {s["set"]: s for s in json.load(open(sys.argv[1], encoding="utf-8"))["sets"]}
-          m = sets["provenance"]["metrics"]
-          print(json.dumps(m, indent=1, sort_keys=True))
-          papers = m.get("papers") or 0
-          bad = [k for k in ("papers_failed", "papers_unbuilt", "builds_without_tex") if m.get(k)]
-          bad += [k for k in ("builds_ok", "printed_from_pdf") if m.get(k) != papers]
-          if not papers or bad:
-              print(f"::error title=Provenance eval::not every paper was built with TeX and read from its PDF: {bad}")
-              sys.exit(1)
+          failed = False
+          for name in ("provenance", "provenance-review"):
+              m = (sets.get(name) or {}).get("metrics") or {}
+              print(name, json.dumps(m, indent=1, sort_keys=True))
+              papers = m.get("papers") or 0
+              bad = [k for k in ("papers_failed", "papers_unbuilt", "builds_without_tex") if m.get(k)]
+              bad += [k for k in ("builds_ok", "printed_from_pdf") if m.get(k) != papers]
+              if name == "provenance-review":  # every paper revised by the review job
+                  bad += [k for k in ("papers_unrevised",) if m.get(k) != 0]
+              if not papers or bad:
+                  print(f"::error title=Provenance eval ({name})::not every paper was built with TeX, "
+                        f"revised where reviewed and read from its PDF: {bad}")
+                  failed = True
+          sys.exit(1 if failed else 0)
           PY
           exit "$rc"
 

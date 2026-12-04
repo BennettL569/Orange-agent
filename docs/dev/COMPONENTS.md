@@ -48,8 +48,14 @@ reranker factories in `orange_runtime.embeddings`.
   downloads its own models (`mineru-kit models download --tier basic`); Orange records their sizes and
   SHA-256 in `component.json` but cannot pin them in advance (see §8).
 * **Docker images:** GROBID by digest (`grobid/grobid:0.9.1-crf@sha256:…`); TeX Live by tag
-  (`texlive/texlive:TL2025-historic`, a frozen historic release), overridable with
-  `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper build does (a test keeps the two equal).
+  (`texlive/texlive:TL2025-historic`), overridable with `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper
+  build does (a test keeps the two equal). The historic tag pins the TeX Live **year**, not the bytes:
+  Docker Hub rebuilds the `TL<year>-historic` tags now and then (checked 2026-12-04: rebuilt 2026-12-01,
+  digest `sha256:3d914d7a71f700f1f77a6f4a4b357f05254218befd0e2c3fed14e872475f63c5`, about monthly
+  before), so an install on another day can get other bytes. Every paper build records the digest it ran
+  in (`image_digest` of the build), `orange doctor` shows the installed image's digest, and
+  `ORANGE_TEX_DOCKER_IMAGE=texlive/texlive@sha256:…` pins exact bytes. Pinning the default by digest is
+  an open item (§8).
 * **Fingerprint:** `locks.fingerprint(spec)` hashes the definition (requirements and lock hash, model
   revisions and hashes, image and digest, runner protocol). An installed component whose record has
   another fingerprint is shown as `outdated` (it still works); reinstalling updates it.
@@ -344,8 +350,15 @@ the licence files inside the wheels.
   remaining trust is in the pinned image. `orange component install grobid` says so (its privacy note
   differs from the uv components', which run in a no-network sandbox where the OS has one; the TeX Live
   image runs with `--network none` in paper builds).
+* **TeX Live image: tag, not digest; amd64 only.** The default `texlive/texlive:TL2025-historic` is not
+  frozen (§1). Pinning it by digest was left open on 2026-12-04 because the tag's current digest was
+  younger than the 7-day rule for new dependencies (`[tool.uv] exclude-newer`, CI.md §4); pin it in a
+  later dependency upgrade, after the paper builds in `tex-docker.yml` passed with that digest. The image
+  is published for linux/amd64 only: Docker Desktop on Apple silicon runs it emulated (slower), and on
+  linux/aarch64 hosts it needs binfmt emulation although the component lists the platform.
 * **Not executed in tests:** the real backends (sentence-transformers, MinerU, the GROBID image) were
-  never run by the test suite; tests use the runner's fake backend and a fake command runner. The pins,
+  never run by the test suite (the TeX Live image is, by `.github/workflows/tex-docker.yml`, which pulls
+  it and builds both templates' papers in it; `docs/dev/CI.md` §2); tests use the runner's fake backend and a fake command runner. The pins,
   hashes and revisions were checked against the registries on 2026-12-04.
 * The uv-managed Python 3.12 interpreter is shared with uv's other environments (uv's own Python folder,
   `UV_PYTHON_INSTALL_DIR` respected); removing a component does not remove it.

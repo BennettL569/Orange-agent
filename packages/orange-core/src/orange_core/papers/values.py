@@ -46,7 +46,9 @@ __all__ = [
     "PaperValue",
     "ValuesResult",
     "collect_values",
+    "entry_key_base",
     "format_number",
+    "ledger_keys",
     "render_values_json",
     "render_values_tex",
     "select_runs",
@@ -192,6 +194,34 @@ def _unit_tex(unit: str | None) -> tuple[str, str]:
     return "\\," + escape_latex(unit), " " + unit
 
 
+def entry_key_base(entry: LedgerEntry) -> str:
+    """``<run>.<metric>[.<split>][.s<seed>]`` of a ledger entry, before the ``-2`` suffix rule."""
+    base = f"{entry.run_id}.{slug_part(entry.name)}"
+    if entry.split:
+        base += f".{slug_part(entry.split)}"
+    if entry.seed is not None:
+        base += f".s{entry.seed}" if entry.seed >= 0 else f".sm{-entry.seed}"
+    return base
+
+
+def ledger_keys(ledger: list[LedgerEntry]) -> dict[str, str]:
+    """Entry id → value key, exactly as :func:`collect_values` names the entries of a paper's runs (keys
+    start with the run id, so the ``-2``, ``-3`` … suffixes, given in ledger order, depend only on the
+    entries of the same run)."""
+    taken: set[str] = set()
+    out: dict[str, str] = {}
+    for entry in ledger:
+        base = entry_key_base(entry)
+        key = base
+        n = 2
+        while key in taken:
+            key = f"{base}-{n}"
+            n += 1
+        taken.add(key)
+        out[entry.id] = key
+    return out
+
+
 def collect_values(toml: PaperToml, runs: list[RunSummary], ledger: list[LedgerEntry]) -> ValuesResult:
     """The paper's values from the projected runs and the (committed) ledger entries."""
     chosen, excluded = select_runs(toml, runs)
@@ -201,11 +231,7 @@ def collect_values(toml: PaperToml, runs: list[RunSummary], ledger: list[LedgerE
     for entry in ledger:  # file order: stable suffixes
         if entry.run_id not in chosen_ids:
             continue
-        base = f"{entry.run_id}.{slug_part(entry.name)}"
-        if entry.split:
-            base += f".{slug_part(entry.split)}"
-        if entry.seed is not None:
-            base += f".s{entry.seed}" if entry.seed >= 0 else f".sm{-entry.seed}"
+        base = entry_key_base(entry)
         key = base
         n = 2
         while key in taken:

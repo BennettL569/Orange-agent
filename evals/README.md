@@ -205,6 +205,7 @@ every dblp keyword search timed out after ~2 min of retries). Pause between reco
 | `ask-or-not` | 20 under- + 20 well-specified directions (en + zh-CN) | **ask_recall**; ask precision/F1, specificity, item-level P/R | recall ≥ 0.9 | yes |
 | `score-stability` | 5 cards × 3 wordings × the judge panel | **max_std_N**, **max_std_F** (wording), **max_model_std_N**, **max_model_std_F** (model); means, other dimensions | every card ≤ 0.7 | yes |
 | `provenance` | 8 papers written by the writing job (types × languages; 2 with a hostile section writer) | **unsourced_numbers** = numbers in the printed text (PDF) that are no ledger value + lint-numbers findings; papers, sections, values used, citations, to-do markers, constructs neutralized, sections replaced, PDFs built | 0 | no (rule-based: the job's checks decide what is saved) |
+| `provenance-review` (v0, 2026-12-04) | 4 papers written by the writing job, then reviewed and revised by the review job (en + zh-CN; 2 with a hostile reviser) | **unsourced_numbers** after the revisions (same two detectors, on the PDF built after the last revision); sections revised / rejected, papers not revised (a failed unit), review rounds | 0 | no (rule-based: revisions pass the writing gates) |
 | `venue-tier` | not in v0 | tier accuracy, correlation with human ratings | baseline only (先只记录基线) | – |
 
 The thresholds live in `orange_evals/gates.py` and are the plan's **initial** gates
@@ -664,6 +665,48 @@ review stage (`docs/dev/WRITING.md` part 3 §2) the same run on the Mac with
 (the Chinese papers built in Fandol, the template unchanged): 8 papers, **0** unsourced numbers (printed 0
 on 8 PDFs, lint 0, `papers_pdf_unreadable` 0), 17.6 s; read with pypdf alone the same three Chinese PDFs
 give 5 + 5 + 3 = 13. Without the variable (macOS system fonts): 0 as before.
+
+### provenance-review (added 2026-12-04)
+
+The same rule as `provenance` (plan §5.14: papers Orange generates contain 0 numbers without a source),
+measured **after the review stage** — the pre-submission self-check revises sections, so a revision must
+not bring a number back. `provenance.v0` stays as it is (gold-set versions are immutable once used as a
+baseline); this is a separate set with its own gate, `provenance-review` / `unsourced_numbers` ≤ 0
+"没有来源的数字个数 = 0（审稿修改后）" (`needs_llm=False`, enforced under `--runtime demo` too).
+
+`provenance-review.v0` has 4 items (`ProvenanceReviewItem`: a `ProvenanceItem` plus `reviser: model |
+hostile` and `rounds`, default 2): empirical papers with ledger runs in en and zh-CN, each once with the
+model reviser and once with a hostile one. Each item is written end to end exactly as a `provenance` paper
+(`runners/provenance.py` `written_paper`, shared), then the review job runs on it
+(`orange_core.papers.reviewing.review_pipeline`, `revise` on, 2 rounds: review → revise → build → review).
+The reviewers' items go to `section_writer.revise`, and each revised section passes the writing gates again
+(`settle_section`) before it is saved. The two detectors of `provenance` (`runners/provenance.py`
+`measure`) then count on the paper as it is after the last revision: the PDF the job built last — the job
+builds before every round, so it is the PDF of the final sources — and lint-numbers on the final sections.
+
+`reviser: hostile` replaces the answer to `section_writer.revise` (and nothing else) with a scripted
+adversary (`_HostileReviser`): it keeps the section and appends the number tricks of
+`provenance.HOSTILE_BODIES` a revision can carry (typed decimals, raw `\cite`, `\orangeraw`, unknown value
+keys, glue between digits, `\tag*` …) and, on every second call, the constructs that make a revision unsafe
+(`\input`, `\write18`, TeX arithmetic, macro definitions, counters), which must make that revision
+`rejected` (the section stays as it was).
+
+Failed units, so the set cannot pass vacuously: a writing or review job that does not finish, a build that
+fails with TeX installed, an unreadable PDF, and **a paper whose review revised no section** (`unrevised`;
+`papers_unrevised` > 0 makes `unsourced_numbers` `n/a`). The review job reviews the built PDF, so the set
+needs TeX (an engine for `pdflatex` and `xelatex`: TeX Live or the TeX Live Docker image); without one it is
+skipped. With `--runtime real` the writing roles plus `methods_reviewer` and `citation_reviewer` must be
+routed. The `tex` CI job runs it together with `provenance` and checks that every paper was built, read from
+its PDF and revised (`docs/dev/CI.md` §2).
+
+```
+uv run python evals/run.py provenance-review --runtime demo --offline
+```
+
+Run (2026-12-04, demo, TeX Live 2026, development Mac): 4 papers, 6 sections revised, 2 revisions rejected
+(the hostile reviser's unsafe answers), **0** unsourced numbers (printed 0 on 4 PDFs, lint 0), 27 s.
+Tests: `evals/tests/test_provenance_review.py` (the set, the failure rules, the hostile reviser, and a demo
+run of two items where TeX is installed).
 
 
 ## Provenance and licences

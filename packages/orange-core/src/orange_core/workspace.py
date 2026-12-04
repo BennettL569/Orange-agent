@@ -186,6 +186,12 @@ ARTIFACTS_GITIGNORE_LINE = "experiments/*/runs/*/artifacts/"
 PACKS_GITIGNORE_LINE = "papers/packs/"
 #: Paper build folders (``papers/<ID>/build/``) are rebuilt from the sources at every build.
 PAPER_BUILD_GITIGNORE_LINE = "papers/*/build/"
+#: Registered data can be many GB (``orange data import``); ``data/MANIFEST.sha256`` and
+#: ``data/DATASHEET.md`` stay tracked as the integrity record of what was there. An import copies into
+#: a hidden staging folder in ``data/`` first, which a snapshot taken meanwhile must not commit either.
+DATA_GITIGNORE_LINES = ("data/raw/", "data/processed/", "data/.orange-staging-*/")
+#: Reproduction packages (``orange repro export``) are derived from the workspace and can be exported again.
+REPRO_GITIGNORE_LINE = "results/repro/"
 
 GITIGNORE_LINES = [
     "# Orange workspace (written by `orange init`)",
@@ -197,6 +203,8 @@ GITIGNORE_LINES = [
     ARTIFACTS_GITIGNORE_LINE,
     PACKS_GITIGNORE_LINE,
     PAPER_BUILD_GITIGNORE_LINE,
+    *DATA_GITIGNORE_LINES,
+    REPRO_GITIGNORE_LINE,
     ".DS_Store",
 ]
 

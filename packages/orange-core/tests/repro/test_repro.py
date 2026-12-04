@@ -1,0 +1,224 @@
+"""Reproduction packages for a paper or for chosen runs."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from orange_core.datasets import DatasetService
+from orange_core.experiments import ExperimentService
+from orange_core.experiments.errors import RunNotCitable
+from orange_core.i18n import t
+from orange_core.papers import PaperService
+from orange_core.repro import (
+    ReproDestinationExists,
+    ReproNothingToExport,
+    build_repro,
+    export_repro,
+    find_repro,
+)
+from orange_core.results import ChartSpec, ResultsService
+from orange_core.workspace import Workspace
+
+SHA = "b" * 64
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {"PATH": os.environ["PATH"], "HOME": str(repo), "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@x",
+           "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@x"}  # fmt: skip
+    out = subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+@pytest.fixture
+def runs(workspace: Workspace, tmp_path: Path) -> dict[str, Any]:
+    exp = ExperimentService(workspace)
+
+    def source(name: str, metrics: dict[str, float], extra: dict[str, Any] | None = None) -> Path:
+        folder = tmp_path / "src" / name
+        folder.mkdir(parents=True)
+        record = {"exit_code": 0, "seed": 1, "argv": ["python", "train.py", "--name", name],
+                  "contract_sha256": SHA, "config_sha256": SHA, "env_lock": {"path": "env/uv.lock", "sha256": SHA},
+                  **(extra or {})}  # fmt: skip
+        (folder / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        (folder / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+        (folder / "stdout.log").write_text(f"training {name}\n", encoding="utf-8")
+        (folder / "cmd.sh").write_text("python train.py\n", encoding="utf-8")
+        (folder / "artifacts").mkdir()
+        (folder / "artifacts" / "model.bin").write_bytes(b"\x00" * 64)
+        return folder
+
+    a = exp.import_run(source("a", {"acc": 0.81, "f1": 0.7}), title="Sweep")
+    exp.mark_run(a.run.id, "for_paper")
+    b = exp.import_run(source("b", {"acc": 0.86}), experiment_id=a.experiment.id)
+    exp.mark_run(b.run.id, "for_paper")
+    unused = exp.import_run(source("c", {"acc": 0.5}), experiment_id=a.experiment.id)
+    exp.mark_run(unused.run.id, "for_paper")
+    void = exp.import_run(source("d", {"acc": 0.99}), experiment_id=a.experiment.id)
+    exp.mark_run(void.run.id, "void", reason="leak")
+    return {"a": a.run.id, "b": b.run.id, "unused": unused.run.id, "void": void.run.id,
+            "experiment": a.experiment.id, "exp_dir": a.experiment.dir}  # fmt: skip
+
+
+def _paper(workspace: Workspace, runs: dict[str, Any], body: str) -> Any:
+    papers = PaperService(workspace)
+    paper = papers.create(title="T", experiments=[runs["experiment"]], authors=["Ada Lovelace"])
+    section = workspace.root / paper.dir / "sections" / "introduction.tex"
+    section.parent.mkdir(parents=True, exist_ok=True)
+    section.write_text(body, encoding="utf-8")
+    papers.values(paper.id)
+    return paper
+
+
+def test_paper_scope_takes_the_runs_behind_used_keys(workspace: Workspace, runs: dict[str, Any]) -> None:
+    a, b = runs["a"], runs["b"]
+    ResultsService(workspace).generate_chart(ChartSpec(name="acc", metrics=["acc"], runs=[b]))
+    paper = _paper(workspace, runs, (
+        "\\section{Introduction}\\label{sec:introduction}\n"
+        f"We reach \\ov{{{a}.acc.s1}}.\n"
+        "\\begin{figure}[h]\\includegraphics{figures/acc.pdf}\\caption{A.}\\end{figure}\n"
+    ))  # fmt: skip
+    pkg = build_repro(workspace, paper=paper.id)
+    ids = [r.id for r in pkg.manifest.runs]
+    assert ids == sorted([a, b])  # a from \ov, b from the figure; the unused for_paper run is not there
+    assert runs["unused"] not in ids and runs["void"] not in ids
+    assert [(v.key, v.run) for v in pkg.manifest.values] == [(f"{a}.acc.s1", a)]
+    files = pkg.all_files()
+    assert f"runs/{a}/run.json" in files and f"runs/{a}/ledger.jsonl" in files and f"runs/{a}/cmd.sh" in files
+    assert not any("artifacts/" in p for p in files)
+    run_a = next(r for r in pkg.manifest.runs if r.id == a)
+    assert [x.path for x in run_a.artifacts] == ["artifacts/model.bin"]
+    assert run_a.command == ["python", "train.py", "--name", "a"]
+    assert (
+        "figures/acc.pdf" in files
+        and "figures/acc.pdf.provenance.json" in files
+        and "figures/acc.svg" in files
+    )
+    assert "paper/paper.toml" in files and "paper/build.json" in files and "paper/values.json" in files
+    assert "data/datasets.json" in files
+    exp_dir = workspace.root / runs["exp_dir"]
+    run_json = (exp_dir / "runs" / a / "run.json").read_bytes()
+    assert files[f"runs/{a}/run.json"] == run_json
+    # checksums verify
+    lines = files["CHECKSUMS.sha256"].decode("utf-8").splitlines()
+    assert len(lines) == len(files) - 1
+    for line in lines:
+        sha, _, path = line.partition("  ")
+        assert hashlib.sha256(files[path]).hexdigest() == sha
+    manifest = json.loads(files["manifest.json"])
+    assert manifest["format"] == "orange-repro" and manifest["scope"]["paper"] == paper.id
+    assert set(manifest["files"]) == set(files) - {"manifest.json", "CHECKSUMS.sha256"}
+
+
+def test_run_scope_and_refusals(workspace: Workspace, runs: dict[str, Any]) -> None:
+    pkg = build_repro(workspace, runs=[runs["a"]])
+    assert [r.id for r in pkg.manifest.runs] == [runs["a"]] and pkg.manifest.scope.paper is None
+    with pytest.raises(RunNotCitable):
+        build_repro(workspace, runs=[runs["void"]])
+    with pytest.raises(ReproNothingToExport):
+        build_repro(workspace, runs=[])
+    paper = _paper(workspace, runs, "\\section{Introduction}\nNo values.\n")
+    with pytest.raises(ReproNothingToExport):
+        build_repro(workspace, paper=paper.id)
+
+
+def test_changed_files_and_statuses(workspace: Workspace, runs: dict[str, Any]) -> None:
+    a = runs["a"]
+    exp_dir = workspace.root / runs["exp_dir"]
+    (exp_dir / "runs" / a / "stdout.log").write_text("edited\n", encoding="utf-8")
+    (exp_dir / "contract.yaml").write_text("goal: x\n", encoding="utf-8")
+    pkg = build_repro(workspace, runs=[a])
+    run = pkg.manifest.runs[0]
+    assert run.files_changed == ["stdout.log"]
+    assert run.contract == "differs" and run.env_lock == "missing" and run.data_manifest == "not_recorded"
+    assert run.code.snapshot == "not_recorded"
+    assert {"code": "files_changed", "run": a, "detail": "stdout.log"} in pkg.warnings
+    assert f"experiments/{runs['experiment']}/contract.yaml" in pkg.files
+
+
+def test_code_snapshot_from_a_git_repository(
+    workspace: Workspace, runs: dict[str, Any], tmp_path: Path
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    exp = ExperimentService(workspace)
+    exp_dir = workspace.root / runs["exp_dir"]
+    code = exp_dir / "code"
+    code.mkdir()
+    _git(code, "init", "-q")
+    (code / "train.py").write_text("print('train')\n", encoding="utf-8")
+    _git(code, "add", "-A")
+    _git(code, "commit", "-q", "-m", "init")
+    commit = _git(code, "rev-parse", "HEAD")
+    src = tmp_path / "with-commit"
+    src.mkdir()
+    (src / "run.json").write_text(json.dumps({"exit_code": 0, "commit": commit, "seed": 2}), encoding="utf-8")
+    (src / "metrics.json").write_text(json.dumps({"acc": 0.9}), encoding="utf-8")
+    run = exp.import_run(src, experiment_id=runs["experiment"]).run
+    pkg = build_repro(workspace, runs=[run.id])
+    snap = pkg.manifest.runs[0].code
+    assert (
+        snap.snapshot == "included"
+        and snap.file == f"experiments/{runs['experiment']}/code-{commit[:12]}.tar"
+    )
+    with tarfile.open(fileobj=io.BytesIO(pkg.files[snap.file])) as tar:
+        assert "train.py" in tar.getnames()
+    assert (
+        build_repro(workspace, runs=[run.id], include_code=False).manifest.runs[0].code.snapshot == "excluded"
+    )
+    src2 = tmp_path / "missing-commit"
+    src2.mkdir()
+    (src2 / "run.json").write_text(json.dumps({"exit_code": 0, "commit": "a" * 40}), encoding="utf-8")
+    (src2 / "metrics.json").write_text(json.dumps({"acc": 0.1}), encoding="utf-8")
+    other = exp.import_run(src2, experiment_id=runs["experiment"]).run
+    assert build_repro(workspace, runs=[other.id]).manifest.runs[0].code.snapshot == "missing_commit"
+
+
+def test_data_manifest_and_no_data_files(workspace: Workspace, runs: dict[str, Any], tmp_path: Path) -> None:
+    f = tmp_path / "secret-data.csv"
+    f.write_text("private,data\n", encoding="utf-8")
+    DatasetService(workspace).import_dataset(f, {"name": "Private", "license": "proprietary"})
+    pkg = build_repro(workspace, runs=[runs["a"]])
+    files = pkg.all_files()
+    assert "data/MANIFEST.sha256" in files and "data/DATASHEET.md" in files
+    assert json.loads(files["data/datasets.json"])[0]["name"] == "Private"
+    assert not any(data == f.read_bytes() for data in files.values())
+    assert not any(p.startswith(("references/", ".orange")) for p in files)
+
+
+def test_export_zip_and_folder_never_overwrite(
+    workspace: Workspace, runs: dict[str, Any], tmp_path: Path
+) -> None:
+    pkg, result = export_repro(workspace, runs=[runs["a"]])
+    assert result.zip and result.path.parent == (workspace.root / "results" / "repro").resolve()
+    assert "results/repro/" in workspace.paths.gitignore.read_text(encoding="utf-8").splitlines()
+    with zipfile.ZipFile(result.path) as zf:
+        names = zf.namelist()
+        assert f"{pkg.name}/manifest.json" in names and f"{pkg.name}/README.md" in names
+    assert find_repro(workspace, result.path.name) == result.path
+    out = tmp_path / "out"
+    out.mkdir()
+    _, folder = export_repro(
+        workspace, runs=[runs["a"]], out=str(out), as_zip=False, now=pkg.manifest.created_at
+    )
+    assert folder.path.is_dir() and (folder.path / "CHECKSUMS.sha256").is_file()
+    with pytest.raises(ReproDestinationExists):
+        export_repro(workspace, runs=[runs["a"]], out=str(out), as_zip=False, now=pkg.manifest.created_at)
+
+
+@pytest.mark.parametrize("language", ["en", "zh-CN"])
+def test_readme_language(workspace: Workspace, runs: dict[str, Any], language: str) -> None:
+    workspace.config.locale.agent_language = language  # type: ignore[misc]
+    pkg = build_repro(workspace, runs=[runs["a"]])
+    readme = pkg.files["README.md"].decode("utf-8")
+    assert readme.startswith(f"# {t('repro.readme.title', language)}")
+    assert t("repro.readme.no_data", language) in readme

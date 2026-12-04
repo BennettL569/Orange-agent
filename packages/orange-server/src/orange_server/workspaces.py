@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.budget import BudgetService
 from orange_core.config import load_app_config
+from orange_core.datasets import DatasetService
 from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.events import Actor
 from orange_core.experiments import ExperimentService
@@ -239,6 +240,7 @@ class OpenWorkspace:
         self.questions = QuestionService(workspace)
         self.budget = BudgetService(workspace)
         self.experiments = ExperimentService(workspace)
+        self.datasets = DatasetService(workspace)
         self.papers = PaperService(workspace, venues=self.venues)
         self._jobs: Any = _UNSET
         self._direction: Any = _UNSET

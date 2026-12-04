@@ -1,0 +1,7 @@
+{
+  "errors.repro.nothing_to_export": "没有可以导出的内容：这篇论文或所选范围背后没有可引用的运行。论文需要来自运行的 \\ov 数值或图；作废的运行永远不会被导出。",
+  "errors.repro.destination_invalid": "{reason, select, not_absolute {请用绝对路径指定目标位置（{path}）。} internal {复现包不能放进 Orange 的内部文件夹（{path}）。} parent_missing {{path} 所在的文件夹不存在。} other {目标位置 {path} 不能使用。}}",
+  "errors.repro.destination_exists": "{path} 已经存在。Orange 从不覆盖它：请换一个目标位置。",
+  "errors.repro.write_failed": "{reason, select, no_space {复现包没有写出来：磁盘已满。} other {复现包没能写到 {path}。}}",
+  "errors.repro.not_found": "没有名为 {name} 的复现包。"
+}

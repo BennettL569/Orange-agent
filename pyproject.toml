@@ -88,6 +88,18 @@ source_modules = ["orange_core.kb"]
 forbidden_modules = ["orange_core.papers"]
 
 [[tool.importlinter.contracts]]
+name = "Papers import neither results nor repro (results and repro build on papers)"
+type = "forbidden"
+source_modules = ["orange_core.papers"]
+forbidden_modules = ["orange_core.results", "orange_core.repro"]
+
+[[tool.importlinter.contracts]]
+name = "Datasets import neither experiments, papers, results nor repro (experiments reads the data manifest)"
+type = "forbidden"
+source_modules = ["orange_core.datasets"]
+forbidden_modules = ["orange_core.experiments", "orange_core.papers", "orange_core.results", "orange_core.repro"]
+
+[[tool.importlinter.contracts]]
 name = "Capabilities depend only on core"
 type = "forbidden"
 source_modules = ["orange_capabilities"]

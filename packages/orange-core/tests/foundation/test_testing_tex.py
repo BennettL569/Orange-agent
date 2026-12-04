@@ -130,3 +130,79 @@ def test_missing_tex_lists_the_base_programs_and_the_ones_asked_for() -> None:
     have.add("pdflatex")
     assert missing_tex("xelatex", which=which) == []
     assert tex_installed("no-such-tex-program-x") is False
+
+
+def test_a_probed_program_that_does_not_run_counts_as_missing() -> None:
+    """biber can be installed and still not start (its self-extraction fails on the development Mac):
+    a test that names it is then skipped (a failure in the CI job ``tex``)."""
+    which = lambda name: f"/t/{name}"  # noqa: E731
+    assert missing_tex("xelatex", "biber", which=which, works=lambda path: False) == ["biber"]
+    assert missing_tex("xelatex", "biber", which=which, works=lambda path: True) == []
+    assert missing_tex("xelatex", which=which, works=lambda path: False) == []  # only biber is probed
+
+
+DOCKER_TESTS = """
+import pytest
+
+@pytest.mark.needs_docker_tex
+def test_in_docker():
+    pass
+
+def test_plain():
+    pass
+"""
+
+_NO_DAEMON = "#!/bin/sh\nexit 1\n"
+_NO_IMAGE = '#!/bin/sh\ncase "$1" in version) echo 27.0; exit 0;; esac\nexit 1\n'
+_IMAGE = (
+    '#!/bin/sh\ncase "$1" in version) echo 27.0;; image) echo "texlive/texlive@sha256:abc";; esac\nexit 0\n'
+)
+
+
+def _run_docker(tmp_path: Path, docker: str | None, *, require: bool) -> dict[str, str]:
+    """Like :func:`_run` for a ``needs_docker_tex`` test; ``docker`` is the fake ``docker`` script."""
+    variant = {None: "none", _NO_DAEMON: "no-daemon", _NO_IMAGE: "no-image", _IMAGE: "image"}[docker]
+    root = tmp_path / f"docker-{'require' if require else 'plain'}-{variant}"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    if docker is not None:
+        exe = bin_dir / "docker"
+        exe.write_text(docker, encoding="utf-8")
+        exe.chmod(0o755)
+    suite = root / "suite"
+    suite.mkdir()
+    (suite / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (suite / "conftest.py").write_text('pytest_plugins = ["orange_core.testing_tex"]\n', encoding="utf-8")
+    (suite / "test_docker.py").write_text(DOCKER_TESTS, encoding="utf-8")
+    drop = ("ORANGE_REQUIRE_TEX", "ORANGE_REQUIRE_DOCKER_TEX", "PYTEST_ADDOPTS", "ORANGE_TEX_DOCKER_IMAGE")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    env["PATH"] = f"{bin_dir}{os.pathsep}/bin{os.pathsep}/usr/bin"
+    if require:
+        env["ORANGE_REQUIRE_DOCKER_TEX"] = "1"
+    xml = root / "report.xml"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", str(suite / "pytest.ini"),
+         "--rootdir", str(suite), f"--junitxml={xml}", str(suite)],
+        cwd=suite, env=env, capture_output=True, timeout=120, check=False,
+    )  # fmt: skip
+    outcomes: dict[str, str] = {}
+    for case in ET.parse(xml).getroot().iter("testcase"):
+        kinds = {child.tag for child in case}
+        outcome = "failed" if kinds & {"failure", "error"} else "skipped" if "skipped" in kinds else "passed"
+        outcomes[case.get("name", "")] = outcome
+    return outcomes
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs executable shell scripts on PATH")
+def test_docker_tex_tests_run_only_with_the_image_present(tmp_path: Path) -> None:
+    for docker in (None, _NO_DAEMON, _NO_IMAGE):
+        assert _run_docker(tmp_path, docker, require=False) == {
+            "test_in_docker": "skipped",
+            "test_plain": "passed",
+        }
+        # the workflow tex-docker.yml: a Docker TeX test that does not run is a failure
+        assert _run_docker(tmp_path, docker, require=True) == {
+            "test_in_docker": "failed",
+            "test_plain": "passed",
+        }
+    assert _run_docker(tmp_path, _IMAGE, require=True) == {"test_in_docker": "passed", "test_plain": "passed"}

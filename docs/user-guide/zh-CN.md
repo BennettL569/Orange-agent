@@ -40,7 +40,7 @@ orange doctor             # 检查安装、工作空间和本地服务
 ```
 
 `orange doctor` 会逐项显示 ✓ / ! / ✗：Orange 主目录、全局设置、服务连接、钥匙串、Web 界面文件、遥测是否关闭、
-搜索索引、中断的作业等。第一次运行时它会顺带启动本地服务（“正在启动 Orange 服务…”）。
+搜索索引、中断的作业、编译论文用的 TeX 引擎（见 15.1）等。第一次运行时它会顺带启动本地服务（“正在启动 Orange 服务…”）。
 
 界面语言默认跟随项目设置，也可以临时指定：`orange --lang zh-CN doctor`，或设置环境变量 `ORANGE_LOCALE=zh-CN`。
 
@@ -991,6 +991,94 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
   4 GB）。读不了的文件会让导入停下并给出文件名；磁盘满了也会干净地停下。产物文件（模型检查点等大文件）不进项目的
   git 历史；`run.json` 记录了每个文件的大小和 SHA-256。
 - Web 端在研究点页面上显示它的运行记录（只读）。
+- `orange run show` 多了一行**数据**：这次运行记录的 `data_manifest_sha256` 是否就是项目当前
+  `data/MANIFEST.sha256` 的 SHA-256（见 14.3）——“数据一致”“运行之后数据变了”“运行没有记录数据清单”。导入时
+  `run.json` 记录的是另一份清单，Orange 也会提示。
+
+### 14.3 数据集：数据从哪里来
+
+把实验用到的数据登记下来，写明来源、许可证和版本。Orange 把文件放在项目里，并在清单中记下它们的 SHA-256，
+读者就能核对某个结果是不是在论文所说的那份数据上算出来的。
+
+```sh
+orange data import ~/Downloads/mnist --name MNIST --license CC-BY-SA-3.0 --version 1998 \
+    --source http://yann.lecun.com/exdb/mnist/ --citation lecun1998
+orange data import ~/work/mnist-normalised --name "MNIST normalised" --processed
+orange data register data/processed/features --name "Features v2"   # 已经在 data/ 下面的数据
+orange data list
+orange data show D0001
+orange data edit D0001 --license CC-BY-SA-3.0
+orange data rehash D0001          # 改动了 data/processed/ 下的文件之后
+orange data manifest              # 用文件核对 data/MANIFEST.sha256；--refresh 重新生成
+orange data remove D0002          # 取消登记；文件保留不动
+```
+
+- `import` 把本机的文件或文件夹**复制**到 `data/raw/<名称>/`（加 `--processed` 则复制到
+  `data/processed/<名称>/`），你的原件不会被改动。Orange 从不下载数据：`--source` 只是一条说明（网址、DOI 或文字描述）。
+  原始数据会被设为只读，免得被误改；处理后的数据仍可写（改动之后运行 `orange data rehash`）。
+- `data/MANIFEST.sha256` 按 `sha256sum` 能读的格式，列出 `data/raw/` 和 `data/processed/` 下每个文件的
+  SHA-256：不用 Orange，`cd data && sha256sum -c MANIFEST.sha256` 也能核对数据。`data/DATASHEET.md` 介绍每个数据集
+  （来源、许可证、版本、引用、文件数、大小）。这两个文件由 Orange 重写；要修改请改数据集的登记，不要改这两个文件。
+- 数据文件本身**不进**项目的 git 历史（`data/raw/` 和 `data/processed/` 写在 `.gitignore` 里，数据集可能很大）；
+  清单和数据说明进。
+- 没有写许可证的数据集会标为“许可证未知”：用它做出的东西发表之前，请先弄清许可证。
+- 让实验记下它用的是哪份数据：把 `data/MANIFEST.sha256` 的 SHA-256 写进这次运行的 `run.json`，字段名
+  `data_manifest_sha256`（`sha256sum data/MANIFEST.sha256` 可以算出）。之后 `orange run show` 会告诉你数据是否还是
+  那一份（见 14.2）。
+- 上限：每次导入最多 100 000 个文件、64 GB，并且磁盘上至少要留出 256 MB。链接、`.git` 文件夹和不是普通文件的
+  条目会被跳过并列出来。
+
+### 14.4 从账本生成图和表
+
+论文里的图必须由代码生成（见 15.1）。Orange 可以直接从账本画简单的图、生成表格，并记下每个数字的来源。
+
+```sh
+orange figure chart --name acc-by-rank --metric acc --run R0001 --run R0002 --run R0003
+orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test
+orange figure list                    # results/figures/ 里的每张图及其来源
+orange figure show acc-by-rank
+orange figure register loss.png --script analysis/plot_loss.py --run R0004   # 你自己画的图
+orange figure register overview.pdf --author                               # 你手绘的示意图
+orange table generate --name main --metric acc --metric f1 --run R0001 --run R0002 --paper W0001
+orange table list
+orange table show main
+```
+
+- `figure chart` 写出 `results/figures/<名称>.pdf`（给论文用）、一个 `.svg` 预览、图的数据（`.chart.json`）和
+  来源记录（`.pdf.provenance.json`：图里用到的运行和账本条目）。`bar`（默认）：每次运行一组（用
+  `--x label:<键>` 则按运行标签分组），每个指标一根柱；`line`：横轴是运行的一个数值标签（`--x label:lr`）。有多个
+  随机种子时画平均值和误差线（±1 个标准差）。不写 `--run` 时，用所有有这个指标、可以引用的运行（最多 40 次运行、
+  6 个指标）。某个指标在几个数据划分上都有值时，Orange 会请你选一个（`--split`）。在论文里：
+  `\includegraphics{figures/<名称>}`。
+- 图上的文字只用 ASCII（字体不嵌入）：不是 ASCII 的指标名显示为 m1、m2 ……；中文标题和图注请写在论文里。
+- `figure register` 为你自己做的图（`results/figures/` 里的 PDF、PNG 或 JPEG）记录来源：画图脚本（记下它的
+  SHA-256；之后脚本有改动，`figure list` 会提示）以及图里用到的运行或账本条目；手绘的示意图用 `--author`。用生成式
+  模型做的图不能登记。
+- `table generate` 写出 `results/tables/<名称>.tex`（一个普通的 `tabular`，每次运行、每个种子一行）和一个 `.csv`。
+  每个单元格都是某一条账本记录的 `\ov{…}`，绝不是 Orange 算出来的数，所以表格能通过数字检查。加 `--paper` 时表格
+  还会复制到那篇论文里（`papers/W0001-…/tables/<名称>.tex`；其中每个数值都必须是这篇论文的数值），用
+  `\input{tables/<名称>}` 引入。
+- Orange 从不覆盖你自己做的图和表；它自己生成的图表，只有加 `--overwrite` 才会覆盖。
+
+### 14.5 复现包
+
+```sh
+orange repro export --paper W0001                  # 一篇论文背后的全部内容
+orange repro export --run R0001 --run R0002 --zip  # 选定的几次运行，打成 .zip
+orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
+```
+
+复现包里是别人重跑你的实验所需要的东西：每次运行的 `run.json`、命令行、指标、日志和账本数值；每个实验的契约、
+配置、环境锁文件，以及——实验的 `code/` 是 git 仓库并且有这次运行的提交时——那个提交的代码快照（`git archive`；
+`--no-code` 则不带）；数据集登记表和 `MANIFEST.sha256`、`DATASHEET.md`；按论文导出时，还有论文的数值、编译记录、
+论文用到的图和表及其来源记录和画图脚本。`README.md` 说明每次运行怎么复现，并如实写出缺了什么（来源信息不完整、
+运行之后数据有变化、导入之后文件有改动、代码没能放进来）。`manifest.json` 和 `CHECKSUMS.sha256`
+（`sha256sum -c CHECKSUMS.sha256`）描述并校验整个包。
+
+- 用 `--paper` 时，包含的运行是论文用到其数值（`\ov{…}`）的运行，再加上它的图和表背后的运行。作废的运行永远不会放进去。
+- **数据文件本身不放进去**，大的产物文件（模型检查点等；只列出大小和 SHA-256）和你文献库里的 PDF 也不放：
+  在许可证允许的地方共享数据，并在 README 里写明去哪里取。
+- 不写 `--out` 时，复现包放在 `results/repro/`（不进 git）；Orange 从不覆盖已有的文件夹或文件。
 
 ## 15. 写作包
 
@@ -1088,7 +1176,9 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   BibTeX、biber 和 XeLaTeX 的 PDF 转换程序（xdvipdfmx）运行之前检查它们将要读取哪些文件：只要碰到编译文件夹和
   TeX 安装之外的文件，编译就会停止，编译文件也会删除；某一遍编译的记录无法核查时也是如此。Orange 依次使用本机的 TeX Live、
   TeX Live 的 Docker 镜像（用 `orange component install texlive` 安装，见 1.2；编译时不会自动下载）。Tectonic 能识别但不会用来编译，因为它无法说明读取了
-  哪些文件。错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
+  哪些文件；不想安装 TeX 时，请用 Docker 镜像。`orange doctor` 会显示论文编译将用哪个 TeX 引擎，缺东西时也会提示
+  （没有 TeX、Docker 镜像没装、biber 装了却启动不了——这时中文论文用 BibTeX 的 `gbt7714` 样式，而不是 biblatex）。
+  错误和警告都会给出文件和行号。在 Ubuntu 或 Debian 上装这些包就够了（Orange 自己的测试就用这一组编译）：
   `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`；写中文论文还要加上
   `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`。
 - **同样的源文件，同样的 PDF。** 源文件没有改动时再编译一次，得到的 `build/main.pdf` 逐字节相同；所以写作任务或
