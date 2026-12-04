@@ -28,9 +28,23 @@
 安装方式见 [README](../../README.md#安装)。最常用的是：
 
 ```sh
-sh packaging/install.sh                       # 安装发布版（含 Web 界面）
-sh packaging/install.sh --source dist         # 或者：安装自己用 scripts/build_release.sh 构建的 wheel
+sh packaging/install.sh                       # 安装已发布的版本（含 Web 界面）
+sh packaging/install.sh --source dist         # 或者：安装自己用 scripts/build_release.sh 构建的版本文件
+sh packaging/install.sh --source .            # 或者：从当前源码目录安装（在源码目录里运行）
 ```
+
+**目前还没有公开发布的版本。** 在第一个版本公开发布之前，第一条命令会提示“无法下载”，并列出其他安装方式：从源码目录
+安装（`--source <源码目录>`；先运行 `scripts/build_web.sh` 才会带 Web 界面），或者从别人给你的版本文件安装
+（`--source <文件夹>`）。有仓库权限时也可以从 git 安装（`--source git+ssh://git@github.com/BennettL569/Orange-agent`）。
+详见 [packaging/README.md §1.2](../../packaging/README.md#12-installing-without-a-published-release)。
+
+装在哪里：所有内容都装在 `~/.orange/runtime/` 下。Orange 自己的运行环境是 `~/.orange/runtime/env`，它用的 Python
+解释器在 `~/.orange/runtime/python`，`orange` 命令是 `~/.local/bin` 里的一个链接（如果这个文件夹不在 `PATH` 里，
+安装脚本会告诉你要加哪一行）。系统里的其他东西都不会被改动。已经安装过时，不加 `--force` 安装脚本不会做任何改动；
+要更新请用 `orange self update`（16.5）。
+
+**卸载：** 删除 `~/.orange/runtime` 和 `~/.local/bin/orange`。`~/.orange` 里的其他内容是你的设置、工作空间登记表和
+备份；工作空间本身在你创建它们的位置。
 
 装好后检查：
 
@@ -45,8 +59,8 @@ orange doctor             # 检查安装、工作空间和本地服务
 界面语言默认跟随项目设置，也可以临时指定：`orange --lang zh-CN doctor`，或设置环境变量 `ORANGE_LOCALE=zh-CN`。
 
 **需要多少时间和空间。** 2026-11-28 在一台 macOS arm64 电脑上，从运行安装脚本到 `orange init` 完成用了不到一分钟
-（直连测了四次，25–39 秒；走国内镜像测了三次，53–58 秒；网络慢时会更久）。装好后约占 530 MB：Orange 和它依赖的 Python 包约 465 MB，
-Python 解释器约 67 MB。安装过程中 uv 还会留下约 440 MB 的下载缓存，可以用
+（直连测了四次，25–39 秒；走国内镜像测了三次，53–58 秒；网络慢时会更久）；2026-12-04 用现在的安装脚本测得 26 秒。
+装好后约占 540 MB：Orange 和它依赖的 Python 包约 470 MB，Python 解释器约 67 MB。安装过程中 uv 还会留下约 440 MB 的下载缓存，可以用
 `~/.orange/runtime/bin/uv cache clean` 清掉，不影响已经装好的 Orange。用户名或文件夹名里有中文和空格都没关系。
 
 ### 1.1 国内网络：使用镜像
@@ -82,12 +96,13 @@ sh packaging/install.sh --mirror cn --pypi-mirror https://mirrors.aliyun.com/pyp
 需要知道的几点：
 
 - **设置会被记住。** 安装成功后，镜像设置保存在 `~/.orange/runtime/install.toml`。以后不带任何镜像参数重新运行
-  安装脚本（比如升级时），会继续用这些镜像；`orange self update` 打印的升级命令里也会带上它们。加 `--mirror none`
-  就不再使用。
+  安装脚本（比如升级时），会继续用这些镜像；`orange self update` 运行新版本的安装脚本时也会带上它们。加
+  `--mirror none` 就不再使用。
 - **校验照旧。** uv 的 SHA-256 写死在安装脚本里，无论从哪个镜像下载都必须对得上；Python 解释器由 uv 按它内置的哈希
-  校验；Orange 自己的文件按 `SHA256SUMS` 校验。第三方 Python 包只核对版本号（`constraints.txt`），不核对哈希：
-  `uv tool install` 会忽略约束文件里的哈希（2026-11-28 用 uv 0.13.9 实测）。所以要像信任 PyPI 一样信任你选的镜像。
-- **Orange 自己的发布文件**（约 1.4 MB）仍然从 `--source` 下载，默认是 GitHub。GitHub 访问不畅时，可以先把发布文件
+  校验；Orange 自己的文件按 `SHA256SUMS` 校验。每个第三方 Python 包都按 Orange 锁文件里记录的 SHA-256 校验（发布版的
+  `requirements.txt`，用 `uv pip sync --require-hashes` 安装），所以镜像无法换掉任何文件：它只决定这些完全相同的文件
+  从哪里下载。
+- **Orange 自己的发布文件**（约 3 MB）仍然从 `--source` 下载，默认是 GitHub。GitHub 访问不畅时，可以先把发布文件
   下载到一个文件夹，再用 `--source 文件夹` 安装。
 - 带用户名或密码的镜像地址只在这次安装中使用：不会写进文件，屏幕上也只显示成 `***`。
 - 镜像只能看到你下载了哪些公开的软件包，收不到你的个人信息或研究内容。Orange 没有任何遥测。
@@ -774,7 +789,7 @@ Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、
 见第 15 节）、论文（每篇论文的大纲、章节、编译、检查、推荐文献、AI 使用声明、自查记录和“可以投稿了吗”清单，见 15.5 节）、
 收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
 有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由、服务商与 key、文献 API、
-预算、目标期刊；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
+预算、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
 模型，见 4.5 节）、对话页（由 `orchestrator`
 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节），
 以及“版本历史”页（Orange 自动保存的版本，最新的在前，可以“回滚到此版本”，见 16.3 节）。
@@ -821,7 +836,10 @@ orange config set --app locale.ui_locale zh-CN
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。下载镜像（`mirrors.*`）是全局设置，见
-[1.1 国内网络：使用镜像](#11-国内网络使用镜像)。
+[1.1 国内网络：使用镜像](#11-国内网络使用镜像)。更新设置（`updates.*`：发布通道、自动检查、提醒）也是全局设置，见
+16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
+上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的
+命令；网页本身从不安装任何东西。
 
 ## 13. 知识库、项目简介与 Skill
 
@@ -1323,7 +1341,9 @@ orange server stop
 orange doctor --rebuild      # 从事件日志重建状态缓存（需要先停止服务）
 orange migrate --dry-run     # 检查工作空间格式版本
 orange export -o ~/backup/   # 导出 zip（不含缓存、PDF 和实验代码）
-orange self update           # 显示升级命令（带上安装时记下的镜像设置）；Orange 不会自动更新
+orange self check            # 有没有新版本？（读取版本发布列表，不安装任何东西）
+orange self update           # 先询问，再备份、安装新版本、迁移工作空间（16.5）
+orange self backup           # 备份 ~/.orange 和所有已登记的工作空间
 ```
 
 如果 **LLM 请求缓存** 处于开启状态（服务启动时设置了 `ORANGE_LLM_CACHE=record|replay|reuse`），`orange doctor`
@@ -1406,12 +1426,84 @@ orange migrate               # 备份、迁移、检查，然后替换改动的�
 orange migrate --all         # 这台电脑上登记的所有工作空间
 ```
 
-升级 Orange 之后（升级命令由 `orange self update` 给出），先用 `orange server stop` 停止服务；如果 Orange 提示某个工作空间
-需要迁移，运行 `orange migrate --all`。安装脚本和 `orange self update` 都会提醒你这一步。
+`orange self update` 会替你运行新版本的 `orange migrate --all`（16.5）。如果你是自己重新运行安装脚本升级的，先用
+`orange server stop` 停止服务，再运行 `orange migrate --all`；安装脚本会提醒你这一步。
 
 `orange migrate` 会先写一份备份（缓存 `backups/` 文件夹里的导出归档），然后在副本上运行迁移，确认研究状态仍然可以读取，
 之后才替换改动的文件，`orange.toml` 最后替换。事件日志不会被改写，迁移只能在末尾追加。某一步失败时，工作空间保持原样，
 提示信息会给出备份的位置。`--all` 遇到找不到的文件夹（例如硬盘没有连接）会报告出来，然后继续处理其他工作空间。
+
+### 16.5 更新 Orange
+
+Orange 从不在后台自动更新，只会提醒你；什么时候更新由你决定：
+
+```sh
+orange self check                  # 你所在通道的最新版本：“已是最新版本”或“Orange X 已发布”
+orange self update --dry-run       # 看看更新会做什么，不做任何改动
+orange server stop
+orange self update                 # 先询问，然后：备份 → 运行新版本的安装脚本 → orange migrate --all
+orange self update --beta          # 这一次更新使用 beta 通道（预发布版本）
+orange self update --version 0.2.0 # 正好安装这个版本（不能比已安装的版本旧）
+orange self backup                 # 单独做一次同样的备份
+```
+
+`orange self update` 会：
+
+1. 读取 Orange 的版本发布列表，选出你所在通道的最新版本；
+2. 说明它要做什么并询问你（`--yes` 表示直接同意）。Orange 服务正在运行时它会拒绝执行：请先用 `orange server stop`
+   停止服务；
+3. **备份** `~/.orange` 和所有已登记的工作空间（见下文）。备份失败时不会安装任何东西。最新三个之外的较早更新备份
+   会被删除（见下文）；
+4. 下载新版本自带的安装脚本，用该版本的校验和核对后运行。新版本装在旧版本旁边，确认能正常运行后才替换旧版本，所以
+   任何一步失败，你的 Orange 都保持原样（提示信息会说明这一点，并给出备份的位置）。如果安装脚本在新版本已经就位之后
+   才报告错误（例如无法创建 `orange` 命令的链接），提示信息会说明新版本已经装好，并且照常迁移工作空间；
+5. 运行新版本的 `orange migrate --all`（16.4），它在迁移每个工作空间之前还会再备份一次。
+
+如果 Orange 不是用安装脚本安装的（例如在源码目录里用 `uv run` 运行），`orange self update` 只会告诉你有什么新版本，
+以及如何手动更新。
+
+**发布通道。** `stable`（默认）只提供正式版；`beta` 还提供预发布版本（alpha、beta、候选版）。用
+`orange config set --app updates.channel beta` 切换，或者只对一条命令加 `--beta`。
+
+**提醒。** 在终端里运行命令后，如果上次检查发现了更新的版本，Orange 会打印一行提示（同一个版本每天最多一次）。如果
+30 天没有检查过更新，它会建议你运行 `orange self check`（每周最多一次）。网页上会显示一条横幅，可以按版本隐藏。提醒只
+读取你电脑上的一个文件；用 `orange config set --app updates.remind false` 关闭。
+
+**自动检查。** 默认关闭：Orange 不会自己发起任何网络请求。运行 `orange config set --app updates.auto_check true`
+（或打开网页设置页里的开关）后，本地服务运行期间大约每天读取一次版本发布列表。演示模式下从不检查：此时 Orange 只读取
+本地文件中的版本发布列表（`updates.feed_url` 设为一个文件），`orange self check`、`orange self update` 和网页上的
+**立即检查**按钮都会拒绝其他列表。一次检查就是对
+`api.github.com`（或你用 `updates.feed_url` 指定的列表；环境变量 `ORANGE_UPDATE_FEED` 优先）的一个请求，不会发送
+任何关于你或你的研究的信息：没有版本号，没有 ID，只有一个通用的程序名。
+
+| 键（`orange config set --app …`） | 默认值 | 含义 |
+|---|---|---|
+| `updates.channel` | `stable` | `stable` 或 `beta` |
+| `updates.auto_check` | `false` | 让服务大约每天检查一次 |
+| `updates.remind` | `true` | 命令行里的提醒和网页横幅 |
+| `updates.feed_url` | 未设置 | 另一个版本发布列表：格式相同的 `https://` 地址或本地文件，例如比 GitHub 更容易访问的一份副本 |
+| `updates.keep_backups` | `3` | 保留多少个由 `orange self update` 生成的备份；`0` 表示全部保留 |
+
+**备份**是一个文件夹 `~/.orange/backups/<时间>-<update|manual>-<版本>…/`，里面有：
+
+- `orange-home.tar.gz`：你的设置（`config.toml`）、工作空间登记表、作业数据库、你自己的 Skill、知识和记忆、导入的
+  榜单、外部评审，以及加密的密钥文件（如果你用它）。不包括：已安装的程序（`runtime/`）、缓存、以前的备份和正在运行的
+  服务的文件。系统钥匙串里的 key 不是文件，留在原处。
+- `manifest.json`：备份了什么、来自哪个版本、每个工作空间的归档在哪里。
+- 每个工作空间都会导出（与 `orange export` 相同）到它缓存里的 `backups/` 文件夹（`.orange-cache/backups/`；如果
+  你移动过缓存，则在 `~/.orange/workspaces/<工作空间 ID>/` 下，见 16.2），与 `orange migrate` 用的位置相同。文件夹
+  找不到的工作空间（例如硬盘没有连接）会标为未备份；其他无法备份的工作空间会让这次更新停下来。
+
+恢复方法：先停止服务，把 `orange-home.tar.gz` 解压到 `~/.orange`（`tar -xzf orange-home.tar.gz -C ~/.orange`），
+工作空间用 `orange import <归档>` 导回（16.1）。
+
+**旧备份。** 每次更新都会生成新的备份，所以 `orange self update` 只保留它自己生成的最新三个备份
+（`updates.keep_backups`；`0` 表示全部保留），并删除更早的备份以及其 `manifest.json` 中列出的工作空间归档；删除时会
+告诉你。用 `orange self backup` 生成的备份永远不会被删除。不再需要的备份文件夹（`~/.orange/backups/` 里的，以及工作
+空间 `backups/` 文件夹里的归档）也可以自己删除。
+
+**还没有发布版本时**（第一个公开版本之前，或仓库仍是私有的），`orange self check` 会说明找不到版本发布列表，并告诉
+你如何改为从源码目录或版本文件安装。
 
 ## 17. 常见问题
 

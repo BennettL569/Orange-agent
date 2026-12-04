@@ -233,6 +233,24 @@ export const useAppConfig = () => {
   return useQuery({ queryKey: qk.appConfig(), queryFn: () => client.getAppConfig() });
 };
 
+/** Installed version, `[updates]` settings and the last check's result (`GET /updates`; no network). */
+export const useUpdates = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.updates(), queryFn: () => client.getUpdates(), staleTime: 10 * 60_000 });
+};
+
+/** "Check now": the server reads the release list (it never installs; `orange self update` does). */
+export const useCheckUpdates = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => client.checkUpdates(),
+    onSuccess: (info) => qc.setQueryData(qk.updates(), info),
+    // a failed check is recorded by the server: show it
+    onError: () => void qc.invalidateQueries({ queryKey: qk.updates() }),
+  });
+};
+
 export const useRouting = (ws?: WorkspaceId) => {
   const client = useClient();
   return useQuery({ queryKey: qk.routing(ws), queryFn: () => client.getRouting(ws) });
@@ -720,6 +738,8 @@ export const usePatchAppConfig = () => {
     onSettled: () => {
       // App defaults feed the effective routing and the provider list.
       void qc.invalidateQueries({ queryKey: ['routing'] });
+      // `[updates]` (channel, reminders) shapes GET /updates
+      void qc.invalidateQueries({ queryKey: qk.updates() });
     },
   });
 };

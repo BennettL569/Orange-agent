@@ -142,15 +142,25 @@ def create_app(
                 from orange_server.knowledge import kb_watch_loop
 
                 watcher = asyncio.get_running_loop().create_task(kb_watch_loop(state), name="orange-kb-watch")
+            checker = None
+            if state.extras.get("update_check", True):
+                from orange_server.routes.updates import update_check_loop
+
+                # does nothing unless [updates] auto_check is on (off by default: no request)
+                checker = asyncio.get_running_loop().create_task(
+                    update_check_loop(state), name="orange-update-check"
+                )
             try:
                 yield
             finally:
                 state.begin_shutdown()
                 state.auth.revoke_all()
-                if watcher is not None:
-                    watcher.cancel()
+                for task in (watcher, checker):
+                    if task is None:
+                        continue
+                    task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await watcher
+                        await task
         state.workspaces.close_all()
 
     app = FastAPI(

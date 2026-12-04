@@ -1,0 +1,16 @@
+{
+  "errors.updates.error": "更新失败。",
+  "errors.updates.feed_not_found": "在 {feed} 找不到版本发布列表：那里还没有发布任何 Orange 版本，或者代码仓库是私有的、需要登录。",
+  "errors.updates.feed_unavailable": "无法读取 {feed} 上的版本发布列表（网络或服务器问题）。",
+  "errors.updates.feed_invalid": "{feed} 不是 Orange 能读取的版本发布列表。",
+  "errors.updates.feed_location_invalid": "版本发布列表的位置不可用：请使用 https:// 地址、file:// 地址或绝对路径（[updates] feed_url 或 ORANGE_UPDATE_FEED）。",
+  "errors.updates.offline": "演示模式从不访问网络，因此不会通过网络读取版本发布列表或版本文件（本地文件中的版本发布列表仍可使用）。",
+  "errors.updates.release_not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。",
+  "errors.updates.installer_unverified": "版本 {version} 的安装脚本与该版本的 SHA256SUMS 不符，没有运行任何东西。",
+  "errors.updates.release_file_unavailable": "无法从 {source} 下载版本 {version} 的文件 {file}，因此没有安装任何东西。",
+  "errors.updates.backup_failed": "备份没有完成，因此没有进行任何更新。详见 {path}。",
+  "errors.updates.feed_unavailable.reason.too_large": "返回的内容大得不像版本发布列表",
+  "errors.updates.feed_unavailable.reason.redirect": "该地址被重定向到了不使用 https 的地址",
+  "errors.updates.installer_unverified.reason.mismatch": "校验和不一致",
+  "errors.updates.installer_unverified.reason.not_listed": "SHA256SUMS 中没有列出 install.sh"
+}

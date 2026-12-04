@@ -3,25 +3,32 @@
 #
 #   sh install.sh [--source SOURCE] [--version X.Y.Z] [--python 3.12] [--force] [--lang en|zh] [--dry-run]
 #                 [--mirror cn|none] [--pypi-mirror URL] [--python-mirror URL] [--uv-mirror URL|pypi]
-#   curl -LsSf <where-you-host-it>/install.sh | sh -s -- --source <SOURCE>
+#   curl -LsSf <release folder>/install.sh | sh -s -- [options]
 #
 # SOURCE (option --source or env ORANGE_SOURCE):
-#   https://…/            a release: a URL folder holding SHA256SUMS, constraints.txt and the five wheels
+#   https://…/            a release: a URL folder holding SHA256SUMS, requirements.txt and the five wheels
 #                         (default: the GitHub release v$ORANGE_VERSION of BennettL569/Orange-agent)
 #   /path/to/dist         the same files in a local folder (made by scripts/build_release.sh)
 #   /path/to/Orange-agent a source checkout: wheels are built from it with uv (no Node; the web UI is
 #                         included only if scripts/build_web.sh was run in the checkout)
-#   git+https://…[@ref]   a git repository; uv builds it (needs git; no web UI unless the ref contains a
-#                         web build); third-party packages are limited to releases before $ORANGE_EXCLUDE_NEWER
+#   git+https://…[@ref]   a git repository: cloned with git (a private one needs your git login), then built
+#                         like a checkout (no web UI unless the ref contains a web build)
+# Without a published release (or while the repository is private) install from a checkout or from release
+# files you were given; the installer says how when the default release cannot be downloaded.
 #
 # Steps: 1. use `uv` from PATH (>= $ORANGE_UV_MIN) or download the pinned uv $ORANGE_UV_VERSION (sha256 pinned
-# in this script) into $ORANGE_HOME/runtime/bin (default ~/.orange/runtime/bin); 2. `uv tool install` Orange
-# (command `orange`) with Python $ORANGE_PYTHON (uv downloads it if needed and checks its hash) and every
-# third-party package pinned by uv.lock; 3. print the next steps. Release wheels are kept in
-# $ORANGE_HOME/runtime/wheels/<version>/.
+# in this script) into $ORANGE_HOME/runtime/bin (default ~/.orange/runtime/bin); 2. check every release file
+# against SHA256SUMS; 3. create Orange's own environment $ORANGE_HOME/runtime/env with Python $ORANGE_PYTHON
+# (uv downloads it into runtime/python and checks it) and install the five Orange wheels and every
+# third-party package of uv.lock into it, each checked against its sha256 (uv pip sync --require-hashes);
+# 4. link `orange` into ~/.local/bin (ORANGE_BIN_DIR or XDG_BIN_HOME if set; later runs keep the folder of the
+# first one); 5. print the next steps.
+# Everything installed is below $ORANGE_HOME/runtime. A new version is installed next to the old one, which
+# is replaced only when the new one runs, so a failed update leaves the installed Orange as it was.
 #
-# It never updates anything by itself: no background job, no automatic upgrade. To upgrade, run it again
-# with --force and the new --version / --source. Without --force an existing installation is left alone.
+# It never updates anything by itself: no background job, no automatic upgrade. `orange self update` looks for
+# a new release, backs up, and runs that release's install.sh. Without --force an existing installation is
+# left alone.
 #
 # Mirrors (users in mainland China: --mirror cn). Each option has a variable; uv's own variables work too:
 #   --mirror cn            ORANGE_MIRROR=cn   all three below from mainland-China mirrors (checked 2026-11-28):
@@ -34,20 +41,25 @@
 #   --mirror none          no mirrors, and forget the remembered ones
 # After a successful installation the mirror settings are written to $ORANGE_HOME/runtime/install.toml; a later
 # run without any mirror option or variable uses them again, and `orange self update` repeats them. Mirror URLs
-# with a user name or password are used but never written down. Orange's own release files still come from
+# with a user name or password are used but never written down. A mirror cannot change what is installed:
+# every package is checked against the sha256 recorded in uv.lock. Orange's own release files still come from
 # --source (GitHub by default). Nothing is sent anywhere except the downloads themselves: no telemetry.
-# Other settings: ORANGE_UV (a uv binary to use), ORANGE_HOME, ORANGE_VERSION, ORANGE_PYTHON, ORANGE_INSTALL_LANG.
+# Other settings: ORANGE_UV (a uv binary to use), ORANGE_HOME, ORANGE_BIN_DIR, ORANGE_VERSION, ORANGE_PYTHON,
+# UV_PYTHON_INSTALL_DIR and UV_PYTHON_PREFERENCE (to use another Python), ORANGE_INSTALL_LANG.
 set -eu
 
 ORANGE_VERSION="${ORANGE_VERSION:-0.1.0}"
 ORANGE_UV_VERSION="${ORANGE_UV_VERSION:-0.13.9}"
 ORANGE_UV_MIN="${ORANGE_UV_MIN:-0.8.0}"
 ORANGE_PYTHON="${ORANGE_PYTHON:-3.12}"
-ORANGE_EXCLUDE_NEWER="${ORANGE_EXCLUDE_NEWER:-2026-11-20T00:00:00Z}"
 ORANGE_REPO_URL="${ORANGE_REPO_URL:-https://github.com/BennettL569/Orange-agent}"
 ORANGE_HOME_DIR="${ORANGE_HOME:-$HOME/.orange}"
 RUNTIME_DIR="$ORANGE_HOME_DIR/runtime"
 RECORD="$RUNTIME_DIR/install.toml"
+ENV_DIR="$RUNTIME_DIR/env"
+NEW_ENV="$RUNTIME_DIR/env.new"
+OLD_ENV="$RUNTIME_DIR/env.old"
+BIN_DIR="${ORANGE_BIN_DIR:-${XDG_BIN_HOME:-}}" # empty: the folder of the last installation, or ~/.local/bin
 
 # Where uv comes from when it is not on PATH, and the mainland-China preset (--mirror cn). The same URLs are
 # in orange_core/mirrors.py (PRESETS["cn"]); a test keeps the two in step.
@@ -65,8 +77,8 @@ pypi_mirror="${ORANGE_PYPI_MIRROR:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-}}}"
 python_mirror="${ORANGE_PYTHON_MIRROR:-${UV_PYTHON_INSTALL_MIRROR:-}}"
 uv_mirror="${ORANGE_UV_DOWNLOAD_URL:-}"
 
-usage() {
-  sed -n '2,39p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true
+usage() { # the comment block at the top of this file
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" 2>/dev/null || true
 }
 
 need_value() { [ "$2" -ge 2 ] || { echo "install.sh: $1 needs a value" >&2; exit 2; }; }
@@ -170,8 +182,8 @@ valid_url() {
   printf '%s' "$1" | LC_ALL=C grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~:/?#@!&()*+,;=%-]*)?$' ||
     printf '%s' "$1" | LC_ALL=C grep -Eq '^https?://[A-Za-z0-9._~%!&()*+,;=:-]+@[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~:/?#@!&()*+,;=%-]*)?$'
 }
-has_credentials() { printf '%s' "$1" | LC_ALL=C grep -Eq '^https?://[^/]*@'; }
-redact() { printf '%s' "$1" | sed 's#^\(https*://\)[^/]*@#\1***@#'; }
+has_credentials() { printf '%s' "$1" | LC_ALL=C grep -Eq '^[A-Za-z][A-Za-z0-9+.-]*://[^/]*@'; }
+redact() { printf '%s' "$1" | sed 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1***@#'; }
 
 check_url() { # check_url OPTION VALUE : die unless VALUE is empty or a usable mirror URL
   [ -n "$2" ] || return 0
@@ -180,8 +192,8 @@ check_url() { # check_url OPTION VALUE : die unless VALUE is empty or a usable m
       "$1：不是可用的镜像地址：$(redact "$2")（需以 http:// 或 https:// 开头，不能含空格或引号）"
   fi
   case "$2" in
-    http://*) note "Warning: $1 uses plain http; downloads are not encrypted (checksums are still checked where pinned)." \
-      "警告：$1 用的是不加密的 http（固定了校验和的文件仍会校验）。" ;;
+    http://*) note "Warning: $1 uses plain http; downloads are not encrypted (checksums are still checked)." \
+      "警告：$1 用的是不加密的 http（下载的文件仍会校验）。" ;;
   esac
 }
 
@@ -189,6 +201,11 @@ record_value() { # record_value KEY -> value of `KEY = "…"` in install.toml (e
   [ -f "$RECORD" ] || return 0
   sed -n "s/^$1 = \"\\(.*\\)\"\$/\\1/p" "$RECORD" 2>/dev/null | head -n 1
 }
+
+if [ -z "$BIN_DIR" ]; then
+  BIN_DIR="$(record_value bin_dir)"
+  case "$BIN_DIR" in /*) ;; *) BIN_DIR="$HOME/.local/bin" ;; esac
+fi
 
 mirror_given=0
 if [ -n "${mirror}${pypi_mirror}${python_mirror}${uv_mirror}" ]; then mirror_given=1; fi
@@ -229,6 +246,16 @@ fi
 if [ -n "$python_mirror" ]; then
   UV_PYTHON_INSTALL_MIRROR="$python_mirror"
   export UV_PYTHON_INSTALL_MIRROR
+fi
+# Orange's Python lives in runtime/python and is one uv manages (it downloads and checks it), so the
+# environment does not break when a system or Homebrew Python is upgraded. Either variable set by the user wins.
+if [ -z "${UV_PYTHON_INSTALL_DIR:-}" ]; then
+  UV_PYTHON_INSTALL_DIR="$RUNTIME_DIR/python"
+  export UV_PYTHON_INSTALL_DIR
+fi
+if [ -z "${UV_PYTHON_PREFERENCE:-}" ]; then
+  UV_PYTHON_PREFERENCE=only-managed
+  export UV_PYTHON_PREFERENCE
 fi
 
 # ------------------------------------------------------------------------------------------ uv target
@@ -294,7 +321,7 @@ find_uv() {
   fi
   for candidate in "$(command -v uv 2>/dev/null || true)" "$RUNTIME_DIR/bin/uv"; do
     if [ -z "$candidate" ] || [ ! -x "$candidate" ]; then continue; fi
-    found="$("$candidate" --version 2>/dev/null | awk '{print $2}')"
+    found="$("$candidate" --color never --version 2>/dev/null | awk '{print $2}')"
     if [ -n "$found" ] && version_ge "$found" "$ORANGE_UV_MIN"; then
       UV="$candidate"
       return
@@ -421,8 +448,9 @@ install_uv() {
 # ------------------------------------------------------------------------------------- 2. the source
 kind=""
 source_dir=""
+default_source=0
 case "$source_arg" in
-  "") kind=release; source_arg="$ORANGE_REPO_URL/releases/download/v$ORANGE_VERSION" ;;
+  "") kind=release; default_source=1; source_arg="$ORANGE_REPO_URL/releases/download/v$ORANGE_VERSION" ;;
   git+*) kind=git ;;
   http://* | https://*) kind=release ;;
   *)
@@ -466,133 +494,286 @@ else
   info "Using ${UV} (${uv_text})" "使用 ${UV}（${uv_text}）"
 fi
 
-# Already installed? Leave it alone unless --force (this script never upgrades on its own).
-if [ "$dry_run" = 0 ] && "$UV" tool list 2>/dev/null | grep -q '^orange-cli '; then
-  current="$("$UV" --color never tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
-  if [ "$force" = 0 ]; then
-    msg "Orange (${current}) is already installed. Nothing changed; run again with --force to reinstall or upgrade." \
-      "Orange（${current}）已经安装，未做任何改动；如需重装或升级，请加 --force 重新运行。"
-    exit 0
-  fi
+# Already installed? Leave it alone unless --force (this script never upgrades on its own). Installers before
+# 2026-12 made a uv tool `orange-cli` instead of runtime/env; --force replaces it with runtime/env.
+previous=""
+old_tool=0
+if [ -x "$ENV_DIR/bin/orange" ]; then
+  previous="$(record_value orange_version)"
+  previous="${previous:-?}"
+elif [ -x "$UV" ] && "$UV" --color never tool list 2>/dev/null | grep -q '^orange-cli '; then
+  old_tool=1
+  previous="$("$UV" --color never tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
+  previous="${previous#v}"
+fi
+if [ -n "$previous" ] && [ "$force" = 0 ]; then
+  msg "Orange (${previous}) is already installed. Nothing changed; run again with --force to reinstall or upgrade (orange self update does this for you)." \
+    "Orange（${previous}）已经安装，未做任何改动；如需重装或升级，请加 --force 重新运行（orange self update 会替你完成）。"
+  exit 0
 fi
 
-force_args=""
-if [ "$force" = 1 ]; then force_args="--force --reinstall"; fi
-
+# ------------------------------------------------------------------ 3. release files -> wheel folder
 wheel_dir=""
+release_missing() { # the default GitHub release is not there (not published yet, or a private repository)
+  checkout=""
+  case "$0" in
+    */*)
+      here="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
+      if [ -n "$here" ] && [ -f "$here/../packages/orange-cli/pyproject.toml" ]; then checkout="$(cd "$here/.." && pwd)"; fi
+      ;;
+  esac
+  {
+    msg "install.sh: error: Orange ${ORANGE_VERSION} could not be downloaded from ${ORANGE_REPO_URL}/releases:" \
+      "install.sh：错误：无法从 ${ORANGE_REPO_URL}/releases 下载 Orange ${ORANGE_VERSION}："
+    msg "    no release v${ORANGE_VERSION} has been published there yet, the repository is private, or GitHub could not be reached." \
+      "    那里还没有发布 v${ORANGE_VERSION}、代码仓库是私有的，或者无法连接 GitHub。"
+    if [ -n "$checkout" ]; then
+      msg "    This installer is part of the source checkout ${checkout}; install from it:" \
+        "    本安装脚本位于源码目录 ${checkout} 中，可以直接从它安装："
+      printf '      sh "%s/packaging/install.sh" --source "%s"\n' "$checkout" "$checkout"
+    else
+      msg "    Install from a source checkout instead (a private repository needs your GitHub login, e.g. gh repo clone):" \
+        "    请改为从源码目录安装（私有仓库需要你的 GitHub 登录，例如 gh repo clone）："
+      printf '      git clone %s.git orange-src\n' "$ORANGE_REPO_URL"
+      printf '      sh orange-src/packaging/install.sh --source orange-src\n'
+    fi
+    msg "    or from release files you were given (a folder or URL with SHA256SUMS): sh install.sh --source <folder>" \
+      "    或者从别人给你的版本文件安装（含 SHA256SUMS 的文件夹或网址）：sh install.sh --source <文件夹>"
+    msg "    Details: packaging/README.md, \"Installing without a published release\"." \
+      "    详见 packaging/README.md 的「Installing without a published release」一节。"
+  } >&2
+  exit 1
+}
+
 fetch_release() { # fetch_release BASE_URL -> verified files in a temporary folder, then copy_wheels
   base="${1%/}"
-  info "Downloading Orange from ${base}" "正在从 ${base} 下载 Orange"
+  info "Downloading Orange from $(redact "$base")" "正在从 $(redact "$base") 下载 Orange"
   if [ "$dry_run" = 1 ]; then
-    printf '+ download %s/SHA256SUMS and the files it lists, then install them\n' "$base"
+    printf '+ download %s/SHA256SUMS and the files it lists, check them, then install them\n' "$(redact "$base")"
     wheel_dir="$RUNTIME_DIR/wheels/$ORANGE_VERSION"
     return
   fi
   dl="$(mktemp -d "${TMPDIR:-/tmp}/orange-release.XXXXXX")"
-  download "$base/SHA256SUMS" "$dl/SHA256SUMS" ||
-    die "could not download ${base}/SHA256SUMS (is the release published and public? otherwise use --source with a checkout, a dist folder or a git URL)" \
-      "无法下载 ${base}/SHA256SUMS（该版本是否已发布且公开？否则请用 --source 指定源码目录、dist 文件夹或 git 地址）"
+  if ! download "$base/SHA256SUMS" "$dl/SHA256SUMS"; then
+    rm -rf "$dl"
+    if [ "$default_source" = 1 ]; then release_missing; fi
+    die "could not download $(redact "$base")/SHA256SUMS (is the release published and reachable? otherwise use --source with a checkout, a dist folder or a git URL)" \
+      "无法下载 $(redact "$base")/SHA256SUMS（该版本是否已发布、能否访问？否则请用 --source 指定源码目录、dist 文件夹或 git 地址）"
+  fi
   while read -r digest name; do
     [ -n "$name" ] || continue
+    name="${name#\*}"
     case "$name" in
       */* | .*) die "unexpected file name in SHA256SUMS: ${name}" "SHA256SUMS 中的文件名异常：${name}" ;;
     esac
-    download "$base/$name" "$dl/$name" || die "could not download ${base}/${name}" "无法下载 ${base}/${name}"
+    download "$base/$name" "$dl/$name" || die "could not download $(redact "$base")/${name}" "无法下载 $(redact "$base")/${name}"
     [ "$(sha256_of "$dl/$name")" = "$digest" ] || die "checksum mismatch for ${name}" "${name} 校验和不匹配"
   done <"$dl/SHA256SUMS"
   copy_wheels "$dl"
   rm -rf "$dl"
 }
 
-copy_wheels() { # copy_wheels DIR -> $RUNTIME_DIR/wheels/<version> (the installed tool refers to these files)
+copy_wheels() { # copy_wheels DIR -> $RUNTIME_DIR/wheels/<version>: the five wheels, requirements.txt
   ver="$(find "$1" -maxdepth 1 -name 'orange_cli-*-py3-none-any.whl' | head -n 1)"
   [ -n "$ver" ] || die "no orange_cli wheel in ${1}" "${1} 中没有 orange_cli 的 wheel"
   ver="${ver##*/orange_cli-}"
   ORANGE_VERSION="${ver%%-*}"
   wheel_dir="$RUNTIME_DIR/wheels/$ORANGE_VERSION"
   if [ "$dry_run" = 1 ]; then
-    printf '+ copy %s/{orange_*.whl,constraints.txt} to %s\n' "$1" "$wheel_dir"
+    printf '+ copy %s/{orange_*.whl,requirements.txt} to %s\n' "$1" "$wheel_dir"
     return
   fi
-  [ -f "$1/constraints.txt" ] || die "${1}/constraints.txt is missing (made by scripts/build_release.sh)" \
-    "${1}/constraints.txt 不存在（由 scripts/build_release.sh 生成）"
+  [ -f "$1/requirements.txt" ] || die "${1}/requirements.txt is missing (made by scripts/build_release.sh; release files of Orange before 2026-12 had constraints.txt instead: use this release's own install.sh)" \
+    "${1}/requirements.txt 不存在（由 scripts/build_release.sh 生成；2026-12 之前的版本文件只有 constraints.txt：请用该版本自带的 install.sh）"
   if [ -f "$1/SHA256SUMS" ]; then
     while read -r digest name; do
+      name="${name#\*}"
       if [ -z "$name" ] || [ ! -f "$1/$name" ]; then continue; fi
       [ "$(sha256_of "$1/$name")" = "$digest" ] || die "checksum mismatch for ${1}/${name}" "${1}/${name} 校验和不匹配"
     done <"$1/SHA256SUMS"
   fi
+  for pkg in core capabilities runtime server cli; do
+    [ -f "$1/orange_${pkg}-${ORANGE_VERSION}-py3-none-any.whl" ] ||
+      die "orange_${pkg}-${ORANGE_VERSION}-py3-none-any.whl is missing in ${1}" "${1} 中缺少 orange_${pkg}-${ORANGE_VERSION}-py3-none-any.whl"
+  done
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/orange-wheels.XXXXXX")"
-  cp "$1"/orange_*-"$ORANGE_VERSION"-py3-none-any.whl "$1/constraints.txt" "$tmp"/
+  cp "$1"/orange_*-"$ORANGE_VERSION"-py3-none-any.whl "$1/requirements.txt" "$tmp"/
   rm -rf "$wheel_dir"
   mkdir -p "$wheel_dir"
   mv "$tmp"/* "$wheel_dir"/
   rm -rf "$tmp"
 }
 
-build_from_checkout() { # build_from_checkout DIR -> wheels + constraints in a temporary folder, then copy_wheels
+build_from_checkout() { # build_from_checkout DIR -> wheels + requirements in a temporary folder, then copy_wheels
   if [ ! -f "$1/packages/orange-server/src/orange_server/static/index.html" ]; then
     msg "Note: this checkout has no web build, so the web board will show a 'not built' page. Run scripts/build_web.sh in it first (needs pnpm) if you want the web UI." \
       "注意：该源码目录还没有构建 Web 界面，安装后网页看板会显示「尚未构建」。如需 Web 界面，请先在源码目录运行 scripts/build_web.sh（需要 pnpm）。"
   fi
-  out="$(mktemp -d "${TMPDIR:-/tmp}/orange-build.XXXXXX")"
   info "Building the Orange wheels from ${1}" "正在从 ${1} 构建 Orange wheel"
-  (cd "$1" && run "$UV" build --all-packages --wheel --quiet --out-dir "$out")
-  (cd "$1" && run "$UV" export --frozen --no-dev --all-packages --no-emit-workspace --no-hashes --no-annotate \
-    --no-header --format requirements-txt --quiet --output-file "$out/constraints.txt")
   if [ "$dry_run" = 1 ]; then
+    printf '+ cd %s\n' "$1"
+    run "$UV" build --all-packages --wheel --quiet --out-dir "<build>"
+    run "$UV" export --frozen --no-dev --all-packages --no-emit-workspace --no-annotate \
+      --no-header --format requirements-txt --quiet --output-file "<build>/requirements.txt"
     wheel_dir="$RUNTIME_DIR/wheels/<version>"
-  else
-    copy_wheels "$out"
+    return
   fi
+  out="$(mktemp -d "${TMPDIR:-/tmp}/orange-build.XXXXXX")"
+  (cd "$1" && run "$UV" build --all-packages --wheel --quiet --out-dir "$out") ||
+    die "could not build the wheels in ${1}" "无法在 ${1} 中构建 wheel"
+  # every third-party package of uv.lock with its sha256 (the release's requirements.txt)
+  (cd "$1" && run "$UV" export --frozen --no-dev --all-packages --no-emit-workspace --no-annotate \
+    --no-header --format requirements-txt --quiet --output-file "$out/requirements.txt") ||
+    die "could not export the pinned packages of ${1}/uv.lock" "无法导出 ${1}/uv.lock 中固定的依赖"
+  copy_wheels "$out"
   rm -rf "$out"
 }
 
-install_wheels() {
-  info "Installing Orange ${ORANGE_VERSION} (Python ${ORANGE_PYTHON})" "正在安装 Orange ${ORANGE_VERSION}（Python ${ORANGE_PYTHON}）"
-  # The five Orange wheels are passed by path, so they are never looked up on a package index.
-  # shellcheck disable=SC2086 # force_args is a deliberate word list
-  run "$UV" tool install $force_args --python "$ORANGE_PYTHON" -c "$wheel_dir/constraints.txt" \
-    --with "$wheel_dir/orange_core-$ORANGE_VERSION-py3-none-any.whl" \
-    --with "$wheel_dir/orange_capabilities-$ORANGE_VERSION-py3-none-any.whl" \
-    --with "$wheel_dir/orange_runtime-$ORANGE_VERSION-py3-none-any.whl" \
-    --with "$wheel_dir/orange_server-$ORANGE_VERSION-py3-none-any.whl" \
-    "$wheel_dir/orange_cli-$ORANGE_VERSION-py3-none-any.whl"
+clone_git() { # clone_git git+URL[@REF] -> build_from_checkout of a clone
+  have git || die "git is required for a git source" "git 安装源需要先安装 git"
+  spec="${1#git+}"
+  spec="${spec%%#*}"
+  scheme="${spec%%://*}"
+  rest="${spec#*://}"
+  host="${rest%%/*}"
+  path="${rest#*/}"
+  ref=""
+  case "$path" in *@*) ref="${path##*@}"; path="${path%@*}" ;; esac
+  url="$scheme://$host/$path"
+  src="$(mktemp -d "${TMPDIR:-/tmp}/orange-git.XXXXXX")"
+  info "Cloning $(redact "$url")${ref:+ at ${ref}}" "正在克隆 $(redact "$url")${ref:+（${ref}）}"
+  if [ -z "$ref" ]; then
+    run git clone --quiet --depth 1 "$url" "$src/orange" || die "git clone $(redact "$url") failed" "git clone $(redact "$url") 失败"
+  elif ! run git clone --quiet --depth 1 --branch "$ref" "$url" "$src/orange" 2>/dev/null; then
+    rm -rf "$src/orange"
+    # a commit id is not a branch or tag: full clone, then check it out
+    run git clone --quiet "$url" "$src/orange" || die "git clone $(redact "$url") failed" "git clone $(redact "$url") 失败"
+    run git -C "$src/orange" checkout --quiet "$ref" || die "${ref} not found in $(redact "$url")" "$(redact "$url") 中找不到 ${ref}"
+  fi
+  if [ "$dry_run" = 0 ] && [ ! -f "$src/orange/packages/orange-cli/pyproject.toml" ]; then
+    die "$(redact "$url") is not an Orange repository" "$(redact "$url") 不是 Orange 的代码仓库"
+  fi
+  build_from_checkout "$src/orange"
+  rm -rf "$src"
 }
 
 case "$kind" in
-  release) fetch_release "$source_arg"; install_wheels ;;
-  wheels) copy_wheels "$source_dir"; install_wheels ;;
-  checkout) build_from_checkout "$source_dir"; install_wheels ;;
-  git)
-    spec="$source_arg"
-    case "$spec" in *'#subdirectory='*) ;; *) spec="$spec#subdirectory=packages/orange-cli" ;; esac
-    have git || die "git is required for a git source" "git 安装源需要先安装 git"
-    msg "Note: a git source has no web build unless that commit contains one; the web board may show a 'not built' page." \
-      "注意：git 安装源通常不含 Web 构建产物，网页看板可能显示「尚未构建」。"
-    info "Installing Orange from ${spec} (Python ${ORANGE_PYTHON})" "正在从 ${spec} 安装 Orange（Python ${ORANGE_PYTHON}）"
-    # shellcheck disable=SC2086 # force_args is a deliberate word list
-    run "$UV" tool install $force_args --python "$ORANGE_PYTHON" --exclude-newer "$ORANGE_EXCLUDE_NEWER" "$spec"
-    ;;
+  release) fetch_release "$source_arg" ;;
+  wheels) copy_wheels "$source_dir" ;;
+  checkout) build_from_checkout "$source_dir" ;;
+  git) clone_git "$source_arg" ;;
 esac
+
+# ------------------------------------------------------------- 4. Orange's environment, hash-checked
+# install-requirements.txt: requirements.txt (third-party, sha256 from uv.lock) plus the five Orange wheels by
+# path with their sha256. By path, so the Orange names are never looked up on a package index (§2.4 of the
+# README), and with --require-hashes, so neither a mirror nor the cache can substitute a file.
+write_requirements() {
+  {
+    cat "$wheel_dir/requirements.txt"
+    echo "# the Orange wheels of this folder (packaging/install.sh)"
+    for pkg in core capabilities runtime server cli; do
+      file="orange_${pkg}-${ORANGE_VERSION}-py3-none-any.whl"
+      printf './%s --hash=sha256:%s\n' "$file" "$(sha256_of "$wheel_dir/$file")"
+    done
+  } >"$wheel_dir/install-requirements.txt"
+}
+
+info "Installing Orange ${ORANGE_VERSION} into ${ENV_DIR} (Python ${ORANGE_PYTHON})" \
+  "正在把 Orange ${ORANGE_VERSION} 安装到 ${ENV_DIR}（Python ${ORANGE_PYTHON}）"
+if [ "$dry_run" = 0 ]; then
+  write_requirements
+  rm -rf "$NEW_ENV"
+fi
+run "$UV" venv --no-project --relocatable --quiet --python "$ORANGE_PYTHON" "$NEW_ENV" ||
+  die "could not create the environment ${NEW_ENV} with Python ${ORANGE_PYTHON}" "无法用 Python ${ORANGE_PYTHON} 创建环境 ${NEW_ENV}"
+# relative wheel paths in install-requirements.txt are read from the current folder
+if [ "$dry_run" = 1 ]; then
+  printf '+ cd %s\n' "$wheel_dir"
+  run "$UV" pip sync --python "$NEW_ENV/bin/python" --require-hashes install-requirements.txt
+elif ! (cd "$wheel_dir" && run "$UV" pip sync --python "$NEW_ENV/bin/python" --require-hashes install-requirements.txt); then
+  rm -rf "$NEW_ENV"
+  die "installing the packages failed; the installed Orange (if any) is unchanged" "安装依赖失败；已安装的 Orange（如果有）没有改动"
+fi
+if [ "$dry_run" = 0 ]; then
+  if ! "$NEW_ENV/bin/orange" --version >/dev/null 2>&1; then
+    rm -rf "$NEW_ENV"
+    die "the new environment does not run orange; the installed Orange (if any) is unchanged" \
+      "新环境无法运行 orange；已安装的 Orange（如果有）没有改动"
+  fi
+  # switch: only now is the old environment replaced (it is relocatable, so it may be renamed)
+  rm -rf "$OLD_ENV"
+  if [ -d "$ENV_DIR" ]; then mv "$ENV_DIR" "$OLD_ENV"; fi
+  if ! mv "$NEW_ENV" "$ENV_DIR"; then
+    if [ -d "$OLD_ENV" ]; then mv "$OLD_ENV" "$ENV_DIR"; fi
+    die "could not move ${NEW_ENV} to ${ENV_DIR}" "无法把 ${NEW_ENV} 移动到 ${ENV_DIR}"
+  fi
+  # From here on the new version is installed: nothing below may stop the script (a non-zero exit would
+  # tell `orange self update` that nothing changed), so every later step only notes what it could not do.
+  rm -rf "$OLD_ENV" 2>/dev/null ||
+    note "Could not remove the previous environment ${OLD_ENV}; you can delete it." \
+      "无法删除上一个环境 ${OLD_ENV}；可以自行删除它。"
+  # the wheels of earlier versions are no longer needed
+  for old in "$RUNTIME_DIR"/wheels/*; do
+    if [ -d "$old" ] && [ "$old" != "$wheel_dir" ]; then rm -rf "$old" 2>/dev/null || true; fi
+  done
+else
+  printf '+ %s --version, then rename %s to %s\n' "$NEW_ENV/bin/orange" "$NEW_ENV" "$ENV_DIR"
+fi
+
+# ---------------------------------------------------------------- 5. the old uv tool, the orange link
+if [ "$old_tool" = 1 ]; then
+  info "Removing the old installation (uv tool orange-cli); Orange now lives in ${ENV_DIR}" \
+    "正在移除旧的安装（uv tool orange-cli）；Orange 现在位于 ${ENV_DIR}"
+  run "$UV" --color never tool uninstall orange-cli ||
+    note "Could not remove it; run \"uv tool uninstall orange-cli\" yourself." "无法移除；请自行运行 \"uv tool uninstall orange-cli\"。"
+fi
+
+link="$BIN_DIR/orange"
+target="$ENV_DIR/bin/orange"
+linked=1
+if [ -L "$link" ]; then
+  current="$(readlink "$link" 2>/dev/null || true)"
+  case "$current" in
+    "$target" | "$RUNTIME_DIR"/* | */orange-cli/*) ;;
+    *) if [ -e "$link" ]; then linked=0; fi ;;
+  esac
+elif [ -e "$link" ]; then
+  linked=0
+fi
+if [ "$linked" = 1 ]; then
+  # not fatal: the environment is already switched (see above)
+  if { [ "$dry_run" = 1 ] || mkdir -p "$BIN_DIR"; } && run ln -sf "$target" "$link"; then
+    :
+  else
+    linked=0
+    note "Could not link ${link} to ${target}. Run Orange as ${target}, or make the link yourself: ln -sf ${target} ${link}" \
+      "无法创建链接 ${link} -> ${target}。请用 ${target} 运行 Orange，或者自行创建链接：ln -sf ${target} ${link}"
+  fi
+else
+  note "${link} exists and is not Orange's link, so it was left alone. Orange is ${target}." \
+    "${link} 已存在且不是 Orange 的链接，未做改动。Orange 位于 ${target}。"
+fi
 
 if [ "$dry_run" = 1 ]; then
   msg "Dry run: nothing was downloaded or installed." "演练模式：没有下载或安装任何东西。"
   exit 0
 fi
 
-# ------------------------------------------------------------------- remember the mirror settings
+# ------------------------------------------------------------------- remember the installation
 toml_text() { printf '%s' "$1" | tr -d '"\\\r\n'; }
 rememberable() { # rememberable URL -> URL, or nothing if it carries a user name or password
   if [ -n "$1" ] && has_credentials "$1"; then return 0; fi
   printf '%s' "$1"
 }
+installed="$("$ENV_DIR/bin/orange" --version 2>/dev/null | awk '{print $2; exit}')"
+installed="${installed:-$ORANGE_VERSION}"
 write_record() {
-  installed="$("$UV" --color never tool list 2>/dev/null | awk '/^orange-cli /{print $2; exit}')"
-  installed="${installed#v}"
   uv_ver="$("$UV" --color never --version 2>/dev/null | awk '{print $2}')"
   rec_mirror="$mirror"
   if [ "$rec_mirror" = none ]; then rec_mirror=""; fi
+  rec_source="$source_arg"
+  if [ -n "$source_dir" ]; then rec_source="$source_dir"; fi
   skipped=""
   for value in "$pypi_mirror" "$python_mirror" "$uv_mirror"; do
     if [ -n "$value" ] && has_credentials "$value"; then skipped=1; fi
@@ -605,9 +786,13 @@ write_record() {
     echo "# settings below again when it gets no mirror option (--mirror none drops them), and"
     echo "# \`orange self update\` repeats them. No secrets: URLs with a user name or password are left out."
     echo "schema_version = 1"
-    echo "orange_version = \"$(toml_text "${installed:-$ORANGE_VERSION}")\""
+    echo "orange_version = \"$(toml_text "$installed")\""
     echo "installed_at = \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
     echo "source_kind = \"$kind\""
+    echo "source = \"$(toml_text "$(rememberable "$rec_source")")\""
+    echo "layout = \"env\""
+    echo "env_dir = \"$(toml_text "$ENV_DIR")\""
+    echo "bin_dir = \"$(toml_text "$BIN_DIR")\""
     echo "python = \"$(toml_text "$ORANGE_PYTHON")\""
     echo "uv_version = \"$(toml_text "$uv_ver")\""
     echo "uv_origin = \"$uv_origin\""
@@ -625,23 +810,43 @@ write_record() {
 write_record || note "Could not write ${RECORD}; the mirror settings will not be remembered." \
   "无法写入 ${RECORD}，镜像设置不会被记住。"
 
-# ------------------------------------------------------------------------------------ 3. next steps
-bin_dir="$("$UV" --color never tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")"
+# ------------------------------------------------------------------------------------ 6. next steps
 on_path=0
-case ":$PATH:" in *":$bin_dir:"*) on_path=1 ;; esac
+case ":$PATH:" in *":$BIN_DIR:"*) on_path=1 ;; esac
+command_name="orange"
+if [ "$linked" = 0 ]; then command_name="$target"; fi
+
+path_hint() {
+  if [ "$on_path" = 0 ] && [ "$linked" = 1 ]; then
+    echo
+    msg "${BIN_DIR} is not on your PATH. Add this line to ~/.zshrc or ~/.bashrc, then open a new terminal:" \
+      "${BIN_DIR} 不在 PATH 中。请把下面这行加入 ~/.zshrc 或 ~/.bashrc，然后打开新的终端："
+    # shellcheck disable=SC2016 # $PATH is printed as written, for the user's shell profile
+    printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
+  fi
+}
 
 echo
+if [ -n "$previous" ]; then
+  # an upgrade (or a reinstall): no tutorial, what changed and what to run next
+  msg "Orange ${previous} -> ${installed}: installed in ${ENV_DIR} (command: ${command_name})." \
+    "Orange ${previous} -> ${installed}：已安装到 ${ENV_DIR}（命令：${command_name}）。"
+  path_hint
+  # `orange self update` runs this installer: it stopped the server before and migrates right after
+  if [ "${ORANGE_INSTALL_CALLER:-}" = orange-self-update ]; then exit 0; fi
+  echo
+  msg "If an Orange server is running, stop it (orange server stop); it starts with the new version on the next command." \
+    "如果 Orange 服务正在运行，请先停止（orange server stop）；下次运行命令时它会以新版本启动。"
+  msg "Then run \"orange migrate --all\": it backs up each workspace before it migrates one in an older format. (orange self update does both for you.)" \
+    "然后运行 \"orange migrate --all\"：它会先备份每个工作空间，再迁移格式较旧的工作空间。（orange self update 会替你完成这两步。）"
+  exit 0
+fi
+
 if [ "$lang" = zh ]; then
   cat <<EOF
-Orange 已安装：${bin_dir}/orange
+Orange 已安装：${link}（环境：${ENV_DIR}）
 EOF
-  if [ "$on_path" = 0 ]; then
-    cat <<EOF
-
-${bin_dir} 不在 PATH 中。请把下面这行加入 ~/.zshrc 或 ~/.bashrc（或运行 "${UV} tool update-shell"）：
-  export PATH="${bin_dir}:\$PATH"
-EOF
-  fi
+  path_hint
   cat <<EOF
 
 先用演示模式试一下（不需要 API key，不调用任何模型）：
@@ -661,20 +866,14 @@ EOF
   orange model set --app explorer deepseek:deepseek-flash
   完整步骤见 docs/user-guide/zh-CN.md
 
-Orange 不会自动更新。升级时请带 --force 和新的 --version / --source 重新运行本脚本。
-升级后请运行 orange server stop，再运行 orange migrate --all（它会先备份每个工作空间，再迁移格式较旧的工作空间）。
+Orange 不会自动更新。需要时运行 orange self check 检查新版本，orange self update 更新（先备份，再安装，最后迁移工作空间）。
+卸载：删除 ${RUNTIME_DIR} 和 ${link}（~/.orange 里的其他内容是你的设置和数据）。
 EOF
 else
   cat <<EOF
-Orange is installed: ${bin_dir}/orange
+Orange is installed: ${link} (environment: ${ENV_DIR})
 EOF
-  if [ "$on_path" = 0 ]; then
-    cat <<EOF
-
-${bin_dir} is not on your PATH. Add this line to ~/.zshrc or ~/.bashrc (or run "${UV} tool update-shell"):
-  export PATH="${bin_dir}:\$PATH"
-EOF
-  fi
+  path_hint
   cat <<EOF
 
 Try it in demo mode first (no API keys, no model calls):
@@ -694,8 +893,8 @@ Use real models (leave demo mode first):
   orange model set --app explorer deepseek:deepseek-flash
   Full walk-through: docs/user-guide/en.md
 
-Orange never updates itself. To upgrade, run this installer again with --force and the new --version / --source.
-After an upgrade, run "orange server stop", then "orange migrate --all" (it backs up each workspace before it
-migrates the ones in an older format).
+Orange never updates itself. Run "orange self check" to look for a new version and "orange self update" to
+update (it backs up first, then installs, then migrates your workspaces).
+Uninstall: remove ${RUNTIME_DIR} and ${link} (the rest of ~/.orange holds your settings and data).
 EOF
 fi

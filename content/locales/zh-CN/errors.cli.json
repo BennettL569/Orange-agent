@@ -48,5 +48,11 @@
   "errors.cli.import.bad_size": "{value} 不是有效的大小。请使用数字加可选单位，例如 500M 或 50G。",
   "errors.cli.budget.job_or_point": "--job 和 --point 只能给一个。",
   "errors.cli.point.review_note_required": "请用 --note 写一句理由，说明为什么确定这个分数。",
-  "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。"
+  "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。",
+  "errors.cli.self.bad_channel": "未知的通道“{value}”。请用 stable 或 beta。",
+  "errors.cli.self.server_running": "请先停止服务：它运行着已安装的 Orange，并会写入要备份的文件。",
+  "errors.cli.self.downgrade": "Orange {version} 比已安装的 {current} 更旧。不支持退回旧版本：你的工作空间可能已经是更新的格式。",
+  "errors.cli.self.version_not_found": "版本发布列表中没有 {version} 这个版本。",
+  "errors.cli.self.confirm_required": "更新需要你的确认。",
+  "errors.cli.self.not_installable": "版本 {version} 没有安装文件（SHA256SUMS 和 install.sh），Orange 无法自行安装它。请手动安装：{command}"
 }

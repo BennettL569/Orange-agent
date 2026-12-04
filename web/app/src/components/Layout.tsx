@@ -8,6 +8,7 @@ import { useT } from '../i18n/useT';
 import { ConnectionIndicator, WorkspaceLive } from '../live/WorkspaceLive';
 import { useTheme, type ThemePreference } from '../theme';
 import { StorageBanner } from './StorageBanner';
+import { UpdateBanner } from './UpdateBanner';
 
 export function LocaleSwitcher() {
   const { locale, setLocale } = useLocale();
@@ -69,6 +70,7 @@ export function RootLayout() {
           </div>
         </div>
       </header>
+      <UpdateBanner />
       <Outlet />
     </div>
   );

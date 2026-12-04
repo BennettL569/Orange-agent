@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/updates/backup-manifest.schema.json",
+  "$comment": "Generated from orange_core.updates.backup.BackupManifest by scripts/export_schemas.py (format 1). Do not edit by hand.",
+  "$defs": {
+    "WorkspaceBackup": {
+      "description": "One registered workspace in a backup.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "missing",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "archive": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archive"
+        },
+        "bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bytes"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "status"
+      ],
+      "title": "WorkspaceBackup",
+      "type": "object"
+    }
+  },
+  "description": "``manifest.json`` of a backup folder.",
+  "properties": {
+    "format": {
+      "default": 1,
+      "title": "Format",
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "reason": {
+      "enum": [
+        "update",
+        "manual"
+      ],
+      "title": "Reason",
+      "type": "string"
+    },
+    "orange_version": {
+      "title": "Orange Version",
+      "type": "string"
+    },
+    "target_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Version"
+    },
+    "channel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Channel"
+    },
+    "home": {
+      "title": "Home",
+      "type": "string"
+    },
+    "home_archive": {
+      "default": "orange-home.tar.gz",
+      "title": "Home Archive",
+      "type": "string"
+    },
+    "home_bytes": {
+      "default": 0,
+      "title": "Home Bytes",
+      "type": "integer"
+    },
+    "home_files": {
+      "default": 0,
+      "title": "Home Files",
+      "type": "integer"
+    },
+    "excluded": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Excluded",
+      "type": "array"
+    },
+    "skipped": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Skipped",
+      "type": "array"
+    },
+    "include_workspaces": {
+      "default": true,
+      "title": "Include Workspaces",
+      "type": "boolean"
+    },
+    "workspaces": {
+      "items": {
+        "$ref": "#/$defs/WorkspaceBackup"
+      },
+      "title": "Workspaces",
+      "type": "array"
+    }
+  },
+  "required": [
+    "created_at",
+    "reason",
+    "orange_version",
+    "home"
+  ],
+  "title": "Orange backup manifest (<ORANGE_HOME>/backups/<name>/manifest.json)",
+  "type": "object"
+}

@@ -30,6 +30,9 @@ import {
   type ScoreDimension,
   type ScoreReviewRequest,
   type SnapshotEntry,
+  type UpdateCheckError,
+  type UpdateRelease,
+  type UpdatesInfo,
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
@@ -124,6 +127,15 @@ function createState() {
     routing: clone(fx.routing),
     apis: clone(fx.apis),
     appConfig: clone(fx.appConfig),
+    updates: {
+      /** The mock release list (newest first); empty: no release published yet → 502 `updates.feed_not_found`. */
+      feed: clone(fx.updateFeed),
+      /** The last successful check (`null`: never checked). */
+      checked: null as { channel: 'stable' | 'beta'; at: string; latest: UpdateRelease | null } | null,
+      error: null as UpdateCheckError | null,
+      /** `false` models demo mode (409 `updates.offline`). */
+      canCheck: true,
+    },
     compute: clone(fx.computeBackends),
     runs: clone(fx.runs),
     budgetReport: clone(fx.budgetReport),
@@ -178,6 +190,29 @@ export function createMockBackend(options: MockBackendOptions = {}) {
   let session = true;
   /** `GET /jobs/orphaned` entries (add some with {@link addOrphan}). */
   const orphans: OrphanedJob[] = [];
+
+  /** `[updates]` of the app config with the server's defaults. */
+  const updateSettings = () => ({ channel: 'stable' as const, auto_check: false, remind: true, ...(state.appConfig.updates ?? {}) });
+  /** `GET /updates` like orange_server.routes.updates.updates_json (versions compared as plain strings). */
+  const updatesInfo = (): UpdatesInfo => {
+    const settings = updateSettings();
+    const checked = state.updates.checked?.channel === settings.channel ? state.updates.checked : null;
+    const latest = checked?.latest ?? null;
+    const errorNewer = state.updates.error && (!checked || (state.updates.error.at ?? '') > checked.at);
+    return {
+      current_version: fx.installedVersion,
+      channel: settings.channel,
+      auto_check: settings.auto_check,
+      remind: settings.remind,
+      feed_host: 'api.github.com',
+      checked_at: checked?.at ?? null,
+      latest,
+      update_available: latest !== null && latest.version !== fx.installedVersion,
+      error: errorNewer ? state.updates.error : null,
+      can_check: state.updates.canCheck,
+      update_command: 'orange self update',
+    };
+  };
 
   const emit = (type: string, subject: string | null, data: Record<string, unknown> = {}, actor: OrangeEvent['actor'] = { kind: 'system', id: 'mock' }): OrangeEvent => {
     seq += 1;
@@ -785,6 +820,20 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (path === '/config' && method === 'PATCH') {
       state.appConfig = deepMerge(state.appConfig as never, body as Record<string, unknown>) as never;
       return json(state.appConfig);
+    }
+    if (path === '/updates' && method === 'GET') return json(updatesInfo());
+    if (path === '/updates/check' && method === 'POST') {
+      if (!state.updates.canCheck) return error(409, 'updates.offline', 'demo mode never touches the network');
+      if (state.updates.feed.length === 0) {
+        const feed = 'https://api.github.com/repos/example/orange/releases?per_page=30';
+        state.updates.error = { code: 'updates.feed_not_found', message: `${feed} answered 404`, at: now() };
+        return error(502, 'updates.feed_not_found', `${feed} answered 404`, { feed, status: 404 });
+      }
+      const channel = updateSettings().channel;
+      const latest = state.updates.feed.find((r) => channel === 'beta' || !r.prerelease) ?? null;
+      state.updates.checked = { channel, at: now(), latest };
+      state.updates.error = null;
+      return json(updatesInfo());
     }
     if (path === '/models' && method === 'GET') return json({ items: state.models });
     if (path === '/models/routing' && method === 'GET') return json(state.routing);

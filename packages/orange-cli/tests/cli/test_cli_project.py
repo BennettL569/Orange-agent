@@ -1,4 +1,4 @@
-"""init / web / server / config / doctor / export / migrate / self update, in en and zh-CN."""
+"""init / web / server / config / doctor / export / migrate, in en and zh-CN (self: test_cli_self.py)."""
 
 from __future__ import annotations
 
@@ -676,32 +676,6 @@ def test_migrate_needs_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert t("cli.hint.cli.no_workspace", "zh-CN") in result.output
 
 
-@pytest.mark.parametrize("lang", LOCALES)
-def test_self_update_prints_command_only(lang: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        project.subprocess if hasattr(project, "subprocess") else sdk.subprocess,
-        "run",
-        lambda *a, **k: pytest.fail("must not run anything"),
-        raising=False,
-    )
-    result = run_cli(["self", "update", "--lang", lang])
-    assert result.exit_code == 0
-    assert "sh packaging/install.sh --force" in result.output
-    assert t("cli.self.never_auto", lang) in result.output
-    # plan §5.16: after the update, workspaces in an older format are migrated (backed up first)
-    assert " ".join(t("cli.self.after_update", lang).split()) in " ".join(result.output.split())
-    assert "orange migrate --all" in t("cli.self.after_update", lang)
-    data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
-    assert data == {
-        "channel": "beta",
-        "command": "sh packaging/install.sh --force --version VERSION",
-        "current_version": __version__,
-        "mirror_args": [],
-        "migrate_command": "orange migrate --all",
-    }
-
-
 def _install_record(home: Path, **values: str) -> None:
     """``runtime/install.toml`` as packaging/install.sh writes it."""
     record = home / "runtime" / "install.toml"
@@ -709,29 +683,6 @@ def _install_record(home: Path, **values: str) -> None:
     keys = ("mirror", "pypi_mirror", "python_mirror", "uv_mirror")
     body = "".join(f'{k} = "{values.get(k, "")}"\n' for k in keys)
     record.write_text('schema_version = 1\norange_version = "0.1.0"\n' + body, encoding="utf-8")
-
-
-@pytest.mark.parametrize("lang", LOCALES)
-def test_self_update_repeats_the_remembered_mirrors(
-    orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
-) -> None:
-    from orange_core.mirrors import PRESETS
-
-    monkeypatch.chdir(tmp_path)
-    cn = PRESETS["cn"]
-    _install_record(
-        orange_home, mirror="cn", pypi_mirror=cn.pypi_index, python_mirror=cn.python_downloads, uv_mirror="pypi"
-    )
-    result = run_cli(["self", "update", "--lang", lang])
-    assert result.exit_code == 0, result.output
-    assert "sh packaging/install.sh --force --mirror cn" in result.output
-    assert t("cli.self.mirrors", lang, args="--mirror cn") in result.output
-    # a custom mirror is spelled out (quoted for the shell)
-    aliyun = "https://mirrors.aliyun.com/pypi/simple/"
-    _install_record(orange_home, pypi_mirror=aliyun)
-    data = json.loads(run_cli(["--json", "self", "update", "--beta"]).stdout)
-    assert data["mirror_args"] == ["--pypi-mirror", aliyun]
-    assert data["command"] == f"sh packaging/install.sh --force --pypi-mirror {aliyun} --version VERSION"
 
 
 @pytest.mark.parametrize("lang", LOCALES)

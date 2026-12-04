@@ -41,6 +41,8 @@ def _orange_isolation(
     monkeypatch.setenv("ORANGE_STRICT_REDUCERS", "1")
     monkeypatch.setenv("ORANGE_DOCKER", "off")
     monkeypatch.setenv("ORANGE_UV", "off")
+    # update checks read a local file that does not exist unless a test writes it: never the network
+    monkeypatch.setenv("ORANGE_UPDATE_FEED", str(home / "test-release-feed.json"))
     for name in list(os.environ):
         if name.startswith("ORANGE_SECRET_") or name == "ORANGE_SECRETS_PASSPHRASE":
             monkeypatch.delenv(name, raising=False)

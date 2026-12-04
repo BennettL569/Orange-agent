@@ -3,14 +3,16 @@
 #
 #   packaging/install_test.sh --dist DIR [options]
 #
-#   --dist DIR             release files made by scripts/build_release.sh (wheels, constraints.txt, SHA256SUMS)
+#   --dist DIR             release files made by scripts/build_release.sh (wheels, requirements.txt,
+#                          install.sh, SHA256SUMS)
 #   --installer FILE       install.sh to run (default: the one next to this script)
 #   --root DIR             empty folder for the test (default: a new temporary folder); it holds the fake
 #                          home folder, whose name has Chinese characters and a space
 #   --out DIR              where report.json, report.md and the logs go (default: ROOT/report)
 #   --mirror cn            install through the mainland-China mirrors (install.sh --mirror cn)
-#   --python managed|any   managed (default): uv must download its own Python (a fresh machine has no
-#                          Python 3.12); any: uv may use a Python 3.12 that is already installed
+#   --python managed|any   managed (default): uv must download its own Python into ~/.orange/runtime/python
+#                          (a fresh machine has no Python 3.12); any: uv may use a Python 3.12 that is
+#                          already installed
 #   --lang zh|en           language of the installer and of Orange (default: zh)
 #   --max-seconds N        limit from the start of install.sh to the end of `orange init` (default 600)
 #   --time-gate fail|warn  what exceeding --max-seconds does (default: fail)
@@ -18,10 +20,13 @@
 #
 # What it does, in a clean environment (HOME = the fake home, no UV_*/XDG_*/ORANGE_* variables, no uv on
 # PATH, ORANGE_RUNTIME=demo, ORANGE_SECRETS_BACKEND=memory: no API keys, no LLM calls, no keyring):
-#   1. sh install.sh --source DIST (timed): downloads the pinned uv and Python, installs Orange as a uv tool;
+#   1. sh install.sh --source DIST (timed): downloads the pinned uv and Python, installs Orange into
+#      ~/.orange/runtime/env with every package checked against its sha256, links ~/.local/bin/orange;
 #   2. orange --version, then `orange init` in a folder with a Chinese name and a space (timed);
 #   3. orange doctor; a demo session: direction set / scan / select, a one-round exploration, the report,
-#      the web UI; orange self update (must repeat the remembered mirror settings);
+#      the web UI; the update commands against a local release list that offers DIST as 99.0.0:
+#      orange self check, orange self update --dry-run (must repeat the remembered mirror settings),
+#      orange self backup;
 #   4. the installed size (packaging/measure_install.py) right after the installation and after the demo
 #      session (Python writes bytecode caches on first use); reported only, there is no size limit;
 #   5. report.json + report.md (also appended to $GITHUB_STEP_SUMMARY when set).
@@ -55,7 +60,7 @@ while [[ $# -gt 0 ]]; do
     --max-seconds) need_value "$@"; max_seconds="$2"; shift ;;
     --time-gate) need_value "$@"; time_gate="$2"; shift ;;
     --keep) keep=1 ;;
-    -h | --help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install_test: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -94,7 +99,9 @@ export ORANGE_RUNTIME=demo
 export ORANGE_SECRETS_BACKEND=memory
 export PYTHONUTF8=1
 if [[ "$lang" == zh ]]; then export ORANGE_LOCALE=zh-CN; else export ORANGE_LOCALE=en; fi
-if [[ "$python_mode" == managed ]]; then export UV_PYTHON_PREFERENCE=only-managed; fi
+# managed: install.sh's own default (only-managed, into ~/.orange/runtime/python); any: an installed
+# Python 3.12 may be used (uv still downloads one when there is none)
+if [[ "$python_mode" == managed ]]; then export UV_PYTHON_PREFERENCE=only-managed; else export UV_PYTHON_PREFERENCE=managed; fi
 # Python needs a UTF-8 locale for the Chinese paths in some older setups; keep the user's one if it is UTF-8.
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
   *[Uu][Tt][Ff]-8 | *[Uu][Tt][Ff]8) ;;
@@ -205,12 +212,13 @@ step() {
 }
 
 # json_id : the "id" of the JSON object on stdin (`orange --json … start` prints the new job)
-json_id() { "$tool_python" -I -c 'import json, sys; print(json.load(sys.stdin)["id"])'; }
+json_id() { "$env_python" -I -c 'import json, sys; print(json.load(sys.stdin)["id"])'; }
 
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n\r\t')"; }
 
 uv_bin="$fake_home/.orange/runtime/bin/uv"
-tool_python=""
+env_dir="$fake_home/.orange/runtime/env"
+env_python=""
 orange_server_started=0
 cleanup() {
   local rc=$?
@@ -219,7 +227,7 @@ cleanup() {
       (cd "$fake_home" && "$bin_dir/orange" server stop --force >/dev/null 2>&1) || true
   fi
   if [[ "$rc" == 0 && "$keep" == 0 ]]; then
-    # the installation (uv, Python, tool environment, caches) goes; the report stays
+    # the installation (uv, Python, Orange's environment, caches) goes; the report stays
     chmod -R u+w "$fake_home" 2>/dev/null || true
     rm -rf "$fake_home"
     if [[ "$created_root" == 1 ]]; then
@@ -268,22 +276,24 @@ if [[ "$install_ok" == 1 ]]; then
     annotate error "install test" "install.sh succeeded but $bin_dir/orange is missing"
     failed_steps="${failed_steps:+$failed_steps }orange_on_path"
     install_ok=0
+  elif [[ "$(readlink "$bin_dir/orange")" != "$env_dir/bin/orange" ]]; then
+    annotate error "install test" "$bin_dir/orange does not point at $env_dir/bin/orange"
+    failed_steps="${failed_steps:+$failed_steps }orange_link"
+    install_ok=0
   fi
 fi
 
 uv_cmd=("$uv_bin")
 if [[ ! -x "$uv_bin" ]]; then uv_cmd=(false); fi
-tool_dir="$("${uv_cmd[@]}" --color never tool dir 2>/dev/null || echo "$fake_home/.local/share/uv/tools")"
 cache_dir="$("${uv_cmd[@]}" --color never cache dir 2>/dev/null || echo "")"
-tool_env="$tool_dir/orange-cli"
-if [[ -x "$tool_env/bin/python" ]]; then tool_python="$tool_env/bin/python"; fi
+if [[ -x "$env_dir/bin/python" ]]; then env_python="$env_dir/bin/python"; fi
 
 measure_now() { # measure_now LABEL
-  [[ -n "$tool_python" ]] || return 0
-  local args=(--tool-env "$tool_env" --runtime "$fake_home/.orange/runtime" --json "$out/size-$1.json"
+  [[ -n "$env_python" ]] || return 0
+  local args=(--env "$env_dir" --runtime "$fake_home/.orange/runtime" --json "$out/size-$1.json"
     --markdown "$out/size-$1.md")
   [[ -z "$cache_dir" ]] || args+=(--cache "$cache_dir")
-  step "size_$1" 300 "$tool_python" -I "$measure" "${args[@]}"
+  step "size_$1" 300 "$env_python" -I "$measure" "${args[@]}"
 }
 
 if [[ "$install_ok" == 1 ]]; then
@@ -333,23 +343,37 @@ if [[ "$install_ok" == 1 ]]; then
   web_ui() {
     orange web --no-open
     local port page
-    port="$("$tool_python" -I -c 'import json, os, sys; print(json.load(open(os.path.join(sys.argv[1], "server.json")))["port"])' "$fake_home/.orange")"
+    port="$("$env_python" -I -c 'import json, os, sys; print(json.load(open(os.path.join(sys.argv[1], "server.json")))["port"])' "$fake_home/.orange")"
     page="$(curl -fsS "http://127.0.0.1:$port/")"
     [[ "$page" == *'<div id="root">'* ]] || { echo "GET / did not return the built web UI" >&2; return 1; }
     echo "web UI served at http://127.0.0.1:$port/"
   }
   step web 120 web_ui
   self_update() {
-    local text
-    text="$(orange self update)"
+    # a local release list that offers the tested release files as 99.0.0 (nothing is downloaded or installed)
+    local feed="$root/release-feed.json" text
+    printf '[{"tag_name": "v99.0.0", "prerelease": false, "published_at": "2026-12-01T00:00:00Z", "assets": [%s, %s]}]\n' \
+      "{\"name\": \"SHA256SUMS\", \"browser_download_url\": $(json_str "$dist/SHA256SUMS")}" \
+      "{\"name\": \"install.sh\", \"browser_download_url\": $(json_str "$dist/install.sh")}" >"$feed"
+    export ORANGE_UPDATE_FEED="$feed"
+    text="$(orange self check)"
     printf '%s\n' "$text"
+    [[ "$text" == *"99.0.0"* ]] || { echo "orange self check does not offer 99.0.0" >&2; return 1; }
+    text="$(orange self update --dry-run)"
+    printf '%s\n' "$text"
+    [[ "$text" == *"--source $dist"* ]] || { echo "orange self update does not run the release's installer" >&2; return 1; }
     if [[ "$mirror" == cn ]]; then
       [[ "$text" == *"--mirror cn"* ]] || { echo "orange self update does not repeat --mirror cn" >&2; return 1; }
       grep -q '^mirror = "cn"$' "$fake_home/.orange/runtime/install.toml" ||
         { echo "install.toml does not remember mirror = \"cn\"" >&2; return 1; }
     fi
+    # a backup needs the server stopped (it writes the files being backed up)
+    orange server stop >/dev/null 2>&1 || true
+    orange self backup
+    [[ -f "$(find "$fake_home/.orange/backups" -name manifest.json | head -n 1)" ]] ||
+      { echo "orange self backup wrote no manifest.json" >&2; return 1; }
   }
-  step self_update 60 self_update
+  step self_update 120 self_update
   (cd "$fake_home" && orange server stop >/dev/null 2>&1) || true
   orange_server_started=0
   cd "$fake_home"
@@ -358,8 +382,8 @@ fi
 
 # ------------------------------------------------------------------------------------- 4. verdicts
 size_field() { # size_field FILE KEY -> number (empty if unknown)
-  [[ -f "$1" && -n "$tool_python" ]] || return 0
-  "$tool_python" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2" 2>/dev/null || true
+  [[ -f "$1" && -n "$env_python" ]] || return 0
+  "$env_python" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2" 2>/dev/null || true
 }
 core_installed="$(size_field "$out/size-installed.json" core_mib)"
 core_used="$(size_field "$out/size-used.json" core_mib)"
@@ -384,8 +408,8 @@ ok=1
 uv_version="$("${uv_cmd[@]}" --color never --version 2>/dev/null || echo "?")"
 orange_version="$(orange --version 2>/dev/null || echo "?")"
 python_used=""
-if [[ -n "$tool_python" ]]; then
-  python_used="$("$tool_python" -I -c 'import sys, platform; print(platform.python_version(), sys.base_prefix)' 2>/dev/null || true)"
+if [[ -n "$env_python" ]]; then
+  python_used="$("$env_python" -I -c 'import sys, platform; print(platform.python_version(), sys.base_prefix)' 2>/dev/null || true)"
 fi
 steps_json=""
 while IFS=$'\t' read -r id status secs; do

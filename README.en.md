@@ -68,8 +68,10 @@ Built:
   - Demo mode (`ORANGE_RUNTIME=demo`): runs the whole flow offline without any API key.
 - **Parts of node 2**: the web UI (point board, point detail, inbox, exploration panel, direction
   page, settings, chat), complete English and Chinese interfaces, tier profiles, exploration reports.
-- Packaging: the built web UI is inside the wheel (users need no Node). A one-line installer sets
-  Orange up as a `uv tool`.
+- Packaging: the built web UI is inside the wheel (users need no Node). A one-line installer puts
+  Orange into its own environment under `~/.orange/runtime`, every package checked against the sha256
+  in `uv.lock`. `orange self check` / `update` / `backup`: update reminders (never automatic), stable and
+  beta channels, a backup before each update and the workspace migration after it.
 - Optional components (`orange component install`): local embedding and reranking models (Qwen3 0.6B),
   MinerU PDF parsing, GROBID (PDF titles), the TeX Live image; downloaded on request, version- and
   hash-pinned. The local models and MinerU run offline once installed; GROBID runs in Docker on this
@@ -85,8 +87,8 @@ Built:
 - Elo tournament ranking of ideas, Zotero integration.
 - Knowledge-base search with the local embedding and reranking models (the `embedder` / `reranker`
   roles can be routed; the knowledge base still searches by keywords).
-- Desktop shell, interactive terminal chat (TUI), native Windows (use WSL2), downloads by
-  `orange self update`. For now that command only prints how to upgrade; Orange never updates itself.
+- Desktop shell, interactive terminal chat (TUI), native Windows (use WSL2).
+- A published release: none exists yet (install from a checkout or from release files, below).
 
 ## Install
 
@@ -96,15 +98,19 @@ need Python or Node. If no uv is installed, the installer downloads a pinned
 
 | Method | Command | For | Notes |
 |---|---|---|---|
-| Release wheels (recommended) | `sh packaging/install.sh` (installs GitHub release v0.1.0) | everyday use | includes the web UI; dependency versions exactly as in `uv.lock` |
-| Wheels you built | `scripts/build_release.sh`, then `sh packaging/install.sh --source dist` | your own builds | building the web UI needs pnpm; installing does not |
+| Published release (recommended, once one exists) | `curl -LsSf https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh \| sh`, or `sh packaging/install.sh` (GitHub release v0.1.0) | everyday use | includes the web UI |
+| Release files you built or were given | `scripts/build_release.sh`, then `sh packaging/install.sh --source dist` | your own builds | building the web UI needs pnpm; installing does not |
 | Source checkout | `sh packaging/install.sh --source /path/to/Orange-agent` | following local code | built with uv only; includes the web UI only if `scripts/build_web.sh` ran in the checkout |
-| git | `uv tool install --python 3.12 --exclude-newer 2026-11-20T00:00:00Z "git+https://github.com/BennettL569/Orange-agent@v0.1.0#subdirectory=packages/orange-cli"` | developers | full CLI and API; **no web UI** (build output is not committed); a private repository needs git credentials |
+| git | `sh packaging/install.sh --source git+ssh://git@github.com/BennettL569/Orange-agent[@REF]` | developers | cloned with your git login, then built like a checkout: **no web UI** (build output is not committed) |
 
-The default release source works once the GitHub release v0.1.0 exists, with every file of
-`dist/` attached (see [packaging/README.md](packaging/README.md)). Until then, pass `--source`
-with a dist folder, a checkout or a git URL. The installer can also be hosted on its own and run
-as `curl -LsSf <url>/install.sh | sh -s -- --source <SOURCE>`.
+Every method installs the same way: Orange gets its own environment in `~/.orange/runtime/env` (with its
+Python in `~/.orange/runtime/python`), every third-party package is checked against the sha256 recorded in
+`uv.lock`, and `orange` is linked into `~/.local/bin`. Nothing else on the system changes.
+
+**No public release yet.** The default source is the GitHub release v0.1.0, which has not been
+published yet. Until then, `sh packaging/install.sh` stops with a message that
+names the alternatives: a source checkout or release files (`--source`). Details:
+[packaging/README.md, "Installing without a published release"](packaging/README.md#12-installing-without-a-published-release).
 
 **Mirrors** (mainland China): with `--mirror cn`, uv, the Python interpreter and the Python packages
 come from mainland mirrors (Tsinghua TUNA PyPI, npmmirror). The checksums are still checked, and the
@@ -115,11 +121,17 @@ one mirror at a time. Details: [user guide §1.1](docs/user-guide/en.md#11-mirro
 sh packaging/install.sh --mirror cn --source <dist folder or checkout>
 ```
 
-**Updates**: Orange never updates itself in the background. To upgrade, run the installer again with
-`--force` (e.g. `sh packaging/install.sh --force --version 0.2.0`). `orange self update` only prints how.
+**Updates**: Orange never updates itself. `orange self check` looks for a newer release (stable channel
+by default, `--beta` for pre-releases); `orange self update` asks, backs up `~/.orange` and your
+workspaces, installs the new version with that release's checksum-verified installer and migrates the
+workspaces. A failed update leaves the installed Orange as it was. Automatic checks are off by default
+(`orange config set --app updates.auto_check true` lets the local server check about once a day); a
+reminder appears when a check found something. Details:
+[user guide §16.5](docs/user-guide/en.md#165-updating-orange).
 
-**Uninstall**: run `uv tool uninstall orange-cli`, then remove `~/.orange/runtime/`. Keep the rest of
-`~/.orange` if you want: it holds your settings and the workspace registry.
+**Uninstall**: remove `~/.orange/runtime/` and the link `~/.local/bin/orange`. Keep the rest of
+`~/.orange` if you want: it holds your settings, the workspace registry and backups. An installation made
+before 2026-12 (a uv tool) is removed with `uv tool uninstall orange-cli`.
 
 Packaging details (why there are only wheels, how the web build gets into a wheel, how dependencies
 are pinned) are in [packaging/README.md](packaging/README.md).
@@ -235,7 +247,7 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange doctor [--rebuild]` | check installation, workspace and server; `--rebuild` rebuilds state from the event log |
 | `orange migrate [--dry-run]` | check and migrate the workspace format version |
 | `orange export [-o PATH] [--include-git]` | export the workspace as a zip (no caches, PDFs or experiment code) |
-| `orange self update [--beta]` | show how to upgrade (never updates by itself) |
+| `orange self check` / `update [--beta] [--version V] [--dry-run]` / `backup` | look for a new version / back up, install it and migrate the workspaces (asks first) / back up `~/.orange` and the workspaces |
 
 ## Web UI
 
@@ -285,7 +297,9 @@ registry), `skills/`, `knowledge/` and `runtime/` (the uv and wheels downloaded 
 - **What leaves your machine.** By default the literature search sends keywords only
   (`literature.external_search = "keywords_only"`; also `off` or `full`). For unpublished ideas, set
   `privacy.local_models_only = true` to allow only local models. Direction and point texts go only
-  to the model providers you configured.
+  to the model providers you configured. Orange reads the list of releases only when you ask
+  (`orange self check|update`, "Check now" in the web UI) or turn on `updates.auto_check`, and the request
+  carries nothing about you.
 - **File access.** File endpoints resolve real paths and refuse anything outside the workspace.
 
 ## Architecture

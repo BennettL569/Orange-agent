@@ -101,6 +101,7 @@ def api_routers() -> list[APIRouter]:
         runs,
         skills,
         storage,
+        updates,
         venues,
         workspaces,
     )
@@ -129,4 +130,5 @@ def api_routers() -> list[APIRouter]:
         doctor.router,
         history.router,
         storage.router,
+        updates.router,
     ]

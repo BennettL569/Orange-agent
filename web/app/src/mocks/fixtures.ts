@@ -20,6 +20,7 @@ import type {
   RollbackChangedFile,
   RunSummary,
   SnapshotEntry,
+  UpdateRelease,
   VenuesResponse,
   WorkspaceRef,
   BudgetReport,
@@ -778,7 +779,29 @@ export const appConfig: AppConfig = {
   apis: {},
   server: { port: 0 },
   telemetry: { crash_reports: false },
+  updates: { channel: 'stable', auto_check: false, remind: true, feed_url: null },
 };
+
+/** Version the mock server runs (`GET /updates` → `current_version`). */
+export const installedVersion = '0.1.0';
+
+/** Releases the mock release list offers to `POST /updates/check`, newest first (empty: none published yet). */
+export const updateFeed: UpdateRelease[] = [
+  {
+    version: '0.3.0b1',
+    tag: 'v0.3.0b1',
+    prerelease: true,
+    published_at: '2026-11-28T09:00:00Z',
+    url: 'https://github.com/example/orange/releases/tag/v0.3.0b1',
+  },
+  {
+    version: '0.2.0',
+    tag: 'v0.2.0',
+    prerelease: false,
+    published_at: '2026-11-20T09:00:00Z',
+    url: 'https://github.com/example/orange/releases/tag/v0.2.0',
+  },
+];
 
 export const providers: ProviderInfo[] = [
   { id: 'deepseek', label: 'DeepSeek', kind: 'openai-compatible', base_url: 'https://api.deepseek.com', configured: true, key_present: true, enabled: true, region: 'cn', preset: 'deepseek', locality: 'remote' },

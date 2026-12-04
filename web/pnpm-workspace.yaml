@@ -1,3 +1,7 @@
 packages:
   - sdk
   - app
+
+# Seven days in minutes. pnpm 12 checks resolution and every frozen lockfile install.
+# Link the advisory for any minimumReleaseAgeExclude exception and remove it at the next monthly upgrade.
+minimumReleaseAge: 10080

@@ -1,0 +1,16 @@
+{
+  "errors.updates.error": "The update failed.",
+  "errors.updates.feed_not_found": "No release list was found at {feed}: no Orange release has been published there yet, or the repository is private and needs a login.",
+  "errors.updates.feed_unavailable": "The release list at {feed} could not be read (network or server problem).",
+  "errors.updates.feed_invalid": "{feed} is not a release list Orange can read.",
+  "errors.updates.feed_location_invalid": "The release list location is not usable: use an https:// URL, a file:// URL or an absolute path ([updates] feed_url or ORANGE_UPDATE_FEED).",
+  "errors.updates.offline": "Demo mode never touches the network, so Orange does not read a release list or release files over the network in it (a release list in a local file still works).",
+  "errors.updates.release_not_installable": "Release {version} has no installer files (SHA256SUMS and install.sh), so Orange cannot install it by itself.",
+  "errors.updates.installer_unverified": "The installer of release {version} does not match the release's SHA256SUMS; nothing was run.",
+  "errors.updates.release_file_unavailable": "The file {file} of release {version} could not be downloaded from {source}, so nothing was installed.",
+  "errors.updates.backup_failed": "The backup could not be completed, so nothing was updated. See {path}.",
+  "errors.updates.feed_unavailable.reason.too_large": "the answer is larger than a release list can be",
+  "errors.updates.feed_unavailable.reason.redirect": "the address redirected to one without https",
+  "errors.updates.installer_unverified.reason.mismatch": "its checksum differs",
+  "errors.updates.installer_unverified.reason.not_listed": "SHA256SUMS does not list install.sh"
+}

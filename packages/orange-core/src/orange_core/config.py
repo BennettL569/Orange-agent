@@ -623,6 +623,40 @@ class ComponentsSection(_Section):
     """Seconds an unused component process (local model, MinerU, GROBID container) stays loaded."""
 
 
+class UpdatesSection(_Section):
+    """``[updates]`` — new Orange versions (plan §5.16 "更新"; ``orange self check|update``).
+
+    Orange never installs an update on its own: ``orange self update`` does, after asking, with a backup
+    first and the workspace migrations afterwards. Checking for a new version reads the release feed
+    (one GET request; nothing about you or your research is sent)."""
+
+    channel: Literal["stable", "beta"] = "stable"
+    """``stable``: releases only; ``beta``: pre-releases (alphas, betas, release candidates) too."""
+    auto_check: bool = False
+    """Let the local server look at the release feed about once a day. Off by default: Orange makes no
+    network request on its own. Without it, ``orange self check`` (or the web Settings page) checks."""
+    remind: bool = True
+    """Remind you in the command line and the web UI when the last check found a newer version, and
+    suggest a check when none happened for 30 days."""
+    feed_url: str | None = None
+    """Where the list of releases comes from: an ``https://`` URL or a local file (``file://`` URL or
+    absolute path) in the JSON shape of GitHub's release list. Unset: the GitHub releases of Orange.
+    ``ORANGE_UPDATE_FEED`` overrides it."""
+    keep_backups: int = Field(3, ge=0)
+    """How many backups made by ``orange self update`` are kept (``~/.orange/backups/``, with the
+    workspace archives they list); older ones are removed when a new one is made. ``0`` keeps all.
+    Backups made by ``orange self backup`` are never removed."""
+
+    @field_validator("feed_url")
+    @classmethod
+    def _feed(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from orange_core.updates.feed import check_feed_location
+
+        return check_feed_location(value)
+
+
 class AppConfig(_Section):
     """``~/.orange/config.toml`` — machine-wide defaults."""
 
@@ -648,6 +682,8 @@ class AppConfig(_Section):
     """Knowledge-base defaults (embedding vector size, automatic re-indexing)."""
     components: ComponentsSection = Field(default_factory=ComponentsSection)
     """Use of the installed optional components (tier-1 PDF parser, GROBID, local models)."""
+    updates: UpdatesSection = Field(default_factory=UpdatesSection)
+    """Update channel, automatic checks (off by default) and reminders."""
 
 
 # ============================================================================================
