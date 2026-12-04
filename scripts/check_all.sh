@@ -107,6 +107,10 @@ if [[ $run_py -eq 1 ]]; then
   step "import boundaries (lint-imports)" uv run --frozen lint-imports
   step "i18n catalogs (orange_core.i18n.check --error-codes)" \
     uv run --frozen python -m orange_core.i18n.check --error-codes
+  step "built-in venue profiles match SHA256SUMS.json" \
+    uv run --frozen python -m orange_core.venues.manifest --check
+  # lists expired / soon-expiring venue-profile fields (plan §5.21); never fails the gate
+  step "venue profile expiry (listing only)" uv run --frozen python -m orange_core.venues.expiry
   step "gate self-tests (license policy table, eval-gate decision)" self_tests
   # Lock-only packages (Windows-only, Python-3.11-only) are judged from PyPI; offline they are listed as not checked.
   step "licenses: python + vendored (scripts/check_licenses.py)" \

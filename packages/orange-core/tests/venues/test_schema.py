@@ -87,11 +87,11 @@ def test_non_cs_profiles_must_default_to_low(discipline, confidence):
 
 def test_systems_are_normalized_and_validated():
     p = VenueProfile.model_validate(
-        base(systems={"ccf": {"tier": "ccf-a"}, "jcr": {"tier": "q1"}, "sjr": {"tier": "Q1"}})
+        base(systems={"ccf": {"tier": "ccf-a"}, "jcr": {"tier": "q1"}, "abdc": {"tier": "A*"}})
     )
     assert p.systems["ccf"].tier == "A"
     assert p.systems["jcr"].tier == "Q1"
-    assert p.systems["sjr"].tier == "Q1"  # unknown systems are kept as given
+    assert p.systems["abdc"].tier == "A*"  # unknown systems are kept as given
     with pytest.raises(ValidationError):
         VenueProfile.model_validate(base(systems={"ccf": {"tier": "D"}}))
     with pytest.raises(ValidationError):

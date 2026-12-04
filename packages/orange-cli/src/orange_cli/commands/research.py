@@ -23,7 +23,7 @@ from orange_cli.commands.common import (
     parse_selection,
 )
 from orange_cli.progress import JobView, event_job_id, render_job_line, render_job_panel
-from orange_cli.sdk import OrangeClient
+from orange_cli.sdk import OrangeApiError, OrangeClient
 from orange_cli.state import (
     AppState,
     CliError,
@@ -756,8 +756,23 @@ def point_list(
 @cli_command
 def point_show(ctx: typer.Context, pid: Annotated[str, typer.Argument()]) -> None:
     state = get_state(ctx)
-    point = _get_point(state, state.client(), pid)
-    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state))))
+    client = state.client()
+    point = _get_point(state, client, pid)
+    # a verdict stored without a judgment record predates the per-verdict flags: take its target's
+    old_verdicts = any(isinstance(f, dict) and not f.get("record") for f in point.get("venue_fit") or [])
+    targets = _target_info(state, client) if old_verdicts and not state.json_output else {}
+    state.result(point, lambda: state.print(render.point_detail(point, currency_info(state), targets=targets)))
+
+
+def _target_info(state: AppState, client: OrangeClient) -> dict[str, dict[str, Any]]:
+    """The project's targets with their current data-quality flags (``GET …/venues``), keyed by id: a
+    verdict stored before the flags existed is shown with its target's flags. Best effort."""
+    try:
+        catalog = state.ws_call(client.venues, locale=state.locale)
+    except OrangeApiError:
+        return {}
+    raw = catalog.get("targets") if isinstance(catalog, dict) else None
+    return {str(t.get("id")): t for t in raw or [] if isinstance(t, dict) and t.get("id")}
 
 
 #: An exploration in one of these states verifies queued points by itself.

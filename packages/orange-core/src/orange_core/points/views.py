@@ -554,8 +554,13 @@ def _render_venue_md(r: _R, point: ResearchPoint) -> str:
             f"{r(f'points.confidence.{v.confidence.value}')} | ±{_num(v.disagreement)} |"
         )
     out += ["", r("points.view.no_probability"), ""]
+    from orange_core.venues.record_text import flag_lines, record_lines
+
     for v in point.venue_fit:
         out += [f"## {_cell(v.target_id)}", ""]
+        flags = flag_lines(v, r.locale)
+        if flags:
+            out += [f"> {_cell(line)}" for line in flags] + [""]
         if v.gaps:
             out += [r("points.view.label_line", label=r("points.view.label.gaps")), ""]
             out += [f"- {_cell(g)}" for g in v.gaps] + [""]
@@ -571,6 +576,7 @@ def _render_venue_md(r: _R, point: ResearchPoint) -> str:
                 value=v.profile_version,
             )
             out += [f"_{_cell(line)}_", ""]
+        out += record_lines(v, r.locale, escape=_cell)
     return "\n".join(out).rstrip() + "\n"
 
 

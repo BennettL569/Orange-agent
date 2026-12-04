@@ -1,0 +1,24 @@
+{
+  "algorithm": "sha256-lf-v1",
+  "files": {
+    "tiers/ccf-a-ai-journal.yaml": "f68a9b31b7a07d34ae5839a931170c650e73a4a0d420235926d0b1162a7f34ab",
+    "tiers/ccf-a-ai-ml-conf.yaml": "7b5b7d5e8851bb040a3e4cc30ef22b5432a95f8bc29e17b30172f730feb389ab",
+    "tiers/ccf-a-data-conf.yaml": "08e411e202fb64168d3659897001b5bbabb7398c2cfe649e9cdfb0f1ea7c598b",
+    "tiers/ccf-b-ai-ml-conf.yaml": "9b068fa387d0c02ffe35f38b6310b5b93c119527468f9d554be82a10e35d6753",
+    "tiers/ccf-c-ai-ml-conf.yaml": "3cb8affc8c51e5e70498f5115ded4859bfbd46f75e6d30af7a44230d1cfa5076",
+    "tiers/ei-engineering-journal.yaml": "d9202f14b4b2c2761b56304686f6d633cbb4ca64b5cc9edf63deb86592a196f2",
+    "tiers/pku-core-engineering.yaml": "866996ec370eea80d774e7712e6e9b072eb196ea1c89229d770a90b90f36f1fc",
+    "tiers/sci-q1-comp-mechanics.yaml": "ed47464e218ef285fe3b476cabb51951e4f698cd3174a395aaba6802b62ac7ab",
+    "tiers/sci-q1-comp-physics-chem.yaml": "4e440da55ee19f6c55c91e117700485ac0eef8565a8439ab0deab6c5f0e2e4e6",
+    "tiers/sci-q1-ml-datasci-journal.yaml": "2ab8001818ebda1d3fc9b1bed3f9c37e1c00c1cf4948c69bd969959b05b323c5",
+    "tiers/sci-q1-optimization-or.yaml": "352d835bb993d7756807b50854731c1b520eb02697ba1b8fbe0ffbba9ff15de5",
+    "tiers/sci-q1-signal-control.yaml": "f13629367400edd0ab9ae1f31116c0e002fc33f37859c126117b56cb3b30cc87",
+    "tiers/sci-q2-comp-mechanics.yaml": "2fdb15af89b9f97363005f1ae219b21f1304b908429ca6e43f5af2b0e4795af1",
+    "tiers/sci-q2-ml-datasci-journal.yaml": "890f8454b3bd6fba1002f00a81889e3683fcbe2bf5cc3eccbdf607e9b901e0c8",
+    "tiers/workshop-preprint.yaml": "b661b9bf7ba278fca428b28acf225e1053f87d05e50923c9e7888505f1c326b8",
+    "venues/iclr.yaml": "7a3f0e16ac939da7e96429986a485b98c5fc340e2cd1ba578d8d05d21f5083d8",
+    "venues/jcp.yaml": "ead82da38c4e1a724501af4fa3b3951ea958b5d2be2292fdac79fac9c0def239",
+    "venues/neurips.yaml": "e892a56d5634b54a4c7fb6e704989fa91d4ad58d27a4e436788cee49e260e584"
+  },
+  "schema_version": 1
+}

@@ -615,6 +615,19 @@ class LiteratureService:
     def source(self, name: str) -> LiteratureSource | None:
         return self._sources.get(name) if name in self.enabled_sources else None
 
+    async def venue_source(self, query: str) -> tuple[dict[str, Any] | None, datetime | None]:
+        """OpenAlex source record of a venue (by ISSN or name; see
+        :meth:`~orange_core.literature.sources.openalex.OpenAlexSource.venue_source`) and when it was
+        fetched. Only the venue name / ISSN leaves the machine; with ``external_search = "off"`` only the
+        cache is read (a miss raises :class:`OfflineCacheMiss`). ``(None, None)`` when OpenAlex is not
+        enabled."""
+        openalex = self.source("openalex")
+        if openalex is None or not hasattr(openalex, "venue_source"):
+            return None, None
+        with self._scope():
+            data, resp = await openalex.venue_source(query)
+        return data, (resp.fetched_at if resp is not None else None)
+
     def _scope(self) -> AbstractContextManager[None]:
         return offline_scope(True) if self.settings.external_search == "off" else nullcontext()
 

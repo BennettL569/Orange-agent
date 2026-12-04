@@ -1,6 +1,7 @@
 # Venue profile venue/neurips. Every factual field has field_provenance (fetched 2026-11-27).
-# Schema: orange_core.venues.schema.VenueProfile.
+# Schema: orange_core.venues.schema.VenueProfile (JSON Schema: schemas/venues/profile.schema.json).
 id: venue/neurips
+schema_version: 1
 kind: venue
 profile_version: 2026.11.1
 name:

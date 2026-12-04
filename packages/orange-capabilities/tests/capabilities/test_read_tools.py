@@ -80,6 +80,21 @@ def test_venue_profile_tools(ctx: ToolContext, tmp_path: Path) -> None:
         venue_tools.get_venue_profile(ctx, "venue/does-not-exist")
 
 
+def test_lookup_venue_rank_and_imported_ranks_in_profile(ctx: ToolContext, tmp_path: Path, orange_home: Path) -> None:
+    from orange_core.venues.data import import_rank_csv
+
+    csv = tmp_path / "jcr.csv"
+    csv.write_text("Journal name,ISSN,JIF Quartile\nJOURNAL OF COMPUTATIONAL PHYSICS,0021-9991,Q1\n", encoding="utf-8")
+    import_rank_csv(csv, system="jcr", edition="JCR 2025")
+    out = venue_tools.lookup_venue_rank(ctx, "0021-9991")
+    assert_json_safe(out, tmp_path)
+    assert [(r["system"], r["tier"], r["edition"]) for r in out["items"]] == [("jcr", "Q1", "JCR 2025")]
+    assert out["evaluation_basis"] == ["ccf"] and "comparable" in out["note"]
+    assert venue_tools.lookup_venue_rank(ctx, "0021-9991", systems=["ccf"])["items"] == []
+    jcp = venue_tools.get_venue_profile(ctx, "jcp")
+    assert [(r["system"], r["tier"]) for r in jcp["imported_ranks"]] == [("jcr", "Q1")]
+
+
 def test_get_targets(ctx: ToolContext, services: ToolServices) -> None:
     out = venue_tools.get_targets(ctx)
     assert out["systems"] == ["ccf"] and out["save_threshold"] == "borderline"

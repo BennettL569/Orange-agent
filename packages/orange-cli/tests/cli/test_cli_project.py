@@ -775,3 +775,50 @@ def test_workspace_option_by_path_and_registry(
         assert t("cli.migrate.status.current", "zh-CN") in result.output, ref
     result = run_cli(["migrate", "--workspace", str(tmp_path / "missing")])
     assert result.exit_code == 1
+
+
+def test_init_mentions_the_ccf_download_but_never_downloads_by_itself(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("orange_cli.state.ensure_server", lambda *a, **k: pytest.fail("init must not contact a server"))
+    for lang in LOCALES:
+        result = run_cli(["init", f"ws-{lang}", "--no-git", "--lang", lang])
+        assert result.exit_code == 0, result.output
+        assert " ".join(t("cli.init.ccf_hint", lang).split()) in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_init_download_ccf_opt_in(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    """``--download-ccf`` (plan D9 "初始化时下载"): the new workspace is opened on the server and the CCF
+    list is downloaded there; a failure is a warning and the workspace still exists."""
+    monkeypatch.chdir(tmp_path)
+    with FakeServer(orange_home) as fake:
+        opened = fake.json("POST", "/workspaces", {"id": fake.ws, "name": "ws", "path": str(tmp_path / "ws")})
+        result_ccf = {"system": "ccf", "edition": "7th", "count": 640, "total": 640, "warnings": []}
+        download = fake.json(
+            "POST", "/venues/downloads/ccf", {"results": [result_ccf], "report": {}, "items": []}, status=201
+        )
+        result = run_cli(["init", "ws", "--no-git", "--download-ccf", "--lang", lang])
+        assert result.exit_code == 0, result.output
+        assert body(opened)["path"] == str((tmp_path / "ws").resolve())
+        assert body(download) == {"workspace": fake.ws}
+        out = " ".join(result.output.split())
+        hosts = "www.ccf.org.cn, api.openalex.org, ccfddl.com"
+        assert " ".join(t("cli.venue.download.hosts", lang, hosts=hosts).split()) in out
+        ccf = t("venues.system.ccf", lang)
+        assert " ".join(t("cli.venue.download.done", lang, count=640, system=ccf, edition="7th").split()) in out
+        assert t("cli.init.ccf_hint", lang) not in out
+
+        fake.error("POST", "/venues/downloads/ccf", "venues.download_failed", 502, "network down")
+        result = run_cli(["--json", "init", "ws2", "--no-git", "--download-ccf", "--lang", lang])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)
+        assert data["ccf"]["ok"] is False and data["ccf"]["code"] == "venues.download_failed"
+        assert (tmp_path / "ws2" / "orange.toml").is_file()
+        result = run_cli(["init", "ws3", "--no-git", "--download-ccf", "--lang", lang])
+        assert result.exit_code == 0
+        error = t("errors.venues.download_failed", lang)
+        assert " ".join(t("cli.init.ccf_failed", lang, error=error).split()) in " ".join(result.output.split())

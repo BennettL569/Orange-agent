@@ -26,6 +26,9 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | lint | `uv run --frozen ruff check .` | python | |
 | package boundaries | `uv run --frozen lint-imports` | python | §5.15 |
 | i18n catalogs + error-code messages | `uv run --frozen python -m orange_core.i18n.check --error-codes` | python | §5.13 |
+| built-in venue profiles match `content/kb-venues/SHA256SUMS.json` (regenerate with `uv run python -m orange_core.venues.manifest` after editing a profile) | `uv run --frozen python -m orange_core.venues.manifest --check` | python | §5.8 |
+| venue profile expiry: lists expired and soon-expiring fields as run annotations, **never fails** (`docs/dev/VENUES.md` §1) | `uv run --frozen python -m orange_core.venues.expiry --github` | python (ubuntu), nightly | §5.21, §7 |
+| exported JSON Schemas (incl. `schemas/venues/profile.schema.json`) are current | `uv run --frozen python scripts/export_schemas.py --check` (run by the test suite: `test_exported_schemas_are_up_to_date`) | python | §5.19 |
 | gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test`, `… .github/scripts/install_report.py --self-test` (`check_all.sh` does not run the last two yet) | python | D12, §5.14 |
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |

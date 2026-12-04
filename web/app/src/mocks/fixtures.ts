@@ -15,6 +15,7 @@ import type {
   ProjectConfig,
   ProviderInfo,
   Question,
+  RankList,
   ResearchPoint,
   RunSummary,
   VenuesResponse,
@@ -192,6 +193,38 @@ export const points: ResearchPoint[] = [
         disagreement: 0.4,
         rationale: 'Method is new for the field; evidence strength below typical CCF-B papers.',
         scope_match: 0.71,
+        notes: [
+          {
+            code: 'ai_disclosure_required',
+            severity: 'warning',
+            message: 'This target requires a disclosure of AI use. https://example.org/ai-policy',
+            params: { url: 'https://example.org/ai-policy' },
+          },
+        ],
+        record: {
+          scope: { fit: 4, verdict: 'in_scope', matched_topics: ['operator learning'], concerns: [], rationale: '', similarity: 0.62 },
+          judges: [
+            {
+              model: 'anthropic:claude-sonnet-4-5-20250929',
+              stance: 0,
+              level: 'borderline',
+              rationale: 'Sound idea; the evidence is reasoning only.',
+              strengths: ['Clear physical constraint'],
+              weaknesses: ['Single material'],
+              missing: ['3-seed experiment'],
+            },
+            { model: 'deepseek:deepseek-v3.2', stance: 1, level: null, error: 'timeout' },
+          ],
+          caps: ['threshold_minor'],
+          composite: 64,
+          prompt_refs: ['venue_assessor@3'],
+          review_skipped: false,
+          ranks: [
+            { system: 'ccf', tier: 'B', origin: 'profile' },
+            { system: 'jcr', tier: 'Q2', edition: 'JCR 2025', source: 'csv:jcr2025.csv', origin: 'import' },
+          ],
+          systems: ['ccf', 'cas2025'],
+        },
       },
       {
         target_id: 'ccf-a',
@@ -200,8 +233,17 @@ export const points: ResearchPoint[] = [
         confidence: 'low',
         disagreement: 0.8,
         scope_match: 0.55,
+        stale_fields: ['review_criteria'],
       },
-      { target_id: 'cas-q2', level: 'meets', gaps: ['Discussion of load-ratio sensitivity'], confidence: 'medium', disagreement: 0.2, scope_match: 0.82 },
+      {
+        target_id: 'cas-q2',
+        level: 'meets',
+        gaps: ['Discussion of load-ratio sensitivity'],
+        confidence: 'low',
+        disagreement: 0.2,
+        scope_match: 0.82,
+        low_confidence_only: true,
+      },
     ],
     // Core CardConclusion: message keys + args (target ids are shown with their venue names).
     conclusion: {
@@ -661,15 +703,65 @@ export const config: ProjectConfig = {
 
 export const venues: VenuesResponse = {
   profiles: [
-    { id: 'ccf-a', name: 'CCF-A', kind: 'tier', system: 'ccf', tier: 'A' },
-    { id: 'ccf-b', name: 'CCF-B', kind: 'tier', system: 'ccf', tier: 'B' },
-    { id: 'ccf-c', name: 'CCF-C', kind: 'tier', system: 'ccf', tier: 'C' },
-    { id: 'cas-q2', name: 'CAS Q2', kind: 'tier', system: 'cas', tier: 'Q2' },
-    { id: 'neurips', name: 'NeurIPS', kind: 'venue', system: 'ccf', tier: 'A' },
-    { id: 'cmame', name: 'Computer Methods in Applied Mechanics and Engineering', kind: 'venue', system: 'cas', tier: 'Q1' },
+    { id: 'ccf-a', name: 'CCF-A', kind: 'tier', system: 'ccf', tier: 'A', systems: { ccf: 'A' }, stale_fields: ['review_criteria'] },
+    { id: 'ccf-b', name: 'CCF-B', kind: 'tier', system: 'ccf', tier: 'B', systems: { ccf: 'B' } },
+    { id: 'ccf-c', name: 'CCF-C', kind: 'tier', system: 'ccf', tier: 'C', systems: { ccf: 'C' } },
+    { id: 'cas-q2', name: 'CAS Q2', kind: 'tier', system: 'cas', tier: 'Q2', systems: { cas2025: 'Q2' }, low_confidence_only: true },
+    { id: 'neurips', name: 'NeurIPS', kind: 'venue', system: 'ccf', tier: 'A', systems: { ccf: 'A' }, verified: true },
+    {
+      id: 'cmame',
+      name: 'Computer Methods in Applied Mechanics and Engineering',
+      kind: 'venue',
+      system: 'cas',
+      tier: 'Q1',
+      systems: { cas2025: 'Q1' },
+      imported_ranks: [
+        {
+          name: 'Computer Methods in Applied Mechanics and Engineering',
+          issn: '0045-7825',
+          system: 'jcr',
+          tier: 'Q1',
+          edition: 'JCR 2025',
+          source: 'csv:jcr2025.csv',
+          in_basis: false,
+        },
+      ],
+    },
   ],
-  targets: config.venues!.targets.map((x) => ({ ...x, profile_id: x.id })),
+  targets: config.venues!.targets.map((x) => ({
+    ...x,
+    profile_id: x.id,
+    stale_fields: x.id === 'ccf-a' ? ['review_criteria'] : [],
+    low_confidence_only: x.id === 'cas-q2',
+  })),
+  systems: ['ccf', 'cas2025'],
+  available_systems: [
+    { id: 'ccf', label: 'CCF recommended list', kind: 'ranked', tiers: ['A', 'B', 'C'], data: 'builtin', cs_only: true, imported: 0, custom: false },
+    { id: 'cas2025', label: 'CAS journal ranking 2025 (final edition)', kind: 'ranked', tiers: ['Q1', 'Q2', 'Q3', 'Q4'], data: 'builtin', imported: 0, custom: false },
+    { id: 'jcr', label: 'JCR quartile', kind: 'ranked', tiers: ['Q1', 'Q2', 'Q3', 'Q4'], data: 'user_import', imported: 1, custom: false },
+    { id: 'sjr', label: 'SJR quartile (SCImago)', kind: 'ranked', tiers: ['Q1', 'Q2', 'Q3', 'Q4'], data: 'user_import', imported: 0, custom: false },
+    { id: 'doaj', label: 'DOAJ', kind: 'membership', tiers: ['listed'], data: 'open_download', imported: 0, custom: false },
+  ],
+  save_threshold: 'borderline',
 };
+
+/** `GET /venues/imports`: the ranking lists in `~/.orange/venues/imports`. */
+export const rankLists: RankList[] = [
+  {
+    key: 'jcr-jcr-2025',
+    system: 'jcr',
+    label: 'JCR quartile',
+    edition: 'JCR 2025',
+    count: 1,
+    sources: ['csv:jcr2025.csv'],
+    licenses: ['Clarivate, licensed'],
+    retrieved_at: '2026-11-02T08:00:00Z',
+    attributions: [],
+    attribution_texts: [],
+    unconfirmed: 0,
+    custom: false,
+  },
+];
 
 /** `~/.orange/config.toml` as `GET /config` returns it (no secrets). */
 export const appConfig: AppConfig = {

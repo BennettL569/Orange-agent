@@ -54,6 +54,7 @@ EXPECTED = {
     "list_venue_profiles",
     "get_venue_profile",
     "get_targets",
+    "lookup_venue_rank",
     "get_direction",
     "list_jobs",
     "start_exploration",

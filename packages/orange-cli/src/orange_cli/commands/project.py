@@ -80,8 +80,14 @@ def init_cmd(
     name: Annotated[str | None, typer.Option("--name")] = None,
     locale: Annotated[str | None, typer.Option("--locale")] = None,
     no_git: Annotated[bool, typer.Option("--no-git")] = False,
+    download_ccf: Annotated[bool, typer.Option("--download-ccf")] = False,
 ) -> None:
-    """Create a workspace locally with orange_core (works without a running server)."""
+    """Create a workspace locally with orange_core (works without a running server).
+
+    ``--download-ccf`` (opt-in, plan D9 "初始化时下载"): afterwards download the CCF list through the
+    server (``POST /venues/downloads/ccf``, recorded in the new workspace). A failed download is a
+    warning — the workspace exists — with the command to retry. Without the flag nothing is
+    downloaded and the next steps mention ``orange venue download ccf``."""
     from orange_core.workspace import init_workspace
 
     state = get_state(ctx)
@@ -111,6 +117,10 @@ def init_cmd(
         }
     finally:
         ws.close()
+    ccf: dict[str, Any] | None = None
+    if download_ccf:
+        ccf = _init_download_ccf(state, target)
+        result["ccf"] = ccf
 
     def show() -> None:
         state.text(
@@ -119,9 +129,48 @@ def init_cmd(
         state.text(label(f"workspace.init.git.{git_status}", git_status), style="dim")
         for code in warnings:
             state.text(label(f"workspace.{code}", code), style="yellow")
+        if ccf is not None and ccf.get("ok"):
+            for item in ccf.get("results") or []:
+                state.text(
+                    msg(
+                        "cli.venue.download.done",
+                        count=int(item.get("count") or 0),
+                        system=label(f"venues.system.{item.get('system')}", str(item.get("system"))),
+                        edition=str(item.get("edition") or "—"),
+                    ),
+                    style="green",
+                )
+        elif ccf is not None:
+            state.text(msg("cli.init.ccf_failed", error=str(ccf.get("error") or "")), style="yellow")
         state.text(msg("cli.init.next_steps"), style="cyan")
+        if ccf is None:
+            state.text(msg("cli.init.ccf_hint"), style="dim")
 
     state.result(result, show)
+
+
+def _init_download_ccf(state: AppState, root: Path) -> dict[str, Any]:
+    """``orange init --download-ccf``: open the new workspace on the server and download the CCF list
+    there. Never raises: ``{ok: True, results}`` or ``{ok: False, code, error}``."""
+    from orange_cli.commands.venues import download_hosts
+
+    state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts("ccf"))))
+    try:
+        client = state.client()
+        ref = client.open_workspace(root, init=False)
+        ws_id = ref.get("id") if isinstance(ref, dict) else None
+        data = client.download_venue_list("ccf", workspace=ws_id or None, locale=state.locale)
+    except OrangeApiError as exc:
+        return {"ok": False, "code": exc.code, "error": localized_error(exc.code, exc.message, exc.details)}
+    except (OrangeError, OSError) as exc:
+        return {"ok": False, "code": getattr(exc, "code", "error"), "error": str(exc)}
+    raw = data.get("results") if isinstance(data, dict) else None
+    results = [
+        {"system": r.get("system"), "edition": r.get("edition"), "count": r.get("count")}
+        for r in raw or []
+        if isinstance(r, dict)
+    ]
+    return {"ok": True, "results": results}
 
 
 # ============================================================================================

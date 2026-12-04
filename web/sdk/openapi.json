@@ -1249,7 +1249,7 @@
           "venues"
         ],
         "summary": "Get Venues",
-        "description": "``{profiles: [...], targets: [{id, priority, profile_id, weight_profile}], problems: [...]}``.",
+        "description": "``{profiles: [...], targets: [{id, priority, profile_id, weight_profile, stale_fields,\nlow_confidence_only}], systems, available_systems, save_threshold, problems}``.",
         "operationId": "get_venues_api_workspaces__ws__venues_get",
         "parameters": [
           {
@@ -1291,6 +1291,469 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Venues Api Workspaces  Ws  Venues Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/imports": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "List Imports",
+        "description": "The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,\nedition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,\ncustom}], downloads: {ccf: [host…], doaj: [host…]}}``.",
+        "operationId": "list_imports_api_venues_imports_get",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Imports Api Venues Imports Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Import List",
+        "description": "Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into\n``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,\nrow, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a\nCSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;\nerrors never echo the file's content.",
+        "operationId": "import_list_api_venues_imports_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import List Api Venues Imports Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/imports/{key}": {
+      "delete": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Remove List",
+        "description": "Delete one imported list (``key`` from ``GET /venues/imports``).",
+        "operationId": "remove_list_api_venues_imports__key__delete",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Remove List Api Venues Imports  Key  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/ranks": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Find Ranks",
+        "description": "Imported ranks of a venue: ``{items: [{name, issn, eissn, abbr, system, tier, edition, source,\nlicense, retrieved_at, attribution, unconfirmed}], attributions: [text]}``.",
+        "operationId": "find_ranks_api_venues_ranks_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "ISSN, name or short name",
+              "title": "Q"
+            },
+            "description": "ISSN, name or short name"
+          },
+          {
+            "name": "systems",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated system ids",
+              "title": "Systems"
+            },
+            "description": "Comma-separated system ids"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Find Ranks Api Venues Ranks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/downloads/ccf": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Download Ccf",
+        "description": "Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with\nISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,\nitems}``.",
+        "operationId": "download_ccf_api_venues_downloads_ccf_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Download Ccf Api Venues Downloads Ccf Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/downloads/doaj": {
+      "post": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Download Doaj",
+        "description": "Download the DOAJ journal list (CC BY-SA 4.0; about 25 MB). ``{results, items, attribution_text}``.",
+        "operationId": "download_doaj_api_venues_downloads_doaj_post",
+        "parameters": [
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Download Doaj Api Venues Downloads Doaj Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/venues/facts": {
+      "get": {
+        "tags": [
+          "venues"
+        ],
+        "summary": "Venue Facts",
+        "description": "OpenAlex facts of a venue plus its imported ranks and DOAJ entry: ``{facts, imported_ranks, doaj,\nattributions}``. Only the name / ISSN is sent; a project with literature access off reads the\ncache only (``literature.offline_cache_miss`` when not cached); demo mode never connects.",
+        "operationId": "venue_facts_api_venues_facts_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "ISSN or venue name",
+              "title": "Q"
+            },
+            "description": "ISSN or venue name"
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Apply this workspace's literature settings",
+              "title": "Workspace"
+            },
+            "description": "Apply this workspace's literature settings"
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Locale"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Venue Facts Api Venues Facts Get"
                 }
               }
             }
@@ -6416,6 +6879,24 @@
         ],
         "title": "DefaultBackendRequest"
       },
+      "DownloadRequest": {
+        "properties": {
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace",
+            "description": "Workspace whose literature privacy setting applies; records venue.imported"
+          }
+        },
+        "type": "object",
+        "title": "DownloadRequest"
+      },
       "EnableRequest": {
         "properties": {
           "enabled": {
@@ -6477,6 +6958,141 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "ImportListRequest": {
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "CSV file on the server's machine"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 15379122
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64",
+            "description": "The CSV file, base64"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "system": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System",
+            "description": "Evaluation system (jcr, cas, …)"
+          },
+          "edition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edition",
+            "description": "Edition, e.g. “JCR 2025”"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier",
+            "description": "Tier of rows without one (e.g. CSSCI “core” / “extended”)"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "license": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License"
+          },
+          "venue_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "journal",
+                  "conference"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue Type"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace",
+            "description": "Record venue.imported in this workspace"
+          }
+        },
+        "type": "object",
+        "title": "ImportListRequest"
       },
       "ImportRunRequest": {
         "properties": {

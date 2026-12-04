@@ -9,6 +9,7 @@ import {
   type PackResult,
   type ResearchPoint,
   type ScoreDimension,
+  type VenueFit,
   type WorkspaceId,
 } from '@orange/sdk';
 import { useExportPack, usePapers, usePoint, useRuns, useVenues } from '../api/hooks';
@@ -375,7 +376,7 @@ const PRIORITY_ORDER = { primary: 0, secondary: 1, fallback: 2 } as const;
 
 /** Venue-fit matrix: one row per target, in priority order (plan §5.3.1, §5.4). */
 function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
-  const { t, label, formatNumber } = useT();
+  const { t, label, tryT, formatNumber } = useT();
   const venueName = useVenueName(ws);
   const venues = useVenues(ws);
   const targets = venues.data?.targets ?? [];
@@ -386,6 +387,13 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
     return (pa ? PRIORITY_ORDER[pa] : 3) - (pb ? PRIORITY_ORDER[pb] : 3);
   });
   const anySpread = rows.some((f) => typeof f.disagreement === 'number' && f.disagreement > 0);
+  // a verdict made before the flag existed (no judgment record) takes its target's flag (§5.4 item 5)
+  const lowOnlyOf = (f: VenueFit) =>
+    !!f.low_confidence_only || (!f.record && !!targets.find((x) => x.id === f.target_id)?.low_confidence_only);
+  const anyLowOnly = rows.some(lowOnlyOf);
+  // the verdict's expired fields; else the target profile's current ones (§5.21)
+  const staleOf = (f: VenueFit) =>
+    f.stale_fields && f.stale_fields.length > 0 ? f.stale_fields : (targets.find((x) => x.id === f.target_id)?.stale_fields ?? []);
   return (
     <Section title={t('web.point.section.venues')}>
       {rows.length === 0 ? (
@@ -407,12 +415,24 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                 const priority = priorityOf(f.target_id);
                 const spread =
                   typeof f.disagreement === 'number' && f.disagreement > 0 ? formatNumber(f.disagreement, { maximumFractionDigits: 1 }) : null;
+                const stale = staleOf(f);
+                // notes already said by the stale line are not repeated
+                const notes = (f.notes ?? []).filter(
+                  (n) => !(stale.length > 0 && (n.code === 'profile_stale' || n.code === 'ai_policy_stale')),
+                );
+                const hasDetails = f.gaps.length > 0 || !!f.rationale || notes.length > 0 || !!f.record;
                 return (
                 <tr key={f.target_id} data-testid={`venue-${f.target_id}`}>
                   <th scope="row" className="font-medium">
                     {venueName(f.target_id)}
                     {spread && (
                       <span className="muted block text-xs font-normal">{t('web.point.venue.spread', { spread })}</span>
+                    )}
+                    {stale.length > 0 && (
+                      <span className="block text-xs font-normal text-amber-800 dark:text-amber-300" data-testid="venue-stale">
+                        <span aria-hidden="true">⚠ </span>
+                        {label('venues.stale.fields', { fields: stale.join(', ') })}
+                      </span>
                     )}
                   </th>
                   <td>
@@ -426,7 +446,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                     <LevelBadge level={f.level} />
                   </td>
                   <td>
-                    {f.gaps.length === 0 && !f.rationale ? (
+                    {!hasDetails ? (
                       <span className="muted">0</span>
                     ) : (
                       <details>
@@ -443,11 +463,28 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             <span className="font-medium">{label('points.view.label.rationale')}:</span> {f.rationale}
                           </p>
                         )}
+                        {notes.length > 0 && (
+                          <div className="mt-1 text-xs" data-testid="venue-notes">
+                            <span className="font-medium">{label('venues.record.notes')}:</span>
+                            <ul className="list-disc pl-5">
+                              {notes.map((n, i) => (
+                                <li key={`${n.code}-${i}`}>{tryT(`venues.feasibility.${n.code}`, n.params ?? {}) ?? n.message}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {f.record && <JudgmentRecordView record={f.record} />}
                       </details>
                     )}
                   </td>
                   <td>
                     <ConfidenceText confidence={f.confidence} />
+                    {lowOnlyOf(f) && (
+                      <span data-testid="venue-low-estimate">
+                        <span aria-hidden="true"> ≈</span>
+                        <span className="sr-only">{label('venues.confidence.low_estimate')}</span>
+                      </span>
+                    )}
                   </td>
                 </tr>
                 );
@@ -457,10 +494,85 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
         </div>
       )}
       {anySpread && <p className="muted mt-2 text-xs">{t('web.point.venue.spread_legend')}</p>}
+      {anyLowOnly && (
+        <p className="muted mt-2 text-xs" aria-hidden="true">
+          ≈ {label('venues.confidence.low_estimate')}
+        </p>
+      )}
       <p className="muted mt-2 text-xs">
         {label('venues.disclaimer.tier')} {label('venues.no_probability')}
       </p>
     </Section>
+  );
+}
+
+/** How a venue verdict was reached (§5.4 item 3): scope check, simulated reviewers, caps, ranks seen. */
+function JudgmentRecordView({ record }: { record: NonNullable<VenueFit['record']> }) {
+  const { label, tryT, formatNumber } = useT();
+  // a custom system (a university list) has no catalogue name: show its id as imported
+  const systemName = (id: string) => tryT(`venues.system.${id}`) ?? id;
+  const sep = ', ';
+  const lines: { key: string; text: string }[] = [];
+  if (record.scope) {
+    const verdict = label(`venues.record.scope_verdict.${record.scope.verdict}`);
+    lines.push({ key: 'scope', text: label('venues.record.scope', { fit: record.scope.fit, verdict }) });
+    if (typeof record.scope.similarity === 'number')
+      lines.push({
+        key: 'similarity',
+        text: label('venues.record.similarity', { value: formatNumber(record.scope.similarity, { maximumFractionDigits: 2 }) }),
+      });
+  }
+  if (record.review_skipped) lines.push({ key: 'skipped', text: label('venues.record.skipped') });
+  if (record.caps.length > 0)
+    lines.push({ key: 'caps', text: `${label('venues.record.caps')}: ${record.caps.map((c) => label(`venues.cap.${c}`)).join('; ')}` });
+  if (typeof record.composite === 'number')
+    lines.push({ key: 'composite', text: label('venues.record.composite', { value: formatNumber(record.composite, { maximumFractionDigits: 1 }) }) });
+  if (record.ranks.length > 0) {
+    const ranks = record.ranks
+      .map((r) => {
+        const meta = [r.edition, r.origin === 'import' ? label('venues.rank.imported') : null].filter(Boolean);
+        return `${systemName(r.system)}: ${r.tier}${meta.length > 0 ? ` (${meta.join(sep)})` : ''}`;
+      })
+      .join(sep);
+    lines.push({ key: 'ranks', text: label('venues.record.ranks', { ranks }) });
+  }
+  if (record.systems.length > 0)
+    lines.push({ key: 'basis', text: label('venues.record.basis', { systems: record.systems.map(systemName).join(sep) }) });
+  if (record.prompt_refs.length > 0) lines.push({ key: 'prompts', text: label('venues.record.prompts', { refs: record.prompt_refs.join(sep) }) });
+  return (
+    <details className="mt-2 text-xs" data-testid="venue-record">
+      <summary className="cursor-pointer font-medium">{label('venues.record.title')}</summary>
+      <ul className="mt-1 list-disc pl-5">
+        {lines.map((l) => (
+          <li key={l.key}>{l.text}</li>
+        ))}
+      </ul>
+      {record.judges.length > 0 && (
+        <>
+          <p className="mt-1 font-medium">{label('venues.record.judges')}</p>
+          <ul className="list-disc pl-5">
+            {record.judges.map((j, i) => {
+              const stance = j.stance + 1;
+              if (!j.level)
+                return <li key={i}>{label('venues.record.judge_failed', { model: j.model, stance, error: j.error ?? '' })}</li>;
+              return (
+                <li key={i}>
+                  {label('venues.record.judge', { model: j.model, stance, level: label(`venues.level.${j.level}`) })}
+                  {j.rationale && <span className="muted block">{j.rationale}</span>}
+                  {(['strengths', 'weaknesses', 'missing'] as const).map((k) =>
+                    (j[k] ?? []).length > 0 ? (
+                      <span key={k} className="block">
+                        {label(`venues.record.${k}`)}: {(j[k] ?? []).join('; ')}
+                      </span>
+                    ) : null,
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </details>
   );
 }
 

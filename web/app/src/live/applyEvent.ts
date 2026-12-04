@@ -51,6 +51,7 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       invalidate(qk.points(ws));
       invalidate(qk.summary(ws));
       invalidate(qk.config(ws));
+      if (event.type === 'venue.imported') invalidate(qk.rankLists());
       break;
     case 'question':
     case 'assumption':

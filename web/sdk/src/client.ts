@@ -36,6 +36,7 @@ import type {
   CreatePaperRequest,
   Direction,
   ErrorEnvelope,
+  ImportRankListRequest,
   Job,
   JobControl,
   JobKind,
@@ -65,6 +66,11 @@ import type {
   PutRoutingRequest,
   Question,
   QuestionStatus,
+  RankDownloadResponse,
+  RankImportResponse,
+  RankList,
+  RankListsResponse,
+  RankLookupResponse,
   ReferenceProposal,
   ResearchPoint,
   ReviewPaperRequest,
@@ -79,6 +85,7 @@ import type {
   SetProviderKeyRequest,
   StartJobRequest,
   VenuesResponse,
+  VenueFactsResponse,
   VersionInfo,
   WorkspaceId,
   WorkspaceRef,
@@ -357,6 +364,34 @@ export function createClient(options: ClientOptions = {}) {
     /** Profiles (names in `locale`, default: the workspace UI locale) + configured targets. */
     getVenues: (id: WorkspaceId, locale?: string) =>
       request<VenuesResponse>('GET', `${ws(id)}/venues`, { query: { locale } }),
+    /** Ranking lists the user imported or downloaded (`~/.orange/venues/imports`; app-level), with the hosts each download contacts. */
+    listRankLists: async (locale?: string): Promise<RankListsResponse> => {
+      const body = await request<RankListsResponse | RankList[]>('GET', '/venues/imports', { query: { locale } });
+      return Array.isArray(body) ? { items: body } : { items: body.items ?? [], downloads: body.downloads };
+    },
+    /** Import a CSV list (an upload as base64, or a path on the server's machine); warnings in `locale`. */
+    importRankList: (body: ImportRankListRequest, locale?: string) =>
+      request<RankImportResponse>('POST', '/venues/imports', { body, query: { locale } }),
+    removeRankList: (key: string, locale?: string) =>
+      request<{ removed: RankList }>('DELETE', `/venues/imports/${seg(key)}`, { query: { locale } }),
+    /** Offline lookup in the local lists by ISSN, name or short name. */
+    lookupRanks: (q: string, systems?: string[], locale?: string) =>
+      request<RankLookupResponse>('GET', '/venues/ranks', {
+        query: { q, systems: systems && systems.length > 0 ? systems.join(',') : undefined, locale },
+      }),
+    /**
+     * Explicit download of an open list on the server's machine: `ccf` or `doaj`; only the hosts
+     * `listRankLists().downloads` names are contacted. Refused with 409 `venues.offline` for a workspace
+     * whose literature access is off and in demo mode.
+     */
+    downloadRankList: (which: 'ccf' | 'doaj', workspace?: WorkspaceId, locale?: string) =>
+      request<RankDownloadResponse>('POST', `/venues/downloads/${which}`, {
+        body: workspace ? { workspace } : {},
+        query: { locale },
+      }),
+    /** OpenAlex facts of a venue (only its name / ISSN is sent), its imported ranks and DOAJ entry. */
+    getVenueFacts: (q: string, workspace?: WorkspaceId, locale?: string) =>
+      request<VenueFactsResponse>('GET', '/venues/facts', { query: { q, workspace, locale } }),
     getBudget: (id: WorkspaceId) => request<BudgetSummary>('GET', `${ws(id)}/budget`),
     /** Cost baseline: P50 / P90 per point, verification and stage, and the verification target check. */
     getBudgetReport: (id: WorkspaceId, query: BudgetReportQuery = {}) =>

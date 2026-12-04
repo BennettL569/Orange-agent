@@ -12,6 +12,12 @@ list of profiles. Broken built-in profiles raise :class:`~orange_core.venues.err
 (they are tested in CI); broken user / workspace files are logged, skipped and listed in
 :attr:`VenueRegistry.problems`.
 
+Integrity of the built-in layer (plan §5.8 L0, :mod:`~orange_core.venues.manifest`): a built-in file
+is loaded only when its SHA-256 matches ``content/kb-venues/SHA256SUMS.json``; a modified or unlisted
+file is skipped and listed in :attr:`VenueRegistry.problems` (:attr:`VenueRegistry.integrity` has the
+details). Without a manifest the default built-in profiles load but are reported as unverified; an
+explicitly passed ``builtin_root`` without a manifest is not checked (tests, tooling).
+
 Ids are ``tier/<slug>`` or ``venue/<slug>``; :meth:`VenueRegistry.get` also accepts a bare slug
 (``neurips`` → ``venue/neurips``, then ``tier/neurips``) because ``orange.toml`` targets are often
 written that way.
@@ -30,6 +36,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from orange_core.venues.errors import ProfileInvalid, VenueNotFound
+from orange_core.venues.manifest import IntegrityReport, check_integrity, read_manifest
 from orange_core.venues.schema import ProfileKind, VenueProfile, expired_fields
 
 __all__ = [
@@ -55,6 +62,7 @@ class ProfileEntry(BaseModel):
     layer: Layer
     path: str
     shadowed: tuple[Layer, ...] = ()  # lower layers that defined the same id
+    verified: bool | None = None  # built-in file matched SHA256SUMS.json (None: not checked)
 
 
 def _format_validation(exc: ValidationError) -> str:
@@ -115,6 +123,7 @@ class VenueRegistry:
         self._user_root = user_root
         self._entries: dict[str, ProfileEntry] | None = None
         self.problems: list[str] = []
+        self.integrity: IntegrityReport | None = None  # built-in layer check (None: not checked)
 
     @classmethod
     def for_workspace(cls, workspace: object, **kwargs: object) -> VenueRegistry:
@@ -147,10 +156,19 @@ class VenueRegistry:
             return self._entries
         entries: dict[str, ProfileEntry] = {}
         problems: list[str] = []
+        integrity: IntegrityReport | None = None
         for layer, root in self.layer_roots():
             seen_here: dict[str, str] = {}
+            verified: set[str] | None = None
+            refused: set[str] = set()
+            if layer == "builtin":
+                integrity, verified, refused, notes = self._check_builtin(root)
+                problems.extend(notes)
             # user / workspace layers: only top-level files (``venues/imports/`` holds rank data)
             for path in _yaml_files(root, recursive=layer == "builtin"):
+                rel = path.relative_to(root).as_posix() if layer == "builtin" else ""
+                if rel in refused:
+                    continue
                 # ids of this file are only registered once the whole file is accepted, so a skipped
                 # file never makes a later valid file look like a duplicate
                 local: dict[str, str] = {}
@@ -177,11 +195,32 @@ class VenueRegistry:
                     if lower is not None:
                         shadowed = (*lower.shadowed, lower.layer)
                     entries[profile.id] = ProfileEntry(
-                        profile=profile, layer=layer, path=str(path), shadowed=shadowed
+                        profile=profile,
+                        layer=layer,
+                        path=str(path),
+                        shadowed=shadowed,
+                        verified=(rel in verified) if verified is not None else None,
                     )
         self._entries = entries
         self.problems = problems
+        self.integrity = integrity
         return entries
+
+    def _check_builtin(self, root: Path) -> tuple[IntegrityReport | None, set[str] | None, set[str], list[str]]:
+        """``(report, verified relpaths | None, refused relpaths, problem lines)`` for the built-in root."""
+        manifest = read_manifest(root)
+        if manifest is None:
+            if self._builtin_root is not None or not root.is_dir():
+                return None, None, set(), []  # explicit root (tests, tooling): not checked
+            report = IntegrityReport(manifest=False)
+            for line in report.problems(root):
+                log.warning("%s", line)
+            return report, None, set(), report.problems(root)
+        report = check_integrity(root, manifest)
+        notes = report.problems(root)
+        for line in notes:
+            log.warning("%s", line)
+        return report, set(report.verified), {*report.modified, *report.unlisted}, notes
 
     def reload(self) -> None:
         """Forget cached profiles (re-read on next access)."""

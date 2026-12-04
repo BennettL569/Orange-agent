@@ -322,3 +322,352 @@ def test_target_commands_need_a_workspace(
     result = run_cli(["venue", "target", "list"])
     assert result.exit_code == 1
     assert t("errors.cli.no_workspace", "en") in result.output
+
+
+# ============================================================================================
+# data-quality flags in venue list / show (stale, low-confidence only, checksum, imported ranks)
+# ============================================================================================
+
+JCR_RANK = {
+    "name": "Journal of Computational Physics",
+    "issn": "0021-9991",
+    "eissn": "1090-2716",
+    "abbr": None,
+    "system": "jcr",
+    "tier": "Q1",
+    "edition": "JCR 2025",
+    "source": "csv:jcr2025.csv",
+    "license": "Clarivate (user import)",
+    "retrieved_at": "2026-12-01",
+    "venue_type": "journal",
+    "in_basis": True,
+    "attribution": None,
+    "unconfirmed": False,
+}
+DOAJ_RANK = {
+    **JCR_RANK,
+    "system": "doaj",
+    "tier": "listed",
+    "edition": "2026-12-01",
+    "source": "https://doaj.org/csv",
+    "license": "CC BY-SA 4.0 (DOAJ)",
+    "in_basis": False,
+    "attribution": "doaj",
+}
+
+
+def _flagged_profiles() -> list[dict[str, Any]]:
+    jcp = {
+        **_profile(
+            "venue/jcp",
+            "Journal of Computational Physics",
+            kind="venue",
+            system="sci",
+            tier="indexed",
+            venue_type="journal",
+        ),
+        "discipline": "engineering",
+        "stale_fields": ["ai_policy"],
+        "low_confidence_only": True,
+        "verified": True,
+        "imported_ranks": [JCR_RANK, DOAJ_RANK],
+    }
+    broken = {**PROFILES[1], "verified": False, "stale_fields": [], "low_confidence_only": False}
+    return [PROFILES[0], broken, jcp]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_list_and_show_flag_data_quality(server: FakeServer, lang: str) -> None:
+    profiles = _flagged_profiles()
+    server.json("GET", server.wpath("/venues"), {**venues_body([target("venue/jcp")]), "profiles": profiles})
+    out = _flat(run_cli(["venue", "list", "--lang", lang]).output)
+    assert "⚠≈" in out and "✗" in out  # marks on the profiles (the name column may wrap)
+    assert _flat(t("cli.venue.note.stale", lang)) in out
+    assert _flat(t("cli.venue.note.low_estimate", lang)) in out
+    assert _flat(t("cli.venue.note.unverified", lang)) in out
+    # imported ranks complete the rank text (one per system the profile does not rank itself)
+    assert t("venues.rank", lang, system="JCR", tier="Q1") in out
+
+    result = run_cli(["venue", "show", "venue/jcp", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = _flat(result.output)
+    assert t("venues.stale.fields", lang, fields="ai_policy") in out
+    assert _flat(t("venues.confidence.low_estimate", lang)) in out
+    assert t("cli.venue.ranks.title", lang) in out and "JCR 2025" in out and "csv:jcr2025.csv" in out
+    assert t("cli.venue.basis", lang) in out  # jcr is in the project's evaluation basis
+    assert _flat(t("venues.attribution.doaj", lang)) in out
+    out = _flat(run_cli(["venue", "show", "tier/ccf-b-ai-ml-conf", "--lang", lang]).output)
+    assert _flat(t("venues.verified.no", lang)) in out
+
+    rows = json.loads(run_cli(["--json", "venue", "target", "list"]).stdout)["items"]
+    assert rows[0]["stale_fields"] == ["ai_policy"] and rows[0]["low_confidence_only"] is True
+
+
+def test_local_venue_list_uses_the_shared_profile_summary(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outside a workspace the profiles are read locally, with the server's summary fields."""
+    monkeypatch.chdir(tmp_path)
+    data = json.loads(run_cli(["--json", "venue", "list", "--kind", "venue"]).stdout)
+    jcp = next(p for p in data["items"] if p["id"] == "venue/jcp")
+    assert {"stale_fields", "low_confidence_only", "verified", "schema_version", "imported_ranks"} <= set(jcp)
+    assert jcp["verified"] is True and jcp["schema_version"] == 1
+
+
+# ============================================================================================
+# ranking lists: import / data / rank / download / facts
+# ============================================================================================
+
+
+def _import_result(**over: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "system": "jcr",
+        "edition": "JCR 2025",
+        "count": 2,
+        "total": 2,
+        "replaced": 0,
+        "skipped": 1,
+        "sources": ["csv:jcr.csv"],
+        "license": None,
+        "retrieved_at": "2026-12-01T00:00:00Z",
+        "warnings": [
+            {"code": "missing_field", "row": 4, "message": "Row 4 skipped: missing tier."},
+            {
+                "code": "jcr_year_warning",
+                "row": None,
+                "message": "JCR editions are often labelled by data year.",
+            },
+        ],
+    }
+    result.update(over)
+    return result
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_import_sends_the_path_and_shows_warnings(
+    server: FakeServer, tmp_path: Path, lang: str
+) -> None:
+    csv = tmp_path / "jcr.csv"
+    csv.write_text("name,issn,tier\nJournal of Computational Physics,0021-9991,Q1\n", encoding="utf-8")
+    route = server.json("POST", "/venues/imports", {"results": [_import_result()], "items": []}, status=201)
+    args = ["venue", "import", str(csv), "--system", "jcr", "--edition", "JCR 2025", "--type", "journal"]
+    result = run_cli([*args, "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "path": str(csv.resolve()),
+        "system": "jcr",
+        "edition": "JCR 2025",
+        "venue_type": "journal",
+        "workspace": server.ws,  # recorded as venue.imported in the project
+    }
+    assert route.calls.last.request.url.params["locale"] == lang
+    out = _flat(result.output)
+    system = t("venues.system.jcr", lang)
+    assert _flat(t("cli.venue.import.done", lang, count=2, system=system, edition="JCR 2025", total=2)) in out
+    assert _flat(t("cli.venue.import.skipped", lang, count=1)) in out
+    assert "⚠ JCR editions are often labelled by data year." in out
+    assert "Row 4 skipped: missing tier." in out
+    assert _flat(t("cli.venue.import.licence_note", lang)) in out
+    data = json.loads(run_cli(["--json", "venue", "import", str(csv)]).stdout)
+    assert data["results"][0]["warnings"][1]["code"] == "jcr_year_warning"
+
+
+def test_venue_import_tier_option_and_need_tier(server: FakeServer, tmp_path: Path) -> None:
+    csv = tmp_path / "cssci.csv"
+    csv.write_text("期刊名称,ISSN\n管理世界,1002-5502\n", encoding="utf-8")
+    server.error("POST", "/venues/imports", "venues.import_failed", 422, "no tier column", hint_tier="tier")
+    for lang in LOCALES:
+        result = run_cli(["venue", "import", str(csv), "--system", "cssci", "--edition", "2025", "--lang", lang])
+        assert result.exit_code == 1
+        assert _flat(t("errors.cli.venue.import.need_tier", lang, file="cssci.csv")) in _flat(result.output)
+    done = _import_result(system="cssci", edition="2025", count=1, total=1, skipped=0, warnings=[])
+    route = server.json("POST", "/venues/imports", {"results": [done], "items": []}, status=201)
+    args = ["venue", "import", str(csv), "--system", "cssci", "--edition", "2025", "--tier", "core"]
+    assert run_cli(args).exit_code == 0
+    assert body(route)["tier"] == "core"
+
+
+def test_venue_import_shows_a_warning_of_several_lists_once(server: FakeServer, tmp_path: Path) -> None:
+    csv = tmp_path / "mixed.csv"
+    csv.write_text("name,system,tier,edition\nA,jcr,Q1,JCR 2025\nB,sjr,Q2,SJR 2024\n", encoding="utf-8")
+    note = {"code": "encoding_fallback", "row": None, "message": "Read as GB18030."}
+    results = [
+        _import_result(warnings=[note]),
+        _import_result(system="sjr", edition="SJR 2024", warnings=[note]),
+    ]
+    server.json("POST", "/venues/imports", {"results": results, "items": []}, status=201)
+    out = run_cli(["venue", "import", str(csv)]).output
+    assert out.count("Read as GB18030.") == 1
+
+
+def test_venue_import_outside_a_workspace_and_errors(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    csv = tmp_path / "list.csv"
+    csv.write_text("name,issn,system,tier\nX,0021-9991,jcr,Q1\n", encoding="utf-8")
+    with FakeServer(orange_home) as fake:
+        route = fake.json("POST", "/venues/imports", {"results": [_import_result(warnings=[])], "items": []})
+        assert run_cli(["venue", "import", "list.csv"]).exit_code == 0
+        assert body(route) == {"path": str(csv.resolve())}  # no workspace: nothing to record
+        missing = run_cli(["venue", "import", "nope.csv"])
+        assert missing.exit_code == 1 and route.call_count == 1
+        path = str((tmp_path / "nope.csv").resolve())
+        assert _flat(t("errors.cli.venue.import.no_file", "en", path=path)) in _flat(missing.output)
+        fake.error("POST", "/venues/imports", "venues.import_failed", 422, "no valid rows", hint="edition")
+        result = run_cli(["venue", "import", "list.csv", "--lang", "zh-CN"])
+        assert result.exit_code == 1
+        expected = t("errors.cli.venue.import.need_edition", "zh-CN", file="list.csv")
+        assert _flat(expected) in _flat(result.output)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_data_lists_and_removes(server: FakeServer, lang: str) -> None:
+    lists = [
+        {
+            "key": "ccf-7th",
+            "system": "ccf",
+            "label": "CCF",
+            "edition": "7th",
+            "count": 640,
+            "sources": ["https://www.ccf.org.cn/x.pdf"],
+            "licenses": ["China Computer Federation (CCF); official list"],
+            "retrieved_at": "2026-12-04T08:00:00Z",
+            "attributions": ["ccf_official", "ccfddl"],
+            "unconfirmed": 3,
+            "custom": False,
+        }
+    ]
+    server.json("GET", "/venues/imports", {"items": lists})
+    result = run_cli(["venue", "data", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = _flat(result.output)
+    assert "ccf-7th" in out and "640" in out and "2026-12-04" in out
+    assert _flat(t("venues.data.unconfirmed", lang, count=3)) in out
+    # a mixed-source list needs every attribution line
+    assert _flat(t("venues.attribution.ccf_official", lang)) in out
+    assert _flat(t("venues.attribution.ccfddl", lang)) in out
+    server.json("GET", "/venues/imports", {"items": []})
+    assert _flat(t("cli.venue.data.none", lang)) in _flat(run_cli(["venue", "data", "--lang", lang]).output)
+    remove = server.json("DELETE", "/venues/imports/ccf-7th", {"removed": lists[0]})
+    result = run_cli(["venue", "data", "remove", "ccf-7th", "--lang", lang])
+    assert result.exit_code == 0 and remove.called
+    assert _flat(t("cli.venue.data.removed", lang, system="CCF", edition="7th", count=640)) in _flat(
+        result.output
+    )
+    server.error("DELETE", "/venues/imports/nope", "venues.import_not_found", 404)
+    result = run_cli(["venue", "data", "remove", "nope", "--lang", lang])
+    assert result.exit_code == 1 and _flat(t("errors.venues.import_not_found", lang)) in _flat(result.output)
+
+
+def test_venue_rank_and_attribution(server: FakeServer) -> None:
+    route = server.json(
+        "GET",
+        "/venues/ranks",
+        {"items": [JCR_RANK, DOAJ_RANK], "attributions": ["Data: DOAJ (doaj.org), CC BY-SA 4.0"]},
+    )
+    result = run_cli(["venue", "rank", "0021-9991", "--system", "jcr", "--system", "doaj"])
+    assert result.exit_code == 0, result.output
+    params = route.calls.last.request.url.params
+    assert params["q"] == "0021-9991" and params["systems"] == "jcr,doaj"
+    out = _flat(result.output)
+    assert "Journal of Computational Physics" in out and "JCR 2025" in out and "CC BY-SA 4.0" in out
+    server.json("GET", "/venues/ranks", {"items": [], "attributions": []})
+    assert _flat(t("cli.venue.rank.none", "en", query="zzz")) in _flat(
+        run_cli(["venue", "rank", "zzz"]).output
+    )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_download_ccf_prints_hosts_results_and_report(server: FakeServer, lang: str) -> None:
+    report = {
+        "official": True,
+        "counts": {"journal-A": 37, "conference-A": 56},
+        "matched": 80,
+        "tier_conflicts": [{"name": "X", "official_tier": "A", "other_tier": "B", "other_source": "y"}],
+        "unconfirmed": ["Z"],
+        "hosts": ["www.ccf.org.cn", "api.openalex.org", "ccfddl.com"],
+    }
+    conflict = {"code": "ccf_tier_conflicts", "row": None, "message": "1 venue has another CCF tier."}
+    results = [
+        _import_result(system="ccf", edition="7th", count=93, total=93, skipped=0, warnings=[conflict]),
+        _import_result(system="core", edition="CORE2023", count=10, total=10, skipped=0, warnings=[]),
+    ]
+    route = server.json(
+        "POST", "/venues/downloads/ccf", {"results": results, "report": report, "items": []}, status=201
+    )
+    result = run_cli(["venue", "download", "ccf", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"workspace": server.ws}
+    out = _flat(result.output)
+    hosts = "www.ccf.org.cn, api.openalex.org, ccfddl.com"
+    assert _flat(t("cli.venue.download.hosts", lang, hosts=hosts)) in out
+    ccf = t("venues.system.ccf", lang)
+    assert _flat(t("cli.venue.download.done", lang, count=93, system=ccf, edition="7th")) in out
+    line = t(
+        "cli.venue.download.report", lang, official="yes", entries=93, matched=80, conflicts=1, unconfirmed=1
+    )
+    assert _flat(line) in out
+    assert "1 venue has another CCF tier." in out
+    for key in ("ccf_official", "openalex", "ccfddl"):
+        assert _flat(t(f"venues.attribution.{key}", lang)) in out
+    data = json.loads(run_cli(["--json", "venue", "download", "ccf"]).stdout)
+    assert data["report"]["matched"] == 80 and len(data["results"]) == 2
+
+
+def test_venue_download_doaj_and_refusal(server: FakeServer) -> None:
+    doaj = _import_result(system="doaj", edition="2026-12-04", count=20000, warnings=[])
+    server.json("POST", "/venues/downloads/doaj", {"results": [doaj], "items": []}, status=201)
+    out = _flat(run_cli(["venue", "download", "doaj"]).output)
+    # the hosts come from orange_core (DOAJ_HOSTS), the S3 redirect target included
+    hosts = "doaj.org, doaj-live-journal-csv.s3.amazonaws.com"
+    assert _flat(t("cli.venue.download.hosts", "en", hosts=hosts)) in out
+    assert _flat(t("venues.attribution.doaj", "en")) in out
+    server.error("POST", "/venues/downloads/doaj", "venues.offline", 409, "off", reason="external_search_off")
+    result = run_cli(["venue", "download", "doaj"])
+    assert result.exit_code == 1 and _flat(t("errors.venues.offline", "en")) in _flat(result.output)
+    assert run_cli(["venue", "download", "everything"]).exit_code == 2
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_venue_facts(server: FakeServer, lang: str) -> None:
+    facts = {
+        "openalex_id": "S1",
+        "display_name": "Journal of Computational Physics",
+        "issn_l": "0021-9991",
+        "issns": ["0021-9991", "1090-2716"],
+        "publisher": "Elsevier BV",
+        "type": "journal",
+        "is_oa": False,
+        "is_in_doaj": False,
+        "apc_usd": 3450,
+        "works_count": 20000,
+        "cited_by_count": 900000,
+        "h_index": 300,
+        "homepage_url": "https://example.org/jcp",
+        "topics": ["Computational Fluid Dynamics"],
+        "source_url": "https://openalex.org/S1",
+    }
+    answer = {
+        "facts": facts,
+        "imported_ranks": [JCR_RANK],
+        "doaj": None,
+        "attributions": [t("venues.attribution.openalex", lang)],
+    }
+    route = server.json("GET", "/venues/facts", answer)
+    result = run_cli(["venue", "facts", "0021-9991", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["workspace"] == server.ws
+    out = _flat(result.output)
+    assert "Elsevier BV" in out and "3450" in out and "Computational Fluid Dynamics" in out
+    assert t("cli.venue.facts.no", lang) in out and t("cli.venue.ranks.title", lang) in out
+    assert _flat(t("venues.attribution.openalex", lang)) in out
+    server.json(
+        "GET", "/venues/facts", {"facts": None, "imported_ranks": [], "doaj": None, "attributions": []}
+    )
+    out = _flat(run_cli(["venue", "facts", "nothing", "--lang", lang]).output)
+    assert _flat(t("cli.venue.facts.none", lang, query="nothing")) in out

@@ -408,3 +408,121 @@ def test_jcr_tier_names_do_not_use_cas_zone_words():
         if "jcr" in p.systems:
             assert p.name.zh and "一区" not in p.name.zh and "二区" not in p.name.zh, p.id
             assert f"JCR {p.systems['jcr'].tier}" in p.name.zh
+
+
+# ----------------------------------------------------------------------------- schema_version (§5.19)
+
+
+def test_builtin_profiles_carry_schema_version():
+    from orange_core.venues.schema import VENUE_PROFILE_SCHEMA_VERSION
+
+    for path in sorted(venues_root().rglob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert raw.get("schema_version") == VENUE_PROFILE_SCHEMA_VERSION, path
+    assert {p.schema_version for p in builtin().list()} == {VENUE_PROFILE_SCHEMA_VERSION}
+
+
+def test_newer_schema_version_is_refused(tmp_path, orange_home):
+    with pytest.raises(ValueError, match="newer Orange"):
+        VenueProfile.model_validate(minimal(schema_version=99))
+    user = tmp_path / "user"
+    write_profile(user / "future.yaml", minimal("venue/future", schema_version=99))
+    reg = VenueRegistry(user_root=user)
+    assert not reg.has("venue/future")
+    assert any("schema_version" in p and "upgrade Orange" in p for p in reg.problems)
+
+
+def test_builtin_profiles_validate_against_the_exported_json_schema():
+    jsonschema = pytest.importorskip("jsonschema")
+    import json
+
+    repo = Path(__file__).resolve().parents[4]
+    schema = json.loads((repo / "schemas" / "venues" / "profile.schema.json").read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema)
+    for path in sorted(venues_root().rglob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # YAML dates arrive as date objects; the JSON form of a profile file carries ISO strings
+        doc = json.loads(json.dumps(raw, default=str))
+        errors = sorted(validator.iter_errors(doc), key=lambda e: list(e.path))
+        assert not errors, f"{path}: {errors[0].message} at {list(errors[0].path)}"
+
+
+# ----------------------------------------------------------------------------- L0 integrity (§5.8)
+
+
+def _copy_builtin(tmp_path: Path) -> Path:
+    import shutil
+
+    root = tmp_path / "kb-venues"
+    shutil.copytree(venues_root(), root)
+    return root
+
+
+def test_shipped_manifest_is_up_to_date_and_every_builtin_profile_is_verified():
+    from orange_core.venues.manifest import main as manifest_main
+
+    assert manifest_main(["--check"]) == 0
+    reg = builtin()
+    entries = reg.entries()
+    assert reg.problems == []
+    assert reg.integrity is not None and reg.integrity.ok
+    assert {e.verified for e in entries} == {True}
+
+
+def test_modified_builtin_profile_is_not_loaded(tmp_path):
+    root = _copy_builtin(tmp_path)
+    path = root / "tiers" / "ccf-b-ai-ml-conf.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("N_min: 3", "N_min: 0"), encoding="utf-8")
+    reg = VenueRegistry(builtin_root=root, user_root=False)
+    assert not reg.has("tier/ccf-b-ai-ml-conf")
+    assert reg.has("tier/ccf-a-ai-ml-conf")
+    assert any("ccf-b-ai-ml-conf.yaml" in p and "SHA-256 mismatch" in p for p in reg.problems)
+    assert reg.integrity is not None and reg.integrity.modified == ["tiers/ccf-b-ai-ml-conf.yaml"]
+
+
+def test_unlisted_and_missing_builtin_files_are_reported(tmp_path):
+    root = _copy_builtin(tmp_path)
+    write_profile(root / "tiers" / "extra.yaml", minimal("tier/extra"))
+    (root / "venues" / "jcp.yaml").unlink()
+    reg = VenueRegistry(builtin_root=root, user_root=False)
+    assert not reg.has("tier/extra") and not reg.has("venue/jcp")
+    assert any("extra.yaml" in p and "not listed" in p for p in reg.problems)
+    assert any("jcp.yaml" in p and "missing" in p for p in reg.problems)
+
+
+def test_crlf_checkout_still_verifies(tmp_path):
+    root = _copy_builtin(tmp_path)
+    path = root / "venues" / "neurips.yaml"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    reg = VenueRegistry(builtin_root=root, user_root=False)
+    assert reg.has("venue/neurips") and reg.problems == []
+
+
+def test_explicit_builtin_root_without_manifest_is_not_checked(tmp_path):
+    root = tmp_path / "builtin"
+    write_profile(root / "a.yaml", minimal("venue/a"))
+    reg = VenueRegistry(builtin_root=root, user_root=False)
+    assert reg.has("venue/a") and reg.problems == [] and reg.integrity is None
+    assert reg.entry("venue/a").verified is None
+
+
+def test_default_builtin_root_without_manifest_is_reported_unverified(tmp_path, monkeypatch):
+    root = _copy_builtin(tmp_path)
+    (root / "SHA256SUMS.json").unlink()
+    monkeypatch.setattr("orange_core.resources.venues_root", lambda: root)
+    reg = VenueRegistry(user_root=False)
+    assert reg.has("tier/ccf-a-ai-ml-conf")
+    assert any("unverified" in p for p in reg.problems)
+    assert reg.integrity is not None and not reg.integrity.manifest
+
+
+def test_manifest_cli_check_and_write(tmp_path, capsys):
+    from orange_core.venues.manifest import main as manifest_main
+
+    root = _copy_builtin(tmp_path)
+    assert manifest_main(["--check", "--root", str(root)]) == 0
+    write_profile(root / "tiers" / "extra.yaml", minimal("tier/extra"))
+    assert manifest_main(["--check", "--root", str(root)]) == 1
+    assert "out of date" in capsys.readouterr().err
+    assert manifest_main(["--root", str(root)]) == 0
+    assert VenueRegistry(builtin_root=root, user_root=False).has("tier/extra")

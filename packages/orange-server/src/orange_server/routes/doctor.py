@@ -216,6 +216,54 @@ def _orphan_ids(rows: list[dict[str, Any]]) -> str:
     return ", ".join(names)
 
 
+def _venue_profiles_check(locale: str) -> dict[str, Any]:
+    """Built-in venue profiles match ``content/kb-venues/SHA256SUMS.json`` (plan §5.8) and the user's
+    own profiles in ``~/.orange/venues/`` are readable. The number of profiles with expired data
+    (§5.21, "data may be outdated") is reported as ``stale`` / ``stale_profiles``; it never changes
+    the status (stale data is a hint, the profiles still work)."""
+    from orange_core.clock import utcnow
+    from orange_core.errors import OrangeError
+    from orange_core.venues.loader import VenueRegistry
+    from orange_core.venues.schema import expired_fields
+
+    registry = VenueRegistry()
+    try:
+        entries = registry.entries()
+    except (OrangeError, OSError) as exc:
+        return _check("venue_profiles", "error", locale, code="doctor.venue_profiles_broken", error=_error_name(exc))
+    now = utcnow()
+    stale = {e.profile.id: fields for e in entries if (fields := expired_fields(e.profile, now))}
+    extra: dict[str, Any] = {"stale": len(stale), "stale_profiles": stale}
+    report = registry.integrity
+    if report is not None and not report.manifest:
+        return _check("venue_profiles", "warn", locale, code="doctor.venue_profiles_unverified", **extra)
+    if report is not None and not report.ok:
+        bad = [*report.modified, *report.unlisted, *report.missing]
+        return _check(
+            "venue_profiles",
+            "error",
+            locale,
+            code="doctor.venue_profiles_modified",
+            count=len(bad),
+            files=", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""),
+            paths=bad,
+            **extra,
+        )
+    if registry.problems:
+        return _check(
+            "venue_profiles",
+            "warn",
+            locale,
+            code="doctor.venue_profiles_invalid",
+            count=len(registry.problems),
+            files="; ".join(registry.problems[:3]) + (" …" if len(registry.problems) > 3 else ""),
+            problems=list(registry.problems),
+            **extra,
+        )
+    key = "venue_profiles_ok_stale" if stale else "venue_profiles_ok"
+    return _check("venue_profiles", "ok", locale, key=key, count=len(entries), **extra)
+
+
 def machine_checks(
     state: AppState, locale: str = "en", *, orphans: list[dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
@@ -257,6 +305,7 @@ def machine_checks(
     else:
         out.append(_check("telemetry", "ok", locale, key="telemetry_ok"))
     out.append(_index_check(_home_kb(state), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
+    out.append(_venue_profiles_check(locale))
     if orphans is not None:
         waiting = all_orphans(state, orphans)
         if waiting:

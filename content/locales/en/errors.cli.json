@@ -32,6 +32,9 @@
   "errors.cli.provider.kind_required": "Give a preset with --preset, or a protocol with --kind.",
   "errors.cli.venue.not_found": "There is no venue profile “{id}”{has_candidates, select, yes {. Did you mean: {candidates}?} other {.}}",
   "errors.cli.venue.not_a_target": "“{id}” is not a target venue of this project.",
+  "errors.cli.venue.import.no_file": "“{path}” is not a file.",
+  "errors.cli.venue.import.need_edition": "“{file}” has no edition column. Say which edition the list is, e.g. --edition \"JCR 2025\".",
+  "errors.cli.venue.import.need_system": "“{file}” has no system column. Say which evaluation system the list is, e.g. --system jcr.",
   "errors.cli.web.no_port": "The server has no web address.",
   "errors.cli.web.no_code": "The server did not issue a login code.",
   "errors.cli.explore.no_orphan": "No interrupted job {id} is waiting for a decision.",
@@ -40,5 +43,6 @@
   "errors.cli.budget.invalid_since": "“{value}” is not a date. Use YYYY-MM-DD, for example 2026-11-01.",
   "errors.cli.paper.write.no_job": "Paper {id} has no writing job yet. Start one with orange paper write {id}.",
   "errors.cli.paper.outline.one_action": "Give either --confirm or --revise, not both.",
-  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change."
+  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change.",
+  "errors.cli.venue.import.need_tier": "“{file}” has no tier column. Say which level every row is, e.g. --tier core or --tier extended (CSSCI / CSCD)."
 }

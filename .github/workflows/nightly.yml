@@ -48,6 +48,10 @@ jobs:
       - name: Install from the hash-locked uv.lock (frozen)
         run: uv sync --all-packages --frozen
 
+      # Plan §5.21: the expired venue-profile fields, listed every night even without pushes.
+      - name: Venue profile expiry (lists expired fields; never fails)
+        run: uv run --frozen python -m orange_core.venues.expiry --github
+
       - name: Slow tests (DBOS crash recovery, subprocess servers)
         run: uv run --frozen pytest -m "slow and not live" -v
 

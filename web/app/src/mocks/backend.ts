@@ -22,6 +22,8 @@ import {
   type PointSummary,
   type ProviderInfo,
   type ProviderKind,
+  type RankList,
+  type ImportRankListRequest,
   type ResearchPoint,
   type VenueLevel,
 } from '@orange/sdk';
@@ -79,6 +81,27 @@ export interface RecordedRequest {
 
 const clone = <T,>(v: T): T => structuredClone(v);
 
+/** Labels of the systems the mock's lists can have (the server localizes them). */
+const LIST_LABELS: Record<string, string> = {
+  ccf: 'CCF recommended list',
+  jcr: 'JCR quartile',
+  sjr: 'SJR quartile (SCImago)',
+  cas2025: 'CAS journal ranking 2025 (final edition)',
+  doaj: 'DOAJ',
+};
+/** Hosts each download may contact (`GET /venues/imports` → `downloads`; CCF_HOSTS / DOAJ_HOSTS in orange_core). */
+const DOWNLOAD_HOSTS = {
+  ccf: ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
+  doaj: ['doaj.org', 'doaj-live-journal-csv.s3.amazonaws.com'],
+};
+/** `cas` → `cas2025`, like orange_core.venues.systems.canonical_system_id. */
+const canonicalSystem = (id: string) => {
+  const v = id.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return ({ cas: 'cas2025', scimago: 'sjr' } as Record<string, string>)[v] ?? v;
+};
+/** UTF-8 text of a base64 upload. */
+const decodeBase64 = (b64: string) => new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+
 function createState() {
   return {
     workspaces: clone(fx.workspaces),
@@ -90,6 +113,7 @@ function createState() {
     budget: clone(fx.budget),
     config: clone(fx.config),
     venues: clone(fx.venues),
+    rankLists: clone(fx.rankLists),
     providers: clone(fx.providers),
     models: clone(fx.models),
     routing: clone(fx.routing),
@@ -841,6 +865,109 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json({ backend_id: id, kind: 'ssh', ok: true, reachable: true, latency_ms: 85, os: 'Linux', arch: 'x86_64', python: '3.11.9', cpus: 64, memory_gb: 503.5, gpus: [{ name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }, { name: 'NVIDIA A100-SXM4-80GB', vendor: 'nvidia', memory_mb: 81920 }], warnings: [], details: {} });
     }
 
+    // ranking lists (app-level, ~/.orange/venues/imports)
+    if (path === '/venues/imports' && method === 'GET') return json({ items: state.rankLists, downloads: DOWNLOAD_HOSTS });
+    if (path === '/venues/imports' && method === 'POST') {
+      const b = body as ImportRankListRequest;
+      if (!b?.content_base64 === !b?.path) return error(422, 'validation_failed', 'give exactly one of path and content_base64');
+      const text = b.content_base64 ? decodeBase64(b.content_base64) : '';
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      const header = (lines[0] ?? '').toLowerCase().split(',');
+      if (!b.edition && !header.includes('edition'))
+        return error(422, 'venues.import_failed', 'no edition column', { hint: 'edition' });
+      if ((b.system === 'cssci' || b.system === 'cscd') && !b.tier && !header.includes('tier'))
+        return error(422, 'venues.import_failed', 'no tier column', { hint_tier: 'tier' });
+      const system = b.system ?? 'jcr';
+      const edition = b.edition ?? 'unknown';
+      const count = Math.max(lines.length - 1, 0);
+      const key = `${system}-${edition.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      const label = LIST_LABELS[system] ?? system;
+      const list: RankList = {
+        key,
+        system,
+        label,
+        edition,
+        count,
+        sources: [b.source ?? `csv:${b.filename ?? 'upload.csv'}`],
+        licenses: b.license ? [b.license] : [],
+        retrieved_at: now(),
+        attributions: [],
+        attribution_texts: [],
+        unconfirmed: 0,
+        custom: !(system in LIST_LABELS),
+      };
+      state.rankLists = [...state.rankLists.filter((l) => l.key !== key), list];
+      const warnings =
+        system === 'jcr'
+          ? [{ code: 'jcr_year_warning', row: null, message: 'JCR editions are often labelled by data year.' }]
+          : [];
+      if (b.workspace) emit('venue.imported', null, { system, edition, count });
+      return json({ results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings }], items: state.rankLists }, 201);
+    }
+    if ((m = path.match(/^\/venues\/imports\/([^/]+)$/)) && method === 'DELETE') {
+      const key = decodeURIComponent(m[1]!);
+      const list = state.rankLists.find((l) => l.key === key);
+      if (!list) return error(404, 'venues.import_not_found', 'No imported ranking list with this key.', { key });
+      state.rankLists = state.rankLists.filter((l) => l.key !== key);
+      return json({ removed: list });
+    }
+    if ((m = path.match(/^\/venues\/downloads\/(ccf|doaj)$/)) && method === 'POST') {
+      const which = m[1] as 'ccf' | 'doaj';
+      const system = which;
+      const edition = which === 'ccf' ? '2026' : '2026-12-04';
+      const count = which === 'ccf' ? 3 : 2;
+      const attributions = which === 'ccf' ? ['ccf_official', 'ccfddl'] : ['doaj'];
+      const attribution_texts =
+        which === 'ccf'
+          ? ['Data: official CCF list (ccf.org.cn), downloaded by you; not redistributed', 'Data: ccf-deadlines (ccfddl.com), MIT licence']
+          : ['Data: DOAJ (doaj.org), CC BY-SA 4.0'];
+      const attribution_text = which === 'doaj' ? attribution_texts[0] : undefined;
+      const list: RankList = {
+        key: `${system}-${edition}`,
+        system,
+        label: LIST_LABELS[system]!,
+        edition,
+        count,
+        sources: [which === 'ccf' ? 'ccf-official:2026' : 'doaj:csv'],
+        licenses: which === 'ccf' ? [] : ['CC BY-SA 4.0'],
+        retrieved_at: now(),
+        attributions,
+        attribution_texts,
+        unconfirmed: which === 'ccf' ? 1 : 0,
+        custom: false,
+      };
+      state.rankLists = [...state.rankLists.filter((l) => l.key !== list.key), list];
+      emit('venue.imported', null, { system, edition, count });
+      const report =
+        which === 'ccf'
+          ? {
+              edition,
+              official: true,
+              counts: { 'journal-A': 1, 'conference-A': 1, 'conference-B': 1 },
+              matched: 2,
+              official_only: 1,
+              tier_conflicts: [],
+              unconfirmed: ['Some Workshop'],
+              official_error: null,
+              hosts: ['www.ccf.org.cn', 'api.openalex.org', 'ccfddl.com'],
+            }
+          : undefined;
+      return json(
+        {
+          results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings: [] }],
+          items: state.rankLists,
+          report,
+          attribution_text,
+        },
+        201,
+      );
+    }
+    if (path === '/venues/ranks' && method === 'GET') {
+      const q = (query.get('q') ?? '').toLowerCase();
+      const items = state.venues.profiles.flatMap((p) => (p.name.toLowerCase().includes(q) ? (p.imported_ranks ?? []) : []));
+      return json({ items, attributions: [] });
+    }
+
     if (!path.startsWith(ws)) {
       if (path.startsWith('/workspaces/')) return error(404, 'workspace.not_found', 'No Orange workspace was found there.');
       return error(404, 'not_found', `No mock route for ${method} ${path}`);
@@ -850,6 +977,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (sub === '' && method === 'GET') return json(summary());
     if (sub === '/config' && method === 'GET') return json(state.config);
     if (sub === '/config' && method === 'PATCH') {
+      const systems = (body as { venues?: { systems?: unknown } })?.venues?.systems;
+      if (Array.isArray(systems)) {
+        // like the server: new ids must be known; ids already in the basis stay accepted
+        const known = new Set([
+          ...(state.venues.available_systems ?? []).filter((x) => !x.missing).map((x) => x.id),
+          ...(state.config.venues?.systems ?? []).map(canonicalSystem),
+        ]);
+        const bad = systems.find((x) => typeof x !== 'string' || !known.has(canonicalSystem(x)));
+        if (bad !== undefined) return error(422, 'venues.unknown_system', `unknown evaluation system ${String(bad)}`, { system: String(bad) });
+        (body as { venues: { systems: string[] } }).venues.systems = [...new Set(systems.map((x) => canonicalSystem(String(x))))];
+      }
       state.config = deepMerge(state.config as never, body as Record<string, unknown>) as never;
       if (state.config.budget) {
         state.budget = { ...state.budget, currency: state.config.budget.currency, limit: state.config.budget.project_limit };
@@ -928,7 +1066,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         return new Response(null, { status: 204 });
       }
     }
-    if (sub === '/venues' && method === 'GET') return json(state.venues);
+    if (sub === '/venues' && method === 'GET') {
+      const systems = [...new Set((state.config.venues?.systems ?? []).map(canonicalSystem))];
+      const listed = (state.venues.available_systems ?? []).filter((x) => !x.missing);
+      const missing = systems
+        .filter((id) => !listed.some((x) => x.id === id))
+        .map((id) => ({ id, label: id, kind: null, tiers: [], data: 'user_import', imported: 0, custom: true, missing: true }));
+      return json({ ...state.venues, systems, available_systems: [...listed, ...missing] });
+    }
     if (sub === '/budget' && method === 'GET') return json(state.budget);
     if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);
     if (sub.startsWith('/papers') && !sub.startsWith('/papers:')) {

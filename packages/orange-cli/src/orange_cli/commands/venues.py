@@ -1,19 +1,27 @@
-"""Venue commands: ``venue list|show`` and ``venue target add|remove|list`` (plan §5.4).
+"""Venue commands (plan §5.4, D9): profiles, targets and the ranking lists the user holds.
 
-Profiles and targets come from ``GET /workspaces/{ws}/venues`` (profile names in the interface
-language); targets are the project setting ``[[venues.targets]]`` (``{id, priority}``), changed with
-``PATCH /workspaces/{ws}/config`` (lists replace, so the whole list is sent). The server recomputes
-the card conclusions when the targets change.
+* ``venue list|show`` and ``venue target add|remove|list``: profiles and targets come from ``GET
+  /workspaces/{ws}/venues`` (profile names in the interface language); targets are the project setting
+  ``[[venues.targets]]`` (``{id, priority}``), changed with ``PATCH /workspaces/{ws}/config`` (lists
+  replace, so the whole list is sent). The server recomputes the card conclusions when the targets
+  change. Outside a workspace ``venue list`` / ``venue show`` read the built-in and user profiles
+  directly (``orange_core.venues``, the same summary as the server's: nothing is written). ``venue show``
+  adds the profile's details (scope, review criteria, evidence bar …) read the same way.
+* ``venue import FILE`` (a CSV rank list: JCR, CAS, SJR, a university list …), ``venue data`` /
+  ``venue data remove KEY``, ``venue rank QUERY``, ``venue download ccf|doaj`` and ``venue facts QUERY``
+  go through the server (``/api/venues/...``); the lists live in ``~/.orange/venues/imports`` and never
+  leave the machine. Downloads are explicit: they contact only the hosts printed first.
 
-Outside a workspace ``venue list`` / ``venue show`` read the built-in and user profiles directly
-(``orange_core.venues``; nothing is written). ``venue show`` adds the profile's details (scope,
-review criteria, evidence bar …) read the same way, since the API lists only the summary fields.
+Profiles are flagged where the interface must say so: stale data (§5.21 "数据可能已过时"),
+low-confidence-only targets (§5.4 item 5 "低置信度估计") and built-in files that fail their SHA-256
+check (§5.8).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -22,6 +30,7 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
+from orange_cli.sdk import OrangeApiError
 from orange_cli.state import (
     AppState,
     CliError,
@@ -68,26 +77,10 @@ def _local_registry(state: AppState) -> Any:
 
 
 def _profile_json(entry: Any, locale: str) -> dict[str, Any]:
-    """Same shape as the server's profile entries (``orange_server.routes.venues.profile_json``)."""
-    profile = entry.profile
-    system, tier = (None, None)
-    if profile.systems:
-        system, rank = next(iter(profile.systems.items()))
-        tier = rank.tier
-    return {
-        "id": profile.id,
-        "slug": profile.id.split("/", 1)[-1],
-        "name": profile.name.get(locale),
-        "kind": profile.kind.value,
-        "system": system,
-        "tier": tier,
-        "systems": {sid: rank.tier for sid, rank in profile.systems.items()},
-        "venue_type": profile.venue_type.value,
-        "discipline": profile.discipline.value,
-        "profile_version": profile.profile_version,
-        "default_confidence": profile.default_confidence.value,
-        "layer": entry.layer,
-    }
+    """Same shape as the server's profile entries (both use ``orange_core.venues.summary``)."""
+    from orange_core.venues.summary import profile_summary
+
+    return profile_summary(entry, locale)
 
 
 def _catalog(state: AppState) -> dict[str, Any]:
@@ -166,16 +159,72 @@ def _local_detail(state: AppState, profile_id: str) -> Any:
 # ============================================================================================
 
 
+def _system_short(system: Any) -> str:
+    return label(f"cli.venue.system.{system}", str(system).upper())
+
+
+def _system_label(system: Any) -> str:
+    return label(f"venues.system.{system}", str(system))
+
+
+def _tier_label(tier: Any) -> str:
+    return label(f"venues.tier.{tier}", str(tier)) if tier is not None else "—"
+
+
+def _imported(profile: dict[str, Any] | None) -> list[dict[str, Any]]:
+    raw = (profile or {}).get("imported_ranks")
+    return [r for r in raw if isinstance(r, dict) and r.get("system")] if isinstance(raw, list) else []
+
+
 def _rank_text(profile: dict[str, Any]) -> str:
+    """The profile's own ranks, then ranks from imported lists for systems the profile does not rank
+    (one per system: the lists come ordered, evaluation basis first)."""
     systems = profile.get("systems") if isinstance(profile.get("systems"), dict) else {}
     if not systems and profile.get("system"):
         systems = {profile["system"]: profile.get("tier")}
-    parts = []
-    for system, tier in systems.items():
-        tier_text = label(f"venues.tier.{tier}", str(tier)) if tier is not None else "—"
-        short = label(f"cli.venue.system.{system}", str(system).upper())
-        parts.append(msg("venues.rank", system=short, tier=tier_text))
+    parts = [
+        msg("venues.rank", system=_system_short(system), tier=_tier_label(tier))
+        for system, tier in systems.items()
+    ]
+    seen = set(systems)
+    for rank in _imported(profile):
+        if rank["system"] in seen:
+            continue
+        seen.add(rank["system"])
+        parts.append(
+            msg("venues.rank", system=_system_short(rank["system"]), tier=_tier_label(rank.get("tier")))
+        )
     return ", ".join(parts)
+
+
+def _stale(profile: dict[str, Any] | None) -> list[str]:
+    raw = (profile or {}).get("stale_fields")
+    return [str(f) for f in raw if f] if isinstance(raw, list) else []
+
+
+def _marks(profile: dict[str, Any] | None) -> str:
+    """``⚠`` stale data, ``≈`` low-confidence estimate only, ``✗`` built-in file fails its checksum."""
+    marks = ""
+    if _stale(profile):
+        marks += "⚠"
+    if (profile or {}).get("low_confidence_only"):
+        marks += "≈"
+    if (profile or {}).get("verified") is False:
+        marks += "✗"
+    return marks
+
+
+def _mark_notes(profiles: Iterable[dict[str, Any]]) -> list[str]:
+    """Footnotes for the marks used in a listing."""
+    used = "".join(_marks(p) for p in profiles)
+    notes = []
+    if "⚠" in used:
+        notes.append(msg("cli.venue.note.stale"))
+    if "≈" in used:
+        notes.append(msg("cli.venue.note.low_estimate"))
+    if "✗" in used:
+        notes.append(msg("cli.venue.note.unverified"))
+    return notes
 
 
 def _kind_label(value: Any) -> str:
@@ -258,9 +307,13 @@ def _render_list(state: AppState, profiles: list[dict[str, Any]], targets: list[
     table.add_column(msg("cli.venue.col.target"), no_wrap=True)
     for profile in profiles:
         target = _target_of(profile, targets)
+        name = Text(render.s(profile.get("name")))
+        marks = _marks(profile)
+        if marks:
+            name.append(f" {marks}", style="yellow")
         table.add_row(
             Text(str(profile["id"]), style="bold" if target else ""),
-            render.cell(profile.get("name")),
+            name,
             render.cell(_kind_label(profile.get("kind"))),
             render.cell(_rank_text(profile)),
             render.cell(_type_label(profile.get("venue_type"))),
@@ -291,6 +344,8 @@ def venue_list(
             state.text(msg("cli.venue.none"), style="yellow")
         else:
             _render_list(state, profiles, targets)
+            for note in _mark_notes(profiles):
+                state.text(note, style="dim")
             state.text(msg("cli.venue.count", count=len(profiles)), style="dim")
             if state.workspace(required=False) is not None:
                 state.text(msg("cli.venue.list_hint"), style="dim")
@@ -391,6 +446,52 @@ def _weights_text(detail: Any) -> Text | None:
     )
 
 
+def _confidence_text(profile: dict[str, Any]) -> Text:
+    """The confidence cap, and for a target without public review data the low-estimate sentence."""
+    value = profile.get("default_confidence")
+    text = Text(label(f"venues.confidence.{value}", render.s(value)))
+    if profile.get("low_confidence_only"):
+        text.append("\n" + msg("venues.confidence.low_estimate"), style="dim")
+    return text
+
+
+def _date(value: Any) -> str:
+    return str(value)[:10] if value else "—"
+
+
+def _ranks_table(ranks: list[dict[str, Any]]) -> Table:
+    """Imported ranks: system (basis systems first and marked), tier, edition, source, licence, date."""
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.venue.col.system"), overflow="fold")
+    table.add_column(msg("cli.venue.col.tier"), no_wrap=True)
+    table.add_column(msg("cli.venue.col.edition"), overflow="fold")
+    table.add_column(msg("cli.venue.col.source"), overflow="fold", ratio=2)
+    table.add_column(msg("cli.venue.col.licence"), overflow="fold", ratio=2)
+    table.add_column(msg("cli.venue.col.retrieved"), no_wrap=True)
+    for rank in ranks:
+        system = Text(_system_label(rank["system"]), style="bold" if rank.get("in_basis") else "")
+        if rank.get("in_basis"):
+            system.append(f" ({msg('cli.venue.basis')})", style="green")
+        tier = Text(_tier_label(rank.get("tier")))
+        if rank.get("unconfirmed"):
+            tier.append(f" ({msg('venues.rank.unconfirmed')})", style="yellow")
+        table.add_row(
+            system,
+            tier,
+            render.cell(rank.get("edition")),
+            render.cell(rank.get("source")),
+            render.cell(rank.get("license")),
+            _date(rank.get("retrieved_at")),
+        )
+    return table
+
+
+def _attribution_lines(rows: Iterable[dict[str, Any]], key: str = "attribution") -> list[str]:
+    """``Data: DOAJ (doaj.org), CC BY-SA 4.0`` … once per source that needs attribution."""
+    keys = sorted({str(r[key]) for r in rows if isinstance(r, dict) and r.get(key)})
+    return [label(f"venues.attribution.{k}", k) for k in keys]
+
+
 def _render_show(
     state: AppState, profile: dict[str, Any], target: dict[str, Any] | None, detail: Any
 ) -> RenderableType:
@@ -405,6 +506,11 @@ def _render_show(
         meta.append(" · " + rank)
     meta.append(" · " + _discipline_label(profile.get("discipline")))
     parts.append(meta)
+    stale = _stale(profile)
+    if stale:
+        parts.append(Text("⚠ " + msg("venues.stale.fields", fields=", ".join(stale)), style="yellow"))
+    if profile.get("verified") is False:
+        parts.append(Text("✗ " + msg("venues.verified.no"), style="bold red"))
     rows: list[tuple[str, Any]] = [
         (
             msg("cli.venue.col.target"),
@@ -412,15 +518,7 @@ def _render_show(
             if target
             else Text(msg("cli.venue.show.not_target"), style="dim"),
         ),
-        (
-            msg("cli.venue.show.confidence_cap"),
-            Text(
-                label(
-                    f"venues.confidence.{profile.get('default_confidence')}",
-                    render.s(profile.get("default_confidence")),
-                )
-            ),
-        ),
+        (msg("cli.venue.show.confidence_cap"), _confidence_text(profile)),
         (
             msg("cli.venue.show.source"),
             Text(
@@ -437,6 +535,12 @@ def _render_show(
         rows.append((msg("cli.venue.show.evidence_bar"), _bar_text(detail)))
     parts.append(Text(""))
     parts.append(render.kv_table(rows))
+    ranks = _imported(profile)
+    if ranks:
+        parts.append(Text(""))
+        parts.append(Text(msg("cli.venue.ranks.title"), style="bold underline"))
+        parts.append(_ranks_table(ranks))
+        parts.extend(Text(line, style="dim") for line in _attribution_lines(ranks))
     if detail is not None:
         criteria = _criteria_table(detail, state.locale)
         if criteria is not None:
@@ -494,6 +598,10 @@ def _target_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
                 "kind": (profile or {}).get("kind"),
                 "rank": _rank_text(profile) if profile else None,
                 "weight_profile": target.get("weight_profile"),
+                "stale_fields": target.get("stale_fields") or _stale(profile),
+                "low_confidence_only": bool(
+                    target.get("low_confidence_only") or (profile or {}).get("low_confidence_only")
+                ),
                 "_order": (_PRIORITY_ORDER.get(str(target.get("priority")), 3), index),
             }
         )
@@ -514,15 +622,19 @@ def _render_targets(state: AppState, rows: list[dict[str, Any]]) -> None:
     table.add_column(msg("cli.venue.col.rank"), overflow="fold")
     for row in rows:
         unresolved = row.get("profile_id") is None
+        name = Text(render.s(row.get("name")))
+        marks = _marks(row)
+        if marks:
+            name.append(f" {marks}", style="yellow")
         table.add_row(
             _priority_text(row.get("priority")),
             Text(str(row["id"]), style="bold"),
-            Text(msg("cli.venue.target.unresolved"), style="red")
-            if unresolved
-            else render.cell(row.get("name")),
+            Text(msg("cli.venue.target.unresolved"), style="red") if unresolved else name,
             render.cell(row.get("rank")),
         )
     state.print(table)
+    for note in _mark_notes(rows):
+        state.text(note, style="dim")
 
 
 def _workspace_catalog(state: AppState) -> dict[str, Any]:
@@ -621,3 +733,435 @@ def target_remove(ctx: typer.Context, venue_id: Annotated[str, typer.Argument()]
         _render_targets(state, rows)
 
     state.result({"result": "removed", "id": match["id"], "items": rows}, show)
+
+
+# ============================================================================================
+# ranking lists: venue import / data / rank / download / facts
+# ============================================================================================
+
+
+data_app = typer.Typer(invoke_without_command=True, cls=LocalizedGroup)
+venue_app.add_typer(data_app, name="data")
+
+
+class ListType(StrEnum):
+    journal = "journal"
+    conference = "conference"
+
+
+class DownloadSource(StrEnum):
+    ccf = "ccf"
+    doaj = "doaj"
+
+
+def download_hosts(which: str) -> tuple[str, ...]:
+    """The hosts a download may contact (printed before anything is fetched), from the downloaders
+    themselves; the server refuses any other host, redirects included."""
+    from orange_core.venues.ccf import CCF_HOSTS
+    from orange_core.venues.doaj import DOAJ_HOSTS
+
+    return {"ccf": CCF_HOSTS, "doaj": DOAJ_HOSTS}[which]
+
+#: row-level import warnings shown per list (the rest is counted); file-level ones are always shown
+_MAX_ROW_WARNINGS = 15
+
+
+def _in_workspace(state: AppState, fn: Any) -> Any:
+    """``fn(workspace_id | None)``: inside a workspace the server records the change there
+    (``venue.imported``) and applies the project's privacy settings."""
+    if state.workspace(required=False) is None:
+        return fn(None)
+    return state.ws_call(fn)
+
+
+def _warning_lines(state: AppState, warnings: list[Any], seen: set[tuple[Any, ...]] | None = None) -> None:
+    """Import warnings: the JCR data-year warning stands out in its own paragraph; row warnings are
+    capped (the count of the rest is shown). ``seen`` (shared by the results of one import) drops a
+    warning already shown for another list."""
+    items = []
+    for w in warnings:
+        if not isinstance(w, dict):
+            continue
+        key = (w.get("code"), w.get("row"), w.get("message"))
+        if seen is not None:
+            if key in seen:
+                continue
+            seen.add(key)
+        items.append(w)
+    rows = [w for w in items if w.get("row") is not None]
+    for w in items:
+        if w.get("row") is not None:
+            continue
+        text = str(w.get("message") or w.get("code") or "")
+        if w.get("code") == "jcr_year_warning":
+            state.text("")
+            state.text("⚠ " + text, style="bold yellow")
+            state.text("")
+        else:
+            state.text("  • " + text, style="yellow")
+    for w in rows[:_MAX_ROW_WARNINGS]:
+        state.text("  • " + str(w.get("message") or w.get("code") or ""), style="yellow")
+    if len(rows) > _MAX_ROW_WARNINGS:
+        state.text(
+            "  " + msg("cli.venue.import.more_warnings", count=len(rows) - _MAX_ROW_WARNINGS), style="dim"
+        )
+
+
+def _results(data: Any) -> list[dict[str, Any]]:
+    raw = data.get("results") if isinstance(data, dict) else None
+    return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+
+
+@venue_app.command("import", cls=LocalizedCommand)
+@cli_command
+def venue_import(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument()],
+    system: Annotated[str | None, typer.Option("--system")] = None,
+    edition: Annotated[str | None, typer.Option("--edition")] = None,
+    source: Annotated[str | None, typer.Option("--source")] = None,
+    license: Annotated[str | None, typer.Option("--license")] = None,
+    venue_type: Annotated[ListType | None, typer.Option("--type")] = None,
+    tier: Annotated[str | None, typer.Option("--tier")] = None,
+) -> None:
+    """Import a CSV rank list into ``~/.orange/venues/imports`` (``POST /venues/imports`` with the
+    file's absolute path; the server reads it on this machine). ``--tier`` fills rows without a tier
+    (a CSSCI / CSCD list without a level column); single-tier lists (SCI, Scopus, EI) need none."""
+    state = get_state(ctx)
+    path = file.expanduser().resolve()
+    if not path.is_file():
+        raise CliError("cli.venue.import.no_file", f"{path} is not a file", details={"path": str(path)})
+    body: dict[str, Any] = {"path": str(path)}
+    for key, value in (
+        ("system", system),
+        ("edition", edition),
+        ("source", source),
+        ("license", license),
+        ("tier", tier),
+    ):
+        if value is not None and value.strip():
+            body[key] = value.strip()
+    if venue_type is not None:
+        body["venue_type"] = venue_type.value
+    client = state.client()
+    try:
+        data = _in_workspace(
+            state,
+            lambda ws: client.import_venue_list(
+                {**body, **({"workspace": ws} if ws else {})}, locale=state.locale
+            ),
+        )
+    except OrangeApiError as exc:
+        details = exc.details if isinstance(exc.details, dict) else {}
+        if exc.code == "venues.import_failed" and details.get("hint") == "edition" and edition is None:
+            raise CliError("cli.venue.import.need_edition", exc.message, details={"file": path.name}) from exc
+        if exc.code == "venues.import_failed" and details.get("hint_system") and system is None:
+            raise CliError("cli.venue.import.need_system", exc.message, details={"file": path.name}) from exc
+        if exc.code == "venues.import_failed" and details.get("hint_tier") and tier is None:
+            raise CliError("cli.venue.import.need_tier", exc.message, details={"file": path.name}) from exc
+        raise
+    results = _results(data)
+
+    def show() -> None:
+        seen: set[tuple[Any, ...]] = set()
+        for result in results:
+            state.text(
+                msg(
+                    "cli.venue.import.done",
+                    count=int(result.get("count") or 0),
+                    system=_system_label(result.get("system")),
+                    edition=render.s(result.get("edition")),
+                    total=int(result.get("total") or 0),
+                ),
+                style="green",
+            )
+            if result.get("skipped"):
+                state.text(
+                    "  " + msg("cli.venue.import.skipped", count=int(result["skipped"])), style="yellow"
+                )
+            _warning_lines(state, result.get("warnings") or [], seen)
+        state.text(msg("cli.venue.import.licence_note"), style="dim")
+
+    state.result({"results": results, "items": _lists(data)}, show)
+
+
+def _lists(data: Any) -> list[dict[str, Any]]:
+    raw = data.get("items") if isinstance(data, dict) else None
+    return [i for i in raw if isinstance(i, dict)] if isinstance(raw, list) else []
+
+
+def _render_lists(state: AppState, lists: list[dict[str, Any]]) -> None:
+    if not lists:
+        state.text(msg("cli.venue.data.none"), style="yellow")
+        return
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.venue.col.key"), no_wrap=True)
+    table.add_column(msg("cli.venue.col.system"), overflow="fold")
+    table.add_column(msg("cli.venue.col.edition"), overflow="fold")
+    table.add_column(msg("cli.venue.col.count"), justify="right", no_wrap=True)
+    table.add_column(msg("cli.venue.col.retrieved"), no_wrap=True)
+    table.add_column(msg("cli.venue.col.licence"), overflow="fold", ratio=2)
+    for item in lists:
+        count = Text(str(item.get("count") or 0))
+        if item.get("unconfirmed"):
+            count.append(
+                f" ({msg('venues.data.unconfirmed', count=int(item['unconfirmed']))})", style="yellow"
+            )
+        licences = item.get("licenses") if isinstance(item.get("licenses"), list) else []
+        table.add_row(
+            Text(str(item.get("key") or ""), style="bold"),
+            render.cell(item.get("label") or item.get("system")),
+            render.cell(item.get("edition")),
+            count,
+            _date(item.get("retrieved_at")),
+            render.cell("; ".join(str(x) for x in licences)),
+        )
+    state.print(table)
+    for line in _list_attribution_lines(lists):
+        state.text(line, style="dim")
+
+
+def _list_attribution_lines(lists: list[dict[str, Any]]) -> list[str]:
+    """Every attribution the lists need (a CCF list mixes the official PDF, OpenAlex and ccf-deadlines
+    data), once each, in the server's order."""
+    keys: list[str] = []
+    for item in lists:
+        for key in item.get("attributions") or []:
+            if isinstance(key, str) and key and key not in keys:
+                keys.append(key)
+    return [label(f"venues.attribution.{k}", k) for k in keys]
+
+
+@data_app.callback(invoke_without_command=True)
+@cli_command
+def data_list(ctx: typer.Context) -> None:
+    """The ranking lists the user imported or downloaded (``GET /venues/imports``)."""
+    if ctx.invoked_subcommand is not None:
+        return
+    state = get_state(ctx)
+    lists = _lists(state.client().venue_lists(locale=state.locale))
+    state.result({"items": lists}, lambda: _render_lists(state, lists))
+
+
+@data_app.command("remove", cls=LocalizedCommand)
+@cli_command
+def data_remove(ctx: typer.Context, key: Annotated[str, typer.Argument()]) -> None:
+    """Delete one list (``DELETE /venues/imports/{key}``; the key is shown by ``orange venue data``)."""
+    state = get_state(ctx)
+    data = state.client().remove_venue_list(key.strip(), locale=state.locale)
+    removed = data.get("removed") if isinstance(data, dict) and isinstance(data.get("removed"), dict) else {}
+
+    def show() -> None:
+        state.text(
+            msg(
+                "cli.venue.data.removed",
+                system=render.s(removed.get("label") or removed.get("system")),
+                edition=render.s(removed.get("edition")),
+                count=int(removed.get("count") or 0),
+            ),
+            style="green",
+        )
+
+    state.result({"removed": removed}, show)
+
+
+def _rank_rows_table(rows: list[dict[str, Any]]) -> Table:
+    table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+    table.add_column(msg("cli.venue.col.venue"), overflow="fold", ratio=3)
+    table.add_column(msg("cli.venue.facts.issn"), no_wrap=True)
+    table.add_column(msg("cli.venue.col.system"), overflow="fold")
+    table.add_column(msg("cli.venue.col.tier"), no_wrap=True)
+    table.add_column(msg("cli.venue.col.edition"), overflow="fold")
+    table.add_column(msg("cli.venue.col.source"), overflow="fold", ratio=2)
+    for row in rows:
+        name = Text(render.s(row.get("name")))
+        if row.get("abbr"):
+            name.append(f" ({row['abbr']})", style="dim")
+        tier = Text(_tier_label(row.get("tier")))
+        if row.get("unconfirmed"):
+            tier.append(f" ({msg('venues.rank.unconfirmed')})", style="yellow")
+        issns = " / ".join(str(x) for x in (row.get("issn"), row.get("eissn")) if x)
+        table.add_row(
+            name,
+            render.cell(issns),
+            render.cell(_system_label(row.get("system"))),
+            tier,
+            render.cell(row.get("edition")),
+            render.cell(row.get("source")),
+        )
+    return table
+
+
+@venue_app.command("rank", cls=LocalizedCommand)
+@cli_command
+def venue_rank(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument()],
+    system: Annotated[list[str] | None, typer.Option("--system")] = None,
+) -> None:
+    """Ranks of a venue in the local lists, by ISSN, name or short name (``GET /venues/ranks``; offline)."""
+    state = get_state(ctx)
+    systems = ",".join(s.strip() for s in system or [] if s.strip()) or None
+    data = state.client().venue_ranks(query, systems=systems, locale=state.locale)
+    rows = _lists(data)
+    attributions = [str(a) for a in (data.get("attributions") if isinstance(data, dict) else None) or [] if a]
+
+    def show() -> None:
+        if not rows:
+            state.text(msg("cli.venue.rank.none", query=query), style="yellow")
+            return
+        state.print(_rank_rows_table(rows))
+        for line in attributions:
+            state.text(line, style="dim")
+
+    state.result({"items": rows, "attributions": attributions}, show)
+
+
+def _report_line(report: dict[str, Any]) -> str:
+    counts = report.get("counts") if isinstance(report.get("counts"), dict) else {}
+    return msg(
+        "cli.venue.download.report",
+        official="yes" if report.get("official") else "no",
+        entries=sum(int(v) for v in counts.values() if isinstance(v, int)),
+        matched=int(report.get("matched") or 0),
+        conflicts=len(report.get("tier_conflicts") or []),
+        unconfirmed=len(report.get("unconfirmed") or []),
+    )
+
+
+def _download_attributions(
+    which: str, results: list[dict[str, Any]], report: dict[str, Any] | None
+) -> list[str]:
+    if which == "doaj":
+        return [msg("venues.attribution.doaj")]
+    keys = []
+    if report and report.get("official"):
+        keys.append("ccf_official")
+    hosts = set(report.get("hosts") or []) if report else set()
+    if "api.openalex.org" in hosts:
+        keys.append("openalex")
+    if "ccfddl.com" in hosts or any(r.get("system") == "core" for r in results):
+        keys.append("ccfddl")
+    return [msg(f"venues.attribution.{k}") for k in keys]
+
+
+@venue_app.command("download", cls=LocalizedCommand)
+@cli_command
+def venue_download(ctx: typer.Context, source: Annotated[DownloadSource, typer.Argument()]) -> None:
+    """Download an open list on this machine (``POST /venues/downloads/{ccf|doaj}``): the CCF list (the
+    official PDF from www.ccf.org.cn, with ISSNs from OpenAlex and dblp keys / CORE ranks from
+    ccf-deadlines) or the DOAJ journal list. Only the named hosts are contacted; nothing about the
+    project is sent. A project whose literature access is off refuses (``venues.offline``)."""
+    state = get_state(ctx)
+    which = source.value
+    state.note(msg("cli.venue.download.hosts", hosts=", ".join(download_hosts(which))))
+    client = state.client()
+    data = _in_workspace(
+        state, lambda ws: client.download_venue_list(which, workspace=ws, locale=state.locale)
+    )
+    results = _results(data)
+    report = data.get("report") if isinstance(data, dict) and isinstance(data.get("report"), dict) else None
+    attributions = _download_attributions(which, results, report)
+
+    def show() -> None:
+        seen: set[tuple[Any, ...]] = set()
+        for result in results:
+            state.text(
+                msg(
+                    "cli.venue.download.done",
+                    count=int(result.get("count") or 0),
+                    system=_system_label(result.get("system")),
+                    edition=render.s(result.get("edition")),
+                ),
+                style="green",
+            )
+            _warning_lines(state, result.get("warnings") or [], seen)
+        if report is not None:
+            state.text(_report_line(report))
+        for line in attributions:
+            state.text(line, style="dim")
+
+    payload: dict[str, Any] = {"results": results, "attributions": attributions}
+    if report is not None:
+        payload["report"] = report
+    state.result(payload, show)
+
+
+def _yes_no(value: Any) -> str:
+    if value is None:
+        return "—"
+    return msg("cli.venue.facts.yes") if value else msg("cli.venue.facts.no")
+
+
+def _facts_rows(facts: dict[str, Any]) -> list[tuple[str, Any]]:
+    issns = [str(x) for x in facts.get("issns") or [] if x]
+    rows: list[tuple[str, Any]] = [
+        (msg("cli.venue.facts.publisher"), render.s(facts.get("publisher"))),
+        (msg("cli.venue.facts.issn"), ", ".join(issns) or render.s(facts.get("issn_l"))),
+        (msg("cli.venue.facts.type"), render.s(facts.get("type"))),
+        (msg("cli.venue.facts.open_access"), _yes_no(facts.get("is_oa"))),
+        (msg("cli.venue.facts.doaj"), _yes_no(facts.get("is_in_doaj"))),
+    ]
+    if facts.get("apc_usd") is not None:
+        rows.append((msg("cli.venue.facts.apc"), str(facts["apc_usd"])))
+    for key, field in (("works", "works_count"), ("citations", "cited_by_count"), ("h_index", "h_index")):
+        if facts.get(field) is not None:
+            rows.append((msg(f"cli.venue.facts.{key}"), str(facts[field])))
+    if facts.get("homepage_url"):
+        rows.append((msg("cli.venue.facts.homepage"), str(facts["homepage_url"])))
+    topics = [str(x) for x in facts.get("topics") or [] if x]
+    if topics:
+        rows.append((msg("cli.venue.facts.topics"), ", ".join(topics)))
+    return rows
+
+
+def _doaj_rows(doaj: dict[str, Any]) -> list[tuple[str, Any]]:
+    rows: list[tuple[str, Any]] = []
+    if doaj.get("doaj_url"):
+        rows.append(("DOAJ", str(doaj["doaj_url"])))
+    if doaj.get("apc") is not None:
+        amount = f" ({doaj['apc_amount']})" if doaj.get("apc_amount") else ""
+        rows.append((msg("cli.venue.facts.apc_doaj"), _yes_no(doaj.get("apc")) + amount))
+    if doaj.get("journal_license"):
+        rows.append((msg("cli.venue.facts.journal_licence"), str(doaj["journal_license"])))
+    if doaj.get("languages"):
+        rows.append((msg("cli.venue.show.languages"), ", ".join(str(x) for x in doaj["languages"])))
+    return rows
+
+
+@venue_app.command("facts", cls=LocalizedCommand)
+@cli_command
+def venue_facts(ctx: typer.Context, query: Annotated[str, typer.Argument()]) -> None:
+    """OpenAlex facts of a venue (by ISSN or name), its ranks in the local lists and its DOAJ entry
+    (``GET /venues/facts``). Only the name or ISSN is sent to OpenAlex; inside a project whose literature
+    access is off, only cached answers are used."""
+    state = get_state(ctx)
+    client = state.client()
+    data = _in_workspace(state, lambda ws: client.venue_facts(query, workspace=ws, locale=state.locale))
+    data = data if isinstance(data, dict) else {}
+    facts = data.get("facts") if isinstance(data.get("facts"), dict) else None
+    ranks = [r for r in data.get("imported_ranks") or [] if isinstance(r, dict)]
+    doaj = data.get("doaj") if isinstance(data.get("doaj"), dict) else None
+    attributions = [str(a) for a in data.get("attributions") or [] if a]
+
+    def show() -> None:
+        if facts is None:
+            state.text(msg("cli.venue.facts.none", query=query), style="yellow")
+        else:
+            head = Text(render.s(facts.get("display_name")), style="bold")
+            if facts.get("source_url"):
+                head.append(f"  {facts['source_url']}", style="dim")
+            state.print(head)
+            state.print(render.kv_table(_facts_rows(facts)))
+        if doaj is not None:
+            state.text("")
+            state.text(msg("cli.venue.facts.doaj_entry"), style="bold underline")
+            state.print(render.kv_table(_doaj_rows(doaj)))
+        if ranks:
+            state.text("")
+            state.text(msg("cli.venue.ranks.title"), style="bold underline")
+            state.print(_rank_rows_table(ranks))
+        for line in attributions:
+            state.text(line, style="dim")
+
+    state.result({"facts": facts, "imported_ranks": ranks, "doaj": doaj, "attributions": attributions}, show)

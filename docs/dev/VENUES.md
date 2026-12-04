@@ -1,0 +1,165 @@
+# Venue data (plan §5.4, §5.8, §5.21, D9)
+
+How Orange knows what a venue or tier class asks for, which ranks a venue has, and how a venue
+verdict is recorded. User-facing description: `docs/user-guide/en.md` §5.1.
+
+## 1. Profiles
+
+`content/kb-venues/{tiers,venues}/*.yaml` are the built-in profiles (L0 knowledge, read-only). The
+format is `orange_core.venues.schema.VenueProfile`; its JSON Schema is exported to
+`schemas/venues/profile.schema.json` (`uv run python scripts/export_schemas.py`; the test suite runs it
+with `--check`). Every file carries `schema_version` (`VENUE_PROFILE_SCHEMA_VERSION`, currently 1): a file
+written for a newer format is refused with a clear message instead of being half-read.
+
+Layers (`orange_core.venues.loader.VenueRegistry`): built-in < user (`~/.orange/venues/`) < project
+(`<workspace>/.orange/venues/`). A later layer replaces a profile with the same id; the entry records
+which layer won.
+
+**Integrity (§5.8 L0).** `content/kb-venues/SHA256SUMS.json` lists the SHA-256 of every built-in file
+(algorithm `sha256-lf-v1`: CRLF read as LF, so a Windows checkout verifies the same). A built-in file
+is loaded only when its hash matches; a modified or unlisted file is skipped, listed in
+`registry.problems` and reported by `orange doctor` (`errors.doctor.venue_profiles_modified`). User
+and project layers are never checked. After editing a built-in profile:
+
+```sh
+uv run python -m orange_core.venues.manifest          # rewrite SHA256SUMS.json
+uv run python -m orange_core.venues.manifest --check  # what CI runs
+```
+
+**Expiry (§5.21).** Every dated field expires (`schema.field_expiry_dates`): conference profiles 12
+months and journal profiles 24 months after `retrieved_at`, AI-policy fields after 6 months, unless
+`expires_at` says otherwise. `expired_fields(profile, now)` feeds `stale_fields` in the profile
+summary (`orange_core.venues.summary.profile_summary`), in each verdict (`VenueVerdict.stale_fields`)
+and the `orange doctor` count (`server.doctor.msg.venue_profiles_ok_stale`; staleness never changes
+the check's status). CI and the nightly job list expired and soon-expiring fields as annotations and
+never fail on them:
+
+```sh
+uv run python -m orange_core.venues.expiry --github   # --within 60 (days), --strict for release checks
+```
+
+**Low-confidence targets (§5.4 item 5).** Non-CS venues and Chinese-language venues (papers in
+Chinese, or ranked in `pku_core`, `cssci`, `cscd`; `VenueProfile.is_chinese_language`) have no
+public review data to calibrate against:
+`low_confidence_only` is set on the profile and the verdict, and every surface says "low-confidence
+estimate" (`venues.confidence.low_estimate`).
+
+## 2. Evaluation systems and the evaluation basis
+
+`orange_core.venues.systems` is the registry of rating systems: `ccf`, `core`, `jcr`, `cas2025`,
+`xinrui2026`, `sjr`, `scopus`, `sci`, `ei`, `pku_core`, `cscd`, `cssci`, `doaj`, `openalex`, with
+their tiers (ranked or membership), data origin and licence. Aliases resolve on input
+(`cas` → `cas2025`, `scimago` → `sjr`, `南大核心` → `cssci`). Tiers are compared only within one
+system.
+
+`[venues] systems` in `orange.toml` is the project's **evaluation basis**: the systems the user's
+institution uses. `PATCH …/config` canonicalises the ids and refuses a *new* id that is neither
+registered nor found in an imported list (422 `venues.unknown_system`); ids already in the basis stay
+accepted, so removing the last list of a custom basis system never locks the basis (the web resends the
+whole list). `GET …/venues` lists such a system in `available_systems` with `missing: true`: Settings
+shows it ticked with a "no list" badge, and it can only be unticked. Basis systems are listed first
+everywhere, are shown to the simulated reviewers (canonical and deduplicated, also in the verify
+pipeline: `["jcr", "cas"]` is recorded as `["jcr", "cas2025"]`), and flag imported ranks `in_basis`.
+
+## 3. Ranking lists the user holds
+
+Orange ships no ranking tables (D9). The user's lists live in
+`~/.orange/venues/imports/<system>-<edition-slug>.jsonl`, one `RankRecord` per line, written under a
+file lock (`importers.imports_lock`). `orange_core.venues.data` is the one service the server routes
+and the CLI (outside a workspace) use:
+
+| Function | Surface |
+|---|---|
+| `import_rank_csv` | `orange venue import FILE`, Settings → Ranking lists, `POST /venues/imports` |
+| `list_rank_lists` / `remove_rank_list` | `orange venue data [remove KEY]`, `GET`/`DELETE /venues/imports` |
+| `search_ranks` | `orange venue rank QUERY`, `GET /venues/ranks`, the `lookup_venue_rank` capability tool |
+| `ranks.ranks_for_profile` | imported ranks of a profile (by ISSN, then normalised name / short name) |
+
+CSV import (`importers.py`): header synonyms in English and Chinese, the JCR export layout and the
+SCImago (scimagojr.com) export (`;`-separated, `SJR Best Quartile` read as the tier, `-` as empty, a
+multi-ISSN cell such as `"15424863, 00079235"` split into ISSN and e-ISSN, `Categories` as the category;
+the overall `Rank` column is never read as a quartile: a bare `Rank` column has the lowest priority and
+`sjr` accepts only `Q1`–`Q4`); UTF-8 with a GBK fallback (a warning); ISSN check digits; per-row
+warnings (`venues.import.*`, localized by `ImportWarning.text`), attached only to the list the row
+belongs to (file-level warnings to every list; at most 100, then `venues.import.more_warnings`; the CLI
+and the web show a repeated warning once). A file without an edition column needs `edition` (422
+`venues.import_failed`, `details.hint = "edition"`). A single-tier system (`sci`, `scopus`, `ei`,
+`pku_core`, `doaj`, `openalex`) needs no tier column; `tier` (`orange venue import --tier`, the
+Settings field, the route's `tier`) fills empty or absent tier cells, normalised and checked; a
+two-level list (`cssci`, `cscd`) without a tier column and without `tier` fails with
+`details.hint_tier = "tier"`. JCR editions get `jcr_year_warning` (data year vs release year).
+
+Untrusted text: names, abbreviations, tiers, editions, sources and categories are stored as one line
+(control characters and line breaks removed) and clipped (`importers.clean_text`; tier 40, edition 80
+characters); the same clipping applies where an imported rank reaches a prompt (`assess._tier_note`) or
+the judgment record, and `record_lines` escapes rank texts. Errors never echo file content: a file
+without a name column reports its column count and the recognised fields, cell values in warnings are
+clipped to 40 characters, and `POST /venues/imports {path}` accepts only `.csv` / `.tsv` / `.txt`.
+
+The imports folder is written under a file lock with a 30 s timeout (`IMPORTS_LOCK_TIMEOUT_S`); a
+busy folder is 409 `venues.imports_busy` (CLI: the same localized message). An import in a workspace
+records `venue.imported` (append-only, idempotency key per file and time); removing a list records
+nothing (the lists are not per project). `RankListInfo.attributions` lists every attribution key the
+list's records need (`ranks.attributions_for`, in `ATTRIBUTION_ORDER`): a CCF list mixes the official
+PDF, OpenAlex ISSNs and ccf-deadlines data, and `orange venue data` / Settings show every line.
+
+## 4. Open data downloads
+
+Only on an explicit user action, never at start-up or in a background job:
+
+| Source | Command / route | Hosts | Licence, attribution |
+|---|---|---|---|
+| Official CCF list (PDF, 7th edition) | `orange venue download ccf`, `orange init --download-ccf`, Settings button, `POST /venues/downloads/ccf` | www.ccf.org.cn | not redistributed (`venues.attribution.ccf_official`) |
+| CCF journals with ISSNs | same download, only when OpenAlex is enabled (app `[apis]` and the project's `literature.sources`) | api.openalex.org | CC0 (`venues.attribution.openalex`) |
+| CCF conferences, dblp keys, CORE ranks | same download | ccfddl.com | MIT (`venues.attribution.ccfddl`) |
+| DOAJ journal list | `orange venue download doaj`, Settings button, `POST /venues/downloads/doaj` | doaj.org, which redirects to doaj-live-journal-csv.s3.amazonaws.com (`DOAJ_CSV_URL`, ~25 MB, size-capped stream) | CC BY-SA 4.0 (`venues.attribution.doaj`) |
+| Venue facts | `orange venue facts QUERY`, `GET /venues/facts` | api.openalex.org (name / ISSN only) | CC0 |
+
+Pinned values (`ccf.py`): the landing page `CCF_LANDING_URL`, the fallback `CCF7_PDF_URL` and
+`CCF7_PDF_SHA256 = 271b630b…c45c1d3` (346,777 bytes; parsed counts: journals A/B/C 37/113/145,
+conferences A/B/C 58/132/196, 681 entries; each of the 60 sections is numbered 1..n without a gap).
+`tests/venues/fixtures/ccf7-excerpt.json` is a recorded excerpt of the file's positioned text (the
+title page and the first rows of one journal and one conference table) that the parser must turn into
+exactly the recorded entries. A different PDF is a warning (`ccf_pdf_changed`), not an error. The
+official PDF wins over the open sources (`ccf.reconcile`): tier conflicts are reported, open-only
+entries are kept and marked `unconfirmed`. If the official step fails, the open sources are written
+with `ccf_official_unavailable`.
+
+Edition: the landing page's newest "第N版 … 目录" link names the edition; the year comes from the
+link text or the PDF's title page (`ccf.official_edition`: `7th-2026` for the pinned file, `8th-2027`,
+`8th` without a year). A list whose edition cannot be derived is refused (`unknown_edition`) rather
+than stored under the 7th edition's label; an edition other than `CCF_EDITION` adds
+`venues.import.ccf_new_edition` and its own report (`ccf-<edition>.report.json`).
+
+Hosts: every request of a download, redirects included, goes through `venues.fetch.fetch`, which
+follows redirects itself and refuses a host outside the download's list before anything is sent (502
+`venues.host_refused`). The lists are `CCF_HOSTS` and `DOAJ_HOSTS`; `GET /venues/imports` returns them
+as `downloads` so the CLI and Settings name them before a download starts. PDF / CSV parsing and the
+writes run in a worker thread (`asyncio.to_thread`), so a download never blocks the server.
+
+Privacy: the routes refuse downloads in demo mode and when the project's
+`literature.external_search` is `off` (409 `venues.offline`); `venue facts` then reads the literature
+cache only. Requests carry the literature User-Agent; the polite-pool `mailto` is added only for
+api.openalex.org and api.crossref.org (`fetch.headers_for`), never for the CCF site, ccfddl.com, doaj.org
+or a redirect target. Nothing about the project is sent. Tests inject an `httpx.MockTransport` through
+`state.extras["venues.http_transport"]`; no test touches the network.
+
+## 5. Verdicts and the judgment record
+
+`VenueVerdict` (`shared_types.py`) adds, beside level / gaps / confidence:
+
+* `stale_fields`, `low_confidence_only` — the data-quality flags above;
+* `notes` — non-blocking format and policy findings (`VerdictNote{code, severity, message, params}`;
+  clients word them with `venues.feasibility.<code>`);
+* `record: JudgmentRecord | None` — how the verdict was reached (§5.4 item 3): the scope check (fit
+  0–5, verdict, similarity), each simulated reviewer (model, stance, level, rationale, strengths,
+  weaknesses, missing, criteria, error), the deterministic caps (`threshold_major`,
+  `threshold_minor`, `feasibility_blocking`, `partial_scope`), the weighted composite (0–100, a score,
+  never a probability), prompt versions, the ranks the reviewers saw (profile or imported) and the
+  evaluation basis. Texts are clipped (1500 / 400 characters, 10 items) after scrubbing. Verdicts
+  stored before the record existed load with `record = null`.
+
+Rendering: `venue-fit.md` and the CLI use `orange_core.venues.record_text` (`flag_lines`,
+`record_lines`); the web renders the same fields in the venue-fit matrix (`PointDetailPage.tsx`).
+Marks: `⚠` data may be outdated, `≈` low-confidence estimate, `✗` a built-in profile that did not
+verify.

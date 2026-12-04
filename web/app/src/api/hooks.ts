@@ -9,6 +9,7 @@ import type {
   AppConfigPatch,
   ConfigPatch,
   CreatePaperRequest,
+  ImportRankListRequest,
   JobControl,
   JobKind,
   JobState,
@@ -111,6 +112,51 @@ export const useVenues = (ws: WorkspaceId) => {
   const client = useClient();
   const { locale } = useIntl();
   return useQuery({ queryKey: qk.venues(ws, locale), queryFn: () => client.getVenues(ws, locale), staleTime: 5 * 60_000 });
+};
+
+/** Ranking lists the user imported or downloaded (JCR, CAS, CCF, DOAJ …); labels in the UI language. */
+export const useRankLists = () => {
+  const client = useClient();
+  const { locale } = useIntl();
+  return useQuery({ queryKey: qk.rankLists(locale), queryFn: () => client.listRankLists(locale) });
+};
+
+/** After a list changed: the lists and every view of the venue profiles (imported ranks, systems). */
+const useRankListsChanged = (ws: WorkspaceId) => {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: qk.rankLists() });
+    void qc.invalidateQueries({ queryKey: qk.venues(ws) });
+  };
+};
+
+/** Import a CSV ranking list (an upload) and record it in this workspace (`venue.imported`). */
+export const useImportRankList = (ws: WorkspaceId) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  const changed = useRankListsChanged(ws);
+  return useMutation({
+    mutationFn: (body: ImportRankListRequest) => client.importRankList({ ...body, workspace: ws }, locale),
+    onSettled: changed,
+  });
+};
+
+export const useRemoveRankList = (ws: WorkspaceId) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  const changed = useRankListsChanged(ws);
+  return useMutation({ mutationFn: (key: string) => client.removeRankList(key, locale), onSettled: changed });
+};
+
+/** Explicit download of an open list (`ccf` / `doaj`); refused when the project's literature access is off. */
+export const useDownloadRankList = (ws: WorkspaceId) => {
+  const client = useClient();
+  const { locale } = useIntl();
+  const changed = useRankListsChanged(ws);
+  return useMutation({
+    mutationFn: (which: 'ccf' | 'doaj') => client.downloadRankList(which, ws, locale),
+    onSettled: changed,
+  });
 };
 
 /** App-level settings (`~/.orange/config.toml`, without secrets). */
@@ -467,6 +513,8 @@ export const usePatchConfig = (ws: WorkspaceId) => {
       qc.setQueryData(qk.config(ws), cfg);
       void qc.invalidateQueries({ queryKey: qk.budget(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      // targets and the evaluation basis change what GET …/venues returns
+      void qc.invalidateQueries({ queryKey: qk.venues(ws) });
     },
   });
 };

@@ -100,6 +100,7 @@ def test_doctor(api: Any, ws_id: str, ow: Any) -> None:
         "state_mirror",
         "orphaned_jobs",
         "storage",
+        "venue_profiles",
     } <= set(checks)
     assert checks["schema"]["status"] == "ok"
     assert checks["state_mirror"]["status"] == "ok"
@@ -118,6 +119,38 @@ def test_doctor_without_job_engine(api: Any, ws_id: str, ow: Any, monkeypatch: A
     monkeypatch.setattr(ow, "_jobs", None)
     checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
     assert checks["orphaned_jobs"]["status"] == "info"
+
+
+def test_doctor_venue_profiles_check(api: Any, monkeypatch: Any, tmp_path: Path) -> None:
+    import shutil
+
+    from orange_core.resources import venues_root
+
+    checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
+    assert checks["venue_profiles"]["status"] == "ok"
+    assert checks["venue_profiles"]["details"]["count"] >= 18
+    # expired profile data is counted (§5.21) but never changes the status
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr("orange_core.clock.utcnow", lambda: datetime(2027, 6, 1, tzinfo=UTC))
+    check = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}["venue_profiles"]
+    assert check["status"] == "ok" and check["message_key"] == "server.doctor.msg.venue_profiles_ok_stale"
+    assert check["details"]["stale"] >= 1 and "ai_policy" in check["details"]["stale_profiles"]["venue/jcp"]
+    monkeypatch.undo()
+    root = tmp_path / "kb-venues"
+    shutil.copytree(venues_root(), root)
+    path = root / "tiers" / "ccf-b-ai-ml-conf.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
+    monkeypatch.setattr("orange_core.resources.venues_root", lambda: root)
+    checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
+    check = checks["venue_profiles"]
+    assert check["status"] == "error" and check["code"] == "doctor.venue_profiles_modified"
+    assert check["details"]["paths"] == ["tiers/ccf-b-ai-ml-conf.yaml"]
+    assert "ccf-b-ai-ml-conf.yaml" in check["message"]
+    (root / "SHA256SUMS.json").unlink()
+    checks = {c["id"]: c for c in api.get("/api/doctor").json()["checks"]}
+    assert checks["venue_profiles"]["status"] == "warn"
+    assert checks["venue_profiles"]["code"] == "doctor.venue_profiles_unverified"
 
 
 # --- static web UI ----------------------------------------------------------------------------

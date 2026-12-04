@@ -1,5 +1,5 @@
-"""Evaluation systems (plan §1.2 R3, D9): CCF, CORE, JCR, 中科院分区, 新锐分区, SCI, EI, 北大核心, CSCD,
-DOAJ, OpenAlex.
+"""Evaluation systems (plan §1.2 R3, D9): CCF, CORE, JCR, 中科院分区, 新锐分区, SJR, SCI, Scopus, EI,
+北大核心, CSSCI, CSCD, DOAJ, OpenAlex.
 
 Every system has its own ordered tier list (best first). **Tiers are ordered only within one system**:
 CCF-A vs CCF-B is a valid comparison, CCF-A vs JCR Q1 is not — :func:`compare_tiers` raises
@@ -170,6 +170,21 @@ SYSTEMS: dict[str, EvaluationSystem] = {
             aliases=dict(_ZONE_ALIASES),
         ),
         EvaluationSystem(
+            id="sjr",
+            label="SCImago Journal Rank quartile",
+            tiers=("Q1", "Q2", "Q3", "Q4"),
+            kind=SystemKind.RANKED,
+            data=DataAvailability.USER_IMPORT,
+            license="SCImago Journal & Country Rank (Scopus data); user import only",
+            source_url="https://www.scimagojr.com/",
+            # no "1".."4" aliases: a scimagojr.com export has an overall "Rank" column (1, 2, 3, …) that
+            # must never be read as a quartile; the quartile is the "SJR Best Quartile" column (Q1..Q4)
+            notes=(
+                "Best quartile of the journal over its subject categories: the 'SJR Best Quartile' column "
+                "of a scimagojr.com export (journals without a quartile are skipped)."
+            ),
+        ),
+        EvaluationSystem(
             id="sci",
             label="Science Citation Index Expanded",
             tiers=("indexed",),
@@ -178,6 +193,16 @@ SYSTEMS: dict[str, EvaluationSystem] = {
             license="Clarivate, proprietary (user import only)",
             source_url="https://mjl.clarivate.com/",
             aliases={**_INDEXED_ALIASES, "scie": "indexed", "sci-e": "indexed", "sci": "indexed"},
+        ),
+        EvaluationSystem(
+            id="scopus",
+            label="Scopus",
+            tiers=("indexed",),
+            kind=SystemKind.MEMBERSHIP,
+            data=DataAvailability.USER_IMPORT,
+            license="Elsevier, proprietary (user import only)",
+            source_url="https://www.scopus.com/sources",
+            aliases={**_INDEXED_ALIASES, "scopus": "indexed"},
         ),
         EvaluationSystem(
             id="ei",
@@ -196,6 +221,25 @@ SYSTEMS: dict[str, EvaluationSystem] = {
             data=DataAvailability.USER_IMPORT,
             license="Proprietary (user import only)",
             aliases={**{k: "core" for k in _INDEXED_ALIASES}, "核心": "core", "北大核心": "core"},
+        ),
+        EvaluationSystem(
+            id="cssci",
+            label="Chinese Social Sciences Citation Index",
+            tiers=("core", "extended"),
+            kind=SystemKind.MEMBERSHIP,
+            data=DataAvailability.USER_IMPORT,
+            license="Proprietary (user import only)",
+            aliases={
+                "来源期刊": "core",
+                "来源": "core",
+                "核心": "core",
+                "c": "core",
+                "扩展版": "extended",
+                "扩展版来源期刊": "extended",
+                "扩展": "extended",
+                "e": "extended",
+            },
+            notes="南大核心 (CSSCI): source journals (core) and the extended list.",
         ),
         EvaluationSystem(
             id="cscd",
@@ -256,6 +300,8 @@ SYSTEM_ALIASES: dict[str, str] = {
     "ei_compendex": "ei",
     "compendex": "ei",
     "icore": "core",
+    "scimago": "sjr",
+    "南大核心": "cssci",
 }
 
 

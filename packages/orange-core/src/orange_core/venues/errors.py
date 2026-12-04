@@ -5,13 +5,19 @@ from __future__ import annotations
 from orange_core.errors import NotFoundError, OrangeError, ValidationFailed
 
 __all__ = [
+    "ImportsBusy",
     "IncomparableTiers",
     "InvalidTier",
     "ProfileInvalid",
+    "RankListNotFound",
+    "UnknownBasisSystem",
     "UnknownSystem",
     "VenueAssessmentFailed",
+    "VenueDownloadFailed",
+    "VenueHostRefused",
     "VenueImportError",
     "VenueNotFound",
+    "VenuesOffline",
 ]
 
 
@@ -57,4 +63,47 @@ class VenueAssessmentFailed(OrangeError):
     """Every judge of a venue assessment failed, so no verdict could be produced."""
 
     code = "venues.assessment_failed"
+    http_status = 502
+
+
+class UnknownBasisSystem(ValidationFailed):
+    """``[venues] systems`` names a system that is neither registered nor found in an imported list
+    (422: the request body is wrong; :class:`UnknownSystem` is the 404 of a lookup)."""
+
+    code = "venues.unknown_system"
+
+
+class RankListNotFound(NotFoundError):
+    """No imported ranking list with this key (``<system>-<edition>``) in ``~/.orange/venues/imports``."""
+
+    code = "venues.import_not_found"
+
+
+class VenuesOffline(OrangeError):
+    """A ranking-list download was asked for while the network is off for literature data
+    (``[literature] external_search = "off"``) or Orange runs in demo mode."""
+
+    code = "venues.offline"
+    http_status = 409
+
+
+class VenueDownloadFailed(OrangeError):
+    """A ranking-list download failed (network error, unexpected content, size limit, parse sanity check)."""
+
+    code = "venues.download_failed"
+    http_status = 502
+
+
+class ImportsBusy(OrangeError):
+    """Another Orange process (the CLI, another server) holds the lock of ``~/.orange/venues/imports``
+    for longer than the lock timeout; nothing was changed."""
+
+    code = "venues.imports_busy"
+    http_status = 409
+
+
+class VenueHostRefused(VenueImportError):
+    """A download was sent (redirected) to a host it does not name; Orange refused to contact it."""
+
+    code = "venues.host_refused"
     http_status = 502

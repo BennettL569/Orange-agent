@@ -375,9 +375,145 @@ export interface paths {
         };
         /**
          * Get Venues
-         * @description ``{profiles: [...], targets: [{id, priority, profile_id, weight_profile}], problems: [...]}``.
+         * @description ``{profiles: [...], targets: [{id, priority, profile_id, weight_profile, stale_fields,
+         *     low_confidence_only}], systems, available_systems, save_threshold, problems}``.
          */
         get: operations["get_venues_api_workspaces__ws__venues_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Imports
+         * @description The imported ranking lists and the hosts each download contacts: ``{items: [{key, system, label,
+         *     edition, count, sources, licenses, retrieved_at, attributions, attribution_texts, unconfirmed,
+         *     custom}], downloads: {ccf: [host…], doaj: [host…]}}``.
+         */
+        get: operations["list_imports_api_venues_imports_get"];
+        put?: never;
+        /**
+         * Import List
+         * @description Import a ranking-list CSV (JCR / CAS / SJR exports, a university list, …) into
+         *     ``~/.orange/venues/imports``: ``{results: [{system, edition, count, total, replaced, warnings: [{code,
+         *     row, message}]}], items: [...lists]}``. A file without an edition column needs ``edition``; a
+         *     CSSCI / CSCD list without a level column needs ``tier``. A path must name a .csv / .tsv / .txt file;
+         *     errors never echo the file's content.
+         */
+        post: operations["import_list_api_venues_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/imports/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove List
+         * @description Delete one imported list (``key`` from ``GET /venues/imports``).
+         */
+        delete: operations["remove_list_api_venues_imports__key__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/ranks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Ranks
+         * @description Imported ranks of a venue: ``{items: [{name, issn, eissn, abbr, system, tier, edition, source,
+         *     license, retrieved_at, attribution, unconfirmed}], attributions: [text]}``.
+         */
+        get: operations["find_ranks_api_venues_ranks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/downloads/ccf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download Ccf
+         * @description Download the CCF list: the official PDF from www.ccf.org.cn (parsed, never redistributed), with
+         *     ISSNs from OpenAlex (when enabled) and dblp keys / CORE ranks from ccf-deadlines. ``{results, report,
+         *     items}``.
+         */
+        post: operations["download_ccf_api_venues_downloads_ccf_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/downloads/doaj": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download Doaj
+         * @description Download the DOAJ journal list (CC BY-SA 4.0; about 25 MB). ``{results, items, attribution_text}``.
+         */
+        post: operations["download_doaj_api_venues_downloads_doaj_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/venues/facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Venue Facts
+         * @description OpenAlex facts of a venue plus its imported ranks and DOAJ entry: ``{facts, imported_ranks, doaj,
+         *     attributions}``. Only the name / ISSN is sent; a project with literature access off reads the
+         *     cache only (``literature.offline_cache_miss`` when not cached); demo mode never connects.
+         */
+        get: operations["venue_facts_api_venues_facts_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1896,6 +2032,14 @@ export interface components {
             /** Backend */
             backend: string;
         };
+        /** DownloadRequest */
+        DownloadRequest: {
+            /**
+             * Workspace
+             * @description Workspace whose literature privacy setting applies; records venue.imported
+             */
+            workspace?: string | null;
+        };
         /** EnableRequest */
         EnableRequest: {
             /** Enabled */
@@ -1924,6 +2068,47 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** ImportListRequest */
+        ImportListRequest: {
+            /**
+             * Path
+             * @description CSV file on the server's machine
+             */
+            path?: string | null;
+            /**
+             * Content Base64
+             * @description The CSV file, base64
+             */
+            content_base64?: string | null;
+            /** Filename */
+            filename?: string | null;
+            /**
+             * System
+             * @description Evaluation system (jcr, cas, …)
+             */
+            system?: string | null;
+            /**
+             * Edition
+             * @description Edition, e.g. “JCR 2025”
+             */
+            edition?: string | null;
+            /**
+             * Tier
+             * @description Tier of rows without one (e.g. CSSCI “core” / “extended”)
+             */
+            tier?: string | null;
+            /** Source */
+            source?: string | null;
+            /** License */
+            license?: string | null;
+            /** Venue Type */
+            venue_type?: ("journal" | "conference") | null;
+            /**
+             * Workspace
+             * @description Record venue.imported in this workspace
+             */
+            workspace?: string | null;
         };
         /** ImportRunRequest */
         ImportRunRequest: {
@@ -3170,6 +3355,259 @@ export interface operations {
                 /** @description Workspace id (registry UUID) */
                 ws: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_imports_api_venues_imports_get: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_list_api_venues_imports_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportListRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_list_api_venues_imports__key__delete: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_ranks_api_venues_ranks_get: {
+        parameters: {
+            query: {
+                /** @description ISSN, name or short name */
+                q: string;
+                /** @description Comma-separated system ids */
+                systems?: string | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_ccf_api_venues_downloads_ccf_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_doaj_api_venues_downloads_doaj_post: {
+        parameters: {
+            query?: {
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    venue_facts_api_venues_facts_get: {
+        parameters: {
+            query: {
+                /** @description ISSN or venue name */
+                q: string;
+                /** @description Apply this workspace's literature settings */
+                workspace?: string | null;
+                locale?: string | null;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

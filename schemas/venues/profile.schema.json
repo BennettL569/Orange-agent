@@ -1,0 +1,874 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/venues/profile.schema.json",
+  "$comment": "Generated from orange_core.venues.schema.VenueProfile by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "AcceptanceRate": {
+      "additionalProperties": false,
+      "description": "A published acceptance rate. ``source`` must be a public URL — Orange never invents statistics.",
+      "properties": {
+        "value": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year"
+        },
+        "submitted": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Submitted"
+        },
+        "accepted": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accepted"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "title": "AcceptanceRate",
+      "type": "object"
+    },
+    "AiPolicy": {
+      "additionalProperties": false,
+      "description": "Generative-AI policy of the venue / publisher. ``None`` flags mean \"unknown\".",
+      "properties": {
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "disclosure_required": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Disclosure Required"
+        },
+        "disclosure_placement": {
+          "items": {
+            "$ref": "#/$defs/DisclosurePlacement"
+          },
+          "title": "Disclosure Placement",
+          "type": "array"
+        },
+        "ai_text_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ai Text Allowed"
+        },
+        "ai_authorship_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ai Authorship Allowed"
+        },
+        "retrieved_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retrieved At"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "AiPolicy",
+      "type": "object"
+    },
+    "Apc": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currency"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "title": "Apc",
+      "type": "object"
+    },
+    "ArticleType": {
+      "description": "Controlled vocabulary of article types (profiles and points must use these values).\n\n``full_paper`` (conference) and ``research_article`` (journal) are the same regular paper, and\n``short_paper`` / ``short_communication`` the same short paper, for feasibility checks.",
+      "enum": [
+        "full_paper",
+        "short_paper",
+        "workshop_paper",
+        "research_article",
+        "short_communication",
+        "review_article",
+        "preprint"
+      ],
+      "title": "ArticleType",
+      "type": "string"
+    },
+    "Confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Confidence",
+      "type": "string"
+    },
+    "Dimension": {
+      "description": "Scoring dimensions (plan §5.3). N,S,F,V,C are scored before verification, E after.",
+      "enum": [
+        "N",
+        "S",
+        "F",
+        "V",
+        "C",
+        "E"
+      ],
+      "title": "Dimension",
+      "type": "string"
+    },
+    "Discipline": {
+      "description": "Broad field of a profile. Only ``cs`` profiles may claim more than low confidence.",
+      "enum": [
+        "cs",
+        "engineering",
+        "science",
+        "general"
+      ],
+      "title": "Discipline",
+      "type": "string"
+    },
+    "DisclosurePlacement": {
+      "description": "Where a venue wants the AI-use statement (plan §5.11 \"披露声明放到期刊要求的位置\").",
+      "enum": [
+        "acknowledgements",
+        "methods",
+        "dedicated_section",
+        "submission_form",
+        "cover_letter"
+      ],
+      "title": "DisclosurePlacement",
+      "type": "string"
+    },
+    "EvidenceBar": {
+      "additionalProperties": false,
+      "description": "Minimum point scores (0–5 rubric, plan §5.3) a target expects. ``E_min`` ``None``: no evidence bar.",
+      "properties": {
+        "N_min": {
+          "default": 0.0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "N Min",
+          "type": "number"
+        },
+        "S_min": {
+          "default": 0.0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "S Min",
+          "type": "number"
+        },
+        "E_min": {
+          "anyOf": [
+            {
+              "maximum": 5,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "E Min"
+        },
+        "requires_experiment": {
+          "default": false,
+          "title": "Requires Experiment",
+          "type": "boolean"
+        },
+        "min_seeds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Seeds"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "title": "EvidenceBar",
+      "type": "object"
+    },
+    "Length": {
+      "additionalProperties": false,
+      "properties": {
+        "pages": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pages"
+        },
+        "words": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Words"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "title": "Length",
+      "type": "object"
+    },
+    "LocalizedText": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "English text plus an optional Simplified Chinese version. YAML may give a plain string (= ``en``).",
+          "properties": {
+            "en": {
+              "minLength": 1,
+              "title": "En",
+              "type": "string"
+            },
+            "zh": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Zh"
+            }
+          },
+          "required": [
+            "en"
+          ],
+          "title": "LocalizedText",
+          "type": "object"
+        }
+      ],
+      "title": "LocalizedText"
+    },
+    "ProfileKind": {
+      "enum": [
+        "tier",
+        "venue"
+      ],
+      "title": "ProfileKind",
+      "type": "string"
+    },
+    "ProfileWarning": {
+      "additionalProperties": false,
+      "description": "A warning flag (预警标记), e.g. ``cas_warning_list``, ``discontinued``, ``predatory_suspected``.",
+      "properties": {
+        "code": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Code",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "ProfileWarning",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "properties": {
+        "source_url": {
+          "title": "Source Url",
+          "type": "string"
+        },
+        "retrieved_at": {
+          "format": "date",
+          "title": "Retrieved At",
+          "type": "string"
+        },
+        "verified_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified By"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        }
+      },
+      "required": [
+        "source_url",
+        "retrieved_at"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "ReviewCriterion": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "weight": {
+          "exclusiveMinimum": 0,
+          "title": "Weight",
+          "type": "number"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "weight"
+      ],
+      "title": "ReviewCriterion",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "description": "Aims & scope: link to the original plus a short summary (never a bulk copy, §5.21).",
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "topics": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Topics",
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "title": "Scope",
+      "type": "object"
+    },
+    "SystemRank": {
+      "additionalProperties": false,
+      "description": "Rank of the venue (or the defining rank of a tier class) in one evaluation system.",
+      "properties": {
+        "tier": {
+          "title": "Tier",
+          "type": "string"
+        },
+        "edition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edition"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "retrieved_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retrieved At"
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "title": "SystemRank",
+      "type": "object"
+    },
+    "VenueType": {
+      "enum": [
+        "conference",
+        "journal"
+      ],
+      "title": "VenueType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A venue or tier-class profile (plan §5.4 item 1). Validates the rules of §5.21 / D9.",
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "kind": {
+      "$ref": "#/$defs/ProfileKind"
+    },
+    "profile_version": {
+      "title": "Profile Version",
+      "type": "string"
+    },
+    "name": {
+      "$ref": "#/$defs/LocalizedText"
+    },
+    "venue_type": {
+      "$ref": "#/$defs/VenueType"
+    },
+    "discipline": {
+      "$ref": "#/$defs/Discipline",
+      "default": "general"
+    },
+    "issn": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Issn"
+    },
+    "eissn": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Eissn"
+    },
+    "publisher": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Publisher"
+    },
+    "systems": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SystemRank"
+      },
+      "title": "Systems",
+      "type": "object"
+    },
+    "scope": {
+      "$ref": "#/$defs/Scope"
+    },
+    "article_types": {
+      "items": {
+        "$ref": "#/$defs/ArticleType"
+      },
+      "title": "Article Types",
+      "type": "array"
+    },
+    "contribution_types": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Contribution Types",
+      "type": "array"
+    },
+    "length": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Length"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "template": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Template"
+    },
+    "languages": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Languages",
+      "type": "array"
+    },
+    "review_criteria": {
+      "items": {
+        "$ref": "#/$defs/ReviewCriterion"
+      },
+      "title": "Review Criteria",
+      "type": "array"
+    },
+    "evidence_bar": {
+      "$ref": "#/$defs/EvidenceBar"
+    },
+    "weights": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/Dimension"
+      },
+      "title": "Weights",
+      "type": "object"
+    },
+    "acceptance_rate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AcceptanceRate"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "review_cycle": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Review Cycle"
+    },
+    "apc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Apc"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "ai_policy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AiPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "warnings": {
+      "items": {
+        "$ref": "#/$defs/ProfileWarning"
+      },
+      "title": "Warnings",
+      "type": "array"
+    },
+    "exemplars": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Exemplars",
+      "type": "array"
+    },
+    "field_provenance": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Provenance"
+      },
+      "title": "Field Provenance",
+      "type": "object"
+    },
+    "disclaimer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "default_confidence": {
+      "$ref": "#/$defs/Confidence",
+      "default": "low"
+    },
+    "notes": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Notes"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "profile_version",
+    "name",
+    "venue_type",
+    "scope"
+  ],
+  "title": "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, <ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
+  "type": "object"
+}
