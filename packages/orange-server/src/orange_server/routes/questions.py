@@ -144,32 +144,17 @@ def _apply_paper_answer(ow: Any, question: Any, actor: Any) -> bool:
     return bool(papers.confirm_outline_answer(stage.removeprefix(OUTLINE_STAGE_PREFIX), actor=actor))
 
 
-#: An exploration in one of these states verifies queued points itself (paused / orphaned ones do
-#: once resumed).
-_EXPLORE_ACTIVE = frozenset({"pending", "running", "waiting_input", "paused", "orphaned"})
-
-
 def _needs_new_verification(ow: Any, question: Any) -> str | None:
     """The point to verify again after ``question`` was answered, or ``None``: the point waits in the
     queue with no open blocking question, and no live job will pick it up (the asking job ended and
-    no exploration is active)."""
-    from orange_core.points import PointStatus
+    no exploration is active; :func:`~orange_server.jobs.auto_verify.points_needing_verification`)."""
+    from orange_server.jobs.auto_verify import points_needing_verification
 
     pid = question.point_id
-    jobs = getattr(ow, "jobs", None)
-    if not pid or jobs is None or not ow.points.exists(pid):
+    if not pid:
         return None
-    point = ow.points.get(pid)
-    if point.status is not PointStatus.QUEUED or point.flags.needs_input or point.flags.paused:
-        return None
-    for job in jobs.list():
-        state = getattr(job.state, "value", job.state)
-        kind = getattr(job.kind, "value", job.kind)
-        if kind == "explore" and state in _EXPLORE_ACTIVE:
-            return None
-        if kind == "verify" and state in _EXPLORE_ACTIVE and pid in (job.params or {}).get("point_ids", []):
-            return None
-    return pid
+    waiting = points_needing_verification(ow, [pid])
+    return waiting[0] if waiting else None
 
 
 async def _reverify_point(state: Any, ow: Any, question: Any) -> None:

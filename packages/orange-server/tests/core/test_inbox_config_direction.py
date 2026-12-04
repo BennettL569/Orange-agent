@@ -143,11 +143,34 @@ def test_patch_config_errors(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     err(api.patch(f"/api/workspaces/{ws_id}/config", ["not", "an", "object"]), 422, "validation_failed")
 
 
+def test_hand_edit_is_taken_in_before_a_patch(api: Any, ws_id: str, ow: Any) -> None:
+    toml = ow.workspace.root / "orange.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("max_rounds = 10", "max_rounds = 12"), encoding="utf-8"
+    )
+    # the request takes the hand edit in first: the patch applies on top of it, nothing is lost
+    ok = api.patch(f"/api/workspaces/{ws_id}/config", {"explore": {"top_k": 4}})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["explore"] == {**ok.json()["explore"], "max_rounds": 12, "top_k": 4}
+    assert "max_rounds = 12" in toml.read_text(encoding="utf-8")
+    # an explicit reload reports what this very request picked up by itself
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("max_rounds = 12", "max_rounds = 13"), encoding="utf-8"
+    )
+    reloaded = api.post(f"/api/workspaces/{ws_id}/config/reload")
+    assert reloaded.status_code == 200
+    assert reloaded.json()["changed"] == ["explore.max_rounds"]
+    assert reloaded.json()["config"]["explore"]["max_rounds"] == 13
+    assert api.post(f"/api/workspaces/{ws_id}/config/reload").json()["changed"] == []
+
+
 def test_patch_config_conflict_after_hand_edit(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     toml = ow.workspace.root / "orange.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8").replace("max_rounds = 10", "max_rounds = 12"), encoding="utf-8"
     )
+    # an edit that lands after the request's check (simulated: the check already saw this version)
+    ow.workspace.mark_config_file_seen()
     err(api.patch(f"/api/workspaces/{ws_id}/config", {"explore": {"top_k": 4}}), 409, "config.conflict")
     reloaded = api.post(f"/api/workspaces/{ws_id}/config/reload")
     assert reloaded.status_code == 200

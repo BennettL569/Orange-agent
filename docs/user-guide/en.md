@@ -473,6 +473,8 @@ Statuses:
 | below the bar | passed the gates but reached no target |
 | rejected | failed a hard gate |
 | selected | chosen by you to work on |
+| in progress | you are working on it; the stage is shown (8.1) |
+| completed | finished |
 | archived | soft-deleted |
 
 Flags in the last column: ★ pinned · ? needs your input · ‖ paused · ! failed · ~ needs re-checking ·
@@ -525,6 +527,66 @@ orange point sync P0007
 
 Orange imports the changed fields and warns about conflicts if the point changed elsewhere in the meantime.
 
+### 8.1 After you select a point: work stages, completion, deletion
+
+```sh
+orange point start P0007                       # selected → in progress, stage "planning"
+orange point start P0007 --stage experimenting # or start in another stage
+orange point stage P0007 writing               # forward: stages may be skipped
+orange point stage P0007 experimenting --reason "the baseline changed"   # going back needs a reason
+orange point complete P0007                    # asks first; --yes for scripts
+orange point pause P0012 --reason "after the deadline"
+orange point resume P0012
+orange point purge P0009                       # archived points only; asks first
+```
+
+The stages are planning, experimenting, analyzing, writing and reviewing. The board shows the stage
+on each card in progress, and the point page has the same buttons. `purge` deletes an archived point
+for good: its folder and its row disappear, but the event log keeps its history. It cannot be
+undone, so it always asks (`--yes` skips the question).
+
+**Disputed scores.** When the judges' scores for one dimension are more than 1 point apart, the
+dimension is marked "± judges disagree" and the point is not ranked on it until you settle it:
+
+```sh
+orange point review-score P0007 C --note "the metric is defined in the appendix"           # keep the mean
+orange point review-score P0007 S --value 4.5 --note "strong pull from the application side"
+```
+
+The note is shown with the score ("reviewed by you"), and the judges' own scores stay in
+`critique.md`. Scoring the dimension again (a re-score or a new verification) replaces your review.
+
+**Scores from an older rubric.** When the scoring rubric changes, scores made with the old one are
+not ranked and not reused. `point show`, the board and the point page say so. Re-score them:
+
+```sh
+orange point rescore             # every point with old-rubric scores; shows the estimate, then asks
+orange point rescore P0002 P0005 --budget 3 --yes
+```
+
+The estimate is the median cost of this project's earlier judge calls (or catalog prices for typical
+calls, when there are none yet). Re-scoring runs the literature search, the novelty screen and the
+judge panel again, nothing else: the status of a point does not change. The web board has a
+**Re-score** button above the list when there is something to re-score.
+
+**"~ needs re-checking".** Besides a direction change or an edit of `point.md`, these mark a
+point with a verification result stale, selected and in-progress points included (the reason is
+shown with the flag):
+
+- your target venues change (`venues.targets`, also by hand in `orange.toml`): reason "the target
+  venues changed". Another priority of the same targets changes nothing;
+- `venues.save_threshold`, `venues.systems`, `budget.per_point_verify` or any `mve.*` setting changes:
+  reason "the project settings changed";
+- an exploration finds newly published work that collides with the point. At the start of each
+  exploration Orange re-checks up to `explore.literature_watch_points` (default 3) verified,
+  selected or in-progress points not checked in the last `explore.literature_watch_days` (default
+  30) days. A collision flags the point (reason "a colliding new paper appeared") and the exploration's findings
+  name the paper; set the first setting to 0 to switch this off.
+
+Hand edits of `orange.toml` are taken in by the server on the next request (a broken file is
+ignored and the last valid settings stay; the server log says why). `orange config reload` does the
+same at once and lists the changed settings and the points it marked stale.
+
 ## 9. The inbox
 
 ```sh
@@ -546,12 +608,17 @@ orange budget                       # total spending, by role by default
 orange budget --by stage            # or by point / model / day
 orange budget raise 20              # more budget for the project
 orange budget raise 5 --job J0005   # more budget for one paused job
+orange budget raise 2 --point P0012 # more budget for one research point
 orange explore resume
 ```
 
 Every model call is recorded in the cost ledger. `budget.currency` is CNY by default; USD prices are
 converted with `budget.usd_to_cny`. A model without a known price is recorded as unknown, never as 0.
 When the money runs out the job pauses (reason: budget); add budget and resume it.
+Each verification of a point also has its own limit, `budget.per_point_verify` (default 10). When
+a point reaches it, only that point pauses (the board shows ‖ and the point page says why); the
+job goes on with the others. `orange budget raise <amount> --point P0012` lifts the pause, and the
+next verification takes the point again (`orange point verify P0012` starts one at once).
 
 If Orange is killed in the middle of a model call (`kill -9`, a crash of the process), the provider
 usually still bills that request. When the job recovers it makes the call again, and both are
@@ -608,6 +675,8 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report;
+- on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
+  running takes them itself); the ▾ next to a point's **Verify** button picks the depth for that point;
 - settings: model routing, providers and keys, literature APIs, budget, target venues;
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
   before actions with side effects.

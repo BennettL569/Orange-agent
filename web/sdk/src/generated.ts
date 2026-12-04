@@ -171,7 +171,11 @@ export interface paths {
         put?: never;
         /**
          * Reload Config
-         * @description Re-read ``orange.toml`` after a hand edit (clears a ``config.conflict``).
+         * @description Re-read ``orange.toml`` after a hand edit (clears a ``config.conflict``; the server also takes
+         *     hand edits in by itself on the next request). ``changed``: the dotted keys taken in (also those this
+         *     request picked up automatically); ``stale_points``: the points flagged ``stale`` because a key
+         *     their verification depends on changed. A file that cannot be read is refused here (422
+         *     ``config.invalid`` and friends) while the last valid settings stay in use.
          */
         post: operations["reload_config_api_workspaces__ws__config_reload_post"];
         delete?: never;
@@ -287,6 +291,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points/{pid}/scores/{dimension}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Score
+         * @description Settle a score the judges disagreed on (see module docstring).
+         */
+        post: operations["review_score_api_workspaces__ws__points__pid__scores__dimension__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/points/{pid}/{action}": {
         parameters: {
             query?: never;
@@ -298,7 +322,8 @@ export interface paths {
         put?: never;
         /**
          * Point Action
-         * @description ``verify, select, archive, restore, pin, unpin, pause, resume`` (see module docstring).
+         * @description ``verify, select, start_work, advance_stage, complete, archive, restore, purge, pin, unpin,
+         *     pause, resume`` (see module docstring).
          */
         post: operations["point_action_api_workspaces__ws__points__pid___action__post"];
         delete?: never;
@@ -434,7 +459,9 @@ export interface paths {
         put?: never;
         /**
          * Raise Budget
-         * @description "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards.
+         * @description "Add budget and continue" (``budget.raised``); paused jobs may be resumed afterwards. A point
+         *     paused because its own budget ran out (``flags.paused_reason = "budget"``) is resumed by a point
+         *     raise that leaves budget (``resumed_points``).
          *
          *     Refused (409) when it would change nothing: ``budget.job_finished`` for a job that has ended,
          *     ``budget.no_limit`` for a scope without a limit (``details.scope``).
@@ -1500,6 +1527,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/points:rescore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rescore Points
+         * @description Re-score points whose scores use an older rubric (plan §5.20) in one background job. With
+         *     ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and the cost estimate.
+         */
+        post: operations["rescore_points_api_workspaces__ws__points_rescore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/orphaned": {
         parameters: {
             query?: never;
@@ -1982,6 +2030,14 @@ export interface components {
              * @default false
              */
             negative_memory?: boolean;
+            /** @description advance_stage: the stage to move to */
+            stage?: components["schemas"]["Stage"] | null;
+            /**
+             * Confirm
+             * @description purge: must be true (deleting cannot be undone)
+             * @default false
+             */
+            confirm?: boolean;
         };
         /** PutDirectionRequest */
         PutDirectionRequest: {
@@ -2038,6 +2094,25 @@ export interface components {
              * @description Job / point id for scope job / point
              */
             scope_id?: string | null;
+        };
+        /** RescoreRequest */
+        RescoreRequest: {
+            /**
+             * Ids
+             * @description Points to re-score; omitted: every point of an older rubric
+             */
+            ids?: string[] | null;
+            /**
+             * Dry Run
+             * @description Only return the points and the cost estimate
+             * @default false
+             */
+            dry_run?: boolean;
+            /**
+             * Budget
+             * @description Job budget (display currency)
+             */
+            budget?: number | null;
         };
         /** ReviewRequest */
         ReviewRequest: {
@@ -2123,6 +2198,24 @@ export interface components {
              */
             replace?: boolean;
         };
+        /** ScoreReviewRequest */
+        ScoreReviewRequest: {
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+            /**
+             * Value
+             * @description The score you settle on; omitted: keep the mean
+             */
+            value?: number | null;
+            /**
+             * Note
+             * @description Why (shown with the score)
+             */
+            note: string;
+        };
         /** SelectSubdirectionsRequest */
         SelectSubdirectionsRequest: {
             /**
@@ -2151,11 +2244,17 @@ export interface components {
             /** Api Key */
             api_key: string;
         };
+        /**
+         * Stage
+         * @description Work stage while ``in_progress``.
+         * @enum {string}
+         */
+        Stage: "planning" | "experimenting" | "analyzing" | "writing" | "reviewing";
         /** StartJobRequest */
         StartJobRequest: {
             /**
              * Kind
-             * @description explore | verify | scan | analyze
+             * @description explore | verify | scan | analyze | write | review | rescore
              */
             kind: string;
             /** Params */
@@ -2847,6 +2946,46 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_score_api_workspaces__ws__points__pid__scores__dimension__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                dimension: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScoreReviewRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -5482,6 +5621,42 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rescore_points_api_workspaces__ws__points_rescore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RescoreRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -23,6 +23,8 @@ import {
   type ProviderInfo,
   type ProviderKind,
   type ResearchPoint,
+  type ScoreDimension,
+  type ScoreReviewRequest,
   type VenueLevel,
 } from '@orange/sdk';
 import * as fx from './fixtures';
@@ -251,6 +253,32 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         p.primary_venue = body.primary_venue;
         to('selected', 'select');
         return null;
+      case 'start_work':
+        if (from !== 'selected') break;
+        p.stage = 'planning';
+        to('in_progress', 'start_work');
+        return null;
+      case 'advance_stage': {
+        if (from !== 'in_progress') return invalid('stage_not_in_progress');
+        const order = ['planning', 'experimenting', 'analyzing', 'writing', 'reviewing'];
+        if (!body.stage) return invalid('stage_missing');
+        if (body.stage === p.stage) return invalid('stage_unchanged');
+        if (p.stage && order.indexOf(body.stage) < order.indexOf(p.stage) && !body.reason?.trim()) return invalid('stage_backward_needs_reason');
+        p.stage = body.stage;
+        touch(p, { action: 'advance_stage', from, to: from });
+        emit('point.transitioned', p.id, { from, to: from, action: 'advance_stage', stage: body.stage }, WEB_USER);
+        return null;
+      }
+      case 'complete':
+        if (from !== 'in_progress') break;
+        to('completed', 'complete');
+        return null;
+      case 'purge':
+        if (from !== 'archived') break;
+        if (!body.confirm) return error(422, 'point.purge_not_confirmed', 'Deleting a research point cannot be undone: confirm it.');
+        state.points = state.points.filter((x) => x.id !== p.id);
+        emit('point.purged', p.id, { from }, WEB_USER);
+        return new Response(null, { status: 204 });
       case 'archive':
         if (from === 'archived') break;
         state.archivedFrom.set(p.id, from);
@@ -978,7 +1006,50 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
       return p ? json(detail(p)) : error(404, 'point.not_found', 'Research point not found.');
     }
-    if ((m = sub.match(/^\/points\/([^/]+)\/([a-z]+)$/)) && method === 'POST') {
+    if ((m = sub.match(/^\/points\/([^/]+)\/scores\/([A-Z])\/review$/)) && method === 'POST') {
+      const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'point.not_found', 'Research point not found.');
+      const dim = m[2] as ScoreDimension;
+      const b = body as ScoreReviewRequest;
+      if (b?.revision !== undefined && b.revision !== p.revision) return error(409, 'conflict', `${p.id} was changed elsewhere.`);
+      const score = p.scores[dim];
+      if (!score || score.value === null) return error(409, 'point.score_review_refused', 'This dimension has no score yet.', { reason: 'not_scored' });
+      if (p.legacy_scores) return error(409, 'point.score_review_refused', 'Re-score the point first.', { reason: 'legacy_scores' });
+      if (!score.needs_human_review) return error(409, 'point.score_review_refused', 'The judges agree on this score.', { reason: 'not_flagged' });
+      if (!b?.note?.trim()) return error(422, 'validation_failed', 'A note is required.');
+      const value = typeof b.value === 'number' ? b.value : score.value;
+      p.scores = {
+        ...p.scores,
+        [dim]: { ...score, value, needs_human_review: false, human_review: { value, previous_value: score.value, note: b.note.trim(), actor: WEB_USER, ts: now() } },
+      };
+      touch(p);
+      emit('point.score_reviewed', p.id, { dimension: dim, value, previous_value: score.value }, WEB_USER);
+      return json(detail(p));
+    }
+    if (sub === '/points:rescore' && method === 'POST') {
+      const b = (body ?? {}) as { ids?: string[]; dry_run?: boolean };
+      const wanted = b.ids ?? state.points.filter((x) => x.legacy_scores).map((x) => x.id);
+      const skipped: Record<string, string> = {};
+      const ids: string[] = [];
+      for (const id of wanted) {
+        const p = state.points.find((x) => x.id === id);
+        if (!p) skipped[id] = 'not_found';
+        else if (p.status === 'archived' || p.status === 'verifying') skipped[id] = p.status;
+        else if (!p.legacy_scores) skipped[id] = 'current_rubric';
+        else ids.push(id);
+      }
+      if (b.dry_run) {
+        const currency = state.config.budget?.currency ?? 'CNY';
+        return json({
+          point_ids: ids,
+          skipped,
+          estimate: { points: ids.length, judges: 3, amount: ids.length * 0.6, per_point: 0.6, currency, basis: { judge: 'ledger', novelty_critic: 'ledger' } },
+        });
+      }
+      if (ids.length === 0) return error(422, 'points.nothing_to_rescore', 'There is no research point to re-score.', { skipped });
+      return json(newJob('rescore', { point_ids: ids }), 202);
+    }
+    if ((m = sub.match(/^\/points\/([^/]+)\/([a-z_]+)$/)) && method === 'POST') {
       const p = state.points.find((x) => x.id === decodeURIComponent(m![1]!));
       if (!p) return error(404, 'point.not_found', 'Research point not found.');
       const b = body as PointActionRequest;

@@ -1,0 +1,304 @@
+"""Point lifecycle over REST (p03): work stages after ``selected``, purge from the archive, the review of
+a disputed score, a point paused by its own budget, and points flagged stale by a change of
+``orange.toml`` (PATCH, reload, and hand edits the server picks up by itself)."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+from orange_core.events import Actor
+from orange_core.points.views import views_dir
+
+PANEL = (("openai:gpt-5", "openai"), ("anthropic:claude", "anthropic"), ("deepseek:v3", "deepseek"))
+
+
+def _panel(values: tuple[float, float, float]) -> dict[str, Any]:
+    return {
+        "value": sum(values) / 3,
+        "evidence": ["doi:10.1/x"],
+        "judges": [{"model": m, "family": f, "value": v, "rationale": f"r{i}"} for i, ((m, f), v) in enumerate(zip(PANEL, values, strict=True))],
+    }
+
+
+GOOD = {d: _panel((4, 4, 4)) for d in "NSFVC"}
+
+
+@pytest.fixture
+def manual(api: Any, ws_id: str) -> str:
+    response = api.patch(f"/api/workspaces/{ws_id}/config", {"points": {"verify_mode": "manual"}})
+    assert response.status_code == 200, response.text
+    return ws_id
+
+
+def _verified(ow: Any, title: str = "Verified idea") -> str:
+    svc = ow.points
+    pid = svc.add_user_point(title, actor=Actor.user()).id
+    svc.transition(pid, "request_verify")
+    svc.transition(pid, "start_verify")
+    svc.finish_verification(pid, "verified", evidence_type="experiment")
+    return pid
+
+
+def _selected(api: Any, ws: str, ow: Any) -> dict[str, Any]:
+    pid = _verified(ow)
+    rev = ow.points.get(pid).revision
+    ok = api.post(
+        f"/api/workspaces/{ws}/points/{pid}/select",
+        {"revision": rev, "direction_confirmed": True, "primary_venue": "ccf-b"},
+    )
+    assert ok.status_code == 200, ok.text
+    return ok.json()
+
+
+def _act(api: Any, ws: str, point: dict[str, Any], action: str, **body: Any) -> Any:
+    return api.post(f"/api/workspaces/{ws}/points/{point['id']}/{action}", {"revision": point["revision"], **body})
+
+
+# --- work stages (plan §5.2: selected → in_progress(stage) → completed) ---------------------------------
+
+
+def test_work_stages_start_change_and_complete(api: Any, manual: str, ow: Any, err: Any) -> None:
+    point = _selected(api, manual, ow)
+    started = _act(api, manual, point, "start_work")
+    assert started.status_code == 200, started.text
+    point = started.json()
+    assert point["status"] == "in_progress" and point["stage"] == "planning"
+
+    e = err(_act(api, manual, point, "advance_stage"), 409, "point.invalid_transition")
+    assert e["details"]["reason"] == "stage_missing"
+    e = err(_act(api, manual, point, "advance_stage", stage="planning"), 409, "point.invalid_transition")
+    assert e["details"]["reason"] == "stage_unchanged"
+    err(_act(api, manual, point, "advance_stage", stage="sideways"), 422, "validation_failed")
+
+    # forward: stages may be skipped
+    point = _act(api, manual, point, "advance_stage", stage="writing").json()
+    assert point["stage"] == "writing" and point["status"] == "in_progress"
+    # backward needs a reason
+    e = err(_act(api, manual, point, "advance_stage", stage="experimenting"), 409, "point.invalid_transition")
+    assert e["details"]["reason"] == "stage_backward_needs_reason"
+    back = _act(api, manual, point, "advance_stage", stage="experimenting", reason="the baseline changed")
+    assert back.status_code == 200, back.text
+    assert back.json()["stage"] == "experimenting"
+    assert back.json()["history"][-1]["reason"] == "the baseline changed"
+
+    # a stale revision is a conflict, as for every action
+    e = err(_act(api, manual, point, "complete"), 409, "conflict")
+    assert e["details"]["expected_revision"] == point["revision"]
+
+    done = _act(api, manual, back.json(), "complete")
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "completed"
+    e = err(_act(api, manual, done.json(), "start_work"), 409, "point.invalid_transition")
+
+
+def test_start_work_in_a_given_stage_and_only_from_selected(api: Any, manual: str, ow: Any, err: Any) -> None:
+    point = _selected(api, manual, ow)
+    started = _act(api, manual, point, "start_work", stage="experimenting")
+    assert started.json()["stage"] == "experimenting"
+    other = api.post(f"/api/workspaces/{manual}/points", {"idea": "Not selected"}).json()
+    err(_act(api, manual, other, "start_work"), 409, "point.invalid_transition")
+    err(_act(api, manual, other, "complete"), 409, "point.invalid_transition")
+
+
+# --- purge (plan §5.2: archived → deleted for good) ------------------------------------------------------
+
+
+def test_purge_needs_confirmation_and_an_archived_point(api: Any, manual: str, ow: Any, err: Any) -> None:
+    keep = api.post(f"/api/workspaces/{manual}/points", {"idea": "Keep me"}).json()
+    err(_act(api, manual, keep, "purge", confirm=True), 409, "point.invalid_transition")
+
+    gone = api.post(f"/api/workspaces/{manual}/points", {"idea": "Delete me"}).json()
+    folder = views_dir(ow.workspace, ow.points.get(gone["id"]))
+    assert folder.is_dir()
+    archived = _act(api, manual, gone, "archive", reason="dead end").json()
+    e = err(_act(api, manual, archived, "purge"), 422, "point.purge_not_confirmed")
+    assert e["details"]["point_id"] == gone["id"]
+    err(_act(api, manual, archived, "purge", confirm=True, revision=1), 409, "conflict")
+
+    purged = _act(api, manual, archived, "purge", confirm=True)
+    assert purged.status_code == 204 and purged.content == b""
+    err(api.get(f"/api/workspaces/{manual}/points/{gone['id']}"), 404, "point.not_found")
+    rows = api.get(f"/api/workspaces/{manual}/points", params={"archived": "true"}).json()["items"]
+    assert [r["id"] for r in rows] == [keep["id"]]
+    assert not folder.exists()
+    # the history stays in the event log
+    assert any(e.type == "point.purged" and e.subject == gone["id"] for e in ow.workspace.events.iter_events(0))
+
+
+# --- score review (plan §5.3: judges more than 1 point apart) ------------------------------------------
+
+
+def _disputed(ow: Any, dim: str = "C", title: str = "Disputed") -> str:
+    return ow.points.create_candidate(title=title, problem="p", hypothesis="h", scores={**GOOD, dim: _panel((5, 1, 3))}).id
+
+
+def test_review_a_disputed_score(api: Any, manual: str, ow: Any, err: Any) -> None:
+    pid = _disputed(ow)
+    point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert point["scores"]["C"]["needs_human_review"] is True and point["needs_human_review"] is True
+    url = f"/api/workspaces/{manual}/points/{pid}/scores/C/review"
+
+    err(api.post(url, {"revision": point["revision"], "note": ""}), 422, "validation_failed")
+    err(api.post(url, {"revision": point["revision"], "note": "   "}), 422, "validation_failed")
+    err(api.post(url, {"revision": point["revision"], "note": "x", "value": 6}), 422, "validation_failed")
+    err(api.post(url, {"revision": point["revision"] - 1, "note": "x"}), 409, "conflict")
+    err(api.post(f"/api/workspaces/{manual}/points/{pid}/scores/X/review", {"note": "x"}), 422, "validation_failed")
+
+    kept = api.post(url, {"revision": point["revision"], "note": "the metric is defined in the appendix"})
+    assert kept.status_code == 200, kept.text
+    score = kept.json()["scores"]["C"]
+    assert score["value"] == pytest.approx(3.0) and score["needs_human_review"] is False
+    assert score["human_review"]["note"] == "the metric is defined in the appendix"
+    assert score["human_review"]["previous_value"] == pytest.approx(3.0)
+    assert score["human_review"]["actor"]["kind"] == "user"
+    assert kept.json()["needs_human_review"] is False
+    assert [j["value"] for j in score["judges"]] == [5, 1, 3]  # the judges' record stays
+
+    e = err(api.post(url, {"note": "again"}), 409, "point.score_review_refused")
+    assert e["details"]["reason"] == "not_flagged"
+
+    other = _disputed(ow, "S", "Other")
+    set_value = api.post(f"/api/workspaces/{manual}/points/{other}/scores/S/review", {"value": 4.5, "note": "strong pull"})
+    assert set_value.json()["scores"]["S"]["value"] == 4.5
+    assert set_value.json()["scores"]["S"]["human_review"]["previous_value"] == pytest.approx(3.0)
+
+
+def test_score_review_refusals(api: Any, manual: str, ow: Any, err: Any) -> None:
+    plain = ow.points.create_candidate(title="Plain", problem="p", hypothesis="h", scores=GOOD).id
+    e = err(api.post(f"/api/workspaces/{manual}/points/{plain}/scores/E/review", {"note": "x"}), 409, "point.score_review_refused")
+    assert e["details"]["reason"] == "not_scored"
+    legacy = _disputed(ow, "N", "Old rubric")
+    ow.points.record_scores(legacy, {"N": _panel((5, 1, 3))}, rubric_version="rubric-0")
+    e = err(api.post(f"/api/workspaces/{manual}/points/{legacy}/scores/N/review", {"note": "x"}), 409, "point.score_review_refused")
+    assert e["details"]["reason"] == "legacy_scores"
+    err(api.post(f"/api/workspaces/{manual}/points/P0999/scores/N/review", {"note": "x"}), 404, "point.not_found")
+
+
+# --- a point paused by its own budget (plan §5.2 flag paused, §5.6) -----------------------------------
+
+
+def test_point_paused_by_its_budget_resumes_after_a_raise(api: Any, manual: str, ow: Any, err: Any) -> None:
+    pid = api.post(f"/api/workspaces/{manual}/points", {"idea": "Costly"}).json()["id"]
+    ow.points.transition(pid, "request_verify")
+    ow.budget.set_limit("point", pid, 0.0, actor=Actor.user())
+    ow.points.set_flag(pid, "paused", True, "budget", actor=Actor.system("budget"))
+    point = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert point["flags"]["paused"] is True and point["flags"]["paused_reason"] == "budget"
+
+    e = err(_act(api, manual, point, "resume"), 409, "budget.point_exhausted")
+    assert e["details"]["point_id"] == pid and e["details"]["limit"] == 0.0 and e["details"]["currency"]
+
+    raised = api.post(f"/api/workspaces/{manual}/budget/raise", {"amount": 5, "scope": "point", "scope_id": pid})
+    assert raised.status_code == 200, raised.text
+    assert raised.json()["resumed_points"] == [pid]
+    after = api.get(f"/api/workspaces/{manual}/points/{pid}").json()
+    assert after["flags"]["paused"] is False and after["flags"]["paused_reason"] is None
+    assert after["status"] == "queued"  # still waiting: the next verification takes it
+
+
+def test_a_raise_does_not_resume_a_point_the_user_paused(api: Any, manual: str, ow: Any) -> None:
+    point = api.post(f"/api/workspaces/{manual}/points", {"idea": "Paused by me"}).json()
+    paused = _act(api, manual, point, "pause", reason="later").json()
+    assert paused["flags"]["paused_reason"] == "later"
+    ow.budget.set_limit("point", point["id"], 1.0, actor=Actor.user())
+    raised = api.post(f"/api/workspaces/{manual}/budget/raise", {"amount": 5, "scope": "point", "scope_id": point["id"]})
+    assert raised.json()["resumed_points"] == []
+    assert api.get(f"/api/workspaces/{manual}/points/{point['id']}").json()["flags"]["paused"] is True
+    resumed = _act(api, manual, paused, "resume")  # user pauses are lifted by the user at any time
+    assert resumed.status_code == 200 and resumed.json()["flags"]["paused"] is False
+
+
+# --- stale after a change of orange.toml (plan §5.1, §5.2) -------------------------------------------
+
+
+def _stale(api: Any, ws: str, pid: str) -> list[str]:
+    flags = api.get(f"/api/workspaces/{ws}/points/{pid}").json()["flags"]
+    return list(flags["stale_reasons"]) if flags["stale"] else []
+
+
+def _arrange(api: Any, ws: str, ow: Any) -> dict[str, str]:
+    verified = _verified(ow)
+    candidate = ow.points.create_candidate(title="Candidate", problem="p", hypothesis="h", scores=GOOD).id
+    unverified = api.post(f"/api/workspaces/{ws}/points", {"idea": "Not verified"}).json()["id"]
+    archived = _verified(ow, "Archived")
+    ow.points.archive(archived, "dead end", actor=Actor.user())
+    return {"verified": verified, "candidate": candidate, "unverified": unverified, "archived": archived}
+
+
+def test_config_patch_flags_dependent_points_stale(api: Any, manual: str, ow: Any) -> None:
+    ids = _arrange(api, manual, ow)
+    targets = {"venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]}}
+    assert api.patch(f"/api/workspaces/{manual}/config", targets).status_code == 200
+    assert _stale(api, manual, ids["verified"]) == ["targets_changed"]
+    for key in ("candidate", "unverified", "archived"):
+        assert _stale(api, manual, ids[key]) == [], key
+
+    flagged = sum(1 for e in ow.workspace.events.iter_events(0) if e.type == "point.flagged")
+    # same targets, another priority: verdicts stay valid
+    reprio = {"venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "secondary"}]}}
+    assert api.patch(f"/api/workspaces/{manual}/config", reprio).status_code == 200
+    # a setting that does not invalidate a verification
+    assert api.patch(f"/api/workspaces/{manual}/config", {"explore": {"top_k": 7}}).status_code == 200
+    assert sum(1 for e in ow.workspace.events.iter_events(0) if e.type == "point.flagged") == flagged
+
+    assert api.patch(f"/api/workspaces/{manual}/config", {"mve": {"gpu_hours": 4}}).status_code == 200
+    assert _stale(api, manual, ids["verified"]) == ["targets_changed", "config_changed"]
+    # a second change of the same kind does not repeat the reason
+    assert api.patch(f"/api/workspaces/{manual}/config", {"venues": {"save_threshold": "meets"}}).status_code == 200
+    assert _stale(api, manual, ids["verified"]) == ["targets_changed", "config_changed"]
+
+
+def test_target_change_rewrites_the_venue_views(api: Any, manual: str, ow: Any) -> None:
+    pid = _verified(ow)
+    venue_md = views_dir(ow.workspace, ow.points.get(pid)) / "venue-fit.md"
+    assert "ccf-a-ai-ml-conf" not in venue_md.read_text(encoding="utf-8")
+    targets = {"venues": {"targets": [{"id": "tier/ccf-a-ai-ml-conf", "priority": "primary"}]}}
+    assert api.patch(f"/api/workspaces/{manual}/config", targets).status_code == 200
+    assert "tier/ccf-a-ai-ml-conf" in venue_md.read_text(encoding="utf-8")
+
+
+def test_reload_reports_the_points_it_flagged(api: Any, manual: str, ow: Any) -> None:
+    ids = _arrange(api, manual, ow)
+    toml = ow.workspace.root / "orange.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace("gpu_hours = 1.0", "gpu_hours = 3.0"), encoding="utf-8")
+    reloaded = api.post(f"/api/workspaces/{manual}/config/reload")
+    assert reloaded.status_code == 200, reloaded.text
+    body = reloaded.json()
+    assert body["changed"] == ["mve.gpu_hours"] and body["stale_points"] == [ids["verified"]]
+    assert body["config"]["mve"]["gpu_hours"] == 3.0
+    assert _stale(api, manual, ids["verified"]) == ["config_changed"]
+
+
+def test_hand_edits_are_picked_up_without_a_reload(
+    api: Any, manual: str, ow: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    ids = _arrange(api, manual, ow)
+    toml = ow.workspace.root / "orange.toml"
+    good = toml.read_text(encoding="utf-8")
+    toml.write_text(good.replace("gpu_hours = 1.0", "gpu_hours = 2.0"), encoding="utf-8")
+    # any request of the workspace takes the edit in
+    assert api.get(f"/api/workspaces/{manual}/config").json()["mve"]["gpu_hours"] == 2.0
+    assert _stale(api, manual, ids["verified"]) == ["config_changed"]
+    taken = [e for e in ow.workspace.events.iter_events(0) if e.type == "config.changed" and e.data.get("source") == "file"]
+    assert len(taken) == 1 and taken[0].actor.kind == "system"
+    # the same version of the file is not taken in twice
+    events = len(list(ow.workspace.events.iter_events(0)))
+    api.get(f"/api/workspaces/{manual}/config")
+    api.get(f"/api/workspaces/{manual}/points")
+    assert len(list(ow.workspace.events.iter_events(0))) == events
+
+    # a broken file never breaks a request: the last valid settings stay, the problem is logged once
+    toml.write_text(good.replace("[mve]", "[mve\n"), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="orange_server.workspaces"):
+        first = api.get(f"/api/workspaces/{manual}/config")
+        second = api.get(f"/api/workspaces/{manual}/points")
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["mve"]["gpu_hours"] == 2.0
+    warnings = [r for r in caplog.records if "cannot be taken in" in r.getMessage()]
+    assert len(warnings) == 1
+
+    # fixed again: taken in on the next request
+    toml.write_text(good.replace("gpu_hours = 1.0", "gpu_hours = 5.0"), encoding="utf-8")
+    assert api.get(f"/api/workspaces/{manual}/config").json()["mve"]["gpu_hours"] == 5.0

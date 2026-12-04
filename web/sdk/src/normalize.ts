@@ -22,6 +22,7 @@ import {
   type ResearchPoint,
   type Resources,
   type Rigor,
+  type ScoreReview,
   type VenueFit,
   type VenueLevel,
   type EvidenceType,
@@ -75,6 +76,7 @@ export function normalizeFlags(raw: Raw): PointFlags {
     stale: bool(f.stale),
     open_blocking_questions: blocking,
     stale_reasons: strings(f.stale_reasons),
+    paused_reason: strOrNull(f.paused_reason),
   };
 }
 
@@ -185,9 +187,28 @@ function normalizeScores(v: unknown): Partial<Record<(typeof SCORE_DIMENSIONS)[n
       })),
       disagreement: num(s.disagreement),
       needs_human_review: bool(s.needs_human_review),
+      human_review: normalizeScoreReview(s.human_review),
     };
   }
   return out;
+}
+
+function normalizeScoreReview(v: unknown): ScoreReview | null {
+  if (!isObj(v)) return null;
+  const value = num(v.value);
+  if (value === null) return null;
+  return {
+    value,
+    previous_value: num(v.previous_value) ?? value,
+    note: str(v.note),
+    actor: normalizeActor(v.actor),
+    ts: str(v.ts),
+  };
+}
+
+function composites(v: unknown): Record<string, number | null> {
+  if (!isObj(v)) return {};
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, num(x)]));
 }
 
 function normalizeRigor(v: unknown): Partial<Rigor> {
@@ -282,7 +303,9 @@ export function normalizePoint(input: unknown): ResearchPoint {
     created_at: strOrNull(raw.created_at),
     updated_at: strOrNull(raw.updated_at),
     revision: num(raw.revision) ?? 0,
+    literature_checked_at: strOrNull(raw.literature_checked_at),
     composite: num(raw.composite) ?? num(raw.primary_score),
+    composites: composites(raw.composites),
     primary_target: strOrNull(raw.primary_target) ?? strOrNull(raw.primary_venue),
     legacy_scores: bool(raw.legacy_scores) || bool(raw.rubric_outdated),
   };

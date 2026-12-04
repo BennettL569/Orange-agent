@@ -41,6 +41,8 @@ from orange_core.explore.contracts import (
     AnalyzeResult,
     ExploreParams,
     ExploreResult,
+    RescoreParams,
+    RescoreResult,
     ScanParams,
     ScanResult,
     VerifyParams,
@@ -49,6 +51,7 @@ from orange_core.explore.contracts import (
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
 from orange_core.explore.report import finding_text, render_explore_report, report_relpath
+from orange_core.explore.rescore import RESCORE_STAGE, rescore_plan
 from orange_core.explore.schemas import (
     MAX_CARDS_PER_EXPLORER,
     CompletedCard,
@@ -78,7 +81,9 @@ from orange_core.literature.rerank import query_vocabulary
 from orange_core.points import Action, InvalidTransition, PointStatus
 from orange_core.points.scoring import (
     ANCHORS,
+    RUBRIC_VERSION,
     classify_verification,
+    is_legacy,
     passes_ranking_gates,
     pre_gate_failures,
 )
@@ -112,8 +117,11 @@ __all__ = [
     "idea_fields",
     "idea_vocabulary",
     "n_anchors",
+    "new_works",
     "novelty_lookup",
+    "point_budget_exhausted",
     "report_stopped_job",
+    "rescore_pipeline",
     "sanitize_screen",
     "scan_pipeline",
     "scrub_keys",
@@ -122,6 +130,7 @@ __all__ = [
     "verify_literature",
     "verify_pipeline",
     "verify_queries",
+    "watch_candidates",
     "work_summary",
     "works_text",
 ]
@@ -145,6 +154,8 @@ PROGRESS_PHASES: tuple[str, ...] = (
     "selecting",
     "verifying",
     "assessing",
+    "rescoring",
+    "watching",
     "round_completed",
     "reporting",
     "blocked",
@@ -164,6 +175,8 @@ ACTIVITY_KEYS: tuple[str, ...] = (
     "reasoning",
     "assessing",
     "reporting",
+    "rescoring",
+    "watching",
 )
 #: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
 DEDUPE_THRESHOLD = 85.0
@@ -867,6 +880,8 @@ def _explore_settings(
         "idle_rounds_stop": int(cfg.explore.idle_rounds_stop),
         "exploration_c": float(cfg.explore.exploration_c),
         "verify_mode": cfg.points.verify_mode,
+        "watch_points": int(cfg.explore.literature_watch_points),
+        "watch_days": int(cfg.explore.literature_watch_days),
         "start_round": int(start.get("rounds_completed") or 0) + 1,
         "idle_rounds": int(progress.get("idle_rounds") or 0),
         "points_added": int(progress.get("points_added") or 0),
@@ -1191,7 +1206,8 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
         "models": list(p.provenance.models),
         "closest": [w.model_dump(mode="json") for w in p.closest_work],
         "scores": {d.value: sc.model_dump(mode="json") for d, sc in p.scores.items()},
-        "has_pre_scores": all(Dimension(d) in p.scores for d in _DIMS),
+        # scores of an older rubric are not reused: the verification judges the card again (plan §5.20)
+        "has_pre_scores": not is_legacy(p) and all(Dimension(d) in p.scores for d in _DIMS),
         "user_inputs": p.user_inputs.model_dump(mode="json") if p.user_inputs else None,
         "ethics_block": p.ethics_block,
     }
@@ -1991,8 +2007,53 @@ async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str) ->
     return "ok"
 
 
+def point_budget_exhausted(exc: BaseException, pid: str) -> bool:
+    """``exc`` is a :class:`BudgetExceeded` of the point scope of ``pid`` (``[budget] per_point_verify``
+    or a raised point budget): only that point stops (plan §5.2 flag ``paused``, §5.6 "only the related
+    part stops"); a job or project budget still pauses the whole job."""
+    if not isinstance(exc, BudgetExceeded):
+        return False
+    details = exc.details or {}
+    return details.get("scope") == "point" and details.get("id") == pid
+
+
+def _pause_for_budget(s: ExploreServices, pid: str, idem: str) -> dict[str, Any]:
+    """Flag a point ``paused`` (reason ``budget``) after its point budget ran out; it stays queued and is
+    verified again once its budget is raised (``orange budget raise <amount> --point <id>``)."""
+    if not s.points.exists(pid):
+        return {"paused": False}
+    p = s.points.set_flag(pid, "paused", True, "budget", actor=Actor.system("budget"), idem=idem)
+    return {"paused": p.flags.paused, "status": p.status.value}
+
+
+async def _stop_point_for_budget(run: _Run, pid: str, tag: str, exc: BudgetExceeded, title: str) -> str:
+    """The point's own budget ran out: flag it paused, record a finding; returns ``paused_budget``."""
+    await run.step(f"{tag}:budget_pause", _pause_for_budget, run.s, pid, run.idem(tag, "budget_pause"))
+    details = exc.details or {}
+    await run.findings(
+        f"{tag}:budget:findings",
+        run.round or None,
+        [
+            _finding(
+                "point_budget",
+                point_id=pid,
+                pid=pid,
+                title=title,
+                spent=details.get("spent"),
+                limit=details.get("limit"),
+                currency=details.get("currency"),
+            )
+        ],
+    )
+    return "paused_budget"
+
+
 async def _verify_point(run: _Run, pid: str, tag: str) -> str:
-    """Quick verification of one queued point (EXPLORE-PIPELINE §3); returns the outcome."""
+    """Quick verification of one queued point (EXPLORE-PIPELINE §3); returns the outcome.
+
+    The point's own budget running out (:func:`point_budget_exhausted`) stops only this point: it goes
+    back to the queue flagged ``paused`` (reason ``budget``), the outcome is ``paused_budget`` and the
+    job continues with the next point. A job or project budget pauses the job as before."""
     s = run.s
     st = run.acc.settings
     snap = await run.step(f"{tag}:load", _load_point, s, pid)
@@ -2006,7 +2067,12 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
     ):
         return "skipped"
     if not snap["hypothesis"].strip() or not snap["method"].strip():
-        completed = await _complete_card(run, pid, snap, tag)
+        try:
+            completed = await _complete_card(run, pid, snap, tag)
+        except BudgetExceeded as exc:
+            if not point_budget_exhausted(exc, pid):
+                raise
+            return await _stop_point_for_budget(run, pid, tag, exc, snap["title"])
         if completed != "ok":
             return completed
         snap = await run.step(f"{tag}:reload", _load_point, s, pid)
@@ -2017,9 +2083,13 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
         return await _verify_body(run, pid, snap, st, tag)
     except Exception as exc:
         # never leave the point ``verifying``: it goes back to the queue (budget: retried after the
-        # resume; any other error counts towards MAX_VERIFY_FAILURES), then the error propagates
+        # resume; any other error counts towards MAX_VERIFY_FAILURES), then the error propagates -
+        # except when the point's own budget ran out: then only this point stops
         reason = "budget" if isinstance(exc, BudgetExceeded) else "verification_error"
         await run.step(f"{tag}:abort", _abort_verification, s, pid, reason, run.idem(tag, "abort"))
+        if point_budget_exhausted(exc, pid):
+            assert isinstance(exc, BudgetExceeded)
+            return await _stop_point_for_budget(run, pid, tag, exc, snap["title"])
         raise
 
 
@@ -2701,6 +2771,7 @@ async def _explore_body(run: _Run, params: ExploreParams) -> ExploreResult:
     # the time window starts once the direction is settled: time spent waiting for the user's scope /
     # clarification answers is not exploration time
     window_start = await run.ctx.now()
+    await _literature_watch(run, window_start)
     deadline = window_start + timedelta(hours=st["hours"])
 
     rnd = st["start_round"]
@@ -2845,6 +2916,348 @@ def _request_verification(s: ExploreServices, pid: str, idem: str) -> dict[str, 
     except InvalidTransition as exc:
         return {"error": f"skipped:{exc.status}"}
     return {"status": p.status.value}
+
+
+# ============================================================================================
+# re-score (plan §5.20)
+# ============================================================================================
+
+
+def _rescore_settings(s: ExploreServices, params: RescoreParams, job_id: str) -> dict[str, Any]:
+    cfg = s.workspace.config
+    if params.budget is not None:
+        status = s.budget.status("job", job_id)
+        if status.limit_source != "set":
+            s.budget.set_limit(
+                "job", job_id, float(params.budget), cfg.budget.currency, actor=Actor.user(), idem=f"{job_id}:budget"
+            )
+    return {**common_settings(s, None), "budget": params.budget}
+
+
+def _rescore_check(s: ExploreServices, pid: str) -> str | None:
+    """Why ``pid`` is not re-scored now (``None``: it is). Checked when the job reaches the point: it
+    may have been verified, archived or re-scored since the job was started."""
+    point = s.points.get(pid) if s.points.exists(pid) else None
+    return rescore_plan([point] if point is not None else [], [pid]).skipped.get(pid)
+
+
+def _record_rescore(s: ExploreServices, pid: str, scores: dict[str, Any], idem: str) -> dict[str, Any]:
+    """Record the new scores under the current rubric. The evidence-strength score (E) and the rigor
+    checklist come from experiments, not from the panel: they are carried over unchanged."""
+    p = s.points.get(pid)
+    carried = dict(scores)
+    if Dimension.E in p.scores and "E" not in carried:
+        carried["E"] = p.scores[Dimension.E].model_dump(mode="json")
+    s.points.record_scores(pid, carried, RUBRIC_VERSION, actor=Actor.agent("judge"), idem=idem)
+    return {"rubric_version": RUBRIC_VERSION}
+
+
+async def _rescore_point(run: _Run, pid: str, tag: str) -> str:
+    """Judge one point again under the current rubric: literature lookup, novelty screen, judge panel
+    (EXPLORE-PIPELINE §3 steps 1-3, nothing else: no reasoning verification, no venue assessment, the
+    status stays). Returns ``rescored`` / ``skipped:<reason>`` / ``error``."""
+    s = run.s
+    st = run.acc.settings
+    reason = await run.step(f"{tag}:check", _rescore_check, s, pid)
+    if reason:
+        return f"skipped:{reason}"
+    snap = await run.step(f"{tag}:load", _load_point, s, pid)
+    if snap is None:
+        return "skipped:not_found"
+    lit = await run.step(
+        f"{tag}:lit",
+        _card_literature,
+        s,
+        verify_queries(snap),
+        VERIFY_WORKS,
+        _lookup_card(snap),
+        usage=_literature_usage(run, f"{tag}:lit", RESCORE_STAGE, pid),
+    )
+    works = lit["works"]
+    allowed = {w["key"] for w in works}
+    critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, snap["models"]))
+    card = card_text(snap)
+    screen_res = await run.llm(
+        f"{tag}:screen",
+        run.spec(
+            f"{tag}:screen",
+            "novelty_critic",
+            "novelty_critic.screen",
+            {"card": card, "works": works_text(works), "n_anchors": n_anchors()},
+            NoveltyScreen,
+            RESCORE_STAGE,
+            point_id=pid,
+            model_override=critic,
+        ),
+    )
+    if screen_res.get("error"):
+        return "error"
+    marker = t("explore.scrubbed_reference", run.locale)
+    screen, discarded = sanitize_screen(screen_res["output"], allowed, marker)
+    findings: list[dict[str, Any]] = []
+    if discarded:
+        findings.append(_finding("hallucinated_keys", point_id=pid, count=len(discarded), title=snap["title"]))
+    n_cap = 0 if screen["refuted_by"] else int(screen["n_score"])
+    novelty_text = (
+        f"n_score={screen['n_score']}; refuted_by={screen['refuted_by'] or 'none'}; {screen['rationale']}"
+    )
+    panel = st["panel"]
+    judge_specs = []
+    for j, member in enumerate(panel):
+        name = f"{tag}:judge:{j}"
+        judge_specs.append(
+            run.llm(
+                name,
+                run.spec(
+                    name,
+                    "judge",
+                    f"judge.score_v{j % 3 + 1}",
+                    {"card": card, "novelty": novelty_text, "works": works_text(works), "constraints": st["constraints"]},
+                    JudgeScores,
+                    RESCORE_STAGE,
+                    point_id=pid,
+                    model_override=member["model"],
+                ),
+            )
+        )
+    judged = await _gather(judge_specs)
+    judgements = [
+        {**r, "family": r.get("family") or member["family"], "model": r.get("model") or member["model"]}
+        for r, member in zip(judged, panel, strict=True)
+    ]
+    scrubbed: list[str] = []
+    built = _build_scores(judgements, n_cap=n_cap, allowed=allowed, marker=marker, scrubbed=scrubbed)
+    if scrubbed:
+        findings.append(_finding("hallucinated_keys", point_id=pid, count=len(scrubbed), title=snap["title"]))
+    if built is None:
+        findings.append(_finding("scoring_failed", point_id=pid, title=snap["title"]))
+        await run.findings(f"{tag}:findings", None, findings)
+        return "error"
+    await run.step(f"{tag}:record", _record_rescore, s, pid, built, run.idem(tag, "record"))
+    await run.findings(f"{tag}:findings", None, findings)
+    return "rescored"
+
+
+async def rescore_pipeline(ctx: JobContext, services: ExploreServices, params: RescoreParams) -> RescoreResult:
+    """Re-score points whose scores use an older rubric (plan §5.20; ``orange point rescore``). A point
+    whose own budget runs out is skipped (outcome ``budget``); a job or project budget pauses the job."""
+    run = _Run(ctx, services, params.job_id, "rescore")
+    s = services
+    outcomes: dict[str, str] = {}
+
+    def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> RescoreResult:
+        return RescoreResult(
+            job_id=params.job_id,
+            outcome=outcome,
+            reason=reason,
+            outcomes=dict(outcomes),
+            summary={"rescored": sum(1 for o in outcomes.values() if o == "rescored")},
+        )
+
+    async def body() -> RescoreResult:
+        start = await run.start()
+        if start.get("terminal"):
+            return make(start["terminal"], "already_finished")
+        st = dict(await run.step("rescore:settings", _rescore_settings, s, params, run.job_id))
+        run.acc.settings = st
+        st["panel"] = await run.step("rescore:panel", _panel, s)
+        run.max_rounds = 1
+        ids = list(dict.fromkeys(params.point_ids))
+        await run.progress("rescore", "rescoring", agents=[run.agent("judge", "rescoring", points=len(ids))])
+        for k, pid in enumerate(ids):
+            await run.control(f"s{k}:control")
+            tag = f"s{k}:{pid}"
+            try:
+                outcomes[pid] = await _rescore_point(run, pid, tag)
+            except BudgetExceeded as exc:
+                if not point_budget_exhausted(exc, pid):
+                    raise
+                outcomes[pid] = "budget"
+                details = exc.details or {}
+                await run.findings(
+                    f"{tag}:budget:findings",
+                    None,
+                    [
+                        _finding(
+                            "point_budget",
+                            point_id=pid,
+                            pid=pid,
+                            title=s.points.get(pid).title if s.points.exists(pid) else pid,
+                            spent=details.get("spent"),
+                            limit=details.get("limit"),
+                            currency=details.get("currency"),
+                        )
+                    ],
+                )
+        await run.progress("rescore", "done", verdict="done")
+        await run.set_state("rescore:completed", JobState.COMPLETED)
+        return make("done", None)
+
+    return await _guard(run, body, make)
+
+
+# ============================================================================================
+# literature watch (plan §5.2 stale reason ``new_literature``)
+# ============================================================================================
+
+#: Statuses whose points the literature watch re-checks: a verification conclusion is at stake.
+WATCH_STATUSES = (PointStatus.VERIFIED, PointStatus.SELECTED, PointStatus.IN_PROGRESS)
+#: N at or below this in a screen against the new works alone ⇒ the point collides with them.
+WATCH_COLLISION_N = 1
+
+
+def _watch_since(point: Any) -> datetime | None:
+    """Since when the literature of ``point`` is known: its last literature check, else the last time it
+    was verified, else its creation."""
+    if point.literature_checked_at is not None:
+        return point.literature_checked_at
+    verified = [h.ts for h in point.history if h.to is PointStatus.VERIFIED and getattr(h, "ts", None)]
+    return max(verified) if verified else point.created_at
+
+
+def watch_candidates(points: Iterable[Any], now: datetime, *, limit: int, days: int) -> list[dict[str, Any]]:
+    """Points the literature watch re-checks now (at most ``limit``, least recently checked first):
+    verified / selected / in progress, not archived, not already stale for new literature, and whose
+    literature is older than ``days`` days (:func:`_watch_since`: the last check, else the last
+    verification, else the creation; a point with no known time is due)."""
+    if limit <= 0:
+        return []
+    due: list[tuple[datetime, str, dict[str, Any]]] = []
+    for p in points:
+        if p.status not in WATCH_STATUSES or "new_literature" in p.flags.stale_reasons:
+            continue
+        since = _watch_since(p)
+        if since is not None and now - since < timedelta(days=days):
+            continue
+        known = {w.key for w in p.closest_work}
+        if p.refuted_by is not None:
+            known.add(p.refuted_by.key)
+        stamp = since or datetime.min.replace(tzinfo=now.tzinfo)
+        due.append((stamp, p.id, {"id": p.id, "since_year": since.year if since else None, "known": sorted(known)}))
+    due.sort(key=lambda d: (d[0], d[1]))
+    return [d[2] for d in due[:limit]]
+
+
+def _watch_pick(s: ExploreServices, now_iso: str, limit: int, days: int) -> list[dict[str, Any]]:
+    return watch_candidates(s.points.all(), datetime.fromisoformat(now_iso), limit=limit, days=days)
+
+
+def new_works(works: Sequence[dict[str, Any]], known: Iterable[str], since_year: int | None) -> list[dict[str, Any]]:
+    """Works of a lookup that are new for a point: not among the works it was judged against, and
+    published in or after the year its literature was last known (works without a year are kept out:
+    an undated work cannot be shown to be new)."""
+    seen = set(known)
+    out = []
+    for w in works:
+        year = w.get("year")
+        if w["key"] in seen or not isinstance(year, int):
+            continue
+        if since_year is not None and year < since_year:
+            continue
+        out.append(w)
+    return out
+
+
+def _record_watch(s: ExploreServices, pid: str, payload: dict[str, Any], idem: str) -> dict[str, Any]:
+    if not s.points.exists(pid):
+        return {"recorded": False}
+    p = s.points.record_literature_check(
+        pid,
+        new_keys=payload.get("new_keys") or (),
+        collided=bool(payload.get("collided")),
+        work=payload.get("key"),  # the event carries the work key; its title is only in the finding
+        idem=idem,
+    )
+    return {"recorded": True, "stale": p.flags.stale}
+
+
+async def _watch_point(run: _Run, item: dict[str, Any], tag: str) -> str:
+    """Re-check one point against the literature published since it was judged; returns ``clear`` /
+    ``collided`` / ``error``."""
+    s = run.s
+    pid = item["id"]
+    snap = await run.step(f"{tag}:load", _load_point, s, pid)
+    if snap is None:
+        return "error"
+    lit = await run.step(
+        f"{tag}:lit",
+        _card_literature,
+        s,
+        verify_queries(snap),
+        VERIFY_WORKS,
+        _lookup_card(snap),
+        usage=_literature_usage(run, f"{tag}:lit", "literature_watch", pid),
+    )
+    if (lit.get("errors") or {}).get("*"):
+        return "error"  # no answer from the literature services: checked next time
+    fresh = new_works(lit["works"], item.get("known") or [], item.get("since_year"))
+    payload: dict[str, Any] = {"new_keys": [w["key"] for w in fresh], "collided": False}
+    if fresh:
+        critic = await run.step(f"{tag}:critic", _pick_critic, s, _families(s, snap["models"]))
+        screen_res = await run.llm(
+            f"{tag}:screen",
+            run.spec(
+                f"{tag}:screen",
+                "novelty_critic",
+                "novelty_critic.screen",
+                {"card": card_text(snap), "works": works_text(fresh), "n_anchors": n_anchors()},
+                NoveltyScreen,
+                "literature_watch",
+                point_id=pid,
+                model_override=critic,
+            ),
+        )
+        if screen_res.get("error"):
+            return "error"
+        allowed = {w["key"] for w in fresh}
+        screen, _ = sanitize_screen(screen_res["output"], allowed, t("explore.scrubbed_reference", run.locale))
+        refuted = screen["refuted_by"] if screen["refuted_by"] in allowed else None
+        if refuted or int(screen["n_score"]) <= WATCH_COLLISION_N:
+            by_key = {w["key"]: w for w in fresh}
+            closest = refuted or next((c["key"] for c in screen["closest"] if c["key"] in allowed), fresh[0]["key"])
+            payload.update({"collided": True, "work": by_key[closest]["title"], "key": closest})
+    await run.step(f"{tag}:record", _record_watch, s, pid, payload, run.idem(tag, "record"))
+    if payload["collided"]:
+        await run.findings(
+            f"{tag}:findings",
+            None,
+            [
+                _finding(
+                    "literature_collision",
+                    point_id=pid,
+                    pid=pid,
+                    title=snap["title"],
+                    work=payload["work"],
+                    key=payload["key"],
+                )
+            ],
+        )
+        return "collided"
+    return "clear"
+
+
+async def _literature_watch(run: _Run, now: datetime) -> None:
+    """Before the first round of an exploration: re-check a few verified / selected / in-progress points
+    against newly published literature (``[explore] literature_watch_points`` points not checked in the
+    last ``literature_watch_days`` days). A collision flags the point ``stale`` (reason
+    ``new_literature``): its verification conclusion is no longer trusted until it is verified again.
+    A point's own budget running out skips it, and so does a literature or model failure (the point is
+    looked at again next time); a job or project budget pauses the job as everywhere."""
+    st = run.acc.settings
+    limit = int(st.get("watch_points") or 0)
+    if limit <= 0 or st.get("start_round", 1) != 1:
+        return  # runs recorded before the watch existed replay without it; a resumed run already did it
+    picks = await run.step("watch:pick", _watch_pick, run.s, now.isoformat(), limit, int(st.get("watch_days") or 30))
+    if not picks:
+        return
+    await run.progress("watch", "watching", agents=[run.agent("novelty_critic", "watching", points=len(picks))])
+    for k, item in enumerate(picks):
+        tag = f"watch:{k}:{item['id']}"
+        try:
+            await _watch_point(run, item, tag)
+        except BudgetExceeded as exc:
+            if not point_budget_exhausted(exc, item["id"]):
+                raise
 
 
 async def scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult:

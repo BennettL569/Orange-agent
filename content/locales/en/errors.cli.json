@@ -40,5 +40,8 @@
   "errors.cli.budget.invalid_since": "“{value}” is not a date. Use YYYY-MM-DD, for example 2026-11-01.",
   "errors.cli.paper.write.no_job": "Paper {id} has no writing job yet. Start one with orange paper write {id}.",
   "errors.cli.paper.outline.one_action": "Give either --confirm or --revise, not both.",
-  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change."
+  "errors.cli.paper.outline.note_required": "--revise needs a note that says what to change.",
+  "errors.cli.budget.job_or_point": "Give --job or --point, not both.",
+  "errors.cli.point.nothing_to_rescore": "There is no research point to re-score: only scored points whose scores use an older rubric, and that are neither archived nor being verified, can be re-scored.",
+  "errors.cli.point.review_note_required": "Write a note with --note: it says why you settled on this score."
 }

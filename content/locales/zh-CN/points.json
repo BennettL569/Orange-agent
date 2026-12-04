@@ -269,5 +269,15 @@
   "points.transition_reason.selected": "被探索选中进入验证（本轮最佳候选之一）",
   "points.transition_reason.verify_job": "已请求验证",
   "points.transition_reason.budget": "预算用完；继续运行后再验证",
-  "points.transition_reason.verification_error": "验证出错，会重试"
+  "points.transition_reason.verification_error": "验证出错，会重试",
+  "points.view.col.composite": "综合分（0–100）",
+  "points.view.not_assessed": "未评估",
+  "points.view.reviewed_by_you": "已由你复核",
+  "points.view.human_review_line": "你于 {date} 复核：{previous} → {value}。{note}",
+  "points.pause_reason.budget": "这个研究点的预算已用完",
+  "points.score_review_error.not_scored": "这个维度还没有评分。",
+  "points.score_review_error.legacy_scores": "这些分数用的是旧版评分规则，请先按新规则重新评分。",
+  "points.score_review_error.not_flagged": "评审对这个分数意见一致；只有标记为“需要人工复核”的分数才需要复核。",
+  "points.transition_reason.verify_mode_auto_started": "已自动开始验证（verify_mode = auto）",
+  "points.literature_watch.collided": "新发表的论文可能和这个研究点撞车：{work}"
 }

@@ -1,26 +1,42 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import type { PointAction, PointActionRequest, PointRow, WorkspaceId } from '@orange/sdk';
+import type { ExploreDepth, PointAction, PointActionRequest, PointRow, PointStage, WorkspaceId } from '@orange/sdk';
 import { useDirection, usePointAction, useVenues } from '../api/hooks';
 import { qk } from '../api/keys';
 import { useT } from '../i18n/useT';
-import { allowedActions, blockedReason } from '../lib/points';
+import { allowedActions, blockedReason, isBackwardStage, WORK_STAGES } from '../lib/points';
 import { useToast } from './Toasts';
 import { Dialog, isStaleConflict, Loading, TONE_CLASSES, useErrorText } from './ui';
 import { useVenueName } from './venueNames';
 
 type ActionPoint = Pick<PointRow, 'id' | 'title' | 'revision' | 'status' | 'pinned' | 'flags'> & {
   primary_target?: string | null;
+  stage?: PointStage | null;
 };
+
+/** Actions that open a dialog first instead of running at once. */
+const DIALOG_ACTIONS: ReadonlySet<PointAction> = new Set(['select', 'advance_stage', 'purge']);
 
 /**
  * Point action buttons → `POST /workspaces/{ws}/points/{pid}/{action}` with the point's `revision`.
  * - a stale revision (409 `conflict`) says "changed elsewhere" and offers a refresh;
  * - any other refusal (409 `point.invalid_transition` …) shows the real reason;
- * - `select` first asks the user to confirm the direction and pick the primary target (plan §5.2).
+ * - `select` first asks the user to confirm the direction and pick the primary target (plan §5.2);
+ * - `advance_stage` asks for the stage (going back needs a reason), `purge` for the point id.
  */
-export function PointActions({ ws, point, size = 'sm' }: { ws: WorkspaceId; point: ActionPoint; size?: 'sm' | 'md' }) {
+export function PointActions({
+  ws,
+  point,
+  size = 'sm',
+  onPurged,
+}: {
+  ws: WorkspaceId;
+  point: ActionPoint;
+  size?: 'sm' | 'md';
+  /** Called after a purge (the point no longer exists: a detail page navigates away). */
+  onPurged?: () => void;
+}) {
   const { t, label } = useT();
   const qc = useQueryClient();
   const toast = useToast();
@@ -29,26 +45,27 @@ export function PointActions({ ws, point, size = 'sm' }: { ws: WorkspaceId; poin
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState<PointAction | null>(null);
-  const [selecting, setSelecting] = useState(false);
+  const [dialog, setDialog] = useState<PointAction | null>(null);
 
   const refresh = () => {
     setConflict(false);
     void qc.invalidateQueries({ queryKey: qk.points(ws) });
   };
 
-  const run = (action: PointAction, extra?: Omit<PointActionRequest, 'revision'>) => {
+  const run = (action: PointAction, extra?: Omit<PointActionRequest, 'revision'>, depth?: ExploreDepth) => {
     setConflict(false);
     setFailure(null);
     setPending(action);
     mutation.mutate(
-      { point, action, extra },
+      { point, action, extra, ...(depth ? { depth } : {}) },
       {
         onSuccess: () => {
-          setSelecting(false);
+          setDialog(null);
           toast.push({ kind: 'success', message: t(`web.points.action_done.${action}`, { id: point.id }) });
+          if (action === 'purge') onPurged?.();
         },
         onError: (err) => {
-          setSelecting(false);
+          setDialog(null);
           if (isStaleConflict(err)) setConflict(true);
           else setFailure(errorText(err));
         },
@@ -63,19 +80,29 @@ export function PointActions({ ws, point, size = 'sm' }: { ws: WorkspaceId; poin
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('web.points.actions_for', { id: point.id })}>
-        {actions.map((action) => (
-          <button
-            key={action}
-            type="button"
-            className={`${btn} ${action === 'verify' || action === 'select' ? 'btn-primary' : ''} ${action === 'archive' ? 'btn-danger' : ''}`}
-            disabled={mutation.isPending}
-            aria-busy={pending === action}
-            aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
-            onClick={() => (action === 'select' ? setSelecting(true) : run(action))}
-          >
-            {t(`web.points.action.${action}`)}
-          </button>
-        ))}
+        {actions.map((action) => {
+          const button = (
+            <button
+              key={action}
+              type="button"
+              className={`${btn} ${action === 'verify' || action === 'select' || action === 'start_work' ? 'btn-primary' : ''} ${action === 'archive' || action === 'purge' ? 'btn-danger' : ''}`}
+              disabled={mutation.isPending}
+              aria-busy={pending === action}
+              aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
+              onClick={() => (DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
+            >
+              {t(`web.points.action.${action}`)}
+            </button>
+          );
+          if (action !== 'verify') return button;
+          // one click verifies at the project's default depth; ▾ picks another depth (plan §5.2)
+          return (
+            <span key={action} className="inline-flex items-stretch gap-0.5">
+              {button}
+              <VerifyDepthMenu pointId={point.id} size={size} disabled={mutation.isPending} onPick={(depth) => run('verify', undefined, depth)} />
+            </span>
+          );
+        })}
       </div>
       {blocked && size === 'md' && (
         <p className="muted text-xs" data-testid="action-blocked">
@@ -98,14 +125,25 @@ export function PointActions({ ws, point, size = 'sm' }: { ws: WorkspaceId; poin
           </button>
         </div>
       )}
-      {selecting && (
+      {dialog === 'select' && (
         <SelectPointDialog
           ws={ws}
           point={point}
           busy={mutation.isPending}
-          onClose={() => setSelecting(false)}
+          onClose={() => setDialog(null)}
           onConfirm={(primaryVenue) => run('select', { direction_confirmed: true, primary_venue: primaryVenue })}
         />
+      )}
+      {dialog === 'advance_stage' && (
+        <StageDialog
+          point={point}
+          busy={mutation.isPending}
+          onClose={() => setDialog(null)}
+          onConfirm={(stage, reason) => run('advance_stage', reason ? { stage, reason } : { stage })}
+        />
+      )}
+      {dialog === 'purge' && (
+        <PurgeDialog point={point} busy={mutation.isPending} onClose={() => setDialog(null)} onConfirm={() => run('purge', { confirm: true })} />
       )}
     </div>
   );
@@ -203,5 +241,214 @@ export function SelectPointDialog({
         </fieldset>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * in_progress → another work stage (plan §5.2: planning → experimenting → analyzing → writing →
+ * reviewing; stages may be skipped). Going back to an earlier stage needs a reason (core guard
+ * `stage_backward_needs_reason`).
+ */
+export function StageDialog({
+  point,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  point: ActionPoint;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (stage: PointStage, reason: string) => void;
+}) {
+  const { t, label } = useT();
+  const current = point.stage ?? null;
+  const next = WORK_STAGES.find((s) => current && WORK_STAGES.indexOf(s) > WORK_STAGES.indexOf(current as (typeof WORK_STAGES)[number]));
+  const [stage, setStage] = useState<PointStage>(next ?? WORK_STAGES[0]);
+  const [reason, setReason] = useState('');
+  const backward = isBackwardStage(current, stage);
+  const unchanged = stage === current;
+  const reasonId = useId();
+  const formId = `stage-${point.id}`;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (unchanged || (backward && !reason.trim())) return;
+    onConfirm(stage, reason.trim());
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.points.stage.title', { id: point.id })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form={formId} className="btn btn-primary" disabled={busy || unchanged || (backward && !reason.trim())}>
+            {t('web.points.stage.submit')}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-3 text-sm">
+        <p className="muted">{current ? t('web.points.stage.current', { stage: label(`points.stage.${current}`) }) : t('web.points.stage.none')}</p>
+        <fieldset className="grid gap-1.5">
+          <legend className="label">{t('web.points.stage.choose')}</legend>
+          {WORK_STAGES.map((s) => (
+            <label key={s} className="flex items-center gap-2">
+              <input type="radio" name={`stage-${point.id}`} checked={stage === s} onChange={() => setStage(s)} disabled={s === current} />
+              <span>{label(`points.stage.${s}`)}</span>
+              {s === current && <span className="muted text-xs">({t('web.points.stage.is_current')})</span>}
+            </label>
+          ))}
+        </fieldset>
+        <div>
+          <label htmlFor={reasonId} className="label">
+            {backward ? t('web.points.stage.reason_required') : t('web.points.stage.reason_optional')}
+          </label>
+          <textarea
+            id={reasonId}
+            className="input min-h-16 w-full"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            required={backward}
+            maxLength={2000}
+          />
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** archived → deleted for good (cannot be undone): the user types the point id to confirm. */
+export function PurgeDialog({ point, busy, onClose, onConfirm }: { point: ActionPoint; busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  const { t } = useT();
+  const [typed, setTyped] = useState('');
+  const inputId = useId();
+  const matches = typed.trim().toUpperCase() === point.id.toUpperCase();
+  const formId = `purge-${point.id}`;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (matches) onConfirm();
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t('web.points.purge.title', { id: point.id })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form={formId} className="btn btn-danger" disabled={!matches || busy}>
+            {t('web.points.purge.submit')}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="grid gap-3 text-sm">
+        <p className={`rounded-md border px-3 py-2 ${TONE_CLASSES.danger}`}>{t('web.points.purge.warning', { id: point.id, title: point.title })}</p>
+        <div>
+          <label htmlFor={inputId} className="label">
+            {t('web.points.purge.type_id', { id: point.id })}
+          </label>
+          <input id={inputId} className="input w-full font-mono" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+const DEPTHS: readonly ExploreDepth[] = ['quick', 'standard', 'deep'];
+
+/**
+ * The "▾" next to "Verify": verify at a chosen depth (quick / standard / deep, plan §5.2) instead of the
+ * project's default. A menu button (`aria-haspopup="menu"`); arrow keys move between the items, Escape
+ * or a click outside closes it.
+ */
+export function VerifyDepthMenu({
+  pointId,
+  size,
+  disabled,
+  onPick,
+}: {
+  pointId: string;
+  size: 'sm' | 'md';
+  disabled: boolean;
+  onPick: (depth: ExploreDepth) => void;
+}) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const items = () => Array.from(wrap.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+  useEffect(() => {
+    if (!open) return;
+    items()[0]?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+  const onKeyDown = (e: KeyboardEvent<HTMLSpanElement>) => {
+    if (!open) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      toggle.current?.focus();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const list = items();
+      const at = list.findIndex((el) => el === document.activeElement);
+      const next = e.key === 'ArrowDown' ? (at + 1) % list.length : (at - 1 + list.length) % list.length;
+      list[next]?.focus();
+    }
+  };
+  return (
+    <span ref={wrap} className="relative inline-flex" onKeyDown={onKeyDown}>
+      <button
+        ref={toggle}
+        type="button"
+        className={`${size === 'sm' ? 'btn btn-sm' : 'btn'} btn-primary px-1.5`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={t('web.points.verify_depth.menu', { id: pointId })}
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label={t('web.points.verify_depth.menu', { id: pointId })}
+          className="card absolute top-full left-0 z-20 mt-1 grid w-72 gap-0.5 p-1 shadow-lg"
+        >
+          {DEPTHS.map((depth) => (
+            <button
+              key={depth}
+              type="button"
+              role="menuitem"
+              className="rounded px-2 py-1.5 text-left text-xs hover:bg-stone-100 focus:bg-stone-100 focus:outline-none dark:hover:bg-stone-800 dark:focus:bg-stone-800"
+              onClick={() => {
+                setOpen(false);
+                onPick(depth);
+              }}
+            >
+              <span className="block font-medium">{t('web.points.verify_depth.item', { depth: t(`web.explore.depth.${depth}`) })}</span>
+              <span className="muted block">{t(`web.explore.depth_hint.${depth}`)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
   );
 }

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import builtins
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
@@ -82,6 +83,7 @@ from orange_core.shared_types import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from orange_core.config import ProjectConfig
     from orange_core.points.views import SyncResult
     from orange_core.workspace import Workspace
 
@@ -94,6 +96,8 @@ __all__ = [
     "PointNotFound",
     "PointService",
     "ProfileResolver",
+    "PurgeNotConfirmed",
+    "ScoreReviewRefused",
     "UnverifiedReference",
     "UpgradeExperimentMissing",
     "single_line",
@@ -164,6 +168,20 @@ class UpgradeExperimentMissing(ValidationFailed):
     it to experiment-verified (plan §1.2, §5.3)."""
 
     code = "point.upgrade_experiment_missing"
+
+
+class ScoreReviewRefused(ConflictError):
+    """:meth:`PointService.review_score` refused. ``details["reason"]``: ``not_scored`` (the dimension
+    has no score), ``legacy_scores`` (scored under an older rubric: re-score first) or ``not_flagged``
+    (only a score the judges disagreed on — flagged "needs human review" — is reviewed)."""
+
+    code = "point.score_review_refused"
+
+
+class PurgeNotConfirmed(ValidationFailed):
+    """Deleting a point for good needs an explicit confirmation (``confirm: true``)."""
+
+    code = "point.purge_not_confirmed"
 
 
 def single_line(text: str) -> str:
@@ -1305,6 +1323,139 @@ class PointService:
                 )
             self._commit(events)
         return [e.subject for e in events if e.subject]
+
+    def mark_stale_for_config(
+        self, old: ProjectConfig, new: ProjectConfig, *, actor: Actor | None = None
+    ) -> builtins.list[str]:
+        """Flag the points a change of ``orange.toml`` from ``old`` to ``new`` invalidates (plan §5.1):
+        for every reason of :func:`~orange_core.points.staleness.stale_reasons_for_config`, each
+        non-archived point with a verification at stake (status other than candidate / unverified /
+        queued) that does not carry the reason yet. One commit; returns the ids flagged (sorted)."""
+        from orange_core.points.staleness import stale_reasons_for_config
+
+        reasons = stale_reasons_for_config(old, new)
+        if not reasons:
+            return []
+        actor = actor or Actor.system("config")
+        with self.ws.transaction():
+            events: builtins.list[NewEvent] = []
+            for pid in sorted(self._state.points):
+                point = self._state.points[pid]
+                if point.status in _NO_VERIFICATION_AT_STAKE:
+                    continue
+                for reason in reasons:
+                    if point.flags.stale and reason in point.flags.stale_reasons:
+                        continue
+                    events.append(
+                        self._event(
+                            ev.FLAGGED,
+                            pid,
+                            actor,
+                            {"flag": PointFlag.STALE.value, "value": True, "reason": reason},
+                        )
+                    )
+            self._commit(events)
+        return sorted({e.subject for e in events if e.subject})
+
+    def review_score(
+        self,
+        pid: str,
+        dimension: Dimension | str,
+        *,
+        note: str,
+        value: float | None = None,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """The user's review of a score the judges disagreed on (plan §5.3: disagreement above 1 →
+        "needs human review"). ``value`` (0–5) overrides the judges' mean; ``None`` confirms it. The
+        note is required. Records ``point.score_reviewed`` (the reviewer is the event actor), which
+        clears ``needs_human_review`` of the dimension; the card conclusion is recomputed.
+
+        Raises :class:`ScoreReviewRefused` (``not_scored`` / ``legacy_scores`` / ``not_flagged``),
+        :class:`~orange_core.errors.ConflictError` for a stale ``expected_revision`` and
+        ValidationFailed for an unknown dimension, an empty note or a value outside 0–5."""
+        try:
+            dim = Dimension(dimension)
+        except ValueError:
+            raise ValidationFailed(
+                f"unknown score dimension {dimension!r}", details={"dimension": str(dimension)}
+            ) from None
+        text = (note or "").strip()
+        if not text:
+            raise ValidationFailed("a score review needs a note", details={"fields": ["note"]})
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or not 0 <= value <= 5
+        ):
+            raise ValidationFailed(
+                f"the reviewed score must be a number from 0 to 5, not {value!r}",
+                details={"fields": ["value"], "value": repr(value)},
+            )
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            self._check_revision(point, expected_revision)
+            score = point.scores.get(dim)
+            refusal: str | None = None
+            if score is None:
+                refusal = "not_scored"
+            elif is_legacy(point):
+                refusal = "legacy_scores"
+            elif not score.needs_human_review:
+                refusal = "not_flagged"
+            if refusal is not None or score is None:
+                raise ScoreReviewRefused(
+                    f"the {dim.value} score of {pid} cannot be reviewed ({refusal})",
+                    details={"point_id": pid, "dimension": dim.value, "reason": refusal},
+                )
+            data = {
+                "dimension": dim.value,
+                "value": round(score.value if value is None else float(value), 6),
+                "previous_value": score.value,
+                "note": text,
+            }
+            self._commit([self._event(ev.SCORE_REVIEWED, pid, actor, data)], idem)
+        return self.get(pid)
+
+    def record_literature_check(
+        self,
+        pid: str,
+        *,
+        new_keys: Iterable[str] = (),
+        collided: bool = False,
+        work: str | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """Record that an exploration looked for new literature colliding with ``pid``
+        (``point.literature_checked``; sets ``literature_checked_at``). With ``collided`` the point is
+        also flagged ``stale`` (reason ``new_literature``) in the same commit, unless it already is."""
+        actor = actor or Actor.agent("novelty_critic")
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            data: dict[str, Any] = {"new_keys": sorted(dict.fromkeys(new_keys)), "collided": bool(collided)}
+            if work:
+                data["work"] = work
+            events = [self._event(ev.LITERATURE_CHECKED, pid, actor, data)]
+            if collided and not (point.flags.stale and "new_literature" in point.flags.stale_reasons):
+                events.append(
+                    self._event(
+                        ev.FLAGGED,
+                        pid,
+                        actor,
+                        {"flag": PointFlag.STALE.value, "value": True, "reason": "new_literature"},
+                    )
+                )
+            self._commit(events, idem)
+        return self.get(pid)
 
     def pin(self, pid: str, *, actor: Actor | None = None) -> ResearchPoint:
         return self._set_pin(pid, True, actor or Actor.user())

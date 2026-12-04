@@ -326,6 +326,8 @@ def _scores_table(point: Mapping[str, Any]) -> Table:
         review = Text("")
         if score.get("needs_human_review"):
             review = Text(msg("cli.point.needs_review"), style="magenta")
+        elif _dict(score.get("human_review")):
+            review = Text(msg("cli.point.reviewed_by_you"), style="green")
         table.add_row(
             cell(f"{dim} {dimension_label(dim)}"),
             bar(value),
@@ -350,22 +352,34 @@ def _scores_table(point: Mapping[str, Any]) -> Table:
 
 
 def _venue_table(point: Mapping[str, Any]) -> Table | None:
-    fits = [f for f in _items(point.get("venue_fit")) if isinstance(f, dict)]
-    if not fits:
-        return None
+    """One row per configured target (``composites``: the 0-100 score under each target's weights)
+    and per assessed target; a target not assessed yet shows its score only."""
+    fits = {s(f.get("target_id")): f for f in _items(point.get("venue_fit")) if isinstance(f, dict)}
+    composites = point.get("composites") if isinstance(point.get("composites"), dict) else {}
+    targets = list(dict.fromkeys([*(str(t) for t in composites), *fits]))
+    if not fits and all(num(v) is None for v in composites.values()):
+        return None  # nothing assessed and nothing scored: no table
     table = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
     table.add_column(msg("cli.col.target"))
+    table.add_column(msg("cli.col.composite"), justify="right")
     table.add_column(msg("cli.col.verdict"))
     table.add_column(msg("cli.col.gaps"))
     table.add_column(msg("cli.col.confidence"))
     table.add_column("±", justify="right")
     primary = point.get("primary_venue") or point.get("primary_target")
-    for fit in fits:
-        target = s(fit.get("target_id"))
+    for target in targets:
+        score = num(composites.get(target))
+        name = Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else "")
+        shown = str(round(score)) if score is not None else "—"
+        fit = fits.get(target)
+        if fit is None:
+            table.add_row(name, shown, Text(msg("cli.point.not_assessed"), style="dim"), "—", "—", "—")
+            continue
         gaps = _items(fit.get("gaps"))
         level = fit.get("level")
         table.add_row(
-            Text(target + (" ★" if target == primary else ""), style="bold" if target == primary else ""),
+            name,
+            shown,
             Text(verdict_label(level), style=VERDICT_STYLE.get(str(level), "")),
             msg("venues.matrix.gaps", count=len(gaps)),
             cell(confidence_label(fit.get("confidence"))),
@@ -441,6 +455,11 @@ def point_detail(point: Mapping[str, Any], currency_info: Mapping[str, Any] | No
         meta.append("  ")
         meta.append_text(flags)
     parts.append(meta)
+    point_flags = _dict(point.get("flags"))
+    if point_flags.get("paused") and point_flags.get("paused_reason") == "budget":
+        parts.append(Text(msg("cli.point.paused_budget", id=s(point.get("id"))), style="yellow"))
+    if point.get("legacy_scores"):
+        parts.append(Text(msg("cli.point.rescore_hint", id=s(point.get("id"))), style="dim"))
 
     line = conclusion_line(point)
     if line is not None:

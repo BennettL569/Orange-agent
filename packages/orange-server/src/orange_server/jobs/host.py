@@ -107,6 +107,9 @@ class JobHost:
         self.starting: set[tuple[str, str]] = set()
         self.reconciled: set[str] = set()
         self.background: set[asyncio.Task[Any]] = set()
+        from orange_server.jobs.auto_verify import AutoVerifier
+
+        self.auto_verifier = AutoVerifier(self)
 
     # --- settings -------------------------------------------------------------------------------
     @property
@@ -312,7 +315,9 @@ class JobHost:
     # --- workspace subscriptions ----------------------------------------------------------------
     def watch_workspace(self, workspace: Any) -> None:
         """Deliver answers for every ``question.answered`` event of ``workspace`` (any writer:
-        REST route, chat tool, CLI through the server). Safe to call repeatedly."""
+        REST route, chat tool, CLI through the server), and start the verification of points queued by
+        ``[points] verify_mode = "auto"`` (:mod:`orange_server.jobs.auto_verify`). Safe to call
+        repeatedly."""
         key = id(workspace)
         with self._watch_lock:
             if key in self._watched:
@@ -320,6 +325,10 @@ class JobHost:
             ws_id = workspace.id
 
             def on_events(events: list[Event]) -> None:
+                try:
+                    self.auto_verifier.on_events(ws_id, events)
+                except Exception:  # never break the commit that notified us
+                    log.exception("automatic verification of %s failed", ws_id)
                 for event in events:
                     if event.type != "question.answered" or not event.subject:
                         continue

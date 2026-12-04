@@ -649,6 +649,11 @@ class OrangeClient:
         """JSON merge patch of ``orange.toml`` (``None`` resets a key to its default)."""
         return self.request("PATCH", f"/workspaces/{_seg(ws)}/config", json_body=patch)
 
+    def reload_config(self, ws: str) -> dict[str, Any]:
+        """``POST /config/reload`` → ``{changed, config, stale_points}``: take in a hand edit of
+        ``orange.toml``."""
+        return self._post(f"/workspaces/{_seg(ws)}/config/reload", {})
+
     # --- direction -----------------------------------------------------------------------------
     def get_direction(self, ws: str) -> dict[str, Any]:
         return self._get(f"/workspaces/{_seg(ws)}/direction")
@@ -724,17 +729,37 @@ class OrangeClient:
         reason: str | None = None,
         direction_confirmed: bool | None = None,
         primary_venue: str | None = None,
+        stage: str | None = None,
+        confirm: bool | None = None,
     ) -> dict[str, Any] | None:
-        """``POST /points/{pid}/{verify|select|archive|restore|pin|unpin|pause|resume}``."""
+        """``POST /points/{pid}/{verify|select|start_work|advance_stage|complete|archive|restore|purge|
+        pin|unpin|pause|resume}`` (``purge``: 204 → ``None``)."""
         body = _drop_none(
             {
                 "revision": revision,
                 "reason": reason,
                 "direction_confirmed": direction_confirmed,
                 "primary_venue": primary_venue,
+                "stage": stage,
+                "confirm": confirm,
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/{_seg(action)}", body)
+
+    def review_score(
+        self, ws: str, pid: str, dimension: str, *, note: str, value: float | None = None, revision: int | None = None
+    ) -> dict[str, Any]:
+        """``POST /points/{pid}/scores/{dimension}/review {revision?, value?, note}`` → the point."""
+        body = _drop_none({"revision": revision, "value": value, "note": note})
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/scores/{_seg(dimension)}/review", body)
+
+    def rescore_points(
+        self, ws: str, ids: list[str] | None = None, *, dry_run: bool = False, budget: float | None = None
+    ) -> dict[str, Any]:
+        """``POST /points:rescore {ids?, dry_run, budget?}`` → Job (``dry_run``: ``{estimate, point_ids,
+        skipped}``)."""
+        body = _drop_none({"ids": list(ids) if ids else None, "dry_run": dry_run, "budget": budget})
+        return self._post(f"/workspaces/{_seg(ws)}/points:rescore", body)
 
     def sync_point(self, ws: str, pid: str) -> dict[str, Any]:
         """``POST /points/{pid}/sync`` → ``{result: {point_id, patch, conflicts, missing_fields, ...},
@@ -805,9 +830,13 @@ class OrangeClient:
         stage, the verification target check)."""
         return self._get(f"/workspaces/{_seg(ws)}/budget/report", job=job, since=since)
 
-    def raise_budget(self, ws: str, amount: float, *, job_id: str | None = None) -> dict[str, Any]:
-        """``POST /budget/raise {amount, scope: project|job, scope_id?}`` (amount in project currency)."""
-        body = _drop_none({"amount": amount, "scope": "job" if job_id else "project", "scope_id": job_id})
+    def raise_budget(
+        self, ws: str, amount: float, *, job_id: str | None = None, point_id: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /budget/raise {amount, scope: project|job|point, scope_id?}`` (amount in project
+        currency; a point raise also resumes the point if its budget had paused it: ``resumed_points``)."""
+        scope = "point" if point_id else "job" if job_id else "project"
+        body = _drop_none({"amount": amount, "scope": scope, "scope_id": point_id or job_id})
         return self._post(f"/workspaces/{_seg(ws)}/budget/raise", body)
 
     # --- models, providers, APIs ---------------------------------------------------------------

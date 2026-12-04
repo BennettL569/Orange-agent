@@ -8,6 +8,7 @@ import type {
   PaperStatus,
   PointFlags,
   PointOrigin,
+  PointStage,
   PointStatus,
   VenueLevel,
   WorkspaceId,
@@ -34,6 +35,17 @@ export const STATUS_TONE: Record<PointStatus, Tone> = {
 export function StatusBadge({ status }: { status: PointStatus }) {
   const { label } = useT();
   return <Badge tone={STATUS_TONE[status]}>{label(`points.status.${status}`)}</Badge>;
+}
+
+/** Work stage of a point in progress (plan §5.2: planning → … → reviewing); nothing without one. */
+export function StageBadge({ stage }: { stage: PointStage | null | undefined }) {
+  const { t, label } = useT();
+  if (!stage) return null;
+  return (
+    <Badge tone="accent" title={t('web.points.stage_badge_title')}>
+      {label(`points.stage.${stage}`)}
+    </Badge>
+  );
 }
 
 export function OriginBadge({ origin }: { origin: PointOrigin }) {

@@ -52,6 +52,7 @@ import type {
   PaperGate,
   PaperSection,
   PaperSectionSource,
+  ExploreDepth,
   PointAction,
   PointActionRequest,
   PointListQuery,
@@ -63,6 +64,8 @@ import type {
   Question,
   QuestionStatus,
   ReferenceProposal,
+  RescorePlan,
+  RescoreRequest,
   ResearchPoint,
   ReviewPaperRequest,
   ReviewRoundDetail,
@@ -72,6 +75,8 @@ import type {
   SaveApiRequest,
   SaveOutlineRequest,
   SaveComputeBackendRequest,
+  ScoreDimension,
+  ScoreReviewRequest,
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
   StartJobRequest,
@@ -330,7 +335,19 @@ export function createClient(options: ClientOptions = {}) {
       const res = await request<RawPointAction | undefined>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });
       return res && typeof res === 'object' ? normalizePoint(res) : null;
     },
-    batchVerify: (id: WorkspaceId, ids: string[]) => request<Job>('POST', `${ws(id)}/points:verify`, { body: { ids } }),
+    /** One verification job for `ids`; `depth` omitted: the project's `[points] verify_depth`. */
+    batchVerify: (id: WorkspaceId, ids: string[], depth?: ExploreDepth) =>
+      request<Job>('POST', `${ws(id)}/points:verify`, { body: depth ? { ids, depth } : { ids } }),
+    /** Settle a score the judges disagreed on (`needs_human_review`); returns the updated point. */
+    reviewScore: async (id: WorkspaceId, pid: string, dimension: ScoreDimension, body: ScoreReviewRequest) =>
+      normalizePoint(
+        await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/scores/${seg(dimension)}/review`, { body }),
+      ),
+    /** Re-score points of an older rubric: `dry_run` → the plan and estimate, else a Job (202). */
+    rescorePlan: (id: WorkspaceId, ids?: string[]) =>
+      request<RescorePlan>('POST', `${ws(id)}/points:rescore`, { body: ids ? { ids, dry_run: true } : { dry_run: true } }),
+    rescorePoints: (id: WorkspaceId, body: Omit<RescoreRequest, 'dry_run'> = {}) =>
+      request<Job>('POST', `${ws(id)}/points:rescore`, { body: { ...body, dry_run: false } }),
 
     // -- questions -----------------------------------------------------------------------------
     listQuestions: async (id: WorkspaceId, status: QuestionStatus | 'all' = 'open') =>

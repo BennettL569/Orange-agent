@@ -141,7 +141,9 @@ def set_targets(
     ``primary``). Ids are checked against ``registry`` (default: a :class:`VenueRegistry` for ``ws``)
     and stored in canonical form (``neurips`` → ``venue/neurips``). ``expected_revision`` (the slice's
     ``targets_revision``) guards against concurrent edits (:class:`ConflictError`). ``systems`` accepts
-    aliases and stores canonical ids (``cas`` → ``cas2025``, ``pku`` → ``pku_core``).
+    aliases and stores canonical ids (``cas`` → ``cas2025``, ``pku`` → ``pku_core``). Points whose
+    verification depends on what changed are flagged ``stale``
+    (:meth:`~orange_core.points.service.PointService.mark_stale_for_config`).
     """
     from orange_core.config import VenueTarget
     from orange_core.venues.errors import VenueNotFound
@@ -192,8 +194,13 @@ def set_targets(
                 **({"systems": list(systems)} if systems is not None else {}),
             }
         )
+        old_config = ws.config
         new_config = ws.config.model_copy(update={"venues": venues})
         ws.save_config(new_config, actor=actor)
+        # points verified against other targets / another save rule need re-checking (plan §5.2)
+        from orange_core.points.service import PointService
+
+        PointService(ws).mark_stale_for_config(old_config, ws.config, actor=Actor.system("venues"))
         events = ws.commit(
             NewEvent(
                 type=TARGETS_CHANGED,

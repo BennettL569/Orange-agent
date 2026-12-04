@@ -1,7 +1,8 @@
 import { useId, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { POINT_STATUSES, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
-import { useAddPoint, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
+import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
   EvidenceBadge,
@@ -10,6 +11,7 @@ import {
   LevelBadge,
   NeedsReviewBadge,
   OriginBadge,
+  StageBadge,
   StatusBadge,
 } from '../components/domain';
 import { NewPaperDialog } from '../components/NewPaperDialog';
@@ -19,7 +21,7 @@ import { Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, TONE_CLASSE
 import { useVenueName } from '../components/venueNames';
 import { PACK_MAX_POINTS, PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { useT } from '../i18n/useT';
-import { BOARD_COLUMNS, filterPoints, sortPoints, type PointFilter, type SortKey } from '../lib/points';
+import { batchVerifiable, BOARD_COLUMNS, filterPoints, needsRescore, sortPoints, type PointFilter, type SortKey } from '../lib/points';
 import { useMoney } from '../lib/useMoney';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -143,6 +145,7 @@ export function BoardPage() {
         </div>
       </form>
 
+      {points.data && <LegacyScoresNotice ws={ws} points={points.data} />}
       {points.isPending ? (
         <Loading />
       ) : points.isError ? (
@@ -156,6 +159,26 @@ export function BoardPage() {
       )}
       {adding && <AddPointDialog ws={ws} onClose={() => setAdding(false)} />}
     </>
+  );
+}
+
+/**
+ * Scores of an older rubric are shown but never ranked (plan §5.20): offer to re-score those points,
+ * with the estimate first (`POST …/points:rescore {dry_run}`).
+ */
+function LegacyScoresNotice({ ws, points }: { ws: WorkspaceId; points: PointRow[] }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const legacy = points.filter(needsRescore);
+  if (legacy.length === 0) return null;
+  return (
+    <div role="status" className={`mb-4 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="legacy-notice">
+      <span>{t('web.points.legacy_notice', { count: legacy.length })}</span>
+      <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
+        {t('web.points.rescore.button')}
+      </button>
+      {open && <RescoreDialog ws={ws} ids={legacy.map((p) => p.id)} onClose={() => setOpen(false)} />}
+    </div>
   );
 }
 
@@ -226,6 +249,7 @@ function PointCard({ ws, point }: { ws: string; point: PointRow }) {
       </h3>
       <div className="mb-2 flex flex-wrap gap-1">
         <OriginBadge origin={point.origin} />
+        {point.status === 'in_progress' && <StageBadge stage={point.stage} />}
         <EvidenceBadge point={point} />
         {point.conclusion && <ConclusionBadge value={point.conclusion} />}
         <FlagBadges flags={point.flags} ws={ws} pointId={point.id} />
@@ -332,7 +356,10 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
                     <OriginBadge origin={p.origin} />
                   </td>
                   <td>
-                    <StatusBadge status={p.status} />
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      <StatusBadge status={p.status} />
+                      {p.status === 'in_progress' && <StageBadge stage={p.stage} />}
+                    </span>
                   </td>
                   <td>{p.conclusion ? <ConclusionBadge value={p.conclusion} /> : <span className="muted">—</span>}</td>
                   <td className="text-right font-serif text-base tabular-nums">
@@ -374,10 +401,53 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
 function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: PointRow[]; onClear: () => void }) {
   const { t } = useT();
   const errorText = useErrorText();
+  const toast = useToast();
   const exportPack = useExportPack(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [paper, setPaper] = useState(false);
+  const batchVerify = useBatchVerify(ws);
+  const batchArchive = useBatchArchive(ws);
+  const config = useConfig(ws);
+  const [depth, setDepth] = useState<ExploreDepth | ''>('');
+  const [refused, setRefused] = useState<{ id: string; text: string }[]>([]);
+  const [confirmArchive, setConfirmArchive] = useState(false);
+  const depthId = useId();
+  const verifiable = points.filter(batchVerifiable);
+  const archivable = points.filter((p) => p.status !== 'archived');
+  const defaultDepth = config.data?.points?.verify_depth;
+  const verify = () => {
+    setFailure(null);
+    setRefused([]);
+    batchVerify.mutate(
+      { points: verifiable, ...(depth ? { depth } : {}) },
+      {
+        onSuccess: (res) => {
+          setRefused(res.refused.map((r) => ({ id: r.id, text: errorText(r.error) })));
+          if (res.job) {
+            toast.push({ kind: 'success', message: t('web.points.batch.verify_started', { count: res.queued.length, id: res.job.id }) });
+          } else if (res.exploration && res.queued.length) {
+            toast.push({ kind: 'info', message: t('web.points.batch.verify_by_exploration', { count: res.queued.length, id: res.exploration }) });
+          } else if (res.queued.length) {
+            toast.push({ kind: 'info', message: t('web.points.batch.verify_already', { count: res.queued.length }) });
+          }
+        },
+        onError: (err) => setFailure(errorText(err)),
+      },
+    );
+  };
+  const archive = () => {
+    setFailure(null);
+    setConfirmArchive(false);
+    batchArchive.mutate(archivable, {
+      onSuccess: (failed) => {
+        if (failed.length) setFailure(t('web.points.batch.archive_failed', { ids: failed.join(', ') }));
+        else toast.push({ kind: 'success', message: t('web.points.batch.archived', { count: archivable.length }) });
+        if (!failed.length) onClear();
+      },
+      onError: (err) => setFailure(errorText(err)),
+    });
+  };
   if (points.length === 0 && !result && !failure) return null;
   const tooMany = points.length > PACK_MAX_POINTS;
   const unverified = points.filter((p) => !PACK_VERIFIED_STATUSES.has(p.status)).length;
@@ -398,6 +468,39 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
     <section className="card mb-3 p-3" aria-label={t('web.point.section.writing_pack')} data-testid="pack-selection">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">{t('web.points.pick.count', { count: points.length })}</span>
+        <span className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={verify}
+            disabled={verifiable.length === 0 || batchVerify.isPending}
+            aria-busy={batchVerify.isPending}
+            data-testid="batch-verify"
+          >
+            {t('web.points.batch.verify', { count: verifiable.length })}
+          </button>
+          <label htmlFor={depthId} className="sr-only">
+            {t('web.points.batch.depth')}
+          </label>
+          <select id={depthId} className="input w-auto py-1 text-xs" value={depth} onChange={(e) => setDepth(e.target.value as ExploreDepth | '')}>
+            <option value="">{defaultDepth ? t('web.points.batch.depth_default', { depth: t(`web.explore.depth.${defaultDepth}`) }) : t('web.points.batch.depth_project')}</option>
+            {(['quick', 'standard', 'deep'] as const).map((d) => (
+              <option key={d} value={d}>
+                {t(`web.explore.depth.${d}`)}
+              </option>
+            ))}
+          </select>
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          onClick={() => setConfirmArchive(true)}
+          disabled={archivable.length === 0 || batchArchive.isPending}
+          aria-busy={batchArchive.isPending}
+          data-testid="batch-archive"
+        >
+          {t('web.points.batch.archive', { count: archivable.length })}
+        </button>
         <button
           type="button"
           className="btn btn-sm"
@@ -424,6 +527,37 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
         <p role="alert" className={`mt-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           {failure}
         </p>
+      )}
+      {refused.length > 0 && (
+        <div role="alert" className={`mt-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="batch-refused">
+          <p className="font-medium">{t('web.points.batch.refused', { count: refused.length })}</p>
+          <ul className="mt-1 list-disc pl-5 text-xs">
+            {refused.map((r) => (
+              <li key={r.id}>
+                <span className="font-mono">{r.id}</span>: {r.text}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {confirmArchive && (
+        <Dialog
+          open
+          onClose={() => setConfirmArchive(false)}
+          title={t('web.points.batch.archive_title', { count: archivable.length })}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setConfirmArchive(false)}>
+                {t('common.cancel')}
+              </button>
+              <button type="button" className="btn btn-danger" onClick={archive} data-testid="batch-archive-confirm">
+                {t('web.points.batch.archive', { count: archivable.length })}
+              </button>
+            </>
+          }
+        >
+          <p className="text-sm">{t('web.points.batch.archive_body', { ids: archivable.map((p) => p.id).join(', ') })}</p>
+        </Dialog>
       )}
       {result && <PackResultView ws={ws} result={result} />}
       {paper && (

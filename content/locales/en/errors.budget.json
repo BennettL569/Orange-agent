@@ -2,5 +2,6 @@
   "errors.budget.invalid_scope": "“{scope}” is not a valid budget scope (use project, job or point, with an id for job and point).",
   "errors.budget.invalid_amount": "The budget amount is not valid.",
   "errors.budget.no_limit": "The {scope, select, project {project} job {job} other {point}} budget has no limit, so there is nothing to raise.",
-  "errors.budget.job_finished": "Job {job_id} has already ended, so its budget cannot be used any more."
+  "errors.budget.job_finished": "Job {job_id} has already ended, so its budget cannot be used any more.",
+  "errors.budget.point_exhausted": "The budget of this research point is used up: raise it before resuming the point."
 }

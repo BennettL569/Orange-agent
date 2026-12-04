@@ -493,6 +493,27 @@ def config_set(
     )
 
 
+@config_app.command("reload", cls=LocalizedCommand)
+@cli_command
+def config_reload(ctx: typer.Context) -> None:
+    """Take in a hand edit of ``orange.toml``: the server re-reads it, recomputes the card conclusions
+    and flags the points whose verification depends on a changed key ``stale``."""
+    state = get_state(ctx)
+    data = state.ws_call(state.client().reload_config)
+    changed = [str(k) for k in (data.get("changed") or [])] if isinstance(data, dict) else []
+    stale = [str(p) for p in (data.get("stale_points") or [])] if isinstance(data, dict) else []
+
+    def show() -> None:
+        if not changed:
+            state.text(msg("cli.config.reload_unchanged"), style="dim")
+            return
+        state.text(msg("cli.config.reload_done", count=len(changed), keys=", ".join(changed)), style="green")
+        if stale:
+            state.text(msg("cli.config.reload_stale", count=len(stale), ids=", ".join(stale)), style="yellow")
+
+    state.result(data, show)
+
+
 # ============================================================================================
 # doctor
 # ============================================================================================

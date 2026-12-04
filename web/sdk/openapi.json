@@ -389,7 +389,7 @@
           "config"
         ],
         "summary": "Reload Config",
-        "description": "Re-read ``orange.toml`` after a hand edit (clears a ``config.conflict``).",
+        "description": "Re-read ``orange.toml`` after a hand edit (clears a ``config.conflict``; the server also takes\nhand edits in by itself on the next request). ``changed``: the dotted keys taken in (also those this\nrequest picked up automatically); ``stale_points``: the points flagged ``stale`` because a key\ntheir verification depends on changed. A file that cannot be read is refused here (422\n``config.invalid`` and friends) while the last valid settings stay in use.",
         "operationId": "reload_config_api_workspaces__ws__config_reload_post",
         "parameters": [
           {
@@ -933,13 +933,88 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points/{pid}/scores/{dimension}/review": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Review Score",
+        "description": "Settle a score the judges disagreed on (see module docstring).",
+        "operationId": "review_score_api_workspaces__ws__points__pid__scores__dimension__review_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "dimension",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Dimension"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScoreReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Review Score Api Workspaces  Ws  Points  Pid  Scores  Dimension  Review Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/points/{pid}/{action}": {
       "post": {
         "tags": [
           "points"
         ],
         "summary": "Point Action",
-        "description": "``verify, select, archive, restore, pin, unpin, pause, resume`` (see module docstring).",
+        "description": "``verify, select, start_work, advance_stage, complete, archive, restore, purge, pin, unpin,\npause, resume`` (see module docstring).",
         "operationId": "point_action_api_workspaces__ws__points__pid___action__post",
         "parameters": [
           {
@@ -1445,7 +1520,7 @@
           "budget"
         ],
         "summary": "Raise Budget",
-        "description": "\"Add budget and continue\" (``budget.raised``); paused jobs may be resumed afterwards.\n\nRefused (409) when it would change nothing: ``budget.job_finished`` for a job that has ended,\n``budget.no_limit`` for a scope without a limit (``details.scope``).",
+        "description": "\"Add budget and continue\" (``budget.raised``); paused jobs may be resumed afterwards. A point\npaused because its own budget ran out (``flags.paused_reason = \"budget\"``) is resumed by a point\nraise that leaves budget (``resumed_points``).\n\nRefused (409) when it would change nothing: ``budget.job_finished`` for a job that has ended,\n``budget.no_limit`` for a scope without a limit (``details.scope``).",
         "operationId": "raise_budget_api_workspaces__ws__budget_raise_post",
         "parameters": [
           {
@@ -5244,6 +5319,66 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points:rescore": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Rescore Points",
+        "description": "Re-score points whose scores use an older rubric (plan §5.20) in one background job. With\n``dry_run`` nothing starts: 200 with the points, those skipped (and why) and the cost estimate.",
+        "operationId": "rescore_points_api_workspaces__ws__points_rescore_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RescoreRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/orphaned": {
       "get": {
         "tags": [
@@ -6488,6 +6623,23 @@
             "type": "boolean",
             "title": "Negative Memory",
             "default": false
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Stage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "advance_stage: the stage to move to"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "purge: must be true (deleting cannot be undone)",
+            "default": false
           }
         },
         "type": "object",
@@ -6656,6 +6808,47 @@
           "amount"
         ],
         "title": "RaiseRequest"
+      },
+      "RescoreRequest": {
+        "properties": {
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids",
+            "description": "Points to re-score; omitted: every point of an older rubric"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Only return the points and the cost estimate",
+            "default": false
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          }
+        },
+        "type": "object",
+        "title": "RescoreRequest"
       },
       "ReviewRequest": {
         "properties": {
@@ -6930,6 +7123,49 @@
         "title": "SaveBackendRequest",
         "description": "No password / key field on purpose: unknown fields (``password`` …) are refused (422)."
       },
+      "ScoreReviewRequest": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value",
+            "description": "The score you settle on; omitted: keep the mean"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Note",
+            "description": "Why (shown with the score)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "title": "ScoreReviewRequest"
+      },
       "SelectSubdirectionsRequest": {
         "properties": {
           "selected": {
@@ -6997,12 +7233,24 @@
         ],
         "title": "SetKeyRequest"
       },
+      "Stage": {
+        "type": "string",
+        "enum": [
+          "planning",
+          "experimenting",
+          "analyzing",
+          "writing",
+          "reviewing"
+        ],
+        "title": "Stage",
+        "description": "Work stage while ``in_progress``."
+      },
       "StartJobRequest": {
         "properties": {
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze"
+            "description": "explore | verify | scan | analyze | write | review | rescore"
           },
           "params": {
             "additionalProperties": true,
