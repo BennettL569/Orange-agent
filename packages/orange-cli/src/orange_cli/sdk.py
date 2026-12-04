@@ -663,9 +663,9 @@ class OrangeClient:
             "PUT", f"/workspaces/{_seg(ws)}/direction", json_body={"text": text, "revision": revision}
         )
 
-    def scan_direction(self, ws: str) -> dict[str, Any]:
-        """Start the domain-scan job → Job."""
-        return self._post(f"/workspaces/{_seg(ws)}/direction/scan")
+    def scan_direction(self, ws: str, *, models: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start the domain-scan job → Job (``models``: task-level routing, plan §5.7)."""
+        return self._post(f"/workspaces/{_seg(ws)}/direction/scan", _drop_none({"models": models or None}))
 
     def select_subdirections(self, ws: str, ids: list[str], revision: int) -> dict[str, Any]:
         return self._post(
@@ -767,9 +767,14 @@ class OrangeClient:
         conflicts) and rewrites the view afterwards."""
         return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/sync")
 
-    def batch_verify(self, ws: str, ids: list[str], depth: str | None = None) -> dict[str, Any]:
-        """``POST /points:verify {ids, depth?}`` → Job."""
-        return self._post(f"/workspaces/{_seg(ws)}/points:verify", _drop_none({"ids": list(ids), "depth": depth}))
+    def batch_verify(
+        self, ws: str, ids: list[str], depth: str | None = None, *, models: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """``POST /points:verify {ids, depth?, models?}`` → Job."""
+        return self._post(
+            f"/workspaces/{_seg(ws)}/points:verify",
+            _drop_none({"ids": list(ids), "depth": depth, "models": models or None}),
+        )
 
     def list_orphaned_jobs(self) -> list[dict[str, Any]]:
         """``GET /jobs/orphaned`` → jobs whose workspace was unreachable when the server recovered them."""
@@ -1085,10 +1090,17 @@ class OrangeClient:
         engine: str = "auto",
         timeout_s: int = 180,
         budget: float | None = None,
+        models: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``POST …/papers/{pid}/write`` → the ``write`` job (202)."""
         body = _drop_none(
-            {"sections": list(sections) if sections else None, "engine": engine, "timeout_s": timeout_s, "budget": budget}
+            {
+                "sections": list(sections) if sections else None,
+                "engine": engine,
+                "timeout_s": timeout_s,
+                "budget": budget,
+                "models": models or None,
+            }
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/write", body)
 
@@ -1123,10 +1135,18 @@ class OrangeClient:
         engine: str = "auto",
         timeout_s: int = 180,
         budget: float | None = None,
+        models: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``POST …/papers/{pid}/review`` → the ``review`` job (202)."""
         body = _drop_none(
-            {"rounds": rounds, "revise": revise, "engine": engine, "timeout_s": timeout_s, "budget": budget}
+            {
+                "rounds": rounds,
+                "revise": revise,
+                "engine": engine,
+                "timeout_s": timeout_s,
+                "budget": budget,
+                "models": models or None,
+            }
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/review", body)
 

@@ -37,7 +37,7 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
 | web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
 | licenses (web deps) | `python3 scripts/check_licenses.py --only web` | web | D12 |
-| eval regression gate (fails only when worse than the base; rule-based gates only, prompts not evaluated) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
+| eval regression gate (compares rule-based metrics with the base today, can evaluate prompts in replay mode once recordings are committed) | `python evals/run.py all --runtime demo --offline [--baseline …]` + `.github/scripts/eval_gate.py` | eval-gate (PRs) | §5.14 |
 | weekly full eval (real models, live literature, monthly budget guard) | `python evals/run.py all --runtime real [--baseline …]` + `.github/scripts/evals_weekly.py` | evals-weekly (weekly, manual) | §5.14 |
 | slow tests (DBOS crash recovery P0-2, subprocess servers) | `uv run --frozen pytest -m "slow and not live"` | nightly | §5.14 |
 | next upstream pydantic-ai-slim + harness | trial lock + runtime contract tests (P0-3) | upstream-canary (weekly) | D2 |
@@ -151,7 +151,12 @@ after one repo-wide `ruff format` commit.
     still runs on prompt changes, because it checks that the pipelines and the harness still work.
     What it enforces is the rule-based gates: the citation gate (`citation-fake` `detection_rate`,
     `false_reject_rate`) and retrieval (`novelty-prior` `recall_at_10`). The PR's `summary.md` says so
-    at the top, and the decision repeats it in its notes. Prompts and model defaults are measured with real models:
+    at the top, and the decision repeats it in its notes. Once recordings are committed under
+    `evals/fixtures/llm/<set>/`, the gate can run `python evals/run.py all --runtime replay`
+    to enforce LLM-dependent metrics offline. Changed requests require fresh recordings. Record
+    each set with `python evals/run.py <set> --runtime real --offline --record-llm`
+    ([recording instructions](../../evals/README.md)). No LLM recordings are committed yet, so
+    the PR gate still uses the demo runtime. Prompts and model defaults are measured with real models:
     `evals-weekly.yml` (below), dispatched on the PR branch if needed, or the manual small-sample run
     in `evals/README.md`.
 

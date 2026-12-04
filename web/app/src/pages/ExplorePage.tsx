@@ -4,6 +4,7 @@ import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
 import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
 import { JobStateBadge } from '../components/domain';
+import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -432,6 +433,7 @@ export function StartExploreDialog({
     depth: (cfg?.points?.verify_depth ?? 'standard') as ExploreDepth,
     gpuHours: '',
     preventSleep: false,
+    models: '',
   };
   const [form, setForm] = useState<typeof defaults | null>(null);
   // (Re)initialise from the project config each time the dialog opens.
@@ -441,9 +443,11 @@ export function StartExploreDialog({
   const values = form ?? defaults;
   const update = (patch: Partial<typeof defaults>) => setForm({ ...values, ...patch });
   const currency = cfg?.budget.currency ?? 'CNY';
+  const overrides = parseModelOverrides(values.models);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (overrides.invalid) return;
     start.mutate(
       {
         kind: 'explore',
@@ -454,6 +458,7 @@ export function StartExploreDialog({
           depth: values.depth,
           ...(values.gpuHours.trim() !== '' ? { gpu_hours: Number(values.gpuHours) } : {}),
           prevent_sleep: values.preventSleep,
+          ...(overrides.models ? { models: overrides.models } : {}),
         },
       },
       { onSuccess: onStarted },
@@ -470,7 +475,7 @@ export function StartExploreDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending}>
+          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || Boolean(overrides.invalid)}>
             {t('web.explore.dialog.submit')}
           </button>
         </>
@@ -518,6 +523,7 @@ export function StartExploreDialog({
             <span className="muted block text-xs">{t('web.explore.dialog.sleep_hint')}</span>
           </span>
         </label>
+        <ModelOverridesField id="ex-models" value={values.models} onChange={(models) => update({ models })} />
         {start.isError && (
           <p role="alert" className="mt-3 text-sm text-red-700 dark:text-red-300">
             {errorText(start.error)}

@@ -18,6 +18,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orange_core.models.routing import TASK_MODELS_DESCRIPTION, TaskModelsParam
+
 __all__ = [
     "REVIEW_FILE_VERSION",
     "REVIEW_KIND",
@@ -235,6 +237,7 @@ class ReviewParams(BaseModel):
     engine: Literal["auto", "texlive", "docker", "tectonic"] = "auto"
     timeout_s: int = Field(default=180, ge=10, le=1800)
     budget: float | None = Field(default=None, ge=0, description="Job budget in the display currency")
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
 
 
 class ReviewResult(BaseModel):

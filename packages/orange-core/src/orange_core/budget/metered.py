@@ -18,7 +18,13 @@ For every call:
    prices);
 4. pin the served model id (:meth:`~orange_core.models.catalog.ModelCatalog.pin`): the ledger
    records the exact snapshot id plus ``model_pinning`` / ``model_release_date`` (plan §5.9);
-5. commit ``budget.charged``.
+5. record the call parameters (``params``: temperature, max_output_tokens, max_requests, timeout_s,
+   output_language, fallbacks, allow_needs_input, tools; plan §5.20) and whether the answer came from
+   the LLM request cache (``cached``, :mod:`orange_core.llm_cache`);
+6. commit ``budget.charged``.
+
+The ledger line is built by :func:`build_charge`, which the foreground chat's
+:class:`~orange_core.budget.meter.RequestMeter` uses too, so both paths write identical entries.
 
 Idempotency: when ``call.metadata["idem"]`` is set, the ledger event's key is
 ``"budget.charged:<idem>:<role>:<requested model>"`` — its own namespace, so it never collides with
@@ -80,7 +86,7 @@ from orange_core.errors import ReadOnlyWorkspace
 from orange_core.events import Actor, Event
 from orange_core.models.catalog import ModelCatalog, Pinning, PinResult
 from orange_core.models.errors import CatalogInvalid
-from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, ModelRef
+from orange_core.runtime_api import AgentCall, AgentResult, AgentRuntime, CallAttribution, ModelRef, Usage
 from orange_core.workspace import Workspace
 
 __all__ = [
@@ -90,10 +96,16 @@ __all__ = [
     "INFLIGHT_DIR",
     "MeteredRuntime",
     "attempt_idem",
+    "build_charge",
+    "call_params",
     "charge_idem",
+    "clean_params",
     "default_catalog",
     "parse_estimate",
+    "pin_model",
     "price_result",
+    "price_usage",
+    "warn_unknown_price",
 ]
 
 log = logging.getLogger(__name__)
@@ -110,14 +122,113 @@ IDEM_PREFIX = "budget.charged:"
 INFLIGHT_DIR = "budget-inflight"
 
 
-def price_result(result: AgentResult[Any], catalog: ModelCatalog | None) -> tuple[float | None, bool]:
-    """``(cost_usd, estimated)`` for a finished call: runtime price, else catalog price, else unknown."""
-    if result.usage.cost_usd is not None:
-        return float(result.usage.cost_usd), False
+def price_usage(served: ModelRef, usage: Usage, catalog: ModelCatalog | None) -> tuple[float | None, bool]:
+    """``(cost_usd, estimated)`` of ``usage`` on ``served``: runtime price, else catalog price, else unknown."""
+    if usage.cost_usd is not None:
+        return float(usage.cost_usd), False
     if catalog is None:
         return None, False
-    price = catalog.price_usd(result.model, result.usage)
+    price = catalog.price_usd(served, usage)
     return (price, True) if price is not None else (None, False)
+
+
+def price_result(result: AgentResult[Any], catalog: ModelCatalog | None) -> tuple[float | None, bool]:
+    """``(cost_usd, estimated)`` for a finished call: runtime price, else catalog price, else unknown."""
+    return price_usage(result.model, result.usage, catalog)
+
+
+def clean_params(params: dict[str, Any]) -> dict[str, Any]:
+    """``params`` without keys that carry no value (``None``, empty lists, ``False`` flags)."""
+    return {k: v for k, v in params.items() if v is not None and v != [] and v is not False}
+
+
+def call_params(call: AgentCall[Any]) -> dict[str, Any]:
+    """The call parameters recorded in the ledger (``ChargeData.params``, plan §5.20)."""
+    return clean_params(
+        {
+            "temperature": call.temperature,
+            "max_output_tokens": call.max_output_tokens,
+            "max_requests": call.max_requests,
+            "timeout_s": call.timeout_s,
+            "output_language": call.output_language,
+            "fallbacks": [m.ref for m in call.fallback_models],
+            "allow_needs_input": call.allow_needs_input,
+            "tools": sorted(spec.name for spec in call.tools),
+        }
+    )
+
+
+def pin_model(catalog: ModelCatalog | None, ref: ModelRef) -> PinResult | None:
+    """The catalog's pinning of ``ref`` (exact snapshot id); ``None`` without a catalog or when the
+    catalog cannot classify it (the call is paid for: never lose its ledger entry over pinning)."""
+    if catalog is None:
+        return None
+    try:
+        return catalog.pin(ref)
+    except Exception:
+        log.exception("cannot classify model %s; recording it as served", ref.ref)
+        return None
+
+
+def build_charge(
+    *,
+    catalog: ModelCatalog | None,
+    role: str,
+    attribution: CallAttribution,
+    requested: ModelRef,
+    served: ModelRef,
+    usage: Usage,
+    prompt_ref: str | None,
+    trace_id: str | None = None,
+    duration_s: float | None = None,
+    params: dict[str, Any] | None = None,
+    cached: bool = False,
+    conversation_id: str | None = None,
+) -> ChargeData:
+    """The ``budget.charged`` payload of one finished model call: the model pinned to its exact
+    snapshot, priced by the runtime or the catalog, with its call parameters. Shared by
+    :class:`MeteredRuntime` and the chat's :class:`~orange_core.budget.meter.RequestMeter`."""
+    cost, estimated = price_usage(served, usage, catalog)
+    pin = pin_model(catalog, served)
+    recorded = pin.ref if pin is not None else served
+    if pin is not None and pin.pinning is Pinning.UNPINNED:
+        log.warning("model %s is an alias without a known snapshot; the ledger records it as given", served.ref)
+    return ChargeData(
+        cost_usd=cost,
+        cost_estimated=estimated,
+        role=role,
+        model=recorded.ref,
+        requested_model=requested.ref if requested != recorded else None,
+        served_model=served.ref if served != recorded else None,
+        model_pinning=pin.pinning.value if pin is not None else None,
+        model_release_date=pin.release_date if pin is not None else None,
+        prompt_ref=prompt_ref,
+        workspace_id=attribution.workspace_id,
+        point_id=attribution.point_id,
+        job_id=attribution.job_id,
+        stage=attribution.stage,
+        card=attribution.card,
+        trace_id=trace_id,
+        requests=usage.requests,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_tokens,
+        cache_write_tokens=usage.cache_write_tokens,
+        duration_s=duration_s,
+        params=params,
+        cached=cached,
+        conversation_id=conversation_id,
+    )
+
+
+def warn_unknown_price(data: ChargeData) -> None:
+    """Log that a charged call has no known price (it is counted, but budgets do not see it)."""
+    if data.cost_usd is None:
+        log.warning(
+            "no price known for %s (runtime reported none, not in the catalog); "
+            "charged with unknown cost, budgets do not see it",
+            data.model,
+        )
 
 
 def charge_idem(call: AgentCall[Any]) -> str | None:
@@ -339,66 +450,31 @@ class MeteredRuntime:
         )
         self.budget.record_charges(entries, actor=Actor.agent(call.role))
         self._inflight.clear(execution.key)
-        if data.cost_usd is None:
-            log.warning(
-                "no price known for %s (runtime reported none, not in the catalog); "
-                "charged with unknown cost, budgets do not see it",
-                data.model,
-            )
+        warn_unknown_price(data)
 
     def _pin(self, ref: ModelRef) -> PinResult | None:
-        if self.catalog is None:
-            return None
-        try:
-            return self.catalog.pin(ref)
-        except Exception:  # the call is paid for: never lose its ledger entry over pinning
-            log.exception("cannot classify model %s; recording it as served", ref.ref)
-            return None
+        return pin_model(self.catalog, ref)
 
     def charge_data(self, call: AgentCall[Any], result: AgentResult[Any]) -> ChargeData:
-        """The ``budget.charged`` payload for a finished call (model pinned to its exact snapshot)."""
-        cost, estimated = price_result(result, self.catalog)
-        usage = result.usage
-        att = call.attribution
-        served = result.model
-        pin = self._pin(served)
-        recorded = pin.ref if pin is not None else served
-        if pin is not None and pin.pinning is Pinning.UNPINNED:
-            log.warning(
-                "model %s is an alias without a known snapshot; the ledger records it as given", served.ref
-            )
-        return ChargeData(
-            cost_usd=cost,
-            cost_estimated=estimated,
+        """The ``budget.charged`` payload for a finished call (model pinned to its exact snapshot,
+        call parameters, cache flag)."""
+        return build_charge(
+            catalog=self.catalog,
             role=call.role,
-            model=recorded.ref,
-            requested_model=call.model.ref if call.model != recorded else None,
-            served_model=served.ref if served != recorded else None,
-            model_pinning=pin.pinning.value if pin is not None else None,
-            model_release_date=pin.release_date if pin is not None else None,
+            attribution=call.attribution,
+            requested=call.model,
+            served=result.model,
+            usage=result.usage,
             prompt_ref=result.prompt_ref or call.prompt_ref,
-            workspace_id=att.workspace_id,
-            point_id=att.point_id,
-            job_id=att.job_id,
-            stage=att.stage,
-            card=att.card,
             trace_id=result.trace_id,
-            requests=usage.requests,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens,
-            cache_write_tokens=usage.cache_write_tokens,
             duration_s=result.duration_s,
             context=_context(result),
+            params=call_params(call),
+            cached=result.cached,
         )
 
     def _charge(self, call: AgentCall[Any], result: AgentResult[Any]) -> Event:
         data = self.charge_data(call, result)
         event = self.budget.record_charge(data, actor=Actor.agent(call.role), idem=charge_idem(call))
-        if data.cost_usd is None:
-            log.warning(
-                "no price known for %s (runtime reported none, not in the catalog); "
-                "charged with unknown cost, budgets do not see it",
-                data.model,
-            )
+        warn_unknown_price(data)
         return event

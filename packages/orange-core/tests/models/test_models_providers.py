@@ -639,3 +639,50 @@ def test_preset_based_lab_server_can_be_marked(secret_store: SecretStore) -> Non
     assert r.status("deepseek").can_self_host is False  # the vendor's own URL
     r.set_self_hosted("vllm", True)
     assert r.status("vllm").locality == "own_server"
+
+
+# --- request limits (plan §5.5) ------------------------------------------------------------------------
+
+
+def test_request_limits_default_and_follow_the_config(secret_store: SecretStore) -> None:
+    from orange_core.models.providers import DEFAULT_PROVIDER_MAX_CONCURRENT
+
+    r = resolver(secret_store)
+    r.add_provider("lab", kind="local", base_url="http://localhost:9/v1")
+    lab = r.resolve("lab")
+    assert (lab.max_concurrent, lab.requests_per_minute) == (DEFAULT_PROVIDER_MAX_CONCURRENT, None)
+    assert r.resolve("ollama").max_concurrent == DEFAULT_PROVIDER_MAX_CONCURRENT  # implicit presets too
+
+    r.reload(
+        AppConfig(
+            providers={
+                "lab": ProviderConfig(
+                    kind="local", base_url="http://localhost:9/v1", max_concurrent=2, requests_per_minute=30
+                )
+            }
+        )
+    )
+    lab = r.resolve("lab")
+    assert (lab.max_concurrent, lab.requests_per_minute) == (2, 30)
+    status = r.status("lab")
+    assert (status.max_concurrent, status.requests_per_minute) == (2, 30)
+
+
+@pytest.mark.parametrize(
+    "limits", [{"max_concurrent": 0}, {"max_concurrent": 5000}, {"requests_per_minute": 0}]
+)
+def test_request_limits_are_validated(limits: dict[str, int]) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ProviderConfig(kind="local", base_url="http://localhost:9/v1", **limits)
+
+
+def test_request_limits_survive_a_config_round_trip(orange_home: Path) -> None:
+    cfg = AppConfig(
+        providers={"lab": ProviderConfig(kind="local", base_url="http://localhost:9/v1", max_concurrent=3)}
+    )
+    save_app_config(cfg, orange_home / "config.toml")
+    loaded = load_app_config(orange_home / "config.toml")
+    assert loaded.providers["lab"].max_concurrent == 3
+    assert loaded.providers["lab"].requests_per_minute is None

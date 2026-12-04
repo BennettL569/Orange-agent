@@ -34,6 +34,7 @@ import type {
   SaveOutlineRequest,
   SetProviderKeyRequest,
   StartJobRequest,
+  TaskModels,
   WritePaperRequest,
 } from './types';
 
@@ -76,7 +77,8 @@ export type RequestBodyContract = [
   Assignable<{ code: string }, Schemas['SessionRequest']>,
   Assignable<AddPointRequest, Schemas['AddPointRequest']>,
   Assignable<PointActionRequest, Schemas['PointActionRequest']>,
-  Assignable<{ ids: string[] }, Schemas['BatchVerifyRequest']>,
+  Assignable<{ ids: string[]; models?: TaskModels }, Schemas['BatchVerifyRequest']>,
+  Assignable<{ models?: TaskModels }, Schemas['ScanRequest']>,
   Assignable<AnswerRequest, Schemas['AnswerRequest']>,
   Assignable<PutDirectionRequest, Schemas['PutDirectionRequest']>,
   Assignable<SelectSubDirectionsRequest, Schemas['SelectSubdirectionsRequest']>,

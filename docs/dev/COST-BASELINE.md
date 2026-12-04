@@ -6,13 +6,18 @@ fallback: tune the funnel so the cheap screening stops more points").
 
 ## 1. What is counted
 
-**Model calls** are the existing ledger: one `budget.charged` event per execution of a model call
+**Background model calls** contribute one `budget.charged` event per execution of a model call
 (`orange_core.budget.MeteredRuntime`), with `job_id`, `point_id`, `stage`, `role`, tokens and price.
 Calls made for a card of an exploration round before the card is a point (the cheap screen and the
 judges' pre-scores) also carry `card: "r<round>:<index>"` (`CallAttribution.card`; the field is
 written only when set), so the report can count that work per card.
 Since the crash drill (`docs/dev/M0-CRASH-DRILL.md`) an execution that never returned is charged too
 (`interrupted`, estimated from the next execution), so the report matches the provider's bill.
+
+**Chat model requests** each contribute a charge through `orange_core.budget.RequestMeter`, with role
+`orchestrator`, stage `chat` and the thread's `conversation_id`. They have no job or point. The
+`stages[]` row for `chat` has unit `job` and groups all such requests across conversations into a
+single unit. Their known costs contribute to `totals.unshared_cost`.
 
 **Literature requests** are counted per job and point:
 
@@ -41,8 +46,8 @@ Since the crash drill (`docs/dev/M0-CRASH-DRILL.md`) an execution that never ret
 * The budget slice keeps the entries (`BudgetState.literature`) and which job created each point
   (`point_jobs`, from the `<job>:a<n>:` idempotency key of `point.created`).
 
-Not counted: lookups outside a job (chat tools, `orange api test`), and logs written before this
-version (the report then notes `no_literature_counts`). If the process dies after a lookup step
+Literature counts exclude lookups outside a job (including chat tools and `orange api test`) and
+lookups from before literature metering (the report then notes `no_literature_counts`). If the process dies after a lookup step
 wrote its event but before DBOS recorded the step, the re-executed step's requests are not counted
 again (its event has the same idempotency key); most of them are cache hits by then.
 

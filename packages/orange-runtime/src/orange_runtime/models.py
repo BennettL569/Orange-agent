@@ -34,7 +34,9 @@ the ``Authorization`` / ``x-api-key`` header).
 
 Building a model creates SDK clients, so :class:`ModelCache` keeps built models per
 ``(model ref, provider fingerprint)``; the fingerprint covers every field of the resolved provider
-(the key only as a hash), so a changed key or base URL yields a fresh model.
+that reaches the SDK (the key only as a hash), so a changed key or base URL yields a fresh model. The
+request limits (``max_concurrent`` / ``requests_per_minute``) are not part of it: they are enforced
+around the built model (:mod:`orange_runtime.limits`), and changing them never rebuilds a client.
 """
 
 from __future__ import annotations
@@ -141,7 +143,8 @@ def require_api_key(provider: ResolvedProvider) -> str:
 
 
 def provider_fingerprint(provider: ResolvedProvider) -> str:
-    """Stable hash of every field of ``provider``; the key enters only as its SHA-256."""
+    """Stable hash of the fields of ``provider`` that shape the SDK client (the key only as its
+    SHA-256; the request limits are left out)."""
     payload = {
         "id": provider.id,
         "preset": provider.preset,

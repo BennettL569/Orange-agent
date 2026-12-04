@@ -12,33 +12,68 @@
   (``duplicate_names="keep_first"``, missing directories skipped). Skills are read at the start of
   every run, so edits show up without rebuilding the agent;
 * ``tools`` are Orange :class:`~orange_core.runtime_api.ToolSpec`\\ s; ``requires_approval=True``
-  becomes an AG-UI interrupt (the user approves or denies the call).
+  becomes an AG-UI interrupt (the user approves or denies the call);
+* every model of the chain (primary and fallbacks) sits behind its provider's process-wide request
+  limiter (:mod:`orange_runtime.limits`), shared with the background jobs of every workspace;
+* ``meter`` (a :class:`~orange_core.budget.meter.RequestMeter`): every model request is metered
+  (plan §5.9 "每次调用都记入预算账本"). Before each request ``meter.check()`` runs (a used-up budget
+  raises :class:`~orange_core.errors.BudgetExceeded` and ends the run; over AG-UI the client gets
+  ``RUN_ERROR`` with code ``budget.exceeded``); after each request one ``budget.charged`` is written
+  with that request's usage and the model that answered. A streamed request that ends early (an
+  error while consuming it, a client disconnect, a cancellation) is charged with the usage known so
+  far; a request that failed before answering is not charged.
 
 :func:`load_skill_catalog` lists the same skills for a host (``GET /skills``, a CLI ``/skill`` menu).
 """
 
 from __future__ import annotations
 
+import logging
 import os
+import time
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from orange_core.prompts import language_instruction
-from orange_core.runtime_api import CallAttribution, ModelRef, ModelUnavailable, ProviderResolver, ToolSpec
+from orange_core.runtime_api import (
+    CallAttribution,
+    ModelRef,
+    ModelUnavailable,
+    ProviderResolver,
+    ToolSpec,
+    Usage,
+)
 from orange_core.secrets import redact
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import AskUser, Skills
 
+from orange_runtime.limits import ProviderLimiterRegistry, rate_limited
 from orange_runtime.models import ModelCache, ModelFactory
 from orange_runtime.tools import DEFAULT_TOOL_RETRIES, tool_from_spec
 
-__all__ = ["CHAT_ROLE", "SkillCatalog", "SkillInfo", "build_chat_agent", "chat_skills", "load_skill_catalog"]
+if TYPE_CHECKING:
+    from orange_core.budget.meter import RequestMeter
+
+__all__ = [
+    "CHAT_ROLE",
+    "MeteredChatModel",
+    "SkillCatalog",
+    "SkillInfo",
+    "build_chat_agent",
+    "chat_skills",
+    "load_skill_catalog",
+]
+
+log = logging.getLogger(__name__)
 
 CHAT_ROLE = "chat"
 
@@ -113,19 +148,98 @@ async def load_skill_catalog(skill_dirs: Sequence[Path]) -> SkillCatalog:
     return SkillCatalog(skills=infos, skipped=[redact(str(s)) for s in catalog.skipped])
 
 
+def _usage(request_usage: RequestUsage | None) -> Usage:
+    """Orange ``Usage`` of one model request (``requests=1``; a provider-reported price is kept)."""
+    if request_usage is None:
+        return Usage(requests=1)
+    cost = getattr(request_usage, "cost", None)
+    return Usage(
+        requests=1,
+        input_tokens=request_usage.input_tokens,
+        output_tokens=request_usage.output_tokens,
+        cache_read_tokens=request_usage.cache_read_tokens,
+        cache_write_tokens=request_usage.cache_write_tokens,
+        cost_usd=float(cost) if cost is not None else None,
+    )
+
+
+class MeteredChatModel(WrapperModel):
+    """Meters every request of the wrapped model (see the module docstring): ``meter.check()`` before,
+    one ``budget.charged`` after, attributed to ``ref`` (the model of the chain that answered)."""
+
+    def __init__(self, wrapped: Model, *, ref: ModelRef, requested: ModelRef, meter: RequestMeter) -> None:
+        super().__init__(wrapped)
+        self.orange_ref = ref
+        self.orange_requested = requested
+        self.orange_meter = meter
+
+    async def request(self, *args: Any, **kwargs: Any) -> Any:
+        await self.orange_meter.acheck()
+        started = time.perf_counter()
+        response = await self.wrapped.request(*args, **kwargs)
+        await self.orange_meter.acharge(
+            requested=self.orange_requested,
+            served=self.orange_ref,
+            usage=_usage(getattr(response, "usage", None)),
+            duration_s=round(time.perf_counter() - started, 6),
+        )
+        return response
+
+    @asynccontextmanager
+    async def request_stream(self, *args: Any, **kwargs: Any):  # type: ignore[override]
+        await self.orange_meter.acheck()
+        started = time.perf_counter()
+        opened: Any = None
+        try:
+            async with self.wrapped.request_stream(*args, **kwargs) as stream:
+                opened = stream
+                yield stream
+        except BaseException:
+            if opened is not None:
+                # The request was answered (the provider bills it): charge what is known so far. No
+                # ``await`` here - in a cancelled scope every await would raise again.
+                self._charge_now(opened, started)
+            raise
+        await self.orange_meter.acharge(
+            requested=self.orange_requested,
+            served=self.orange_ref,
+            usage=_usage(getattr(opened, "usage", None)),
+            duration_s=round(time.perf_counter() - started, 6),
+        )
+
+    def _charge_now(self, stream: Any, started: float) -> None:
+        try:
+            self.orange_meter.charge(
+                requested=self.orange_requested,
+                served=self.orange_ref,
+                usage=_usage(getattr(stream, "usage", None)),
+                duration_s=round(time.perf_counter() - started, 6),
+            )
+        except Exception as exc:  # never hide the original error
+            log.warning("cannot charge an interrupted chat request to %s: %s", self.orange_ref.ref, exc)
+
+
 def _chat_model(
     model_ref: ModelRef,
     fallback_models: Sequence[ModelRef],
     resolver: ProviderResolver,
     cache: ModelCache,
+    *,
+    meter: RequestMeter | None = None,
+    limiters: ProviderLimiterRegistry | None = None,
 ) -> Model:
     models: list[Model] = []
     problems: list[str] = []
     for ref in [model_ref, *fallback_models]:
         try:
-            models.append(cache.get(ref, resolver.resolve(ref.provider)))
+            provider = resolver.resolve(ref.provider)
+            model: Model = rate_limited(cache.get(ref, provider), provider, limiters)
         except ModelUnavailable as exc:
             problems.append(f"{ref.ref}: {redact(exc.message)}")
+            continue
+        if meter is not None:
+            model = MeteredChatModel(model, ref=ref, requested=model_ref, meter=meter)
+        models.append(model)
     if not models:
         raise ModelUnavailable("no usable model for the chat agent", details={"models": problems})
     return models[0] if len(models) == 1 else FallbackModel(models[0], *models[1:])
@@ -146,14 +260,18 @@ def build_chat_agent(
     max_output_tokens: int | None = None,
     tool_retries: int = DEFAULT_TOOL_RETRIES,
     name: str = "orange_chat",
+    meter: RequestMeter | None = None,
+    limiters: ProviderLimiterRegistry | None = None,
 ) -> Agent[None, str | DeferredToolRequests]:
     """The foreground orchestrator agent (see the module docstring).
 
     Raises :class:`ModelUnavailable` when neither ``model_ref`` nor a fallback can be set up.
     ``attribution`` is what tools receive in their ``ToolContext`` (default: role ``"chat"``).
+    ``meter`` meters every model request (budget check before, ledger entry after); ``limiters`` are
+    the per-provider request limiters (default: the process-wide registry).
     """
     cache = ModelCache(model_factory) if model_factory else _shared_cache
-    model = _chat_model(model_ref, fallback_models, resolver, cache)
+    model = _chat_model(model_ref, fallback_models, resolver, cache, meter=meter, limiters=limiters)
     attribution = attribution or CallAttribution(role=CHAT_ROLE)
     capabilities: list[Any] = [AskUser(answerer=None)]
     skills = chat_skills(skill_dirs)

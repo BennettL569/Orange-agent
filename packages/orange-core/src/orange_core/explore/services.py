@@ -6,10 +6,16 @@ questions, budget, venues, literature, optional knowledge base), the model catal
 the layered prompt registry. :meth:`ExploreServices.make_call` turns ``(role, prompt, variables,
 output type)`` into a ready :class:`~orange_core.runtime_api.AgentCall`: the prompt is rendered, the
 role is routed to concrete models (three-level routing, plan §5.7) and the output language is injected.
+
+Task level: :meth:`ExploreServices.for_task` returns the bundle with a job's ``models`` parameter
+(``{"explorer": "deepseek:deepseek-v3.2", "judge": [...]}``) on top of the project / app routing;
+every pipeline entry applies it, so :meth:`~ExploreServices.route`, :meth:`~ExploreServices.judge_panel`,
+:meth:`~ExploreServices.pick_model` and :meth:`~ExploreServices.make_call` of that job see it.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -24,7 +30,15 @@ from orange_core.explore.direction import DirectionService
 from orange_core.explore.jobs import JobService
 from orange_core.literature import LiteratureHttp, LiteratureService
 from orange_core.models.catalog import ModelCatalog
-from orange_core.models.routing import RoutePlan, plan_panel, resolve_role
+from orange_core.models.routing import (
+    RoutePlan,
+    TaskModels,
+    is_panel_role,
+    normalize_task_models,
+    plan_panel,
+    resolve_role,
+    task_model_for,
+)
 from orange_core.points import PointService
 from orange_core.prompts import PromptRegistry, language_instruction
 from orange_core.questions import QuestionService
@@ -114,6 +128,8 @@ class ExploreServices:
     demo: bool = False
     """DEMO mode (``ORANGE_RUNTIME=demo``, :mod:`orange_core.explore.demo`): the writing job seeds an
     empty library with works verified against the offline demo corpus."""
+    task_models: TaskModels = field(default_factory=dict)
+    """Task-level routing of the running job (its ``models`` parameter, see :meth:`for_task`)."""
     _profile_cache: dict[str, str] = field(default_factory=dict, repr=False)
 
     # --- settings -----------------------------------------------------------------------------
@@ -140,20 +156,48 @@ class ExploreServices:
         return result
 
     # --- routing ------------------------------------------------------------------------------
+    def for_task(self, models: Mapping[str, str | list[str]] | None) -> ExploreServices:
+        """This bundle with the task-level ``models`` (a job's ``models`` parameter) on top of the
+        project / app routing; ``self`` when there are none. The domain services are shared."""
+        normalized = normalize_task_models(models) if models else None
+        if not normalized:
+            return self
+        return dataclasses.replace(self, task_models=normalized)
+
+    def task_model(self, role: str) -> str | None:
+        """The task-level model of ``role`` (a panel's first member for a panel role), if any."""
+        value = task_model_for(self.task_models, role)
+        if isinstance(value, list):
+            return value[0] if value else None
+        return value
+
     def route(self, role: str, *, model_override: str | ModelRef | None = None) -> RoutePlan:
-        """Concrete models for ``role`` (task override → project → app, plan §5.7)."""
+        """Concrete models for ``role`` (plan §5.7): ``model_override`` (one call, e.g. one judge
+        of a panel), else the task level (:attr:`task_models`), else project → app."""
         return resolve_role(
             role,
             app=self.app_config,
             project=self.workspace.config,
-            task_override=model_override,
+            task_override=model_override if model_override is not None else self.task_model(role),
             catalog=self.catalog,
         )
 
+    def task_plans(self) -> dict[str, RoutePlan]:
+        """Plans of the roles the task overrides (panels excluded), for family-rule checks
+        (``check_constraints(..., others=...)``)."""
+        return {role: self.route(role) for role in self.task_models if not is_panel_role(role)}
+
     def judge_panel(self) -> list[ModelRef]:
-        """The validated judge panel (≥3 members from ≥2 families); raises the routing errors."""
+        """The validated judge panel (≥3 members from ≥2 families; the task's panel when it sets
+        one); raises the routing errors."""
+        override = task_model_for(self.task_models, "judge")
+        members = None if override is None else ([override] if isinstance(override, str) else list(override))
         return plan_panel(
-            "judge", app=self.app_config, project=self.workspace.config, catalog=self.catalog
+            "judge",
+            app=self.app_config,
+            project=self.workspace.config,
+            task_override=members,
+            catalog=self.catalog,
         ).members
 
     def family_of(self, ref: ModelRef | str) -> str | None:

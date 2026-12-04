@@ -2905,6 +2905,7 @@ async def explore_pipeline(
     ctx: JobContext, services: ExploreServices, params: ExploreParams
 ) -> ExploreResult:
     """Multi-round autonomous exploration (EXPLORE-PIPELINE §2) for ``params.job_id``."""
+    services = services.for_task(params.models)
     run = _Run(ctx, services, params.job_id, "explore")
 
     def make(outcome: str, reason: str | None, question_ids: Sequence[str] = ()) -> ExploreResult:
@@ -2915,6 +2916,7 @@ async def explore_pipeline(
 
 async def verify_pipeline(ctx: JobContext, services: ExploreServices, params: VerifyParams) -> VerifyResult:
     """Verify the given points (quick depth = literature + reasoning, EXPLORE-PIPELINE §3)."""
+    services = services.for_task(params.models)
     run = _Run(ctx, services, params.job_id, "verify")
     s = services
     outcomes: dict[str, str] = {}
@@ -3311,6 +3313,7 @@ async def _literature_watch(run: _Run, now: datetime) -> None:
 
 async def scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult:
     """Domain scan of a (coarse) direction: retrieval + synthesis + scope question (EXPLORE-PIPELINE §1)."""
+    services = services.for_task(params.models)
     run = _Run(ctx, services, params.job_id, "scan")
     result: dict[str, Any] = {}
 
@@ -3351,6 +3354,7 @@ async def analyze_direction_pipeline(
     Only the *current* text is recorded: when the text changed again meanwhile the result is dropped
     (outcome ``done``, reason ``superseded``; the newer edit has its own analysis), and an analysis
     already recorded for the text (e.g. by an exploration's direction gate) is reused."""
+    services = services.for_task(params.models)
     run = _Run(ctx, services, params.job_id, "analyze")
     result: dict[str, Any] = {}
 

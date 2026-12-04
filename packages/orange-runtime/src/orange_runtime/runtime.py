@@ -13,6 +13,9 @@ One :class:`~orange_core.runtime_api.AgentCall` = one fresh ``pydantic_ai.Agent`
   the call raises :class:`ModelUnavailable`. ``AgentResult.model`` is the model that actually answered;
 * **limits** = ``UsageLimits(request_limit=call.max_requests)``, ``timeout=call.timeout_s``,
   ``temperature`` / ``max_output_tokens`` through the model settings;
+* **provider quotas** = every model sits behind its provider's process-wide limiter
+  (:mod:`orange_runtime.limits`: ``max_concurrent`` / ``requests_per_minute``, shared with every other
+  runtime and chat agent of the process); waiting for a slot counts toward ``timeout_s``;
 * **ids** = ``trace_id`` is ``call.metadata["trace_id"]`` when the caller supplies one (to correlate
   logs or :meth:`PydanticAIRuntime.cancel` the call) or a fresh ``trc_<ULID>``.
 
@@ -95,6 +98,7 @@ from pydantic_ai.usage import RunUsage
 
 from orange_runtime import __version__ as _orange_runtime_version
 from orange_runtime.errors import UsageLimitReached, api_error_summary, is_transient_api_error
+from orange_runtime.limits import ProviderLimiterRegistry, rate_limited
 from orange_runtime.models import ModelCache, ModelFactory, build_model
 from orange_runtime.tools import DEFAULT_TOOL_RETRIES, tool_from_spec
 
@@ -235,6 +239,9 @@ class PydanticAIRuntime:
             :func:`orange_runtime.models.build_model`. Tests pass a factory returning ``FunctionModel``s.
         output_retries / tool_retries: retry budgets for invalid output and failing tools.
         cache_size: number of built models kept (SDK clients are reused across calls).
+        limiters: per-provider request limiters; default the process-wide registry
+            (:func:`orange_runtime.limits.global_provider_limiters`), so every runtime of the process
+            shares one quota per provider.
     """
 
     name = "pydantic-ai"
@@ -247,9 +254,11 @@ class PydanticAIRuntime:
         output_retries: int = 2,
         tool_retries: int = DEFAULT_TOOL_RETRIES,
         cache_size: int = 64,
+        limiters: ProviderLimiterRegistry | None = None,
     ) -> None:
         self.resolver = resolver
         self.models = ModelCache(model_factory or build_model, max_size=cache_size)
+        self.limiters = limiters
         self.output_retries = output_retries
         self.tool_retries = tool_retries
         self._active: dict[str, list[CancellationToken]] = {}
@@ -364,7 +373,7 @@ class PydanticAIRuntime:
                 continue
             try:
                 provider = self.resolver.resolve(ref.provider)
-                base = self.models.get(ref, provider)
+                base = rate_limited(self.models.get(ref, provider), provider, self.limiters)
             except ModelUnavailable as exc:
                 problems.append({"model": ref.ref, "code": exc.code, "message": redact(exc.message)})
                 log.warning("model %s unavailable for role %s: %s", ref.ref, call.role, redact(exc.message))

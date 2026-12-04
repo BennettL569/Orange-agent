@@ -151,6 +151,24 @@ def test_enable_and_remove_provider(api: Any, state: Any) -> None:
     assert "local1" not in state.app_config.providers
 
 
+def test_provider_request_limits_are_app_settings(api: Any, state: Any, err: Any) -> None:
+    """``orange config set --app providers.<id>.max_concurrent N`` (plan §5.5): PATCH accepts the
+    limits, the resolver and ``GET /providers`` report them, invalid values are refused."""
+    api.post("/api/providers", {"id": "local1", "kind": "local", "base_url": "http://127.0.0.1:11434/v1"})
+    listed = next(p for p in api.get("/api/providers").json()["items"] if p["id"] == "local1")
+    assert (listed["max_concurrent"], listed["requests_per_minute"]) == (8, None)  # the default
+    patched = api.patch(
+        "/api/config", {"providers": {"local1": {"max_concurrent": 2, "requests_per_minute": 30}}}
+    )
+    assert patched.status_code == 200, patched.text
+    assert load_app_config().providers["local1"].max_concurrent == 2
+    resolved = state.provider_resolver.resolve("local1")
+    assert (resolved.max_concurrent, resolved.requests_per_minute) == (2, 30)
+    listed = next(p for p in api.get("/api/providers").json()["items"] if p["id"] == "local1")
+    assert (listed["max_concurrent"], listed["requests_per_minute"]) == (2, 30)
+    err(api.patch("/api/config", {"providers": {"local1": {"max_concurrent": 0}}}), 422, "config.invalid")
+
+
 @respx.mock
 def test_provider_connection_test(api: Any) -> None:
     api.post(

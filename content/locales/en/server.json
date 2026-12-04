@@ -13,6 +13,7 @@
   "server.doctor.keyring": "Key storage",
   "server.doctor.web_assets": "Web interface files",
   "server.doctor.telemetry": "Telemetry switched off",
+  "server.doctor.llm_cache": "LLM request cache",
   "server.doctor.tex": "TeX tools",
   "server.doctor.matlab": "MATLAB",
   "server.doctor.schema": "Workspace format version",

@@ -5935,8 +5935,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/ScanRequest"
                   },
                   {
                     "type": "null"
@@ -6693,6 +6692,32 @@
               }
             ],
             "title": "Depth"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",
@@ -7773,6 +7798,32 @@
             ],
             "title": "Budget",
             "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",
@@ -7994,6 +8045,38 @@
         "title": "SaveBackendRequest",
         "description": "No password / key field on purpose: unknown fields (``password`` …) are refused (422)."
       },
+      "ScanRequest": {
+        "properties": {
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+          }
+        },
+        "type": "object",
+        "title": "ScanRequest"
+      },
       "SelectSubdirectionsRequest": {
         "properties": {
           "selected": {
@@ -8203,6 +8286,32 @@
             ],
             "title": "Budget",
             "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
           }
         },
         "type": "object",

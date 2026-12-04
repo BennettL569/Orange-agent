@@ -136,7 +136,7 @@ class ServiceFactories:
             def services(open_ws: OpenWorkspace, state: AppState) -> Any:
                 return build(
                     open_ws.workspace,
-                    runtime=state.runtime_factory(),
+                    runtime=with_llm_cache(state.runtime_factory(), open_ws.workspace, state.settings),
                     app_config=state.app_config,
                     secrets=state.secrets,
                     venues=open_ws.venues,
@@ -144,6 +144,19 @@ class ServiceFactories:
                 )
 
         return cls(jobs=job_service, direction=direction_service, services=services)
+
+
+def with_llm_cache(runtime: Any, workspace: Workspace, settings: Any) -> Any:
+    """``runtime`` behind the LLM request cache when ``settings.llm_cache`` is not ``off`` (tests,
+    evals, development only; :mod:`orange_core.llm_cache`). The store is ``settings.llm_cache_dir``
+    or the workspace's ``.orange-cache/llm``. The budget wrapper goes around it (``build_services``)."""
+    mode = getattr(settings, "llm_cache", "off")
+    if mode == "off":
+        return runtime
+    from orange_core.llm_cache import CachingRuntime, LlmCacheStore
+
+    root = getattr(settings, "llm_cache_dir", None) or workspace.paths.llm_cache
+    return CachingRuntime(runtime, LlmCacheStore(root), mode)
 
 
 def weight_profile_for(registry: VenueRegistry, target_id: str) -> str:

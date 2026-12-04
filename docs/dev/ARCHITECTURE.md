@@ -169,6 +169,12 @@ module; it is the source of truth). Key rules:
   `review_external` (someone else's manuscript). What it added is returned in `AgentResult.metadata` and
   recorded by the meter in the call's `budget.charged` event (`context`). Details in
   `docs/dev/KNOWLEDGE.md` §5.
+  Task-level routing (the `models` job parameter) is applied by `ExploreServices.for_task` at the
+  start of each pipeline; it is checked against the routing rules when the job is started.
+* The server's stack is `MeteredRuntime(CachingRuntime(PydanticAIRuntime))`; the cache layer exists
+  only when `ORANGE_LLM_CACHE` is set. Per-provider rate limits live in the runtime
+  (`orange_runtime.limits`) and are shared by every workspace, job and the chat. Details:
+  `docs/dev/MODEL-RUNTIME.md`.
 
 ## 6. Durable jobs contract (`orange_core/jobs.py`)
 
@@ -269,7 +275,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | POST `/workspaces/{ws}/points:rescore` | `{ids?, dry_run?, budget?}`: `dry_run` → 200 `{point_ids, skipped, estimate}` (estimate `{points, judges, amount, per_point, currency, basis}`: median of the ledger's earlier calls per role, else catalog prices); otherwise 202 `rescore` job; nothing to re-score → 422 `points.nothing_to_rescore` |
 | GET `/workspaces/{ws}/questions`, GET `…/questions/{qid}` | inbox (`status=open` default) |
 | POST `/workspaces/{ws}/questions/{qid}/answer` | `{answer, option_index?}`; an option plus a note is stored as `"<option> — <note>"`. A direction answer is applied at once (scope → sub-directions selected, or the scope question asked again; clarification → `clarifications.md`); a point question whose job ended starts a `verify` job for the point when no exploration is active |
-| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore, params}`; explore / scan without a direction text → 422 `direction.empty` |
+| GET/POST `/workspaces/{ws}/jobs` | list / start `{kind: explore|verify|scan|analyze|rescore, params}`; explore / scan without a direction text → 422 `direction.empty`; `params.models` (task-level routing, also on `/points:verify`, `/direction/scan`, `/papers/{id}/write|review`) → 422 `jobs.invalid_params` / a routing error before the job is created |
 | GET `/workspaces/{ws}/jobs/{jid}` / POST `.../{pause,resume,cancel}` | status / control (`resume` also continues an `orphaned` job; a job paused for budget while that budget is still used up → 409 `jobs.budget_exhausted`). A cancelled exploration gets a report (outcome `cancelled`) and a final `job.progress` (phase `done`) |
 | GET `/workspaces/{ws}/jobs/{jid}/report` | markdown report |
 | GET `/jobs/orphaned`, POST `/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}` | jobs whose workspace was unreachable at recovery |

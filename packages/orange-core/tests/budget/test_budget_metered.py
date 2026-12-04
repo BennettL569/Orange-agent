@@ -555,3 +555,123 @@ def test_charge_idem_helper() -> None:
     assert charge_idem(make_call(role="writer", model="zai:glm-5.3", metadata={"idem": 7})) == (
         "budget.charged:7:writer:zai:glm-5.3"
     )
+
+
+# --- provenance: call parameters (plan §5.20) and the LLM-cache flag ----------------------------------
+
+
+async def test_ledger_records_the_call_parameters(workspace: Workspace) -> None:
+    from orange_core.runtime_api import ToolSpec
+
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    call = make_call(allow_needs_input=True).model_copy(
+        update={
+            "temperature": 0.2,
+            "max_output_tokens": 900,
+            "max_requests": 4,
+            "timeout_s": 120.0,
+            "output_language": "zh-CN",
+            "fallback_models": [ModelRef.parse("zai:glm-5.3")],
+            "tools": [
+                ToolSpec(name="search", description="s", func=lambda q: q),
+                ToolSpec(name="annotate", description="a", func=lambda q: q),
+            ],
+        }
+    )
+    await MeteredRuntime(rt, workspace).run(call)
+    [ev] = charges(workspace)
+    assert ev.data["params"] == {
+        "temperature": 0.2,
+        "max_output_tokens": 900,
+        "max_requests": 4,
+        "timeout_s": 120.0,
+        "output_language": "zh-CN",
+        "fallbacks": ["zai:glm-5.3"],
+        "allow_needs_input": True,
+        "tools": ["annotate", "search"],
+    }
+    assert "cached" not in ev.data and "conversation_id" not in ev.data
+
+
+async def test_default_parameters_leave_out_empty_values(workspace: Workspace) -> None:
+    rt = FakeRuntime({"explorer": Answer(text="hi")}, usd_per_1k_tokens=1.0)
+    call = make_call()
+    await MeteredRuntime(rt, workspace).run(call)
+    [ev] = charges(workspace)
+    assert ev.data["params"] == {
+        "max_requests": call.max_requests,
+        "timeout_s": call.timeout_s,
+        "output_language": call.output_language,
+    }
+
+
+async def test_a_cached_answer_is_charged_at_zero_cost(workspace: Workspace) -> None:
+    class Cached:
+        async def run(self, call: AgentCall[Any]) -> AgentResult[Any]:
+            return AgentResult[Answer](
+                output=Answer(text="from cache"),
+                usage=Usage(cost_usd=0.0),
+                model=call.model,
+                prompt_ref=call.prompt_ref,
+                trace_id="cache-1",
+                cached=True,
+            )
+
+        def describe(self) -> dict[str, Any]:
+            return {"runtime": "cached"}
+
+    await MeteredRuntime(Cached(), workspace).run(make_call())
+    [ev] = charges(workspace)
+    assert ev.data["cached"] is True
+    assert ev.data["cost_usd"] == 0.0 and ev.data["requests"] == 0
+
+
+# --- RequestMeter (foreground chat) -----------------------------------------------------------------
+
+
+def test_request_meter_writes_the_same_ledger_line(workspace: Workspace, catalog: ModelCatalog) -> None:
+    from orange_core.budget import RequestMeter
+
+    meter = RequestMeter(
+        workspace,
+        attribution=CallAttribution(role="orchestrator", workspace_id="w", stage="chat"),
+        prompt_ref="orchestrator.chat@1#abcdef12",
+        params={"max_requests": 50, "output_language": "en"},
+        conversation_id="thread-9",
+        catalog=catalog,
+    )
+    meter.check()
+    ref = ModelRef.parse("anthropic:claude-opus-5-5")
+    meter.charge(requested=ref, served=ref, usage=Usage(requests=1, input_tokens=1000, output_tokens=100))
+    [ev] = charges(workspace)
+    assert ev.actor == Actor.agent("orchestrator")
+    data = ev.data
+    assert (data["role"], data["stage"], data["conversation_id"]) == ("orchestrator", "chat", "thread-9")
+    assert data["prompt_ref"] == "orchestrator.chat@1#abcdef12"
+    assert data["params"] == {"max_requests": 50, "output_language": "en"}
+    assert data["cost_estimated"] is True and data["cost_usd"] > 0  # catalog price
+    assert BudgetService(workspace).summary(by="stage").rows[0].key == "chat"
+
+
+async def test_request_meter_checks_the_project_budget_and_read_only(workspace: Workspace) -> None:
+    from orange_core.budget import RequestMeter
+
+    meter = RequestMeter(
+        workspace,
+        attribution=CallAttribution(role="orchestrator", workspace_id="w", stage="chat"),
+        prompt_ref=None,
+    )
+    BudgetService(workspace).set_limit("project", None, 0.0, "USD", actor=Actor.user())
+    with pytest.raises(BudgetExceeded):
+        await meter.acheck()
+    BudgetService(workspace).set_limit("project", None, None, actor=Actor.user())
+    await meter.acheck()
+    workspace.read_only = True
+    try:
+        with pytest.raises(ReadOnlyWorkspace):
+            meter.check()
+    finally:
+        workspace.read_only = False
+    ref = ModelRef.parse("x:unknown-model")
+    event = await meter.acharge(requested=ref, served=ref, usage=Usage(requests=1))
+    assert event.data["cost_usd"] is None and "params" not in event.data

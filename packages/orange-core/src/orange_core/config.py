@@ -404,6 +404,14 @@ class ProviderConfig(_Section):
     self-hosted`` / the settings page). The flag counts only while ``base_url`` still points to this
     host: a ``base_url`` changed later (``PATCH /config``, a hand edit) is a server on the network
     again until the user confirms it. Hand-written configs set both keys."""
+    max_concurrent: int | None = Field(None, ge=1, le=1024)
+    """At most this many requests to this provider in flight at once (plan §5.5 machine-level
+    scheduling). The limit is shared by every project, job and chat turn of the Orange server. Unset:
+    8 (``orange_core.models.providers.DEFAULT_PROVIDER_MAX_CONCURRENT``). Waiting for a free slot counts
+    toward a call's time limit."""
+    requests_per_minute: int | None = Field(None, ge=1, le=100_000)
+    """At most this many requests started per rolling minute, shared like ``max_concurrent``. Unset:
+    no per-minute limit."""
 
     @field_validator("self_hosted_host")
     @classmethod

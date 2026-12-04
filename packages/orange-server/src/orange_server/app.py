@@ -98,6 +98,13 @@ def create_app(
         demo = _demo_runtime_factory(state)
         if demo is not None:
             state.runtime_factory = demo
+    if settings.llm_cache != "off":
+        log.warning(
+            "LLM request cache is ON (ORANGE_LLM_CACHE=%s, store %s): background model answers may come "
+            "from recordings. This is for tests, evals and development only.",
+            settings.llm_cache,
+            settings.llm_cache_dir or "<workspace>/.orange-cache/llm",
+        )
 
     extra_routers: list[Any] = []
     jobs_lifespan: Callable[[AppState], Any] | None = None

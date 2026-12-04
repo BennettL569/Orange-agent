@@ -20,6 +20,7 @@ from orange_cli.commands.common import (
     edit_text,
     latest_job,
     normalize_id,
+    parse_model_options,
     parse_selection,
 )
 from orange_cli.progress import JobView, event_job_id, render_job_line, render_job_panel
@@ -231,9 +232,13 @@ def direction_show(ctx: typer.Context) -> None:
 
 @direction_app.command("scan", cls=LocalizedCommand)
 @cli_command
-def direction_scan(ctx: typer.Context) -> None:
+def direction_scan(
+    ctx: typer.Context,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+) -> None:
     state = get_state(ctx)
-    job = state.ws_call(state.client().scan_direction)
+    models = parse_model_options(model)
+    job = state.ws_call(state.client().scan_direction, models=models)
 
     def show() -> None:
         state.text(msg("cli.direction.scan_started", id=job.get("id", "?")), style="green")
@@ -459,10 +464,14 @@ def explore_start(
     gpu_hours: Annotated[float | None, typer.Option("--gpu-hours", min=0)] = None,
     prevent_sleep: Annotated[bool, typer.Option("--prevent-sleep")] = False,
     follow: Annotated[bool, typer.Option("--follow")] = False,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
 ) -> None:
     state = get_state(ctx)
     client = state.client()
     params: dict[str, Any] = {"prevent_sleep": prevent_sleep}
+    models = parse_model_options(model)
+    if models:
+        params["models"] = models
     for key, value in (
         ("hours", hours),
         ("budget", budget),
@@ -805,14 +814,17 @@ def point_verify(
     ctx: typer.Context,
     pids: Annotated[list[str], typer.Argument()],
     depth: Annotated[Depth | None, typer.Option("--depth")] = None,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
 ) -> None:
     """Queue the points (``POST …/points/{pid}/verify``: the server refuses a point that cannot be
     verified, with its reason). A running exploration verifies queued points itself (at its own
     depth); otherwise a verification job is started for them (``POST …/points:verify``, ``--depth``
     quick | standard | deep), so one point is verified too. Points another job is verifying already
-    are left alone."""
+    are left alone. ``--model ROLE=PROVIDER:MODEL`` routes roles of that verification job (a running
+    exploration keeps its own models)."""
     state = get_state(ctx)
     client = state.client()
+    models = parse_model_options(model)
     ids = list(dict.fromkeys(normalize_id(p, "P") for value in pids for p in parse_selection(value)))
     points: list[dict[str, Any]] = []
     for pid in ids:
@@ -827,7 +839,9 @@ def point_verify(
     if explore_job is None:
         waiting = [str(p.get("id")) for p in points if p.get("status") != "verifying"]
         if waiting:
-            started = state.ws_call(client.batch_verify, waiting, depth.value if depth else None)
+            started = state.ws_call(
+                client.batch_verify, waiting, depth.value if depth else None, models=models
+            )
             job = started if isinstance(started, dict) else None
     else:
         waiting = []
@@ -849,10 +863,15 @@ def point_verify(
                 )
         if explore_job is not None:
             state.text(msg("cli.point.verify_by_exploration", id=jid), style="dim")
+            if models:
+                state.text(msg("cli.point.verify_models_unused", id=jid), style="dim")
         elif job is not None:
             state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
 
-    state.result({"items": points, "job_id": job_id, "job": job}, show)
+    result = {"items": points, "job_id": job_id, "job": job}
+    if models and explore_job is not None:
+        result["models_used"] = False
+    state.result(result, show)
 
 
 @point_app.command("select", cls=LocalizedCommand)

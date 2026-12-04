@@ -10,7 +10,8 @@ Each check is ``{id, status: ok|warn|error|info, message, message_key, args, cod
   placeholder of that message is a scalar in ``details``, so a client can localize it itself;
 * ``details`` — machine-readable facts (lists included).
 
-Machine checks: secret store (keyring), web assets, telemetry switches, knowledge index of the user /
+Machine checks: secret store (keyring), web assets, telemetry switches, the LLM request cache (only
+listed, as a warning, when ``ORANGE_LLM_CACHE`` turned it on), knowledge index of the user /
 built-in layers, orphaned jobs (every job waiting for a resume / cancel decision: the undecided
 entries of the home-level registry ``~/.orange/jobs_orphaned.json`` - workspace unreachable - plus
 the ``orphaned`` jobs of the open workspaces; ``details.orphans`` lists them, ``details.ids`` names
@@ -304,6 +305,19 @@ def machine_checks(
         )
     else:
         out.append(_check("telemetry", "ok", locale, key="telemetry_ok"))
+    cache_mode = getattr(state.settings, "llm_cache", "off")
+    if cache_mode != "off":
+        cache_dir = getattr(state.settings, "llm_cache_dir", None)
+        out.append(
+            _check(
+                "llm_cache",
+                "warn",
+                locale,
+                code="doctor.llm_cache_on",
+                mode=cache_mode,
+                path=str(cache_dir) if cache_dir else "<workspace>/.orange-cache/llm",
+            )
+        )
     out.append(_index_check(_home_kb(state), [KbLayer.USER, KbLayer.BUILTIN], locale, scope="home"))
     out.append(_venue_profiles_check(locale))
     if orphans is not None:

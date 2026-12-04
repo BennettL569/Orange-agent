@@ -1806,7 +1806,7 @@ def report_stopped_write_job(s: ExploreServices, job_id: str, *, outcome: str = 
 
 async def write_pipeline(ctx: JobContext, services: ExploreServices, params: WriteParams) -> WriteResult:
     """The writing job of ``params.paper_id`` (see the module docstring)."""
-    run = _WriteRun(ctx, services, params)
+    run = _WriteRun(ctx, services.for_task(params.models), params)
     try:
         return await _body(run)
     except _Blocked as blocked:

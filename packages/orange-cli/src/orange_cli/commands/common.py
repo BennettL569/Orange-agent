@@ -24,9 +24,13 @@ __all__ = [
     "is_interactive",
     "latest_job",
     "normalize_id",
+    "parse_model_options",
     "parse_selection",
     "read_secret",
 ]
+
+#: Roles whose ``--model`` value is a panel (several models, comma-separated).
+PANEL_ROLES = frozenset({"judge"})
 
 _ID_RE = re.compile(r"^(?P<prefix>[A-Za-z]{0,3})(?P<number>\d+)$")
 
@@ -49,6 +53,28 @@ def parse_selection(text: str) -> list[str]:
         if token and token not in out:
             out.append(token)
     return out
+
+
+def parse_model_options(values: list[str] | None) -> dict[str, str | list[str]] | None:
+    """``--model ROLE=PROVIDER:MODEL`` (repeatable) → the ``models`` job parameter (plan §5.7 task
+    level). The judge panel takes comma-separated models (``--model judge=a:x,b:y,c:z``); a later
+    option for the same role replaces an earlier one. The server checks roles and routing rules."""
+    out: dict[str, str | list[str]] = {}
+    for raw in values or []:
+        role, sep, value = raw.partition("=")
+        role, value = role.strip(), value.strip()
+        if not sep or not role or ":" not in value:
+            raise CliError(
+                "cli.model_option_invalid",
+                f"--model must look like ROLE=PROVIDER:MODEL, got {raw!r}",
+                details={"value": raw},
+                exit_code=2,
+            )
+        if role in PANEL_ROLES:
+            out[role] = [m.strip() for m in value.split(",") if m.strip()]
+        else:
+            out[role] = value
+    return out or None
 
 
 def is_interactive() -> bool:

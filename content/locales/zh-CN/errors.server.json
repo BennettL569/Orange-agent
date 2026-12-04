@@ -31,6 +31,7 @@
   "errors.doctor.keyring_unavailable": "没有可用的安全密钥存储。请通过 ORANGE_SECRET_* 环境变量设置密钥，或安装 keyring 后端。",
   "errors.doctor.web_assets_missing": "网页界面尚未构建。请在 Orange 源码目录中运行 scripts/build_web.sh。",
   "errors.doctor.telemetry_changed": "环境变量中修改了部分遥测或横幅开关：{names}。",
+  "errors.doctor.llm_cache_on": "LLM 请求缓存已开启（ORANGE_LLM_CACHE={mode}，{path}）。它只用于测试、评测和开发：回答可能来自录制内容而不是模型。",
   "errors.doctor.index_unreadable": "无法读取检索索引的状态（{error}）。",
   "errors.doctor.index_rebuild": "检索索引（{layers}）是用其他设置构建的，Orange 会在后台重建它，可能需要一些时间；运行 `orange kb refresh --rebuild` 可立即开始。",
   "errors.doctor.orphans_waiting": "有 {count} 个中断的作业因工作空间无法访问而等待处理：{ids}。用“orange explore orphaned”查看，并在那里恢复或放弃（也可以在网页界面的工作空间页面处理）。",

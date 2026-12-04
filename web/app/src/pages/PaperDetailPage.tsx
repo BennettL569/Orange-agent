@@ -9,10 +9,12 @@ import {
   type PaperGate,
   type PaperHistoryEntry,
   type PaperUserAction,
+  type TaskModels,
   type WorkspaceId,
 } from '@orange/sdk';
 import { useJobs, useMarkPaper, usePaper, usePaperGates, useStartPaperWriting } from '../api/hooks';
 import { JobStateBadge, PaperStatusBadge } from '../components/domain';
+import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
 import { ReviewsPanel } from '../components/PaperReviews';
 import { useToast } from '../components/Toasts';
@@ -144,9 +146,9 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
-  const startWriting = (sections: string[] | null) =>
+  const startWriting = (sections: string[] | null, models?: TaskModels) =>
     write.mutate(
-      { pid: p.id, body: sections ? { sections } : {} },
+      { pid: p.id, body: { ...(sections ? { sections } : {}), ...(models ? { models } : {}) } },
       {
         onSuccess: (j) => {
           setWriting(false);
@@ -263,17 +265,22 @@ function WriteDialog({
   open: boolean;
   busy: boolean;
   onClose: () => void;
-  /** `null`: every section (the job's default). */
-  onStart: (sections: string[] | null) => void;
+  /** `null`: every section (the job's default); `models`: task-level routing of the job. */
+  onStart: (sections: string[] | null, models?: TaskModels) => void;
 }) {
   const { t } = useT();
   const sectionLabel = useSectionLabel();
   const names = [...(p.toml?.sections ?? []), ...(p.toml?.appendix ?? [])];
   const first = p.sections_written.length === 0;
   const [picked, setPicked] = useState<Set<string> | null>(null);
+  const [modelsText, setModelsText] = useState('');
+  const overrides = parseModelOverrides(modelsText);
   // the defaults again each time the dialog opens (a refused start keeps the choice)
   useEffect(() => {
-    if (!open) setPicked(null);
+    if (!open) {
+      setPicked(null);
+      setModelsText('');
+    }
   }, [open]);
   const chosen = picked ?? new Set(first ? names : []);
   const toggle = (name: string) => {
@@ -296,9 +303,9 @@ function WriteDialog({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || ordered.length === 0}
+            disabled={busy || ordered.length === 0 || Boolean(overrides.invalid)}
             aria-busy={busy}
-            onClick={() => onStart(ordered.length === names.length ? null : ordered)}
+            onClick={() => onStart(ordered.length === names.length ? null : ordered, overrides.models)}
           >
             {t('web.paper.write_dialog.start')}
           </button>
@@ -331,6 +338,7 @@ function WriteDialog({
         </ul>
       </fieldset>
       {ordered.length === 0 && <p className="muted mt-2 text-xs">{t('web.paper.write_dialog.pick_one')}</p>}
+      <ModelOverridesField id="write-models" value={modelsText} onChange={setModelsText} />
     </Dialog>
   );
 }

@@ -31,6 +31,7 @@
   "errors.doctor.keyring_unavailable": "No secure key storage is available. Set keys with ORANGE_SECRET_* environment variables, or install a keyring backend.",
   "errors.doctor.web_assets_missing": "The web interface is not built. In the Orange source folder, run scripts/build_web.sh.",
   "errors.doctor.telemetry_changed": "Some telemetry or banner switches were changed in the environment: {names}.",
+  "errors.doctor.llm_cache_on": "The LLM request cache is on (ORANGE_LLM_CACHE={mode}, {path}). It is meant for tests, evals and development only: answers may come from recordings instead of the model.",
   "errors.doctor.index_unreadable": "The state of the search index cannot be read ({error}).",
   "errors.doctor.index_rebuild": "The search index ({layers}) was built with other settings. Orange rebuilds it in the background, which can take a while; `orange kb refresh --rebuild` starts it at once.",
   "errors.doctor.orphans_waiting": "{count, plural, one {# interrupted job is} other {# interrupted jobs are}} waiting for a decision because the workspace was not reachable: {ids}. See them with “orange explore orphaned”, then resume or abandon them there (or on the Workspaces page of the web UI).",

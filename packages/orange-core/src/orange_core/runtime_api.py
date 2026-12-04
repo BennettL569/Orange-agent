@@ -160,6 +160,9 @@ class AgentResult(BaseModel, Generic[T]):
     """Provenance added by runtime decorators (``briefing`` / ``skills`` from
     :class:`~orange_core.agent_context.AgentContextRuntime`); recorded with the call's
     ``budget.charged`` event (``context``)."""
+    cached: bool = False
+    """The answer was served from the LLM request cache (:mod:`orange_core.llm_cache`): nothing was
+    sent to a provider, ``usage`` is zero and the ledger records the call with ``cached=true``."""
 
     def require_output(self) -> T:
         if self.output is None:
@@ -202,6 +205,12 @@ class ResolvedProvider(BaseModel):
     api_key: str | None = Field(default=None, repr=False)
     native: str | None = None  # pydantic_ai provider module to prefer, e.g. "deepseek", "anthropic", "openai"
     headers: dict[str, str] = Field(default_factory=dict)
+    max_concurrent: int | None = None
+    """At most this many requests to the provider in flight at once, process-wide (every workspace,
+    job and chat turn of the server); ``None`` = no concurrency limit. The resolver fills the effective
+    value (``[providers.<id>] max_concurrent``, else ``DEFAULT_PROVIDER_MAX_CONCURRENT``)."""
+    requests_per_minute: int | None = None
+    """At most this many requests started per rolling minute, process-wide; ``None`` = no limit."""
 
 
 @runtime_checkable
