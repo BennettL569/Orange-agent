@@ -19,7 +19,7 @@ describe('reference library page', () => {
     expect(within(fno).getByText('Verified')).toBeTruthy();
     expect(within(fno).getByText('Full text')).toBeTruthy();
     expect(fno.textContent).toContain('Verified by arXiv id');
-    expect(fno.textContent).toContain('no DOI to check retraction against');
+    expect(fno.textContent).toContain('no DOI or PubMed id to check retraction against');
     const pinn = within(lib).getByTestId('reference-raissi2019physics');
     expect(within(pinn).getByText('Retraction re-check due')).toBeTruthy();
     expect(pinn.querySelector('a')?.getAttribute('href')).toBe('https://doi.org/10.1016/j.jcp.2018.10.045');
