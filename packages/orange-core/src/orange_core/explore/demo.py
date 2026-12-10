@@ -773,6 +773,9 @@ class _DemoLiterature(FakeLiteratureService):
         self.works = list(works)
         self.registries = {}
         self.unregistered = set()
+        # FakeLiteratureService.__init__ is skipped: its retraction re-check record is set up here
+        self.retraction_checks = []
+        self.retraction_fetched_at = None
         self.corpus_sources = {name: _DemoCorpusSource(name, self.works) for name in CORE_SOURCES}
         for source in self.corpus_sources.values():
             source.latency_s = max(0.0, float(latency_s))
