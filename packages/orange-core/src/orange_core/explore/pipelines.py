@@ -85,6 +85,7 @@ from orange_core.literature import (
     count_literature_calls,
     query_signature,
 )
+from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.keywords import extract_keywords, normalize_query
 from orange_core.literature.queries import NoveltyCandidates, any_query
 from orange_core.literature.rerank import query_vocabulary
@@ -1133,11 +1134,14 @@ async def _card_literature(
     card: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
     references: Sequence[str] = (),
+    reference_works: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Step body of a card's / point's novelty lookup (:func:`novelty_lookup`; ``card=None``: the
     queries alone, as before). ``references``: keys of works the user gave with the point (resolved and
     verified): they are looked up and put first in the pool, on top of ``limit``, so the novelty critic
-    and the judges always see them (plan §5.2.1)."""
+    and the judges always see them (plan §5.2.1). ``reference_works``: the verified records the point
+    keeps of them (``WorkRef`` dicts), used for a key no enabled service looks up by id — an OpenReview id,
+    which is verified through its title — so such a work is not left out of the pool."""
     with count_literature_calls() as calls:
         try:
             if card is None:
@@ -1158,9 +1162,14 @@ async def _card_literature(
                 "answered": found.answered,
             }
         supplied = []
+        kept = {str(w["key"]): w for w in reference_works if isinstance(w, Mapping) and w.get("key")}
         for key in list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS]:
             try:
                 work = await s.literature.get(key)
+            except LookupUnsupported:
+                if (ref := kept.get(key)) is not None:
+                    supplied.append(_kept_work_summary(ref))
+                continue
             except LiteratureError:
                 continue
             if work is not None:
@@ -1171,6 +1180,32 @@ async def _card_literature(
             result["user_references"] = sorted(seen)
     await _record_literature_use(s, calls, usage)
     return result
+
+
+def _kept_work_summary(ref: Mapping[str, Any]) -> dict[str, Any]:
+    """A :func:`work_summary` of a work the point keeps as a ``WorkRef`` dict (no abstract, no citations)."""
+    return {
+        "key": str(ref["key"]),
+        "title": ref.get("title") or str(ref["key"]),
+        "year": ref.get("year"),
+        "venue": ref.get("venue"),
+        "cited_by": None,
+        "url": ref.get("url"),
+        "abstract": "",
+    }
+
+
+def _reference_works(snap: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The verified works of the references resolved with the point (``WorkRef`` dicts of its snapshot)."""
+    refs = (snap.get("user_inputs") or {}).get("references") or []
+    return [
+        dict(r["work"])
+        for r in refs
+        if isinstance(r, Mapping)
+        and r.get("status") == "resolved"
+        and isinstance(r.get("work"), Mapping)
+        and r["work"].get("verified")
+    ]
 
 
 def lookup_failed(lit: Mapping[str, Any]) -> bool:
@@ -2350,6 +2385,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", "verify", pid),
         references=snap.get("references", ()),
+        reference_works=_reference_works(snap),
     )
     works = lit["works"]
     allowed = {w["key"] for w in works}

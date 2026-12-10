@@ -915,9 +915,9 @@ orange point add "Sparse attention for long protein sequences" \
   --paper ~/papers/our-preprint.pdf --dataset CASP15 --venue tier/ccf-a-ai-ml-conf
 ```
 
-`--paper` takes a DOI, an arXiv id, an OpenAlex / DBLP key, a paper title or the path of a PDF
-(repeat it; at most 5 PDFs of 50 MiB each from the CLI, 10 MiB each in the browser). An unknown
-`--venue` is refused; `orange venue list` shows the profile ids.
+`--paper` takes a DOI, an arXiv id, a PubMed id (`PMID: …`), an OpenAlex / DBLP key, a paper title or
+the path of a PDF (repeat it; at most 5 PDFs of 50 MiB each from the CLI, 10 MiB each in the browser).
+An unknown `--venue` is refused; `orange venue list` shows the profile ids.
 
 Both are used when the point is verified: the papers Orange found and verified are put first among
 the works the novelty critic and the judges compare the idea with, and your target venue is assessed
@@ -926,10 +926,13 @@ is not one of them).
 
 A background **draft** job then:
 
-1. **Resolves the papers.** Identifiers are looked up and verified in OpenAlex, Crossref, arXiv and
-   DBLP; a title is searched with its keywords. Only identifiers and title keywords leave your
-   computer. Each result is shown with its status: found and verified, retracted, not found, cannot be
-   checked, not a valid identifier, or the lookup failed (tried again later).
+1. **Resolves the papers.** Identifiers are looked up and verified with the project's literature
+   sources (5: OpenAlex, Crossref, arXiv, dblp, OpenReview, Europe PMC …); a title is searched with its
+   keywords. Only identifiers and title keywords leave your computer. Each result is shown with its
+   status: found and verified, retracted, not found, cannot be checked, not a valid identifier, or the
+   lookup failed (tried again later). "Cannot be checked" is not "not found": a DOI registered with an
+   agency Orange cannot read, a PubMed id while `europepmc` is not among the sources, or an OpenReview
+   id (OpenReview ids are checked only together with the title: give the paper's title instead).
 2. **Reads the PDFs on this machine.** The text a reader cannot see (white or tiny text, text outside
    the page …) is left out, so a PDF cannot slip instructions to the model; the card says when such text
    was found. The paper's DOI / arXiv id on its first two pages, or else its title, is looked up so the
@@ -1812,8 +1815,9 @@ orange ref remove hopper1987handbook
   A PubMed id needs `europepmc` among the project's literature sources, and an OpenReview id
   (`openreview:…`) is checked together with the title (`--title`), as in 15.1.
 - **Works your research points name** — the closest works found while screening novelty, the work
-  that refuted a point, the papers you gave — are added with `orange ref from-point` (up to 20 points)
-  or, on the paper page, with "Add the works this paper's points name". Each is verified again.
+  that refuted a point, the papers you gave (with the works a card draft found for a title or a PDF
+  you gave, 8.2) — are added with `orange ref from-point` (up to 20 points) or, on the paper page, with
+  "Add the works this paper's points name". Each is verified again.
 - **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
   Crossref and OpenAlex again (only the DOIs are sent; works checked in the last day are skipped unless
   you add `--force`, which also asks the services afresh instead of using answers Orange saved up to a

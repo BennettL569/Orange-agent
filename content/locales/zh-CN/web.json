@@ -373,7 +373,7 @@
   "web.points.add.idea": "你的想法",
   "web.points.add.idea_hint": "一句话就够了。",
   "web.points.add.papers": "相关论文（可选）",
-  "web.points.add.papers_hint": "DOI、arXiv 编号或论文标题，每行一个，或用逗号分隔。发给文献服务的只有标识符和标题关键词。",
+  "web.points.add.papers_hint": "DOI、arXiv 编号、PubMed 编号（PMID: …）或论文标题，每行一个，或用逗号分隔。发给文献服务的只有标识符和标题关键词。",
   "web.points.add.submit": "添加",
   "web.points.add.title": "添加研究点",
   "web.points.add.venue": "目标（可选）",

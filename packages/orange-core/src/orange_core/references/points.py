@@ -29,7 +29,9 @@ def canonical_key(raw: str) -> str | None:
 
 def point_work_keys(point: ResearchPoint) -> dict[str, str]:
     """Canonical work keys a point names → the title it gives them (closest work, refutation, score
-    evidence, papers the user gave), in that order."""
+    evidence, papers the user gave), in that order. The papers the user gave are the identifiers among
+    them and the works their card draft resolved them to (``user_inputs.references``: titles and PDFs
+    included)."""
     keys: dict[str, str] = {}
 
     def add(raw: str, title: str = "") -> None:
@@ -53,13 +55,19 @@ def point_work_keys(point: ResearchPoint) -> dict[str, str]:
                     add(make_key(parsed[0], parsed[1]))
                 except Exception:
                     continue
+        for ref in point.user_inputs.references:
+            if ref.work is not None:
+                add(ref.work.key, ref.work.title)
     return keys
 
 
 def point_work_years(point: ResearchPoint) -> dict[str, int]:
-    """Canonical key → the year the point's closest work / refutation gives (for verification)."""
+    """Canonical key → the year the point's closest work / refutation / resolved references give (for
+    verification)."""
     years: dict[str, int] = {}
     refs = [*point.closest_work, *([point.refuted_by] if point.refuted_by is not None else [])]
+    if point.user_inputs is not None:
+        refs += [r.work for r in point.user_inputs.references if r.work is not None]
     for ref in refs:
         key = canonical_key(ref.key)
         if key and ref.year and key not in years:

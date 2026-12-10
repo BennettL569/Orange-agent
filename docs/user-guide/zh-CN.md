@@ -774,7 +774,7 @@ orange point add "面向长蛋白质序列的稀疏注意力" \
   --paper ~/papers/our-preprint.pdf --dataset CASP15 --venue tier/ccf-a-ai-ml-conf
 ```
 
-`--paper` 可以是 DOI、arXiv 编号、OpenAlex / DBLP 键、论文标题或 PDF 文件路径（可重复；命令行最多 5 个 PDF、
+`--paper` 可以是 DOI、arXiv 编号、PubMed 编号（`PMID: …`）、OpenAlex / DBLP 键、论文标题或 PDF 文件路径（可重复；命令行最多 5 个 PDF、
 每个不超过 50 MiB，浏览器上传每个不超过 10 MiB）。不存在的 `--venue` 会被拒绝；`orange venue list` 可查看画像编号。
 
 核验这个点时两者都会用上：Orange 找到并核实的论文排在新颖性评审和评委对比的已有工作最前面；你给的目标期刊/会议
@@ -782,9 +782,11 @@ orange point add "面向长蛋白质序列的稀疏注意力" \
 
 随后一个后台**起草**任务会：
 
-1. **解析论文。** 标识符在 OpenAlex、Crossref、arXiv 和 DBLP 中查找并核实；标题用其中的关键词检索。离开你电脑的
-   只有标识符和标题关键词。每条结果都会标明状态：已找到并核实、已撤稿、未找到、无法核实、不是有效的标识符，
-   或查询失败（稍后重试）。
+1. **解析论文。** 标识符通过项目的文献来源（第 5 节：OpenAlex、Crossref、arXiv、dblp、OpenReview、Europe PMC 等）
+   查找并核实；标题用其中的关键词检索。离开你电脑的只有标识符和标题关键词。每条结果都会标明状态：已找到并核实、
+   已撤稿、未找到、无法核实、不是有效的标识符，或查询失败（稍后重试）。“无法核实”不等于“未找到”：可能是 Orange
+   读不到其元数据的登记机构的 DOI、文献来源里没有 `europepmc` 时的 PubMed 编号，或者 OpenReview 编号（OpenReview
+   编号只能连同标题一起核实：请改为给出论文标题）。
 2. **在本机读取 PDF。** 读者看不到的文字（白色或极小的字、页面外的文字等）会被剔除，PDF 因此无法向模型夹带指令；
    发现这类文字时卡片上会注明。PDF 前两页上的 DOI / arXiv 编号（找不到时用标题）会被查找，使这份 PDF 能作为已有工作。
    PDF 本身保存在项目的 `references/pdf/` 中：这个文件夹不进 git，也不会出现在导出包或写作包里。
@@ -1481,7 +1483,7 @@ orange ref remove hopper1987handbook
   已撤稿的文献不能手动确认。加入已经在文献库里的文献（包括换了一个标识符的情况，比如你先用 arXiv 编号加入了预印本，
   再用期刊 DOI 加入）时，原有条目保持不变。PubMed 编号需要项目的文献来源中有 `europepmc`；OpenReview 编号
   （`openreview:…`）要和标题（`--title`）一起核验，规则同 15.1 节。
-- **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文——可以用
+- **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文（包括卡片草稿根据你给的标题或 PDF 找到的论文，见 8.2 节）——可以用
   `orange ref from-point` 加入（最多 20 个研究点），也可以在论文页面点“添加本论文研究点提到的文献”。每篇都会重新核验。
 - **撤稿。** 论文可能在你引用之后被撤稿。`orange ref check-retractions` 会重新询问 Crossref 和 OpenAlex（只发送
   DOI；最近一天内查过的会跳过。加 `--force` 则不跳过，而且会重新向这些服务查询，不使用 Orange 保存的一天以内的答复；

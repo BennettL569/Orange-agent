@@ -87,7 +87,7 @@
   "cli.opt.point.add.hypothesis": "Falsifiable hypothesis.",
   "cli.opt.point.add.method": "Method you have in mind.",
   "cli.opt.point.add.dataset": "Dataset to use; repeat for several.",
-  "cli.opt.point.add.paper": "Related paper: a DOI, an arXiv id, a paper title or the path of a PDF on this machine; repeat for several.",
+  "cli.opt.point.add.paper": "Related paper: a DOI, an arXiv id, a PubMed id (PMID: …), a paper title or the path of a PDF on this machine; repeat for several.",
   "cli.opt.point.add.venue": "Target venue or tier id.",
   "cli.help.point.list": "List research points.",
   "cli.opt.point.list.status": "Only these statuses (repeat or separate with commas).",

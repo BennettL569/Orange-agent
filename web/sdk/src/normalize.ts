@@ -339,7 +339,7 @@ function normalizeWork(w: Raw): ClosestWork {
   } as ClosestWork;
 }
 
-const REFERENCE_KINDS = ['doi', 'arxiv', 'openalex', 'dblp', 'title', 'pdf'] as const;
+const REFERENCE_KINDS = ['doi', 'arxiv', 'openalex', 'dblp', 'pmid', 'openreview', 'title', 'pdf'] as const;
 const REFERENCE_STATUSES: ReferenceStatus[] = [
   'resolved',
   'retracted',

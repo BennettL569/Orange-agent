@@ -285,7 +285,7 @@
   "points.reference.status.retracted": "retracted",
   "points.reference.status.read": "read, paper not identified",
   "points.reference.status.not_found": "not found",
-  "points.reference.status.unverifiable": "registered elsewhere, cannot be checked",
+  "points.reference.status.unverifiable": "cannot be checked with the project's literature services",
   "points.reference.status.invalid": "not a valid identifier",
   "points.reference.status.error": "lookup failed, tried again later",
   "points.reference.status.unreadable": "the PDF could not be read",

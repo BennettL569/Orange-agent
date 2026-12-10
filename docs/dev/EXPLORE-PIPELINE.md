@@ -155,7 +155,10 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   skips any point that is not queued). Per point the job runs `d<k>:<pid>:check`, `:refs` (`references.resolve_references`: identifiers verified through the
   literature registry, titles searched by keywords, PDFs read locally with hidden text stripped; the
   DOI / arXiv id on pages 1–2 is cross-checked against the title, else a title lookup; results are
-  recorded as `UserInputs.references`, a resolved work becomes `closest_work` when that is empty),
+  recorded as `UserInputs.references`, a resolved work becomes `closest_work` when that is empty;
+  an identifier no enabled source can check — `identifier_uncheckable` (a PMID without Europe PMC, an
+  OpenReview id, which needs a title, an OpenAlex id without OpenAlex) or `unverifiable_registry` — is
+  status `unverifiable`, not `not_found`, and is not retried like a failed lookup (`error`)),
   `:load`, then `explorer/complete_card` (v2: the whole card; its `papers` variable holds the resolved
   references — key, title, year, venue, abstract — and the PDFs' visible text in `<pdf name="…">` blocks,
   data only) and
@@ -181,7 +184,9 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   `draft: false`) are resolved first (`<tag>:refs`, then `<tag>:filled`; old snapshots without the
   key keep their earlier step names, DBOS replay). The snapshot also carries `references` (keys of the
   user's resolved works, ≤ 5: `_card_literature` fetches them and puts them first in the candidate pool,
-  so the novelty critic and the judges see them) and `venue` (the user's venue when the registry knows
+  so the novelty critic and the judges see them; a key no enabled service looks up by id — an
+  `openreview:` work found by its title — raises `LookupUnsupported` and is taken from the verified
+  `WorkRef` in `user_inputs.references` instead) and `venue` (the user's venue when the registry knows
   it: `point_targets` assesses it first, as the point's primary target, then the project's targets; a
   venue that is not a project target is assessed too); missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after

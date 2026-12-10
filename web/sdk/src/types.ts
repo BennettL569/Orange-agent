@@ -493,7 +493,7 @@ export type ReferenceStatus =
 export interface ReferenceResolution {
   /** What the user gave (a DOI, an arXiv id, a title, or the PDF's file name). */
   input: string;
-  kind: 'doi' | 'arxiv' | 'openalex' | 'dblp' | 'title' | 'pdf';
+  kind: 'doi' | 'arxiv' | 'openalex' | 'dblp' | 'pmid' | 'openreview' | 'title' | 'pdf';
   status: ReferenceStatus;
   /** The work it was resolved to (verified when `status` is `resolved`). */
   work: ClosestWork | null;

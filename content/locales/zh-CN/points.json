@@ -285,7 +285,7 @@
   "points.reference.status.retracted": "已撤稿",
   "points.reference.status.read": "已读取，未能识别是哪篇论文",
   "points.reference.status.not_found": "未找到",
-  "points.reference.status.unverifiable": "由其他机构登记，无法核验",
+  "points.reference.status.unverifiable": "项目的文献服务无法核验",
   "points.reference.status.invalid": "不是有效的标识符",
   "points.reference.status.error": "查询失败，之后会重试",
   "points.reference.status.unreadable": "无法读取这个 PDF",

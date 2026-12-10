@@ -281,6 +281,23 @@ async def test_from_points_adds_verified_works_only(refs: ReferenceService, work
         await refs.add_from_points([p1.id], keys=["nonsense"], actor=USER)
 
 
+async def test_from_points_adds_the_works_a_card_draft_resolved(
+    refs: ReferenceService, workspace: Workspace
+) -> None:
+    # a title (or a PDF) the user gave is no identifier: the work the draft resolved it to is named
+    from orange_core.points.model import ReferenceResolution
+    from orange_core.shared_types import WorkRef
+
+    points = PointService(workspace)
+    point = points.add_user_point("Sparse attention", papers=["Sparse transformers for long documents"])
+    found = WorkRef(key=PREPRINT.key, title=PREPRINT.title, year=PREPRINT.year, verified=True)
+    resolved = ReferenceResolution(input=PREPRINT.title, kind="title", status="resolved", work=found)
+    inputs = point.user_inputs.model_copy(update={"references": [resolved]})
+    points.update_fields(point.id, {"user_inputs": inputs.model_dump(mode="json")}, actor=USER)
+    out = await refs.add_from_points([point.id], actor=USER)
+    assert [(r["key"], r["outcome"]) for r in out["items"]] == [(PREPRINT.key, "added")]
+
+
 async def test_from_points_leaves_an_entry_known_under_another_identifier(
     refs: ReferenceService, lit: FakeLiteratureService, workspace: Workspace
 ) -> None:

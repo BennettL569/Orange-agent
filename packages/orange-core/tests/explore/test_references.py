@@ -117,3 +117,35 @@ def test_pending_and_merge() -> None:
     again = ReferenceResolution(input="t", kind="title", status="not_found")
     merged = merge_references([ok, failed], [again])
     assert [(r.input, r.status) for r in merged] == [("arXiv:1", "resolved"), ("t", "not_found")]
+
+
+async def test_identifiers_no_enabled_source_can_check_are_unverifiable(tmp_path: Path) -> None:
+    # the demo sources have neither Europe PMC nor OpenReview: a PubMed id cannot be looked up, an
+    # OpenReview id is checked only together with a title — "cannot be checked", never "not found"
+    out = await resolve_references(
+        demo_literature(),
+        tmp_path,
+        ["PMID: 32015507", "https://openreview.net/forum?id=gbxhesw4UH"],
+        [],
+    )
+    assert [(r.kind, r.status, r.work) for r in out.references] == [
+        ("pmid", "unverifiable", None),
+        ("openreview", "unverifiable", None),
+    ]
+    assert all(r.issues == ["identifier_uncheckable"] for r in out.references)
+    papers, _ = pending_references(
+        UserInputs(idea="x", papers=["PMID: 32015507"], references=out.references[:1])
+    )
+    assert papers == []  # not a failed lookup: not tried again
+
+
+async def test_openalex_id_without_openalex_is_unverifiable(tmp_path: Path) -> None:
+    from orange_core.literature.errors import LookupUnsupported
+
+    class NoOpenAlex:
+        async def get(self, key: str) -> None:
+            raise LookupUnsupported("OpenAlex is off", details={"source": "openalex", "reason": "disabled"})
+
+    out = await resolve_references(NoOpenAlex(), tmp_path, ["W2626778328"], [])
+    (ref,) = out.references
+    assert (ref.kind, ref.status, ref.issues) == ("openalex", "unverifiable", ["identifier_uncheckable"])

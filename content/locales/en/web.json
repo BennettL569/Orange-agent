@@ -373,7 +373,7 @@
   "web.points.add.idea": "Your idea",
   "web.points.add.idea_hint": "One sentence is enough.",
   "web.points.add.papers": "Related papers (optional)",
-  "web.points.add.papers_hint": "DOIs, arXiv ids or paper titles, one per line or separated by commas. Only identifiers and title keywords are sent to literature services.",
+  "web.points.add.papers_hint": "DOIs, arXiv ids, PubMed ids (PMID: …) or paper titles, one per line or separated by commas. Only identifiers and title keywords are sent to literature services.",
   "web.points.add.submit": "Add",
   "web.points.add.title": "Add a research point",
   "web.points.add.venue": "Target (optional)",

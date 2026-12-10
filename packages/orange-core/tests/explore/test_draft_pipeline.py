@@ -271,6 +271,40 @@ async def test_verify_resolves_references_and_puts_them_first(
         assert verified.venue_fit[0].target_id == "tier/ccf-b-ai-ml-conf"
 
 
+async def test_a_reference_only_found_by_title_stays_first_in_the_pool(workspace: Workspace) -> None:
+    # an OpenReview work (found by its title) cannot be fetched by id: the verified record the point
+    # keeps stands in for it, so the critic and the judges still compare the point with it
+    from orange_core.explore.pipelines import _card_literature, _reference_works
+
+    s = _services(workspace)
+    work = {
+        "key": "openreview:gbxhesw4UH",
+        "title": "Sparse voting",
+        "year": 2024,
+        "venue": "ICLR",
+        "verified": True,
+    }
+    snap = {
+        "user_inputs": {
+            "references": [
+                {"input": "Sparse voting", "kind": "title", "status": "resolved", "work": work},
+                {"input": "x", "kind": "title", "status": "not_found", "work": None},
+            ]
+        }
+    }
+    assert _reference_works(snap) == [work]
+    out = await _card_literature(
+        s,
+        ["question answering"],
+        3,
+        references=["openreview:gbxhesw4UH", "arxiv:1706.03762"],
+        reference_works=_reference_works(snap),
+    )
+    assert [w["key"] for w in out["works"][:2]] == ["openreview:gbxhesw4UH", "arxiv:1706.03762"]
+    assert out["works"][0]["title"] == "Sparse voting" and out["works"][0]["abstract"] == ""
+    assert out["user_references"] == ["arxiv:1706.03762", "openreview:gbxhesw4UH"]
+
+
 async def test_snapshots_without_the_new_keys_keep_the_old_step_names(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

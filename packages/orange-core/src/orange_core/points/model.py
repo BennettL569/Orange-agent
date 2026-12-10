@@ -239,8 +239,9 @@ class ReferencePdf(BaseModel):
     size: int = Field(ge=0)
 
 
-#: What a reference given with a point is: an identifier, a title, or a supplied PDF.
-ReferenceKind = Literal["doi", "arxiv", "openalex", "dblp", "title", "pdf"]
+#: What a reference given with a point is: an identifier (the schemes of
+#: :class:`~orange_core.literature.identifiers.KeyScheme`), a title, or a supplied PDF.
+ReferenceKind = Literal["doi", "arxiv", "openalex", "dblp", "pmid", "openreview", "title", "pdf"]
 #: The outcome of resolving it (``resolved``: a verified work; ``retracted``: the work exists but is
 #: retracted; ``read``: a PDF read whose work could not be identified; ``unreadable``: the PDF could not
 #: be read; the others: the literature services could not confirm it).

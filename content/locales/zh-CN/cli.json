@@ -87,7 +87,7 @@
   "cli.opt.point.add.hypothesis": "可证伪的假设。",
   "cli.opt.point.add.method": "打算采用的方法。",
   "cli.opt.point.add.dataset": "要使用的数据集；可重复使用以指定多个。",
-  "cli.opt.point.add.paper": "相关论文：DOI、arXiv 编号、论文标题或本机 PDF 文件的路径；可重复使用以指定多篇。",
+  "cli.opt.point.add.paper": "相关论文：DOI、arXiv 编号、PubMed 编号（PMID: …）、论文标题或本机 PDF 文件的路径；可重复使用以指定多篇。",
   "cli.opt.point.add.venue": "目标期刊/会议或等级的 id。",
   "cli.help.point.list": "列出研究点。",
   "cli.opt.point.list.status": "只显示这些状态（可重复，也可用逗号分隔）。",

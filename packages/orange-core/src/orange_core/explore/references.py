@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from orange_core.errors import OrangeError, ValidationFailed
 from orange_core.kb.errors import KbIngestError
 from orange_core.kb.ingest import PdfText, read_pdf_best, usable_pdf_title
+from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.identifiers import (
     KeyScheme,
     make_key,
@@ -303,6 +304,10 @@ def identifiers_in_text(text: str) -> list[str]:
 
 _ERROR_ISSUES = frozenset({"source_error", "offline"})
 _NOT_BLOCKING_FOR_EXISTENCE = frozenset({"retraction_unchecked", "expression_of_concern"})
+#: The identifier is real or may be, but nothing Orange can ask checks it: a DOI of another registration
+#: agency, or an identifier none of the project's sources looks up (a PubMed id without Europe PMC, an
+#: OpenReview id without a title, OpenReview not among the sources).
+_UNCHECKABLE_ISSUES = frozenset({"unverifiable_registry", "identifier_uncheckable"})
 
 
 def _status_of(result: Any) -> str:
@@ -318,7 +323,7 @@ def _status_of(result: Any) -> str:
         return "not_found"  # found something else (title mismatch, identifier conflict)
     if codes & _ERROR_ISSUES:
         return "error"
-    if "unverifiable_registry" in codes:
+    if codes & _UNCHECKABLE_ISSUES:
         return "unverifiable"
     if codes & {"invalid_identifier", "insufficient_input"}:
         return "invalid"
@@ -360,9 +365,13 @@ async def _verify(
 async def _lookup_key(
     literature: Any, key: str, out: ResolvedReferences
 ) -> tuple[str, WorkRef | None, list[str]]:
-    """An OpenAlex id: the registry record itself (``verify_reference`` takes DOI / arXiv / dblp only)."""
+    """An OpenAlex id: the registry record itself (``verify_reference`` takes no OpenAlex id). Without
+    OpenAlex among the project's sources the id cannot be checked (``identifier_uncheckable``, as in the
+    reference library), which is not a failed lookup to try again."""
     try:
         work = await literature.get(key)
+    except LookupUnsupported:
+        return "unverifiable", None, ["identifier_uncheckable"]
     except OrangeError as exc:
         return ("invalid" if exc.code.endswith("invalid_identifier") else "error"), None, [exc.code]
     except Exception as exc:
