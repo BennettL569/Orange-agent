@@ -9,9 +9,12 @@ identifiers; the UIs render them from the ``privacy`` message catalog (``privacy
 The statements follow what the code does (see the modules named per entry):
 
 * **models** — every routed role sends prompts built from the project (direction, research points,
-  drafts, the conversation) to its provider's hosts (:func:`~orange_core.models.providers.provider_hosts`,
-  the same rule as ``ProviderStatus.hosts``); ``embedder`` / ``reranker`` send knowledge-base passages
-  and search queries. A project privacy mode (``local_models_only``, ``zdr_only``) refuses a model
+  drafts, the conversation, the text of PDFs and notes added to points or imported) to its provider's
+  hosts (:func:`~orange_core.models.providers.provider_hosts`, the same rule as
+  ``ProviderStatus.hosts``); ``embedder`` / ``reranker`` send knowledge-base passages and search queries,
+  and the ``embedder`` also a research point's text (title, problem, hypothesis, method, claimed
+  increment) with a venue's recent abstracts for the scope comparison of venue assessments
+  (:mod:`orange_core.venues.similarity`). A project privacy mode (``local_models_only``, ``zdr_only``) refuses a model
   before anything is sent (:func:`~orange_core.models.routing.privacy_violation`).
 * **literature** (:mod:`orange_core.literature.service`) — ``external_search = "off"``: every request is
   served from the cache, nothing is sent (searches, reference checks, retraction checks, the literature
@@ -28,7 +31,9 @@ The statements follow what the code does (see the modules named per entry):
   tests, SSH connection checks to compute servers, full-text downloads of reference-library entries
   (:mod:`orange_core.references.download`: arXiv, OpenReview and the open-access hosts the literature
   services name) and update checks / installs (:mod:`orange_core.updates.feed`; a daily check only with
-  ``[updates] auto_check``): nothing about the project is sent.
+  ``[updates] auto_check``; an install runs the release's ``install.sh``, which also downloads packages
+  from PyPI or the remembered mirror, and possibly uv and a Python build): nothing about the project is
+  sent.
 * **telemetry** — none. Crash reports (``[telemetry] crash_reports``) stay on this computer
   (:mod:`orange_core.privacy.crash`).
 
@@ -62,7 +67,8 @@ from orange_core.literature.sources.opencitations import OPENCITATIONS_BASE
 from orange_core.literature.sources.openreview import OPENREVIEW_API, OPENREVIEW_WEB
 from orange_core.literature.sources.semantic_scholar import SEMANTIC_SCHOLAR_BASE
 from orange_core.literature.sources.unpaywall import UNPAYWALL_BASE
-from orange_core.mirrors import EffectiveMirrors, effective_mirrors
+from orange_core.mirrors import PRESETS as MIRROR_PRESETS
+from orange_core.mirrors import EffectiveMirrors, InstallRecord, effective_mirrors
 from orange_core.models.catalog import ModelCatalog
 from orange_core.models.errors import RoutingError
 from orange_core.models.presets import (
@@ -84,8 +90,10 @@ from orange_core.venues.importers import CCFDDL_ALLCONF_URL
 
 __all__ = [
     "FULLTEXT_HOSTS",
+    "GITHUB_ASSET_HOSTS",
     "HELPER_ENDPOINTS",
     "LITERATURE_ENDPOINTS",
+    "PYPI_HOSTS",
     "DataFlowEntry",
     "DataFlowReport",
     "FlowGroup",
@@ -111,7 +119,14 @@ FlowGroup = Literal[
 ]
 FlowStatus = Literal["active", "off", "refused", "local"]
 FlowWhen = Literal[
-    "when_you_chat", "while_jobs_run", "knowledge", "during_verification", "on_request", "daily", "never"
+    "when_you_chat",
+    "while_jobs_run",
+    "knowledge",
+    "knowledge_and_venues",
+    "during_verification",
+    "on_request",
+    "daily",
+    "never",
 ]
 
 
@@ -221,7 +236,8 @@ class DataFlowReport(BaseModel):
 
 _ROLE_WHEN: dict[str, FlowWhen] = {
     "orchestrator": "when_you_chat",
-    "embedder": "knowledge",
+    # the knowledge base, and the scope comparison of every venue assessment (verification, assess jobs)
+    "embedder": "knowledge_and_venues",
     "reranker": "knowledge",
     "citation_verifier": "during_verification",
 }
@@ -303,7 +319,9 @@ def _model_entries(
             feature=f"model.{role_id}",
             group="knowledge" if knowledge else "models",
             endpoints=list(dict.fromkeys(h for m in models if not m.refused_by for h in m.hosts)),
-            sends=["knowledge_text"] if knowledge else ["project_text"],
+            sends=(["knowledge_text", "point_text"] if role_id == "embedder" else ["knowledge_text"])
+            if knowledge
+            else ["project_text"],
             when=_ROLE_WHEN.get(role_id, "while_jobs_run"),
             role=role_id,
             models=models,
@@ -339,7 +357,11 @@ def _gets_contact(settings: LiteratureSettings, services: Iterable[str]) -> bool
     return bool(settings.mailto) and any(s in MAILTO_SERVICES for s in services)
 
 
-def _literature_entries(app: AppConfig, project: ProjectConfig | None) -> list[DataFlowEntry]:
+def _literature_entries(
+    app: AppConfig, project: ProjectConfig | None, *, embedder: DataFlowEntry | None = None
+) -> list[DataFlowEntry]:
+    """``embedder``: the ``model.embedder`` entry (the scope comparison needs a usable embedding model;
+    ``None``: not known, counted as usable)."""
     settings = LiteratureSettings.resolve(project.literature if project is not None else None, app)
     mode = settings.external_search
     enabled = [s for s in SEARCH_SOURCES if s in settings.sources]
@@ -448,13 +470,14 @@ def _literature_entries(app: AppConfig, project: ProjectConfig | None) -> list[D
     )
     add(retractions, needs=["crossref", "openalex"])
 
-    # Unpaywall: an open-access copy of a DOI (only with a contact e-mail, which it requires)
+    # Unpaywall: an open-access copy of a DOI (only with a contact e-mail, which it requires) — asked by
+    # the agents' get_work tool (jobs and chat) and by ``orange ref fetch``
     open_access = DataFlowEntry(
         feature="literature.open_access",
         group="literature",
         endpoints=_hosts([UNPAYWALL_BASE]),
         sends=["identifiers"],
-        when="on_request",
+        when="while_jobs_run",
         contact_email=bool(settings.mailto),
         detail={"source": "unpaywall"},
     )
@@ -489,17 +512,24 @@ def _literature_entries(app: AppConfig, project: ProjectConfig | None) -> list[D
     )
     add(facts, needs=["openalex"])
 
-    # the scope similarity of a venue assessment: the venue's recent works (its OpenAlex id or ISSN)
+    # the scope similarity of a venue assessment (verification, assess jobs): the venue's recent works
+    # (its OpenAlex id or ISSN); the point's text and those abstracts go to the embedding model (its own
+    # entry, ``model.embedder``). Without a usable embedder nothing is requested at all.
     similarity = DataFlowEntry(
         feature="venues.scope_similarity",
         group="venues",
         endpoints=_hosts([OPENALEX_BASE]),
         sends=["venue_names"],
-        when="during_verification",
+        when="while_jobs_run",
         contact_email=_gets_contact(settings, ["openalex"]),
-        detail={"source": "openalex"},
+        detail={"source": "openalex", "embedder": "model.embedder"},
     )
-    add(similarity, needs=["openalex"])
+    if embedder is not None and embedder.status != "active" and not off:
+        similarity.status, similarity.reason = "off", "no_embedder"
+        similarity.detail["external_search"] = mode
+        entries.append(similarity)
+    else:
+        add(similarity, needs=["openalex"])
     return entries
 
 
@@ -616,8 +646,13 @@ def _compute_entries(app: AppConfig) -> list[DataFlowEntry]:
 
 
 #: Where ``orange self update`` downloads a release's files from the default feed (GitHub answers each
-#: download with a redirect to its file storage).
+#: download with a redirect to its file storage, :data:`GITHUB_ASSET_HOSTS`).
 RELEASE_DOWNLOAD_HOST = "github.com"
+#: GitHub's file storage for release downloads (the redirect target; also of uv's and
+#: python-build-standalone's GitHub releases).
+GITHUB_ASSET_HOSTS: tuple[str, ...] = ("release-assets.githubusercontent.com", "objects.githubusercontent.com")
+#: The default package index of ``packaging/install.sh`` (its "simple" pages and the wheel files).
+PYPI_HOSTS: tuple[str, ...] = ("pypi.org", "files.pythonhosted.org")
 
 
 def _feed_location(app: AppConfig) -> str | None:
@@ -629,7 +664,31 @@ def _feed_location(app: AppConfig) -> str | None:
         return None
 
 
-def _update_entries(app: AppConfig) -> list[DataFlowEntry]:
+def _installer_hosts(record: InstallRecord | None) -> list[str]:
+    """Hosts the release's ``install.sh`` downloads from besides the release files: the package index
+    (PyPI or the remembered ``--pypi-mirror``), uv (GitHub, the PyPI index or ``--uv-mirror``) and a Python
+    build when one is needed (python-build-standalone on GitHub or ``--python-mirror``). ``orange self
+    update`` passes the remembered mirrors (:func:`~orange_core.mirrors.installer_args`)."""
+    preset = MIRROR_PRESETS.get(record.mirror) if record is not None and record.mirror else None
+    pypi = (record.pypi_mirror if record else None) or (preset.pypi_index if preset else None)
+    python = (record.python_mirror if record else None) or (preset.python_downloads if preset else None)
+    uv = (record.uv_mirror if record else None) or (preset.uv_download if preset else None)
+    hosts: list[str] = _hosts([pypi]) if pypi else list(PYPI_HOSTS)
+    github = False
+    if uv is None:
+        github = True
+    elif uv != "pypi":
+        hosts += _hosts([uv])
+    if python:
+        hosts += _hosts([python])
+    else:
+        github = True
+    if github:
+        hosts += [RELEASE_DOWNLOAD_HOST, *GITHUB_ASSET_HOSTS]
+    return list(dict.fromkeys(hosts))
+
+
+def _update_entries(app: AppConfig, record: InstallRecord | None = None) -> list[DataFlowEntry]:
     location = _feed_location(app)
     host = feed_host(location) if location is not None else None
     local = location is not None and local_path(location) is not None
@@ -643,15 +702,22 @@ def _update_entries(app: AppConfig) -> list[DataFlowEntry]:
     )
     if local:
         check.status, check.reason = "local", "local_feed"
+    # the release files (a local feed names a release folder that may be anywhere: not listed), then
+    # what the release's installer downloads
+    if local:
+        release: list[str] = []
+    elif location == DEFAULT_FEED_URL:
+        release = [RELEASE_DOWNLOAD_HOST, *GITHUB_ASSET_HOSTS]
+    else:
+        release = [h.lower() for h in [host] if h]
     install = DataFlowEntry(
         feature="updates.install",
         group="updates",
-        endpoints=[] if local else ([RELEASE_DOWNLOAD_HOST] if location == DEFAULT_FEED_URL else [h for h in [host] if h]),
+        endpoints=list(dict.fromkeys([*release, *_installer_hosts(record)])),
         sends=["public_download"],
         when="on_request",
+        detail={"feed": "local" if local else "url", "mirrors": bool(record and (record.mirror or record.pypi_mirror))},
     )
-    if local:
-        install.status, install.reason = "local", "local_feed"
     return [check, install]
 
 
@@ -688,24 +754,28 @@ def data_flow(
     catalog: ModelCatalog | None = None,
     presets: Mapping[str, ProviderPreset] | None = None,
     mirrors: EffectiveMirrors | None = None,
+    install_record: InstallRecord | None = None,
 ) -> DataFlowReport:
     """The data-flow report for ``app`` (machine-wide settings) and, if given, a project.
 
     Without a project the literature entries show the defaults a new project gets and no privacy
     mode applies. ``mirrors``: the effective mirror settings (default: from ``app`` alone; the server
-    passes the installer's record too)."""
+    passes the installer's record too). ``install_record``: the installer's record, whose mirrors an
+    update's installer uses again (``None``: the installer's defaults)."""
     presets = presets if presets is not None else load_presets()
     cat = (catalog or ModelCatalog.load(app_config=app, presets=presets)).with_providers(app.providers)
     mirrors = mirrors if mirrors is not None else effective_mirrors(app)
     settings = LiteratureSettings.resolve(project.literature if project is not None else None, app)
+    models = _model_entries(app, project, cat, presets)
+    embedder = next((e for e in models if e.feature == "model.embedder"), None)
     entries = [
-        *_model_entries(app, project, cat, presets),
-        *_literature_entries(app, project),
+        *models,
+        *_literature_entries(app, project, embedder=embedder),
         *_venue_download_entries(),
         *_component_entries(mirrors),
         *_connection_entries(app, presets),
         *_compute_entries(app),
-        *_update_entries(app),
+        *_update_entries(app, install_record),
         *_telemetry_entries(app),
     ]
     return DataFlowReport(
@@ -725,6 +795,7 @@ def egress_allowlist(
     include_on_request: bool = False,
     presets: Mapping[str, ProviderPreset] | None = None,
     mirrors: EffectiveMirrors | None = None,
+    install_record: InstallRecord | None = None,
 ) -> frozenset[str]:
     """Hosts Orange may contact with this configuration (plan §5.18 "只允许访问你配置过的模型
     Provider 和文献 API"): the configured and enabled providers' hosts and, unless
@@ -752,7 +823,7 @@ def egress_allowlist(
             *_component_entries(mirrors),
             *_connection_entries(app, presets),
             *_compute_entries(app),
-            *_update_entries(app),
+            *_update_entries(app, install_record),
             *_literature_entries(app, project),
         ):
             if entry.status != "off":  # what a setting switched off is not contacted
@@ -764,16 +835,18 @@ def registry_hosts(presets: Mapping[str, ProviderPreset] | None = None) -> froze
     """Every host the registry can name with *some* configuration (the drift test's reference): the
     literature, venue, full-text, update and component endpoints (all mirror presets included), the known
     APIs and every provider preset's hosts."""
-    from orange_core.mirrors import PRESETS as MIRROR_PRESETS
-
     presets = presets if presets is not None else load_presets()
     hosts: set[str] = set(_hosts([*LITERATURE_ENDPOINTS.values(), *HELPER_ENDPOINTS.values()]))
     hosts.update(FULLTEXT_HOSTS)
     hosts.update(_hosts([DEFAULT_FEED_URL]))
     hosts.add(RELEASE_DOWNLOAD_HOST)
+    hosts.update(GITHUB_ASSET_HOSTS)
+    hosts.update(_installer_hosts(None))
     hosts.update(_hosts(str(info["base_url"]) for info in KNOWN_APIS.values()))
     for entry in _venue_download_entries():
         hosts.update(entry.endpoints)
+    for name in MIRROR_PRESETS:
+        hosts.update(_installer_hosts(InstallRecord(mirror=name)))  # type: ignore[arg-type]
     for mirror in (None, *MIRROR_PRESETS.values()):
         values = {} if mirror is None else mirror.model_dump(exclude={"uv_download", "model_source"})
         # "auto": both model hubs of the preset may be used

@@ -66,7 +66,7 @@ describe('applyEvent', () => {
 describe('applyEvent: dependencies core defines', () => {
   it.each([
     ['budget.charged', [qk.budget('w'), qk.summary('w'), qk.points('w')]], // cost_usd of the point
-    ['config.changed', [qk.config('w'), qk.budget('w'), qk.summary('w'), qk.venues('w')]],
+    ['config.changed', [qk.config('w'), qk.budget('w'), qk.summary('w'), qk.venues('w'), qk.dataflow('w'), qk.permissions('w')]],
     ['venue.targets_changed', [qk.venues('w'), qk.points('w'), qk.summary('w')]],
     ['point.venue_assessed', [qk.points('w'), qk.summary('w')]],
     ['workspace.rolled_back', [qk.ws('w'), qk.workspaces()]],

@@ -38,8 +38,9 @@ def get_dataflow(
     whether it is active, off (with the reason) or refused by a project privacy mode."""
     app = state.app_config
     project = state.workspaces.get(workspace).workspace.config if workspace else None
-    mirrors = effective_mirrors(app, read_install_record(state.settings.home))
-    report = data_flow(app, project, catalog=catalog_for(state), mirrors=mirrors)
+    record = read_install_record(state.settings.home)
+    mirrors = effective_mirrors(app, record)
+    report = data_flow(app, project, catalog=catalog_for(state), mirrors=mirrors, install_record=record)
     return {"workspace": workspace, **report.model_dump(mode="json")}
 
 

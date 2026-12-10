@@ -15,6 +15,7 @@ from orange_core.config import (
     ProjectConfig,
     ProviderConfig,
 )
+from orange_core.mirrors import InstallRecord
 from orange_core.models.catalog import ModelCatalog
 from orange_core.privacy.dataflow import (
     DataFlowEntry,
@@ -198,13 +199,86 @@ def test_updates_entries(catalog: ModelCatalog, monkeypatch: pytest.MonkeyPatch)
     report = data_flow(app, catalog=catalog)
     check = _entry(report, "updates.check")
     assert check.endpoints == ["api.github.com"] and check.when == "on_request" and check.status == "active"
-    assert _entry(report, "updates.install").endpoints == ["github.com"]
+    install = _entry(report, "updates.install")
+    # the release files (GitHub and its file storage), then the installer's packages (PyPI), uv and Python
+    assert install.endpoints == [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+    ]
     app.updates.auto_check = True
     assert _entry(data_flow(app, catalog=catalog), "updates.check").when == "daily"
+    # the installer's remembered mirrors are used again
+    cn = data_flow(app, catalog=catalog, install_record=InstallRecord(mirror="cn"))
+    assert _entry(cn, "updates.install").endpoints == [
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "pypi.tuna.tsinghua.edu.cn",
+        "registry.npmmirror.com",
+    ]
     app.updates.feed_url = "/srv/orange/releases.json"
     local = data_flow(app, catalog=catalog)
     assert _entry(local, "updates.check").status == "local" and _entry(local, "updates.check").endpoints == []
+    # a local release list: checking contacts nothing, but the update's installer still downloads packages
+    local_install = _entry(local, "updates.install")
+    assert local_install.status == "active" and local_install.reason is None
+    assert {"pypi.org", "files.pythonhosted.org"} <= set(local_install.endpoints)
     assert "api.github.com" not in egress_allowlist(app, include_on_request=True)
+    assert "files.pythonhosted.org" in egress_allowlist(app, include_on_request=True)
+
+
+def test_embedder_and_scope_similarity(catalog: ModelCatalog) -> None:
+    """The embedding model gets a research point's text for the venue scope comparison (venue
+    assessments), not only knowledge-base passages; without a usable embedder the comparison requests
+    nothing."""
+    app = _app()
+    project = ProjectConfig()
+    report = data_flow(app, project, catalog=catalog)
+    assert _entry(report, "model.embedder").status == "off"
+    similarity = _entry(report, "venues.scope_similarity")
+    assert similarity.status == "off" and similarity.reason == "no_embedder"
+
+    project.models.roles["embedder"] = "openai:text-embedding-3-small"
+    report = data_flow(app, project, catalog=catalog)
+    embedder = _entry(report, "model.embedder")
+    assert embedder.status == "active" and embedder.endpoints == ["api.openai.com"]
+    assert embedder.sends == ["knowledge_text", "point_text"] and embedder.when == "knowledge_and_venues"
+    assert _entry(report, "model.reranker").sends == ["knowledge_text"]
+    similarity = _entry(report, "venues.scope_similarity")
+    assert similarity.status == "active" and similarity.when == "while_jobs_run"
+
+    project.privacy.local_models_only = True  # the cloud embedder is refused: nothing is compared
+    report = data_flow(app, project, catalog=catalog)
+    assert _entry(report, "model.embedder").status == "refused"
+    assert _entry(report, "venues.scope_similarity").reason == "no_embedder"
+
+
+def test_unpaywall_is_asked_while_agents_work(catalog: ModelCatalog) -> None:
+    """The agents' get_work tool asks Unpaywall on its own (jobs, chat), not only ``orange ref fetch``."""
+    report = data_flow(_app(), _project(mailto="me@example.org"), catalog=catalog)
+    open_access = _entry(report, "literature.open_access")
+    assert open_access.status == "active" and open_access.when == "while_jobs_run"
+
+
+def test_every_key_has_a_label(catalog: ModelCatalog) -> None:
+    import json
+
+    root = Path(__file__).resolve().parents[4] / "content" / "locales"
+    project = ProjectConfig()
+    project.models.roles["embedder"] = "openai:text-embedding-3-small"
+    reports = [data_flow(_app(), project, catalog=catalog), data_flow(_app(), ProjectConfig(), catalog=catalog)]
+    for locale in ("en", "zh-CN"):
+        labels = json.loads((root / locale / "privacy.json").read_text(encoding="utf-8"))
+        for report in reports:
+            for e in report.entries:
+                assert f"privacy.when.{e.when}" in labels, (locale, e.when)
+                for key in e.sends:
+                    assert f"privacy.sends.{key}" in labels, (locale, key)
+                if e.reason:
+                    assert f"privacy.reason.{e.reason}" in labels, (locale, e.reason)
 
 
 # --- drift test ------------------------------------------------------------------------------------

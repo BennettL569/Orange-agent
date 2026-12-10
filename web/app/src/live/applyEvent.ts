@@ -144,6 +144,9 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       invalidate(qk.summary(ws));
       invalidate(qk.venues(ws));
       invalidate(['routing']);
+      // [privacy] modes, [permissions] overrides, routing and literature settings (also changed from the CLI)
+      invalidate(qk.dataflow(ws));
+      invalidate(qk.permissions(ws));
       break;
     case 'workspace':
       if (

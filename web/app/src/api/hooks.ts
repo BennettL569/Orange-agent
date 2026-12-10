@@ -930,7 +930,11 @@ export const usePutRouting = (ws?: WorkspaceId) => {
   return useMutation({
     mutationFn: (body: PutRoutingRequest) => client.putRouting(body),
     onSuccess: (routing) => qc.setQueryData(qk.routing(ws), routing),
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['routing'] }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      // the models per role are the data-flow report's main content
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+    },
   });
 };
 
@@ -949,6 +953,7 @@ export const useAddProvider = () => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });
       void qc.invalidateQueries({ queryKey: qk.models() });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
     },
   });
 };
@@ -962,6 +967,7 @@ export const useSetProviderKey = () => {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
     },
   });
 };
@@ -991,7 +997,10 @@ export const useSaveComputeBackend = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { id: string; body: SaveComputeBackendRequest }) => client.saveComputeBackend(v.id, v.body),
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['compute'] }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['compute'] });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] }); // the compute group lists the SSH hosts
+    },
   });
 };
 
@@ -1000,7 +1009,10 @@ export const useRemoveComputeBackend = () => {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => client.removeComputeBackend(id),
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['compute'] }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['compute'] });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+    },
   });
 };
 

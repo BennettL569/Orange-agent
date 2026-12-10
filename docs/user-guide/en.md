@@ -521,7 +521,9 @@ knowledge base starts using it within a few seconds (and re-indexes, as for any 
 - In demo mode (`ORANGE_RUNTIME=demo`) the knowledge base uses neither model (Orange's own local ones
   included) and sends nothing.
 - **Privacy:** a cloud embedding model receives the text of every knowledge file and every search,
-  a cloud reranker the passages it orders. A project with `privacy.local_models_only = true` does not
+  and, whenever a point is verified or assessed against a venue, the point's title, problem, hypothesis,
+  method and claimed increment (the scope similarity in section 5); a cloud reranker receives the
+  passages it orders. A project with `privacy.local_models_only = true` does not
   use cloud ones (`orange kb status` says so) and searches by keywords instead. Anthropic and Gemini
   offer no reranking API.
 
@@ -615,8 +617,11 @@ simulated review per judge, charged to the point's budget. The verdicts appear i
 
 **Scope similarity.** When an embedding model is set up (4.5), the scope check also compares the point with
 up to 50 papers the venue published in the last three years (OpenAlex): 1 means "as close as the venue's own
-papers are to each other", 0 unrelated. The judgment record names how many papers, which years and which
-embedding model. Without an embedding model, nothing is compared and nothing is sent.
+papers are to each other", 0 unrelated. For this the point's text (title, problem, hypothesis, method,
+claimed increment) and those papers' abstracts are sent to your embedding model, so a cloud embedding model
+receives your unpublished idea (a project with `privacy.local_models_only = true` does not use one). The
+judgment record names how many papers, which years and which embedding model. Without an embedding model,
+nothing is compared and nothing is sent.
 
 **Profiles of specific venues.** `orange venue show venue/jcp` lists, when the profile has them, the venue's
 topics of the last three years with their shares and five typical papers (from OpenAlex). Maintainers draft

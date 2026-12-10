@@ -1490,7 +1490,7 @@ export interface PermissionsReport {
 
 export type FlowGroup = 'models' | 'knowledge' | 'literature' | 'venues' | 'components' | 'connections' | 'compute' | 'updates' | 'telemetry';
 export type FlowStatus = 'active' | 'off' | 'refused' | 'local';
-export type FlowWhen = 'when_you_chat' | 'while_jobs_run' | 'knowledge' | 'during_verification' | 'on_request' | 'daily' | 'never';
+export type FlowWhen = 'when_you_chat' | 'while_jobs_run' | 'knowledge' | 'knowledge_and_venues' | 'during_verification' | 'on_request' | 'daily' | 'never';
 
 export interface DataFlowModel {
   ref: string;
