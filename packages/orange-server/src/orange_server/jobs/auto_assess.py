@@ -121,6 +121,7 @@ class AutoAssessor:
                 "assess",
                 {"point_ids": [pid], "targets": [plan.target], "trigger": "selected"},
                 actor=Actor.system("auto_assess"),
+                delegation={"via": "auto_assess"},
             )
         except Exception as exc:  # "orange point assess" still works
             log.warning("cannot start the fine assessment of %s: %s", pid, redact(str(exc))[:200])

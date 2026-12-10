@@ -782,9 +782,11 @@ lists such jobs (it needs no workspace) and `orange explore orphaned --abandon J
 web Workspaces page shows them too.
 
 **Who started a job, and did it do its job?** Every job records how it was started — by you, by the
-chat agent, by automatic verification, after one of your answers, or through the API — and a short
-list of acceptance criteria for its kind (for an exploration: the report was written, every point that
-waits for input has an open question, the budget held). When the job completes, fails or is cancelled, Orange checks each
+chat agent, by automatic verification, by the fine assessment that follows a selection, after one of
+your answers, or through the API — and a short list of acceptance criteria for its kind (for an
+exploration: the report was written, every point that waits for input has an open question, the budget
+held; for a card draft: every card was drafted, waits for your answer or was confirmed; for a venue
+assessment: every target of every assessable point got a verdict). When the job completes, fails or is cancelled, Orange checks each
 criterion against the workspace and keeps the result as the job's *acceptance check*: met, not met, or
 not applicable (a cancelled job had no obligation to finish). A criterion that is not met does not
 change the job's state; it tells you what to look at. `orange explore status` and the web job page
@@ -1214,7 +1216,7 @@ Orange sends no usage statistics and has no server of its own to send anything t
 contact something outside your computer is listed, with the hosts, what is sent and when:
 
 ```sh
-orange privacy dataflow          # this project (models per role, literature services, venue data …)
+orange privacy dataflow          # this project (models per role, literature services, full-text downloads, venue data, update checks …)
 orange privacy dataflow --all    # also roles that have no model
 ```
 

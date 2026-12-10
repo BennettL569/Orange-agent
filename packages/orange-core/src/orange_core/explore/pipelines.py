@@ -1502,11 +1502,13 @@ def _record_card_assumptions(
     papers: list[str],
     job_id: str | None,
     idem: str,
+    stage: str = "verify.complete_card",
 ) -> dict[str, Any]:
     """Each proposed assumption goes through :meth:`QuestionService.assume_or_ask` (idempotent per
     index). A basis that fails :func:`_basis_checked` is dropped first, so the assumption becomes its
-    question (blocking or not by the code rule, plan §5.6). Returns the recorded assumption ids, the
-    questions asked and whether any of them blocks."""
+    question (blocking or not by the code rule, plan §5.6; asked with ``stage``: the card draft's
+    questions use ``draft.complete_card``). Returns the recorded assumption ids, the questions asked and
+    whether any of them blocks."""
     from orange_core.questions import Question
 
     recorded: list[str] = []
@@ -1527,7 +1529,7 @@ def _record_card_assumptions(
             options=a.options,
             point_id=pid,
             job_id=job_id,
-            stage="verify.complete_card",
+            stage=stage,
             by="explorer",
             idem=f"{idem}:{i}",
         )

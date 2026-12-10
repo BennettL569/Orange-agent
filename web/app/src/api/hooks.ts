@@ -978,7 +978,11 @@ export const useSaveApi = () => {
     gcTime: 0,
     mutationFn: (v: { body: Omit<SaveApiRequest, 'api_key'>; key?: OneTimeSecret }) =>
       client.saveApi({ ...v.body, api_key: v.key?.take() }),
-    onSettled: () => void qc.invalidateQueries({ queryKey: qk.apis() }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.apis() });
+      // enabled sources, helpers and the contact e-mail shape the data-flow report
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+    },
   });
 };
 

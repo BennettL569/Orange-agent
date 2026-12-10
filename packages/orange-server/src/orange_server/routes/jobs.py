@@ -33,8 +33,8 @@ Job JSON is ``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty,
 ``{role, activity, activity_key, args}`` - ``explore.activity.<activity_key>`` rendered with ``args``).
 Job contracts (plan D1′, DeerFlow ``batch_task``): ``contract`` (the kind's acceptance criteria,
 recorded at creation), ``receipt`` (the criteria checked once the job ended completed / cancelled),
-``created_by`` (``{kind, id}`` of the actor) and ``delegation`` (``{via: user|chat|auto_verify|answer|
-api, conversation_id?, question_id?, parent_job_id?}``); ``queued`` is true while the job waits for a
+``created_by`` (``{kind, id}`` of the actor) and ``delegation`` (``{via: user|chat|auto_verify|auto_assess|
+answer|api, conversation_id?, question_id?, parent_job_id?}``); ``queued`` is true while the job waits for a
 free slot of the machine-wide ``[jobs] max_running`` (``orange_server.jobs.capacity``).
 A second exploration while one is active - orphaned included - is refused with 409
 ``job.already_running`` (``details.job_id``). Orphaned jobs are not finished: ``resume`` or ``cancel``
@@ -289,7 +289,7 @@ async def list_jobs(
     kind: Annotated[str | None, Query()] = None,
     state: Annotated[str | None, Query()] = None,
     via: Annotated[
-        Literal["user", "chat", "auto_verify", "answer", "api"] | None,
+        Literal["user", "chat", "auto_verify", "auto_assess", "answer", "api"] | None,
         Query(description="Who delegated the job (delegation ledger)"),
     ] = None,
 ) -> dict[str, Any]:

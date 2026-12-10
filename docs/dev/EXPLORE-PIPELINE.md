@@ -169,9 +169,10 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   an identifier no enabled source can check — `identifier_uncheckable` (a PMID without Europe PMC, an
   OpenReview id, which needs a title, an OpenAlex id without OpenAlex) or `unverifiable_registry` — is
   status `unverifiable`, not `not_found`, and is not retried like a failed lookup (`error`)),
-  `:load`, then `explorer/complete_card` (v2: the whole card; its `papers` variable holds the resolved
+  `:load`, then `explorer/complete_card` (v3: the whole card; its `papers` variable holds the resolved
   references — key, title, year, venue, abstract — and the PDFs' visible text in `<pdf name="…">` blocks,
-  data only) and
+  data only), `:assume` when the card lists sourced assumptions (`_assume_in_draft`, §4: recorded, or
+  asked with stage `draft.complete_card`; a blocking one makes the draft wait like `NeedsInput`) and
   `:fill` (`_fill_draft`: only empty fields, the title only while it is still the one derived from
   the idea; `DraftInfo.completed`). `NeedsInput` ⇒ a blocking question with stage `draft.complete_card`
   (finding `draft_needs_input`); the answer route starts a new `draft` job for a draft whose blocking
@@ -248,13 +249,14 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
 * Point-level questions never block the job; direction-level (scope) questions block it via
   `ctx.wait_for_answer(qid)` (DBOS.recv in production).
 * Non-blocking assumptions require a basis (`QuestionService.record_assumption`), else a question.
-* **Sourced assumptions from `explorer.complete_card`** (prompt v2). This is the only producer.
-  When completing a user-added point, it may propose wording, ordering or cheap-to-revert default
-  parameters. Other agents ask questions, which the code can mark non-blocking under `balanced`.
+* **Sourced assumptions from `explorer.complete_card`** (prompt v3). This is the only producer.
+  When drafting the card of a user-added point (the `draft` job) or completing one at verification,
+  it may propose wording, ordering or cheap-to-revert default parameters. Other agents ask questions, which the code can mark non-blocking under `balanced`.
   Further producers may be added later. The card may list
   `assumptions: [{text, category, basis_kind, basis_ref, question, options}]` (`SourcedAssumption`,
   `runtime_api.py`). `_record_card_assumptions` checks each basis in code, failing closed
-  (`_basis_checked`: `paper` ∈ the papers the call was given, `config` an existing `orange.toml` key
+  (`_basis_checked`: `paper` ∈ the papers the call was given — `paper_bases`: what the user listed,
+  the keys of the works their references resolved to and the closest works —, `config` an existing `orange.toml` key
   via `config_key_exists`, `user_note` a source of the project briefing, `prior_answer` an answered
   question), then `QuestionService.assume_or_ask` records it (idempotent per index) or asks its
   question (blocking by the code rule). The point's detail lists them (`assumptions`); the finding

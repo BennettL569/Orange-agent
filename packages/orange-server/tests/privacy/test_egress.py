@@ -88,11 +88,17 @@ def test_allowlist_is_exactly_the_configured_hosts() -> None:
     project = ProjectConfig()
     assert egress_allowlist(app, project) == {
         "api.deepseek.com",  # not the local Ollama server: loopback is never egress
+        # the default search sources
         "api.openalex.org",
         "api.crossref.org",
         "export.arxiv.org",
         "sparql.dblp.org",
+        "api2.openreview.net",
+        "www.ebi.ac.uk",
+        # the identifier helpers (Unpaywall only with a contact e-mail)
         "doi.org",
+        "api.datacite.org",
+        "api.opencitations.net",
     }
     project.literature.external_search = "off"
     assert egress_allowlist(app, project) == {"api.deepseek.com"}

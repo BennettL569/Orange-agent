@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 #: ``delegation.via`` values (who delegated a job).
-DELEGATION_VIA: frozenset[str] = frozenset({"user", "chat", "auto_verify", "answer", "api"})
+DELEGATION_VIA: frozenset[str] = frozenset({"user", "chat", "auto_verify", "auto_assess", "answer", "api"})
 
 
 def delegation_entry(actor: Actor, delegation: Mapping[str, Any] | None = None) -> dict[str, Any]:

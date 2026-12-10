@@ -150,3 +150,64 @@ def test_config_key_exists() -> None:
     assert not config_key_exists("mve")  # a section, not a setting
     assert not config_key_exists("mve.nope")
     assert not config_key_exists("")
+
+
+# --- the card draft of a point the user added (the ``draft`` job, plan §5.2.1) -------------------------
+
+
+async def _draft(s: Any) -> tuple[str, Any]:
+    from orange_core.explore.contracts import DraftParams
+    from orange_core.explore.drafting import draft_pipeline
+
+    point = s.points.add_user_point("Graph surrogates for crack growth", papers=[PAPER], draft=True)
+    job = s.jobs.create("draft", {"point_ids": [point.id]}, actor=Actor.user())
+    result = await draft_pipeline(
+        AutoAnswerJobContext(s, job.id), s, DraftParams(job_id=job.id, point_ids=[point.id])
+    )
+    return point.id, result
+
+
+async def test_draft_records_assumptions_and_fills_the_card(workspace: Workspace) -> None:
+    s = _services(workspace, _card(_assumption()))
+    pid, result = await _draft(s)
+    assert result.outcomes == {pid: "drafted"}
+    recorded = s.questions.list_assumptions(point_id=pid)
+    assert [(a.basis.kind.value, a.basis.ref) for a in recorded] == [("paper", PAPER)]
+    point = s.points.get(pid)
+    assert point.status.value == "draft" and point.draft is not None and point.draft.completed
+    assert point.hypothesis.startswith("[DEMO]")
+
+
+async def test_draft_refused_assumption_is_asked_as_a_draft_question(workspace: Workspace) -> None:
+    from orange_core.explore.drafting import DRAFT_QUESTION_STAGE
+
+    s = _services(workspace, _card(_assumption(category="dataset", question="Which dataset should be used?")))
+    pid, result = await _draft(s)
+    assert result.outcomes == {pid: "needs_input"}
+    blocking = s.questions.open_blocking_for_point(pid)
+    assert [(q.text, q.stage) for q in blocking] == [("Which dataset should be used?", DRAFT_QUESTION_STAGE)]
+    point = s.points.get(pid)
+    assert point.draft is not None and not point.draft.completed and not point.hypothesis.strip()
+    assert s.questions.list_assumptions(point_id=pid) == []
+
+
+def test_paper_bases_include_the_resolved_works() -> None:
+    from orange_core.explore.pipelines import paper_bases
+
+    snap = {
+        "user_inputs": {
+            "papers": ["Language Models are Few-Shot Learners", "10.1/x"],
+            "references": [
+                {"input": "Language Models are Few-Shot Learners", "work": {"key": "arxiv:2005.14165"}},
+                {"input": "10.1/x", "work": None},
+            ],
+        },
+        "closest": [{"key": "doi:10.2/y"}],
+    }
+    assert paper_bases(snap) == [
+        "Language Models are Few-Shot Learners",
+        "10.1/x",
+        "arxiv:2005.14165",
+        "doi:10.2/y",
+    ]
+    assert paper_bases({}) == []

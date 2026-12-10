@@ -98,6 +98,8 @@ CRITERIA: dict[JobKind, tuple[AcceptanceCriterion, ...]] = {
         _c("within_budget"),
     ),
     JobKind.REVIEW: (_c("review_round_recorded"), _c("within_budget")),
+    JobKind.DRAFT: (_c("drafts_completed"), _c("within_budget")),
+    JobKind.ASSESS: (_c("venues_assessed"), _c("within_budget")),
 }
 
 
@@ -274,6 +276,84 @@ def _review_round_recorded(s: Any, job: Any) -> tuple[CriterionStatus, dict[str,
     return ("passed" if rounds else "failed"), {"paper_id": pid, "rounds": sorted(rounds)}
 
 
+def _point_budget_out(s: Any, pid: str) -> bool:
+    """The point's own budget is used up (it stopped that point only: not a failure of the job)."""
+    budget = getattr(s, "budget", None)
+    return bool(budget is not None and budget.status("point", pid).exhausted)
+
+
+def _drafts_completed(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]:
+    """Every point of a ``draft`` job (the requested ones and those its import created) had its card
+    drafted, waits for the user's answer, stopped at its own budget, or is no longer a draft (the user
+    confirmed it meanwhile)."""
+    created = (job.progress or {}).get("created") or []
+    ids = list(dict.fromkeys([*requested_points(dict(job.params or {})), *(str(p) for p in created)]))
+    if not ids:
+        return "not_applicable", {}
+    unfinished: list[str] = []
+    missing: list[str] = []
+    for pid in ids:
+        if not s.points.exists(pid):
+            missing.append(pid)
+            continue
+        p = s.points.get(pid)
+        if p.status.value != "draft":
+            continue  # confirmed (or deleted from the drafts) while or after the job ran
+        draft = getattr(p, "draft", None)
+        if draft is not None and draft.completed:
+            continue
+        if _has_open_question(s, pid):
+            continue  # waiting for the user's answer (a new draft job starts after it)
+        if (draft is not None and draft.error == "budget") or _point_budget_out(s, pid):
+            continue
+        unfinished.append(pid)
+    return ("failed" if unfinished else "passed"), {
+        "points": ids,
+        "unfinished": unfinished,
+        "missing": missing,
+    }
+
+
+def _venues_assessed(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]:
+    """Every target of every requested point that can be assessed has a verdict recorded since the job
+    started (the targets the job named, else each point's default targets); points that cannot be
+    assessed (not verified, not scored, legacy scores …) and points whose own budget ran out are left
+    out."""
+    from orange_core.explore.assess_job import assess_skip_reason, default_targets, resolve_targets
+    from orange_core.venues.save_rule import same_target
+
+    points, missing = _points(s, job)
+    if not points and not missing:
+        return "not_applicable", {}
+    params = dict(job.params or {})
+    named = [str(t) for t in params.get("targets") or []]
+    since = getattr(job, "created_at", None)
+    skipped: dict[str, str] = {}
+    unassessed: dict[str, list[str]] = {}
+    for p in points:
+        reason = assess_skip_reason(p)
+        if reason is not None:
+            skipped[p.id] = reason
+            continue
+        targets = resolve_targets(s.venues, named)[0] if named else default_targets(p, s.workspace.config, s.venues)
+        fresh = [
+            v.target_id
+            for v in p.venue_fit
+            if since is None or (v.assessed_at is not None and v.assessed_at >= since)
+        ]
+        left = [t for t in targets if not any(same_target(f, t) for f in fresh)]
+        if left and not _point_budget_out(s, p.id):
+            unassessed[p.id] = left
+    if not unassessed and len(skipped) == len(points):
+        return "not_applicable", {"skipped": skipped, "missing": missing}
+    return ("failed" if unassessed else "passed"), {
+        "points": [p.id for p in points],
+        "unassessed": unassessed,
+        "skipped": skipped,
+        "missing": missing,
+    }
+
+
 CHECKS: dict[str, Check] = {
     "report_written": _report_written,
     "needs_input_asked": _needs_input_asked,
@@ -288,6 +368,8 @@ CHECKS: dict[str, Check] = {
     "sections_written": _sections_written,
     "build_attempted": _build_attempted,
     "review_round_recorded": _review_round_recorded,
+    "drafts_completed": _drafts_completed,
+    "venues_assessed": _venues_assessed,
 }
 
 

@@ -997,7 +997,7 @@ export interface Job {
 }
 
 /** How a job was started: by you, by the chat agent, by automatic verification, by an answer, via the API. */
-export type JobVia = 'user' | 'chat' | 'auto_verify' | 'answer' | 'api';
+export type JobVia = 'user' | 'chat' | 'auto_verify' | 'auto_assess' | 'answer' | 'api';
 
 export interface JobDelegation {
   via: JobVia;

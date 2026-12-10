@@ -328,7 +328,7 @@ async def start_job(
     that routing error (422) before a job exists.
 
     ``delegation`` is the delegation-ledger entry recorded with the job (``{via: user|chat|
-    auto_verify|answer|api, conversation_id?, question_id?, parent_job_id?}``; default ``via`` from
+    auto_verify|auto_assess|answer|api, conversation_id?, question_id?, parent_job_id?}``; default ``via`` from
     the actor, :func:`orange_core.explore.jobs.delegation_entry`)."""
     host = require_host()
     job_kind = job_kind_enum(kind)

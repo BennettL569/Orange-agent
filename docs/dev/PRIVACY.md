@@ -127,11 +127,13 @@ Settings → Agent permissions.
 
 ## 6. Assumptions with a basis (plan §5.6)
 
-Only `explorer.complete_card`, when filling a research point added by the user, can propose sourced
-assumptions. They cover wording, ordering and cheap-to-revert default parameters. Other agents ask
+Only `explorer.complete_card`, when filling a research point added by the user — while its card is
+drafted (the `draft` job; refused assumptions are asked with stage `draft.complete_card`) or when a
+point confirmed without hypothesis or method is verified — can propose sourced assumptions. They cover wording, ordering and cheap-to-revert default parameters. Other agents ask
 questions. Under `balanced`, the code rule lets qualifying questions remain non-blocking. Further
 assumption producers may be added later. Each proposed basis is checked in code, failing closed (`orange_core/explore/pipelines.py`, `_basis_checked`):
-`paper` must be one of the papers the call was given, `config` an existing `orange.toml` key,
+`paper` must be one of the papers the call was given (what the user listed, the keys of the works
+their references resolved to, the point's closest works: `paper_bases`), `config` an existing `orange.toml` key,
 `user_note` a source of the project briefing, `prior_answer` an answered question of the inbox. A
 blocked category, `ask_policy = "strict"` or a failed basis turns it into a question (blocking or not by
 the code rule). Recorded assumptions are listed on the point (`GET …/points/{pid}` → `assumptions`,

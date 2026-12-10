@@ -11,7 +11,9 @@ A point the user adds — often one sentence — starts as a **draft** (status `
    card — title (only if the user gave none), problem, hypothesis, method, motivation, claimed delta,
    datasets, validation idea, search queries — and fills **only the empty fields**, while the point is still
    a draft. When the model needs a decision only the user can make, it asks in the inbox instead (stage
-   ``draft.complete_card``); the answer starts a new draft job for the point.
+   ``draft.complete_card``); the answer starts a new draft job for the point. A small gap (wording,
+   ordering, a cheap default parameter) the model fills with a basis the code can check is recorded as an
+   assumption of the point (plan §5.6); without a valid basis it becomes that question.
 
 The user then reviews, edits and confirms the card (``POST …/points/{id}/confirm``,
 :func:`orange_core.points.drafting.confirm_draft`): ``draft`` → ``unverified``, queued at once with
@@ -39,9 +41,11 @@ from orange_core.explore.pipelines import (
     _literature_usage,
     _load_point,
     _point_references,
+    _record_card_assumptions,
     _Run,
     common_settings,
     dedupe_cards,
+    paper_bases,
     point_budget_exhausted,
 )
 from orange_core.explore.references import (
@@ -253,6 +257,18 @@ def _ask_draft_question(
         return _ask_point_question(s, pid, needs_input, job_id, idem, stage=DRAFT_QUESTION_STAGE)
 
 
+def _assume_in_draft(
+    s: Any, pid: str, proposed: list[dict[str, Any]], bases: list[str], job_id: str | None, idem: str
+) -> dict[str, Any]:
+    """Step body: record the card draft's sourced assumptions (plan §5.6; a refused one becomes its
+    question, stage ``draft.complete_card``), only while ``pid`` is still a draft (``{"skip": True}``
+    otherwise)."""
+    with s.workspace.transaction():
+        if not s.points.exists(pid) or s.points.get(pid).status is not PointStatus.DRAFT:
+            return {"skip": True}
+        return _record_card_assumptions(s, pid, proposed, bases, job_id, idem, stage=DRAFT_QUESTION_STAGE)
+
+
 def _fill_draft(s: Any, pid: str, out: dict[str, Any], job_id: str, idem: str) -> dict[str, Any]:
     """Step body: fill the **empty** fields of the draft ``pid`` from the model's card (the title only
     when the user gave none) and mark the draft completed — nothing when it is no longer a draft."""
@@ -335,6 +351,36 @@ async def _draft_point(run: _Run, pid: str, tag: str, pdf_cache: PdfCache | None
             [_finding("draft_needs_input", point_id=pid, pid=pid, question=q["question_id"])],
         )
         return "needs_input"
+    proposed = list(res["output"].get("assumptions") or [])
+    if proposed:
+        # small gaps the model filled with a checked basis (plan §5.6): shown on the point and counted
+        # in the inbox; a refused one is asked instead, and a blocking question makes the draft wait
+        rec = await run.step(
+            f"{tag}:assume",
+            _assume_in_draft,
+            s,
+            pid,
+            proposed,
+            paper_bases(snap),
+            run.job_id if run.has_job else None,
+            run.idem(tag, "assume"),
+        )
+        if rec.get("skip"):
+            return "skipped:confirmed"
+        run.acc.question_ids.extend(q["question_id"] for q in rec["questions"])
+        findings = [
+            _finding("assumption", point_id=pid, pid=pid, assumption=aid) for aid in rec["assumptions"]
+        ]
+        findings += [
+            _finding("draft_needs_input", point_id=pid, pid=pid, question=q["question_id"])
+            for q in rec["questions"]
+            if q["blocking"]
+        ]
+        if findings:
+            await run.findings(f"{tag}:assume:findings", None, findings)
+        if rec["blocking"]:
+            await run.step(f"{tag}:wait", _mark_draft, s, pid, run.job_id, None, run.idem(tag, "wait"))
+            return "needs_input"
     filled = await run.step(
         f"{tag}:fill", _fill_draft, s, pid, res["output"], run.job_id, run.idem(tag, "fill")
     )

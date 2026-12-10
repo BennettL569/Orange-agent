@@ -112,7 +112,12 @@ async def test_selecting_a_point_starts_its_fine_assessment(demo_server: Any) ->
     jobs = await _until(lambda: _assess_jobs(demo_server, ws))
     assert len(jobs) == 1
     assert jobs[0].params == {"point_ids": [pid], "targets": ["venue/jcp"], "trigger": "selected"}
+    # the delegation ledger names the automatic fine assessment, and the job has its contract
+    assert jobs[0].delegation == {"via": "auto_assess"}
+    assert [c["id"] for c in jobs[0].contract["acceptance_criteria"]] == ["venues_assessed", "within_budget"]
     await demo_server.wait_state(ws, jobs[0].id, "completed", limit_s=30)
+    receipt = await _until(lambda: ow.jobs.get(jobs[0].id).receipt)  # recorded right after the end
+    assert receipt["passed"], receipt
     point = ow.points.get(pid)
     verdict = next(v for v in point.venue_fit if v.target_id == "venue/jcp")
     assert len(verdict.judges) >= 3 and point.status.value == "selected"
