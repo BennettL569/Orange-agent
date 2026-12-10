@@ -17,7 +17,9 @@ All notable changes to Orange are listed here. The format follows
   shows the plan and asks (`--yes`, `--dry-run`, `--version X.Y.Z`; an older version is refused), refuses
   while the server runs, **backs up** `~/.orange` and every registered workspace
   (`~/.orange/backups/<time>-update-<from>-to-<to>/`: `orange-home.tar.gz` without the program, caches and
-  earlier backups, workspace export archives, `manifest.json` with
+  earlier backups, workspace export archives without the registered datasets, reproduction packages and
+  writing packs — `data/MANIFEST.sha256` and `DATASHEET.md` stay; the same holds for the backups `orange
+  migrate` makes, and no export contains an interrupted data import —, `manifest.json` with
   `schemas/updates/backup-manifest.schema.json`), downloads the new release's `install.sh`, checks it
   against that release's `SHA256SUMS`, runs it with the remembered mirror options, and then runs the new
   version's `orange migrate --all`. A failed update leaves the installed Orange as it was and names the
@@ -114,7 +116,10 @@ All notable changes to Orange are listed here. The format follows
   id), leaves the existing entry untouched: a new lookup never downgrades a verified entry. Every change
   records a `reference.*` event (new projection slice `references`; the web refreshes live).
 - **Retractions are re-checked before submission** (§5.11 "撤稿检查"): `orange ref check-retractions
-  [citekeys…] [--paper W1] [--force]` asks Crossref / OpenAlex again (only the DOIs are sent; works
+  [citekeys…] [--paper W1] [--force]` asks Crossref / OpenAlex again, and Europe PMC for PubMed's
+  retraction flag when `europepmc` is enabled (any service saying "retracted" wins, as in verification; a
+  work PubMed flagged stays retracted while Europe PMC cannot be asked; works with only a PubMed id are
+  checked too; only the DOIs and PubMed ids are sent; works
   checked in the last day are skipped unless forced, and a forced re-check uses no cached answer; the
   stored check time is the time of the services' answer). `orange paper cite-check` now re-checks the cited
   works first (`--no-retraction-check` skips it; the report is returned as `retractions`), and marking a
@@ -147,7 +152,9 @@ All notable changes to Orange are listed here. The format follows
   your computer and each result is shown as found and verified, retracted, not found, cannot be checked,
   invalid or failed; an identifier the project's literature services cannot check — a PubMed id without
   Europe PMC, an OpenReview id without a title, an OpenAlex id while OpenAlex is off — shows "cannot be
-  checked", not "not found", and is not retried), reads your PDFs on this machine with hidden text left out
+  checked", not "not found", and is looked up again once the source is enabled; an OpenAlex id is verified
+  through the identifiers OpenAlex lists for it, DOI cross-check and retraction check included; a DOI whose
+  registry could not be reached is a failed lookup, tried again), reads your PDFs on this machine with hidden text left out
   (kept in `references/pdf/`, git-ignored and never exported) and has the `explorer` model fill only the
   card fields you left empty; a missing decision goes to the inbox and the draft is redone after your
   answer. You review the card and confirm it (`orange point confirm P11,P12`, **Confirm draft** on the point
@@ -157,8 +164,9 @@ All notable changes to Orange are listed here. The format follows
   behaviour); `--paper` takes PDF paths, `--dataset` repeats. The web add dialog gains method, datasets and
   PDF upload (up to five PDFs of 10 MiB each: each is uploaded in its own request, so no request comes near
   the server's 16 MiB body cap). The target venue you give is checked against the venue registry (unknown →
-  `venues.not_found`) and is assessed first when the point is verified, even when it is not one of the
-  project's targets; its verdict is shown, but only the project's targets decide whether the point is kept.
+  `venues.not_found`) and is assessed first when the point is verified, also when it is one of the
+  project's targets and even when it is not; its verdict is shown, but only the project's targets decide
+  whether the point is kept.
   The papers Orange verified become the card's closest works and are put first among the works the novelty
   critic and the judges compare the point with (a paper found on OpenReview by its title stays among them).
   New `orange point edit` and the web **Edit card** (title, problem, hypothesis, motivation, method, claimed
@@ -263,7 +271,8 @@ All notable changes to Orange are listed here. The format follows
   so no smudge filter or other command from the repository's config runs; once per commit); the dataset
   registry, manifest and datasheet (never the data files, large artifacts — listed with size and SHA-256 —
   or library PDFs); for a paper its values, build record, figures and tables with their provenance and
-  plotting scripts; a `README.md` in the workspace language with honest notes on what is missing (partial
+  plotting scripts (a script in `.orange/`, `.git/`, `references/pdf|parsed/` or `data/` is refused when the
+  figure is registered and never packaged); a `README.md` in the workspace language with honest notes on what is missing (partial
   provenance, changed data or files, no code snapshot; the reasons for what was left out are translated
   too), `manifest.json` (`schemas/repro/manifest.schema.json`) and `CHECKSUMS.sha256`. Default destination
   `results/repro/` (git-ignored); nothing is overwritten; void runs are never included.
@@ -304,7 +313,12 @@ All notable changes to Orange are listed here. The format follows
   comparison; component downloads; connection tests; compute servers; update checks and installs;
   telemetry), the hosts it contacts, what it sends under the current settings and whether it is active, off
   or refused by a privacy mode — built from the same settings the features read. The contact e-mail is
-  listed only for the services that receive it. `orange privacy dataflow [--all]`, `GET
+  listed only for the services that receive it. The embedding model's entry says that it also receives a
+  research point's text (title, problem, hypothesis, method, claimed increment) for the venue scope
+  comparison of every verification and venue assessment; the scope comparison shows as off when no
+  embedding model can be used; Unpaywall is listed as asked while agents work; an update install lists
+  the package index (PyPI or your mirror) and GitHub's file storage; the model entries name the PDFs and
+  notes you add to points or import. `orange privacy dataflow [--all]`, `GET
   /api/privacy/dataflow`, web Settings → Privacy.
 - **Zero-data-retention-only projects and a local-only switch in the web** (§5.18; user guide 12.1):
   `privacy.zdr_only = true` routes only local models and providers you marked as having a
