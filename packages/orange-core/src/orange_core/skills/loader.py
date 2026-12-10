@@ -1,7 +1,7 @@
 """SKILL.md parsing and layered discovery (plan §5.8, R1).
 
 Parsing follows the rules of the Harness ``Skills`` capability (``pydantic_ai_harness.skills``,
-checked against the installed 0.71.0) so that what Orange lists is exactly what the agent loads:
+checked against 0.71.0 and 0.78.0) so that what Orange lists is exactly what the agent loads:
 
 * the file must be UTF-8 and start with a line ``---``; the front matter ends at the next ``---`` line;
 * the front matter is YAML read with *string scalars only* (``BaseLoader``) and unique keys, and must

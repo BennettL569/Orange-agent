@@ -1,10 +1,41 @@
-# pydantic-ai core API notes (pydantic-ai-slim 2.76.0)
+# pydantic-ai core API notes (written for 2.76.0, Orange now pins slim 2.78.0 / harness 0.78.0)
 
-Verified against the installed package (Python 3.12, `pydantic-ai-slim==2.76.0`, `genai-prices==0.2.5`,
+Original probes on 2026-11-27 used the installed package (Python 3.12, `pydantic-ai-slim==2.76.0`, `genai-prices==0.2.5`,
 `openai==3.60.0`, `anthropic==2.14.0`). Every snippet below comes from a probe script that ran
 (scripts: `scratchpad/recon/pydantic-ai-core/p01..p17_*.py`). No LLM keys were used: all runs used
 `TestModel` / `FunctionModel`. Network calls to real providers are **UNVERIFIED**. Only the constructors
 and URL resolution were checked.
+
+## Changes up to 2.78.0 (checked against the installed source on 2026-12-10)
+
+- **Provider failures.** Orange maps an empty or invalid provider response, rejected request, or exhausted quota to
+  `ModelUnavailable` with or without fallbacks. Section 11 lists which failures a job step can retry.
+- **History and streaming.** (2.78+) `ModelResponse.request_timestamp` records when the request started and
+  `duration` measures time to completion (to the last provider event for streams). Older history can omit both.
+  Output tool calls and their returns carry `tool_kind='output'`. `AgentStreamEvent` includes
+  `ModelResponseRejectedEvent` for a streamed response that was retried or replaced, and (2.77+)
+  `CompactionStartEvent` / `CompactionEndEvent` for history compaction.
+- **Provider settings and warnings.** (2.73+) Settings a Claude, Gemini or Grok model rejects can be dropped
+  with a warning before sending. A deprecated model emits `DeprecatedModelWarning` (a `UserWarning`) per request.
+  Examples include `claude-sonnet-4-5`, `claude-opus-4-5`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gpt-5.1` and
+  `o3` (the lists are `pydantic_ai.providers._model_deprecations`).
+  (2.76+) An Anthropic output tool call cut off by the output-token limit raises `IncompleteToolCall`,
+  which Orange maps to `OutputValidationFailed`.
+- **gpt-oss prompt framing on every host.** (2.78+, #15427) `openai_model_profile` gives every model whose name
+  starts with `gpt-oss` `supports_inline_system_prompts=False` and `default_framing_announcement='always'`,
+  whatever the host (`profiles/openai.py`, the `if model_name.startswith('gpt-oss')` branch). So every request
+  Orange sends to gpt-oss through `OllamaModel` or `OpenAICompatibleProvider` (Ollama, LM Studio, SiliconFlow,
+  vLLM, OpenRouter) starts with an extra system message of about 130 words ("Mid-conversation system messages
+  from the application arrive inside user turns as `<system>` blocks … They have system authority …"), and a
+  later system prompt goes into the user turn as a `<system>` block. It applies to background `AgentRuntime`
+  calls and the chat, also when there is no mid-conversation system prompt. Upstream added it because gpt-oss
+  keeps to its system prompt more reliably with it, so Orange keeps the default. The opt-out is the model
+  setting `framing_announcement='never'` (`ModelSettings`, per request or on the model); a wire probe on
+  2026-12-10 showed it restores the 2.71 request (the instructions, then the user message). Orange does not
+  expose model settings in `orange.toml`, so a change would go into `orange_runtime.models` for gpt-oss
+  names. Every other request body Orange sends over an OpenAI-compatible host (DeepSeek, Moonshot, DashScope,
+  Z.ai, Volcengine, SiliconFlow, OpenRouter, Ollama, vLLM, non-gpt-oss) was byte-identical between 2.71 and
+  2.78 in that probe.
 
 ## 0. Surprises and breaking differences (read first)
 
@@ -86,7 +117,8 @@ Agent(
 Run methods share these kwargs: `user_prompt, output_type, conversation, message_history,
 deferred_tool_results, conversation_id, run_id, model, instructions (additive), deps, model_settings, usage_limits,
 cancellation_token, timeout, usage, metadata, retries, toolsets, capabilities (additive), event_stream_handler
-(run / run_sync / run_stream only)`.
+(run / run_sync / run_stream only)`. (2.77+) Pass `compact=True` or `compact=CompactionOptions(...)` to
+request history compaction before the first model request.
 
 | method | returns | notes |
 |---|---|---|
@@ -391,7 +423,21 @@ r2 = agent.run_sync(message_history=r1.all_messages(), deferred_tool_results=res
 - `ModelAPIError` subclasses: `ModelHTTPError(status_code, model_name, body)`, `ModelRateLimitError`, `ModelServerError`,
   `ModelConnectionError` (with subclass `ModelTimeoutError`), `ModelRequestTimeout` (from `request_timeout`), `ModelRequestRejectedError`
   (subclasses `ModelAuthenticationError` and `ModelContextWindowExceededError`), `ModelQuotaExceededError`, `ModelUnavailableError`, `ModelOverloadedError`, `ModelNotFoundError`.
-  An HTTP 429 is an instance of both `ModelHTTPError` and `ModelRateLimitError` (docstring).
+  HTTP errors can also carry a category. Orange treats a plain HTTP 429 or one categorized as `ModelRateLimitError`
+  as transient. An explicit `ModelQuotaExceededError` (including HTTP 429 for exhausted credits) is permanent.
+  For every other `ModelHTTPError`, Orange checks the status against `TRANSIENT_HTTP_STATUS`.
+- (2.75+) `ModelEmptyResponseError` and `ModelInvalidResponseError` both inherit from `ModelAPIError` and
+  `UnexpectedModelBehavior`. `FallbackModel` tries the next model on either. Orange checks `ModelAPIError` first
+  and maps both to `ModelUnavailable`. An empty response is transient, as are connection errors and timeouts.
+  A response that violates the provider's API schema is permanent. Exhausting the agent's output-validation
+  retries still raises `OutputValidationFailed`.
+- (2.76+) `ModelSchemaTooComplexError` is a `ModelRequestRejectedError`. (2.77+) `OpenAIChatModel` can raise
+  `ModelRequestRejectedError` before sending GPT-5.4/5.6 requests that combine tools with reasoning.
+  (2.78+) `ModelFeatureUnsupportedError(ModelRequestRejectedError, UserError)` signals a pre-send profile
+  mismatch, such as a model without tool support receiving Orange's output tool. Orange marks non-HTTP
+  rejections as permanent. `FallbackModel` advances to the next model and raises `FallbackExceptionGroup`
+  if all are incapable. Orange maps the group to `ModelUnavailable` and sets `details["transient"]`
+  to true only when every underlying error is transient.
 - `RunTimedOut(RunCancelled, TimeoutError)`. `FallbackExceptionGroup(ExceptionGroup)`.
 - `UserError(RuntimeError)` signals developer mistakes. `ModelRetry`, `ToolFailed`, `CallDeferred`, `ApprovalRequired` are control flow, raised by your code.
 
@@ -460,7 +506,9 @@ r.response.failed_attempts   # [ModelRequestAttempt(model_name='primary', ...)]
 Agent(primary, capabilities=[ModelFallback(backup)])   # capability form. Default fallback_on also covers
                                                        # ContentFilterError and OutputTokenLimitExceeded. sticky=False
 ```
-`RunUsage.requests` does not count failed fallback attempts, but their tokens and cost are added.
+(2.78+) `RunUsage` includes tokens and cost from a streamed attempt the provider billed before it failed.
+Failed fallback attempts do not increment `RunUsage.requests`. (2.77+) Reading `FallbackModel.profile` raises
+an exception catchable as both `UserError` and `NotImplementedError`. Inspect the individual models' profiles.
 
 ## 14. Embeddings
 

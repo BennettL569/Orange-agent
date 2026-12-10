@@ -1,6 +1,7 @@
 # DBOS 3.7 (SQLite) + pydantic_ai DBOS durability: developer notes
 
 Versions: `dbos==3.7.0`, `pydantic-ai-slim==2.76.0`, Python 3.12, macOS.
+Orange pins `dbos==3.6.0`, unchanged by the slim 2.78.0 / harness 0.78.0 upgrade.
 Everything below was checked against the installed source and, unless marked **UNVERIFIED**,
 by running probe scripts in
 `/private/tmp/claude-501/-Volumes-CF700-Work-CC-Orange-agent/9299bf71-95a7-4efc-b7eb-fa827b914b4a/scratchpad/recon/dbos/`

@@ -2,6 +2,8 @@
 
 ## 中文摘要
 
+Orange 已在 2026-12-10 的 2.78.0 / 0.78.0 升级中合入本次演练的适配，`m0-upgrade-drill.patch` 仅作历史记录，请勿再次应用。
+
 - **演练内容**：在一次性 worktree 里把成对锁定的 `pydantic-ai-slim==2.71.0` / `pydantic-ai-harness==0.71.0` 升到 PyPI 上最新的一对 **2.77.0 / 0.77.0**（中间是 2.73 到 2.77 共 5 个版本，没有 2.72）。另外用 2.76.0 / 0.76.0 交叉验证了一次。主工作区的依赖没有改动。
 - **升级后什么坏了**：契约测试 41 个全部通过。整个测试套件只挂了 1 个测试：`test_describe_reports_installed_versions`，它把版本号 `"2.71.0"` 写死了。server 测试 232 个全部通过，没有 deprecation 警告。
 - **适配做了什么**：
@@ -196,6 +198,10 @@ Writing this report is not included (about 1 h).
 - `agui-and-web-stack.md`: harness 0.77 ships SQLite, Postgres and MongoDB `ConversationStore` backends.
 
 ## 9. Recommendation for the next monthly upgrade
+
+Orange merged the drill's adaptation in the 2.78.0 / 0.78.0 upgrade on 2026-12-10.
+The checklist below records the original recommendation. The `m0-upgrade-drill.patch` file is historical
+and must not be applied again.
 
 1. **Target**: the newest pair that is at least 7 days old on the bump date. 2.76/0.76 qualifies from 2026-12-04 and 2.77/0.77 from 2026-12-05; this drill shows both pass with the patch. Move both packages together.
 2. **Procedure** (about 1 to 2 h with this report as the checklist):

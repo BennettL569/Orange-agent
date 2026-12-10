@@ -48,7 +48,7 @@ LOCAL_PROVIDER_ID = "local"
 #: Version of the JSON-lines protocol between Orange and the component runner; part of the fingerprint.
 RUNNER_PROTOCOL = 1
 #: Resolution cutoff of the component locks (= ``[tool.uv] exclude-newer`` of the root pyproject.toml).
-EXCLUDE_NEWER = "2026-11-20T00:00:00Z"
+EXCLUDE_NEWER = "2026-12-03T00:00:00Z"
 #: The TeX Live image of ``orange_core.papers.engine.DEFAULT_DOCKER_IMAGE`` (components cannot import
 #: papers; a test keeps ``docker_reference`` of the ``texlive`` component equal to it) and its override
 #: variable, and the digest both pin (the engine's default is ``<image>@<digest>``,

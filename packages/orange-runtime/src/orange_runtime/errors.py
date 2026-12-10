@@ -5,9 +5,14 @@ carry a more precise ``code`` for the UI (messages ``errors.<code>`` in
 ``content/locales/<locale>/errors.runtime.json``).
 
 :func:`is_transient_api_error` / :func:`api_error_summary` classify pydantic-ai provider errors the
-same way for chat calls (:mod:`orange_runtime.runtime`) and embeddings
+same way for structured calls (:mod:`orange_runtime.runtime`) and embeddings
 (:mod:`orange_runtime.embeddings`): ``details["transient"]`` is true only for errors worth retrying
-later (rate limits, overload, 5xx, connection problems), never for bad keys or bad requests.
+later (rate limits, overload, 5xx, connection problems, empty responses), never for bad keys or bad
+requests. Job steps retry on it (``orange_server.jobs.context``). pydantic-ai's error categories decide
+where they say waiting won't help: a request rejected before or after sending
+(``ModelRequestRejectedError`` and its subclasses, incl. ``ModelFeatureUnsupportedError`` since 2.78), a
+response that does not match the provider's API (``ModelInvalidResponseError``, 2.75) and exhausted
+credits (``ModelQuotaExceededError``, even when the provider sends it as an HTTP 429) are permanent.
 """
 
 from __future__ import annotations
@@ -16,7 +21,13 @@ from typing import Any
 
 from orange_core.errors import ConflictError, NotFoundError, ValidationFailed
 from orange_core.runtime_api import RuntimeFailure
-from pydantic_ai import ModelAPIError, ModelHTTPError
+from pydantic_ai import (
+    ModelAPIError,
+    ModelHTTPError,
+    ModelInvalidResponseError,
+    ModelQuotaExceededError,
+    ModelRequestRejectedError,
+)
 
 __all__ = [
     "TRANSIENT_HTTP_STATUS",
@@ -64,11 +75,19 @@ class ConversationTitleInvalid(ValidationFailed):
     code = "chat.title_invalid"
 
 
+# A non-HTTP rejection, exhausted credits or an invalid API response is likely to recur on retry.
+_PERMANENT_API_ERRORS = (ModelRequestRejectedError, ModelQuotaExceededError, ModelInvalidResponseError)
+
+
 def is_transient_api_error(exc: BaseException) -> bool:
     """True for provider errors worth retrying later (429/5xx/timeouts/connection errors), else False."""
+    if isinstance(exc, ModelQuotaExceededError):  # providers can report exhausted credits as HTTP 429
+        return False
     if isinstance(exc, ModelHTTPError):
         return exc.status_code in TRANSIENT_HTTP_STATUS
-    return isinstance(exc, ModelAPIError)  # connection errors, timeouts
+    if isinstance(exc, _PERMANENT_API_ERRORS):
+        return False
+    return isinstance(exc, ModelAPIError)  # connection errors, timeouts, empty responses
 
 
 def api_error_summary(exc: BaseException) -> dict[str, Any]:
