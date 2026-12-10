@@ -206,7 +206,8 @@ def test_workspace_backups_leave_the_datasets_out(orange_home, tmp_path):
     A plain ``orange export`` still contains the datasets (only interrupted imports are left out)."""
     import zipfile
 
-    from orange_core.archive import BACKUP_EXCLUDED_PATTERNS, MANIFEST_NAME as EXPORT_MANIFEST, export_workspace
+    from orange_core.archive import BACKUP_EXCLUDED_PATTERNS, export_workspace
+    from orange_core.archive import MANIFEST_NAME as EXPORT_MANIFEST
     from orange_core.migrations import backup_workspace
 
     ws = init_workspace(tmp_path / "ws", name="Thesis", git=False)
