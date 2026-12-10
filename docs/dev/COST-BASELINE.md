@@ -29,9 +29,11 @@ single unit. Their known costs contribute to `totals.unshared_cost`.
 * The three lookup steps of the explore pipelines (`orange_core.explore.pipelines`) count their
   requests and write **one** `budget.literature_used` event per step when something was counted:
   the domain scan (`stage: scan`), the cheap screen of each kept card (`screen`, no point yet, with
-  the `card`) and the novelty re-check of a verification (`verify`, with the point id). The event's idempotency key
-  is derived from the step's (`budget.literature_used:<job>:a<attempt>:<step>`), so a replayed step
-  writes nothing new.
+  the `card`) and the novelty re-check of a verification (`verify`, with the point id). A venue
+  assessment step (`<tag>:venue:<j>` of a verification or an `assess` job) counts the OpenAlex requests of
+  its scope similarity (`venue_assess`, with the point id; nothing without an embedder, see VENUES.md §8).
+  The event's idempotency key is derived from the step's (`budget.literature_used:<job>:a<attempt>:<step>`),
+  so a replayed step writes nothing new.
 
   ```json
   {"type": "budget.literature_used", "subject": "J0004",

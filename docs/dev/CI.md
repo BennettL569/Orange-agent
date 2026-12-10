@@ -267,6 +267,12 @@ after one repo-wide `ruff format` commit.
   dispatch with `live: true` also runs the `live` tests (`ORANGE_LIVE_TESTS=1`, real literature APIs,
   no LLM keys). Never scheduled against live services.
 * **`workflows/upstream-canary.yml`**: Mondays 01:41 UTC. See §4.
+* **`workflows/venue-refresh.yml`**: monthly on the 2nd, 03:17 UTC, and manual dispatch. Runs
+  `orange-venue-builder refresh --all --auto-only --no-llm` (OpenAlex only, CC0; no keys, a throwaway
+  `ORANGE_HOME`) and uploads the drafts and review checklists as the artifact `venue-drafts` (30 days).
+  It never edits `content/kb-venues`, commits, pushes or opens a pull request: a maintainer reviews the
+  drafts and opens the PR by hand (plan §5.21, `docs/dev/VENUES.md` §6–7). The step summary carries
+  the log; the job fails when a profile could not be refreshed.
 * **`workflows/install-test.yml`**: the installation test of M0 P1-7 (§5.16): monthly on the 1st,
   03:41 UTC (11:41 Beijing), and manual dispatch (input `python`: `managed` | `any`). It checks the
   exit criterion of P1-7, **download to a finished `orange init` within 10 minutes**, on fresh hosted

@@ -141,6 +141,12 @@ class VerdictScope(BaseModel):
     concerns: list[str] = Field(default_factory=list)
     rationale: str = ""
     similarity: float | None = None  # embedding similarity given to the judge, if any
+    similarity_works: int | None = None
+    """How many of the venue's papers the similarity was computed against (plan §5.4 item 2.1)."""
+    similarity_model: str | None = None
+    """The embedding model's id."""
+    similarity_window: str | None = None
+    """``2023-12-04..2026-12-04`` (recent works published in that window) or ``exemplars``."""
 
 
 class VerdictGap(BaseModel):

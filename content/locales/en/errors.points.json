@@ -11,6 +11,7 @@
   "errors.point.score_review_refused": "This score cannot be reviewed.",
   "errors.point.purge_not_confirmed": "Deleting a research point for good cannot be undone: confirm it explicitly.",
   "errors.points.nothing_to_rescore": "There is no research point to re-score: only scored points that are not archived or being verified can be re-scored.",
+  "errors.points.nothing_to_assess": "There is no research point to assess: a point is assessed once it is verified (not while it is being verified, archived or rejected), and old-rubric scores must be re-scored first.",
   "errors.points.pdf_rejected": "A PDF was refused. Add PDF files only, at most 5 per research point and at most 10 MiB each (50 MiB when the CLI reads a local file).",
   "errors.points.import_rejected": "This file cannot be imported. Import a Markdown or plain-text file (UTF-8, at most 2 MiB) or a PDF (at most 10 MiB) that is not empty.",
   "errors.points.import_source_missing": "The stored copy of the file is missing or was changed since it was added. Add or import the file again.",

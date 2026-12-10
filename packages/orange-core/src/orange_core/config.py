@@ -181,6 +181,9 @@ class VenuesSection(_Section):
     """A point is kept when it reaches this verdict on at least one target: ``borderline`` (default) or ``meets``."""
     targets: list[VenueTarget] = Field(default_factory=list)
     """Target venues / tiers with priorities. Without priorities all targets are treated equally."""
+    assess_on_select: bool = True
+    """Fine assessment after selection (plan D11a): when a point is selected with a primary venue that has a
+    venue profile, a background ``assess`` job assesses it against that venue with the whole judge panel."""
 
 
 class PointsSection(_Section):

@@ -163,3 +163,93 @@ Rendering: `venue-fit.md` and the CLI use `orange_core.venues.record_text` (`fla
 `record_lines`); the web renders the same fields in the venue-fit matrix (`PointDetailPage.tsx`).
 Marks: `⚠` data may be outdated, `≈` low-confidence estimate, `✗` a built-in profile that did not
 verify.
+
+## 6. Auto-generated fields (§5.4 item 1, §5.21)
+
+Three profile fields come from OpenAlex (CC0) rather than from a person (`orange_core.venues.openalex_data`;
+endpoints and recorded responses: `docs/dev/api-notes/openalex-venues.md`):
+
+* `openalex_id` — the OpenAlex source (`S…`), looked up by ISSN / e-ISSN, never by name.
+* `scope.topic_distribution` — `{source, from_year, to_year, works, topics[{id, name, share, count}],
+  retrieved_at}`: the venue's works of the last three complete years grouped by primary topic (one
+  `group_by` request), shares over all works of the window (works without a topic count in the total but are
+  not listed), at most 15 topics kept (the schema allows 25). The scope check shows the top 10 with their
+  shares, then the hand-written topics (`assess.scope_topics_text`).
+* `exemplars` — five DOIs: the most cited work of each top topic first, then the most cited overall (a
+  50-work pool sorted by citations, retracted works and paratext excluded).
+
+They are never fetched while a point is assessed and never written to the built-in folder by Orange: the
+builder (§7) drafts them, a person reviews them, and the monthly workflow
+`.github/workflows/venue-refresh.yml` only uploads drafts as an artifact. Each field carries
+`field_provenance` (source URL = the OpenAlex request, retrieved / expires dates, `verified_by` = "pending
+human review" until a reviewer replaces it). Built-in state: `venue/jcp` carries the three fields since
+2026-12-04 (`orange-venue-builder refresh --auto-only --no-llm`, ISSN 0021-9991 → `S148709879`; profile
+2026.12.0, pending human review in its pull request). `venue/neurips` and `venue/iclr` have no ISSN, and
+the builder never picks a source by name for a refresh: a maintainer sets their `openalex_id` after
+checking it (an exact-name `draft --name` finds `S4363606243` "neural information processing systems",
+ISSN 1049-5258, and `S4306419637` "International Conference on Learning Representations", whose works
+are largely arXiv records), then runs the refresh. Tier profiles have no single source and no exemplars.
+
+## 7. `orange-venue-builder` (§5.21 "venue-builder 半自动工具")
+
+A console script of orange-runtime (`orange_runtime.venue_builder`; the logic is
+`orange_core.venues.builder`):
+
+```sh
+orange-venue-builder draft --id venue/jcp --issn 0021-9991 --type journal --discipline science \
+    --guide URL --ai-policy URL --like tier/sci-q1-comp-physics-chem --out venue-drafts
+orange-venue-builder refresh content/kb-venues/venues/jcp.yaml --auto-only --no-llm
+orange-venue-builder refresh --all --auto-only --no-llm --out venue-drafts   # what the workflow runs
+```
+
+* `draft` resolves the source (`--openalex-id`, else `--issn`, else an exact `--name` match; several
+  matches → exit 2 with the candidates, never a guess), fills name / ISSNs / publisher / APC and the
+  auto fields from OpenAlex, and reads the `--guide`, `--ai-policy` and `--scope` pages. Pages are fetched
+  with redirects checked against the page's own host (plus `--allow-host`), size-capped (5 MB) and
+  reduced to their visible text (scripts, styles, navigation, footers and hidden elements dropped; PDFs
+  through the PDF text extractor). The `venue_assessor` model (or `--model`) extracts each field with a
+  verbatim quote (prompt `venue_assessor.extract_profile`; the page is fenced data). A number whose quote
+  is not on the page is dropped; a text whose quote is not found is kept and flagged. `--like` copies the
+  Orange-authored estimates (evidence bar, review criteria) of a tier profile and says so in `disclaimer`;
+  confidence stays `low`.
+* `refresh` re-reads a profile's auto fields (`--auto-only`) or also its pages (`--pages`), diffs the
+  result and bumps `profile_version` (`YYYY.MM.N`) only when something changed.
+* Output: `<out>/<slug>.yaml` and `<out>/<slug>.review.md` (a checklist per field: value, source, dates,
+  how it was obtained, quote check; dropped values, unknown article types, failed pages, empty fields,
+  next steps). Writing into the built-in folder is refused (exit 2); git is never run. `--no-llm` reads
+  OpenAlex only; LLM use is printed at the end. Exit codes: 0 done, 1 some profile failed, 2 usage error.
+* Language: the help texts (`venues.builder.help.*`), messages and the review checklist follow `--locale`
+  (en, zh-CN), else the UI language of `~/.orange/config.toml`; argparse's own words ("usage", "options")
+  stay English.
+
+## 8. Fine assessment and scope similarity (D11a option C, §5.4 item 2.1)
+
+**Fine assessment.** Verification assesses a verified point against the configured targets with the
+`venue_assessor` models. Since this change it also assesses the venue the user named with the point
+(first; runs recorded before keep their steps) and records that verdict, but the user's venue does **not**
+decide whether the point is kept: the save rule (§5.4 item 4), the quick / standard early stop and the
+`venue_assessment_failed` outcome use the configured targets only, and a project without targets keeps
+good points as before. The fine assessment is the `assess` job (`explore.pipelines.assess_pipeline`,
+helpers in `explore.assess_job`): the judge panel joins the `venue_assessor` models as simulated
+reviewers, one verdict per point and target, verdicts only. It starts on demand (`orange point assess`,
+`POST …/points:assess`, the web's "Assess venues"; any venue or tier profile) or after a point is
+selected (`AutoAssessor`, `[venues] assess_on_select`, default on) when the primary venue has a profile
+of its own (`venue/…` — a tier primary target gets no automatic fine pass, reason `tier_target`: tiers
+are the coarse screen of D11a option C), the point can be assessed (current-rubric scores; else the skip
+reason, e.g. `legacy_scores`) and no panel verdict (≥ 3 judges) of the profile's current version exists.
+A resumed `assess` job does not assess a target again that an earlier attempt recorded
+(EXPLORE-PIPELINE §3).
+
+**Scope similarity.** `venues.similarity.venue_scope_similarity` embeds the point (title, problem,
+hypothesis, method, claimed increment) and up to 50 works the venue published in the last three years
+(OpenAlex, abstracts required; else the profile's exemplars). The value is calibrated: the mean cosine of
+the point to its 5 nearest works, divided by the median of the same measure among the works themselves,
+clamped to 0–1 (1 = as close as the venue's papers are to each other). It needs the embedder role
+(`ExploreServices.embedder()`; none configured, demo mode or OpenAlex disabled → no request and no
+value), at least 5 works, and never fails an assessment (any error → no value, logged). Vectors are
+cached in memory per embedder model (LRU, 4096 texts). The judgment record stores the value with
+`similarity_works`, `similarity_model` and `similarity_window` (`YYYY-MM-DD..YYYY-MM-DD` or `exemplars`);
+`record_text.similarity_line` words it. Embedding calls are not charged to the budget ledger (they are
+small and the embedder role has no per-call price); the OpenAlex requests of the similarity are counted
+like every other lookup (one `budget.literature_used` per assessment step, stage `venue_assess`,
+COST-BASELINE.md).

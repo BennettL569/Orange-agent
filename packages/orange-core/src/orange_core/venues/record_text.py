@@ -9,13 +9,40 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from orange_core.i18n import t
-from orange_core.shared_types import JudgmentRecord, VenueVerdict
+from orange_core.shared_types import JudgmentRecord, VenueVerdict, VerdictScope
 
-__all__ = ["flag_lines", "rank_text", "record_lines"]
+__all__ = ["flag_lines", "rank_text", "record_lines", "similarity_line"]
 
 
 def _sep(locale: str) -> str:
     return "、" if locale.lower().startswith("zh") else ", "
+
+
+def similarity_line(scope: VerdictScope, locale: str) -> str:
+    """The embedding-similarity line of a scope check (plan §5.4 item 2.1): with its basis (how many recent
+    papers, the publication window, the model) when the record has it, else the bare value."""
+    value = f"{scope.similarity:.2f}" if scope.similarity is not None else "-"
+    if not scope.similarity_works or not scope.similarity_model:
+        return t("venues.record.similarity", locale, value=value)
+    window = scope.similarity_window or ""
+    if window == "exemplars" or ".." not in window:
+        return t(
+            "venues.record.similarity_exemplars",
+            locale,
+            value=value,
+            works=scope.similarity_works,
+            model=scope.similarity_model,
+        )
+    start, end = window.split("..", 1)
+    return t(
+        "venues.record.similarity_basis",
+        locale,
+        value=value,
+        works=scope.similarity_works,
+        model=scope.similarity_model,
+        start=start,
+        end=end,
+    )
 
 
 def rank_text(ranks: Sequence[Any], locale: str) -> str:
@@ -64,9 +91,7 @@ def record_lines(
         sv = t(f"venues.record.scope_verdict.{record.scope.verdict}", locale)
         out.append(f"{bullet}{t('venues.record.scope', locale, fit=record.scope.fit, verdict=sv)}")
         if record.scope.similarity is not None:
-            out.append(
-                f"{bullet}{t('venues.record.similarity', locale, value=f'{record.scope.similarity:.2f}')}"
-            )
+            out.append(f"{bullet}{e(similarity_line(record.scope, locale))}")
     if record.review_skipped:
         out.append(f"{bullet}{t('venues.record.skipped', locale)}")
     if record.judges:

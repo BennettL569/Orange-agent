@@ -827,6 +827,29 @@ class OrangeClient:
         body = _drop_none({"ids": list(ids) if ids else None, "dry_run": dry_run, "budget": budget})
         return self._post(f"/workspaces/{_seg(ws)}/points:rescore", body)
 
+    def assess_points(
+        self,
+        ws: str,
+        ids: list[str],
+        *,
+        targets: list[str] | None = None,
+        budget: float | None = None,
+        models: dict[str, Any] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """``POST /points:assess {ids, targets?, budget?, models?, dry_run}`` → Job (``dry_run``:
+        ``{point_ids, skipped, targets: {pid: [ids]}}``)."""
+        body = _drop_none(
+            {
+                "ids": list(ids),
+                "targets": list(targets) if targets else None,
+                "budget": budget,
+                "models": models or None,
+                "dry_run": dry_run or None,
+            }
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/points:assess", body)
+
     def sync_point(self, ws: str, pid: str) -> dict[str, Any]:
         """``POST /points/{pid}/sync`` → ``{result: {point_id, patch, conflicts, missing_fields, ...},
         point}``: the server imports the edited sections of ``point.md`` (nothing is written on

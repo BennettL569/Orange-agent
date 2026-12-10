@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "count": 2179,
+    "db_response_time_ms": 18,
+    "page": 1,
+    "per_page": 200,
+    "groups_count": 138
+  },
+  "results": [],
+  "group_by": [
+    {
+      "key": "https://openalex.org/T10173",
+      "key_display_name": "Computational Fluid Dynamics and Aerodynamics",
+      "count": 448
+    },
+    {
+      "key": "https://openalex.org/T11206",
+      "key_display_name": "Model Reduction and Neural Networks",
+      "count": 384
+    },
+    {
+      "key": "https://openalex.org/T10339",
+      "key_display_name": "Advanced Numerical Methods in Computational Mathematics",
+      "count": 263
+    },
+    {
+      "key": "https://openalex.org/T11382",
+      "key_display_name": "Fluid Dynamics and Heat Transfer",
+      "count": 99
+    },
+    {
+      "key": "https://openalex.org/T11012",
+      "key_display_name": "Gas Dynamics and Kinetic Theory",
+      "count": 96
+    },
+    {
+      "key": "https://openalex.org/T11751",
+      "key_display_name": "Lattice Boltzmann Simulation Studies",
+      "count": 64
+    }
+  ]
+}

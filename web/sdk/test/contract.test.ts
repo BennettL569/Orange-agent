@@ -70,6 +70,8 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   pointAction: (c) => c.pointAction('w1', 'P0001', 'verify', { revision: 1 }),
   batchVerify: (c) => c.batchVerify('w1', ['P0001'], 'deep'),
   reviewScore: (c) => c.reviewScore('w1', 'P0001', 'N', { revision: 1, note: 'checked the closest work' }),
+  assessPlan: (c) => c.assessPlan('w1', ['P0001'], ['venue/jcp']),
+  assessPoints: (c) => c.assessPoints('w1', { ids: ['P0001'] }),
   rescorePlan: (c) => c.rescorePlan('w1', ['P0001']),
   rescorePoints: (c) => c.rescorePoints('w1', { ids: ['P0001'] }),
   listQuestions: (c) => c.listQuestions('w1'),

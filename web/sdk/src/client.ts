@@ -30,6 +30,8 @@ import type {
   PointSyncResult,
   UploadedPointPdf,
   UploadPointPdfRequest,
+  AssessPlan,
+  AssessRequest,
   AddProviderRequest,
   AiUseView,
   AnswerRequest,
@@ -418,6 +420,12 @@ export function createClient(options: ClientOptions = {}) {
       normalizePoint(
         await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/scores/${seg(dimension)}/review`, { body }),
       ),
+    /** What `assessPoints` would do (`dry_run`): points, skipped ones and each point's targets. */
+    assessPlan: (id: WorkspaceId, ids: string[], targets?: string[]) =>
+      request<AssessPlan>('POST', `${ws(id)}/points:assess`, { body: { ids, ...(targets ? { targets } : {}), dry_run: true } }),
+    /** Fine venue assessment by the judge panel (plan D11a): an `assess` job. */
+    assessPoints: (id: WorkspaceId, body: Omit<AssessRequest, 'dry_run'>) =>
+      request<Job>('POST', `${ws(id)}/points:assess`, { body: { ...body, dry_run: false } }),
     /** Re-score points of an older rubric: `dry_run` → the plan and estimate, else a Job (202). */
     rescorePlan: (id: WorkspaceId, ids?: string[]) =>
       request<RescorePlan>('POST', `${ws(id)}/points:rescore`, { body: ids ? { ids, dry_run: true } : { dry_run: true } }),

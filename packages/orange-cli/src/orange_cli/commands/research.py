@@ -895,6 +895,9 @@ def point_select(
     venue: Annotated[str | None, typer.Option("--venue")] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
 ) -> None:
+    """Select a verified point with its primary target (``--venue``: a profile id or short name such as
+    ``neurips``; a venue without a profile is kept as written). Afterwards the server starts the fine
+    assessment against the venue's profile (plan D11a, ``[venues] assess_on_select``)."""
     state = get_state(ctx)
     client = state.client()
     point = _get_point(state, client, pid)
@@ -902,6 +905,8 @@ def point_select(
     target = venue or point.get("primary_target") or point.get("primary_venue")
     if not target:
         raise CliError("cli.point.venue_required", "choose the primary target with --venue")
+    if venue:
+        target = _profile_id_or_text(state, venue)
     confirm(state, msg("cli.point.select_confirm", id=real_id, venue=str(target)), yes=yes)
     result = state.ws_call(
         client.point_action,
@@ -923,8 +928,41 @@ def point_select(
             ),
             style="green",
         )
+        fine = after.get("fine_assessment") if isinstance(after, dict) else None
+        if isinstance(fine, dict):
+            _show_fine_assessment(state, real_id, str(target), fine)
 
     state.result(result, show)
+
+
+def _profile_id_or_text(state: AppState, text: str) -> str:
+    """The profile id ``text`` names (``neurips`` → ``venue/neurips``), else ``text`` unchanged: a venue
+    without a profile may still be the primary target (it gets no fine assessment)."""
+    from orange_cli.commands.venues import _catalog, _profiles, find_profile
+
+    try:
+        return str(find_profile(_profiles(_catalog(state)), text)["id"])
+    except (CliError, OrangeApiError):
+        return text
+
+
+def _show_fine_assessment(state: AppState, pid: str, venue: str, fine: dict[str, Any]) -> None:
+    """One line about the fine assessment the select started (or why none)."""
+    target = str(fine.get("target") or venue)
+    if fine.get("planned"):
+        state.text(msg("cli.point.fine_assessment.planned", id=pid, venue=target), style="cyan")
+        return
+    reason = str(fine.get("reason") or "")
+    if reason == "venue_not_found":
+        state.text(msg("cli.point.fine_assessment.venue_not_found", venue=venue), style="yellow")
+    elif reason:
+        state.text(
+            msg(
+                "cli.point.fine_assessment.skipped",
+                reason=label(f"cli.point.fine_assessment.reason.{reason}", reason),
+            ),
+            style="dim",
+        )
 
 
 @point_app.command("archive", cls=LocalizedCommand)
@@ -1152,6 +1190,74 @@ def point_rescore(
         state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
 
     state.result({"job": job, "point_ids": point_ids, "skipped": skipped, "estimate": estimate}, show)
+
+
+@point_app.command("assess", cls=LocalizedCommand)
+@cli_command
+def point_assess(
+    ctx: typer.Context,
+    pids: Annotated[list[str], typer.Argument()],
+    venue: Annotated[list[str] | None, typer.Option("--venue")] = None,
+    budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
+    model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    """Assess verified points against venues in a background job (``POST …/points:assess``, plan D11a):
+    the judge panel plus the ``venue_assessor`` models, one verdict per point and venue. ``--venue`` (several
+    times; profile ids or short names) names the venues; without it each point's primary venue, its own venue
+    and the configured targets. Shows the plan and asks first; records verdicts only (no status change)."""
+    state = get_state(ctx)
+    client = state.client()
+    models = parse_model_options(model)
+    ids = list(dict.fromkeys(normalize_id(p, "P") for value in pids for p in parse_selection(value)))
+    targets: list[str] | None = None
+    if venue:
+        from orange_cli.commands.venues import _catalog, _profiles, find_profile
+
+        profiles = _profiles(_catalog(state))
+        targets = list(dict.fromkeys(str(find_profile(profiles, v)["id"]) for v in venue))
+    plan = state.ws_call(client.assess_points, ids, targets=targets, dry_run=True)
+    point_ids = [str(p) for p in plan.get("point_ids") or []]
+    skipped = {str(k): str(v) for k, v in (plan.get("skipped") or {}).items()}
+    per_point = {str(k): [str(t) for t in v or []] for k, v in (plan.get("targets") or {}).items()}
+
+    def show_skipped() -> None:
+        for pid, reason in skipped.items():
+            state.text(
+                msg("cli.point.assess_skipped", id=pid, reason=label(f"cli.point.assess_skip.{reason}", reason)),
+                style="dim",
+            )
+
+    todo = [pid for pid in point_ids if per_point.get(pid)]
+    if not todo:  # nothing assessable is not an error: say why
+        def show_nothing() -> None:
+            state.text(msg("cli.point.nothing_to_assess"), style="yellow")
+            for pid in point_ids:
+                state.text(msg("cli.point.assess_no_targets", id=pid), style="dim")
+            show_skipped()
+
+        state.result({"job": None, "point_ids": [], "skipped": skipped, "targets": per_point}, show_nothing)
+        return
+    if not state.json_output:
+        for pid in todo:
+            state.text(msg("cli.point.assess_targets", id=pid, targets=", ".join(per_point[pid])))
+        for pid in point_ids:
+            if pid not in todo:
+                state.text(msg("cli.point.assess_no_targets", id=pid), style="dim")
+        if not venue:
+            state.text(msg("cli.point.assess_default_targets"), style="dim")
+        state.text(msg("cli.point.assess_cost_note"), style="dim")
+        show_skipped()
+    total = sum(len(per_point[pid]) for pid in todo)
+    confirm(state, msg("cli.point.assess_confirm", count=len(todo), targets=total), yes=yes)
+    job = state.ws_call(client.assess_points, todo, targets=targets, budget=budget, models=models)
+
+    def show() -> None:
+        jid = render.s(job.get("id"))
+        state.text(msg("cli.point.assess_started", count=len(todo), id=jid), style="green")
+        state.text(msg("cli.point.verify_follow_hint", id=jid), style="dim")
+
+    state.result({"job": job, "point_ids": todo, "skipped": skipped, "targets": per_point}, show)
 
 
 def _rescore_basis(basis: Any) -> str:

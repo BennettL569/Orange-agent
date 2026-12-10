@@ -35,6 +35,7 @@ class JobKind(StrEnum):
     REVIEW = "review"  # review → revise → re-review of one paper (docs/dev/WRITING.md part 3)
     RESCORE = "rescore"  # re-score points of an older rubric with the current one (plan §5.20)
     DRAFT = "draft"  # card drafts of user points and imports from notes / PDFs (plan §5.2.1)
+    ASSESS = "assess"  # venue assessment of points on demand / fine assessment after select (plan D11a)
 
 
 class JobState(StrEnum):

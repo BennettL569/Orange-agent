@@ -144,11 +144,21 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   Two more rules in code: verified but every venue assessment failed ⇒ `inconclusive`
   (`venue_assessment_failed`); verified without an `upgrade_experiment` ⇒ `inconclusive`
   (`upgrade_experiment_missing`). Non-quick depths add the reason `mve_fallback_reasoning`.
-* Venue assessment runs only for a provisionally verified point with configured targets, one
-  step per target (`venues.assess_point`), in priority order (primary → secondary → fallback).
-  **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target, plan
-  §5.4) is met. **deep** assesses every target. Verdicts are recorded with
+* Venue assessment runs only for a provisionally verified point with configured targets (or a venue of
+  its own, below), one step per target (`venues.assess_point`), in priority order (primary → secondary →
+  fallback). **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target,
+  plan §5.4) is met. **deep** assesses every target. Verdicts are recorded with
   `PointService.record_venue_verdicts`; the conclusion comes from `points.scoring.build_conclusion`.
+  A venue the user gave with the point (`user_inputs.venue`, the snapshot's `venue`) that has a profile and is not a configured
+  target is assessed first (step `<tag>:user_venue`, then `<tag>:venue:0`; settings key
+  `assess_user_venue`, absent in runs recorded before it existed, which keep their step sequence). Its
+  verdict is recorded with the others but takes no part in the save rule: the early stop of quick /
+  standard, `below_bar` and `venue_assessment_failed` consider the configured targets only, and without
+  configured targets the point is kept as before (a failed assessment of the user's venue only adds a
+  `venue_failed` finding).
+  Each assessment computes the scope similarity first (`venues.similarity`, no step of its own: it runs
+  inside the `<tag>:venue:<j>` step and is part of its recorded result; its OpenAlex requests are one
+  `budget.literature_used` of stage `venue_assess`).
 * **Card drafts** (`orange_core/explore/drafting.py`, job kind `draft`, plan §5.2.1): a point the
   user adds with `draft: true` (CLI default, web) is created as `draft` with `DraftInfo` and is never
   verified (`plan_transition` refuses `request_verify` with reason `not_confirmed`; the verify pipeline
@@ -186,9 +196,9 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   user's resolved works, ≤ 5: `_card_literature` fetches them and puts them first in the candidate pool,
   so the novelty critic and the judges see them; a key no enabled service looks up by id — an
   `openreview:` work found by its title — raises `LookupUnsupported` and is taken from the verified
-  `WorkRef` in `user_inputs.references` instead) and `venue` (the user's venue when the registry knows
-  it: `point_targets` assesses it first, as the point's primary target, then the project's targets; a
-  venue that is not a project target is assessed too); missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
+  `WorkRef` in `user_inputs.references` instead) and `venue` (the user's venue resolved to its profile id
+  when the registry knows it, else `null`: the `<tag>:user_venue` step above assesses it first and records
+  its verdict, without a say in the save rule); missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after
   the answer, whose text is added to its context). A verify job does not wait for such a question:
   when it is answered after the asking job ended and no exploration is active, the answer route
@@ -212,6 +222,24 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   judges such a point afresh.
   The estimate (`explore/rescore.py`) uses the median ledger cost per role of this project (catalog
   prices for a typical call otherwise; `basis` says which) times the calls per point.
+* **Fine assessment** (`assess_pipeline`, job kind `assess`, helpers `explore/assess_job.py`; plan D11a
+  option C): for verified / below_bar / inconclusive / selected / in-progress / completed points with
+  current-rubric scores. Steps: `assess:settings`, `assess:panel` (the judge panel, `[]` when unrouted),
+  then per point `a<k>:control`, `a<k>:<pid>:load` (re-checks the status, resolves the targets: the named
+  ones, else primary venue → the point's own venue → configured targets), and per target
+  `a<k>:<pid>:venue:<j>` (the panel's models join the `venue_assessor` models) and
+  `a<k>:<pid>:record:<j>` (idempotency key `<job>:a<n>:a<k>:<pid>:record:<target id>`). Verdicts only: no
+  status, score or conclusion changes. A point's own budget stops only that point (`budget` for its
+  remaining targets, a `point_budget` finding); a job or project budget pauses the job. **Resume**: a
+  resumed job (user pause, budget pause, orphan resume: a new workflow, attempt + 1) does not assess a
+  target again whose verdict an earlier attempt of the same job recorded (`load` looks the record keys of
+  the earlier attempts up): its outcome is the recorded level, with no new call, charge, event or finding;
+  failed targets and targets not reached are assessed. Outcomes per point and target: a level,
+  `skipped:<reason>`, `failed:<error>`, `budget`. Started by `POST …/points:assess`, `orange point assess`,
+  the web, and the server's `AutoAssessor` after a select (`trigger: "selected"`) when the primary venue
+  has a profile of its own (`venue/…`; a tier primary target gets no automatic fine pass, reason
+  `tier_target`) and the point can be assessed (else the reason is the skip reason, e.g.
+  `legacy_scores`).
 
 ## 4. Questions & waiting
 

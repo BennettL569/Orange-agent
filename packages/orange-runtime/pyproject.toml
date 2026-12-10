@@ -11,6 +11,9 @@ dependencies = [
     "pydantic-ai-harness==0.71.0",
 ]
 
+[project.scripts]
+orange-venue-builder = "orange_runtime.venue_builder:main"
+
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"

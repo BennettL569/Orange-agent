@@ -623,6 +623,31 @@ export const useReviewScore = (ws: WorkspaceId) => {
   });
 };
 
+/** What a venue assessment would do (`dry_run`): points, skipped ones, each point's targets. */
+export const useAssessPlan = (ws: WorkspaceId, ids: string[], targets: string[] | undefined, enabled: boolean) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: ['ws', ws, 'assess-plan', ids, targets ?? 'default'],
+    queryFn: () => client.assessPlan(ws, ids, targets),
+    enabled: enabled && ids.length > 0,
+    staleTime: 0,
+  });
+};
+
+/** Start the fine venue assessment job (plan D11a: the judge panel joins the venue assessor). */
+export const useAssess = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { ids: string[]; targets?: string[] }) =>
+      client.assessPoints(ws, { ids: v.ids, ...(v.targets ? { targets: v.targets } : {}) }),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+    },
+  });
+};
+
 /** What a re-score would do and cost (`dry_run`); nothing starts. */
 export const useRescorePlan = (ws: WorkspaceId, ids: string[] | undefined, enabled: boolean) => {
   const client = useClient();

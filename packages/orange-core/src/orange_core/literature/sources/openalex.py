@@ -38,6 +38,11 @@ SELECT_FIELDS = (
     "id,doi,ids,title,display_name,publication_year,type,authorships,primary_location,best_oa_location,"
     "locations,open_access,cited_by_count,abstract_inverted_index,primary_topic,topics,is_retracted,is_pulled"
 )
+#: Fields of a venue (*source*) record.
+VENUE_SOURCE_FIELDS = (
+    "id,display_name,issn_l,issn,type,host_organization_name,is_oa,is_in_doaj,apc_usd,"
+    "works_count,cited_by_count,summary_stats,homepage_url,topics"
+)
 SEARCH_COST = 10
 LIST_COST = 1
 #: Fields of a citation lookup (:meth:`OpenAlexSource.references`): ids only, no abstract.
@@ -372,23 +377,24 @@ class OpenAlexSource:
 
     # --- venues (plan D9: OpenAlex source data, CC0) -------------------------------------------
     async def venue_source(self, query: str) -> tuple[dict[str, Any] | None, HttpResponse | None]:
-        """The OpenAlex *source* (journal / conference) for an ISSN (``/sources/issn:<issn>``) or a name
-        (``/sources?search=<name>``, best match). Only the venue name or ISSN is sent. ``(None, resp)``
-        when nothing matches."""
-        from orange_core.venues.schema import normalize_issn
+        """The OpenAlex *source* (journal / conference) for an OpenAlex source id (``/sources/S…``), an ISSN
+        (``/sources/issn:<issn>``) or a name (``/sources?search=<name>``, best match). Only the venue id,
+        name or ISSN is sent. ``(None, resp)`` when nothing matches."""
+        from orange_core.venues.schema import normalize_issn, normalize_source_id
 
         query = (query or "").strip()
         if not query:
             return None, None
         issn = normalize_issn(query)
-        select = (
-            "id,display_name,issn_l,issn,type,host_organization_name,is_oa,is_in_doaj,apc_usd,"
-            "works_count,cited_by_count,summary_stats,homepage_url,topics"
-        )
-        if issn is not None:
+        select = VENUE_SOURCE_FIELDS
+        try:
+            path: str | None = normalize_source_id(query)
+        except ValueError:
+            path = f"issn:{issn}" if issn is not None else None
+        if path is not None:
             resp = await self.http.request(
                 self.name,
-                f"{self.base_url}/sources/issn:{issn}",
+                f"{self.base_url}/sources/{path}",
                 params={"select": select},
                 headers=self._headers(),
             )
@@ -408,6 +414,80 @@ class OpenAlexSource:
         results = data.get("results") if isinstance(data, dict) else None
         first = next((r for r in results or [] if isinstance(r, dict)), None)
         return first, resp
+
+    async def venue_candidates(self, name: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Every OpenAlex source a name search returns (best match first, at most ``limit``): for an author
+        who must choose one (``orange-venue-builder``). Only the name is sent."""
+        query = (name or "").strip()
+        if not query:
+            return []
+        resp = await self.http.request(
+            self.name,
+            f"{self.base_url}/sources",
+            params={"search": query[:200], "per_page": max(1, min(int(limit), 25)), "select": VENUE_SOURCE_FIELDS},
+            headers=self._headers(),
+        )
+        if resp.status in (400, 404):
+            return []
+        data = resp.json_body(self.name)
+        results = data.get("results") if isinstance(data, dict) else None
+        return [r for r in results or [] if isinstance(r, dict)]
+
+    async def source_works(
+        self,
+        source_id: str,
+        *,
+        filters: Mapping[str, str | int | bool] | None = None,
+        limit: int = 50,
+        sort: str | None = "cited_by_count:desc",
+    ) -> list[dict[str, Any]]:
+        """Raw work records published in one OpenAlex *source* (``primary_location.source.id``), plus
+        ``filters``, in ``sort`` order — one list call (1 credit, at most 100 works). Only the public
+        source id (and the filter values) leave the machine. Used for a venue's recent works (scope
+        similarity) and exemplars (plan §5.4 item 1)."""
+        from orange_core.venues.schema import normalize_source_id
+
+        filt = _filter_string(
+            {"primary_location.source.id": normalize_source_id(source_id), **(filters or {})}, None
+        )
+        resp = await self._list_request(filt or "", limit, sort=sort)
+        data = resp.json_body(self.name)
+        results = data.get("results") if isinstance(data, dict) else None
+        return [r for r in results or [] if isinstance(r, dict)][: max(0, int(limit))]
+
+    async def source_topic_groups(self, source_id: str, from_year: int, to_year: int) -> dict[str, Any]:
+        """Primary-topic counts of the works one source published in ``from_year``–``to_year``: one
+        ``group_by=primary_topic.id`` list call (1 credit). Returns ``{"total": <works of the window>,
+        "groups": [{"key", "key_display_name", "count"}, ...]}``; ``total`` is ``meta.count``, so works
+        without a primary topic count in it but are not listed (verified 2026-12, see
+        ``docs/dev/api-notes/openalex-venues.md``)."""
+        from orange_core.venues.schema import normalize_source_id
+
+        sid = normalize_source_id(source_id)
+        resp = await self.http.request(
+            self.name,
+            f"{self.base_url}/works",
+            params={
+                "filter": f"primary_location.source.id:{sid},publication_year:{int(from_year)}-{int(to_year)}",
+                "group_by": "primary_topic.id",
+            },
+            headers=self._headers(),
+            expected_credits=LIST_COST,
+        )
+        if resp.status == 400:
+            body = resp.json_or_none() or {}
+            raise InvalidQuery(
+                f"OpenAlex rejected the group_by request: {body.get('message') or resp.text[:200]}",
+                details={"source": self.name},
+            )
+        data = resp.json_body(self.name)
+        meta = data.get("meta") if isinstance(data, dict) else None
+        groups = data.get("group_by") if isinstance(data, dict) else None
+        total = meta.get("count") if isinstance(meta, dict) else None
+        return {
+            "total": int(total) if isinstance(total, int) else 0,
+            "groups": [g for g in groups or [] if isinstance(g, dict)],
+        }
 
     # --- citation graph (identifiers only; plan §5.8: public ids may leave the machine) ----------
     async def references(self, scheme: KeyScheme, value: str) -> tuple[str | None, list[str]]:

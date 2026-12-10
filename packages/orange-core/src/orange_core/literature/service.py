@@ -870,6 +870,52 @@ class LiteratureService:
             data, resp = await openalex.venue_source(query)
         return data, (resp.fetched_at if resp is not None else None)
 
+    async def venue_candidates(self, name: str, limit: int = 10) -> list[dict[str, Any]]:
+        """Every OpenAlex source a venue-name search returns (``orange-venue-builder`` lets the author
+        choose). Only the name leaves the machine. ``[]`` when OpenAlex is not enabled."""
+        openalex = self.source("openalex")
+        if openalex is None or not hasattr(openalex, "venue_candidates"):
+            return []
+        with self._scope():
+            return await openalex.venue_candidates(name, limit)
+
+    async def source_works(
+        self,
+        source_id: str,
+        *,
+        filters: Mapping[str, str | int | bool] | None = None,
+        limit: int = 50,
+        sort: str | None = "cited_by_count:desc",
+    ) -> list[dict[str, Any]]:
+        """Raw OpenAlex work records of one venue (OpenAlex source id), see
+        :meth:`~orange_core.literature.sources.openalex.OpenAlexSource.source_works` (1 credit). Only the
+        public source id leaves the machine; offline mode reads the cache only. ``[]`` when OpenAlex is not
+        enabled."""
+        openalex = self.source("openalex")
+        if openalex is None or not hasattr(openalex, "source_works"):
+            return []
+        with self._scope():
+            return await openalex.source_works(source_id, filters=filters, limit=limit, sort=sort)
+
+    async def source_topic_groups(self, source_id: str, from_year: int, to_year: int) -> dict[str, Any] | None:
+        """Primary-topic counts of one venue's works in a year window (1 credit), see
+        :meth:`~orange_core.literature.sources.openalex.OpenAlexSource.source_topic_groups`. ``None`` when
+        OpenAlex is not enabled."""
+        openalex = self.source("openalex")
+        if openalex is None or not hasattr(openalex, "source_topic_groups"):
+            return None
+        with self._scope():
+            return await openalex.source_topic_groups(source_id, from_year, to_year)
+
+    async def works_by_doi(self, dois: Sequence[str]) -> list[Work]:
+        """OpenAlex records for public DOIs (a venue's exemplars; 1 credit per 100). ``[]`` when OpenAlex is
+        not enabled."""
+        openalex = self.source("openalex")
+        if openalex is None or not hasattr(openalex, "get_many_by_doi"):
+            return []
+        with self._scope():
+            return await openalex.get_many_by_doi(list(dois))
+
     def _scope(self) -> AbstractContextManager[None]:
         return offline_scope(True) if self.settings.external_search == "off" else nullcontext()
 

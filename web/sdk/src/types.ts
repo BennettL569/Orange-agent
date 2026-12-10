@@ -398,7 +398,14 @@ export interface JudgmentRecord {
     matched_topics?: string[];
     concerns?: string[];
     rationale?: string;
+    /** 0–1 calibrated embedding similarity to the venue's papers (null: no embedder / too few papers). */
     similarity?: number | null;
+    /** How many of the venue's papers the similarity compared against. */
+    similarity_works?: number | null;
+    /** Embedding model (`provider:model`) of the similarity. */
+    similarity_model?: string | null;
+    /** `YYYY-MM-DD..YYYY-MM-DD` (publication window of the papers) or `exemplars`. */
+    similarity_window?: string | null;
   } | null;
   judges: VerdictJudge[];
   /** Deterministic caps: threshold_major | threshold_minor | feasibility_blocking | partial_scope. */
@@ -579,6 +586,21 @@ export interface ResearchPoint {
   draft?: DraftInfo | null;
   /** POST /points with `draft: true`: the job drafting the card (null: none could start). */
   draft_job?: string | null;
+  /** Only in the answer of the `select` action: whether the fine assessment starts (plan D11a). */
+  fine_assessment?: FineAssessment | null;
+}
+
+/** What the server does after a select (`[venues] assess_on_select`). */
+export interface FineAssessment {
+  /** Profile id of the primary venue (null: it has no profile). */
+  target: string | null;
+  /** An `assess` job starts in the background. */
+  planned: boolean;
+  /**
+   * Why not: disabled | no_primary_venue | venue_not_found | tier_target | legacy_scores | not_scored |
+   * up_to_date | already_running | unavailable.
+   */
+  reason: string | null;
 }
 
 /**
@@ -756,6 +778,26 @@ export interface RescoreRequest {
   budget?: number;
 }
 
+/** Body of POST /workspaces/{ws}/points:assess. */
+export interface AssessRequest {
+  /** Points to assess (verified or later). */
+  ids: string[];
+  /** Venue / tier profile ids; omitted: each point's primary venue, its own venue, then the configured targets. */
+  targets?: string[];
+  dry_run?: boolean;
+  /** Job budget in the project currency. */
+  budget?: number;
+}
+
+/** `dry_run` answer of POST /workspaces/{ws}/points:assess. */
+export interface AssessPlan {
+  point_ids: string[];
+  /** id → not_found | archived | rejected | verifying | not_verified | not_scored | legacy_scores */
+  skipped: Record<string, string>;
+  /** point id → the profile ids it would be assessed against. */
+  targets: Record<string, string[]>;
+}
+
 /** `dry_run` answer of POST /workspaces/{ws}/points:rescore. */
 export interface RescorePlan {
   estimate: {
@@ -811,7 +853,16 @@ export interface AnswerRequest {
 // ---------------------------------------------------------------------------------------------
 
 /** `analyze` = direction analysis started by `PUT /direction` when the text changed. */
-export type JobKind = 'explore' | 'verify' | 'scan' | 'analyze' | 'write' | 'review' | 'rescore' | 'draft';
+export type JobKind =
+  | 'explore'
+  | 'verify'
+  | 'scan'
+  | 'analyze'
+  | 'write'
+  | 'review'
+  | 'rescore'
+  | 'draft'
+  | 'assess';
 export type JobState =
   | 'pending'
   | 'running'
@@ -1250,7 +1301,13 @@ export interface ProjectConfig {
   };
   points?: { verify_mode: 'auto' | 'manual'; verify_depth: ExploreDepth; ask_policy: 'balanced' | 'strict' };
   explore?: { max_rounds: number; max_hours: number; top_k: number };
-  venues?: { systems: string[]; save_threshold: 'borderline' | 'meets'; targets: VenueTarget[] };
+  venues?: {
+    systems: string[];
+    save_threshold: 'borderline' | 'meets';
+    targets: VenueTarget[];
+    /** Start the fine assessment against the primary venue when a point is selected (default true). */
+    assess_on_select?: boolean;
+  };
   literature?: {
     /** Search sources in query order (`openalex`, `crossref`, `arxiv`, `dblp`, `openreview`, `europepmc`, `semantic_scholar`). */
     sources: string[];

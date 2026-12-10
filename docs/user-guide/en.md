@@ -592,6 +592,37 @@ orange venue target remove tier/sci-q2-ml-datasci-journal
 Save rule: a point is kept when it reaches `venues.save_threshold` on **any** target (default
 `borderline`). Otherwise its status is "below the bar", with a list of gaps for every target.
 
+**Venue assessment in two steps.** Verification checks a point against your targets quickly (the
+`venue_assessor` models). A venue you gave with `orange point add --venue` is checked too, first, and its
+verdict is shown with the others, but only your targets decide whether the point is kept (the save rule
+above; without targets a good point is kept as before). The careful check, the **fine assessment**, has
+the whole judge panel review the point as simulated reviewers of one venue. It runs by itself after you
+select a point, against the primary venue you confirmed when Orange has a profile of that venue itself
+(`venue/…`; a tier such as `tier/ccf-b-ai-ml-conf` was already checked during verification and gets no
+automatic fine assessment, and a point scored under an older rubric must be re-scored first). Switch it off
+with `orange config set venues.assess_on_select false`. You can also ask for it whenever you like, for any
+venue or tier:
+
+```sh
+orange point assess P0007 --venue jcp                # one point, one venue
+orange point assess 7,8 --venue neurips --venue iclr --budget 2
+orange point assess P0007                            # its primary venue, its own venue, then your targets
+```
+
+It shows the plan and asks first (`--yes` skips the question); each venue costs one scope check plus one
+simulated review per judge, charged to the point's budget. The verdicts appear in `orange point show`,
+`venue-fit.md` and the web's venue matrix; nothing else about the point changes.
+
+**Scope similarity.** When an embedding model is set up (4.5), the scope check also compares the point with
+up to 50 papers the venue published in the last three years (OpenAlex): 1 means "as close as the venue's own
+papers are to each other", 0 unrelated. The judgment record names how many papers, which years and which
+embedding model. Without an embedding model, nothing is compared and nothing is sent.
+
+**Profiles of specific venues.** `orange venue show venue/jcp` lists, when the profile has them, the venue's
+topics of the last three years with their shares and five typical papers (from OpenAlex). Maintainers draft
+and refresh profiles with `orange-venue-builder` (see `docs/dev/VENUES.md` §7); every value it finds carries
+its source and must be checked by a person before it is merged. Your own profiles go into `~/.orange/venues/`.
+
 ### 5.1 Evaluation basis and ranking lists
 
 Your institution probably judges papers by one or two systems (CCF, JCR, the CAS ranking, SJR, a
@@ -785,6 +816,7 @@ orange point verify P0007 P0008            # several at once
 orange point verify P0007 --depth deep     # deep: a third model family re-checks it, every target is assessed
 orange point pin P0007                     # pinned points are verified first
 orange point select P0007 --venue tier/ccf-b-ai-ml-conf --yes   # choose a point; confirms direction and primary target
+orange point assess P0007 --venue jcp     # fine assessment by the whole judge panel (section 5)
 orange point archive P0009 --reason "duplicates another project of the group"
 orange point restore P0009
 ```
@@ -921,8 +953,9 @@ An unknown `--venue` is refused; `orange venue list` shows the profile ids.
 
 Both are used when the point is verified: the papers Orange found and verified are put first among
 the works the novelty critic and the judges compare the idea with, and your target venue is assessed
-first, as this point's primary target, followed by the project's targets (it is assessed even when it
-is not one of them).
+first, followed by the project's targets (it is assessed even when it is not one of them). Its verdict is
+shown with the others, but only the project's targets decide whether the point is kept (see "Venue
+assessment in two steps" in section 5).
 
 A background **draft** job then:
 
@@ -1119,6 +1152,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `budget.currency`, `budget.usd_to_cny`, `budget.project_limit`, `budget.explore_window` | budget |
 | `budget.verify_cost_target` | target for the median cost of verifying one point, checked by `orange budget report` (10.1) |
 | `venues.save_threshold` | `borderline` or `meets` |
+| `venues.assess_on_select` | `true` (default) / `false`: start the fine assessment against the primary venue when you select a point (section 5) |
 | `venues.systems` | the evaluation basis: rating systems your institution uses (JSON list, e.g. `["ccf", "jcr"]`, see 5.1) |
 | `literature.external_search` | `off` / `keywords_only` / `full`: what may be sent to external literature services. With `full` the novelty check also sends OpenAlex the card's title, problem and method for a semantic search |
 | `literature.sources` | search sources in order (JSON list): `openalex`, `crossref`, `arxiv`, `dblp`, `openreview`, `europepmc` (new projects get all six), `semantic_scholar` (non-commercial; also needs `orange api enable semantic_scholar`, see 5) |

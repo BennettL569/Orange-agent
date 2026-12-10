@@ -165,9 +165,11 @@ def test_venue_profiles_have_provenance_for_every_factual_field(profile_id):
         assert f"systems.{system_id}" in prov
         assert rank.source and rank.source.startswith("https://")
         assert rank.retrieved_at is not None
-    for entry in prov.values():
+    for name, entry in prov.items():
         assert entry.source_url.startswith(("https://", "http://"))
-        assert entry.retrieved_at == date(2026, 11, 27)
+        # the auto-generated fields (orange-venue-builder, plan 5.21) were drafted a week after the others
+        auto = name in ("openalex_id", "scope.topic_distribution", "exemplars")
+        assert entry.retrieved_at == (date(2026, 12, 4) if auto else date(2026, 11, 27))
     if p.acceptance_rate is not None:
         assert p.acceptance_rate.source.startswith("https://")
     if p.ai_policy is not None:

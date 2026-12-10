@@ -13,6 +13,9 @@
 | | current rubric, plan §5.20); ``dry_run``: 200 ``{estimate, point_ids, skipped}`` |
 | POST ``/workspaces/{ws}/points:import`` | ``{name, content_base64} | {path} | {text, name?}`` + ``{venue?, max_points?, |
 | | models?}`` -> 202 Job (``draft`` job: research ideas of notes / a PDF become card drafts, plan §5.2.1) |
+| POST ``/workspaces/{ws}/points:assess`` | ``{ids, targets?, budget?, models?, dry_run?}`` -> 202 Job (venue |
+| | assessment on demand, plan D11a; 404 ``venues.not_found`` for an unknown target, 422 |
+| | ``points.nothing_to_assess``); ``dry_run``: 200 ``{point_ids, skipped, targets: {pid: [ids]}}`` |
 | GET ``/jobs/orphaned`` | ``{items: [orphan]}`` jobs whose workspace was unreachable at recovery |
 | POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision (also possible with the |
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
@@ -67,7 +70,7 @@ log = logging.getLogger(__name__)
 
 
 class StartJobRequest(BaseModel):
-    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore | draft")
+    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore | draft | assess")
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -184,6 +187,35 @@ def _import_source(ow: Any, body: ImportPointsRequest) -> dict[str, Any]:
         "size": len(data),
         "media_type": "text" if suffix == ".txt" else "markdown",
     }
+
+
+class AssessRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500, description="Points to assess")
+    targets: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None,
+        max_length=20,
+        description=(
+            "Venue / tier profile ids (short names such as 'neurips' allowed); omitted: each point's primary "
+            "venue, its own venue, then the configured targets"
+        ),
+    )
+    budget: float | None = Field(default=None, ge=0, allow_inf_nan=False, description="Job budget (display currency)")
+    models: dict[str, str | list[str]] | None = Field(
+        default=None,
+        max_length=40,
+        description=(
+            'Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of '
+            "models; this job only, on top of the project / app routing"
+        ),
+    )
+    dry_run: bool = Field(default=False, description="Only return the points, the skipped ones and the targets")
+
+
+class NothingToAssess(ValidationFailed):
+    """No point of the request can be assessed (not verified yet, being verified, archived, rejected, or
+    scored under an older rubric); ``details.skipped`` says why for each requested id."""
+
+    code = "points.nothing_to_assess"
 
 
 class NothingToRescore(ValidationFailed):
@@ -382,6 +414,55 @@ async def import_points(
     if body.models:
         params["models"] = body.models
     return await _start(state, ow, "draft", params, actor)
+
+
+def _assess_check(
+    ow: Any, body: AssessRequest
+) -> tuple[list[str], dict[str, str], list[str] | None, dict[str, list[str]]]:
+    """``(point ids, skipped, resolved targets, targets per point)``; raises ``venues.not_found`` for an
+    unknown target."""
+    from orange_core.explore.assess_job import assess_plan, default_targets, resolve_targets
+    from orange_core.venues.errors import VenueNotFound
+
+    resolved: list[str] | None = None
+    if body.targets:
+        resolved, unknown = resolve_targets(ow.venues, body.targets)
+        if unknown:
+            raise VenueNotFound(
+                f"no venue profile matches {unknown[0]!r}", details={"target": unknown[0], "unknown": unknown}
+            )
+    points = ow.points.all()
+    plan = assess_plan(points, body.ids)
+    by_id = {p.id: p for p in points}
+    per_point = {
+        pid: list(resolved) if resolved else default_targets(by_id[pid], ow.workspace.config, ow.venues)
+        for pid in plan.point_ids
+    }
+    return plan.point_ids, plan.skipped, resolved, per_point
+
+
+@router.post("/workspaces/{ws}/points:assess", status_code=202, response_model=None)
+async def assess_points(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[AssessRequest, Body()]
+) -> Any:
+    """Assess points against venues in one background job (plan D11a option C, §5.4): the judge panel plus
+    the ``venue_assessor`` models, one verdict per point and target (verdicts only: no status change). With
+    ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and each point's targets."""
+    from fastapi.responses import JSONResponse
+
+    point_ids, skipped, targets, per_point = await run_in_threadpool(_assess_check, ow, body)
+    if body.dry_run:
+        return JSONResponse({"point_ids": point_ids, "skipped": skipped, "targets": per_point}, status_code=200)
+    if not point_ids:
+        raise NothingToAssess("there is no research point to assess", details={"skipped": skipped})
+    params: dict[str, Any] = {"point_ids": point_ids}
+    if targets:
+        params["targets"] = targets
+    if body.budget is not None:
+        params["budget"] = body.budget
+    if body.models:
+        params["models"] = body.models
+    return await _start(state, ow, "assess", params, actor)
 
 
 # --- orphaned jobs (workspace may be unreachable, so these are not workspace-scoped) ----------------

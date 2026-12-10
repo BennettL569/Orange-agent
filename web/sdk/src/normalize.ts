@@ -322,6 +322,16 @@ export function normalizePoint(input: unknown): ResearchPoint {
     user_inputs: normalizeUserInputs(raw.user_inputs),
     draft: normalizeDraft(raw.draft),
     draft_job: raw.draft_job === undefined ? undefined : strOrNull(raw.draft_job),
+    // only the `select` answer carries it (whether the fine assessment starts, plan D11a)
+    ...(isObj(raw.fine_assessment)
+      ? {
+          fine_assessment: {
+            target: strOrNull(raw.fine_assessment.target),
+            planned: bool(raw.fine_assessment.planned),
+            reason: strOrNull(raw.fine_assessment.reason),
+          },
+        }
+      : {}),
   };
 }
 

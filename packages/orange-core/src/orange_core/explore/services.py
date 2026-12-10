@@ -42,7 +42,7 @@ from orange_core.models.routing import (
 from orange_core.points import PointService
 from orange_core.prompts import PromptRegistry, language_instruction
 from orange_core.questions import QuestionService
-from orange_core.runtime_api import AgentCall, AgentRuntime, CallAttribution, ModelRef
+from orange_core.runtime_api import AgentCall, AgentRuntime, CallAttribution, Embedder, ModelRef
 from orange_core.venues.errors import VenueNotFound
 from orange_core.venues.loader import VenueRegistry
 
@@ -154,6 +154,17 @@ class ExploreServices:
             result = tier_weight_profile(profile.systems, profile.id)
         self._profile_cache[target_id] = result
         return result
+
+    def embedder(self) -> Embedder | None:
+        """The routed ``embedder`` of the workspace's knowledge base (the scope similarity of a venue
+        assessment, plan §5.4 item 2.1), ``None`` without one, in demo mode, or when it cannot be read."""
+        if self.demo or self.kb is None:
+            return None
+        try:
+            return getattr(self.kb, "embedder", None)
+        except Exception:  # a knowledge base that cannot be opened never blocks an assessment
+            log.info("no embedder for the scope similarity: the knowledge base cannot be read")
+            return None
 
     # --- routing ------------------------------------------------------------------------------
     def for_task(self, models: Mapping[str, str | list[str]] | None) -> ExploreServices:

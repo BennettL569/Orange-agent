@@ -9,7 +9,7 @@ import pytest
 from orange_core.events import Actor
 from orange_core.explore.contracts import DraftParams, ImportSource, VerifyParams
 from orange_core.explore.drafting import DRAFT_QUESTION_STAGE, draft_pipeline
-from orange_core.explore.pipelines import point_targets, verify_pipeline
+from orange_core.explore.pipelines import verify_pipeline
 from orange_core.explore.references import (
     ImportRejected,
     SourceMissing,
@@ -182,14 +182,6 @@ async def test_import_from_a_pdf_attaches_it_and_reads_only_visible_text(workspa
     point = s.points.get(result.created[0])
     assert [p.path for p in point.user_inputs.pdfs] == [pdf.path]
     assert any(r.kind == "pdf" and r.pdf_path == pdf.path for r in point.user_inputs.references)
-
-
-def test_point_targets_put_the_users_venue_first() -> None:
-    project = [{"id": "ccf-b", "priority": "secondary"}, {"id": "ccf-a", "priority": "primary"}]
-    assert point_targets(project, None) == project
-    targets = point_targets(project, "ccf-b")
-    assert targets[0] == {"id": "ccf-b", "priority": "primary"}
-    assert [t["id"] for t in targets] == ["ccf-b", "ccf-a"]
 
 
 def test_import_keeps_only_paper_ids_written_in_the_source() -> None:

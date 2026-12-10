@@ -1,0 +1,97 @@
+{
+  "meta": {
+    "count": 2106,
+    "page": 1,
+    "per_page": 8
+  },
+  "results": [
+    {
+      "id": "https://openalex.org/W4315628777",
+      "doi": "https://doi.org/10.1016/j.jcp.2022.111902",
+      "title": "Uncertainty quantification in scientific machine learning: Methods, metrics, and comparisons",
+      "publication_year": 2023,
+      "cited_by_count": 659,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4318978575",
+      "doi": "https://doi.org/10.1016/j.jcp.2023.111972",
+      "title": "A physics-informed diffusion model for high-fidelity flow field reconstruction",
+      "publication_year": 2023,
+      "cited_by_count": 409,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4386280222",
+      "doi": "https://doi.org/10.1016/j.jcp.2023.112464",
+      "title": "A Unified Scalable Framework for Causal Sweeping Strategies for Physics-Informed Neural Networks (Pinns) and Their Temporal Decompositions",
+      "publication_year": 2023,
+      "cited_by_count": 196,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4387953130",
+      "doi": "https://doi.org/10.1016/j.jcp.2023.112603",
+      "title": "NAS-PINN: Neural architecture search-guided physics-informed neural network for solving PDEs",
+      "publication_year": 2023,
+      "cited_by_count": 167,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4386366778",
+      "doi": "https://doi.org/10.1016/j.jcp.2023.112462",
+      "title": "Multifidelity deep operator networks for data-driven and physics-informed problems",
+      "publication_year": 2023,
+      "cited_by_count": 165,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4317214033",
+      "doi": "https://doi.org/10.1016/j.jcp.2023.111919",
+      "title": "A physics-informed convolutional neural network for the simulation and prediction of two-phase Darcy flows in heterogeneous porous media",
+      "publication_year": 2023,
+      "cited_by_count": 161,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4405106683",
+      "doi": "https://doi.org/10.1016/j.jcp.2024.113656",
+      "title": "Unveiling the optimization process of physics informed neural networks: How accurate and competitive can PINNs be?",
+      "publication_year": 2024,
+      "cited_by_count": 158,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    },
+    {
+      "id": "https://openalex.org/W4391930725",
+      "doi": "https://doi.org/10.1016/j.jcp.2024.112865",
+      "title": "Multi-stage neural networks: Function approximator of machine precision",
+      "publication_year": 2024,
+      "cited_by_count": 155,
+      "primary_topic": {
+        "id": "https://openalex.org/T11206",
+        "display_name": "Model Reduction and Neural Networks"
+      }
+    }
+  ]
+}

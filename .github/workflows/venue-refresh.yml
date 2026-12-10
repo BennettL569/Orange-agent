@@ -1,0 +1,83 @@
+# Monthly refresh of the auto-generated venue fields (plan §5.4 item 1, §5.21: "自动生成部分… 定时任务刷新").
+#
+# For every built-in specific venue profile (content/kb-venues/venues/*.yaml) `orange-venue-builder refresh
+# --auto-only` re-reads OpenAlex (CC0; no LLM, no keys): the source id, the topic distribution of the last
+# three complete years and the exemplar DOIs. It writes DRAFTS (profile + review checklist) into
+# venue-drafts/ and uploads them as an artifact; it never edits content/kb-venues, never commits, never
+# pushes, never opens a pull request. A maintainer reads the checklists, copies the reviewed profiles,
+# updates SHA256SUMS (uv run python -m orange_core.venues.manifest) and opens the PR by hand; a second
+# person reviews it (plan 5.21: "AI 起草 → 人工核实 → PR 合并"). Policy: docs/dev/CI.md, docs/dev/VENUES.md.
+name: venue-refresh
+
+on:
+  schedule:
+    - cron: "17 3 2 * *" # 03:17 UTC on the 2nd of every month
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: venue-refresh
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  refresh:
+    name: refresh auto-generated venue fields (drafts for review)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Draft refreshed profiles (OpenAlex only)
+        id: refresh
+        env:
+          ORANGE_HOME: ${{ runner.temp }}/orange-home # a throwaway home: no config, no keys
+        run: |
+          set +e
+          uv run --frozen orange-venue-builder refresh --all --auto-only --no-llm --out venue-drafts --locale en | tee refresh.log
+          status=${PIPESTATUS[0]}
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: venue-drafts
+          path: venue-drafts
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summary
+        env:
+          STATUS: ${{ steps.refresh.outputs.status }}
+        run: |
+          {
+            echo "## Venue refresh (drafts for human review)"
+            echo
+            echo "Exit status: $STATUS (0 = every profile refreshed; 1 = some could not be built, see the log)."
+            echo
+            echo '```'
+            cat refresh.log
+            echo '```'
+            echo
+            echo "Download the **venue-drafts** artifact, follow each *.review.md checklist, then copy the"
+            echo "reviewed profiles into content/kb-venues/venues/, run"
+            echo "\`uv run python -m orange_core.venues.manifest\` and open a pull request for a second review."
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$STATUS" = "0"
