@@ -44,6 +44,7 @@ def expected(status: PointStatus, action: Action, origin: Origin) -> PointStatus
     table = {
         (S.CANDIDATE, A.ENQUEUE): S.QUEUED,
         (S.CANDIDATE, A.AGE_OUT): S.ARCHIVED,
+        (S.DRAFT, A.CONFIRM): S.UNVERIFIED,
         (S.UNVERIFIED, A.REQUEST_VERIFY): S.QUEUED,
         (S.QUEUED, A.DEQUEUE): S.UNVERIFIED if origin is Origin.USER else S.CANDIDATE,
         (S.QUEUED, A.START_VERIFY): S.VERIFYING,
@@ -72,7 +73,7 @@ def test_transition_table_is_exhaustive(status: PointStatus, action: Action, ori
             plan_transition(status, action, origin=origin, **FULL_CTX)
         assert info.value.status == status.value
         assert info.value.action == action.value
-        assert info.value.details["reason"] in {"not_allowed", "stage_not_in_progress"}
+        assert info.value.details["reason"] in {"not_allowed", "stage_not_in_progress", "not_confirmed"}
     else:
         result = plan_transition(status, action, origin=origin, **FULL_CTX)
         assert result.status is want
@@ -82,6 +83,7 @@ def test_transition_table_is_exhaustive(status: PointStatus, action: Action, ori
 
 def test_every_status_and_action_has_stable_values() -> None:
     assert [s.value for s in PointStatus] == [
+        "draft",
         "candidate",
         "unverified",
         "queued",
@@ -97,7 +99,7 @@ def test_every_status_and_action_has_stable_values() -> None:
     ]
     assert [s.value for s in Stage] == ["planning", "experimenting", "analyzing", "writing", "reviewing"]
     assert STAGE_ORDER == tuple(Stage)
-    assert len(Action) == 16
+    assert len(Action) == 17
     assert Action.RECHECK.value == "recheck"
 
 

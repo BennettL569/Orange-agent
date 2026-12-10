@@ -310,7 +310,7 @@ def add_point(
         hypothesis: Falsifiable hypothesis, if the user stated one.
         method: Intended method, if the user stated one.
         dataset: Dataset the user wants to use.
-        papers: DOIs or arXiv ids the user gave with the idea.
+        papers: DOIs, arXiv ids or paper titles the user gave with the idea.
         venue: Target venue or tier id the user named (e.g. "venue/iclr", "tier/ccf-a-ai-ml-conf").
     """
     services = services_of(ctx)

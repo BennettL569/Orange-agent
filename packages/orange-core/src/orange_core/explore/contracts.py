@@ -21,6 +21,8 @@ Signatures (all pipelines are ``async`` and return a JSON-safe result model):
     rescore_pipeline(ctx: JobContext, services: ExploreServices, params: RescoreParams) -> RescoreResult
     scan_pipeline(ctx: JobContext, services: ExploreServices, params: ScanParams) -> ScanResult
     analyze_direction_pipeline(ctx: JobContext, services: ExploreServices, params: AnalyzeParams) -> AnalyzeResult
+    draft_pipeline(ctx: JobContext, services: ExploreServices, params: DraftParams) -> DraftResult
+        # orange_core.explore.drafting: card drafts of user points, imports from notes / PDFs
 
     JobService(workspace):
         create(kind: JobKind, params: dict, *, actor, idem=None) -> JobInfo        # display id 'J0001'
@@ -40,10 +42,11 @@ Signatures (all pipelines are ``async`` and return a JSON-safe result model):
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from orange_core.explore.schemas import MAX_EXTRACTED_POINTS
 from orange_core.models.routing import TASK_MODELS_DESCRIPTION, TaskModelsParam
 from orange_core.shared_types import VerifyDepth
 
@@ -77,6 +80,33 @@ class RescoreParams(BaseModel):
     budget: float | None = None
 
 
+class ImportSource(BaseModel):
+    """A notes file or PDF stored for an import (``POST …/points:import``): ``path`` is relative to the
+    workspace (``base = "workspace"``: a PDF under ``references/pdf/``) or to its cache folder
+    (``base = "cache"``: notes under ``imports/``); the job reads it only if its SHA-256 still matches."""
+
+    name: str = Field(min_length=1, max_length=255)
+    path: str = Field(min_length=1, max_length=500)
+    base: Literal["workspace", "cache"]
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int = Field(default=0, ge=0)
+    media_type: Literal["pdf", "markdown", "text"]
+
+
+class DraftParams(BaseModel):
+    """Card drafts of points the user added (plan §5.2.1): ``point_ids`` are drafted; with ``source`` the
+    job first extracts up to ``max_points`` ideas from the notes / PDF, drops duplicates of existing points
+    and creates them as drafts (target ``venue``, already validated). Points that are no longer drafts are
+    skipped."""
+
+    job_id: str
+    point_ids: list[str] = Field(default_factory=list)
+    source: ImportSource | None = None
+    venue: str | None = None
+    max_points: int = Field(default=10, ge=1, le=MAX_EXTRACTED_POINTS)
+    models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
+
+
 class ScanParams(BaseModel):
     job_id: str
     models: TaskModelsParam = Field(default=None, description=TASK_MODELS_DESCRIPTION)
@@ -107,6 +137,18 @@ class VerifyResult(PipelineResult):
 
 class RescoreResult(PipelineResult):
     outcomes: dict[str, str] = Field(default_factory=dict)  # point id -> rescored | skipped | error | ...
+
+
+class DraftResult(PipelineResult):
+    """``outcomes``: point id → ``drafted`` | ``needs_input`` | ``failed`` | ``budget`` | ``not_found`` |
+    ``skipped:<status>``. The same data is in the job's last ``progress`` (``created``, ``duplicates``,
+    ``outcomes``, ``truncated``, ``hidden_text_removed``): the job JSON has no result. ``created``: points an import created; ``duplicates``: extracted ideas left out
+    (``{title, duplicate_of, similarity}``; ``duplicate_of`` is a point id or ``file:<n>``, an earlier idea
+    of the same source)."""
+
+    outcomes: dict[str, str] = Field(default_factory=dict)
+    created: list[str] = Field(default_factory=list)
+    duplicates: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ScanResult(PipelineResult):

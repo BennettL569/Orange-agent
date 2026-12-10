@@ -369,7 +369,7 @@ def test_readonly_notice_names_real_commands(svc: PointService, locale: str) -> 
         assert f"orange point {p.id}" not in notice
     catalog = json.loads((Path(locales_root()) / locale / "points.json").read_text(encoding="utf-8"))
     commands = re.findall(r"orange point (\w+)", " ".join(catalog.values()))
-    assert set(commands) <= {"add", "list", "show", "verify", "select", "archive", "restore", "sync"}
+    assert set(commands) <= {"add", "list", "show", "verify", "select", "archive", "restore", "sync", "confirm"}
 
 
 # --- 10. reasoning verification needs its upgrade experiment (§1.2, §5.3) ------------------------

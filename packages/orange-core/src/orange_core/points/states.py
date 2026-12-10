@@ -7,6 +7,7 @@ events; CLI and web only send actions.
 
 Main statuses and transitions (``ctx`` = keyword arguments of :func:`plan_transition`)::
 
+    draft       --confirm-->        unverified
     candidate   --enqueue-->        queued
     candidate   --age_out-->        archived
     unverified  --request_verify--> queued
@@ -62,6 +63,7 @@ __all__ = [
 class PointStatus(StrEnum):
     """Main status of a research point (stable English values)."""
 
+    DRAFT = "draft"
     CANDIDATE = "candidate"  # agent-generated, pre-screened, has pre-verification scores
     UNVERIFIED = "unverified"  # added by the user
     QUEUED = "queued"
@@ -98,6 +100,7 @@ STAGE_ORDER: tuple[Stage, ...] = (
 class Action(StrEnum):
     """Everything that can be done to a point's main status."""
 
+    CONFIRM = "confirm"
     ENQUEUE = "enqueue"
     AGE_OUT = "age_out"
     REQUEST_VERIFY = "request_verify"
@@ -122,7 +125,7 @@ VERIFICATION_OUTCOMES: frozenset[PointStatus] = frozenset(
 )
 #: Statuses before any verification result exists.
 PRE_VERIFICATION_STATUSES: frozenset[PointStatus] = frozenset(
-    {PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.VERIFYING}
+    {PointStatus.DRAFT, PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.VERIFYING}
 )
 #: Statuses that carry a verification conclusion.
 CONCLUDED_STATUSES: frozenset[PointStatus] = VERIFICATION_OUTCOMES
@@ -136,7 +139,7 @@ class InvalidTransition(OrangeError):
     """The action is not allowed for the point's current status (or a guard refused it).
 
     ``reason`` is a stable code (also in ``details["reason"]``; localized as
-    ``points.transition_error.<reason>``): ``not_allowed``, ``needs_input``, ``paused``,
+    ``points.transition_error.<reason>``): ``not_confirmed``, ``not_allowed``, ``needs_input``, ``paused``,
     ``missing_outcome``, ``invalid_outcome``, ``direction_not_confirmed``, ``primary_venue_missing``,
     ``missing_origin``, ``stage_not_in_progress``, ``stage_missing``, ``stage_unchanged``,
     ``stage_backward_needs_reason``, ``restore_target_unknown``, ``invalid_stage``, ``invalid_origin``,
@@ -243,7 +246,13 @@ def plan_transition(
             raise InvalidTransition(status, action)
         return TransitionResult(S.ARCHIVED)
 
-    if status is S.CANDIDATE:
+    if status is S.DRAFT:
+        if action is A.CONFIRM:
+            return TransitionResult(S.UNVERIFIED)
+        if action is A.REQUEST_VERIFY:
+            raise InvalidTransition(status, action, "not_confirmed")
+
+    elif status is S.CANDIDATE:
         if action is A.ENQUEUE:
             return TransitionResult(S.QUEUED)
         if action is A.AGE_OUT:

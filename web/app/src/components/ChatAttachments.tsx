@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { ChatAttachment, WorkspaceId } from '@orange/sdk';
 import { useT } from '../i18n/useT';
+import { readAsBase64 } from '../lib/files';
 import { useServices } from '../services';
 import { Badge, TONE_CLASSES, useErrorText } from './ui';
 
@@ -19,18 +20,7 @@ export const MAX_ATTACHMENT_MB = 10;
 const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
 const ACCEPTED = /\.(md|markdown|txt|pdf)$/i;
 
-/** The file's bytes as base64 (FileReader: works in every browser and in jsdom). */
-export function readAsBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = typeof reader.result === 'string' ? reader.result : '';
-      resolve(url.slice(url.indexOf(',') + 1));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('the file cannot be read'));
-    reader.readAsDataURL(file);
-  });
-}
+export { readAsBase64 };
 
 const byName = (a: ChatAttachment, b: ChatAttachment) => a.name.localeCompare(b.name);
 

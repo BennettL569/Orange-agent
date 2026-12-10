@@ -23,6 +23,7 @@ from orange_cli.commands.common import (
     parse_model_options,
     parse_selection,
 )
+from orange_cli.commands.point_drafts import follow_draft, split_papers
 from orange_cli.progress import JobView, event_job_id, render_job_line, render_job_panel
 from orange_cli.sdk import OrangeApiError, OrangeClient
 from orange_cli.state import (
@@ -696,13 +697,20 @@ def point_add(
     title: Annotated[str | None, typer.Option("--title")] = None,
     hypothesis: Annotated[str | None, typer.Option("--hypothesis")] = None,
     method: Annotated[str | None, typer.Option("--method")] = None,
-    dataset: Annotated[str | None, typer.Option("--dataset")] = None,
+    dataset: Annotated[list[str] | None, typer.Option("--dataset")] = None,
     paper: Annotated[list[str] | None, typer.Option("--paper")] = None,
     venue: Annotated[str | None, typer.Option("--venue")] = None,
+    no_draft: Annotated[bool, typer.Option("--no-draft")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    no_wait: Annotated[bool, typer.Option("--no-wait")] = False,
 ) -> None:
+    """Add a research point (plan §5.2.1). By default it starts as a card **draft**: Orange resolves the
+    papers (``--paper``: DOI, arXiv id, title or a local PDF), drafts the card, and the command shows it
+    and confirms it (``--yes``, or a prompt). ``--no-draft``: added as ``unverified`` right away."""
     state = get_state(ctx)
     if not idea.strip():
         raise CliError("cli.point.empty_idea", "the idea is empty")
+    papers, pdfs = split_papers(paper)
     client = state.client()
     point = state.ws_call(
         client.add_point,
@@ -710,10 +718,15 @@ def point_add(
         title=title,
         hypothesis=hypothesis,
         method=method,
-        dataset=dataset,
-        papers=paper or None,
+        datasets=[d for d in dataset or [] if d.strip()] or None,
+        papers=papers or None,
+        pdfs=pdfs or None,
         venue=venue,
+        draft=None if no_draft else True,
     )
+    if not no_draft and point.get("status") == "draft":
+        follow_draft(state, client, point, yes=yes, wait=not no_wait)
+        return
 
     def show() -> None:
         state.print(

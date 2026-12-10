@@ -732,9 +732,14 @@ class OrangeClient:
         hypothesis: str | None = None,
         method: str | None = None,
         dataset: str | None = None,
+        datasets: list[str] | None = None,
         papers: list[str] | None = None,
+        pdfs: list[dict[str, str]] | None = None,
         venue: str | None = None,
+        draft: bool | None = None,
     ) -> dict[str, Any]:
+        """``POST /points`` → the point (+ ``draft_job`` when ``draft``). ``pdfs``: ``{path}`` (a PDF on
+        this machine, read by the local server) or ``{name, content_base64}``."""
         body = _drop_none(
             {
                 "idea": idea,
@@ -742,11 +747,37 @@ class OrangeClient:
                 "hypothesis": hypothesis,
                 "method": method,
                 "dataset": dataset,
+                "datasets": list(datasets) if datasets else None,
                 "papers": list(papers) if papers else None,
+                "pdfs": list(pdfs) if pdfs else None,
                 "venue": venue,
+                "draft": draft,
             }
         )
         return self._post(f"/workspaces/{_seg(ws)}/points", body)
+
+    def confirm_point(
+        self, ws: str, pid: str, revision: int | None = None, patch: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """``POST /points/{pid}/confirm {revision?, patch?}``: confirm a card draft (stale revision → 409)."""
+        body = _drop_none({"revision": revision, "patch": patch or None})
+        return self._post(f"/workspaces/{_seg(ws)}/points/{_seg(pid)}/confirm", body)
+
+    def import_points(
+        self,
+        ws: str,
+        *,
+        path: str | None = None,
+        text: str | None = None,
+        name: str | None = None,
+        venue: str | None = None,
+        max_points: int | None = None,
+    ) -> dict[str, Any]:
+        """``POST /points:import`` (notes or a PDF by ``path``, or pasted ``text``) → the ``draft`` Job."""
+        body = _drop_none(
+            {"path": path, "text": text, "name": name, "venue": venue, "max_points": max_points}
+        )
+        return self._post(f"/workspaces/{_seg(ws)}/points:import", body)
 
     def edit_point(self, ws: str, pid: str, revision: int, fields: dict[str, Any]) -> dict[str, Any]:
         """``PATCH /points/{pid}`` with ``{revision, <field>: value, ...}`` (stale revision → 409)."""

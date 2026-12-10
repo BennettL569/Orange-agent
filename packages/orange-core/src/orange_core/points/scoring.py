@@ -477,6 +477,8 @@ def _effective_status(point: ResearchPoint) -> PointStatus:
 
 
 def _next_for_status(status: PointStatus, target: str | None) -> tuple[str, dict[str, str | int | float]]:
+    if status is PointStatus.DRAFT:
+        return "confirm_draft", {}
     if status in (PointStatus.CANDIDATE, PointStatus.UNVERIFIED):
         return "verify", {}
     if status in (PointStatus.QUEUED, PointStatus.VERIFYING):
@@ -582,7 +584,9 @@ def _judge(
         if is_legacy(point):
             return _conclusion(gaps, "legacy_scores", "rescore", {})
         step = "score"
-        if status in (PointStatus.CANDIDATE, PointStatus.UNVERIFIED):
+        if status is PointStatus.DRAFT:
+            step = "confirm_draft"
+        elif status in (PointStatus.CANDIDATE, PointStatus.UNVERIFIED):
             step = "verify"
         elif status in (PointStatus.QUEUED, PointStatus.VERIFYING):
             step = "wait_verification"

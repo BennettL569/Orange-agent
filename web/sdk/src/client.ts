@@ -24,6 +24,12 @@ import type {
   ReferenceList,
   ReferenceStatusFilter,
   RetractionReport,
+  ConfirmPointRequest,
+  ImportPointsRequest,
+  PointPatch,
+  PointSyncResult,
+  UploadedPointPdf,
+  UploadPointPdfRequest,
   AddProviderRequest,
   AiUseView,
   AnswerRequest,
@@ -378,6 +384,27 @@ export function createClient(options: ClientOptions = {}) {
       normalizePoint(await request<RawPoint>('GET', `${ws(id)}/points/${seg(pid)}`)),
     addPoint: async (id: WorkspaceId, body: AddPointRequest): Promise<ResearchPoint> =>
       normalizePoint(await request<JsonResponse<'/api/workspaces/{ws}/points', 'post'>>('POST', `${ws(id)}/points`, { body })),
+    /** Store one PDF for a point about to be added (≤ 10 MiB); send it as `pdfs: [{name, stored}]`. */
+    uploadPointPdf: (id: WorkspaceId, body: UploadPointPdfRequest) =>
+      request<UploadedPointPdf>('POST', `${ws(id)}/points:pdf`, { body }),
+    /** Edit card fields (`revision` stale → 409 `conflict`); returns the updated point. */
+    editPoint: async (id: WorkspaceId, pid: string, revision: number, patch: PointPatch) =>
+      normalizePoint(await request<RawPoint>('PATCH', `${ws(id)}/points/${seg(pid)}`, { body: { revision, patch } })),
+    /** Import the user's edits of `point.md` (nothing is written on conflicts). */
+    syncPoint: async (id: WorkspaceId, pid: string): Promise<PointSyncResult> => {
+      const res = await request<{ result: PointSyncResult['result']; point: unknown }>(
+        'POST',
+        `${ws(id)}/points/${seg(pid)}/sync`,
+        { body: {} },
+      );
+      return { result: res.result ?? {}, point: normalizePoint(res.point) };
+    },
+    /** Confirm a card draft (`draft` → `unverified`, queued with `verify_mode = "auto"`). */
+    confirmPoint: async (id: WorkspaceId, pid: string, body: ConfirmPointRequest = {}) =>
+      normalizePoint(await request<RawPoint>('POST', `${ws(id)}/points/${seg(pid)}/confirm`, { body })),
+    /** Import research ideas from notes / a PDF as card drafts: the `draft` Job (202). */
+    importPoints: (id: WorkspaceId, body: ImportPointsRequest) =>
+      request<Job>('POST', `${ws(id)}/points:import`, { body }),
     /** Returns the updated point (or `null` when the server answers 204, e.g. after a purge). */
     pointAction: async (id: WorkspaceId, pid: string, action: PointAction, body: PointActionRequest) => {
       const res = await request<RawPointAction | undefined>('POST', `${ws(id)}/points/${seg(pid)}/${seg(action)}`, { body });

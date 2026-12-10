@@ -69,6 +69,27 @@ export function batchVerifiable(p: ActionInput): boolean {
   return canVerify(p) && blockedReason(p) === null;
 }
 
+/** Card drafts the user can confirm (`draft` → `unverified`; open draft questions are cancelled). */
+export function confirmableDraft(p: { status: PointStatus }): boolean {
+  return p.status === 'draft';
+}
+
+export type DraftState = 'pending' | 'waiting' | 'ready' | 'error' | 'not_started';
+
+/**
+ * Where a card draft stands: drafting (`pending`), waiting for an answer, `ready` to review, failed
+ * (`error`, worded by `points.draft.error.<code>`), or no draft job ran (e.g. none could start).
+ */
+export function draftState(
+  p: { flags?: Partial<PointFlags> | null; draft?: { job_id: string | null; completed: boolean; error: string | null } | null },
+  jobActive: boolean,
+): DraftState {
+  if (p.draft?.error) return 'error';
+  if (p.flags?.needs_input) return 'waiting';
+  if (p.draft?.completed) return 'ready';
+  return jobActive ? 'pending' : 'not_started';
+}
+
 /** Points whose scores use an older rubric and that a re-score would judge again (plan §5.20). */
 export function needsRescore(p: { status: PointStatus; legacy_scores?: boolean }): boolean {
   return Boolean(p.legacy_scores) && p.status !== 'archived' && p.status !== 'verifying';

@@ -41,10 +41,12 @@ from orange_core.points.model import (
     PATCHABLE_FIELDS,
     CardConclusion,
     DimensionScore,
+    ImportOrigin,
     PointFlag,
     PointSummary,
     Provenance,
     ReasoningReview,
+    ReferencePdf,
     ResearchPoint,
     Resources,
     UserInputs,
@@ -101,6 +103,7 @@ __all__ = [
     "UnverifiedReference",
     "UpgradeExperimentMissing",
     "single_line",
+    "title_from_idea",
 ]
 
 log = logging.getLogger(__name__)
@@ -115,13 +118,15 @@ _SUBSTANTIVE_FIELDS = frozenset({"problem", "hypothesis", "method", "validation"
 #: Statuses (after resolving ``archived`` to what a restore would give) without a verification at
 #: stake: an edit of their text does not make anything stale.
 _NO_VERIFICATION_AT_STAKE = frozenset(
-    {PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.ARCHIVED}
+    {PointStatus.DRAFT, PointStatus.CANDIDATE, PointStatus.UNVERIFIED, PointStatus.QUEUED, PointStatus.ARCHIVED}
 )
 _TITLE_MAX = 120
 #: Actions that queue a point for a verification (a stale flag is cleared by them).
 _REVERIFY_ACTIONS = frozenset({Action.ENQUEUE, Action.REQUEST_VERIFY, Action.RETRY, Action.RECHECK})
 #: What the "verify" button does in each status (``request_verification``; the REST ``verify`` action).
+#: A draft maps to ``request_verify`` so that it is refused with the reason ``not_confirmed``.
 VERIFY_ACTIONS: dict[PointStatus, Action] = {
+    PointStatus.DRAFT: Action.REQUEST_VERIFY,
     PointStatus.CANDIDATE: Action.ENQUEUE,
     PointStatus.UNVERIFIED: Action.REQUEST_VERIFY,
     PointStatus.INCONCLUSIVE: Action.RETRY,
@@ -243,10 +248,14 @@ class NegativeMemoryItem(BaseModel):
     """``archived`` (negative memory) or ``rejected`` (``include_rejected=True``)."""
 
 
-def _title_from(idea: str) -> str:
+def title_from_idea(idea: str) -> str:
+    """The title a user's point gets when the user typed none: the idea's first line, shortened."""
     first = next((line.strip() for line in idea.splitlines() if line.strip()), "")
     first = single_line(first)
     return first if len(first) <= _TITLE_MAX else first[: _TITLE_MAX - 1].rstrip() + "…"
+
+
+_title_from = title_from_idea
 
 
 def _validation_failed(exc: ValidationError, what: str) -> ValidationFailed:
@@ -622,32 +631,54 @@ class PointService:
         hypothesis: str | None = None,
         method: str | None = None,
         dataset: str | None = None,
+        datasets: Iterable[str] = (),
         papers: Iterable[str] = (),
+        pdfs: Iterable[ReferencePdf] = (),
         venue: str | None = None,
         direction_id: str | None = None,
+        draft: bool = False,
+        source: ImportOrigin | None = None,
         actor: Actor | None = None,
         idem: str | None = None,
     ) -> ResearchPoint:
         """Add a point the user typed (plan §5.2.1): origin ``user``, status ``unverified``; with
-        ``[points] verify_mode = "auto"`` it is queued for verification right away."""
+        ``[points] verify_mode = "auto"`` it is queued for verification right away.
+
+        ``draft=True``: the point starts as a card **draft** (status ``draft``, never queued): Orange
+        completes the card (the ``draft`` job) and the user confirms it (:meth:`confirm`), which makes it
+        ``unverified``. ``dataset`` and ``datasets`` both end up in ``resources.datasets``; ``pdfs`` are
+        stored copies of supplied PDFs; ``source`` marks a point imported from notes or a PDF."""
         idea = idea.strip()
         if not idea:
             raise ValidationFailed("the idea must not be empty", details={"fields": ["idea"]})
         actor = actor or Actor.user()
-        title = single_line(title or "") or _title_from(idea)
-        papers = [p.strip() for p in papers if p and p.strip()]
+        given_title = single_line(title or "") or None
+        title = given_title or _title_from(idea)
+        dataset_names = list(dict.fromkeys(d.strip() for d in (dataset, *datasets) if d and d.strip()))
+        papers = list(dict.fromkeys(p.strip() for p in papers if p and p.strip()))
+        pdf_list = list({pdf.path: pdf for pdf in pdfs}.values())
         card: dict[str, Any] = {
             "origin": Origin.USER.value,
-            "status": PointStatus.UNVERIFIED.value,
+            "status": (PointStatus.DRAFT if draft else PointStatus.UNVERIFIED).value,
             "title": title,
             "slug": slugify(title),
             "problem": idea,
             "hypothesis": (hypothesis or "").strip(),
             "method": (method or "").strip(),
             "direction_id": direction_id,
-            "resources": {"datasets": [dataset.strip()] if dataset and dataset.strip() else []},
+            "resources": {"datasets": dataset_names},
+            "draft": {} if draft else None,
             "user_inputs": UserInputs(
-                idea=idea, hypothesis=hypothesis, method=method, dataset=dataset, papers=papers, venue=venue
+                idea=idea,
+                title=given_title,
+                hypothesis=hypothesis,
+                method=method,
+                dataset=dataset,
+                datasets=dataset_names,
+                papers=papers,
+                pdfs=pdf_list,
+                venue=venue,
+                source=source,
             ).model_dump(mode="json"),
         }
         with self.ws.transaction():
@@ -659,16 +690,56 @@ class PointService:
             events = [
                 self._event(ev.CREATED, pid, actor, {"display_id": pid, "point": self._card_json(point)})
             ]
-            if self.ws.config.points.verify_mode == "auto":
-                to = plan_transition(point.status, Action.REQUEST_VERIFY).status
-                events.append(
-                    self._event(
-                        ev.TRANSITIONED,
-                        pid,
-                        Actor.system("points"),
-                        self._transition_data(point, Action.REQUEST_VERIFY, to, "verify_mode_auto"),
-                    )
-                )
+            if not draft:
+                events += self._auto_queue(point)
+            self._commit(events, idem)
+        return self.get(pid)
+
+    def _auto_queue(self, point: ResearchPoint) -> builtins.list[NewEvent]:
+        """With ``[points] verify_mode = "auto"``: the transition that queues a user point right away
+        (reason ``verify_mode_auto``: the server's AutoVerifier starts a verify job for it)."""
+        if self.ws.config.points.verify_mode != "auto":
+            return []
+        to = plan_transition(point.status, Action.REQUEST_VERIFY).status
+        return [
+            self._event(
+                ev.TRANSITIONED,
+                point.id,
+                Actor.system("points"),
+                self._transition_data(point, Action.REQUEST_VERIFY, to, "verify_mode_auto"),
+            )
+        ]
+
+    def confirm(
+        self,
+        pid: str,
+        *,
+        patch: Mapping[str, Any] | None = None,
+        expected_revision: int | None = None,
+        actor: Actor | None = None,
+        idem: str | None = None,
+    ) -> ResearchPoint:
+        """The user confirms the card draft of a point (plan §5.2.1): ``draft`` → ``unverified``, with
+        the edits of ``patch`` (:data:`~orange_core.points.model.EDITABLE_FIELDS`) applied first; with
+        ``[points] verify_mode = "auto"`` the point is queued right away (reason ``verify_mode_auto``,
+        as when a point is added). One batch of events. Raises
+        :class:`~orange_core.errors.ConflictError` for a stale ``expected_revision`` and
+        :class:`~orange_core.points.states.InvalidTransition` when the point is not a draft."""
+        actor = actor or Actor.user()
+        with self.ws.transaction():
+            if self._replayed(idem) is not None:
+                return self.get(pid)
+            point = self._require(pid)
+            self._check_revision(point, expected_revision)
+            to = plan_transition(point.status, Action.CONFIRM, origin=point.origin).status
+            clean = self._validated_patch(point, patch or {}, EDITABLE_FIELDS)
+            events: builtins.list[NewEvent] = []
+            if clean:
+                events.append(self._event(ev.UPDATED, pid, actor, {"patch": clean}))
+            events.append(
+                self._event(ev.TRANSITIONED, pid, actor, self._transition_data(point, Action.CONFIRM, to, None))
+            )
+            events += self._auto_queue(point.model_copy(update={"status": to}))
             self._commit(events, idem)
         return self.get(pid)
 

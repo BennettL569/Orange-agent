@@ -129,6 +129,64 @@ def test_add_user_point_titles(manual: PointService) -> None:
         manual.add_user_point("   ")
 
 
+def test_add_user_point_as_a_draft_is_never_queued(svc: PointService, workspace: Workspace) -> None:
+    """Plan §5.2.1: a card draft waits for the user's confirmation, even with verify_mode = "auto"."""
+    p = svc.add_user_point(
+        "Sparse attention for long-context retrieval",
+        dataset="LongBench",
+        datasets=["LongBench", " SCROLLS ", ""],
+        papers=["arXiv:2401.00001", "arXiv:2401.00001"],
+        draft=True,
+    )
+    assert p.status is PointStatus.DRAFT and [h.action for h in p.history] == ["create"]
+    assert p.draft is not None and not p.draft.completed and p.draft.error is None
+    assert p.resources.datasets == ["LongBench", "SCROLLS"]
+    assert p.user_inputs is not None and p.user_inputs.title is None
+    assert p.user_inputs.datasets == ["LongBench", "SCROLLS"] and p.user_inputs.papers == ["arXiv:2401.00001"]
+    assert p.conclusion is not None and p.conclusion.next_step_key == "points.next_step.confirm_draft"
+    assert events_of(workspace, "point.transitioned") == []
+    with pytest.raises(InvalidTransition) as info:
+        svc.request_verification(p.id)
+    assert info.value.reason == "not_confirmed"
+
+    # an archived draft is restored as a draft
+    svc.transition(p.id, Action.ARCHIVE)
+    assert svc.transition(p.id, Action.RESTORE).status is PointStatus.DRAFT
+
+
+def test_confirm_a_draft(manual: PointService, workspace: Workspace) -> None:
+    p = manual.add_user_point("An idea", title="My title", draft=True)
+    assert p.user_inputs is not None and p.user_inputs.title == "My title"
+    with pytest.raises(ConflictError):
+        manual.confirm(p.id, expected_revision=p.revision + 1)
+    with pytest.raises(FieldNotEditable):
+        manual.confirm(p.id, patch={"status": "verified"})
+    assert manual.get(p.id).status is PointStatus.DRAFT  # refusals write nothing
+    done = manual.confirm(p.id, patch={"hypothesis": "It helps by 2 points."}, expected_revision=p.revision, idem="c1")
+    assert done.status is PointStatus.UNVERIFIED and done.hypothesis == "It helps by 2 points."
+    assert [h.action for h in done.history] == ["create", "confirm"]
+    assert manual.confirm(p.id, idem="c1").revision == done.revision  # replayed
+    with pytest.raises(InvalidTransition):
+        manual.confirm(p.id)
+    with pytest.raises(InvalidTransition):
+        manual.confirm(manual.add_user_point("Not a draft").id)
+
+
+def test_confirm_in_auto_mode_queues(svc: PointService) -> None:
+    p = svc.add_user_point("An idea", draft=True)
+    done = svc.confirm(p.id)
+    assert done.status is PointStatus.QUEUED
+    assert [(h.action, h.reason) for h in done.history][1:] == [("confirm", None), ("request_verify", "verify_mode_auto")]
+
+
+def test_user_inputs_of_older_events_still_validate() -> None:
+    from orange_core.points.model import UserInputs
+
+    old = UserInputs.model_validate({"idea": "x", "papers": ["doi:10.1/a"], "venue": "ccf-a"})
+    assert old.title is None and old.datasets == [] and old.pdfs == [] and old.references == []
+    assert old.source is None
+
+
 def test_add_user_point_is_idempotent(svc: PointService, workspace: Workspace) -> None:
     a = svc.add_user_point("idea", idem="req-1")
     b = svc.add_user_point("idea", idem="req-1")

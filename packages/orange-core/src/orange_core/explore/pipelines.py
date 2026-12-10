@@ -50,6 +50,16 @@ from orange_core.explore.contracts import (
 )
 from orange_core.explore.direction import CHECKLIST_ITEMS, sha256_text
 from orange_core.explore.jobs import ACTIVE_STATES, allowed_transition
+from orange_core.explore.references import (
+    PdfCache,
+    ResolvedReferences,
+    closest_from_references,
+    merge_references,
+    pending_references,
+    reference_context,
+    references_prompt_text,
+    resolve_references,
+)
 from orange_core.explore.report import finding_text, render_explore_report, report_relpath
 from orange_core.explore.rescore import RESCORE_STAGE, rescore_plan
 from orange_core.explore.schemas import (
@@ -104,6 +114,7 @@ __all__ = [
     "DEDUPE_THRESHOLD",
     "KNOWN_PERSPECTIVES",
     "METERED_SEARCHES",
+    "NON_PERSPECTIVE_EXPLORERS",
     "PROGRESS_PHASES",
     "VERIFY_QUERIES",
     "VERIFY_WORKS",
@@ -121,6 +132,7 @@ __all__ = [
     "new_works",
     "novelty_lookup",
     "point_budget_exhausted",
+    "point_targets",
     "report_stopped_job",
     "rescore_pipeline",
     "sanitize_screen",
@@ -141,6 +153,9 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 KNOWN_PERSPECTIVES: tuple[str, ...] = ("gap", "transfer", "data")
+#: ``explorer.*`` prompts that are not exploration perspectives (a card completion, the import's
+#: extraction): never run as a perspective, even when ``[explore] explorers`` names them.
+NON_PERSPECTIVE_EXPLORERS: frozenset[str] = frozenset({"complete_card", "extract_points"})
 #: Stable ``job.progress`` phases (``progress.phase``; message ``explore.phase.<phase>``).
 PROGRESS_PHASES: tuple[str, ...] = (
     "starting",
@@ -162,6 +177,8 @@ PROGRESS_PHASES: tuple[str, ...] = (
     "blocked",
     "paused",
     "done",
+    "importing",
+    "drafting_cards",
 )
 #: Stable ``agents[].activity_key`` values (message ``explore.activity.<key>`` with ``agents[].args``).
 ACTIVITY_KEYS: tuple[str, ...] = (
@@ -178,6 +195,8 @@ ACTIVITY_KEYS: tuple[str, ...] = (
     "reporting",
     "rescoring",
     "watching",
+    "importing",
+    "drafting_cards",
 )
 #: rapidfuzz ``token_set_ratio`` on title + hypothesis at or above this ⇒ duplicate (EXPLORE-PIPELINE §2.4).
 DEDUPE_THRESHOLD = 85.0
@@ -855,7 +874,7 @@ def _explore_settings(
     explorers = [
         p
         for p in dict.fromkeys(cfg.explore.explorers)
-        if p != "complete_card" and f"explorer.{p}" in available
+        if p not in NON_PERSPECTIVE_EXPLORERS and f"explorer.{p}" in available
     ] or list(KNOWN_PERSPECTIVES)
     progress = start.get("progress") or {}
     if params.budget is not None:
@@ -1031,15 +1050,94 @@ async def _record_literature_use(
         log.warning("cannot record the literature requests of %s: %s", usage.get("idem"), exc)
 
 
+#: Reference works of the user put into a verification's candidate pool (on top of ``VERIFY_WORKS``).
+MAX_REFERENCE_WORKS = 5
+
+
+async def _point_references(
+    s: ExploreServices,
+    pid: str,
+    usage: dict[str, Any],
+    draft_only: bool = False,
+    pdf_cache: PdfCache | None = None,
+) -> dict[str, Any]:
+    """Step body (``<tag>:refs``): resolve the point's papers and PDFs that have no resolution yet
+    (:mod:`orange_core.explore.references`), record the resolutions — and, while the card has no closest
+    work, the resolved works as its closest works — and return the ``papers`` text of the card completion
+    (``{"papers": str, "recorded": bool}``; the text may hold PDF excerpts: it stays in the step result,
+    the point's events carry only metadata). ``draft_only``: nothing is recorded once the point is no
+    longer a draft (the user confirmed it meanwhile). ``pdf_cache``: the job's
+    :class:`~orange_core.explore.references.PdfCache` (the draft job: an imported PDF is parsed and
+    identified once for all the points created from it)."""
+    if not s.points.exists(pid):
+        return {"papers": "none", "recorded": False}
+    user = s.points.get(pid).user_inputs
+    if user is None:
+        return {"papers": "none", "recorded": False}
+    papers, pdfs = pending_references(user)
+    with count_literature_calls() as calls:
+        fresh = ResolvedReferences()
+        if papers or pdfs:
+            fresh = await resolve_references(
+                s.literature, s.workspace.root, papers, pdfs, app_config=s.app_config, pdf_cache=pdf_cache
+            )
+        redone = {(r.kind == "pdf", r.pdf_path if r.kind == "pdf" else r.input) for r in fresh.references}
+        earlier = user.model_copy(
+            update={
+                "references": [
+                    r
+                    for r in user.references
+                    if (r.kind == "pdf", r.pdf_path if r.kind == "pdf" else r.input) not in redone
+                ],
+                "pdfs": [p for p in user.pdfs if p not in pdfs],
+            }
+        )
+        context = await reference_context(
+            s.literature, s.workspace.root, earlier, app_config=s.app_config, pdf_cache=pdf_cache
+        )
+    await _record_literature_use(s, calls, usage)
+    merged = merge_references(user.references, fresh.references)
+    recorded = False
+    if fresh.references:
+        recorded = _record_references(s, pid, fresh.references, str(usage["idem"]), draft_only)
+    combined = ResolvedReferences(
+        references=merged,
+        pdf_texts={**context.pdf_texts, **fresh.pdf_texts},
+        abstracts={**context.abstracts, **fresh.abstracts},
+    )
+    return {"papers": references_prompt_text(combined), "recorded": recorded}
+
+
+def _record_references(
+    s: ExploreServices, pid: str, fresh: list[Any], idem: str, draft_only: bool
+) -> bool:
+    with s.workspace.transaction():
+        point = s.points.get(pid)
+        if point.user_inputs is None or (draft_only and point.status is not PointStatus.DRAFT):
+            return False
+        refs = merge_references(point.user_inputs.references, fresh)
+        inputs = point.user_inputs.model_copy(update={"references": refs})
+        patch: dict[str, Any] = {"user_inputs": inputs.model_dump(mode="json")}
+        if not point.closest_work:
+            works = closest_from_references(refs)
+            if works:
+                patch["closest_work"] = [w.model_dump(mode="json") for w in works]
+        s.points.update_fields(pid, patch, actor=Actor.agent("explorer"), idem=idem)
+    return True
+
+
 async def _card_literature(
     s: ExploreServices,
     queries: list[str],
     limit: int,
     card: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
+    references: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Step body of a card's / point's novelty lookup (:func:`novelty_lookup`; ``card=None``: the
-    queries alone, as before)."""
+    queries alone, as before). ``references``: keys of works the user gave with the point (resolved and
+    verified): they are looked up and put first in the pool, on top of ``limit``, so the novelty critic
+    and the judges always see them (plan §5.2.1)."""
     with count_literature_calls() as calls:
         try:
             if card is None:
@@ -1059,6 +1157,18 @@ async def _card_literature(
                 "citation_lookups": list(found.citation_lookups),
                 "answered": found.answered,
             }
+        supplied = []
+        for key in list(dict.fromkeys(references))[:MAX_REFERENCE_WORKS]:
+            try:
+                work = await s.literature.get(key)
+            except LiteratureError:
+                continue
+            if work is not None:
+                supplied.append(work_summary(work))
+        if supplied:
+            seen = {w["key"] for w in supplied}
+            result["works"] = supplied + [w for w in result["works"] if w["key"] not in seen]
+            result["user_references"] = sorted(seen)
     await _record_literature_use(s, calls, usage)
     return result
 
@@ -1225,7 +1335,15 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
     if not s.points.exists(pid):
         return None
     p = s.points.get(pid)
+    user = p.user_inputs
     return {
+        # what the user gave (plan §5.2.1); keys absent in snapshots recorded before they existed, so
+        # replays of those runs keep their step sequence
+        "venue": _user_venue(s, user.venue if user else None),
+        "references": [w.key for w in closest_from_references(user.references)][:MAX_REFERENCE_WORKS]
+        if user
+        else [],
+        "unresolved_refs": bool(user and any(pending_references(user))),
         "id": p.id,
         "title": p.title,
         "problem": p.problem,
@@ -1252,6 +1370,17 @@ def _load_point(s: ExploreServices, pid: str) -> dict[str, Any] | None:
     }
 
 
+def _user_venue(s: ExploreServices, venue: str | None) -> str | None:
+    """The canonical profile id of the venue the user gave with a point, or ``None`` (none given, or a
+    venue the registry does not know: nothing to assess)."""
+    if not venue:
+        return None
+    try:
+        return s.venues.resolve_id(venue) if s.venues.has(venue) else None
+    except OrangeError:
+        return None
+
+
 def _point_answers(s: ExploreServices, pid: str) -> str:
     from orange_core.questions import QuestionStatus
 
@@ -1260,13 +1389,18 @@ def _point_answers(s: ExploreServices, pid: str) -> str:
 
 
 def _ask_point_question(
-    s: ExploreServices, pid: str, needs_input: dict[str, Any], job_id: str | None, idem: str
+    s: ExploreServices,
+    pid: str,
+    needs_input: dict[str, Any],
+    job_id: str | None,
+    idem: str,
+    stage: str = "verify.complete_card",
 ) -> dict[str, Any]:
     q = s.questions.from_needs_input(
         NeedsInput.model_validate(needs_input),
         point_id=pid,
         job_id=job_id,
-        stage="verify.complete_card",
+        stage=stage,
         asked_by="explorer",
         idem=idem,
     )
@@ -1606,10 +1740,17 @@ class _Run:
             )
 
     async def progress(
-        self, name: str, phase: str, *, agents: Sequence[dict[str, Any]] = (), verdict: str = "continue"
+        self,
+        name: str,
+        phase: str,
+        *,
+        agents: Sequence[dict[str, Any]] = (),
+        verdict: str = "continue",
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         """Record a ``job.progress`` event. ``phase`` is a stable key (:data:`PROGRESS_PHASES`,
-        clients render ``explore.phase.<phase>``)."""
+        clients render ``explore.phase.<phase>``). ``extra``: JSON data of the job kind added to the
+        progress (the ``draft`` job's created points, duplicates and outcomes)."""
         if not self.has_job:
             return
         acc = self.acc
@@ -1623,6 +1764,7 @@ class _Run:
             "rounds_completed": acc.rounds,
             "idle_rounds": acc.idle_rounds,
             "verdict": verdict,
+            **(extra or {}),
         }
         await self.step(
             f"{name}:progress:{phase}",
@@ -2010,12 +2152,17 @@ async def _scope_gate(run: _Run, text: str, sha: str, d: dict[str, Any]) -> list
 # ============================================================================================
 
 
-async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str) -> str:
+async def _complete_card_call(
+    run: _Run, pid: str, snap: dict[str, Any], tag: str, papers: str | None = None
+) -> dict[str, Any]:
+    """The ``explorer.complete_card`` call of a user's point (steps ``<tag>:answers``, ``:direction``,
+    ``:complete``). ``papers``: the references text (:func:`_point_references`); without it the papers as
+    the user typed them (runs recorded before references were resolved)."""
     s = run.s
     answers = await run.step(f"{tag}:answers", _point_answers, s, pid)
     direction = await run.step(f"{tag}:direction", lambda: s.direction.read_text() or "none")
     user = snap.get("user_inputs") or {}
-    res = await run.llm(
+    return await run.llm(
         f"{tag}:complete",
         run.spec(
             f"{tag}:complete",
@@ -2025,15 +2172,22 @@ async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str) ->
                 "direction": direction,
                 "idea": user.get("idea") or snap["problem"] or snap["title"],
                 "card": card_text(snap),
-                "papers": ", ".join(user.get("papers") or []) or "none",
+                "papers": papers or ", ".join(user.get("papers") or []) or "none",
                 "answers": answers,
             },
             CompletedCard,
-            "complete_card",
+            "draft" if run.kind == "draft" else "complete_card",
             point_id=pid,
             allow_needs_input=True,
         ),
     )
+
+
+async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str, papers: str | None = None) -> str:
+    """Verification-time card completion of a user's point without hypothesis or method (a card confirmed
+    without them, or a point added without a draft): fills the empty fields or asks the user."""
+    s = run.s
+    res = await _complete_card_call(run, pid, snap, tag, papers)
     if res.get("error"):
         return "error"
     if res.get("needs_input"):
@@ -2116,16 +2270,28 @@ async def _verify_point(run: _Run, pid: str, tag: str) -> str:
         or snap["failed"]
     ):
         return "skipped"
-    if not snap["hypothesis"].strip() or not snap["method"].strip():
+    needs_completion = not snap["hypothesis"].strip() or not snap["method"].strip()
+    papers = None
+    resolved_now = bool(snap.get("unresolved_refs"))
+    given = snap.get("user_inputs") or {}
+    has_refs = bool(given.get("references") or given.get("pdfs"))
+    # (``unresolved_refs`` is absent from snapshots of runs recorded before references were resolved)
+    if resolved_now or ("unresolved_refs" in snap and needs_completion and has_refs):
+        name = f"{tag}:refs"
+        refs = await run.step(name, _point_references, s, pid, _literature_usage(run, name, "verify", pid))
+        papers = str(refs.get("papers") or "none")
+        if resolved_now:
+            snap = await run.step(f"{tag}:reload", _load_point, s, pid)
+    if needs_completion:
         try:
-            completed = await _complete_card(run, pid, snap, tag)
+            completed = await _complete_card(run, pid, snap, tag, papers)
         except BudgetExceeded as exc:
             if not point_budget_exhausted(exc, pid):
                 raise
             return await _stop_point_for_budget(run, pid, tag, exc, snap["title"])
         if completed != "ok":
             return completed
-        snap = await run.step(f"{tag}:reload", _load_point, s, pid)
+        snap = await run.step(f"{tag}:filled" if resolved_now else f"{tag}:reload", _load_point, s, pid)
     began = await run.step(f"{tag}:begin", _begin_verification, s, pid, run.job_id, run.idem(tag, "begin"))
     if began.get("error"):
         return "skipped"
@@ -2183,6 +2349,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
         VERIFY_WORKS,
         _lookup_card(snap),
         usage=_literature_usage(run, f"{tag}:lit", "verify", pid),
+        references=snap.get("references", ()),
     )
     works = lit["works"]
     allowed = {w["key"] for w in works}
@@ -2356,7 +2523,7 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     verdicts: list[dict[str, Any]] = []
     meets = True
     venue_failed = False
-    targets = st["targets"]
+    targets = point_targets(st["targets"], snap.get("venue"))
     if provisional.outcome is PointStatus.VERIFIED and targets:
         await run.progress(
             tag,
@@ -2469,6 +2636,22 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
 
 
 _PRIORITY_RANK = {"primary": 0, "secondary": 1, "fallback": 2}
+
+
+def point_targets(targets: list[dict[str, Any]], venue: str | None) -> list[dict[str, Any]]:
+    """The targets a point's verification assesses: the project's targets, or — when the user gave a
+    venue with the point (plan §5.2.1) — that venue first, as the point's primary target, then the project's
+    targets in priority order (the same profile once: ``same_target``). A venue that is not a project target
+    is assessed too."""
+    if not venue:
+        return list(targets)
+    from orange_core.venues.save_rule import same_target
+
+    out: list[dict[str, Any]] = [{"id": venue, "priority": "primary"}]
+    for target in _targets_by_priority(targets):
+        if not any(same_target(str(target["id"]), str(other["id"])) for other in out):
+            out.append(target)
+    return out
 
 
 def _targets_by_priority(targets: list[dict[str, Any]]) -> list[dict[str, Any]]:

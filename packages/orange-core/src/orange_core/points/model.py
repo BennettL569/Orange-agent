@@ -14,7 +14,8 @@ Field groups:
 * assessment — ``scores`` (0–5 per :class:`~orange_core.shared_types.Dimension`, each with evidence
   and judges), ``rigor`` (R checklist), ``rubric_version``, ``venue_fit``, ``evidence_type``,
   ``reasoning_reviews``, ``refuted_by``, ``ethics_block``, ``conclusion``;
-* lifecycle — ``status``, ``stage``, ``flags``, ``history``, archive bookkeeping, ``pinned``,
+* lifecycle — ``status`` (``draft`` until the user confirms the card of a point they added), ``stage``,
+  ``flags``, ``history``, archive bookkeeping, ``pinned``, ``draft`` (the card draft),
   ``rounds_unselected``, ``revision`` (+1 per ``point.*`` event), ``created_at``/``updated_at``
   (event timestamps);
 * accounting — ``cost_usd`` (sum of ``budget.charged`` events), ``provenance``, ``user_inputs``.
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
@@ -49,12 +50,18 @@ __all__ = [
     "SYSTEM_FIELDS",
     "CardConclusion",
     "DimensionScore",
+    "DraftInfo",
+    "ImportOrigin",
     "JudgeScore",
     "PointFlag",
     "PointFlags",
     "PointSummary",
     "Provenance",
     "ReasoningReview",
+    "ReferenceKind",
+    "ReferencePdf",
+    "ReferenceResolution",
+    "ReferenceStatus",
     "ResearchPoint",
     "Resources",
     "ScoreReview",
@@ -220,17 +227,93 @@ class Provenance(BaseModel):
     """Runtime trace ids."""
 
 
+class ReferencePdf(BaseModel):
+    """A PDF the user supplied with a point (plan §5.2.1 "参考论文（DOI、arXiv 或 PDF）"). The file is a copy
+    under ``references/pdf/`` (git-ignored, never exported); only its name, path and hash are in the log."""
+
+    name: str
+    """The file name the user gave (shown in clients)."""
+    path: str
+    """Workspace-relative path of the stored copy (``references/pdf/<sha12>-<name>.pdf``)."""
+    sha256: str
+    size: int = Field(ge=0)
+
+
+#: What a reference given with a point is: an identifier, a title, or a supplied PDF.
+ReferenceKind = Literal["doi", "arxiv", "openalex", "dblp", "title", "pdf"]
+#: The outcome of resolving it (``resolved``: a verified work; ``retracted``: the work exists but is
+#: retracted; ``read``: a PDF read whose work could not be identified; ``unreadable``: the PDF could not
+#: be read; the others: the literature services could not confirm it).
+ReferenceStatus = Literal[
+    "resolved", "retracted", "read", "not_found", "unverifiable", "invalid", "error", "unreadable"
+]
+
+
+class ReferenceResolution(BaseModel):
+    """How Orange resolved one reference the user gave with a point (``explore.references``). The text of
+    a PDF is never stored here: only its title, page count and whether hidden text was removed."""
+
+    input: str
+    """What the user gave: the identifier or title, or the PDF's file name."""
+    kind: ReferenceKind
+    status: ReferenceStatus
+    work: WorkRef | None = None
+    """The work found (``verified`` only when ``status`` is ``resolved``)."""
+    pdf_path: str | None = None
+    """For a PDF: the stored copy (:attr:`ReferencePdf.path`)."""
+    pdf_title: str | None = None
+    """For a PDF: the visible title found in it."""
+    pages: int | None = None
+    hidden_text_removed: bool = False
+    """For a PDF: text a reader cannot see (white, tiny, off-page …) was found and left out."""
+    issues: list[str] = Field(default_factory=list)
+    """Stable codes: literature verification issues (``not_found``, ``title_mismatch`` …) or PDF read
+    errors (``encrypted``, ``invalid_pdf`` …)."""
+
+
+class ImportOrigin(BaseModel):
+    """Where an imported point came from (``POST …/points:import``)."""
+
+    name: str
+    """File name of the notes / PDF the point was extracted from."""
+    sha256: str
+    job_id: str
+    index: int = Field(ge=0)
+    """Position of the idea in the extraction."""
+
+
+class DraftInfo(BaseModel):
+    """The card draft of a point the user added (plan §5.2.1: Orange completes the card, the user
+    confirms it). Present on points that went through a ``draft`` job."""
+
+    job_id: str | None = None
+    """The draft job that last worked on the card."""
+    completed: bool = False
+    """The card completion ran (the empty fields were drafted)."""
+    error: str | None = None
+    """Stable code of the last failed attempt (``draft_failed``, ``budget``); ``None`` when it worked."""
+
+
 class UserInputs(BaseModel):
     """What the user supplied when adding the point (plan §5.2.1)."""
 
     idea: str = ""
+    title: str | None = None
+    """The title the user typed (``None``: derived from the idea, a draft may replace it)."""
     hypothesis: str | None = None
     method: str | None = None
     dataset: str | None = None
+    datasets: list[str] = Field(default_factory=list)
+    """Every dataset given (``dataset`` included)."""
     papers: list[str] = Field(default_factory=list)
-    """DOIs / arXiv ids / PDF paths given with the point."""
+    """DOIs, arXiv ids or paper titles given with the point (supplied PDFs are in :attr:`pdfs`)."""
+    pdfs: list[ReferencePdf] = Field(default_factory=list)
+    references: list[ReferenceResolution] = Field(default_factory=list)
+    """Resolution of :attr:`papers` and :attr:`pdfs` (one entry each, once resolved)."""
     venue: str | None = None
-    """Target venue / tier id given with the point."""
+    """Target venue / tier id given with the point (validated against the venue registry)."""
+    source: ImportOrigin | None = None
+    """Set for points imported from notes or a PDF."""
 
 
 class Transition(BaseModel):
@@ -277,6 +360,7 @@ SYSTEM_FIELDS: frozenset[str] = frozenset(
         "evidence_type",
         "reasoning_reviews",
         "rigor",
+        "draft",
         "user_inputs",
     }
 )
@@ -328,6 +412,8 @@ class ResearchPoint(BaseModel):
     provenance: Provenance = Field(default_factory=Provenance)
     cost_usd: float = 0.0
     pinned: bool = False
+    draft: DraftInfo | None = None
+    """The card draft (``draft`` status, plan §5.2.1); kept after the confirmation."""
     user_inputs: UserInputs | None = None
     negative_memory: bool = False
     """Archived as negative memory (used for de-duplication by the explorer, hidden from lists)."""

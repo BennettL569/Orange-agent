@@ -149,8 +149,41 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target, plan
   §5.4) is met. **deep** assesses every target. Verdicts are recorded with
   `PointService.record_venue_verdicts`; the conclusion comes from `points.scoring.build_conclusion`.
+* **Card drafts** (`orange_core/explore/drafting.py`, job kind `draft`, plan §5.2.1): a point the
+  user adds with `draft: true` (CLI default, web) is created as `draft` with `DraftInfo` and is never
+  verified (`plan_transition` refuses `request_verify` with reason `not_confirmed`; the verify pipeline
+  skips any point that is not queued). Per point the job runs `d<k>:<pid>:check`, `:refs` (`references.resolve_references`: identifiers verified through the
+  literature registry, titles searched by keywords, PDFs read locally with hidden text stripped; the
+  DOI / arXiv id on pages 1–2 is cross-checked against the title, else a title lookup; results are
+  recorded as `UserInputs.references`, a resolved work becomes `closest_work` when that is empty),
+  `:load`, then `explorer/complete_card` (v2: the whole card; its `papers` variable holds the resolved
+  references — key, title, year, venue, abstract — and the PDFs' visible text in `<pdf name="…">` blocks,
+  data only) and
+  `:fill` (`_fill_draft`: only empty fields, the title only while it is still the one derived from
+  the idea; `DraftInfo.completed`). `NeedsInput` ⇒ a blocking question with stage `draft.complete_card`
+  (finding `draft_needs_input`); the answer route starts a new `draft` job for a draft whose blocking
+  questions are all answered. A failed call ⇒ `DraftInfo.error = draft_failed`, budget ⇒ `budget`.
+  `POST …/points:import` first runs `import:read` / `import:extract` (`explorer/extract_points`, at most
+  `max_points` ≤ 30 ideas; the source is untrusted data and reaches the prompt HTML-escaped — like the
+  PDF excerpts of `complete_card` — so its text cannot close the `<source>` block; the text the model
+  copies is unescaped again; a paper id is kept only when it occurs in the source text) /
+  `import:dedupe` (title + idea similarity against every point incl. archived, and between the
+  extracted ideas: `file:<n>`) / `import:create` (one transaction, idempotency key
+  `<job>:import:<n>`, `ImportOrigin` on the point; a PDF source is attached to each created point;
+  the job keeps a `PdfCache` (`explore.references`, by path + SHA-256), so that PDF is parsed once —
+  in `import:read` — and identified once — in the first draft's `:refs` — not once per point; a
+  failed lookup is not cached, a resumed job starts with an empty cache);
+  `import:done` makes a resumed job skip the creation. `confirm_draft` (route `POST …/confirm`)
+  moves `draft` → `unverified`, cancels the draft's open questions and queues the point with reason
+  `verify_mode_auto` in auto mode.
 * **User-added points**: if hypothesis/method are empty, a `explorer/complete_card` step drafts
-  them; missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
+  them; references not resolved yet (snapshot key `unresolved_refs`, e.g. a point added with
+  `draft: false`) are resolved first (`<tag>:refs`, then `<tag>:filled`; old snapshots without the
+  key keep their earlier step names, DBOS replay). The snapshot also carries `references` (keys of the
+  user's resolved works, ≤ 5: `_card_literature` fetches them and puts them first in the candidate pool,
+  so the novelty critic and the judges see them) and `venue` (the user's venue when the registry knows
+  it: `point_targets` assesses it first, as the point's primary target, then the project's targets; a
+  venue that is not a project target is assessed too); missing key info ⇒ `NeedsInput` ⇒ point-level blocking question (point gets
   `needs_input`, job continues with other points; the point is retried in a later round after
   the answer, whose text is added to its context). A verify job does not wait for such a question:
   when it is answered after the asking job ended and no exploration is active, the answer route

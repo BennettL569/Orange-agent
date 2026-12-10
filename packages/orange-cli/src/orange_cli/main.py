@@ -33,6 +33,7 @@ from orange_cli.commands import (
     compute,
     maintenance,
     papers,
+    point_drafts,
     project,
     references,
     research,
@@ -227,6 +228,9 @@ app.add_typer(selfcmd.self_app, name="self")
 # --- research ----------------------------------------------------------------------------------
 app.add_typer(research.direction_app, name="direction")
 app.add_typer(research.explore_app, name="explore")
+research.point_app.command("confirm", cls=LocalizedCommand)(point_drafts.point_confirm)
+research.point_app.command("edit", cls=LocalizedCommand)(point_drafts.point_edit)
+research.point_app.command("import", cls=LocalizedCommand)(point_drafts.point_import)
 app.add_typer(research.point_app, name="point")
 app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)

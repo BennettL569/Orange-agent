@@ -4,6 +4,7 @@ import { ACTIVE_JOB_STATES } from '@orange/sdk';
 import type {
   AcceptReviewRequest,
   AddPointRequest,
+  PdfUpload,
   AddProviderRequest,
   AddReferenceRequest,
   AnswerRequest,
@@ -15,6 +16,7 @@ import type {
   ImportRankListRequest,
   ExploreDepth,
   FetchFulltextRequest,
+  ImportPointsRequest,
   Job,
   JobControl,
   JobKind,
@@ -25,6 +27,7 @@ import type {
   PackRequest,
   PointAction,
   PointActionRequest,
+  PointPatch,
   PutRoutingRequest,
   QuestionStatus,
   ReferenceStatusFilter,
@@ -38,6 +41,7 @@ import type {
   WorkspaceId,
   WritePaperRequest,
 } from '@orange/sdk';
+import { readAsBase64 } from '../lib/files';
 import type { OneTimeSecret } from '../lib/secret';
 import { useClient } from '../services';
 import { qk } from './keys';
@@ -644,15 +648,128 @@ export const useRescore = (ws: WorkspaceId) => {
   });
 };
 
+/** What the add dialog submits: the point, and the PDF files picked in the browser. */
+export type AddPointInput = AddPointRequest & { files?: readonly File[] };
+
+/**
+ * Add a point. The picked PDFs are read and uploaded one per request first (`POST …/points:pdf`), so no
+ * request body carries more than one PDF (the server caps bodies at 16 MiB), then the point is posted
+ * with the stored PDFs. Everything runs inside the mutation: it is pending from the first click.
+ */
 export const useAddPoint = (ws: WorkspaceId) => {
   const client = useClient();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: AddPointRequest) => client.addPoint(ws, body),
+    mutationFn: async ({ files = [], ...body }: AddPointInput) => {
+      const stored: PdfUpload[] = [];
+      for (const file of files) {
+        const up = await client.uploadPointPdf(ws, { name: file.name, content_base64: await readAsBase64(file) });
+        stored.push({ name: up.name, stored: { path: up.path, sha256: up.sha256 } });
+      }
+      const pdfs = [...(body.pdfs ?? []), ...stored];
+      return client.addPoint(ws, { ...body, pdfs: pdfs.length ? pdfs : undefined });
+    },
     onSuccess: (p) => qc.setQueryData(qk.point(ws, p.id), p),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.points(ws) });
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
+};
+
+/**
+ * The `draft` job of a point, polled while it runs; when it ends the point is loaded again (its card
+ * was filled, or it now waits for an answer).
+ */
+export const useDraftJob = (ws: WorkspaceId, jid: string | undefined, pid: string) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: qk.job(ws, jid ?? ''),
+    queryFn: async () => {
+      const job = await client.getJob(ws, jid!);
+      if (!ACTIVE_JOB_STATES.includes(job.state)) void qc.invalidateQueries({ queryKey: qk.point(ws, pid) });
+      return job;
+    },
+    enabled: Boolean(jid),
+    refetchInterval: (q) => (q.state.data && ACTIVE_JOB_STATES.includes(q.state.data.state) ? 2000 : false),
+  });
+};
+
+/** Edit card fields with the revision the form was opened on (409 `conflict` when it changed). */
+export const useEditPoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { pid: string; revision: number; patch: PointPatch }) => client.editPoint(ws, v.pid, v.revision, v.patch),
+    onSuccess: (p) => qc.setQueryData(qk.point(ws, p.id), p),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+/** Import the user's edits of `point.md`. */
+export const useSyncPoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pid: string) => client.syncPoint(ws, pid),
+    onSuccess: (res) => qc.setQueryData(qk.point(ws, res.point.id), res.point),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.points(ws) }),
+  });
+};
+
+/** Confirm card drafts (each with its revision); refusals are returned, not thrown. */
+export const useConfirmPoints = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (v: { points: Pick<ResearchPoint, 'id' | 'revision'>[]; patch?: PointPatch }) => {
+      const confirmed: ResearchPoint[] = [];
+      const refused: { id: string; error: unknown }[] = [];
+      for (const point of v.points) {
+        try {
+          confirmed.push(await client.confirmPoint(ws, point.id, { revision: point.revision, patch: v.patch }));
+        } catch (error) {
+          if (v.points.length === 1) throw error;
+          refused.push({ id: point.id, error });
+        }
+      }
+      return { confirmed, refused };
+    },
+    onSuccess: (res) => {
+      for (const p of res.confirmed) qc.setQueryData(qk.point(ws, p.id), p);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+      void qc.invalidateQueries({ queryKey: qk.questions(ws) });
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+    },
+  });
+};
+
+/** Start a `draft` job importing research ideas from notes / a PDF (plan §5.2.1). */
+export const useImportPoints = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    /** `file`: read here (inside the mutation, so it is pending from the first click) and sent as base64. */
+    mutationFn: async ({ file, ...body }: ImportPointsRequest & { file?: File }) =>
+      client.importPoints(ws, file ? { ...body, name: file.name, content_base64: await readAsBase64(file) } : body),
+    onSuccess: (job) => qc.setQueryData(qk.job(ws, job.id), job),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.jobs(ws) }),
+  });
+};
+
+/** Draft a point's card again (a new `draft` job, e.g. after the drafting failed). */
+export const useRedraftPoint = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pid: string) => client.startJob(ws, { kind: 'draft', params: { point_ids: [pid] } }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
     },
   });
 };

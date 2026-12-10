@@ -6,6 +6,7 @@
 * :mod:`~orange_core.points.events` — the ``points`` projection slice (reducers, entity rows)
 * :mod:`~orange_core.points.service` — :class:`PointService`, the only writer of ``point.*`` events
 * :mod:`~orange_core.points.views` — generated Markdown views and ``orange point sync``
+* :mod:`~orange_core.points.drafting` — confirming a card draft (:func:`confirm_draft`)
 """
 
 from __future__ import annotations
@@ -16,12 +17,16 @@ from orange_core.points.model import (
     EDITABLE_FIELDS,
     CardConclusion,
     DimensionScore,
+    DraftInfo,
+    ImportOrigin,
     JudgeScore,
     PointFlag,
     PointFlags,
     PointSummary,
     Provenance,
     ReasoningReview,
+    ReferencePdf,
+    ReferenceResolution,
     ResearchPoint,
     Resources,
     ScoreReview,
@@ -60,7 +65,9 @@ __all__ = [
     "Action",
     "CardConclusion",
     "DimensionScore",
+    "DraftInfo",
     "FieldNotEditable",
+    "ImportOrigin",
     "InvalidFlag",
     "InvalidScore",
     "InvalidTransition",
@@ -77,6 +84,8 @@ __all__ = [
     "Provenance",
     "PurgeNotConfirmed",
     "ReasoningReview",
+    "ReferencePdf",
+    "ReferenceResolution",
     "ResearchPoint",
     "Resources",
     "ScoreReview",

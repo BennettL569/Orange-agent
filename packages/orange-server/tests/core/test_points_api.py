@@ -47,7 +47,7 @@ def test_add_and_get_point(api: Any, manual: str) -> None:
             "idea": "Physics-informed operator for crack growth",
             "hypothesis": "It beats FEM surrogates",
             "papers": ["doi:10.1/x"],
-            "venue": "ccf-a",
+            "venue": "tier/ccf-a-ai-ml-conf",
         },
     )
     assert created.status_code == 201, created.text
@@ -56,7 +56,7 @@ def test_add_and_get_point(api: Any, manual: str) -> None:
     assert point["origin"] == "user"
     assert point["status"] == "unverified"
     assert point["revision"] == 1
-    assert point["primary_target"] == "ccf-a"
+    assert point["primary_target"] == "tier/ccf-a-ai-ml-conf"
     assert point["composite"] is None
     assert point["legacy_scores"] is False
     assert point["needs_human_review"] is False

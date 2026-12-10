@@ -182,10 +182,14 @@ def main(argv: list[str] | None = None) -> int:
             explore_args = ["explore", "start", "--hours", "0.1", "--max-rounds", "1", "--budget", "2"]
             explore = _job_id(_json(orange, explore_args, env=env, cwd=ws))
             _follow(orange, explore, env=env, cwd=ws)
-            added = _json(orange, ["point", "add", OWN_POINT], env=env, cwd=ws)
+            # a card draft (plan §5.2.1): --yes confirms it once drafted; a draft that still waits for an
+            # answer is confirmed explicitly (``point verify`` refuses a draft)
+            added = _json(orange, ["point", "add", OWN_POINT, "--yes"], env=env, cwd=ws)
             pid = None
             if isinstance(added, dict):
                 pid = added.get("id") or added.get("display_id") or (added.get("point") or {}).get("id")
+            if isinstance(pid, str) and isinstance(added, dict) and added.get("status") == "draft":
+                _run(orange, ["--json", "point", "confirm", pid], env=env, cwd=ws)
             if isinstance(pid, str):
                 verify = _job_id(_json(orange, ["point", "verify", pid], env=env, cwd=ws))
                 _follow(orange, verify, env=env, cwd=ws)

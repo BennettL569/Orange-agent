@@ -228,7 +228,9 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 | `orange direction set [TEXT] [-f FILE] [-e]` / `show` / `scan` / `select 1,3` | set the direction, see checklist and sub-directions, domain scan, choose sub-directions |
 | `orange explore start [--hours] [--budget] [--max-rounds] [--depth quick\|standard\|deep] [--follow]` | start an exploration window |
 | `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [JOB]` | progress, control, report |
-| `orange point add "one-sentence idea" [--title --hypothesis --method --dataset --paper --venue]` | add a research point |
+| `orange point add "one-sentence idea" [--title --hypothesis --method --dataset --paper DOI\|arXiv\|title\|PDF-path --venue] [--yes] [--no-wait] [--no-draft]` | add a research point: Orange drafts the card, it is verified once you confirm it |
+| `orange point confirm P0011,P0012` / `edit P0007 [--hypothesis …]` | confirm card drafts, change card fields |
+| `orange point import notes.md\|paper.pdf\|- [--venue] [--max N]` | import the research ideas of notes or a PDF as drafts (duplicates left out) |
 | `orange point list [--status] [--origin agent\|user] [--all] [--sort]` / `show P0007` | list and show points |
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | verify, select, archive, restore, pin |
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |

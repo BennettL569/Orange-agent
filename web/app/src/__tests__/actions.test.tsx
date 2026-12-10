@@ -88,6 +88,7 @@ describe('adding a research point (plan §5.2.1)', () => {
     expect(req?.body).toEqual({
       idea: 'Neural operators for rolling-contact fatigue in rails',
       papers: ['10.1016/j.jcp.2018.10.045', 'arXiv:2010.08895'],
+      draft: true,
     });
     expect(await screen.findByRole('heading', { level: 1, name: /rolling-contact fatigue/ })).toBeTruthy();
   });

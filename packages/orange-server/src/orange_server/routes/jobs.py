@@ -11,12 +11,15 @@
 | POST ``/workspaces/{ws}/points:verify`` | ``{ids, depth?, models?}`` -> 202 Job (batch verification) |
 | POST ``/workspaces/{ws}/points:rescore`` | ``{ids?, dry_run?, budget?}`` -> 202 Job (re-score with the |
 | | current rubric, plan §5.20); ``dry_run``: 200 ``{estimate, point_ids, skipped}`` |
+| POST ``/workspaces/{ws}/points:import`` | ``{name, content_base64} | {path} | {text, name?}`` + ``{venue?, max_points?, |
+| | models?}`` -> 202 Job (``draft`` job: research ideas of notes / a PDF become card drafts, plan §5.2.1) |
 | GET ``/jobs/orphaned`` | ``{items: [orphan]}`` jobs whose workspace was unreachable at recovery |
 | POST ``/jobs/orphaned/{ws_id}/{jid}/{resume|abandon}`` | orphan decision (also possible with the |
 | | workspace job routes ``resume`` / ``cancel`` once the folder is reachable) |
 
 Explore params: ``{hours, budget, max_rounds (1..50), depth: quick|standard|deep, top_k?,
-gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``; scan / analyze: ``{}``
+gpu_hours?, prevent_sleep}``; verify params: ``{ids | point_ids, depth?}``; draft params: ``{point_ids |
+ids, source?, venue?, max_points?}`` (``source`` is what ``points:import`` stored); scan / analyze: ``{}``
 (``analyze`` - the clarification checklist of the direction - is also started by ``PUT …/direction``).
 Every kind also takes ``models``: task-level routing (plan §5.7) ``{role: "provider:model", judge:
 [...]}`` for this job only; a malformed entry is ``jobs.invalid_params``, one the routing refuses
@@ -28,11 +31,23 @@ Job JSON is ``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty,
 A second exploration while one is active - orphaned included - is refused with 409
 ``job.already_running`` (``details.job_id``). Orphaned jobs are not finished: ``resume`` or ``cancel``
 them.
+
+``points:import`` takes Markdown / plain text (``.md``, ``.markdown``, ``.txt``; UTF-8, at most 2 MiB; pasted
+``text`` counts as Markdown) or a PDF (at most 10 MiB uploaded, 50 MiB by ``path``). A PDF is stored in
+``references/pdf/`` (git-ignored, never exported) and attached to every point it gives; notes go to
+``<cache>/imports/``. The job reads the stored copy (its SHA-256 checked; a PDF's visible text only), asks the
+explorer for at most ``max_points`` (1..30, default 10) ideas, leaves out near duplicates of existing points
+and of each other, and creates the rest as drafts with the ``venue`` (422 ``venues.not_found``). Refusals:
+422 ``points.import_rejected`` (``details.reason``: ``no_source``, ``two_sources``, ``unsupported_type``,
+``too_large``, ``empty``, ``not_utf8``, ``not_pdf``, ``invalid_base64``, ``not_a_file``). The job's last
+``progress`` lists ``created`` point ids, ``duplicates`` (``{title, duplicate_of, similarity}``) and
+``outcomes``.
 """
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
@@ -43,7 +58,7 @@ from orange_core.secrets import redact
 from pydantic import BaseModel, Field
 
 from orange_server.jobs.errors import JobsUnavailable
-from orange_server.routes import ActorDep, StateDep, WorkspaceDep, items
+from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
 
 __all__ = ["job_json", "router"]
 
@@ -52,7 +67,7 @@ log = logging.getLogger(__name__)
 
 
 class StartJobRequest(BaseModel):
-    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore")
+    kind: str = Field(description="explore | verify | scan | analyze | write | review | rescore | draft")
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -86,6 +101,89 @@ class RescoreRequest(BaseModel):
     )
     dry_run: bool = Field(default=False, description="Only return the points and the cost estimate")
     budget: float | None = Field(default=None, ge=0, allow_inf_nan=False, description="Job budget (display currency)")
+
+
+class ImportPointsRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=255, description="File name (with content_base64 / text)")
+    content_base64: str | None = Field(default=None, max_length=14 * 1024 * 1024)
+    path: LocalPath | None = Field(default=None, description="Or a file on this machine")
+    text: str | None = Field(default=None, max_length=2 * 1024 * 1024, description="Or pasted notes (Markdown)")
+    venue: str | None = Field(default=None, max_length=200, description="Target venue of the imported points")
+    max_points: int = Field(default=10, ge=1, le=30, description="At most this many ideas are imported")
+    models: dict[str, str | list[str]] | None = Field(
+        default=None, max_length=40, description="Task-level model routing (plan §5.7) of this job"
+    )
+
+
+_NOTE_SUFFIXES = (".md", ".markdown", ".txt")
+
+
+def _import_source(ow: Any, body: ImportPointsRequest) -> dict[str, Any]:
+    """Validate and store the file of a ``points:import``; returns the job's ``source`` parameter."""
+    from orange_core.explore.references import (
+        MAX_NOTES_BYTES,
+        MAX_PATH_PDF_BYTES,
+        MAX_UPLOAD_PDF_BYTES,
+        ImportRejected,
+        PdfRejected,
+        store_import_source,
+        store_reference_pdf,
+    )
+
+    from orange_server.routes.points import decode_base64, read_local_file
+
+    given = [x for x in (body.content_base64, body.path, body.text) if x is not None]
+    if len(given) != 1:
+        reason = "no_source" if not given else "two_sources"
+        raise ImportRejected("send exactly one of content_base64, path or text", details={"reason": reason})
+    if body.path is not None:
+        suffix = Path(body.path).suffix.lower()
+        limit = MAX_PATH_PDF_BYTES if suffix == ".pdf" else MAX_NOTES_BYTES
+        name, data = read_local_file(body.path, limit, ImportRejected, (*_NOTE_SUFFIXES, ".pdf"))
+    elif body.text is not None:
+        name, data = body.name or "notes.md", body.text.encode("utf-8")
+        if Path(name).suffix.lower() not in _NOTE_SUFFIXES:
+            name = f"{name}.md"
+    else:
+        name = body.name or ""
+        data = decode_base64(body.content_base64 or "", ImportRejected, name or "file")
+    suffix = Path(name).suffix.lower()
+    if suffix not in (*_NOTE_SUFFIXES, ".pdf"):
+        raise ImportRejected(f"{name or 'file'}: unsupported file type", details={"reason": "unsupported_type"})
+    if not data.strip():
+        raise ImportRejected(f"{name}: the file is empty", details={"reason": "empty", "name": name})
+    if suffix == ".pdf":
+        limit = MAX_PATH_PDF_BYTES if body.path is not None else MAX_UPLOAD_PDF_BYTES
+        try:
+            pdf = store_reference_pdf(ow.workspace.root, name, data, max_bytes=limit)
+        except PdfRejected as exc:
+            raise ImportRejected(exc.message, details=exc.details) from exc
+        return {
+            "name": pdf.name,
+            "path": pdf.path,
+            "base": "workspace",
+            "sha256": pdf.sha256,
+            "size": pdf.size,
+            "media_type": "pdf",
+        }
+    if len(data) > MAX_NOTES_BYTES:
+        raise ImportRejected(
+            f"{name} is larger than {MAX_NOTES_BYTES} bytes",
+            details={"reason": "too_large", "name": name, "max": MAX_NOTES_BYTES},
+        )
+    try:
+        data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ImportRejected(f"{name}: not UTF-8 text", details={"reason": "not_utf8", "name": name}) from exc
+    rel, digest = store_import_source(ow.workspace.paths.cache_dir, name, data, suffix)
+    return {
+        "name": Path(name).name,
+        "path": rel,
+        "base": "cache",
+        "sha256": digest,
+        "size": len(data),
+        "media_type": "text" if suffix == ".txt" else "markdown",
+    }
 
 
 class NothingToRescore(ValidationFailed):
@@ -266,6 +364,24 @@ async def rescore_points(
     if body.budget is not None:
         params["budget"] = body.budget
     return await _start(state, ow, "rescore", params, actor)
+
+
+@router.post("/workspaces/{ws}/points:import", status_code=202)
+async def import_points(
+    state: StateDep, ow: WorkspaceDep, actor: ActorDep, body: Annotated[ImportPointsRequest, Body()]
+) -> dict[str, Any]:
+    """Import research ideas from notes or a PDF as card drafts (plan §5.2.1) in one ``draft`` job."""
+    from orange_server.routes.points import validate_venue
+
+    _jobs(ow)
+    venue = await run_in_threadpool(validate_venue, ow, body.venue)
+    source = await run_in_threadpool(_import_source, ow, body)
+    params: dict[str, Any] = {"source": source, "max_points": body.max_points}
+    if venue:
+        params["venue"] = venue
+    if body.models:
+        params["models"] = body.models
+    return await _start(state, ow, "draft", params, actor)
 
 
 # --- orphaned jobs (workspace may be unreachable, so these are not workspace-scoped) ----------------

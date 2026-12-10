@@ -295,13 +295,18 @@ orange web                        # the same data in your browser
 **Add an idea of your own:**
 
 ```sh
-orange point add "Cross-lingual retrieval distillation improves RAG recall for low-resource languages"
-orange point verify P0001
+orange point add "Cross-lingual retrieval distillation improves RAG recall for low-resource languages" \
+  --paper arXiv:1706.03762 --dataset MIRACL
+# Orange looks up the paper, drafts the card (problem, hypothesis, method, validation plan …),
+# shows it and asks "Confirm this draft?"; answer y, or run `orange point confirm P0011` later
 orange inbox                      # if information is missing, Orange asks about this point
-orange answer Q0002 --option 1    # choose option 1, or answer in your own words
-orange point verify P0001         # verify again after answering
-orange point show P0001
+orange answer Q0002 --option 1    # choose option 1, or answer in your own words (the draft is redone)
+orange point confirm P0011        # confirm the draft: it is then verified and scored
+orange point show P0011
 ```
+
+You can also import several ideas at once from your notes: `orange point import ideas.md`
+(section 8.2).
 
 That is the demo. To leave demo mode, `unset ORANGE_RUNTIME` and run `orange server stop`.
 
@@ -758,8 +763,9 @@ Statuses:
 
 | Status | Meaning |
 |---|---|
+| draft | added by you; Orange drafts the card and waits for you to confirm it (8.2) |
 | candidate | made by the agents and screened |
-| unverified | added by you |
+| unverified | added by you and confirmed |
 | queued, verifying | waiting for or under verification |
 | verified | passed verification |
 | inconclusive | no clear result |
@@ -774,7 +780,7 @@ Flags in the last column: ★ pinned · ? needs your input · ‖ paused · ! fa
 ± judges disagree.
 
 ```sh
-orange point add "one-sentence idea" --hypothesis "a falsifiable hypothesis" --dataset MIRACL --paper 2401.01234
+orange point add "one-sentence idea" --hypothesis "a falsifiable hypothesis" --dataset MIRACL --paper arXiv:2401.01234
 orange point verify P0007 P0008            # several at once
 orange point verify P0007 --depth deep     # deep: a third model family re-checks it, every target is assessed
 orange point pin P0007                     # pinned points are verified first
@@ -783,11 +789,12 @@ orange point archive P0009 --reason "duplicates another project of the group"
 orange point restore P0009
 ```
 
-- Your points go straight to the verification queue when `points.verify_mode = "auto"` (the
-  default). With `manual`, they wait for `point verify`. If the hypothesis or the method is empty,
-  Orange first completes the card. If key information is missing, it asks about this point only;
-  other points carry on. Once you answer, Orange starts a verification of the point by itself when
-  no exploration is running.
+- A point you add starts as a **draft** (8.2). Once you confirm it, it goes straight to the
+  verification queue when `points.verify_mode = "auto"` (the default); with `manual` it waits for
+  `point verify`. A draft is never verified. If the hypothesis or the method is still empty when the
+  point is verified, Orange first completes the card. If key information is missing, it asks about this
+  point only; other points carry on. Once you answer, Orange starts a verification of the point by
+  itself when no exploration is running.
 - **How Orange looks for earlier work on a point.** It sends short keyword queries (never your sentences)
   to OpenAlex, Crossref and arXiv: several queries of 4 key terms of the title, problem, method and
   claimed delta, plus one query that accepts papers matching *any* of the 10 strongest of those
@@ -819,6 +826,20 @@ orange point sync P0007
 ```
 
 Orange imports the changed fields and warns about conflicts if the point changed elsewhere in the meantime.
+
+To change a few fields without opening the file, use `orange point edit` (it sends the revision you
+saw; if the point changed in the meantime, nothing is written and you are told to look again):
+
+```sh
+orange point edit P0007 --hypothesis "a sharper hypothesis" --dataset MIRACL --dataset Mr.TyDi --risk "small test set"
+```
+
+In the web UI, **Edit card** on the point page does the same (title, problem, hypothesis, motivation,
+method, claimed contribution, datasets, compute, minimal viable experiment, success threshold, stop criteria,
+risks). If the point changed while the form was open, the form shows the new version, keeps your values
+and lists the fields changed on both sides; **Save my changes over the new version** applies them,
+**Discard my edits** keeps the new version. **Sync point.md** imports your edits of
+`point.md`.
 
 ### 8.1 After you select a point: work stages, completion, deletion
 
@@ -881,6 +902,76 @@ shown with the flag):
 Hand edits of `orange.toml` are taken in by the server on the next request (a broken file is
 ignored and the last valid settings stay; the server log says why). `orange config reload` does the
 same at once and lists the changed settings and the points it marked stale.
+
+### 8.2 Card drafts: adding an idea, papers and PDFs, importing notes
+
+`orange point add` and **+ Add research point** on the board create a card draft. You give the idea
+(one sentence is enough) and, optionally, a hypothesis, a method, datasets, a target venue, related
+papers and PDFs:
+
+```sh
+orange point add "Sparse attention for long protein sequences" \
+  --paper 10.48550/arXiv.2005.14165 --paper "Attention Is All You Need" \
+  --paper ~/papers/our-preprint.pdf --dataset CASP15 --venue tier/ccf-a-ai-ml-conf
+```
+
+`--paper` takes a DOI, an arXiv id, an OpenAlex / DBLP key, a paper title or the path of a PDF
+(repeat it; at most 5 PDFs of 50 MiB each from the CLI, 10 MiB each in the browser). An unknown
+`--venue` is refused; `orange venue list` shows the profile ids.
+
+Both are used when the point is verified: the papers Orange found and verified are put first among
+the works the novelty critic and the judges compare the idea with, and your target venue is assessed
+first, as this point's primary target, followed by the project's targets (it is assessed even when it
+is not one of them).
+
+A background **draft** job then:
+
+1. **Resolves the papers.** Identifiers are looked up and verified in OpenAlex, Crossref, arXiv and
+   DBLP; a title is searched with its keywords. Only identifiers and title keywords leave your
+   computer. Each result is shown with its status: found and verified, retracted, not found, cannot be
+   checked, not a valid identifier, or the lookup failed (tried again later).
+2. **Reads the PDFs on this machine.** The text a reader cannot see (white or tiny text, text outside
+   the page …) is left out, so a PDF cannot slip instructions to the model; the card says when such text
+   was found. The paper's DOI / arXiv id on its first two pages, or else its title, is looked up so the
+   PDF can count as prior work. The PDF itself is kept in `references/pdf/` of the project: that folder is
+   git-ignored and never part of an export or a writing package.
+3. **Drafts the card.** One `explorer` model call fills the fields you left empty (title when you gave
+   none, problem, motivation, hypothesis, method, claimed delta, datasets, validation plan) from your idea, the papers'
+   titles and abstracts and the PDFs' text. Your own text is never overwritten. When the idea lacks
+   something essential (e.g. which data), the question goes to the inbox; once you answer, the draft is
+   redone.
+
+The CLI waits for the draft (Ctrl-C stops waiting, the job carries on), shows the card, the papers and
+the questions, and asks **Confirm this draft?**. `--yes` confirms without asking (not when a question
+is open), `--no-wait` returns at once, `--no-draft` adds the point as before (unverified, no draft).
+On the web, the point page shows the draft, the resolved papers and **Confirm draft**.
+
+```sh
+orange point confirm P0011                 # draft → unverified (queued at once with verify_mode = "auto")
+orange point confirm P11,P12,P13           # several; the ones that cannot be confirmed are listed
+orange point list --status draft
+```
+
+Confirming cancels the draft's open questions. You can also edit the card first (`orange point edit`,
+or **Edit card**); confirming then uses what you wrote. A draft whose drafting failed (the model call or
+the point budget) says so; **Draft again** on the point page starts a new draft job.
+
+**Importing ideas from notes or a PDF.** `orange point import` reads your notes (Markdown or text, up
+to 2 MiB) or a PDF (e.g. a proposal) and adds each research idea in it as a card draft; ideas that are
+already on the board (also archived ones) or that repeat each other are left out and listed:
+
+```sh
+orange point import ideas.md --venue tier/ccf-b-ai-ml-conf --max 10
+pbpaste | orange point import -           # notes from standard input
+orange point import proposal.pdf --no-wait
+```
+
+On the web: **Import ideas** on the board (a file or pasted text). The notes are read by the `explorer`
+model like the rest of the card (they leave your computer only to the model you configured); a PDF is
+read on this machine first, with hidden text left out. Every imported idea is then drafted as above.
+The import's job page lists the drafts it added, the ideas it left out as duplicates (with the point
+each one repeats) and says when the source was cut: only its first 60,000 characters are read, so import
+a long document's later part (e.g. a paper's future work) separately.
 
 ## 9. The inbox
 
