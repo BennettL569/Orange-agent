@@ -10,6 +10,7 @@ import {
   type AnswerRequest,
   type CacheLocationKind,
   type ChecklistEntry,
+  type DataFlowReport,
   type EventSourceFactory,
   type EventSourceLike,
   type FetchLike,
@@ -18,6 +19,13 @@ import {
   type JobProgress,
   type OrangeEvent,
   type OrphanedJob,
+  type PermissionAction,
+  type PermissionMode,
+  type PermissionRule,
+  type PermissionsReport,
+  type IgnoredProjectSetting,
+  type PermissionsSettings,
+  type ProjectPermissionsSettings,
   type PointAction,
   type PointActionRequest,
   type PointStatus,
@@ -141,6 +149,7 @@ function createState() {
       canCheck: true,
     },
     compute: clone(fx.computeBackends),
+    crashReports: clone(fx.crashReports),
     runs: clone(fx.runs),
     budgetReport: clone(fx.budgetReport),
     packs: [] as string[],
@@ -207,6 +216,91 @@ export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; 
     if (r && 'est_cost_cny' in r) need(r.est_cost_cny === null || typeof r.est_cost_cny === 'number', 'resources.est_cost_cny', 'Input should be a valid number');
   }
   return errors;
+}
+
+const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
+const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
+
+/** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
+function permissionsReport(state: MockState, ws: string | null): PermissionsReport {
+  const app: PermissionsSettings = { project_may_relax: false, mode: 'default', rules: [], approvals_reviewer: 'user', ...(state.appConfig.permissions ?? {}) };
+  const project: ProjectPermissionsSettings | null = ws
+    ? { mode: null, rules: [], approvals_reviewer: null, ...((state.config.permissions as ProjectPermissionsSettings | undefined) ?? {}) }
+    : null;
+  const order: PermissionMode[] = ['read_only', 'default', 'accept_edits', 'bypass'];
+  const ignored: IgnoredProjectSetting[] = [];
+  let mode = app.mode;
+  let reviewer = app.approvals_reviewer;
+  if (project?.mode) {
+    if (app.project_may_relax || order.indexOf(project.mode) <= order.indexOf(app.mode)) mode = project.mode;
+    else ignored.push({ kind: 'mode', value: project.mode });
+  }
+  if (project?.approvals_reviewer) {
+    if (app.project_may_relax || project.approvals_reviewer === 'user' || reviewer === 'auto_review') reviewer = project.approvals_reviewer;
+    else ignored.push({ kind: 'approvals_reviewer', value: project.approvals_reviewer });
+  }
+  const stored = [...app.rules.map((r) => ({ ...r, level: 'app' as const })), ...(project?.rules ?? []).map((r) => ({ ...r, level: 'project' as const }))];
+  const problems = stored.map((r) => r.tool).filter((tool) => !KNOWN_TOOL_TARGETS.has(tool));
+  const rules = stored.filter((rule) => {
+    if (rule.level === 'app' || app.project_may_relax || rule.action !== 'allow') return true;
+    ignored.push({ kind: 'rule', rule });
+    return false;
+  });
+  const decide = (row: (typeof fx.permissionTools)[number], m: PermissionMode): PermissionAction => {
+    if (row.side_effects && problems.length) return 'deny';
+    if (row.side_effects && m === 'read_only') return 'deny';
+    const targets = rules.filter((r) => r.tool === '*' || r.tool === row.name || r.tool === `group:${row.group}`);
+    const matching = targets.filter((r) => r.resource === '*' || r.resource === row.resource);
+    if (row.resource?.startsWith('arg:')) {
+      if (matching.some((r) => r.action === 'deny' && r.resource === '*')) return 'deny';
+      if (row.decisions[m] === 'ask' || targets.some((r) => r.action === 'ask')) return 'ask';
+      return 'allow';
+    }
+    if (!matching.length) return row.decisions[m];
+    // rules apply before the mode's default: the strictest matching rule wins
+    return matching.map((r) => r.action).reduce((a, b) => (DECISION_RANK[b] > DECISION_RANK[a] ? b : a));
+  };
+  return {
+    workspace: ws,
+    app,
+    project,
+    effective: { mode, approvals_reviewer: reviewer, rules },
+    project_may_relax: app.project_may_relax,
+    ignored_project_settings: ignored,
+    problems,
+    reviewer_routed: false,
+    tools: fx.permissionTools.map((row) => ({
+      ...row,
+      decision: decide(row, mode),
+      decisions: { default: decide(row, 'default'), accept_edits: decide(row, 'accept_edits'), read_only: decide(row, 'read_only'), bypass: decide(row, 'bypass') },
+    })),
+  };
+}
+
+/** GET /privacy/dataflow: the fixture with the project's privacy modes applied to the models. */
+function dataflowReport(state: MockState, ws: string | null): DataFlowReport {
+  const privacy = ws ? state.config.privacy : undefined;
+  const localOnly = privacy?.local_models_only === true;
+  const zdrOnly = privacy?.zdr_only === true;
+  const report = clone(fx.dataflow);
+  report.workspace = ws;
+  report.scope = ws ? 'project' : 'app';
+  report.local_models_only = localOnly;
+  report.zdr_only = zdrOnly;
+  report.crash_reports = state.appConfig.telemetry?.crash_reports === true;
+  for (const entry of report.entries) {
+    if (entry.feature === 'telemetry.crash_reports') {
+      entry.status = report.crash_reports ? 'local' : 'off';
+      entry.reason = report.crash_reports ? 'kept_locally' : 'crash_reports_off';
+    }
+    for (const m of entry.models) m.refused_by = localOnly && m.locality === 'remote' ? 'local_only' : zdrOnly && !m.zdr ? 'zdr_only' : null;
+    const refused = entry.models.find((m) => m.refused_by);
+    if (entry.models.length && entry.models.every((m) => m.refused_by)) {
+      entry.status = 'refused';
+      entry.reason = refused!.refused_by;
+    }
+  }
+  return report;
 }
 
 function deepMerge(target: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
@@ -1069,6 +1163,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (path === '/workspaces' && method === 'POST') return json(state.workspaces[0]);
     if (path === '/config' && method === 'GET') return json(state.appConfig);
     if (path === '/config' && method === 'PATCH') {
+      const rules = (body as { permissions?: { rules?: PermissionRule[] } })?.permissions?.rules ?? [];
+      const unknown = rules.find((r) => !KNOWN_TOOL_TARGETS.has(r.tool));
+      if (unknown) return error(422, 'permissions.unknown_tool', `unknown tool ${unknown.tool}`, { tool: unknown.tool });
       state.appConfig = deepMerge(state.appConfig as never, body as Record<string, unknown>) as never;
       return json(state.appConfig);
     }
@@ -1085,6 +1182,27 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       state.updates.checked = { channel, at: now(), latest };
       state.updates.error = null;
       return json(updatesInfo());
+    }
+    if (path === '/privacy/dataflow' && method === 'GET') return json(dataflowReport(state, query.get('workspace')));
+    if (path === '/permissions' && method === 'GET') return json(permissionsReport(state, query.get('workspace')));
+    if (path === '/crash-reports' && method === 'GET') {
+      return json({ items: state.crashReports, enabled: state.appConfig.telemetry?.crash_reports === true, directory: '~/.orange/crash-reports' });
+    }
+    if (path === '/crash-reports' && method === 'DELETE') {
+      const removed = state.crashReports.length;
+      state.crashReports = [];
+      return json({ removed });
+    }
+    if ((m = path.match(/^\/crash-reports\/([^/]+)$/)) && method === 'GET') {
+      const r = state.crashReports.find((x) => x.id === decodeURIComponent(m![1]!));
+      return r ? json(r) : error(404, 'privacy.crash_report_not_found', 'There is no such crash report.');
+    }
+    if ((m = path.match(/^\/providers\/([^/]+)\/zero_data_retention$/)) && method === 'PUT') {
+      const p = state.providers.find((x) => x.id === decodeURIComponent(m![1]!));
+      if (!p) return error(404, 'models.provider_not_found', 'There is no such provider.', { provider: decodeURIComponent(m[1]!) });
+      p.zero_data_retention = Boolean((body as { zero_data_retention?: boolean }).zero_data_retention);
+      p.zdr = p.zero_data_retention || p.locality === 'this_machine' || p.locality === 'own_server';
+      return json(p);
     }
     if (path === '/models' && method === 'GET') return json({ items: state.models });
     if (path === '/models/routing' && method === 'GET') return json(state.routing);
@@ -1488,6 +1606,9 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (sub === '/config' && method === 'GET') return json(state.config);
     if (sub === '/config' && method === 'PATCH') {
+      const permissionRules = (body as { permissions?: { rules?: PermissionRule[] } })?.permissions?.rules ?? [];
+      const unknownTool = permissionRules.find((r) => !KNOWN_TOOL_TARGETS.has(r.tool));
+      if (unknownTool) return error(422, 'permissions.unknown_tool', `unknown tool ${unknownTool.tool}`, { tool: unknownTool.tool });
       const systems = (body as { venues?: { systems?: unknown } })?.venues?.systems;
       if (Array.isArray(systems)) {
         // like the server: new ids must be known; ids already in the basis stay accepted
@@ -1925,7 +2046,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 
     if (sub === '/jobs' && method === 'GET') {
       const kind = query.get('kind');
-      return json({ items: state.jobs.filter((j) => !kind || j.kind === kind) });
+      const via = query.get('via');
+      return json({ items: state.jobs.filter((j) => (!kind || j.kind === kind) && (!via || (j.delegation?.via ?? 'user') === via)) });
     }
     if (sub === '/jobs' && method === 'POST') {
       const b = body as { kind: Job['kind']; params: Record<string, unknown> };

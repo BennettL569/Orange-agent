@@ -98,6 +98,17 @@ async def test_explore_end_to_end_in_demo_mode(demo_server: Any) -> None:
     assert job["has_report"] is True
     assert job["rounds_completed"] == 2 and job["reason"] == "max_rounds"
     assert job["progress"]["points_added"] > 0
+    # job contract (plan D1′): the acceptance criteria hold for a correct run; started by the user
+    job = await demo_server.wait_job(ws, jid, lambda j: j.get("receipt") is not None)
+    assert [c["id"] for c in job["contract"]["acceptance_criteria"]] == [
+        "report_written",
+        "needs_input_asked",
+        "within_budget",
+    ]
+    assert job["receipt"]["passed"] is True, job["receipt"]
+    assert job["receipt"]["state"] == "completed" and job["receipt"]["status"] == "ok"
+    assert job["delegation"] == {"via": "user"} and job["created_by"]["kind"] == "user"
+    assert job["queued"] is False
 
     r = await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
     assert r.status_code == 200

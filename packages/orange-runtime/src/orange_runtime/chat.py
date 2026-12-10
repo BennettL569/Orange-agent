@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.prompts import language_instruction
 from orange_core.runtime_api import (
+    ApprovalReviewer,
     CallAttribution,
     ModelRef,
     ModelUnavailable,
@@ -262,13 +263,16 @@ def build_chat_agent(
     name: str = "orange_chat",
     meter: RequestMeter | None = None,
     limiters: ProviderLimiterRegistry | None = None,
+    approval_reviewer: ApprovalReviewer | None = None,
 ) -> Agent[None, str | DeferredToolRequests]:
     """The foreground orchestrator agent (see the module docstring).
 
     Raises :class:`ModelUnavailable` when neither ``model_ref`` nor a fallback can be set up.
     ``attribution`` is what tools receive in their ``ToolContext`` (default: role ``"chat"``).
     ``meter`` meters every model request (budget check before, ledger entry after); ``limiters`` are
-    the per-provider request limiters (default: the process-wide registry).
+    the per-provider request limiters (default: the process-wide registry). ``approval_reviewer``
+    (``approvals_reviewer = "auto_review"``) answers approval requests before the user is asked; when
+    it cannot decide, the call is deferred to the user (``orange_runtime.tools``).
     """
     cache = ModelCache(model_factory) if model_factory else _shared_cache
     model = _chat_model(model_ref, fallback_models, resolver, cache, meter=meter, limiters=limiters)
@@ -290,7 +294,10 @@ def build_chat_agent(
         output_type=[str, DeferredToolRequests],
         instructions=full_instructions,
         tools=[
-            tool_from_spec(spec, attribution, max_retries=tool_retries, honor_approval=True) for spec in tools
+            tool_from_spec(
+                spec, attribution, max_retries=tool_retries, honor_approval=True, reviewer=approval_reviewer
+            )
+            for spec in tools
         ],
         capabilities=capabilities,
         model_settings=settings or None,

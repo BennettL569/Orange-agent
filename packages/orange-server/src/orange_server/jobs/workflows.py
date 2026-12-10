@@ -48,6 +48,7 @@ from dbos import DBOS
 from dbos import error as dbos_error
 from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.jobs import Control, JobCancelled, JobKind, JobPaused, JobState
+from orange_core.privacy.crash import record_crash
 from orange_core.secrets import redact
 from pydantic import BaseModel, ValidationError
 
@@ -55,6 +56,7 @@ from orange_server.jobs.context import AnswerStatus, DbosJobContext
 from orange_server.jobs.errors import InvalidJobKind, InvalidJobParams
 from orange_server.jobs.host import SYSTEM_ACTOR, TERMINAL_STATES, JobHost, get_host
 from orange_server.jobs.orphans import OrphanRegistry
+from orange_server.jobs.receipts import record_receipt
 from orange_server.jobs.runtime_select import job_services
 
 __all__ = [
@@ -338,7 +340,7 @@ def _answer_status(ows: Any, question_id: str) -> AnswerStatus:
     return {"status": "open"}
 
 
-def _make_context(host: JobHost, ows: Any, job_id: str) -> DbosJobContext:
+def _make_context(host: JobHost, ows: Any, job_id: str, wf_id: str) -> DbosJobContext:
     def read_control() -> Control:
         return ows.jobs.control_of(job_id)
 
@@ -363,6 +365,8 @@ def _make_context(host: JobHost, ows: Any, job_id: str) -> DbosJobContext:
         read_answer=lambda qid: _answer_status(ows, qid),
         on_waiting=before_wait,
         on_resumed=after_wait,
+        release_slot=lambda: host.capacity.release(wf_id),
+        acquire_slot=lambda: host.capacity.acquire(wf_id, ows.id, job_id),
     )
 
 
@@ -507,6 +511,7 @@ def settle_orphan(host: JobHost, ows: Any, job_id: str, decision: str | None) ->
         registry.remove(ows.id, job_id)
     if decision == "abandon":
         _release_questions(ows, job_id)
+        record_receipt(host, ows, job_id)
 
 
 def _release_questions(ows: Any, job_id: str) -> None:
@@ -551,6 +556,16 @@ def _final_state(kind: str, result: Any) -> tuple[JobState, str | None, str | No
     return state, reason, error
 
 
+def _crash_report(host: JobHost, exc: BaseException, kind: str) -> None:
+    """``[telemetry] crash_reports`` (read now): a scrubbed local report with the job kind only
+    (:mod:`orange_core.privacy.crash`). A file outside the event log, so replays are unaffected."""
+    try:
+        enabled = bool(host.state.app_config.telemetry.crash_reports)
+        record_crash(exc, enabled=enabled, home=host.state.settings.home, kind="job", job_kind=kind)
+    except Exception:  # pragma: no cover - never fail the job's bookkeeping over a report
+        log.debug("crash report skipped", exc_info=False)
+
+
 def _dump_result(result: Any) -> dict[str, Any] | None:
     if isinstance(result, BaseModel):
         return result.model_dump(mode="json")
@@ -582,6 +597,9 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
                 "reason": REASON_ORPHAN_ABANDONED,
             }
         host.watch_workspace(ows.workspace)
+        # [jobs] max_running (orange_server.jobs.capacity): wait for a slot before the job shows running;
+        # nothing is recorded while it waits (not a step, so replays are unaffected)
+        await host.capacity.acquire(wf_id, ows.id, job_id)
         # A job that is already final still replays: a crash right after the engine recorded its
         # final state leaves later recorded steps (e.g. the last progress) to finish; the engine's
         # own state writes ignore final jobs, and so does the bookkeeping below.
@@ -601,7 +619,7 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
                 keep_awake = await asyncio.to_thread(host.keep_awake.start, wf_id)
             services = await asyncio.to_thread(job_services, host.state, ows)
             pipeline = _pipeline(kind)
-            result = await pipeline(_make_context(host, ows, job_id), services, params)
+            result = await pipeline(_make_context(host, ows, job_id, wf_id), services, params)
         except JobPaused:
             state, reason = JobState.PAUSED, "user"
         except JobCancelled:
@@ -620,6 +638,8 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             if host.shutting_down or isinstance(exc, dbos_error.DBOSException):
                 raise  # shutdown / DBOS internals: leave the workflow to DBOS (recovered later)
             log.exception("job %s (%s) failed", job_id, kind)
+            if not isinstance(exc, OrangeError):  # an unexpected failure: a local crash report (opt-in)
+                await asyncio.to_thread(_crash_report, host, exc, kind)
             state, error = JobState.FAILED, _public_error(exc)
             reason = exc.code if isinstance(exc, OrangeError) else REASON_INTERNAL
         else:
@@ -640,6 +660,8 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             return final
 
         final = await asyncio.to_thread(finish)
+        if final in TERMINAL_STATES:
+            await asyncio.to_thread(record_receipt, host, ows, job_id)
         return {
             "outcome": getattr(result, "outcome", None) or state.value,
             "state": final.value,
@@ -647,6 +669,7 @@ async def run_job(kind: str, ws_id: str, ws_path: str, job_id: str, params_json:
             "result": _dump_result(result),
         }
     finally:
+        host.capacity.release(wf_id)
         if keep_awake:
             try:
                 await asyncio.shield(asyncio.to_thread(host.keep_awake.stop, wf_id))

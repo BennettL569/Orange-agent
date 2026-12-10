@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Request
 from orange_core.config import patch_config
 from orange_core.errors import ValidationFailed
 
+from orange_server.approvals import check_permission_patch
 from orange_server.routes import ActorDep, WorkspaceDep
 
 router = APIRouter(tags=["config"])
@@ -124,6 +125,7 @@ def patch_project_config(
     with ow.workspace.transaction():
         old = ow.workspace.config
         new_config = patch_config(old, patch)
+        check_permission_patch(patch, new_config)  # 422 permissions.unknown_tool
         events = ow.workspace.save_config(new_config, actor=actor)
     changed: list[str] = []
     for event in events:

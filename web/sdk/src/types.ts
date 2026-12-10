@@ -588,6 +588,8 @@ export interface ResearchPoint {
   draft_job?: string | null;
   /** Only in the answer of the `select` action: whether the fine assessment starts (plan D11a). */
   fine_assessment?: FineAssessment | null;
+  /** Non-blocking assumptions Orange recorded for this point, each with its basis (plan §5.6). */
+  assumptions?: PointAssumption[];
 }
 
 /** What the server does after a select (`[venues] assess_on_select`). */
@@ -601,6 +603,22 @@ export interface FineAssessment {
    * up_to_date | already_running | unavailable.
    */
   reason: string | null;
+}
+
+/** Where an assumption comes from: a paper, an earlier answer, a project setting, a note of yours. */
+export type AssumptionBasisKind = 'paper' | 'prior_answer' | 'config' | 'user_note';
+
+export interface PointAssumption {
+  /** `A0001` */
+  id: string;
+  text: string;
+  category: string;
+  basis: { kind: AssumptionBasisKind; ref: string; quote?: string | null };
+  point_id?: string | null;
+  job_id?: string | null;
+  created_at?: Timestamp | null;
+  /** The role or `user` that recorded it. */
+  recorded_by?: string;
 }
 
 /**
@@ -966,6 +984,46 @@ export interface Job {
   rounds_completed?: number;
   created_at: Timestamp;
   updated_at?: Timestamp;
+  /** Acceptance criteria recorded when the job was created (plan D1′, job contracts). */
+  contract?: JobContract | null;
+  /** Verification receipt: the criteria checked against the workspace when the job ended. */
+  receipt?: JobReceipt | null;
+  /** Who created the job (`{kind: user|agent|system, id}`). */
+  created_by?: { kind: string; id: string } | null;
+  /** Delegation ledger: how the job was started. */
+  delegation?: JobDelegation | null;
+  /** The job waits for a free slot of `[jobs] max_running` (it stays `pending` meanwhile). */
+  queued?: boolean;
+}
+
+/** How a job was started: by you, by the chat agent, by automatic verification, by an answer, via the API. */
+export type JobVia = 'user' | 'chat' | 'auto_verify' | 'answer' | 'api';
+
+export interface JobDelegation {
+  via: JobVia;
+  /** The chat conversation that started it (`via = chat`). */
+  conversation_id?: string;
+  /** The answered question that started it (`via = answer`). */
+  question_id?: string;
+}
+
+export interface JobContract {
+  version: number;
+  /** Labels: `jobs.criterion.<id>`. */
+  acceptance_criteria: { id: string; description_key: string }[];
+}
+
+export type CriterionStatus = 'passed' | 'failed' | 'not_applicable' | 'error';
+
+export interface JobReceipt {
+  contract_version?: number;
+  /** The job's state when the receipt was made (`completed`, `failed` or `cancelled`). */
+  state: string;
+  criteria: { id: string; status: CriterionStatus; evidence?: Record<string, unknown> }[];
+  passed: boolean;
+  checked_at?: Timestamp;
+  /** `error`: the check itself failed (the job is not affected). */
+  status?: 'ok' | 'error';
 }
 
 export type StartJobRequest =
@@ -1318,6 +1376,10 @@ export interface ProjectConfig {
     doi_cross_check: boolean;
     query_expansion?: boolean;
   };
+  /** Project privacy modes (plan §5.18): only local models / only zero-data-retention providers. */
+  privacy?: { local_models_only: boolean; zdr_only: boolean; [key: string]: unknown };
+  /** The project's overrides of the chat agent's permissions (empty: the app's). */
+  permissions?: ProjectPermissionsSettings;
   [section: string]: unknown;
 }
 
@@ -1348,10 +1410,151 @@ export interface AppConfig {
   providers?: Record<string, Record<string, unknown>>;
   apis?: Record<string, Record<string, unknown>>;
   server?: { port: number };
+  /** `crash_reports`: record scrubbed crash reports on this computer (never sent anywhere). */
   telemetry?: { crash_reports: boolean };
   /** New Orange versions (plan §5.16): checking is off unless `auto_check`; Orange never installs by itself. */
   updates?: UpdateSettings;
+  /** What the chat agent may do without asking (plan D1′). */
+  permissions?: PermissionsSettings;
+  /** Background jobs: `max_running` jobs execute at the same time on this computer. */
+  jobs?: { max_running: number };
   [section: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Permissions of the chat agent (plan D1′) — GET /permissions; edits via PATCH /config and
+// PATCH /workspaces/{ws}/config (key `permissions`)
+// ---------------------------------------------------------------------------------------------
+
+export const PERMISSION_MODES = ['default', 'accept_edits', 'read_only', 'bypass'] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+export type PermissionAction = 'allow' | 'ask' | 'deny';
+export type ApprovalsReviewer = 'user' | 'auto_review';
+
+export interface PermissionRule {
+  /** A tool name (`update_point`), a group (`group:points`) or `*`. */
+  tool: string;
+  /** fnmatch pattern over what the call acts on (`P0007`, `P00*`, `new`, `explore`); `*` = anything. */
+  resource: string;
+  action: PermissionAction;
+}
+
+export interface PermissionsSettings {
+  project_may_relax: boolean;
+  mode: PermissionMode;
+  rules: PermissionRule[];
+  approvals_reviewer: ApprovalsReviewer;
+}
+
+export interface ProjectPermissionsSettings {
+  mode: PermissionMode | null;
+  rules: PermissionRule[];
+  approvals_reviewer: ApprovalsReviewer | null;
+}
+
+export interface PermissionToolRow {
+  name: string;
+  group: string;
+  /** `read` for tools without side effects. */
+  action: string;
+  side_effects: boolean;
+  requires_approval: boolean;
+  resource: string | null;
+  /** Decision under the effective mode and rules. */
+  decision: PermissionAction;
+  decisions: Record<PermissionMode, PermissionAction>;
+}
+
+export type IgnoredProjectSetting =
+  | { kind: 'mode'; value: PermissionMode }
+  | { kind: 'approvals_reviewer'; value: ApprovalsReviewer }
+  | { kind: 'rule'; rule: PermissionRule };
+
+export interface PermissionsReport {
+  project_may_relax: boolean;
+  ignored_project_settings: IgnoredProjectSetting[];
+  workspace: WorkspaceId | null;
+  app: PermissionsSettings;
+  project: ProjectPermissionsSettings | null;
+  effective: { mode: PermissionMode; approvals_reviewer: ApprovalsReviewer; rules: (PermissionRule & { level: 'app' | 'project' })[] };
+  /** Rule targets naming no tool or group: every tool with side effects is denied until fixed. */
+  problems: string[];
+  /** The `approval_reviewer` role has a model. */
+  reviewer_routed: boolean;
+  tools: PermissionToolRow[];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Privacy (plan §5.18) — GET /privacy/dataflow, GET/DELETE /crash-reports
+// ---------------------------------------------------------------------------------------------
+
+export type FlowGroup = 'models' | 'knowledge' | 'literature' | 'venues' | 'components' | 'connections' | 'compute' | 'updates' | 'telemetry';
+export type FlowStatus = 'active' | 'off' | 'refused' | 'local';
+export type FlowWhen = 'when_you_chat' | 'while_jobs_run' | 'knowledge' | 'during_verification' | 'on_request' | 'daily' | 'never';
+
+export interface DataFlowModel {
+  ref: string;
+  provider: string;
+  position: 'primary' | 'fallback' | 'panel';
+  hosts: string[];
+  locality: ProviderLocality;
+  configured: boolean;
+  enabled: boolean;
+  data_policy?: ProviderDataPolicy | null;
+  zero_data_retention: boolean;
+  zdr: boolean;
+  /** A project privacy mode refuses this model. */
+  refused_by?: 'local_only' | 'zdr_only' | null;
+}
+
+export interface DataFlowEntry {
+  /** Label: `privacy.feature.<feature>` (models: the role id). */
+  feature: string;
+  group: FlowGroup;
+  endpoints: string[];
+  /** Labels: `privacy.sends.<key>`. */
+  sends: string[];
+  when: FlowWhen;
+  status: FlowStatus;
+  /** Label: `privacy.reason.<reason>`. */
+  reason?: string | null;
+  contact_email?: boolean;
+  role?: string | null;
+  models: DataFlowModel[];
+  detail: Record<string, unknown>;
+}
+
+export interface DataFlowReport {
+  workspace: WorkspaceId | null;
+  scope: 'app' | 'project';
+  external_search: 'off' | 'keywords_only' | 'full';
+  local_models_only: boolean;
+  zdr_only: boolean;
+  telemetry: 'none';
+  crash_reports: boolean;
+  entries: DataFlowEntry[];
+}
+
+export interface CrashReport {
+  /** 12 hex characters. */
+  id: string;
+  created_at: Timestamp;
+  orange_version: string;
+  python_version: string;
+  os: string;
+  machine: string;
+  exception_type: string;
+  error_code?: string | null;
+  causes: string[];
+  where: { kind: 'server_request' | 'job' | 'cli' | 'other'; method?: string | null; route?: string | null; job_kind?: string | null; command?: string | null };
+  frames: { module: string; function: string; line: number }[];
+}
+
+export interface CrashReportList {
+  items: CrashReport[];
+  /** `[telemetry] crash_reports`. */
+  enabled: boolean;
+  directory: string;
 }
 
 /** Deep-merge patch of {@link AppConfig} (`PATCH /config`). */
@@ -1469,6 +1672,22 @@ export interface ProviderInfo {
   can_self_host?: boolean;
   /** Host of the user's own server ("your server <host>"), when `locality = own_server`. */
   server_host?: string | null;
+  /** Your statement "this provider account has a zero-data-retention agreement" (Orange cannot verify it). */
+  zero_data_retention?: boolean;
+  /** `[privacy] zdr_only` accepts this provider (local, or attested zero data retention). */
+  zdr?: boolean;
+  /** The vendor's data-retention / training statement, as recorded with its source. */
+  data_policy?: ProviderDataPolicy | null;
+}
+
+export interface ProviderDataPolicy {
+  /** `local_inference`: derived from running locally, not from a vendor page. */
+  basis: 'vendor_policy' | 'local_inference';
+  training_use: 'no' | 'yes' | 'opt_out' | 'unknown';
+  retention?: string | null;
+  source_url?: string | null;
+  checked_at?: string | null;
+  note?: string | null;
 }
 
 export interface ModelRouting {
@@ -2501,7 +2720,7 @@ export const KNOWN_EVENT_TYPES = [
   'point.aged',
   'point.score_reviewed',
   'point.literature_checked',
-  // questions
+  // questions, assumptions and approval reviews
   'question.created',
   'question.reasked',
   'question.answered',
@@ -2509,6 +2728,7 @@ export const KNOWN_EVENT_TYPES = [
   'question.released',
   'question.reminded',
   'assumption.recorded',
+  'approval.reviewed',
   // budget
   'budget.charged',
   'budget.limit_set',
@@ -2526,6 +2746,7 @@ export const KNOWN_EVENT_TYPES = [
   'job.progress',
   'job.control_requested',
   'job.workflow_attached',
+  'job.receipt_recorded',
   'memory.finding_added',
   'report.generated',
   // venues

@@ -21,6 +21,7 @@ recorded run can be replayed step by step.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -107,6 +108,7 @@ from orange_core.runtime_api import (
     ModelUnavailable,
     NeedsInput,
     RuntimeFailure,
+    SourcedAssumption,
 )
 from orange_core.shared_types import Dimension, EvidenceType, VerdictLevel, WorkRef
 
@@ -1423,10 +1425,122 @@ def _user_venue(s: ExploreServices, venue: str | None) -> str | None:
 
 
 def _point_answers(s: ExploreServices, pid: str) -> str:
+    """The user's answers about the point, with their inbox ids (an assumption may name one as its
+    basis: ``prior_answer`` ``Q0003``)."""
     from orange_core.questions import QuestionStatus
 
     answered = s.questions.list(QuestionStatus.ANSWERED, point_id=pid)
-    return "\n".join(f"Q: {q.text}\nA: {q.answer}" for q in answered) or "none"
+    return "\n".join(f"{q.id} Q: {q.text}\nA: {q.answer}" for q in answered) or "none"
+
+
+#: Project settings an explorer may name as the basis of a default-parameter assumption.
+_ASSUMPTION_SETTINGS = ("mve.wall_clock_hours", "mve.gpu_hours", "points.verify_depth", "venues.systems")
+
+
+def _assumption_settings(s: ExploreServices) -> str:
+    """``key = value`` lines of :data:`_ASSUMPTION_SETTINGS` (the ``config`` bases an explorer can name)."""
+    cfg = s.workspace.config
+    lines = []
+    for key in _ASSUMPTION_SETTINGS:
+        section, name = key.split(".", 1)
+        value = getattr(getattr(cfg, section), name)
+        lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
+    return "\n".join(lines)
+
+
+def config_key_exists(dotted: str) -> bool:
+    """``dotted`` names a setting of ``orange.toml`` (``mve.wall_clock_hours``): every segment is a
+    field of the section before it. Unknown or partial keys are ``False`` (a ``config`` basis fails closed)."""
+    from pydantic import BaseModel
+
+    from orange_core.config import ProjectConfig
+
+    model: Any = ProjectConfig
+    parts = [p for p in dotted.strip().split(".") if p]
+    if not parts:
+        return False
+    for i, part in enumerate(parts):
+        fields = getattr(model, "model_fields", None)
+        if not isinstance(fields, dict) or part not in fields:
+            return False
+        annotation = fields[part].annotation
+        if i == len(parts) - 1:
+            return not (isinstance(annotation, type) and issubclass(annotation, BaseModel))
+        model = annotation
+    return False
+
+
+def _basis_checked(
+    s: ExploreServices, kind: str, ref: str, *, papers: Sequence[str]
+) -> tuple[bool, str]:
+    """Fail-closed basis check of an agent's assumption against what its call was given: ``paper`` →
+    one of ``papers`` (the researcher's papers, the works found for the point); ``config`` → an existing
+    ``orange.toml`` key; ``user_note`` → a source of the project briefing; ``prior_answer`` → checked by
+    :meth:`QuestionService.record_assumption` (an answered question of this inbox). Returns
+    ``(accepted, reason)``."""
+    from orange_core.briefing import project_briefing
+
+    ref = ref.strip()
+    if kind == "paper":
+        wanted = ref.lower().removeprefix("doi:").removeprefix("arxiv:").strip()
+        given = {p.lower().removeprefix("doi:").removeprefix("arxiv:").strip() for p in papers if p}
+        return (wanted in given, "paper_not_given")
+    if kind == "config":
+        return (config_key_exists(ref), "unknown_config_key")
+    if kind == "user_note":
+        sources = set(project_briefing(s.workspace).sources)
+        return (ref.split("#", 1)[0].strip() in sources, "unknown_note")
+    if kind == "prior_answer":
+        return (True, "")
+    return (False, "unknown_basis_kind")
+
+
+def _record_card_assumptions(
+    s: ExploreServices,
+    pid: str,
+    assumptions: list[dict[str, Any]],
+    papers: list[str],
+    job_id: str | None,
+    idem: str,
+) -> dict[str, Any]:
+    """Each proposed assumption goes through :meth:`QuestionService.assume_or_ask` (idempotent per
+    index). A basis that fails :func:`_basis_checked` is dropped first, so the assumption becomes its
+    question (blocking or not by the code rule, plan §5.6). Returns the recorded assumption ids, the
+    questions asked and whether any of them blocks."""
+    from orange_core.questions import Question
+
+    recorded: list[str] = []
+    asked: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    for i, raw in enumerate(assumptions):
+        a = SourcedAssumption.model_validate(raw)
+        ok, reason = _basis_checked(s, a.basis_kind, a.basis_ref, papers=papers)
+        basis = {"kind": a.basis_kind, "ref": a.basis_ref, "quote": a.quote} if ok else None
+        if not ok:
+            refused.append({"index": i, "reason": reason})
+        result = s.questions.assume_or_ask(
+            a.text,
+            a.category,
+            basis,
+            question=a.question,
+            why=a.text,
+            options=a.options,
+            point_id=pid,
+            job_id=job_id,
+            stage="verify.complete_card",
+            by="explorer",
+            idem=f"{idem}:{i}",
+        )
+        if isinstance(result, Question):
+            asked.append({"question_id": result.id, "blocking": result.blocking})
+        else:
+            recorded.append(result.id)
+    return {
+        "assumptions": recorded,
+        "questions": asked,
+        "refused": refused,
+        "blocking": any(q["blocking"] for q in asked),
+    }
 
 
 def _ask_point_question(
@@ -2241,6 +2355,7 @@ async def _complete_card_call(
     s = run.s
     answers = await run.step(f"{tag}:answers", _point_answers, s, pid)
     direction = await run.step(f"{tag}:direction", lambda: s.direction.read_text() or "none")
+    settings = await run.step(f"{tag}:settings", _assumption_settings, s)
     user = snap.get("user_inputs") or {}
     return await run.llm(
         f"{tag}:complete",
@@ -2254,6 +2369,7 @@ async def _complete_card_call(
                 "card": card_text(snap),
                 "papers": papers or ", ".join(user.get("papers") or []) or "none",
                 "answers": answers,
+                "settings": settings,
             },
             CompletedCard,
             "draft" if run.kind == "draft" else "complete_card",
@@ -2287,8 +2403,54 @@ async def _complete_card(run: _Run, pid: str, snap: dict[str, Any], tag: str, pa
             [_finding("needs_input", point_id=pid, pid=pid, question=q["question_id"])],
         )
         return "needs_input"
+    proposed = list(res["output"].get("assumptions") or [])
+    if proposed:
+        rec = await run.step(
+            f"{tag}:assume",
+            _record_card_assumptions,
+            s,
+            pid,
+            proposed,
+            paper_bases(snap),
+            run.job_id if run.has_job else None,
+            run.idem(tag, "assume"),
+        )
+        run.acc.question_ids.extend(q["question_id"] for q in rec["questions"])
+        findings = [
+            _finding("assumption", point_id=pid, pid=pid, assumption=aid) for aid in rec["assumptions"]
+        ]
+        findings += [
+            _finding("needs_input", point_id=pid, pid=pid, question=q["question_id"])
+            for q in rec["questions"]
+            if q["blocking"]
+        ]
+        if findings:
+            await run.findings(f"{tag}:assume:findings", run.round or None, findings)
+        if rec["blocking"]:
+            return "needs_input"  # a refused assumption became a blocking question: the card waits
     await run.step(f"{tag}:fill", _fill_card, s, pid, res["output"], run.idem(tag, "fill"))
     return "ok"
+
+
+def _closest_ids(snap: dict[str, Any]) -> list[str]:
+    """Keys of the works already found for the point (``doi:…``, ``arxiv:…``, ``openalex:…``)."""
+    keys = (w.get("key") for w in snap.get("closest") or [] if isinstance(w, dict))
+    return [k.strip() for k in keys if isinstance(k, str) and k.strip()]
+
+
+def paper_bases(snap: dict[str, Any]) -> list[str]:
+    """The only ``paper`` bases an assumption of the card completion may name: what the researcher listed
+    (identifiers or titles as typed), the keys of the works Orange resolved them to (the papers block of
+    :func:`_point_references`: ``doi:…``, ``arxiv:…``, ``pmid:…``) and the works already found for the
+    point."""
+    user = snap.get("user_inputs") or {}
+    given = [p for p in user.get("papers") or [] if isinstance(p, str)]
+    resolved = [
+        str(r["work"]["key"])
+        for r in user.get("references") or []
+        if isinstance(r, dict) and isinstance(r.get("work"), dict) and r["work"].get("key")
+    ]
+    return list(dict.fromkeys([*given, *resolved, *_closest_ids(snap)]))
 
 
 def point_budget_exhausted(exc: BaseException, pid: str) -> bool:

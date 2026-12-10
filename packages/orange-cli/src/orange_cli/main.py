@@ -33,7 +33,9 @@ from orange_cli.commands import (
     compute,
     maintenance,
     papers,
+    permissions,
     point_drafts,
+    privacy,
     project,
     references,
     research,
@@ -246,6 +248,8 @@ app.add_typer(settings.api_app, name="api")
 app.add_typer(settings.kb_app, name="kb")
 app.add_typer(settings.skill_app, name="skill")
 app.add_typer(settings.budget_app, name="budget")
+app.add_typer(privacy.privacy_app, name="privacy")
+app.add_typer(permissions.permissions_app, name="permissions")
 # --- compute & runs ----------------------------------------------------------------------------
 app.add_typer(compute.compute_app, name="compute")
 app.add_typer(components.component_app, name="component")

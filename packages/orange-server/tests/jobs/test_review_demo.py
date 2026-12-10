@@ -48,6 +48,9 @@ async def test_review_job_over_http(demo_server: Any, tmp_path: Path) -> None:
     final = await demo_server.wait_state(ws, job["id"], "completed", "failed", "paused", "cancelled", limit_s=120)
     assert final["state"] == "completed", final
     assert final["progress"]["phase"] == "done" and final["has_report"] is True
+    done = await demo_server.wait_job(ws, job["id"], lambda j: j.get("receipt") is not None)
+    assert done["receipt"]["passed"] is True, done["receipt"]
+    assert done["receipt"]["criteria"][0]["id"] == "review_round_recorded"
 
     listed = (await client.get(f"/api/workspaces/{ws}/papers/{pid}/reviews")).json()
     assert [r["round"] for r in listed["items"]] == [2, 1]

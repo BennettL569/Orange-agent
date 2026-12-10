@@ -83,14 +83,57 @@ from orange_core.paths import HomePaths, ensure_private_dir, orange_home
 from orange_core.secrets import redact
 
 __all__ = [
+    "DEFAULT_HF_ENDPOINT",
+    "DEFAULT_MODELSCOPE_ENDPOINT",
+    "DEFAULT_PYPI_INDEX",
+    "DEFAULT_PYTHON_DOWNLOADS",
+    "DOCKER_HUB",
     "LOG_TAIL_LINES",
     "STEP_TIMEOUTS",
     "ComponentManager",
+    "component_download_sources",
     "default_manager",
     "set_default_manager",
 ]
 
 log = logging.getLogger(__name__)
+
+#: Where an install downloads from when no mirror is set (``[mirrors]``, ``orange_core.mirrors``).
+DEFAULT_PYPI_INDEX = "https://pypi.org/simple"
+DEFAULT_PYTHON_DOWNLOADS = "https://github.com/astral-sh/python-build-standalone"
+DEFAULT_HF_ENDPOINT = "https://huggingface.co"
+DEFAULT_MODELSCOPE_ENDPOINT = "https://modelscope.cn"
+#: Registry of an image reference without a registry host (``grobid/grobid:…`` → Docker Hub).
+DOCKER_HUB = "docker.io"
+
+
+def component_download_sources(spec: ComponentSpec, mirrors: EffectiveMirrors) -> dict[str, str]:
+    """Where installing ``spec`` downloads from with these mirrors: ``image`` (a Docker component's
+    full reference, registry included), else ``python`` / ``packages`` (uv's Python builds and package
+    index) and ``models`` (Hugging Face and / or ModelScope, ``" | "``-separated when either may be
+    used). Shown by ``GET /components/{id}`` and the data-flow report (plan §5.18)."""
+    if spec.kind == "docker":
+        assert spec.docker is not None
+        image = docker_reference(spec.docker)
+        first = image.split("/", 1)[0]
+        has_registry = "/" in image and ("." in first or ":" in first or first == "localhost")
+        return {"image": image if has_registry else f"{DOCKER_HUB}/{image}"}
+    hf = mirrors.hf_endpoint or DEFAULT_HF_ENDPOINT
+    ms = mirrors.modelscope_endpoint or DEFAULT_MODELSCOPE_ENDPOINT
+    source = mirrors.model_source or "auto"
+    out = {
+        "python": mirrors.python_downloads or DEFAULT_PYTHON_DOWNLOADS,
+        "packages": mirrors.pypi_index or DEFAULT_PYPI_INDEX,
+    }
+    if spec.model_download is not None:
+        if source == "modelscope":
+            out["models"] = ms
+        elif source == "huggingface":
+            out["models"] = hf
+        else:
+            out["models"] = f"{hf} | {ms}"
+    return out
+
 
 LOG_TAIL_LINES = 40
 #: Seconds per install step (downloads of several GB over a slow line take hours).
@@ -456,27 +499,7 @@ class ComponentManager:
             mirrors = self.mirrors()
         except Exception:  # pragma: no cover - defensive: the view must not fail
             mirrors = EffectiveMirrors()
-        if spec.kind == "docker":
-            assert spec.docker is not None
-            image = docker_reference(spec.docker)
-            first = image.split("/", 1)[0]
-            has_registry = "/" in image and ("." in first or ":" in first or first == "localhost")
-            return {"image": image if has_registry else f"docker.io/{image}"}
-        hf = mirrors.hf_endpoint or "https://huggingface.co"
-        ms = mirrors.modelscope_endpoint or "https://modelscope.cn"
-        source = mirrors.model_source or "auto"
-        out = {
-            "python": mirrors.python_downloads or "https://github.com/astral-sh/python-build-standalone",
-            "packages": mirrors.pypi_index or "https://pypi.org/simple",
-        }
-        if spec.model_download is not None:
-            if source == "modelscope":
-                out["models"] = ms
-            elif source == "huggingface":
-                out["models"] = hf
-            else:
-                out["models"] = f"{hf} | {ms}"
-        return out
+        return component_download_sources(spec, mirrors)
 
     @staticmethod
     def _log_tail(path: Path, lines: int = LOG_TAIL_LINES) -> list[str]:

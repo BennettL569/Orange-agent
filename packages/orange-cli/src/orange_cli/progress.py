@@ -73,6 +73,12 @@ class JobView:
     """Stable code of a failure / pause (e.g. ``models.role_unset``), localized when known."""
     params: dict[str, Any] = field(default_factory=dict)
     """The job's parameters (``point_ids`` of a verify job)."""
+    delegation: dict[str, Any] = field(default_factory=dict)
+    """Who delegated the job (``{via, conversation_id?, question_id?, parent_job_id?}``)."""
+    receipt: dict[str, Any] | None = None
+    """The verification receipt once the job ended (``{criteria, passed, status}``)."""
+    queued: bool = False
+    """Waiting for a free slot of ``[jobs] max_running``."""
 
     @classmethod
     def from_job(cls, job: Mapping[str, Any], currency: str | None = None) -> JobView:
@@ -87,6 +93,9 @@ class JobView:
             or (progress.get("currency") if isinstance(progress.get("currency"), str) else None),
             reason=job.get("reason") if isinstance(job.get("reason"), str) else None,
             params=dict(job["params"]) if isinstance(job.get("params"), dict) else {},
+            delegation=dict(job["delegation"]) if isinstance(job.get("delegation"), dict) else {},
+            receipt=dict(job["receipt"]) if isinstance(job.get("receipt"), dict) else None,
+            queued=job.get("queued") is True,
         )
 
     @property
@@ -221,7 +230,13 @@ def render_job_panel(view: JobView) -> RenderableType:
     grid = Table.grid(padding=(0, 2))
     grid.add_column(style="bold", no_wrap=True)
     grid.add_column()
-    grid.add_row(msg("cli.explore.state"), styled_job_state(view.state))
+    state_cell = styled_job_state(view.state)
+    if view.queued and not view.terminal:
+        state_cell = Text.assemble(state_cell, ("  " + msg("jobs.queued_short"), "yellow"))
+    grid.add_row(msg("cli.explore.state"), state_cell)
+    started = started_by_text(view.delegation)
+    if started:
+        grid.add_row(msg("cli.explore.started_by"), cell(started))
     rnd = p.get("round")
     if rnd is not None and _rounds_shown(view):
         grid.add_row(msg("cli.explore.round"), f"{s_int(rnd)}/{s_int(p.get('max_rounds'))}")
@@ -276,6 +291,10 @@ def render_job_panel(view: JobView) -> RenderableType:
         if questions:
             q_text.append("  " + msg("cli.explore.answer_hint"), style="dim")
         grid.add_row(msg("cli.explore.open_questions"), q_text)
+    if view.receipt is not None:
+        grid.add_row(msg("jobs.receipt.title"), receipt_text(view.receipt))
+    elif view.terminal:
+        grid.add_row(msg("jobs.receipt.title"), Text(msg("jobs.receipt.missing"), style="dim"))
     parts: list[RenderableType] = [grid]
     problem = reason_text(view)
     style = "red" if view.state == "failed" else "yellow"
@@ -285,6 +304,31 @@ def render_job_panel(view: JobView) -> RenderableType:
         parts.append(Text(view.error, style="dim" if problem else style))
     title = msg("cli.explore.panel_title", kind=label(f"cli.job.kind.{view.kind}", view.kind), id=view.id)
     return Panel(Group(*parts), title=cell(title), title_align="left", expand=False)
+
+
+def started_by_text(delegation: Mapping[str, Any]) -> str:
+    """``started by you`` / ``by the chat agent`` / … (delegation ledger); empty for older jobs."""
+    via = delegation.get("via")
+    if not isinstance(via, str) or not via:
+        return ""
+    return label(f"jobs.via.{via}", via, question=str(delegation.get("question_id") or "?"))
+
+
+def receipt_text(receipt: Mapping[str, Any]) -> Text:
+    """The receipt's verdict, with one line per unmet criterion (``jobs.criterion.<id>``)."""
+    if receipt.get("status") == "error":
+        return Text(msg("jobs.receipt.error"), style="yellow")
+    if receipt.get("passed"):
+        return Text(msg("jobs.receipt.passed"), style="green")
+    out = Text(msg("jobs.receipt.failed"), style="red")
+    for c in receipt.get("criteria") or []:
+        if not isinstance(c, Mapping):
+            continue
+        status = str(c.get("status") or "")
+        if status in ("failed", "error"):
+            out.append("\n• " + label(f"jobs.criterion.{c.get('id')}", str(c.get("id"))))
+            out.append(" — " + label(f"jobs.receipt.status.{status}", status), style="dim")
+    return out
 
 
 def reason_text(view: JobView) -> str:
@@ -307,6 +351,8 @@ def render_job_line(view: JobView) -> str:
     """One-line progress for non-terminal output (logs, pipes)."""
     p = view.progress
     pieces = [view.id, job_state_label(view.state)]
+    if view.queued and not view.terminal:
+        pieces.append(msg("jobs.queued_short"))
     if p.get("round") is not None and _rounds_shown(view):
         pieces.append(
             msg("cli.explore.round_short", round=s_int(p.get("round")), max=s_int(p.get("max_rounds")))

@@ -11,8 +11,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from orange_core.runtime_api import SourcedAssumption
+
 __all__ = [
     "MAX_CARDS_PER_EXPLORER",
+    "MAX_CARD_ASSUMPTIONS",
     "MAX_EXTRACTED_POINTS",
     "ChecklistItemOut",
     "ClosestWorkOut",
@@ -169,6 +172,9 @@ class ExplorerCards(_Out):
 #: Upper bound of the ideas one import extracts (``POST …/points:import`` ``max_points`` is at most this).
 MAX_EXTRACTED_POINTS = 30
 
+#: At most this many sourced assumptions travel with one completed card.
+MAX_CARD_ASSUMPTIONS = 5
+
 
 class ExtractedPoint(_Out):
     """One research idea found in notes or a PDF (``explorer.extract_points``)."""
@@ -218,6 +224,9 @@ class CompletedCard(_Out):
     datasets: list[str] = Field(default_factory=list, max_length=5)
     validation_idea: str = Field(default="", max_length=600)
     search_queries: list[str] = Field(default_factory=list, max_length=4)
+    assumptions: list[SourcedAssumption] = Field(default_factory=list, max_length=MAX_CARD_ASSUMPTIONS)
+    """Gaps the explorer filled itself, each with its basis (plan §5.6); checked and recorded by code —
+    a refused one becomes a question (``orange_core.explore.pipelines._record_card_assumptions``)."""
 
     @field_validator("datasets")
     @classmethod
@@ -228,6 +237,11 @@ class CompletedCard(_Out):
     @classmethod
     def _q(cls, v: list[str]) -> list[str]:
         return _short_list(v, 120)
+
+    @field_validator("assumptions", mode="before")
+    @classmethod
+    def _a(cls, v: object) -> object:
+        return v[:MAX_CARD_ASSUMPTIONS] if isinstance(v, list) else v
 
 
 # --------------------------------------------------------------------------------------------

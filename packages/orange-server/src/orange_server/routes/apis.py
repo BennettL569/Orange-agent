@@ -20,6 +20,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body
 from orange_core.config import ApiConfig, AppConfig
 from orange_core.errors import NotFoundError, ValidationFailed
+from orange_core.literature.api_presets import KNOWN_APIS
 from orange_core.literature.errors import (
     SourceAuthFailed,
     SourceBlocked,
@@ -39,91 +40,9 @@ router = APIRouter(tags=["apis"])
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _MAILTO_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-#: Built-in knowledge about the APIs Orange talks to (labels, endpoints, what they need). ``role``:
-#: ``source`` — a literature search source (``[literature] sources``); ``helper`` — answers questions
-#: about identifiers only. ``opt_in``: off until an ``[apis.<id>]`` entry enables it. ``terms``: a
-#: licence note the settings page shows (``literature.api_status.<kind>_terms``).
-KNOWN_APIS: dict[str, dict[str, Any]] = {
-    "openalex": {
-        "label": "OpenAlex",
-        "base_url": "https://api.openalex.org",
-        "key": "optional",
-        "mailto": "recommended",
-        "role": "source",
-    },
-    "crossref": {
-        "label": "Crossref",
-        "base_url": "https://api.crossref.org",
-        "key": None,
-        "mailto": "recommended",
-        "role": "source",
-    },
-    "arxiv": {
-        "label": "arXiv",
-        "base_url": "https://export.arxiv.org/api",
-        "key": None,
-        "mailto": None,
-        "role": "source",
-    },
-    "dblp": {
-        "label": "dblp",
-        "base_url": "https://sparql.dblp.org",
-        "key": None,
-        "mailto": None,
-        "role": "source",
-    },
-    "openreview": {
-        "label": "OpenReview",
-        "base_url": "https://api2.openreview.net",
-        "key": None,
-        "mailto": None,
-        "role": "source",
-    },
-    "europepmc": {
-        "label": "Europe PMC (PubMed)",
-        "base_url": "https://www.ebi.ac.uk/europepmc/webservices/rest",
-        "key": None,
-        "mailto": None,
-        "role": "source",
-    },
-    "semantic_scholar": {
-        "label": "Semantic Scholar",
-        "base_url": "https://api.semanticscholar.org/graph/v1",
-        "key": "optional",
-        "mailto": None,
-        "role": "source",
-        "opt_in": True,
-        "terms": "non_commercial",
-    },
-    "doi": {
-        "label": "doi.org (DOI registration agencies)",
-        "base_url": "https://doi.org",
-        "key": None,
-        "mailto": None,
-        "role": "helper",
-    },
-    "datacite": {
-        "label": "DataCite",
-        "base_url": "https://api.datacite.org",
-        "key": None,
-        "mailto": None,
-        "role": "helper",
-    },
-    "opencitations": {
-        "label": "OpenCitations",
-        "base_url": "https://api.opencitations.net",
-        "key": "optional",
-        "mailto": None,
-        "role": "helper",
-    },
-    "unpaywall": {
-        "label": "Unpaywall",
-        "base_url": "https://api.unpaywall.org/v2",
-        "key": None,
-        "mailto": "required",
-        "role": "helper",
-    },
-}
+# KNOWN_APIS (labels, endpoints, what each API needs) lives in orange_core.literature.api_presets:
+# the data-flow report lists their hosts too.
+
 #: Documented daily request limits (``None``: none published, or not counted in requests).
 DAILY_LIMITS: dict[str, int] = {"unpaywall": 100_000}
 #: The identifier each test request looks up (public, well known).

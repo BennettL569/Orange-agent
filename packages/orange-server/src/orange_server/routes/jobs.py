@@ -2,7 +2,7 @@
 
 | Method & path | Purpose |
 |---|---|
-| GET ``/workspaces/{ws}/jobs?kind=&state=`` | ``{items: [Job]}`` (newest first) |
+| GET ``/workspaces/{ws}/jobs?kind=&state=&via=`` | ``{items: [Job]}`` (newest first; ``via``: who delegated the job) |
 | POST ``/workspaces/{ws}/jobs`` | ``{kind: explore|verify|scan|analyze, params}`` -> 202 Job |
 | GET ``/workspaces/{ws}/jobs/{jid}`` | Job |
 | POST ``/workspaces/{ws}/jobs/{jid}/{pause|resume|cancel}`` | Job |
@@ -31,6 +31,11 @@ routing error (422) - both before a job exists.
 Job JSON is ``JobView.api_dict()`` (web ``Job``: ``progress: null`` while empty, ``has_report``;
 ``progress.phase`` is a stable key - ``explore.phase.<phase>`` - and ``progress.agents[]`` are
 ``{role, activity, activity_key, args}`` - ``explore.activity.<activity_key>`` rendered with ``args``).
+Job contracts (plan D1′, DeerFlow ``batch_task``): ``contract`` (the kind's acceptance criteria,
+recorded at creation), ``receipt`` (the criteria checked once the job ended completed / cancelled),
+``created_by`` (``{kind, id}`` of the actor) and ``delegation`` (``{via: user|chat|auto_verify|answer|
+api, conversation_id?, question_id?, parent_job_id?}``); ``queued`` is true while the job waits for a
+free slot of the machine-wide ``[jobs] max_running`` (``orange_server.jobs.capacity``).
 A second exploration while one is active - orphaned included - is refused with 409
 ``job.already_running`` (``details.job_id``). Orphaned jobs are not finished: ``resume`` or ``cancel``
 them.
@@ -226,14 +231,25 @@ class NothingToRescore(ValidationFailed):
 
 
 def job_json(job: Any) -> dict[str, Any]:
-    """Web ``Job`` shape of a ``JobView`` (or a plain ``JobInfo``)."""
+    """Web ``Job`` shape of a ``JobView`` (or a plain ``JobInfo``), with ``queued`` from the job host."""
     api_dict = getattr(job, "api_dict", None)
     if callable(api_dict):
-        return api_dict()
-    data = job.model_dump(mode="json")
-    data["progress"] = data.get("progress") or None
-    data.setdefault("has_report", False)
+        data = api_dict()
+    else:
+        data = job.model_dump(mode="json")
+        data["progress"] = data.get("progress") or None
+        data.setdefault("has_report", False)
+    data["queued"] = _queued(data.get("workspace_id"), data.get("id"))
     return data
+
+
+def _queued(workspace_id: Any, job_id: Any) -> bool:
+    from orange_server.jobs.host import get_host
+
+    host = get_host()
+    if host is None or not workspace_id or not job_id:
+        return False
+    return host.capacity.is_queued(str(workspace_id), str(job_id))
 
 
 def _jobs(ow: Any) -> Any:
@@ -272,11 +288,15 @@ async def list_jobs(
     ow: WorkspaceDep,
     kind: Annotated[str | None, Query()] = None,
     state: Annotated[str | None, Query()] = None,
+    via: Annotated[
+        Literal["user", "chat", "auto_verify", "answer", "api"] | None,
+        Query(description="Who delegated the job (delegation ledger)"),
+    ] = None,
 ) -> dict[str, Any]:
-    """Jobs of the workspace, newest first (optional ``kind`` / ``state`` filters)."""
+    """Jobs of the workspace, newest first (optional ``kind`` / ``state`` / ``via`` filters)."""
     service = _jobs(ow)
     await _reconcile_once(ow)
-    jobs = await run_in_threadpool(service.list, kind, state)
+    jobs = await run_in_threadpool(lambda: service.list(kind, state, via=via))
     return items([job_json(j) for j in jobs])
 
 

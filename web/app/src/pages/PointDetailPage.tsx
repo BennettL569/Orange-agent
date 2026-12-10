@@ -111,6 +111,7 @@ export function PointDetailPage() {
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">
           <ValidationPlan point={p} />
+          <Assumptions point={p} />
           <Runs ws={ws} pointId={p.id} />
           <PointPapers ws={ws} point={p} />
           <WritingPack ws={ws} point={p} />
@@ -748,6 +749,40 @@ function ValidationPlan({ point: p }: { point: ResearchPoint }) {
           ))}
         {rows.every(([, val]) => !val) && <p className="muted">{t('web.point.validation.none')}</p>}
       </dl>
+    </Section>
+  );
+}
+
+/**
+ * Non-blocking assumptions Orange recorded for this point instead of asking (plan §5.6): each with the
+ * basis it rests on (a paper, an earlier answer, a project setting or a note of yours). The work went
+ * on; you can disagree in the inbox or edit the card.
+ */
+function Assumptions({ point: p }: { point: ResearchPoint }) {
+  const { t, label, roleLabel } = useT();
+  const items = p.assumptions ?? [];
+  if (items.length === 0) return null;
+  return (
+    <Section title={t('web.point.section.assumptions')}>
+      <p className="muted mb-2 text-xs">{t('web.point.assumptions.intro')}</p>
+      <ul className="grid gap-3 text-sm" data-testid="point-assumptions">
+        {items.map((a) => (
+          <li key={a.id}>
+            <p className="leading-relaxed">
+              <span className="muted mr-1 font-mono text-xs">{a.id}</span>
+              {a.text}
+            </p>
+            <p className="muted mt-0.5 text-xs">
+              {t('web.point.assumptions.basis', {
+                kind: label(`questions.basis.${a.basis.kind}`),
+                ref: a.basis.ref,
+                by: a.recorded_by && a.recorded_by !== 'user' ? roleLabel(a.recorded_by) : t('web.point.assumptions.you'),
+              })}
+            </p>
+            {a.basis.quote && <blockquote className="muted mt-1 border-l-2 border-stone-300 pl-2 text-xs italic dark:border-stone-700">{a.basis.quote}</blockquote>}
+          </li>
+        ))}
+      </ul>
     </Section>
   );
 }

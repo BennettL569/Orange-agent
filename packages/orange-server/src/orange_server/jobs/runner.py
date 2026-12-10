@@ -16,8 +16,8 @@ Lifecycle (:func:`jobs_lifespan`, entered by ``create_app``'s lifespan when jobs
    keep-awake helpers, ``DBOS.destroy()``.
 
 Jobs and workflow runs: a job (``J0003``, ``JobService``) has one or more DBOS workflow runs with ids
-``<workspace_id>:<job_id>:<n>``. A pause while running is cooperative (``ctx.checkpoint()`` raises
-``JobPaused``); a pause/cancel while the job waits for an answer - or, orphaned, for the user's
+``<workspace_id>:<job_id>:<n>``. A pause during execution is cooperative (``ctx.checkpoint()`` raises
+``JobPaused``); a pause/cancel while the job waits for a slot, an answer or, orphaned, for the user's
 decision - stops the run at once. ``resume`` starts run ``n+1``, which continues from the persisted
 workspace state (the pipelines are written to pick up where the event log says they are); resuming
 an orphaned job whose execution still waits for the decision lets that execution continue instead.
@@ -29,7 +29,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -59,6 +59,7 @@ from orange_server.jobs.host import (
     workflow_prefix,
 )
 from orange_server.jobs.orphans import OrphanEntry, OrphanRegistry
+from orange_server.jobs.receipts import record_receipt
 from orange_server.jobs.workflows import (
     WORKFLOW_NAMES,
     WORKFLOWS,
@@ -305,7 +306,13 @@ async def _launch_run(host: JobHost, ows: Any, job: JobInfo, run: int) -> str:
 
 
 async def start_job(
-    state: Any, ows: Any, kind: str, params: dict[str, Any] | None = None, *, actor: Actor | None = None
+    state: Any,
+    ows: Any,
+    kind: str,
+    params: dict[str, Any] | None = None,
+    *,
+    actor: Actor | None = None,
+    delegation: Mapping[str, Any] | None = None,
 ) -> JobInfo:
     """Create job ``kind`` in ``ows`` and start its durable workflow.
 
@@ -318,7 +325,11 @@ async def start_job(
     continue when resumed), ``jobs.unavailable`` (503) when DBOS is not running. Task-level models
     (``params.models``) that the routing refuses - a remote model in a local-only project, a judge
     panel that is too small or single-family, a reviewer of the writer's family - are refused with
-    that routing error (422) before a job exists."""
+    that routing error (422) before a job exists.
+
+    ``delegation`` is the delegation-ledger entry recorded with the job (``{via: user|chat|
+    auto_verify|answer|api, conversation_id?, question_id?, parent_job_id?}``; default ``via`` from
+    the actor, :func:`orange_core.explore.jobs.delegation_entry`)."""
     host = require_host()
     job_kind = job_kind_enum(kind)
     clean = normalize_params(kind, params)
@@ -337,7 +348,9 @@ async def start_job(
     actor = actor or Actor.user("api")
     host.watch_workspace(ows.workspace)
     async with host.start_lock(ows.id):
-        job = await run_in_threadpool(lambda: ows.jobs.create(job_kind, clean, actor=actor))
+        job = await run_in_threadpool(
+            lambda: ows.jobs.create(job_kind, clean, actor=actor, delegation=delegation)
+        )
         key = (ows.id, job.id)
         host.set_starting(key, True)
         try:
@@ -355,6 +368,7 @@ async def start_job(
                 reason=REASON_START_FAILED,
                 error=_short(exc),
             )
+            await run_in_threadpool(record_receipt, host, ows, job.id)
             raise
         finally:
             host.set_starting(key, False)
@@ -397,6 +411,7 @@ async def _supersede_analyses(host: JobHost, ows: Any) -> list[str]:
                 return set_state_if_changed(host, ows, job_id, JobState.CANCELLED, reason=REASON_SUPERSEDED)
 
         if await run_in_threadpool(finish):
+            await run_in_threadpool(record_receipt, host, ows, job.id)
             stopped.append(job.id)
     return stopped
 
@@ -475,6 +490,7 @@ def _finish_stopped(host: JobHost, ows: Any, job_id: str, state: JobState, reaso
             ows.questions.cancel_open("job cancelled", SYSTEM_ACTOR, job_id=job_id)
         except Exception as exc:
             log.warning("cannot release the questions of job %s: %s", job_id, redact(str(exc))[:200])
+    record_receipt(host, ows, job_id)  # a cancelled job's verification receipt (no-op unless terminal)
 
 
 _PAUSABLE = frozenset({JobState.PENDING, JobState.RUNNING, JobState.WAITING_INPUT})
@@ -496,14 +512,23 @@ async def _pause(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: Or
             ows.jobs.request_control(job.id, Control.PAUSE, actor=actor)
             return ows.jobs.get(job.id).state
 
+    queued = host.capacity.is_queued(ows.id, job.id)
     current = await run_in_threadpool(request)
+    queued = queued or host.capacity.is_queued(ows.id, job.id)
+    host.capacity.wake()
     live = host.live_workflow_ids_for(ows.id, job.id)
-    if orphan is not None or current == JobState.WAITING_INPUT or (current == JobState.RUNNING and not live):
-        # Blocked on an answer or on the orphan decision (or nothing executes it): stop the run now;
-        # resume starts a new one.
+    if (
+        queued
+        or orphan is not None
+        or current == JobState.WAITING_INPUT
+        or (current == JobState.RUNNING and not live)
+    ):
+        # Waiting for a [jobs] max_running slot (whatever its state shows: a resumed job, or one
+        # continuing after an answer, is already running), blocked on an answer or on the orphan
+        # decision, or nothing executes it: stop the run now; resume starts a new one.
         await _stop_live_runs(host, ows, job.id)
         await run_in_threadpool(_finish_stopped, host, ows, job.id, JobState.PAUSED, "user")
-    # running / pending: cooperative, the next ctx.checkpoint() raises JobPaused
+    # An executing pipeline observes the request at its next durable checkpoint.
 
 
 async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: OrphanEntry | None) -> None:
@@ -518,13 +543,17 @@ async def _cancel(host: JobHost, ows: Any, job: JobInfo, actor: Actor, orphan: O
             ows.jobs.request_control(job.id, Control.CANCEL, actor=actor)
             return ows.jobs.get(job.id).state
 
+    queued = host.capacity.is_queued(ows.id, job.id)
     current = await run_in_threadpool(request)
+    queued = queued or host.capacity.is_queued(ows.id, job.id)
+    host.capacity.wake()
     cooperative = current in (JobState.RUNNING, JobState.PENDING) and host.live_workflow_ids_for(
         ows.id, job.id
     )
-    if cooperative and orphan is None:
+    if cooperative and orphan is None and not queued:
         return  # the next ctx.checkpoint() raises JobCancelled
-    # waiting for an answer / for the orphan decision, paused, or nothing executes it: stop now
+    # queued for a slot, waiting for an answer / for the orphan decision, paused, or nothing executes
+    # it: stop now
     await _stop_live_runs(host, ows, job.id)
     await run_in_threadpool(_finish_stopped, host, ows, job.id, JobState.CANCELLED, "user")
 
@@ -789,7 +818,10 @@ def _apply_if_unchanged(
             return False
         if host.live_workflow_ids_for(ows.id, job.id):
             return False
-        return set_state_if_changed(host, ows, job.id, target, reason=reason, error=error)
+        changed = set_state_if_changed(host, ows, job.id, target, reason=reason, error=error)
+    if changed and target in TERMINAL_STATES:
+        record_receipt(host, ows, job.id)
+    return changed
 
 
 async def _reconcile_job(host: JobHost, ows: Any, job: JobInfo, wf: Any) -> None:

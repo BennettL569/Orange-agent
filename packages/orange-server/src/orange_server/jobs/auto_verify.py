@@ -139,6 +139,13 @@ class AutoVerifier:
             ows = await run_in_threadpool(self.host.state.workspaces.get, ws_id)
             todo = await run_in_threadpool(points_needing_verification, ows, pids)
             if todo:
-                await start_job(self.host.state, ows, "verify", {"point_ids": todo}, actor=Actor.system("auto_verify"))
+                await start_job(
+                    self.host.state,
+                    ows,
+                    "verify",
+                    {"point_ids": todo},
+                    actor=Actor.system("auto_verify"),
+                    delegation={"via": "auto_verify"},
+                )
         except Exception as exc:  # the points stay queued: "orange point verify" still works
             log.warning("cannot start the automatic verification of %s: %s", ", ".join(pids), redact(str(exc))[:200])

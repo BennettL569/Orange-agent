@@ -22,6 +22,15 @@ Rules (ARCHITECTURE.md §5):
   to the user through pydantic-ai's approval flow. Everywhere else (headless / background calls, where
   nobody can approve) the function is **never called**: the model gets a ``ToolFailed`` result saying
   the tool needs approval (:data:`APPROVAL_UNAVAILABLE`) and the description tells it so up front.
+* ``ToolSpec.approval`` (per-call predicate from the permission policy): decided per call with the
+  model's arguments. In the foreground chat a call that needs approval raises pydantic-ai's
+  ``ApprovalRequired`` unless it was approved already (``RunContext.tool_call_approved``); in
+  unattended runs it is refused with :data:`APPROVAL_UNAVAILABLE`. A predicate that raises counts as
+  "needs approval" (fail closed).
+* ``reviewer`` (``approvals_reviewer = "auto_review"``): in the foreground chat a call that needs
+  approval goes to the reviewer first. Approve → the call runs; deny → the model gets a ``ToolFailed``
+  with the reason (:data:`APPROVAL_DENIED`); no verdict (``None``) or an error → the call is deferred
+  to the user as usual. It never runs without an approval.
 """
 
 from __future__ import annotations
@@ -37,6 +46,9 @@ from orange_core.errors import BudgetExceeded, OrangeError
 from orange_core.jobs import JobCancelled, JobPaused
 from orange_core.runtime_api import (
     AgentCancelled,
+    ApprovalRequest,
+    ApprovalReviewer,
+    ApprovalVerdict,
     CallAttribution,
     NeedsInputRaised,
     RuntimeFailure,
@@ -44,9 +56,10 @@ from orange_core.runtime_api import (
     ToolSpec,
 )
 from orange_core.secrets import redact
-from pydantic_ai import ApprovalRequired, CallDeferred, ModelRetry, Tool, ToolFailed
+from pydantic_ai import ApprovalRequired, CallDeferred, ModelRetry, RunContext, Tool, ToolFailed
 
 __all__ = [
+    "APPROVAL_DENIED",
     "APPROVAL_UNAVAILABLE",
     "DEFAULT_TOOL_RETRIES",
     "MAX_TOOL_ERROR_CHARS",
@@ -75,6 +88,11 @@ APPROVAL_UNAVAILABLE = (
     "It was not executed; do not call it again and continue without it."
 )
 _APPROVAL_NOTE = " (Requires the user's approval: not available in this run.)"
+#: Told to the model when the approval reviewer refused a call (``{name}``, ``{reason}``).
+APPROVAL_DENIED = (
+    "Tool '{name}' was not approved by the approval reviewer: {reason} "
+    "It was not executed; ask the user if the action is really wanted."
+)
 
 #: pydantic-ai control flow raised by (runtime-aware) tools: never rewrapped.
 _CONTROL_FLOW: tuple[type[BaseException], ...] = (ModelRetry, ToolFailed, CallDeferred, ApprovalRequired)
@@ -115,13 +133,15 @@ def tool_from_spec(
     max_retries: int = DEFAULT_TOOL_RETRIES,
     honor_approval: bool = False,
     error_chars: int = MAX_TOOL_ERROR_CHARS,
+    reviewer: ApprovalReviewer | None = None,
 ) -> Tool[Any]:
     """Wrap ``spec`` as a pydantic-ai :class:`~pydantic_ai.Tool`.
 
     ``honor_approval=True`` (foreground chat only) maps ``spec.requires_approval`` onto pydantic-ai's
     deferred approval flow. Otherwise (headless / background calls never wait for a human) an
     approval-gated tool is offered but never executed: calling it yields a ``ToolFailed`` result
-    (:data:`APPROVAL_UNAVAILABLE`).
+    (:data:`APPROVAL_UNAVAILABLE`). ``spec.approval`` decides per call; ``reviewer`` (chat only) answers
+    approval requests before the user is asked (see the module docstring).
     Raises :class:`RuntimeFailure` when the function's signature cannot be turned into a schema.
     """
     func = spec.func
@@ -155,11 +175,39 @@ def tool_from_spec(
     services = spec.services
     name = spec.name
     blocked = spec.requires_approval and not honor_approval
+    predicate = spec.approval
+    # decided inside the call (needs pydantic-ai's RunContext): a per-call predicate, or a static flag
+    # whose approval a reviewer may answer
+    dynamic = honor_approval and (predicate is not None or (spec.requires_approval and reviewer is not None))
 
-    async def invoke(**kwargs: Any) -> Any:
-        if blocked:  # nobody can approve: never run it, tell the model why
-            log.warning("tool %s requires approval; refused in an unattended run", name)
-            raise ToolFailed(APPROVAL_UNAVAILABLE.format(name=name))
+    def needs_approval(kwargs: dict[str, Any]) -> bool:
+        if spec.requires_approval:
+            return True
+        if predicate is None:
+            return False
+        try:
+            return bool(predicate(kwargs))
+        except Exception:  # fail closed
+            log.warning("tool %s: the approval check failed; the call needs approval", name, exc_info=True)
+            return True
+
+    async def approve(run_ctx: RunContext[Any] | None, kwargs: dict[str, Any]) -> None:
+        """Return when the call may run; raise when it may not (yet)."""
+        if not honor_approval:
+            if blocked or (predicate is not None and needs_approval(kwargs)):
+                log.warning("tool %s requires approval; refused in an unattended run", name)
+                raise ToolFailed(APPROVAL_UNAVAILABLE.format(name=name))
+            return
+        if run_ctx is None or not needs_approval(kwargs) or run_ctx.tool_call_approved:
+            return
+        verdict = await _review(reviewer, name, kwargs, run_ctx.tool_call_id, attribution)
+        if verdict is None:
+            raise ApprovalRequired()  # the user decides
+        if not verdict.approve:
+            raise ToolFailed(APPROVAL_DENIED.format(name=name, reason=verdict.reason))
+
+    async def invoke(*ctx_arg: Any, **kwargs: Any) -> Any:
+        await approve(ctx_arg[0] if ctx_arg else None, kwargs)
         if inject_context:
             ctx = ToolContext(attribution=attribution, services=services)
             call: Callable[[], Any] = functools.partial(func, ctx, **kwargs)
@@ -188,17 +236,23 @@ def tool_from_spec(
     annotations = {p.name: p.annotation for p in visible}
     if return_annotation is not inspect.Signature.empty:
         annotations["return"] = return_annotation
+    leading: list[inspect.Parameter] = []
+    if dynamic:  # pydantic-ai passes its RunContext first (hidden from the model)
+        leading = [inspect.Parameter("_run_ctx", inspect.Parameter.POSITIONAL_ONLY, annotation=RunContext[Any])]
+        annotations = {"_run_ctx": RunContext[Any], **annotations}
     invoke.__annotations__ = annotations
-    invoke.__signature__ = signature.replace(parameters=visible, return_annotation=return_annotation)  # type: ignore[attr-defined]
+    invoke.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        parameters=[*leading, *visible], return_annotation=return_annotation
+    )
 
     try:
         return Tool(
             invoke,
-            takes_ctx=False,
+            takes_ctx=dynamic,
             name=name,
             description=spec.description + _APPROVAL_NOTE if blocked else spec.description,
             max_retries=max_retries,
-            requires_approval=bool(honor_approval and spec.requires_approval),
+            requires_approval=bool(honor_approval and spec.requires_approval and not dynamic),
             metadata={"orange_side_effects": spec.side_effects},
         )
     except Exception as exc:
@@ -206,3 +260,26 @@ def tool_from_spec(
             f"tool {spec.name!r}: cannot build a JSON schema ({type(exc).__name__}: {redact(str(exc))[:300]})",
             details={"tool": spec.name},
         ) from exc
+
+
+async def _review(
+    reviewer: ApprovalReviewer | None,
+    name: str,
+    arguments: dict[str, Any],
+    tool_call_id: str | None,
+    attribution: CallAttribution,
+) -> ApprovalVerdict | None:
+    """The reviewer's verdict, or ``None`` (no reviewer, it could not decide, or it failed)."""
+    if reviewer is None:
+        return None
+    request = ApprovalRequest(
+        tool=name, arguments=dict(arguments), tool_call_id=tool_call_id, attribution=attribution
+    )
+    try:
+        verdict = await reviewer(request)
+    except (AgentCancelled, JobCancelled, JobPaused):
+        raise
+    except Exception:  # budget exhausted, routing refused, timeout... fail closed: the user decides
+        log.warning("the approval reviewer failed on tool %s; asking the user", name, exc_info=True)
+        return None
+    return verdict if isinstance(verdict, ApprovalVerdict) else None

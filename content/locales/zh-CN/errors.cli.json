@@ -49,6 +49,7 @@
   "errors.cli.budget.job_or_point": "--job 和 --point 只能给一个。",
   "errors.cli.point.review_note_required": "请用 --note 写一句理由，说明为什么确定这个分数。",
   "errors.cli.venue.import.need_tier": "“{file}”没有等级列。请指明所有行的等级，如 --tier core 或 --tier extended（CSSCI / CSCD）。",
+  "errors.cli.permissions_no_such_rule": "没有第 {n} 条规则（这一级共有 {count} 条规则）。",
   "errors.cli.point.pdf_not_found": "{path} 处没有 PDF 文件。",
   "errors.cli.point.edit_nothing": "请至少指定一个要修改的字段（例如 --title 或 --hypothesis）。",
   "errors.cli.point.edit_conflict": "{id} 在此期间被修改了。请重新运行命令，编辑当前的卡片。",

@@ -131,5 +131,9 @@
   "models.role.methods_reviewer.name": "方法审稿",
   "models.role.methods_reviewer.description": "投稿前自查方法与统计：把每个数字和证据账本核对，检查统计结论、基线是否公平、有无数据泄漏和指标替换。只读；必须与“写作”和“章节写作”使用不同的模型家族。",
   "models.role.citation_reviewer.name": "引用审稿",
-  "models.role.citation_reviewer.description": "投稿前自查引用：对照被引文献的元数据和摘要检查每处引用的用法，标出未核验、已撤稿或缺失的文献。只读；必须与“写作”和“章节写作”使用不同的模型家族。"
+  "models.role.citation_reviewer.description": "投稿前自查引用：对照被引文献的元数据和摘要检查每处引用的用法，标出未核验、已撤稿或缺失的文献。只读；必须与“写作”和“章节写作”使用不同的模型家族。",
+  "models.warning.zdr_only_dropped": "已跳过后备模型 {ref}：本项目只允许使用零数据保留的服务商。",
+  "models.role.approval_reviewer.name": "审批审查员",
+  "models.role.approval_reviewer.description": "开启自动审查后，代你决定对话助手的审批请求；无法决定时，请求会交回给你。",
+  "models.data_policy.retention_stated": "提供方规定了数据保留期限，详情请参阅政策来源。"
 }

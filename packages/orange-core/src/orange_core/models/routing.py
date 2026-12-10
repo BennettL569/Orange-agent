@@ -48,10 +48,12 @@ from orange_core.models.errors import (
     PanelSingleFamily,
     PanelTooSmall,
     PanelUnset,
+    PrivacyModeViolation,
     RoleUnknown,
     RoleUnset,
     RoleWithoutModel,
     RoutingError,
+    ZdrOnlyViolation,
 )
 from orange_core.models.roles import ROLES, base_role, is_known_role
 from orange_core.runtime_api import ModelRef
@@ -252,6 +254,44 @@ def _local_only_details(cat: ModelCatalog, role: str, ref: ModelRef) -> dict[str
     }
 
 
+def _zdr_only(project: ProjectConfig | None) -> bool:
+    return bool(project is not None and project.privacy.zdr_only)
+
+
+def privacy_violation(
+    provider: str, *, role: str, model: str, app: AppConfig, project: ProjectConfig | None,
+    catalog: ModelCatalog | None = None,
+) -> PrivacyModeViolation | None:
+    """The error the project's privacy modes raise for a model of ``provider`` (``None``: allowed).
+    Public for the data-flow report (:mod:`orange_core.privacy.dataflow`)."""
+    cat = _catalog(catalog, app)
+    return _privacy_violation(cat, app, project, role, ModelRef(provider=provider, model=model))
+
+
+def _privacy_violation(
+    cat: ModelCatalog, app: AppConfig, project: ProjectConfig | None, role: str, ref: ModelRef
+) -> PrivacyModeViolation | None:
+    """The error the project's privacy modes raise for ``ref`` (``None``: allowed). Local-only is the
+    stricter mode and is checked first; a local provider satisfies both."""
+    if _local_only(project) and not cat.is_local(ref.provider):
+        return LocalOnlyViolation(
+            f"project allows only local models, but role {role!r} is routed to {ref.ref}",
+            details=_local_only_details(cat, role, ref),
+        )
+    if _zdr_only(project) and not cat.is_zdr(ref.provider):
+        return ZdrOnlyViolation(
+            f"project allows only zero-data-retention providers, but role {role!r} is routed to {ref.ref}",
+            details={
+                "role": role,
+                "model": ref.ref,
+                "provider": ref.provider,
+                # a configured provider can be marked (``orange provider zdr <id> --on``)
+                "hint": "zero_data_retention" if ref.provider in app.providers else "none",
+            },
+        )
+    return None
+
+
 def _pin(catalog: ModelCatalog, ref: ModelRef, warnings: list[RouteWarning]) -> ModelRef:
     result = catalog.pin(ref)
     if result.pinning is Pinning.UNKNOWN and catalog.is_local(ref.provider):
@@ -325,23 +365,20 @@ def resolve_role(
             if ref != primary and ref not in fallbacks:
                 fallbacks.append(ref)
 
-    if _local_only(project):
-        if not cat.is_local(primary.provider):
-            raise LocalOnlyViolation(
-                f"project allows only local models, but role {role!r} is routed to {primary.ref}",
-                details=_local_only_details(cat, role, primary),
-            )
-        kept = []
-        for ref in fallbacks:
-            if cat.is_local(ref.provider):
-                kept.append(ref)
-            else:
-                warnings.append(
-                    RouteWarning(
-                        code="models.warning.local_only_dropped", ref=ref.ref, details={"ref": ref.ref}
-                    )
-                )
-        fallbacks = kept
+    violation = _privacy_violation(cat, app, project, role, primary)
+    if violation is not None:
+        raise violation
+    kept: list[ModelRef] = []
+    for ref in fallbacks:
+        dropped = _privacy_violation(cat, app, project, role, ref)
+        if dropped is None:
+            kept.append(ref)
+            continue
+        reason = dropped.code.rsplit(".", 1)[-1]  # local_only | zdr_only
+        warnings.append(
+            RouteWarning(code=f"models.warning.{reason}_dropped", ref=ref.ref, details={"ref": ref.ref})
+        )
+    fallbacks = kept
 
     return RoutePlan(
         role=role,
@@ -374,7 +411,7 @@ def resolve_all(
             continue
         try:
             plan = resolve_role(spec.id, app=app, project=project, catalog=cat, required=False)
-        except (InvalidModelRef, LocalOnlyViolation) as exc:
+        except (InvalidModelRef, PrivacyModeViolation) as exc:
             plan = RoutePlan(
                 role=spec.id, warnings=[RouteWarning(code=f"errors.{exc.code}", details=exc.details)]
             )
@@ -452,14 +489,14 @@ def plan_panel(
         ref = _pin(cat, _parse_ref(item, role=name, level=source), warnings)
         if ref not in members:
             members.append(ref)
-    if _local_only(project):
-        remote_refs = [m for m in members if not cat.is_local(m.provider)]
-        if remote_refs:
-            remote = [m.ref for m in remote_refs]
-            raise LocalOnlyViolation(
-                f"project allows only local models, but panel {name!r} contains {', '.join(remote)}",
-                details={**_local_only_details(cat, name, remote_refs[0]), "models": remote},
-            )
+    refused = [v for ref in members if (v := _privacy_violation(cat, app, project, name, ref)) is not None]
+    if refused:
+        first = refused[0]
+        same_mode = [str(v.details["model"]) for v in refused if v.code == first.code]
+        raise type(first)(
+            f"{first.message} (panel {name!r}: {', '.join(same_mode)})",
+            details={**first.details, "models": same_mode},
+        )
     if len(members) < min_size:
         raise PanelTooSmall(
             f"panel {name!r} has {len(members)} distinct models; at least {min_size} are required",
@@ -591,7 +628,7 @@ def check_constraints(
             if other is None:
                 try:
                     other = resolve_role(other_role, app=app, project=project, catalog=cat, required=False)
-                except (InvalidModelRef, LocalOnlyViolation):
+                except (InvalidModelRef, PrivacyModeViolation):
                     continue
             if other.primary is None:
                 continue

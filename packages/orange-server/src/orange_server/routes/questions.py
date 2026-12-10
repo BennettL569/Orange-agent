@@ -194,9 +194,13 @@ async def _reverify_point(state: Any, ow: Any, question: Any) -> None:
 
     draft = await run_in_threadpool(_needs_new_draft, ow, question)
     if draft is not None:
-        await start_job(state, ow, "draft", {"point_ids": [draft]})
+        await start_job(
+            state, ow, "draft", {"point_ids": [draft]}, delegation={"via": "answer", "question_id": question.id}
+        )
         return
     pid = await run_in_threadpool(_needs_new_verification, ow, question)
     if pid is None:
         return
-    await start_job(state, ow, "verify", {"point_ids": [pid]})
+    await start_job(
+        state, ow, "verify", {"point_ids": [pid]}, delegation={"via": "answer", "question_id": question.id}
+    )

@@ -108,7 +108,7 @@ replays them with no provider and enforces the LLM gates as for a real run.
 * Start-time check (`orange_server.jobs.runner.check_job_models` → `check_task_models`): every
   override is resolved with `resolve_role(task_override=…)` / `plan_panel(task_override=…)` against
   the app and project routing and checked with `check_constraints` against the other overridden
-  roles: panel size and families, reviewer ≠ writer family, `local_models_only`. A refusal is a 422
+  roles: panel size and families, reviewer ≠ writer family, `local_models_only`, `zdr_only`. A refusal is a 422
   routing error and no job is created. Provider availability (a key, a reachable server) is not
   checked here; the call fails like any other call to a missing provider.
 * In the pipelines: `services = services.for_task(params.models)` at the entry of the explore,
@@ -122,3 +122,24 @@ replays them with no provider and enforces the LLM gates as for a real run.
   (`orange_cli.commands.common.parse_model_options`, exit 2 `cli.model_option_invalid` on a malformed
   value); the exploration and writing start dialogs and the inline paper self-check form on the web
   board (`ModelOverridesField`).
+
+## 6. Privacy modes, zero data retention and the approval reviewer
+
+* `[privacy] local_models_only` and `zdr_only` (project) are checked by `routing.privacy_violation` for
+  every resolved model — primary, fallback and panel member. A refused fallback is dropped with a
+  warning (`models.warning.zdr_only_dropped`); a role left without a model raises
+  `PrivacyModeViolation` (`models.privacy_mode`) or `ZdrOnlyViolation` (`models.zdr_only`).
+  `zdr_only` accepts a provider when it is local (`provider_locality` ≠ `remote`) or the user attested
+  `[providers.<id>] zero_data_retention = true` (`presets.provider_is_zdr`; `PUT
+  /providers/{id}/zero_data_retention`, `orange provider zdr`). Orange cannot verify the attestation:
+  every surface says it is the user's statement.
+* `ProviderStatus.data_policy` is the preset's vendor statement (`training_use`, `retention`,
+  `source_url`, `checked_at`) or, for a provider on this computer, `basis = local_inference` (derived
+  from running locally, shown only while it stays local). `ProviderStatus.hosts` feeds the data-flow
+  report and the egress allow-list (`docs/dev/PRIVACY.md`).
+* The `approval_reviewer` role (chat model, no default) answers the chat agent's approval requests when
+  `[permissions] approvals_reviewer = "auto_review"` (prompt `approval_reviewer.review`; metered with
+  stage `chat`). It fails closed: any problem hands the request to the user.
+* A tool with a per-call approval predicate (`ToolSpec.approval`, set by the permission policy) adds
+  `per_call_approval` to the LLM request cache's tool fingerprint, so a cached answer recorded under
+  other approval rules is not replayed; keys of tools without one are unchanged.

@@ -104,7 +104,7 @@ def test_allowed_transitions() -> None:
     assert allowed_transition("paused", "running")
     assert allowed_transition("running", "running")
     assert not allowed_transition("completed", "running")
-    assert not allowed_transition("pending", "paused")
+    assert allowed_transition("pending", "paused")
 
 
 # --------------------------------------------------------------------------------------------

@@ -53,6 +53,15 @@ async def test_auto_mode_verifies_points_added_together_in_one_job(demo_server: 
     await demo_server.wait_state(ws, jobs[0].id, "completed", limit_s=30)
     await asyncio.sleep(0.5)
     assert len(_verify_jobs(demo_server, ws)) == 1  # nothing started twice
+    # delegation ledger + verification receipt of the automatic verification
+    done = await demo_server.wait_job(ws, jobs[0].id, lambda j: j.get("receipt") is not None)
+    assert done["delegation"] == {"via": "auto_verify"}
+    assert done["created_by"] == {"kind": "system", "id": "auto_verify"}
+    assert done["receipt"]["passed"] is True, done["receipt"]
+    r = await client.get(f"/api/workspaces/{ws}/jobs", params={"via": "auto_verify"})
+    assert [j["id"] for j in r.json()["items"]] == [jobs[0].id]
+    r = await client.get(f"/api/workspaces/{ws}/jobs", params={"via": "chat"})
+    assert r.json()["items"] == []
 
 
 async def test_manual_mode_starts_no_verification(demo_server: Any) -> None:

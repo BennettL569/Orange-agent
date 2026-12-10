@@ -674,6 +674,18 @@ orange explore report            # 默认看最近一次；也可以指定作业
 文件夹还没回来时，`orange explore orphaned` 会列出这些作业（不需要在工作空间里运行），
 `orange explore orphaned --abandon 作业ID` 可以放弃其中一个；网页的工作空间页面也会显示它们。
 
+**作业是谁启动的，完成得怎么样？** 每个作业都会记录它的启动方式——由你、由对话助手、由自动验证、在你回答某个问题之后，
+或者通过 API——以及这类作业的一小组验收标准（例如探索：写出了报告、每个等待输入的研究点都有待回答的问题、没有超出预算）。
+作业完成、失败或被取消时，Orange 都会逐条对照工作空间检查这些标准，并把结果保存为作业的“验收检查”：满足、未满足或不适用（被取消的
+作业没有必须完成的义务）。未满足的标准不会改变作业状态，只是提示你该去看哪里。`orange explore status` 和网页的作业页面
+都会显示这两项。失败的作业无法通过验收检查。旧作业可能显示“未记录验收回执”。
+`GET …/jobs?via=chat` 只列出由对话助手启动的作业。
+
+**同时运行几个作业。** 这台电脑上（所有项目合计）最多同时运行 `jobs.max_running` 个作业（全局设置，默认 4）。
+新作业等待空位时处于 pending 状态。恢复作业或回答问题后，作业可能同时显示“运行中”和“排队中”。
+你可以立即暂停或取消排队中的作业。等待你回答的作业不占名额。用
+`orange config set --app jobs.max_running 2` 修改，无需重启即可生效。
+
 ## 8. 管理研究点
 
 ```sh
@@ -860,6 +872,11 @@ orange answer Q0003 --option 1 "补充说明……"     # 选项加备注
 是否阻塞由代码规则决定（设置项 `points.ask_policy`：`balanced` 或 `strict`）。方向级问题（例如研究范围）会阻塞
 整个探索；研究点级问题只阻塞那个点。
 
+**用假设代替提问。** 只有在补全你添加的研究点卡片（`explorer.complete_card`）时，Orange 才能针对措辞、顺序或易于撤销的默认参数记录假设并继续工作。
+每条假设都需要可以核对的依据：它拿到的某篇论文、你以前的某次回答、某个项目设置，或者你写的笔记。依据无法核对、类别不允许假设
+（假设本身、指标、数据集、目标期刊会议、预算、伦理），或者 `points.ask_policy` 为 `strict` 时，它会改为向你提问。
+每条假设都会连同依据显示在研究点上（`orange point show`、网页的研究点页面）；收件箱顶部会统计数量。其他智能体会提出问题。在 `balanced` 模式下，代码规则允许部分问题保持待回答，工作仍可继续。未来其他步骤也可能支持有依据的假设。
+
 ## 10. 预算与费用
 
 ```sh
@@ -974,6 +991,10 @@ orange config set --app locale.ui_locale zh-CN
 | `literature.doi_cross_check` | `true`（默认）/ `false`：只由聚合服务给出的 DOI，先到其注册机构确认，参考文献才算通过核验（15.1） |
 | `literature.query_expansion` | `true`（默认）/ `false`：是否让 `literature_scout` 为你添加的研究点建议检索关键词 |
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
+| `privacy.zdr_only` | `true` 时只允许本地模型和你标记为签有零数据保留协议的提供方（12.1） |
+| `permissions.mode`, `permissions.approvals_reviewer` | 本项目中对话助手无需询问就能做什么（12.2） |
+| `jobs.max_running`（全局） | 这台电脑上同时运行的作业数（默认 4，见第 7 节） |
+| `telemetry.crash_reports`（全局） | `true` 时在本机记录崩溃报告，绝不发送（12.1） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
@@ -984,6 +1005,82 @@ orange config set --app locale.ui_locale zh-CN
 16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
 上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的
 命令；网页本身从不安装任何东西。
+
+### 12.1 隐私：你的数据去了哪里
+
+Orange 不发送任何使用统计，也没有自己的服务器可以接收任何东西。所有可能连接本机以外的功能都会列出来，包括连接的主机、
+发送的内容和发送时机：
+
+```sh
+orange privacy dataflow          # 本项目（各角色的模型、文献服务、期刊会议数据……）
+orange privacy dataflow --all    # 也列出没有设置模型的角色
+```
+
+网页上在“设置 → 隐私”中显示同样的内容。默认情况下文献服务只会收到几个关键词（`literature.external_search = keywords_only`）。
+
+两个项目模式可以限制提示词的去向：
+
+- `privacy.local_models_only = true`：只用这台电脑上的模型，或者你标记为自己服务器上的模型（4.4）；
+- `privacy.zdr_only = true`：此外还允许你标记为签有零数据保留协议的云端提供方：`orange provider zdr deepseek`
+  （用 `--off` 撤销；网页：提供方的“标记为零数据保留”按钮）。这是你对自己账户的声明，Orange 无法核实。
+  提供方列表显示训练用途、厂商是否规定了数据保留期限，以及核对日期。点开来源链接即可查看厂商政策原文。
+
+如果某个角色的模型全部被拒绝，它会报错停止，而不会改用别的模型；被拒绝的备用模型会被跳过。开启模式之前，
+网页设置会列出哪些角色将没有可用模型。
+
+崩溃报告默认关闭。开启后，数据流面板会标为“仅保存在本机”。执行 `orange config set --app telemetry.crash_reports true` 后，意外错误会在
+`~/.orange/crash-reports/` 写一份小报告——只有错误类型、代码位置和版本，绝不包含提示词、研究点、论文、文献或路径。
+报告不会发送：用 `orange privacy crash-reports list` / `show 编号` 查看，用 `orange privacy crash-reports clear` 删除
+（网页：设置 → 隐私）；需要时你可以自己把某份报告附到问题反馈里。
+
+### 12.2 对话助手能做什么：权限
+
+对话助手通过工具工作：读取研究点、添加研究点、编辑卡片、排队验证或启动探索。后台作业从不使用这些设置（它们只用固定的工具，
+有问题就在收件箱里问你）。可选的模式：
+
+| 模式 | 对话助手…… |
+|---|---|
+| `default` | 可以添加研究点、排队验证；编辑卡片和启动会花钱的工作前先询问 |
+| `accept_edits` | 还可以不经询问编辑卡片；启动会花钱的工作前仍会询问 |
+| `read_only` | 只能读取；所有会做出更改的工具都会被拒绝 |
+| `bypass` | 不再询问（预算上限和拒绝规则仍然有效） |
+
+```sh
+orange permissions show                       # 模式、规则，以及每个工具的决定
+orange permissions mode accept_edits --app    # 所有项目的默认设置
+orange permissions rule add start_exploration deny
+orange permissions rule add update_point ask --resource "P00*"
+orange permissions rule remove 1
+orange permissions reviewer auto_review --app # 或：user
+```
+
+规则指定一个工具、一个工具组（`group:points`）或 `*`，还可以指定调用作用的对象（研究点编号或模式、`new`、`explore`）。
+规则先于模式生效；多条规则匹配时，拒绝优先于询问，询问优先于允许。引用未知工具的规则会被拒绝；如果这样的规则仍然进入了
+配置，在修正之前所有会做出更改的工具都会被拒绝。
+
+默认情况下，共享项目的 `orange.toml` 也只能收紧应用权限。模式取更严格的一项，严格程度依次为 `read_only`、`default`、
+`accept_edits`、`bypass`。项目的拒绝和询问规则始终有效，允许规则会被忽略。项目可以要求由你审批；只有应用已启用自动审批时，
+项目才能选择自动审批。网页设置、`orange permissions show` 和修改项目权限的命令都会列出被忽略的设置。
+若希望所有项目都可放宽权限，在“所有项目（默认）”中开启“允许项目放宽权限”，或执行
+`orange config set --app permissions.project_may_relax true`。此时项目可以覆盖模式和审批方、添加允许规则，应用规则仍然有效。
+添加研究点的权限决定使用资源 `new`，启动探索的权限决定使用 `explore`。
+
+助手需要审批时，对话里会出现审批卡片。选择 `auto_review` 时先由 `approval_reviewer` 角色的模型决定；它无法决定时
+（没有设置模型、预算用完、被隐私模式拒绝、出错），请求会交给你——没有审批就不会执行。网页上在“设置 → 助手权限”中有同样的设置。
+
+### 12.3 协作方式：Orange 自己做多少
+
+没有一个单独的“自主程度”开关；下面四项设置共同决定 Orange 多久停下来等你。常见的组合：
+
+| 方式 | 设置 |
+|---|---|
+| **全自动**——Orange 自己探索、验证，只在不该由它决定的地方停下 | `points.verify_mode auto`、`points.ask_policy balanced`，权限模式 `accept_edits`（或 `bypass`）加 `permissions.approvals_reviewer auto_review` |
+| **只在关口停**——由你决定验证哪些研究点，其余由 Orange 完成 | `points.verify_mode manual`（你运行 `orange point verify`）、`points.ask_policy balanced`，权限模式 `default` |
+| **协同驾驶**——每个缺口、每次改动之前都问你 | `points.ask_policy strict`（不做假设，每个缺口都变成问题），权限模式 `default` 或 `read_only`，由你审批（`orange permissions reviewer user`） |
+
+无论哪种方式，有些停顿始终保留：Orange 从不自行假设的类别（假设、指标、数据集、目标期刊会议、预算、伦理）中的问题会在收件箱里
+等你回答；写作作业会请你确认提纲；引用关口始终有效；作业达到预算上限（`budget.*`，见第 10 节）时会暂停。后台作业从不等待审批卡片：
+它们在收件箱里提问，只有问题涉及的研究点或研究方向会等待。
 
 ## 13. 知识库、项目简介与 Skill
 
@@ -1021,6 +1118,20 @@ orange skill list                       # 按层级列出：内置、用户、�
 - `SKILL.md` 里写明阶段的 **Skill**（`metadata.orange.stage`：`explore`、`verify`、`venue`、`writing` 或 `reviewing`）
   会交给该阶段的后台智能体：你的项目和用户 Skill 全文给出，内置 Skill 在智能体需要时读取。写了
   `metadata.orange.languages` 的 Skill（比如内置的中英学术术语表）适用于所有用该语言写作的智能体。
+- **内置 Skill**（`orange skill list` 会全部列出，并附简短说明）。除了 Orange 自己的（`research-point-card`、`novelty-check`、
+  `venue-fit-review`、中英术语表）和移植自 EvoSkills 的（`idea-tournament`、`adversarial-self-review`、`rebuttal-planning`
+  等），还有三个帮助思考、不运行任何东西的 Skill：
+  - `research-brainstorming`（阶段 `explore`）：寻找研究方向的十种视角——问题优先还是方案优先、抽象阶梯、矛盾、借鉴相邻领域、
+    “什么变了”、方法在哪里失效等——配合发散、收敛、打磨三个阶段；
+  - `creative-research-thinking`（阶段 `explore`）：八种创造力框架——组合相距很远的领域、重新表述问题、结构类比、放松或收紧约束、
+    否定假设等——用来寻找真正新的角度；
+  - `claim-appraisal`（阶段 `verify`）：证据能否支持论断——设计、数据泄漏、不对等的基线、多重比较、偏差和谬误——写成附有具体
+    改进建议的评审意见。
+
+  前两个移植自 Orchestra Research 的 AI-Research-SKILLs，第三个移植自 K-Dense 的 Scientific Agent Skills（都是 MIT 许可证，
+  每个 Skill 文件夹里附有许可证）。Orange 在上面加了自己的规则：只引用文献检索真实返回的论文，绝不编造数字，目标、约束和目标期刊
+  会议由你决定，保留下来的想法写成研究点卡片交给新颖性检查和评审团，从不改变研究点的评分。可以在对话里直接要求（“用
+  creative-research-thinking 这个 Skill 帮我想想方向”），也可以让智能体自己选用。
 
 用**没有 Unicode 对应表的中日韩字体**排版的 PDF（比如 ctex 在 Linux 上默认使用的 Fandol 字体）会像 PDF 阅读器那样，
 借助 Adobe 的字符集对应表读出来，所以知识库索引的是真实的文字。Orange 仍然读不出的字形（字体完全没有给出 Unicode）在索引里

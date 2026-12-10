@@ -296,7 +296,7 @@ describe('app defaults (GET/PATCH /config)', () => {
     const agent = (await within(section).findByRole('combobox', { name: 'Default agent language' })) as HTMLSelectElement;
     expect(agent.value).toBe('en');
     await user.selectOptions(agent, 'zh-CN');
-    await user.click(within(section).getByRole('checkbox', { name: /Send crash reports/ }));
+    await user.click(within(section).getByRole('checkbox', { name: /Record crash reports on this computer/ }));
     await user.click(within(section).getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('App defaults saved.')).toBeTruthy();
     const [req] = requestsTo(backend, 'PATCH', /^\/config$/);

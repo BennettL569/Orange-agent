@@ -50,6 +50,7 @@ __all__ = [
     "PromptTemplate",
     "RenderedPrompt",
     "UnexpectedPromptVariable",
+    "fence",
     "language_instruction",
     "parse_prompt_file",
 ]
@@ -61,6 +62,24 @@ _FRONT_MATTER_RE = re.compile(
 )
 _VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-/]*$")
+
+
+#: Anything a model could read as the start or end of a data block: ``<name>``, ``</name>``, also with
+#: spaces (``</ materials >``, ``< /materials>``) and hyphens (``</current-text>``).
+_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z_][\w-]*)\s*>")
+
+
+def fence(text: str | None, *, limit: int | None = None, empty: str = "none") -> str:
+    """Untrusted text for a prompt's data block: tag-like ``<name>`` / ``</name>`` sequences (also
+    with spaces or hyphens) are defused (``‹name›``) so the text can never close or open a block, and
+    it is cut at ``limit``."""
+    value = (text or "").strip()
+    if not value:
+        return empty
+    value = _TAG_RE.sub(lambda m: f"‹{m.group(1)}{m.group(2)}›", value)
+    if limit is not None and len(value) > limit:
+        value = value[:limit] + " …"
+    return value
 
 
 class PromptError(OrangeError):

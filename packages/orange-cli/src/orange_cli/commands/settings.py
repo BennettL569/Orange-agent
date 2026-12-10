@@ -227,6 +227,15 @@ def _where(p: dict[str, Any]) -> Text:
     return Text("—")
 
 
+def _zdr(p: dict[str, Any]) -> Text:
+    """Zero-data-retention column (``[privacy] zdr_only``): local, marked by you, or no."""
+    if p.get("local"):
+        return Text(msg("cli.provider.zdr.local"), style="green")
+    if p.get("zero_data_retention"):
+        return Text(msg("cli.provider.zdr.attested"), style="green")
+    return Text(msg("cli.provider.zdr.no"), style="dim")
+
+
 def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
     table = _table(
         (msg("cli.col.id"), {}),
@@ -234,6 +243,7 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
         (msg("cli.provider.col.kind"), {}),
         (msg("cli.provider.col.region"), {}),
         (msg("cli.provider.col.key"), {}),
+        (msg("cli.provider.col.zdr"), {"justify": "center"}),
         (msg("cli.provider.col.enabled"), {"justify": "center"}),
     )
     for p in items:
@@ -251,6 +261,7 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
             render.cell(label(f"models.kind.{p.get('kind')}", render.s(p.get("kind")))),
             _where(p),
             key,
+            _zdr(p),
             _yes_no(p.get("enabled", True)),
         )
     state.print(table)
@@ -340,6 +351,23 @@ def provider_self_hosted(
             state.text(msg("cli.provider.self_hosted_off", id=provider_id), style="green")
         else:
             state.text(msg("cli.provider.own_server", host=render.s(info.get("server_host"))), style="green")
+
+    state.result(info, show)
+
+
+@provider_app.command("zdr", cls=LocalizedCommand)
+@cli_command
+def provider_zdr(
+    ctx: typer.Context,
+    provider_id: Annotated[str, typer.Argument()],
+    on: Annotated[bool, typer.Option("--on/--off")] = True,
+) -> None:
+    state = get_state(ctx)
+    info = state.client().set_provider_zero_data_retention(provider_id, on)
+
+    def show() -> None:
+        key = "cli.provider.zdr_on" if on else "cli.provider.zdr_off"
+        state.text(msg(key, id=provider_id), style="green")
 
     state.result(info, show)
 

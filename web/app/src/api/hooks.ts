@@ -274,6 +274,28 @@ export const useProviders = () => {
   return useQuery({ queryKey: qk.providers(), queryFn: () => client.listProviders() });
 };
 
+/** Everything that can contact something outside this computer (plan §5.18). */
+export const useDataFlow = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.dataflow(ws), queryFn: () => client.getDataFlow(ws) });
+};
+
+export const useCrashReports = () => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.crashReports(), queryFn: () => client.listCrashReports() });
+};
+
+export const useCrashReport = (id: string | null) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.crashReport(id ?? ''), queryFn: () => client.getCrashReport(id!), enabled: Boolean(id) });
+};
+
+/** The chat agent's permissions (plan D1′); with `ws` the project's overrides are included. */
+export const usePermissions = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.permissions(ws), queryFn: () => client.getPermissions(ws) });
+};
+
 /** Non-model APIs with today's usage and rate-limit status (refreshed every 30 s while shown). */
 export const useApis = () => {
   const client = useClient();
@@ -877,6 +899,9 @@ export const usePatchConfig = (ws: WorkspaceId) => {
       void qc.invalidateQueries({ queryKey: qk.summary(ws) });
       // targets and the evaluation basis change what GET …/venues returns
       void qc.invalidateQueries({ queryKey: qk.venues(ws) });
+      // privacy modes and permission overrides
+      void qc.invalidateQueries({ queryKey: qk.dataflow(ws) });
+      void qc.invalidateQueries({ queryKey: qk.permissions(ws) });
     },
   });
 };
@@ -892,6 +917,9 @@ export const usePatchAppConfig = () => {
       void qc.invalidateQueries({ queryKey: ['routing'] });
       // `[updates]` (channel, reminders) shapes GET /updates
       void qc.invalidateQueries({ queryKey: qk.updates() });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+      void qc.invalidateQueries({ queryKey: ['permissions'] });
+      void qc.invalidateQueries({ queryKey: qk.crashReports() });
     },
   });
 };
@@ -985,7 +1013,30 @@ export const useSetProviderSelfHosted = () => {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: qk.providers() });
       void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
     },
+  });
+};
+
+export const useSetProviderZeroDataRetention = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { id: string; zdr: boolean }) => client.setProviderZeroDataRetention(v.id, v.zdr),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.providers() });
+      void qc.invalidateQueries({ queryKey: ['routing'] });
+      void qc.invalidateQueries({ queryKey: ['dataflow'] });
+    },
+  });
+};
+
+export const useClearCrashReports = () => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => client.clearCrashReports(),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.crashReports() }),
   });
 };
 

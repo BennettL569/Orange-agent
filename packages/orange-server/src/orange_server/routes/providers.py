@@ -71,6 +71,12 @@ class EnableRequest(BaseModel):
     enabled: bool
 
 
+class ZeroRetentionRequest(BaseModel):
+    zero_data_retention: bool = Field(
+        description="My account with this provider has a zero-data-retention agreement: zdr_only accepts it"
+    )
+
+
 class SelfHostedRequest(BaseModel):
     self_hosted: bool
 
@@ -138,6 +144,17 @@ def set_provider_enabled(
 ) -> dict[str, Any]:
     resolver = state.provider_resolver
     state.edit_app_config(lambda _current: resolver.set_enabled(provider_id, body.enabled))
+    return _status(state, provider_id)
+
+
+@router.put("/providers/{provider_id}/zero_data_retention")
+def set_provider_zero_data_retention(
+    state: StateDep, provider_id: str, body: Annotated[ZeroRetentionRequest, Body()]
+) -> dict[str, Any]:
+    """Set or clear "my account with this provider has a zero-data-retention agreement" (404 for a
+    provider that is not configured). ``[privacy] zdr_only`` then accepts it (plan §5.18)."""
+    resolver = state.provider_resolver
+    state.edit_app_config(lambda _current: resolver.set_zero_data_retention(provider_id, body.zero_data_retention))
     return _status(state, provider_id)
 
 

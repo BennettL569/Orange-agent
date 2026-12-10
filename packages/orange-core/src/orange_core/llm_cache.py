@@ -125,13 +125,16 @@ def _tool_fingerprint(tool: ToolSpec) -> dict[str, Any]:
         params = list(inspect.signature(tool.func).parameters)
     except (TypeError, ValueError):
         params = []
-    return {
+    out: dict[str, Any] = {
         "name": tool.name,
         "description": tool.description,
         "side_effects": tool.side_effects,
         "requires_approval": tool.requires_approval,
         "params": params,
     }
+    if tool.approval is not None:  # only then: keys of tools without a per-call predicate stay as before
+        out["per_call_approval"] = True
+    return out
 
 
 def request_parts(call: AgentCall[Any]) -> dict[str, Any]:

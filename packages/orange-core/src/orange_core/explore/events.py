@@ -84,6 +84,7 @@ JOB_STATE_CHANGED = "job.state_changed"
 JOB_PROGRESS = "job.progress"
 JOB_CONTROL_REQUESTED = "job.control_requested"
 JOB_WORKFLOW_ATTACHED = "job.workflow_attached"
+JOB_RECEIPT_RECORDED = "job.receipt_recorded"
 MEMORY_FINDING_ADDED = "memory.finding_added"
 REPORT_GENERATED = "report.generated"
 
@@ -284,6 +285,15 @@ class JobRecord:
     created_seq: int = 0
     updated_seq: int = 0
     revision: int = 0
+    contract: dict[str, Any] | None = None
+    """``{version, acceptance_criteria}`` recorded at creation (``orange_core.explore.acceptance``)."""
+    receipt: dict[str, Any] | None = None
+    """The verification receipt (``job.receipt_recorded``) once the job ended."""
+    created_by: dict[str, Any] | None = None
+    """The actor of ``job.created`` (``{kind, id}``)."""
+    delegation: dict[str, Any] | None = None
+    """Who delegated the job: ``{via: user|chat|auto_verify|answer|api, conversation_id?, question_id?,
+    parent_job_id?}`` (delegation ledger)."""
 
 
 @dataclass
@@ -305,6 +315,8 @@ def _on_job_created(state: JobsState, event: Event) -> None:
     if not job_id or job_id in state.jobs:
         return
     params = event.data.get("params")
+    contract = event.data.get("contract")
+    delegation = event.data.get("delegation")
     state.jobs[job_id] = JobRecord(
         id=job_id,
         kind=str(event.data.get("kind") or "explore"),
@@ -314,6 +326,9 @@ def _on_job_created(state: JobsState, event: Event) -> None:
         updated_at=event.ts,
         created_seq=event.seq,
         updated_seq=event.seq,
+        contract=copy.deepcopy(contract) if isinstance(contract, dict) else None,
+        created_by={"kind": event.actor.kind, "id": event.actor.id},
+        delegation=copy.deepcopy(delegation) if isinstance(delegation, dict) else None,
     )
 
 
@@ -365,6 +380,14 @@ def _on_job_workflow(state: JobsState, event: Event) -> None:
     _touch(record, event)
 
 
+def _on_job_receipt(state: JobsState, event: Event) -> None:
+    record = _job(state, event)
+    if record is None:
+        return
+    record.receipt = copy.deepcopy(dict(event.data))
+    _touch(record, event)
+
+
 def _on_report_for_job(state: JobsState, event: Event) -> None:
     record = _job(state, event)
     if record is None:
@@ -386,6 +409,8 @@ def _job_rows(state: JobsState) -> Iterator[EntityRow]:
                 "phase": record.progress.get("phase"),
                 "round": record.progress.get("round"),
                 "report_path": record.report_path,
+                "via": (record.delegation or {}).get("via"),
+                "receipt_passed": (record.receipt or {}).get("passed"),
             },
             updated_seq=record.updated_seq,
         )
@@ -400,6 +425,7 @@ register_slice(
         JOB_PROGRESS: _on_job_progress,
         JOB_CONTROL_REQUESTED: _on_job_control,
         JOB_WORKFLOW_ATTACHED: _on_job_workflow,
+        JOB_RECEIPT_RECORDED: _on_job_receipt,
         REPORT_GENERATED: _on_report_for_job,
     },
     entity_rows=_job_rows,

@@ -169,6 +169,10 @@ class DbosJobContext:
             check step of a new wait; returning ``"pause"`` / ``"cancel"`` (or raising ``JobPaused`` /
             ``JobCancelled``) ends the wait with that exception, recorded for replays.
         on_resumed: sync, idempotent bookkeeping ``(question_id, n)`` after a wait (outside steps).
+        release_slot / acquire_slot: the machine-wide capacity controller
+            (:mod:`orange_server.jobs.capacity`): the slot is given back once a wait really starts and
+            taken again after the answer arrived, before the pipeline continues. Plain calls outside
+            the step sequence (replays are unaffected).
         step_retries: extra attempts for transient step failures.
     """
 
@@ -181,6 +185,8 @@ class DbosJobContext:
         read_answer: Callable[[str], AnswerStatus] | None = None,
         on_waiting: Callable[[str, int], Control | str | None] | None = None,
         on_resumed: Callable[[str, int], None] | None = None,
+        release_slot: Callable[[], None] | None = None,
+        acquire_slot: Callable[[], Awaitable[None]] | None = None,
         step_retries: int = STEP_RETRIES,
         recv_chunk_s: float = RECV_CHUNK_S,
     ) -> None:
@@ -190,6 +196,8 @@ class DbosJobContext:
         self._read_answer = read_answer
         self._on_waiting = on_waiting
         self._on_resumed = on_resumed
+        self._release_slot = release_slot
+        self._acquire_slot = acquire_slot
         self._step_retries = max(0, step_retries)
         self._recv_chunk_s = recv_chunk_s
         self._waits: dict[str, int] = {}
@@ -242,6 +250,8 @@ class DbosJobContext:
             raise JobPaused("job paused", details={"job_id": self.job_id})
         if control == Control.CANCEL.value:
             raise JobCancelled("job cancelled", details={"job_id": self.job_id})
+        if self._release_slot is not None:  # waiting for the user does not count against [jobs] max_running
+            self._release_slot()
         remaining = timeout_s
         i = 0
         while True:
@@ -260,6 +270,8 @@ class DbosJobContext:
                 break
             if remaining is not None:
                 remaining -= chunk
+        if self._acquire_slot is not None:  # continue only with a free slot (the job shows queued)
+            await self._acquire_slot()
         await self._bookkeep(self._on_resumed, question_id, n)
         return answer
 

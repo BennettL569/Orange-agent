@@ -89,6 +89,14 @@ async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Pat
     assert final["has_report"] is True and final["progress"]["phase"] == "done"
     r = await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
     assert r.status_code == 200 and pid in r.text
+    done = await demo_server.wait_job(ws, jid, lambda j: j.get("receipt") is not None)
+    assert done["receipt"]["passed"] is True, done["receipt"]
+    assert {c["id"] for c in done["receipt"]["criteria"]} == {
+        "outline_confirmed",
+        "sections_written",
+        "build_attempted",
+        "within_budget",
+    }
 
     paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
     assert set(paper["sections_written"]) == set(paper["toml"]["sections"])
