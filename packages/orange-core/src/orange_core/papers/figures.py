@@ -39,6 +39,7 @@ __all__ = [
     "FigureProvenance",
     "check_figure",
     "provenance_path",
+    "script_not_shared",
     "write_provenance",
 ]
 
@@ -115,6 +116,28 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+#: Workspace folders a figure's script may never come from: Orange's internals, version history, the
+#: fetched / uploaded third-party texts (they must not leave the computer) and the registered datasets
+#: (shared through their manifest, never as a "script").
+_NOT_SHARED_PREFIXES: tuple[tuple[str, ...], ...] = (
+    (".orange",),
+    (".orange-cache",),
+    ("references", "pdf"),
+    ("references", "parsed"),
+    ("data",),
+)
+
+
+def script_not_shared(script: str) -> bool:
+    """A figure's ``script`` (workspace-relative) lies in a folder that is never shared: ``.orange/``,
+    ``.orange-cache/``, ``references/pdf/``, ``references/parsed/``, ``data/`` or any ``.git/`` (reproduction
+    packages leave it out; registering a figure refuses it)."""
+    parts = tuple(p for p in script.strip().replace("\\", "/").split("/") if p not in ("", "."))
+    if ".git" in parts:
+        return True
+    return any(parts[: len(prefix)] == prefix for prefix in _NOT_SHARED_PREFIXES)
 
 
 def provenance_path(image: Path) -> Path | None:

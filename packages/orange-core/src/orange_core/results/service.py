@@ -25,7 +25,13 @@ from orange_core.errors import PermissionDenied, ReadOnlyWorkspace
 from orange_core.experiments import ExperimentService, RunNotFound
 from orange_core.experiments.model import RunSummary
 from orange_core.papers import files as paper_files
-from orange_core.papers.figures import FigureInputs, check_figure, provenance_path, write_provenance
+from orange_core.papers.figures import (
+    FigureInputs,
+    check_figure,
+    provenance_path,
+    script_not_shared,
+    write_provenance,
+)
 from orange_core.papers.values import ledger_keys
 from orange_core.results.charts import (
     CHART_SCRIPT,
@@ -319,6 +325,12 @@ class ResultsService:
         if not text or text.startswith(("/", "~")) or ".." in text.split("/"):
             raise ResultsInvalid(
                 "give the script relative to the workspace", details={"field": "script", "reason": "outside"}
+            )
+        if script_not_shared(text):
+            raise ResultsInvalid(
+                "the script is in a folder that is never shared (Orange's own files, fetched or uploaded "
+                "papers, datasets, version history)",
+                details={"field": "script", "reason": "not_shared"},
             )
         probe = self.ws.paths.root
         for part in text.split("/"):

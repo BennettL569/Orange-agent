@@ -119,6 +119,47 @@ def test_paper_scope_takes_the_runs_behind_used_keys(workspace: Workspace, runs:
     assert set(manifest["files"]) == set(files) - {"manifest.json", "CHECKSUMS.sha256"}
 
 
+def test_scripts_in_folders_that_are_never_shared(workspace: Workspace, runs: dict[str, Any]) -> None:
+    """A figure's script under references/pdf|parsed (third-party texts), .orange, data/ or a .git folder
+    is refused when the figure is registered, and left out of the package (listed in ``excluded``) when a
+    provenance file names one anyway."""
+    from orange_core.results.errors import ResultsInvalid
+
+    png = bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+    )
+    parsed = workspace.root / "references" / "parsed"
+    parsed.mkdir(parents=True, exist_ok=True)
+    (parsed / "doi_10.1_x.txt").write_text("THIRD-PARTY FULL TEXT", encoding="utf-8")
+    figs = workspace.paths.results_figures
+    figs.mkdir(parents=True, exist_ok=True)
+    (figs / "f1.png").write_bytes(png)
+    svc = ResultsService(workspace)
+    for script in ("references/parsed/doi_10.1_x.txt", "references/pdf/p.pdf", ".orange/events/x", "data/raw/a.py"):
+        with pytest.raises(ResultsInvalid) as refused:
+            svc.register_figure("f1.png", generator="code", script=script, runs=[runs["a"]])
+        assert refused.value.details["reason"] == "not_shared"
+    (workspace.root / "analysis").mkdir(exist_ok=True)
+    (workspace.root / "analysis" / "plot.py").write_text("print('plot')\n", encoding="utf-8")
+    svc.register_figure("f1.png", generator="code", script="analysis/plot.py", runs=[runs["a"]])
+    # a provenance file edited by hand
+    prov = figs / "f1.png.provenance.json"
+    record = json.loads(prov.read_text(encoding="utf-8"))
+    record["script"] = "references/parsed/doi_10.1_x.txt"
+    prov.write_text(json.dumps(record), encoding="utf-8")
+    paper = _paper(workspace, runs, (
+        "\\section{Introduction}\\label{sec:introduction}\n"
+        "\\begin{figure}[h]\\includegraphics{figures/f1.png}\\caption{A.}\\end{figure}\n"
+    ))  # fmt: skip
+    pkg = build_repro(workspace, paper=paper.id)
+    assert not any(p.startswith("figures/scripts/") for p in pkg.all_files())
+    assert [(e.item, e.reason) for e in pkg.manifest.excluded if e.reason == "not_shared"] == [
+        ("figures/scripts/references/parsed/doi_10.1_x.txt", "not_shared")
+    ]
+    assert t("repro.readme.reason_not_shared", "zh-CN") != "repro.readme.reason_not_shared"
+
+
 def test_run_scope_and_refusals(workspace: Workspace, runs: dict[str, Any]) -> None:
     pkg = build_repro(workspace, runs=[runs["a"]])
     assert [r.id for r in pkg.manifest.runs] == [runs["a"]] and pkg.manifest.scope.paper is None

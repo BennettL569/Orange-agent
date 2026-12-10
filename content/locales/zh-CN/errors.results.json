@@ -1,5 +1,5 @@
 {
-  "errors.results.invalid": "{field} 不能使用：{reason, select, pattern {只能用字母、数字、“.”、“_” 和 “-”（图表和表格的名字用小写）} count {条目数量不允许（最多 {limit} 个）} non_ascii {图表里的文字用 Helvetica 字体印出，它只有 ASCII 字母——请把图注写在论文里} x {请用 “run” 或 “label:<键>”；折线图需要一个数值型的运行标签} no_numeric_label {选中的运行在这个标签里都没有数字} extension {不支持这种文件类型} link {它是链接；Orange 在这里不跟随链接} outside {请给出本项目里的文件，路径相对于项目文件夹} not_found {文件不存在} not_a_file {它不是普通文件} too_large {文件太大} author {作者自己画的示意图没有脚本} other {{reason}}}。",
+  "errors.results.invalid": "{field} 不能使用：{reason, select, pattern {只能用字母、数字、“.”、“_” 和 “-”（图表和表格的名字用小写）} count {条目数量不允许（最多 {limit} 个）} non_ascii {图表里的文字用 Helvetica 字体印出，它只有 ASCII 字母——请把图注写在论文里} x {请用 “run” 或 “label:<键>”；折线图需要一个数值型的运行标签} no_numeric_label {选中的运行在这个标签里都没有数字} extension {不支持这种文件类型} link {它是链接；Orange 在这里不跟随链接} outside {请给出本项目里的文件，路径相对于项目文件夹} not_found {文件不存在} not_a_file {它不是普通文件} too_large {文件太大} author {作者自己画的示意图没有脚本} not_shared {它位于 Orange 从不对外分享的文件夹（Orange 自己的文件、获取或上传的论文、数据集、版本历史）} other {{reason}}}。",
   "errors.results.metric_not_found": "选中的运行在账本里都没有“{metric}”的值。请检查指标名（orange run show）和数据划分。",
   "errors.results.no_values": "没有可以展示的账本数值：没有可引用的运行有这些指标。",
   "errors.results.ambiguous_values": "运行 {run} 的“{metric}”在多个数据划分上都有值（{split_names}）。请选择一个划分。",

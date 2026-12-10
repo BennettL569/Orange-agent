@@ -543,7 +543,7 @@ def _paper_scope(
 ) -> tuple[Any, list[str], list[ReproValue], list[ReproFigure], list[ReproTable]]:
     from orange_core.papers import PaperService
     from orange_core.papers.build import body_files
-    from orange_core.papers.figures import provenance_path
+    from orange_core.papers.figures import provenance_path, script_not_shared
     from orange_core.papers.sanitize import sanitize_paper
 
     papers = PaperService(builder.ws)
@@ -589,7 +589,10 @@ def _paper_scope(
             builder.copy(image.with_name(f"{stem}.svg"), f"figures/{stem}.svg")
         script = prov.get("script") if isinstance(prov.get("script"), str) else None
         script_included = False
-        if (
+        if script and not script.startswith("orange:") and script_not_shared(script):
+            # Orange's internals, third-party full texts, datasets: never part of a package
+            builder.exclude(f"figures/scripts/{script}", "not_shared")
+        elif (
             script
             and not script.startswith("orange:")
             and ".." not in PurePosixPath(script).parts
@@ -731,7 +734,7 @@ def _warnings(manifest: ReproManifest) -> list[dict[str, str]]:
         if run.code.snapshot in ("missing_commit", "no_repo", "too_large", "failed"):
             out.append({"code": f"code_{run.code.snapshot}", "run": run.id})
     for ex in manifest.excluded:
-        if ex.reason in ("link", "outside_workspace", "too_large", "unreadable", "not_a_file"):
+        if ex.reason in ("link", "outside_workspace", "too_large", "unreadable", "not_a_file", "not_shared"):
             out.append({"code": "file_excluded", "detail": f"{ex.item} ({ex.reason})"})
     return out
 

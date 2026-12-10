@@ -225,5 +225,6 @@
   "web.results.repro.warning.code_no_repo": "No code snapshot for run {run}: the experiment’s code/ folder is not a git repository.",
   "web.results.repro.warning.code_too_large": "No code snapshot for run {run}: the code is larger than the package limit.",
   "web.results.repro.warning.code_failed": "No code snapshot for run {run}: git failed.",
-  "web.results.repro.warning.file_excluded": "Left out: {detail}."
+  "web.results.repro.warning.file_excluded": "Left out: {detail}.",
+  "web.results.repro.reason.not_shared": "never shared (internal file, third-party paper or dataset)"
 }

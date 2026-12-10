@@ -556,7 +556,10 @@ selected → 422 `repro.nothing_to_export`.
 * `figures/`, `tables/` — the figures and tables the paper includes with their provenance, an Orange chart's
   spec and SVG, and the plotting script when the provenance names a workspace file (`figures/scripts/<path>`).
 
-Never included: third-party PDFs, `references/pdf|parsed`, `.orange-cache`, `.orange`, `.git`, secrets. Every
+Never included: third-party PDFs, `references/pdf|parsed`, `.orange-cache`, `.orange`, `.git`, secrets. A figure's
+script in one of these folders or under `data/` (`papers.figures.script_not_shared`) is refused when the figure is
+registered (`results.invalid`, reason `not_shared`) and, when a provenance file names one anyway, left out with
+reason `not_shared`. Every
 file is read without following links and must lie inside the workspace (else it is listed in `excluded` with the
 reason; `data/MANIFEST.sha256` and `DATASHEET.md` must lie inside the real `data/` folder, which may be a link to
 another disk). The README gives each reason in the workspace's language (`repro.readme.reason_<code>`).

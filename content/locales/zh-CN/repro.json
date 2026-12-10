@@ -53,5 +53,6 @@
   "repro.readme.reason_missing_commit": "没有代码快照：实验的代码仓库里没有这个提交",
   "repro.readme.reason_no_repo": "没有代码快照：实验的 code/ 文件夹不是 git 仓库",
   "repro.readme.reason_failed": "没有代码快照：git 出错了",
-  "repro.readme.verify": "核对文件"
+  "repro.readme.verify": "核对文件",
+  "repro.readme.reason_not_shared": "从不分享：Orange 自己的文件、获取或上传的论文、数据集或版本历史"
 }

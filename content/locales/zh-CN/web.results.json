@@ -225,5 +225,6 @@
   "web.results.repro.warning.code_no_repo": "运行 {run} 没有代码快照：实验的 code/ 文件夹不是 git 仓库。",
   "web.results.repro.warning.code_too_large": "运行 {run} 没有代码快照：代码超过了复现包的大小上限。",
   "web.results.repro.warning.code_failed": "运行 {run} 没有代码快照：git 执行失败。",
-  "web.results.repro.warning.file_excluded": "未包含：{detail}。"
+  "web.results.repro.warning.file_excluded": "未包含：{detail}。",
+  "web.results.repro.reason.not_shared": "从不分享（内部文件、第三方论文或数据集）"
 }

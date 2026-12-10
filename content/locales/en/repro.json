@@ -53,5 +53,6 @@
   "repro.readme.reason_missing_commit": "no snapshot: the commit is not in the experiment's repository",
   "repro.readme.reason_no_repo": "no snapshot: the experiment's code/ folder is not a git repository",
   "repro.readme.reason_failed": "no snapshot: git failed",
-  "repro.readme.verify": "Check the files"
+  "repro.readme.verify": "Check the files",
+  "repro.readme.reason_not_shared": "never shared: Orange’s own files, fetched or uploaded papers, datasets or version history"
 }
