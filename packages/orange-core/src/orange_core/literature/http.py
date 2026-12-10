@@ -168,6 +168,7 @@ RATE_INTERVALS: dict[str, float] = {
     "semantic_scholar": 1.0,  # with an API key: 1 request / s
     "semantic_scholar_public": 3.0,  # keyless: a pool shared by every user, often 429
     "unpaywall": 1.0,  # 100,000 calls / day documented; no rate headers
+    "fulltext": 1.0,  # open-access full-text downloads from publishers' hosts (orange ref fetch)
 }
 #: The limiter buckets of each service that has more than one (the first is the one its status reports,
 #: unless the caller names another); every other service has one bucket named like the service.

@@ -287,6 +287,32 @@ def test_reference_and_run_exclusion(workspace: Workspace, project: dict[str, An
     assert not any(p.endswith(".pdf") or "artifacts" in p or "r1.txt" in p for p in files)
 
 
+def test_fetched_full_texts_are_not_packed(workspace: Workspace, project: dict[str, Any]) -> None:
+    """``orange ref fetch`` links the full text in ``custom.orange.fulltext``: third-party text that stays
+    on this computer, so neither the files nor the link enter the package; nothing else changes."""
+    before = files_of(build_writing_pack(workspace, [project["verified"].id], now=T0))
+    lib = Library.for_workspace(workspace)
+    parsed = workspace.paths.references_parsed
+    parsed.mkdir(parents=True, exist_ok=True)
+    (parsed / "lovelace2024close.md").write_text("# Close work\n\nThird-party text.\n", encoding="utf-8")
+    lib.set_fulltext(
+        "lovelace2024close",
+        {"origin": "oa_pdf", "parsed": "references/parsed/lovelace2024close.md", "pdf": None},
+    )
+    after = files_of(build_writing_pack(workspace, [project["verified"].id], now=T0))
+    refs = json.loads(after["references/references.json"])
+    assert "fulltext" not in refs[0]["custom"]["orange"]
+    assert not any("Third-party text" in data.decode("utf-8", "ignore") for data in after.values())
+    changed = {name for name in after if after[name] != before.get(name)}
+    assert changed <= {"references/references.json", "manifest.json"}
+    before_refs = json.loads(before["references/references.json"])
+    for item in (*before_refs, *refs):
+        meta = item["custom"]["orange"]
+        for name in ("revision", "updated_at"):
+            meta.pop(name, None)
+    assert refs == before_refs
+
+
 def test_same_inputs_give_the_same_files(workspace: Workspace, project: dict[str, Any], tmp_path: Path) -> None:
     ids = [project["verified"].id, project["queued"].id]
     a = files_of(build_writing_pack(workspace, ids, now=T0))

@@ -1127,8 +1127,11 @@ class OrangeClient:
     def lint_numbers(self, ws: str, pid: str) -> dict[str, Any]:
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/lint-numbers")
 
-    def cite_check(self, ws: str, pid: str) -> dict[str, Any]:
-        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-check")
+    def cite_check(self, ws: str, pid: str, *, recheck_retractions: bool = True) -> dict[str, Any]:
+        """Citation gate; first re-checks the retraction status of the cited entries (network, DOIs
+        only) unless ``recheck_retractions`` is false."""
+        body = {} if recheck_retractions else {"recheck_retractions": False}
+        return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/cite-check", body, timeout=300.0)
 
     def build_paper(self, ws: str, pid: str, *, engine: str = "auto", timeout_s: int = 180) -> dict[str, Any]:
         """Synchronous build; waits ``timeout_s`` plus a margin for preparing and reading the logs."""
@@ -1187,6 +1190,45 @@ class OrangeClient:
 
     def dismiss_reference(self, ws: str, pid: str, rid: str) -> dict[str, Any]:
         return self._post(f"/workspaces/{_seg(ws)}/papers/{_seg(pid)}/references/{_seg(rid)}/dismiss")
+
+    # --- the reference library (docs/dev/REFERENCES.md) -----------------------------------------
+    def list_references(self, ws: str, *, status: str | None = None) -> dict[str, Any]:
+        """``{items, counts}``; ``status``: ``citable`` / ``unverified`` / ``retracted`` (``all``: every entry)."""
+        return self._get(f"/workspaces/{_seg(ws)}/references", status=None if status in (None, "all") else status)
+
+    def get_reference(self, ws: str, citekey: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}")
+
+    def add_reference(self, ws: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Add a known work (verified first; ``allow_unverified`` keeps one that cannot be verified)."""
+        return self._post(f"/workspaces/{_seg(ws)}/references", body, timeout=180.0)
+
+    def references_from_points(
+        self, ws: str, points: list[str], *, keys: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        body = _drop_none({"points": points, "keys": keys})
+        return unwrap_items(self._post(f"/workspaces/{_seg(ws)}/references:from-points", body, timeout=600.0))
+
+    def check_retractions(
+        self, ws: str, *, citekeys: list[str] | None = None, paper: str | None = None, force: bool = False
+    ) -> dict[str, Any]:
+        body = _drop_none({"citekeys": citekeys, "paper": paper, "force": force or None})
+        return self._post(f"/workspaces/{_seg(ws)}/references:check-retractions", body, timeout=600.0)
+
+    def confirm_reference(self, ws: str, citekey: str, *, note: str, revision: int | None = None) -> dict[str, Any]:
+        body = _drop_none({"note": note, "revision": revision})
+        return self._post(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}/confirm", body)
+
+    def remove_reference(self, ws: str, citekey: str, *, revision: int | None = None) -> None:
+        self.request("DELETE", f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}", params={"revision": revision})
+
+    def fetch_fulltext(self, ws: str, citekey: str, *, prefer: str = "auto", refresh: bool = False) -> dict[str, Any]:
+        """Download and parse the open-access full text (can take minutes for a large PDF)."""
+        body = _drop_none({"prefer": prefer, "refresh": refresh or None})
+        return self._post(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}/fulltext", body, timeout=900.0)
+
+    def read_fulltext(self, ws: str, citekey: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/references/{_seg(citekey)}/fulltext")
 
     # --- the review stage (docs/dev/WRITING.md part 3) -------------------------------------------------
     def start_review(

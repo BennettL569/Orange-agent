@@ -498,5 +498,6 @@
   "papers.gate.review_outdated": "the paper changed since the latest self-check round: review it again (orange paper review), or accept that round for the current text with orange paper accept-review --reason",
   "papers.review.stop.nothing_to_revise": "no item of the reviewers names a section, so there was nothing to revise",
   "papers.review.stop.revision_unchanged": "the revision changed no section, so another round would review the same text",
-  "papers.review.stop.reviewer_failed": "a reviewer's model call failed, so the round is not a complete self-check"
+  "papers.review.stop.reviewer_failed": "a reviewer's model call failed, so the round is not a complete self-check",
+  "papers.gate.retractions_unchecked": "{count, plural, one {# cited work was} other {# cited works were}} not checked for retraction in the last 7 days: run the citation check while online (orange paper cite-check)"
 }

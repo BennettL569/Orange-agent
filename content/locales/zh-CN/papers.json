@@ -498,5 +498,6 @@
   "papers.gate.review_outdated": "最近一轮自查之后论文又改过：请再自查一轮（orange paper review），或者用 orange paper accept-review --reason 接受这一轮对当前内容有效",
   "papers.review.stop.nothing_to_revise": "审稿意见都没有对应到具体章节，无从修改",
   "papers.review.stop.revision_unchanged": "这次修改没有改动任何章节，再审一轮也只会看到同样的内容",
-  "papers.review.stop.reviewer_failed": "有审稿人的模型调用失败，这一轮自查不完整"
+  "papers.review.stop.reviewer_failed": "有审稿人的模型调用失败，这一轮自查不完整",
+  "papers.gate.retractions_unchecked": "有 {count} 篇被引文献最近 7 天内没有检查过是否撤稿：请联网运行引用检查（orange paper cite-check）"
 }

@@ -64,6 +64,12 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       // paper.* (docs/dev/WRITING.md): status, outline, sections, builds, checks, AI use, references,
       // self-check rounds — the paper pages refetch what is mounted.
       invalidate(qk.papers(ws));
+      invalidate(qk.references(ws)); // accepting a proposed reference adds a library entry
+      break;
+    case 'reference':
+      // reference.* (docs/dev/REFERENCES.md): the library page, and the paper gates that read the library.
+      invalidate(qk.references(ws));
+      invalidate(qk.papers(ws));
       break;
     case 'job': {
       if (event.type === 'job.progress' && subject) {

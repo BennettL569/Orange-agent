@@ -752,6 +752,27 @@ class PaperService:
         Reads only: nothing is written or recorded."""
         return self._gates(paper_id)[0]
 
+    def cited_keys(self, paper_id: str) -> list[str]:
+        """Every citekey the paper's body cites, in order of first appearance (nothing recorded)."""
+        toml = self.read_toml(paper_id, sync=False)
+        paper = self.get(paper_id)
+        return list(check_citations(self._body(paper, toml), []).cited)
+
+    def _stale_retractions(self, citekeys: Sequence[str]) -> list[str]:
+        """Cited citable entries whose retraction status was not checked successfully within
+        :data:`~orange_core.references.retractions.GATE_MAX_AGE` (gate ``retractions_unchecked``)."""
+        from orange_core.references.retractions import retraction_fresh
+
+        if not citekeys:
+            return []
+        entries = {e.citekey: e for e in Library.for_workspace(self.ws).list()}
+        now = utcnow()
+        return [
+            key
+            for key in dict.fromkeys(citekeys)
+            if (entry := entries.get(key)) is not None and entry.citable and not retraction_fresh(entry, now=now)
+        ]
+
     def _gates(self, paper_id: str) -> tuple[list[dict[str, Any]], str]:
         """``(failing gates, sources_sha256 of the sources they were checked on)``."""
         toml = self.read_toml(paper_id, sync=False)
@@ -767,6 +788,9 @@ class PaperService:
             failing.append({"gate": "citations", "count": prepared.cite.errors})
         if prepared.cite.todos:
             failing.append({"gate": "todos", "count": prepared.cite.todos})
+        stale = self._stale_retractions(prepared.cite.bib_keys)
+        if stale:
+            failing.append({"gate": "retractions_unchecked", "count": len(stale), "items": stale})
         unsafe = [
             i
             for i in prepared.issues

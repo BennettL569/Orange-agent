@@ -59,5 +59,6 @@
   "kb.hidden_reason.clipped": "clipped text",
   "kb.hidden_reason.clipped_figure": "text trimmed off a figure",
   "kb.hidden_reason.covered": "text covered by other content",
-  "kb.hidden_reason.unreadable": "text Orange cannot place on the page"
+  "kb.hidden_reason.unreadable": "text Orange cannot place on the page",
+  "kb.layer.references": "Reference full texts"
 }

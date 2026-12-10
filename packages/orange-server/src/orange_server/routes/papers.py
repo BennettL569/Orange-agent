@@ -10,8 +10,12 @@ Paper projects (``orange_core.papers.PaperService``):
 * ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions``;
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
 * ``POST …/papers/{pid}/lint-numbers`` → ``{ok, files, findings, raw, keys_used}``;
-* ``POST …/papers/{pid}/cite-check`` → ``{ok, submittable, cited, bib_keys, findings, …}`` (writes
-  ``library.bib``);
+* ``POST …/papers/{pid}/cite-check`` ``{recheck_retractions?: true}`` → ``{ok, submittable, cited,
+  bib_keys, findings, …, retractions, retractions_error?}`` (writes ``library.bib``). First the retraction
+  status of the cited library entries not checked within a day is asked again (only their DOIs are sent;
+  ``retractions`` is the re-check report, ``null`` when nothing needed it; a re-check that cannot run is
+  reported in ``retractions_error`` and never fails the cite-check — the submittable gate
+  ``retractions_unchecked`` decides; ``routes/references.py``);
 * ``POST …/papers/{pid}/build`` ``{engine?: auto|texlive|docker|tectonic, timeout_s?}`` → the build
   result (synchronous; ``ok: false`` with ``stage`` and ``errors`` when it fails; no TeX → 424
   ``papers.tex_not_found``; a build of the same paper running → 409 ``papers.build_running``);
@@ -19,7 +23,8 @@ Paper projects (``orange_core.papers.PaperService``):
 * ``POST …/papers/{pid}/mark`` ``{action, reason?, revision?}`` → the paper (``confirm_outline`` — an
   empty ``outline.md`` or the untouched scaffold is refused, 409 ``papers.invalid_transition`` with
   ``details.reason = no_outline`` —, ``mark_submittable`` — only when every gate passes, else 409
-  ``papers.invalid_transition`` with ``details.failing`` —, ``reopen``, ``cancel``, ``resume``,
+  ``papers.invalid_transition`` with ``details.failing``; the cited entries' retraction status is
+  re-checked first, like ``cite-check`` —, ``reopen``, ``cancel``, ``resume``,
   ``archive``, ``restore``);
 * ``GET …/papers/{pid}/pdf`` → the PDF of the last successful build;
 * read-only views for the web paper page: ``GET …/papers/{pid}/build/log`` → ``{log, bytes, truncated,
@@ -130,6 +135,7 @@ from orange_core.papers.templates import list_templates
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
+from orange_server.routes.references import recheck_cited
 
 router = APIRouter(tags=["papers"])
 log = logging.getLogger(__name__)
@@ -281,11 +287,37 @@ def paper_lint_numbers(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str,
     return ow.papers.lint_numbers(pid, actor=actor).as_json()
 
 
+class CiteCheckRequest(BaseModel):
+    recheck_retractions: bool = Field(
+        default=True, description="Ask again whether the cited works were retracted (DOIs only)"
+    )
+
+
 @router.post("/workspaces/{ws}/papers/{pid}/cite-check")
-def paper_cite_check(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
-    report = ow.papers.cite_check(pid, actor=actor)
-    paper = ow.papers.get(pid)
-    return {**report.as_json(), "bib": f"{paper.dir}/library.bib"}
+async def paper_cite_check(
+    state: StateDep,
+    ow: WorkspaceDep,
+    actor: ActorDep,
+    pid: str,
+    body: Annotated[CiteCheckRequest | None, Body()] = None,
+) -> dict[str, Any]:
+    req = body or CiteCheckRequest()
+    retractions: dict[str, Any] | None = None
+    retraction_error: dict[str, Any] | None = None
+    if req.recheck_retractions:
+        cited = await run_in_threadpool(ow.papers.cited_keys, pid)
+        retractions, retraction_error = await recheck_cited(state, ow, cited, actor)
+
+    def run() -> dict[str, Any]:
+        report = ow.papers.cite_check(pid, actor=actor)
+        paper = ow.papers.get(pid)
+        return {**report.as_json(), "bib": f"{paper.dir}/library.bib"}
+
+    out = await run_in_threadpool(run)
+    out["retractions"] = retractions
+    if retraction_error is not None:
+        out["retractions_error"] = retraction_error
+    return out
 
 
 @router.post("/workspaces/{ws}/papers/{pid}/build")
@@ -306,6 +338,10 @@ def paper_gates(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
 async def mark_paper(
     state: StateDep, ow: WorkspaceDep, actor: ActorDep, pid: str, body: Annotated[MarkPaperRequest, Body()]
 ) -> dict[str, Any]:
+    if body.action.replace("-", "_") == "mark_submittable":
+        # the gate retractions_unchecked wants a recent check of every cited work: make it now
+        cited = await run_in_threadpool(ow.papers.cited_keys, pid)
+        await recheck_cited(state, ow, cited, actor)
     paper = await run_in_threadpool(
         lambda: ow.papers.mark(pid, body.action, reason=body.reason, expected_revision=body.revision, actor=actor)
     )

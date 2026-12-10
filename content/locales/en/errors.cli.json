@@ -49,6 +49,7 @@
   "errors.cli.budget.job_or_point": "Give --job or --point, not both.",
   "errors.cli.point.review_note_required": "Write a note with --note: it says why you settled on this score.",
   "errors.cli.venue.import.need_tier": "“{file}” has no tier column. Say which level every row is, e.g. --tier core or --tier extended (CSSCI / CSCD).",
+  "errors.cli.ref.fetch_selection": "Give the citekeys of the entries to fetch, or --all (not both).",
   "errors.cli.self.bad_channel": "Unknown channel “{value}”. Use stable or beta.",
   "errors.cli.self.server_running": "Stop the server first: it runs the installed Orange and writes the files that are backed up.",
   "errors.cli.self.downgrade": "Orange {version} is older than the installed {current}. Going back is not supported: your workspaces may already be in a newer format.",

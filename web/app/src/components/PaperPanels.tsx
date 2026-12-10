@@ -13,12 +13,14 @@ import {
   usePaperSections,
   useReferenceDecision,
   useReferenceProposals,
+  useReferencesFromPoints,
   useSavePaperOutline,
 } from '../api/hooks';
 import { useT } from '../i18n/useT';
 import { citeText, issueText, lintText, useSectionLabel, where } from '../lib/paperText';
 import { safeHttpUrl } from '../lib/safeUrl';
 import { useClient } from '../services';
+import { FromPointsResult, RetractionSummary } from './ReferenceParts';
 import { useToast } from './Toasts';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from './ui';
 
@@ -488,6 +490,11 @@ function CiteResult({ report }: { report: CiteReport }) {
       <p className={`text-sm font-medium ${report.errors === 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}`}>
         {t('web.paper.checks.cite_summary', { cited: report.cited.length, errors: report.errors, warnings: report.warnings, todos: report.todos })}
       </p>
+      {(report.retractions || report.retractions_error) && (
+        <div className="mt-2">
+          <RetractionSummary report={report.retractions} error={report.retractions_error} />
+        </div>
+      )}
       {report.findings.length > 0 && (
         <ul className="mt-2 grid gap-1 text-xs" aria-label={t('web.paper.checks.cite_findings')}>
           {report.findings.map((f, i) => (
@@ -513,6 +520,8 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
   const errorText = useErrorText();
   const sectionLabel = useSectionLabel();
   const accepted = paper.reference_proposals.filter((p) => p.status === 'accepted');
+  const fromPoints = useReferencesFromPoints(ws);
+  const base = `/w/${encodeURIComponent(ws)}`;
   const run = (rid: string, accept: boolean, candidate?: number) =>
     decide.mutate(
       { rid, accept, candidate },
@@ -528,6 +537,31 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
   return (
     <Section title={t('web.paper.refs.title')} id="paper-refs">
       <p className="mb-3 text-xs leading-relaxed">{t('web.paper.refs.intro')}</p>
+      {paper.points.length > 0 && (
+        <div className="mb-3 rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid="paper-refs-from-points">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={fromPoints.isPending}
+              aria-busy={fromPoints.isPending}
+              onClick={() => fromPoints.mutate(paper.points.slice(0, 20))}
+            >
+              {fromPoints.isPending ? t('web.references.points.running') : t('web.paper.refs.from_points')}
+            </button>
+            <Link to={`${base}/references`} className="text-xs">
+              {t('web.paper.refs.library_link')}
+            </Link>
+          </div>
+          <p className="muted mt-1 text-xs">{t('web.paper.refs.from_points_hint', { ids: paper.points.join(', ') })}</p>
+          {fromPoints.isError && (
+            <p role="alert" className={`mt-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
+              {errorText(fromPoints.error)}
+            </p>
+          )}
+          {fromPoints.data && <FromPointsResult items={fromPoints.data} />}
+        </div>
+      )}
       {proposals.isPending ? (
         <Loading />
       ) : proposals.isError ? (

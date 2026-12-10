@@ -978,6 +978,8 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - point detail, with the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
   references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5);
+- **References**: the reference library — add works with verification, confirm by hand, re-check
+  retractions, fetch and read open-access full text (15.6);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report;
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
@@ -1064,6 +1066,10 @@ orange skill list                       # by layer: built-in, user, project
 - The agents search the knowledge base in two ways: by words and meaning (meaning needs the
   embedding model of 4.5), and **exactly**, for a phrase, a symbol or a number, as grep does. Each
   exploration round also gives the explorers the passages that best match the direction.
+- **Full texts of your references** that you fetched with `orange ref fetch` (15.6) are searched too,
+  as their own layer ("References" in `orange kb status`): the agents can quote what a cited paper
+  actually says. You never add files there yourself; the layer is refreshed automatically after a
+  fetch.
 - **Hidden text in PDFs is removed** before indexing, as in the self-check (15.3): white or tiny text,
   text outside the page or covered by a figure cannot slip instructions to the agents. `orange kb
   status` counts the files that had some (column "Hidden text"). PDFs indexed by an earlier version are
@@ -1300,7 +1306,7 @@ orange paper new "Graph transfer for molecules" --type empirical --venue venue/n
 orange paper show W1                            # status, files, what you can do next
 orange paper values W1                          # orange-values.tex from the ledger: the keys you may use
 orange paper lint-numbers W1                    # numbers not taken from the ledger (also: orange lint-numbers W1)
-orange paper cite-check W1                      # the citation gate; writes library.bib
+orange paper cite-check W1                      # the citation gate; writes library.bib (re-checks retractions first)
 orange paper build W1                           # checks, then LaTeX → papers/W0001-neurips/build/main.pdf
 orange paper mark W1 confirm-outline            # after you filled in outline.md
 orange paper mark W1 submittable                # only when every check passes
@@ -1348,7 +1354,10 @@ orange paper mark W1 submittable                # only when every check passes
   `pp. 3–5`, `sec. 3.2`, `第 3 页`); anything else is a malformed citation. Unknown, unverified and
   retracted keys and any typed citation command (`\cite`, `\citep`, `\citetalias`, `\textcites` …)
   are errors; entries whose retraction status is unknown are warnings. `\todo{…}` marks a missing
-  citation while drafting; it blocks "ready to submit".
+  citation while drafting; it blocks "ready to submit". Add the works you want to cite with
+  `orange ref add` (15.6). `cite-check` first asks again whether the cited works were retracted
+  (those not checked in the last day; only their DOIs are sent), so a paper retracted after you added
+  it is caught here; `--no-retraction-check` skips that when you are offline.
 - **How a reference is verified.** Orange looks the claimed DOI, arXiv id, PubMed id (`pmid:…`), dblp
   key or title up in the project's literature sources and checks title, authors and year. A DOI that
   Crossref and OpenAlex do not know is asked at doi.org; when DataCite registered it (Zenodo, figshare,
@@ -1390,7 +1399,9 @@ orange paper mark W1 submittable                # only when every check passes
   used: write the statement yourself in `paper.toml`, `[disclosure] statement = "…"`; until then the
   paper shows a to-do note in its place.
 - **Ready to submit** (`mark … submittable`) needs: an author, no unsourced number, no failing
-  citation, no open `\todo`, safe sources and figures, the statement where the venue wants it (and
+  citation, a retraction check of every cited work with a DOI in the last 7 days (marking the paper
+  makes one first; it fails only when Orange cannot reach Crossref or OpenAlex), no open `\todo`, safe
+  sources and figures, the statement where the venue wants it (and
   written, if the venue requires one), a successful build of the current sources without `[?]`
   or `??` in the PDF, and a pre-submission self-check of the current text without open blockers (15.3). If you change the
   sources afterwards, `paper show` lists what fails now, and the next build moves the paper back to
@@ -1681,6 +1692,63 @@ checklist is not shown as passed and the writing job cannot be started until the
 
 The page does not edit `paper.toml` or the sections (use your editor), does not export LaTeX sources, and
 does not review someone else's manuscript (`orange paper review-external`, 15.4).
+
+### 15.6 The reference library
+
+`references/library.json` holds the works the project can cite. Besides the writing job's proposals
+(15.2), you manage it yourself — in the terminal with `orange ref`, or on the web's **References** page:
+
+```sh
+orange ref add 10.1145/3292500.3330701          # a DOI, arXiv:1706.03762, a dblp key, an OpenAlex id or a title
+orange ref add "A handbook of bridge monitoring" --author "Grace Hopper" --year 1987 --allow-unverified
+orange ref from-point P0007                     # the works a research point names (its closest works …)
+orange ref list --status unverified             # all | citable | unverified | retracted
+orange ref show vaswani2017attention
+orange ref confirm hopper1987handbook --note "Checked the printed edition"
+orange ref check-retractions --paper W1         # ask again whether the cited works were retracted
+orange ref fetch vaswani2017attention           # open-access full text (several keys, or --all)
+orange ref text vaswani2017attention            # read the text Orange extracted
+orange ref remove hopper1987handbook
+```
+
+- **Every work is verified before it is added**, the same way as the writing job's proposals: it must
+  exist, and the title, authors and year you give must match. If it cannot be verified, nothing is
+  added and Orange shows why and the works that came close. `--allow-unverified` (web: "keep it as
+  unverified") keeps it anyway, but it cannot be cited until you **confirm it by hand** with a note
+  saying what you checked — for books, reports, theses or papers no database knows. A retracted work
+  can never be confirmed. Adding a work that is already in the library (also under another identifier,
+  for example the DOI of a preprint you added by its arXiv id) leaves the existing entry as it is.
+- **Works your research points name** — the closest works found while screening novelty, the work
+  that refuted a point, the papers you gave — are added with `orange ref from-point` (up to 20 points)
+  or, on the paper page, with "Add the works this paper's points name". Each is verified again.
+- **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
+  Crossref and OpenAlex again (only the DOIs are sent; works checked in the last day are skipped unless
+  you add `--force`, which also asks the services afresh instead of using answers Orange saved up to a
+  day ago — except when the literature access is off, where only saved answers exist). The time shown
+  as "checked" is when the services gave the answer. A newly retracted work is no longer citable and the
+  citation check reports it. If you fetched its full text earlier, the text stays, but it is marked
+  "RETRACTED" in its title, its first heading and a line under it, so every passage the agents find in it
+  says so.
+  `orange paper cite-check` and marking a paper ready to submit do this for the cited works
+  automatically. Preprints without a journal DOI cannot be checked; their retraction status stays
+  "unknown" (a warning, not an error). If the check cannot reach the services, the stored status is
+  kept and the error is shown.
+- **Full text** is downloaded only when you ask (`orange ref fetch`, the web's "Fetch full text"), and
+  only from open-access sources: for arXiv papers the LaTeX source first (turned into clean text),
+  else the arXiv PDF, else a free PDF that OpenAlex knows. Nothing behind a paywall is fetched, and
+  nothing for a retracted work (`--all` skips them; the web offers no "Fetch full text" for them).
+  Hidden text is removed and counted: LaTeX comments and excluded comment environments, white, tiny,
+  zero-size or phantom text, conditional branches that are never typeset (`\iffalse`, `\if0`,
+  `\ifnum0=1`, `\newif` switches that are never turned on) and the arguments of macros that typeset
+  nothing (`\newcommand{\hide}[1]{}`, `\todo` with `todonotes` disabled). This is a best effort: LaTeX is
+  a programming language, and a source can still hide text in ways Orange does not evaluate. It makes
+  planted instructions to the agents harder, not impossible. The files go into `references/pdf/` and
+  `references/parsed/`; they stay on this computer: they are never committed to git, exported or packed
+  into a writing package. The agents can search them (13). Downloads are refused in demo mode and when
+  the project's literature access is off (`orange config set literature.external_search off`).
+- **Exit codes** for scripts: `ref add` exits 1 when the work could not be verified, `from-point` when a
+  work could not be verified, `check-retractions` when a checked work is retracted, and `fetch` when one
+  of the downloads failed (the others are still fetched). `--json` prints the server's answer.
 
 ## 16. Maintenance
 

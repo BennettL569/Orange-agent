@@ -453,9 +453,17 @@ def lint_numbers_cmd(ctx: typer.Context, paper: Annotated[str, typer.Argument()]
 
 @paper_app.command("cite-check", cls=LocalizedCommand)
 @cli_command
-def paper_cite_check(ctx: typer.Context, paper: Annotated[str, typer.Argument()]) -> None:
+def paper_cite_check(
+    ctx: typer.Context,
+    paper: Annotated[str, typer.Argument()],
+    no_retraction_check: Annotated[bool, typer.Option("--no-retraction-check")] = False,
+) -> None:
+    from orange_cli.commands.references import retraction_summary
+
     state = get_state(ctx)
-    report = state.ws_call(state.client().cite_check, paper_id(paper))
+    report = state.ws_call(
+        state.client().cite_check, paper_id(paper), recheck_retractions=not no_retraction_check
+    )
     findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
     errors = int(report.get("errors") or 0)
 
@@ -487,6 +495,14 @@ def paper_cite_check(ctx: typer.Context, paper: Annotated[str, typer.Argument()]
             ),
             style="dim",
         )
+        retractions = report.get("retractions")
+        if isinstance(retractions, dict):
+            text, style = retraction_summary(retractions)
+            state.text(text, style=style)
+        failure = report.get("retractions_error")
+        if isinstance(failure, dict):
+            reason = label(f"errors.{failure.get('code')}", render.s(failure.get("message") or failure.get("code")))
+            state.text(msg("cli.paper.cite.retractions_failed", error=reason), style="yellow")
 
     state.result(report, show)
     if errors:

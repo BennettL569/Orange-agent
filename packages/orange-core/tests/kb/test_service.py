@@ -61,8 +61,11 @@ def events_of(ws: Workspace, prefix: str = "kb.") -> list:
 def test_layers_and_paths(workspace: Workspace, orange_home: Path, tmp_path: Path) -> None:
     kb = KnowledgeBase(workspace)
     assert isinstance(kb, Retriever)
-    assert kb.layers() == [KbLayer.PROJECT, KbLayer.USER, KbLayer.BUILTIN]
+    assert kb.layers() == [KbLayer.PROJECT, KbLayer.REFERENCES, KbLayer.USER, KbLayer.BUILTIN]
     assert kb.layer_root(KbLayer.PROJECT) == workspace.paths.knowledge
+    # fetched reference full texts: their own layer of the workspace, with their own index
+    assert kb.layer_root(KbLayer.REFERENCES) == workspace.root / workspace.paths.references_parsed
+    assert kb.index_dir(KbLayer.REFERENCES) == workspace.paths.index / "kb-references"
     assert kb.layer_root("user") == orange_home / "knowledge"
     assert kb.index_dir(KbLayer.PROJECT) == workspace.paths.index / "kb"
     # the shared layers keep one index folder per embedder ("keyword" without one)

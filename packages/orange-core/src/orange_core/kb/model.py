@@ -75,12 +75,16 @@ class KbLayer(StrEnum):
     USER = "user"  # L2
     PROJECT = "project"  # L3
     SESSION = "session"  # L4: files attached to one chat conversation (temporary)
+    REFERENCES = "references"
+    """The project's reference full texts: ``references/parsed/`` (third-party papers fetched by
+    ``orange ref fetch``; read-only, indexed like the project layer; ``docs/dev/REFERENCES.md``)."""
 
 
 #: Layers ordered from nearest to farthest (search boost order).
 KB_LAYERS_NEAREST_FIRST: tuple[KbLayer, ...] = (
     KbLayer.SESSION,
     KbLayer.PROJECT,
+    KbLayer.REFERENCES,
     KbLayer.USER,
     KbLayer.BUILTIN,
 )

@@ -79,8 +79,11 @@ single top folder named after the file.
   "not known to be retracted". Works the points name (closest work,
   refutation, `doi:` / `arxiv:` keys in score evidence, papers the user gave) that are not in the
   library are listed there too (`not_in_library`), so the writer sees what still has to be searched
-  and verified. Abstracts are metadata and stay in the CSL items; PDFs and parsed full texts are never
-  read.
+  and verified (the shared list is `orange_core.references.points.point_work_keys`; `orange ref
+  from-point` brings the verified ones into the library, `docs/dev/REFERENCES.md` §2.2). Abstracts are
+  metadata and stay in the CSL items; PDFs and parsed full texts (`orange ref fetch`) are never read or
+  packed, and the full-text record (`custom.orange.fulltext`: local paths, hashes) is stripped from the
+  packed CSL items.
 * **Evidence.** The runs linked to the points (`ExperimentService.list_runs(point_id=…)`): their
   `run.json` and ledger entries. Void runs are left out and listed in `evidence/runs.json` and the
   manifest; their ids appear in no path. Artifacts, logs and `run.source.json` are not copied. A run

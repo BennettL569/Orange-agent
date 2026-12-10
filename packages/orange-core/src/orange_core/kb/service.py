@@ -5,6 +5,9 @@ Layers (nearest first) and their source folders:
 * ``session`` (L4) — files attached to one chat conversation (:mod:`orange_core.kb.session`; only in the
   view :meth:`KnowledgeBase.with_session` returns; no events, not in ``kb.lock.json``)
 * ``project`` (L3) — ``<workspace>/knowledge`` (only when the knowledge base has a workspace)
+* ``references``   — ``<workspace>/references/parsed``: the full texts of library entries that
+  ``orange ref fetch`` fetched (read-only: no packs, no ``add_files``; index
+  ``.orange-cache/index/kb-references``; ``docs/dev/REFERENCES.md``)
 * ``user`` (L2)    — ``~/.orange/knowledge``
 * ``builtin`` (L0) — ``content/kb`` shipped with Orange (none in build v0.1; read-only)
 
@@ -157,6 +160,7 @@ log = logging.getLogger(__name__)
 LAYER_BOOST: dict[KbLayer, float] = {
     KbLayer.SESSION: 1.15,
     KbLayer.PROJECT: 1.10,
+    KbLayer.REFERENCES: 1.08,
     KbLayer.USER: 1.05,
     KbLayer.BUILTIN: 1.0,
 }
@@ -370,6 +374,8 @@ class KnowledgeBase:
             return session_files_dir(self.workspace, self._session_id)
         if layer is KbLayer.PROJECT:
             return self.workspace.paths.knowledge if self.workspace is not None else None
+        if layer is KbLayer.REFERENCES:
+            return self.workspace.paths.references_parsed if self.workspace is not None else None
         if layer is KbLayer.USER:
             return home_paths().knowledge
         return self._builtin_root if self._builtin_root is not None else builtin_kb_root()
@@ -386,6 +392,10 @@ class KnowledgeBase:
             if self.workspace is None:
                 raise KbNoWorkspace("the project layer needs a workspace")
             return self.workspace.paths.index / "kb"
+        if layer is KbLayer.REFERENCES:
+            if self.workspace is None:
+                raise KbNoWorkspace("the references layer needs a workspace")
+            return self.workspace.paths.index / "kb-references"
         return home_paths().cache / "index" / "kb" / self.embedder_slug()
 
     def embedder_slug(self) -> str:

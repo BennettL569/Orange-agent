@@ -8,7 +8,7 @@ and never falls back to keyless. The key is sent as ``Authorization: Bearer`` (n
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -347,8 +347,9 @@ class OpenAlexSource:
             from_cache=resp.from_cache,
         )
 
-    async def get(self, scheme: KeyScheme, value: str) -> Work | None:
-        """Free singleton lookup by DOI, arXiv id (via its DataCite DOI) or ``W`` id; 404 → ``None``."""
+    async def get(self, scheme: KeyScheme, value: str, *, max_age: timedelta | None = None) -> Work | None:
+        """Free singleton lookup by DOI, arXiv id (via its DataCite DOI) or ``W`` id; 404 → ``None``.
+        ``max_age``: use a cached answer only when it is at most that old (``timedelta(0)``: ask again)."""
         if scheme is KeyScheme.DOI:
             path = "doi:" + quote(value, safe="/:;()._-")
         elif scheme is KeyScheme.ARXIV:
@@ -362,6 +363,7 @@ class OpenAlexSource:
             f"{self.base_url}/works/{path}",
             params={"select": SELECT_FIELDS},
             headers=self._headers(),
+            max_age=max_age,
         )
         if resp.status in (400, 404):
             return None

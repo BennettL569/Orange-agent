@@ -821,6 +821,7 @@ orange web --no-open  # 只打印链接
 
 Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、研究点看板、研究点详情（可以导出写作包、开始写论文，
 见第 15 节）、论文（每篇论文的大纲、章节、编译、检查、推荐文献、AI 使用声明、自查记录和“可以投稿了吗”清单，见 15.5 节）、
+文献库（核验后添加文献、手动确认、复查撤稿状态、获取并阅读开放获取全文，见 15.6 节）、
 收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
 有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由、服务商与 key、文献 API、
 预算、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
@@ -896,6 +897,8 @@ orange skill list                       # 按层级列出：内置、用户、�
   不会被索引。
 - 智能体有两种方式检索知识库：按字词和意思（按意思检索需要 4.5 节的嵌入模型），以及像 grep 那样**精确**查找一个短语、
   符号或数字。每一轮探索还会把与研究方向最相关的段落交给探索者。
+- 你用 `orange ref fetch` 获取的**参考文献全文**（15.6）也会被检索，作为单独的一层（`orange kb status` 中的
+  “参考文献”层）：智能体可以引用被引论文里实际写了什么。这一层不需要你手动添加文件；获取全文之后会自动更新索引。
 - 建索引之前会**删除 PDF 里的隐藏文字**，和投稿前自查（15.3）一样：白色或极小的文字、页面外或被图片盖住的文字都没法
   偷偷给智能体下指令。`orange kb status` 会统计含有隐藏文字的文件（“隐藏文字”一列）。旧版本索引过的 PDF 会重新读取一次。
   装了 MinerU（见 1.2）也是如此：含有隐藏文字的页面及其相邻页面由内置读取器读取；内置读取器无法检查的 PDF（加密、损坏）
@@ -1098,7 +1101,7 @@ orange paper new "图神经网络的迁移" --type empirical --venue venue/neuri
 orange paper show W1                            # 状态、文件、下一步可以做什么
 orange paper values W1                          # 根据账本生成 orange-values.tex，列出可用的数值键
 orange paper lint-numbers W1                    # 找出不是来自账本的数字（也可以写 orange lint-numbers W1）
-orange paper cite-check W1                      # 引用闸门，同时生成 library.bib
+orange paper cite-check W1                      # 引用闸门，同时生成 library.bib（先复查撤稿状态）
 orange paper build W1                           # 先检查，再编译 → papers/W0001-neurips/build/main.pdf
 orange paper mark W1 confirm-outline            # 写好 outline.md 之后确认大纲
 orange paper mark W1 submittable                # 所有检查都通过时才能标为可投稿
@@ -1133,6 +1136,8 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   的条目。逗号后面只能写页码或章节等位置（`p. 12`、`pp. 3–5`、`sec. 3.2`、`第 3 页`），写别的内容算格式错误。
   未知、未核验、已撤稿的键，以及任何手写的引用命令（`\cite`、`\citep`、`\citetalias`、`\textcites` 等），都算
   错误；查不到是否撤稿的文献给出警告。撰写时可以用 `\todo{…}` 标出还缺的引用，但它会阻止标为可投稿。
+  要引用的文献用 `orange ref add` 加入文献库（15.6）。`cite-check` 会先重新查询被引文献是否已撤稿（只查最近一天内
+  没查过的，只发送 DOI），所以在你加入之后才被撤稿的论文也会在这里发现；离线时可以用 `--no-retraction-check` 跳过。
 - **参考文献如何核验。** Orange 在项目的文献来源中查询所写的 DOI、arXiv 编号、PubMed 编号（`pmid:…`）、
   dblp key 或标题，并核对标题、作者和年份。Crossref 和 OpenAlex 都不认识的 DOI 会去 doi.org 查询；如果它由
   DataCite 登记（Zenodo、figshare、Dryad、软件和数据），就核对 DataCite 的记录。只由聚合服务（OpenAlex、
@@ -1163,7 +1168,8 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   `submission/ai-disclosure.txt`。`\orangedisclosure` 写在任何一节都可以。请自己核对一遍：Orange 只知道它
   自己的使用情况。如果 Orange 没有记录任何使用，而期刊要求声明，Orange 不会替你声称没有使用任何工具：请在
   `paper.toml` 里自己写明声明，`[disclosure] statement = "…"`；在写好之前，论文里这个位置会显示一条待办提示。
-- **标为可投稿**（`mark … submittable`）需要：至少一位作者、没有来源不明的数字、引用全部通过、没有未处理的
+- **标为可投稿**（`mark … submittable`）需要：至少一位作者、没有来源不明的数字、引用全部通过、每篇有 DOI 的
+  被引文献在最近 7 天内查过撤稿状态（标记时会先查一次；只有连不上 Crossref 和 OpenAlex 时才不通过）、没有未处理的
   `\todo`、源文件和图都安全、声明放在期刊要求的位置（期刊要求声明时还要已经写好）、当前源文件已经成功编译过且
   PDF 里没有 `[?]` 或 `??`，并且针对当前内容的投稿前自查没有未解决的阻断意见（15.3）。标为可投稿之后如果又改了源文件，`paper show`
   会列出现在没通过的检查，下次编译时论文会回到“修改中”。
@@ -1377,6 +1383,51 @@ Orange 读不出的字形（字体没有给出对应的 Unicode）会作为一�
 
 网页不能修改 `paper.toml` 和章节文件（请用你的编辑器），不能导出 LaTeX 源码包，也不能审阅别人的稿件
 （用 `orange paper review-external`，见 15.4 节）。
+
+### 15.6 文献库
+
+`references/library.json` 保存本项目可以引用的文献。除了写作任务提出的候选（15.2），你也可以自己管理它——在终端里用
+`orange ref`，或者在网页的**文献库**页面：
+
+```sh
+orange ref add 10.1145/3292500.3330701          # DOI、arXiv:1706.03762、dblp 键、OpenAlex 编号或标题
+orange ref add "A handbook of bridge monitoring" --author "Grace Hopper" --year 1987 --allow-unverified
+orange ref from-point P0007                     # 研究点提到的文献（最接近的工作等）
+orange ref list --status unverified             # all | citable | unverified | retracted
+orange ref show vaswani2017attention
+orange ref confirm hopper1987handbook --note "核对了纸质版"
+orange ref check-retractions --paper W1         # 重新查询被引文献是否已撤稿
+orange ref fetch vaswani2017attention           # 开放获取的全文（可以写多个键，或用 --all）
+orange ref text vaswani2017attention            # 查看 Orange 提取的文本
+orange ref remove hopper1987handbook
+```
+
+- **每篇文献在加入前都会核验**，方式和写作任务的候选一样：文献必须存在，你给出的标题、作者和年份必须相符。核验不通过
+  时什么都不会加入，Orange 会说明原因并列出相近的文献。加上 `--allow-unverified`（网页上勾选“以未核验状态保留”）仍然
+  可以保留，但在你**手动确认**（附一句说明你核对了什么）之前不能引用——适用于书、报告、学位论文或数据库里查不到的论文。
+  已撤稿的文献不能手动确认。加入已经在文献库里的文献（包括换了一个标识符的情况，比如你先用 arXiv 编号加入了预印本，
+  再用期刊 DOI 加入）时，原有条目保持不变。
+- **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文——可以用
+  `orange ref from-point` 加入（最多 20 个研究点），也可以在论文页面点“添加本论文研究点提到的文献”。每篇都会重新核验。
+- **撤稿。** 论文可能在你引用之后被撤稿。`orange ref check-retractions` 会重新询问 Crossref 和 OpenAlex（只发送
+  DOI；最近一天内查过的会跳过。加 `--force` 则不跳过，而且会重新向这些服务查询，不使用 Orange 保存的一天以内的答复；
+  关闭了文献访问时只能用保存的答复）。显示的“查询时间”是这些服务给出答复的时间。新发现撤稿的文献不再能引用，引用检查
+  会报告它。如果你之前已经获取了它的全文，全文会保留，但标题、第一个标题行和其下的一行会标上“RETRACTED”（已撤稿），
+  智能体从中检索到的每一段都会带着这个标记。
+  `orange paper cite-check` 和标为可投稿时会自动为被引文献做这一步。没有期刊 DOI 的预印本无法检查，撤稿状态保持
+  “未知”（警告，不算错误）。连不上这些服务时，会保留之前的状态并显示错误。
+- **全文**只在你要求时下载（`orange ref fetch`，或网页上的“获取全文”），而且只从开放获取来源下载：arXiv 论文优先
+  取 LaTeX 源文件（转换成干净的文本），其次是 arXiv 的 PDF，再其次是 OpenAlex 知道的免费 PDF。付费墙后面的内容
+  一律不取，已撤稿的文献也不取（`--all` 会跳过它们，网页上也不提供“获取全文”）。隐藏文字会被删除并计数：LaTeX 注释和
+  被排除的注释环境，白色、极小、零尺寸或占位（phantom）的文字，永远不会排版的条件分支（`\iffalse`、`\if0`、
+  `\ifnum0=1`、从未打开的 `\newif` 开关），以及不排版任何内容的宏的参数（`\newcommand{\hide}[1]{}`、禁用
+  `todonotes` 时的 `\todo`）。这只是尽力而为：LaTeX 是一门编程语言，源文件仍可能用 Orange 不解析的方式隐藏文字。
+  它让论文更难给智能体塞入指令，但不能完全杜绝。文件保存在 `references/pdf/` 和 `references/parsed/`，只留在这台电脑上：不会提交到 git，不会被导出，也不会打包进
+  写作包。智能体可以检索这些全文（13）。演示模式下，以及项目关闭了文献访问时
+  （`orange config set literature.external_search off`），不能下载。
+- **退出码**（供脚本使用）：`ref add` 在文献未通过核验时返回 1，`from-point` 在有文献未通过核验时返回 1，
+  `check-retractions` 在查到已撤稿的文献时返回 1，`fetch` 在有下载失败时返回 1（其余的仍会下载）。`--json` 输出
+  服务器的原始结果。
 
 ## 16. 维护
 

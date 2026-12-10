@@ -1835,6 +1835,168 @@ export interface CiteReport {
   warnings: number;
   todos: number;
   bib?: string;
+  /** The retraction re-check of the cited entries made first (`null`: nothing needed one). */
+  retractions?: RetractionReport | null;
+  /** The re-check could not run (it never fails the cite-check; the submittable gate decides). */
+  retractions_error?: { code: string; message: string } | null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reference library (docs/dev/REFERENCES.md): /workspaces/{ws}/references
+// ---------------------------------------------------------------------------------------------
+
+export interface ReferenceIssue {
+  /** `literature.issue.<code>` */
+  code: string;
+  blocking: boolean;
+  details: Record<string, unknown>;
+}
+
+export interface ReferenceRetraction {
+  checked_at?: string | null;
+  status?: 'retracted' | 'not_retracted' | 'unknown' | null;
+  via?: string | null;
+  notice?: string | null;
+  concern?: boolean;
+  error?: string | null;
+  error_at?: string | null;
+}
+
+export interface ReferenceFulltext {
+  origin: 'arxiv_source' | 'arxiv_pdf' | 'oa_pdf';
+  /** Workspace-relative paths (`references/parsed/…`, `references/pdf/…`). */
+  parsed: string;
+  pdf?: string | null;
+  source_dir?: string | null;
+  url?: string | null;
+  sha256?: string | null;
+  bytes?: number | null;
+  pages?: number | null;
+  chars?: number | null;
+  /** Hidden text removed, by kind (`comment`, `white_text`, PDF reasons …). */
+  hidden_removed?: Record<string, number>;
+  reader?: string | null;
+  fetched_at?: string | null;
+}
+
+export interface ReferenceEntry {
+  citekey: string;
+  key?: string | null;
+  title: string;
+  authors: string[];
+  year?: number | null;
+  venue?: string | null;
+  type?: string | null;
+  doi?: string | null;
+  arxiv?: string | null;
+  dblp?: string | null;
+  openalex?: string | null;
+  url?: string | null;
+  status: 'verified' | 'unverified' | 'retracted';
+  verified: boolean;
+  citable: boolean;
+  retracted?: boolean | null;
+  /** Verification method (`doi`, `arxiv`, `dblp`, `crossref`, `openalex`, `arxiv_title`, `manual`, `none`). */
+  method?: string | null;
+  note?: string | null;
+  checked_at?: string | null;
+  issues: ReferenceIssue[];
+  retraction?: ReferenceRetraction | null;
+  retraction_checkable: boolean;
+  retraction_checked_at?: string | null;
+  retraction_fresh: boolean;
+  concern: boolean;
+  fulltext?: ReferenceFulltext | null;
+  fulltext_available: boolean;
+  oa_pdf_url?: string | null;
+  revision: number;
+  added_at?: string | null;
+  updated_at?: string | null;
+  csl?: Record<string, unknown>;
+}
+
+export interface ReferenceCounts {
+  total: number;
+  citable: number;
+  unverified: number;
+  retracted: number;
+  fulltext: number;
+}
+
+export interface ReferenceList {
+  items: ReferenceEntry[];
+  counts: ReferenceCounts;
+}
+
+export type ReferenceStatusFilter = 'all' | 'citable' | 'unverified' | 'retracted';
+
+/** Body of POST /workspaces/{ws}/references: `text` is an identifier or a title. */
+export interface AddReferenceRequest {
+  text?: string;
+  identifier?: string;
+  title?: string;
+  authors?: string[];
+  year?: number;
+  citekey?: string;
+  allow_unverified?: boolean;
+}
+
+export interface ReferenceVerificationSummary {
+  verified: boolean;
+  exists: boolean;
+  method: string;
+  score?: number | null;
+  issues: ReferenceIssue[];
+  candidates: { key: string; title: string; year?: number | null; authors: string[] }[];
+}
+
+export interface AddReferenceResult {
+  entry: ReferenceEntry;
+  created: boolean;
+  verification: ReferenceVerificationSummary | null;
+}
+
+export interface FromPointsItem {
+  key: string;
+  title?: string | null;
+  points: string[];
+  outcome: 'added' | 'already' | 'not_verified' | 'error';
+  citekey?: string;
+  issues?: string[];
+  error?: string;
+}
+
+export interface RetractionReport {
+  checked: string[];
+  skipped_fresh: string[];
+  no_doi: string[];
+  missing: string[];
+  newly_retracted: string[];
+  retracted: string[];
+  unretracted: string[];
+  unknown: string[];
+  concerns: string[];
+  errors: { citekey: string; code: string }[];
+  offline: boolean;
+}
+
+export interface CheckRetractionsRequest {
+  citekeys?: string[];
+  paper?: string;
+  force?: boolean;
+}
+
+export interface FetchFulltextRequest {
+  prefer?: 'auto' | 'source' | 'pdf';
+  refresh?: boolean;
+}
+
+export interface FulltextText {
+  citekey: string;
+  path: string;
+  text: string;
+  truncated: boolean;
+  origin?: string | null;
 }
 
 export interface PaperSection {
@@ -2169,6 +2331,12 @@ export const KNOWN_EVENT_TYPES = [
   'paper.reference_accepted',
   'paper.reference_dismissed',
   'paper.review_accepted',
+  // reference library (docs/dev/REFERENCES.md)
+  'reference.added',
+  'reference.confirmed',
+  'reference.removed',
+  'reference.retractions_checked',
+  'reference.fulltext_fetched',
 ] as const;
 
 /** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */

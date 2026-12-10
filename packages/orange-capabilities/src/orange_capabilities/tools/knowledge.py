@@ -97,8 +97,9 @@ async def search_knowledge(
     query: Annotated[str, Field(min_length=1, max_length=1000)],
     k: Annotated[int, Field(ge=1, le=MAX_HITS)] = 5,
 ) -> dict[str, Any]:
-    """Search the knowledge packs and notes of this project, the user and Orange (built-in) — and the
-    files attached to this conversation — nearest layer first. Returns passages with their source.
+    """Search the knowledge packs and notes of this project, the user and Orange (built-in), the full
+    texts of the project's reference library (``references/parsed``) — and the files attached to this
+    conversation — nearest layer first. Returns passages with their source.
 
     Args:
         query: What to look for.

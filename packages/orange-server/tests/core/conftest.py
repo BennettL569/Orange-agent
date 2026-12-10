@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from orange_core.errors import ConflictError
 from orange_core.jobs import JobInfo, JobKind, JobState
+from orange_core.literature.testing import FakeLiteratureService
 from orange_core.testing import FakeRuntime
 from orange_server.app import create_app
 from orange_server.settings import ServerSettings
@@ -119,6 +120,9 @@ def app(settings: ServerSettings, fake_runtime: FakeRuntime, factories: ServiceF
     )
     # no background knowledge-base polling: tests run one round explicitly (knowledge.watch_once)
     app.state.orange.extras["kb_watch"] = False
+    # the reference library (cite-check's retraction re-check …) never reaches the network in tests:
+    # an empty fake corpus unless a test installs its own
+    app.state.orange.extras["references.literature"] = lambda state, ow: FakeLiteratureService()
     return app
 
 
