@@ -1819,7 +1819,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         else if (p.legacy_scores) skipped[id] = 'legacy_scores';
         else {
           ids.push(id);
-          const defaults = [p.primary_venue, ...targets().map((x) => x.id)].filter((x): x is string => !!x && profileIds.has(x));
+          // assess_job.default_targets: the primary venue, the venue the user gave with the point, then the targets
+          const defaults = [p.primary_venue, p.user_inputs?.venue, ...targets().map((x) => x.id)].filter(
+            (x): x is string => !!x && profileIds.has(x),
+          );
           perPoint[id] = b.targets?.length ? [...b.targets] : [...new Set(defaults)];
         }
       }
