@@ -1236,6 +1236,36 @@ All notable changes to Orange are listed here. The format follows
   crash-reports list|show|clear` and web Settings → Privacy let you read or delete them and attach one to a
   bug report yourself. Telemetry stays at zero.
 
+- **pydantic-ai-slim 2.78.0 / pydantic-ai-harness 0.78.0** (monthly paired upgrade, D2 / §5.16;
+  `docs/dev/CI.md` §4, `docs/dev/api-notes/`): from 2.71.0 / 0.71.0 (`pydantic-graph` follows), with the
+  `exclude-newer` cutoff moved from 2026-11-20 to **2026-12-03T00:00:00Z** in the root `pyproject.toml`
+  and the optional components' definitions (`orange_core.components.definitions.EXCLUDE_NEWER`).
+  `uv.lock` changed only these three packages (plus pydantic-ai-slim's new `truststore` requirement,
+  already locked); `dbos` stays 3.6.0 and the licence report is unchanged apart from the three versions.
+  The optional-component hash locks were regenerated with the new cutoff (26 pins changed and 1 added in
+  `mineru.txt` — `kernels` 0.19.1, Apache-2.0 — and 12 changed in each Qwen3 lock). Installed optional
+  components (MinerU, Qwen3 embedding / reranker) therefore show as `outdated` in `orange component list`
+  and `orange doctor` until reinstalled (`orange component install <id>`, which moves their environment to
+  the new pins); they keep working meanwhile. Error handling follows pydantic-ai's new error types, so a
+  background job step no longer retries a model call that cannot succeed: a request the provider or
+  pydantic-ai rejects (also before sending: a model whose profile cannot serve Orange's output tool,
+  GPT-5.4 / 5.6 with tools and reasoning), a response that does not match the provider's API, and exhausted
+  credits — even when the provider sends them as an HTTP 429 (OpenAI `insufficient_quota`, Moonshot,
+  Z.ai) — are now `ModelUnavailable` with `details.transient = false`. An empty provider response is
+  `ModelUnavailable` (retryable) with or without fallback models, also in the chat
+  (`runtime.model_unavailable` instead of `runtime.output_invalid`), and a model that cannot do tool
+  output now hands the call to the next fallback model instead of failing it. Stored chats load in both
+  directions (rollback-safe). Upstream behaviour you may notice: a request to a deprecated model (e.g.
+  `claude-sonnet-4-5`, `gemini-2.5-pro`, `gpt-5.1`, `o3`) prints a `DeprecatedModelWarning` on the
+  server; settings a Claude / Gemini model rejects are dropped with a warning instead of sent; an
+  Anthropic output tool cut off by `max_tokens` fails at once (`runtime.output_invalid`) instead of being
+  retried; and every request to a **gpt-oss** model, on every OpenAI-compatible host (Ollama, LM Studio,
+  SiliconFlow, vLLM, OpenRouter), now starts with an extra system message of about 130 words explaining
+  `<system>` blocks, and any later system prompt is sent as a `<system>` block inside a user turn (more
+  input tokens; the sent prompt is no longer exactly the prompt template). Orange keeps this upstream
+  default, which upstream added because gpt-oss follows its system prompt more reliably with it
+  (`docs/dev/api-notes/pydantic-ai-core.md` describes the opt-out).
+
 - The 300 MB core-size target of §5.16 / P1-7 was dropped (decision of 2026-11-29). The installation
   test (`packaging/install_test.sh`, `install-test.yml`) still measures and reports the installed size
   but no longer has `--max-core-mib` / `--size-gate` or a size verdict.
