@@ -1,6 +1,6 @@
 {
   "errors.references.error": "A reference library operation failed.",
-  "errors.references.invalid_input": "Give a DOI, an arXiv id, a dblp key or the title of the work.",
+  "errors.references.invalid_input": "Give a DOI, an arXiv id, a dblp key, a PubMed id, an OpenReview id or the title of the work.",
   "errors.references.title_required": "No literature service knows this identifier. To keep the work unverified, give its title too.",
   "errors.references.not_verified": "The work could not be verified, so it was not added. Check the identifier or title, or add it as unverified and confirm it by hand later.",
   "errors.references.too_many": "Too many items in one request (at most {limit}).",

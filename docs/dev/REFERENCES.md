@@ -22,13 +22,19 @@ own operations. Every change records one `reference.*` event (§5) and goes thro
 
 ### 2.1 A known work (`orange ref add`, `POST /workspaces/{ws}/references`)
 
-`{text}` is a DOI, an arXiv id, a dblp key, an OpenAlex id (`W…`) or a title; `identifier` / `title`
-force one reading. `authors` and `year` are optional and help verification (title matching, year check).
+`{text}` is a DOI, an arXiv id, a dblp key, a PubMed id (`pmid:…`), an OpenReview id (`openreview:…`), an
+OpenAlex id (`W…`) or a title; `identifier` / `title` force one reading. `authors` and `year` are optional
+and help verification (title matching, year check). An OpenReview id is checked through a title search
+(OpenReview answers no anonymous id lookups), so it needs `title`; an identifier none of the project's
+literature sources can look up (a PubMed id without `europepmc`, an OpenAlex id without `openalex`) is
+reported as `identifier_uncheckable` naming the source to add, never as `not_found`
+(`docs/dev/LITERATURE.md`).
 
 1. An identifier already in the library (any of its aliases) → the existing entry, `created: false` (200).
 2. Otherwise the work is verified with `LiteratureService.verify_reference` — the same check as the
    writing job's (existence, title / author / year match, retraction status; `docs/dev/NOVELTY-RETRIEVAL.md`
-   for the sources). An OpenAlex id is resolved first (its DOI / arXiv / dblp ids are then verified).
+   for the sources). An OpenAlex id is resolved first (its DOI / arXiv / dblp / PubMed ids are then
+   verified).
    When the work found is in the library already under another identifier (a title lookup; a DOI whose
    record carries the arXiv id of a preprint entry) the existing entry is returned untouched,
    `created: false` (200) — whatever the new lookup said: an existing entry's verification is never
@@ -137,7 +143,8 @@ marked, §3); an entry with full text already → 409 `references.fulltext_exist
 
 `auto`: (1) the arXiv LaTeX source `https://arxiv.org/e-print/<id>` (§4.3, §4.4) — plan D8; (2) the arXiv
 PDF; (3) the open-access PDF a literature service names (`oa_pdf_url`, from OpenAlex's open-access
-location, looked up once and stored). `source` tries only (1); `pdf` only (2) and (3). The first that
+location, else Unpaywall's when Unpaywall is enabled with a contact e-mail — `LiteratureService.get(…,
+enrich=True)` — looked up once and stored). `source` tries only (1); `pdf` only (2) and (3). The first that
 works wins; failures are listed in `details.attempts` of the last error when none works. No source → 404
 `references.no_open_access` (`reason` `no_arxiv` / `none`). Nothing behind a paywall is ever fetched:
 Orange has no publisher credentials and sends none.
@@ -154,7 +161,11 @@ and every address the host resolves to must be a public internet address (`ipadd
 `references.host_refused`). Bodies are streamed to a file with a byte cap (`Content-Length` first; PDFs
 64 MB, e-prints 50 MB; 422 `references.fulltext_too_large`). Requests share the process-wide literature
 rate limiters: bucket `arxiv` (one request every 3 s, arXiv's terms) and `fulltext` (one per second) for
-other hosts. Proxies from the environment are not used (`trust_env=False`); the User-Agent is Orange's
+other hosts. A back-off in force on the bucket — a service asked Orange to wait (`Retry-After`), e.g.
+arXiv on a literature request (`docs/dev/LITERATURE.md` §3) — is waited for up to 60 s; a longer one
+fails the download at once (502 `references.download_failed`, `details.error = "rate_limited"`,
+`retry_after`). A `Retry-After` arxiv.org sends with a 429 / 503 to a download holds the `arxiv` bucket
+for the literature requests as well. Proxies from the environment are not used (`trust_env=False`); the User-Agent is Orange's
 generic one without the contact e-mail. Network errors, HTTP ≥ 400 → 502 `references.download_failed`.
 
 Known limit: the address is resolved once for the check and again by httpx when it connects; a host that
@@ -260,7 +271,7 @@ invalidates its library and paper queries on `reference.*`).
 ## 6. JSON shape of an entry (`orange_core.references.view.reference_json`)
 
 Shared by REST, the CLI and the web: `citekey, key, title, authors (≤ 10), year, venue, type, doi, arxiv,
-dblp, openalex, url, status (verified|unverified|retracted), verified, citable, retracted, method, note,
+dblp, openalex, pmid, openreview, url, status (verified|unverified|retracted), verified, citable, retracted, method, note,
 checked_at, issues [{code, blocking, details}], retraction {checked_at, status, via, notice, concern,
 error, error_at}, retraction_checkable, retraction_checked_at, retraction_fresh, concern, fulltext
 {origin, parsed, pdf, source_dir, url, sha256, bytes, pages, chars, hidden_removed, reader, fetched_at},

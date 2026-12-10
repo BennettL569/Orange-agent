@@ -1,6 +1,6 @@
 {
   "errors.references.error": "参考文献库操作失败。",
-  "errors.references.invalid_input": "请给出 DOI、arXiv 编号、dblp 键或文献标题。",
+  "errors.references.invalid_input": "请给出 DOI、arXiv 编号、dblp 键、PubMed 编号、OpenReview 编号或文献标题。",
   "errors.references.title_required": "没有文献服务认得这个标识符。若要以未验证状态保留它，请同时给出标题。",
   "errors.references.not_verified": "无法验证这篇文献，因此没有添加。请检查标识符或标题，或者先以未验证状态添加，之后再手动确认。",
   "errors.references.too_many": "一次请求的条目太多（最多 {limit} 个）。",

@@ -1699,7 +1699,7 @@ does not review someone else's manuscript (`orange paper review-external`, 15.4)
 (15.2), you manage it yourself — in the terminal with `orange ref`, or on the web's **References** page:
 
 ```sh
-orange ref add 10.1145/3292500.3330701          # a DOI, arXiv:1706.03762, a dblp key, an OpenAlex id or a title
+orange ref add 10.1145/3292500.3330701          # a DOI, arXiv:1706.03762, a dblp key, pmid:…, an OpenAlex id or a title
 orange ref add "A handbook of bridge monitoring" --author "Grace Hopper" --year 1987 --allow-unverified
 orange ref from-point P0007                     # the works a research point names (its closest works …)
 orange ref list --status unverified             # all | citable | unverified | retracted
@@ -1718,6 +1718,8 @@ orange ref remove hopper1987handbook
   saying what you checked — for books, reports, theses or papers no database knows. A retracted work
   can never be confirmed. Adding a work that is already in the library (also under another identifier,
   for example the DOI of a preprint you added by its arXiv id) leaves the existing entry as it is.
+  A PubMed id needs `europepmc` among the project's literature sources, and an OpenReview id
+  (`openreview:…`) is checked together with the title (`--title`), as in 15.1.
 - **Works your research points name** — the closest works found while screening novelty, the work
   that refuted a point, the papers you gave — are added with `orange ref from-point` (up to 20 points)
   or, on the paper page, with "Add the works this paper's points name". Each is verified again.
@@ -1735,7 +1737,8 @@ orange ref remove hopper1987handbook
   kept and the error is shown.
 - **Full text** is downloaded only when you ask (`orange ref fetch`, the web's "Fetch full text"), and
   only from open-access sources: for arXiv papers the LaTeX source first (turned into clean text),
-  else the arXiv PDF, else a free PDF that OpenAlex knows. Nothing behind a paywall is fetched, and
+  else the arXiv PDF, else a free PDF that OpenAlex (or Unpaywall, when it is set up with a contact
+  e-mail) knows. Nothing behind a paywall is fetched, and
   nothing for a retracted work (`--all` skips them; the web offers no "Fetch full text" for them).
   Hidden text is removed and counted: LaTeX comments and excluded comment environments, white, tiny,
   zero-size or phantom text, conditional branches that are never typeset (`\iffalse`, `\if0`,

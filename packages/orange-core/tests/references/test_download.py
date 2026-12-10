@@ -21,7 +21,9 @@ from .conftest import PUBLIC_IP, Web, instant_limiters, public_resolver
 
 async def _get(web: Web, url: str, dest: Path, *, limit: int = 1024) -> object:
     async with web.client() as client:
-        return await download(client, url, dest, limit=limit, resolver=public_resolver, limiters=instant_limiters())
+        return await download(
+            client, url, dest, limit=limit, resolver=public_resolver, limiters=instant_limiters()
+        )
 
 
 @pytest.mark.parametrize(
@@ -166,3 +168,52 @@ async def test_http_errors_and_size_caps(tmp_path: Path, web: Web) -> None:
 def test_rate_buckets() -> None:
     assert rate_bucket("arxiv.org") == "arxiv" and rate_bucket("export.arxiv.org") == "arxiv"
     assert rate_bucket("www.biorxiv.org") == "fulltext" and rate_bucket("notarxiv.org") == "fulltext"
+
+
+async def test_a_long_back_off_of_the_bucket_refuses_the_download(web: Web, tmp_path: Path) -> None:
+    """arXiv asked the literature requests to wait (Retry-After > 60 s, a back-off the bucket keeps): a
+    download from arxiv.org fails at once instead of hanging until the back-off ends."""
+    limiters = instant_limiters()
+    limiters.get("arxiv").defer(3600)
+    web.routes["https://arxiv.org/e-print/2401.00002"] = httpx.Response(200, content=b"x")
+    async with web.client() as client:
+        with pytest.raises(FulltextDownloadFailed) as err:
+            await download(
+                client,
+                "https://arxiv.org/e-print/2401.00002",
+                tmp_path / "x",
+                limit=1024,
+                resolver=public_resolver,
+                limiters=limiters,
+            )
+    assert err.value.details["error"] == "rate_limited"
+    assert err.value.details["retry_after"] > 60
+    assert web.seen == []
+    # other hosts use their own bucket
+    web.routes["https://oa.example.org/p.pdf"] = httpx.Response(200, content=b"%PDF-1.4")
+    async with web.client() as client:
+        await download(
+            client,
+            "https://oa.example.org/p.pdf",
+            tmp_path / "y",
+            limit=1024,
+            resolver=public_resolver,
+            limiters=limiters,
+        )
+
+
+async def test_an_arxiv_retry_after_holds_the_shared_arxiv_bucket(web: Web, tmp_path: Path) -> None:
+    limiters = instant_limiters()
+    web.routes["https://arxiv.org/pdf/2401.00002"] = httpx.Response(429, headers={"Retry-After": "120"})
+    async with web.client() as client:
+        with pytest.raises(FulltextDownloadFailed):
+            await download(
+                client,
+                "https://arxiv.org/pdf/2401.00002",
+                tmp_path / "x",
+                limit=1024,
+                resolver=public_resolver,
+                limiters=limiters,
+            )
+    assert limiters.backoff_remaining("arxiv") > 60
+    assert limiters.backoff_remaining("fulltext") == 0

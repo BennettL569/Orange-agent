@@ -30,7 +30,9 @@ def _events(workspace: Workspace, prefix: str = "reference.") -> list[str]:
     return [e.type for e in workspace.events.read_all() if e.type.startswith(prefix)]
 
 
-async def test_add_by_doi_verifies_and_records_one_event(refs: ReferenceService, workspace: Workspace) -> None:
+async def test_add_by_doi_verifies_and_records_one_event(
+    refs: ReferenceService, workspace: Workspace
+) -> None:
     out = await refs.add(text="https://doi.org/10.1000/ATTN", actor=USER)
     entry = out["entry"]
     assert out["created"] is True
@@ -140,7 +142,9 @@ async def test_unverifiable_work_is_not_added(refs: ReferenceService, workspace:
     assert refs.library.list() == []
 
 
-async def test_unverified_entry_needs_manual_confirmation(refs: ReferenceService, workspace: Workspace) -> None:
+async def test_unverified_entry_needs_manual_confirmation(
+    refs: ReferenceService, workspace: Workspace
+) -> None:
     out = await refs.add(
         text="A handbook of numerical methods",
         authors=["Grace Hopper"],
@@ -227,7 +231,11 @@ async def test_remove_deletes_only_the_files_orange_recorded(
     recorded.write_text("# fetched\n", encoding="utf-8")
     refs.library.set_fulltext(
         entry.citekey,
-        {"origin": "oa_pdf", "parsed": recorded.relative_to(workspace.root).as_posix(), "pdf": "../../outside.pdf"},
+        {
+            "origin": "oa_pdf",
+            "parsed": recorded.relative_to(workspace.root).as_posix(),
+            "pdf": "../../outside.pdf",
+        },
     )
     outside = workspace.root.parent / "outside.pdf"
     outside.write_bytes(b"%PDF-1.4 not mine to delete")
@@ -295,7 +303,9 @@ async def test_from_points_reports_service_errors(
     from orange_core.literature.errors import SourceUnavailable
 
     down = SourceUnavailable("down")
-    failing = FakeLiteratureService([ATTENTION], failures={name: down for name in ("openalex", "crossref", "arxiv", "dblp")})
+    failing = FakeLiteratureService(
+        [ATTENTION], failures={name: down for name in ("openalex", "crossref", "arxiv", "dblp")}
+    )
     refs = make_refs(failing)
     point = PointService(workspace).add_user_point("Attention", papers=["10.1000/attn"])
     out = await refs.add_from_points([point.id], actor=USER)
@@ -308,3 +318,36 @@ def test_reads_need_no_literature_service(workspace: Workspace) -> None:
     assert refs.list() == [] and refs.counts()["total"] == 0
     with pytest.raises(RuntimeError):
         _ = refs.literature
+
+
+async def test_pubmed_and_openreview_ids_follow_the_literature_rules(refs: ReferenceService) -> None:
+    """PubMed and OpenReview ids: a PubMed id the project's sources cannot look up (no europepmc) and an
+    OpenReview id without its title are refused as ``identifier_uncheckable``, never ``not_found``."""
+    with pytest.raises(ReferenceNotVerified) as err:
+        await refs.add(text="pmid:32015507", actor=USER)
+    issue = next(i for i in err.value.details["issue_details"] if i["code"] == "identifier_uncheckable")
+    assert issue["details"]["source"] == "europepmc"
+    assert "not_found" not in err.value.details["issues"]
+    with pytest.raises(ReferenceNotVerified) as err:
+        await refs.add(text="openreview:gbxhesw4UH", actor=USER)
+    assert "identifier_uncheckable" in err.value.details["issues"]
+    # kept unverified with a title: stored under its own identifier
+    out = await refs.add(
+        text="pmid:32015507", title="A clinical study of fevers", allow_unverified=True, actor=USER
+    )
+    assert out["entry"].key == "pmid:32015507"
+    assert reference_json(out["entry"])["pmid"] == "32015507"
+
+
+async def test_openalex_id_without_openalex_is_uncheckable(
+    make_refs: Callable[..., ReferenceService],
+) -> None:
+    from orange_core.config import LiteratureSection
+
+    lit = FakeLiteratureService([ATTENTION], LiteratureSection(sources=["crossref", "arxiv"]))
+    refs = make_refs(lit)
+    with pytest.raises(ReferenceNotVerified) as err:
+        await refs.add(text="openalex:W2741809807", actor=USER)
+    issue = err.value.details["issue_details"][0]
+    assert issue["code"] == "identifier_uncheckable"
+    assert issue["details"]["source"] == "openalex"

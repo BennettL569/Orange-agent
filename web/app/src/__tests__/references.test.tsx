@@ -37,7 +37,7 @@ describe('reference library page', () => {
   it('adds a work by DOI with verification', async () => {
     const { user, backend } = renderApp(wsPath('/references'));
     const form = await screen.findByRole('form', { name: 'Add a work' });
-    await user.type(within(form).getByLabelText('DOI, arXiv id, dblp key, OpenAlex id or title'), '10.1000/attn');
+    await user.type(within(form).getByLabelText('DOI, arXiv id, dblp key, PubMed id, OpenReview id, OpenAlex id or title'), '10.1000/attn');
     await user.type(within(form).getByLabelText('Authors (optional)'), 'Ada Lovelace, Charles Babbage');
     await user.type(within(form).getByLabelText('Year'), '2021');
     await user.click(within(form).getByRole('button', { name: 'Verify and add' }));
@@ -51,7 +51,7 @@ describe('reference library page', () => {
   it('explains why a work was not added, and keeps it unverified when asked', async () => {
     const { user, backend } = renderApp(wsPath('/references'));
     const form = await screen.findByRole('form', { name: 'Add a work' });
-    const input = within(form).getByLabelText('DOI, arXiv id, dblp key, OpenAlex id or title');
+    const input = within(form).getByLabelText('DOI, arXiv id, dblp key, PubMed id, OpenReview id, OpenAlex id or title');
     await user.type(input, '10.9999/nowhere');
     await user.click(within(form).getByRole('button', { name: 'Verify and add' }));
     const alert = await screen.findByTestId('add-reference-error');

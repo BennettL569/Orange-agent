@@ -10,6 +10,9 @@ every request — redirects included, which :func:`download` follows itself — 
 * the body is streamed to a file with a byte cap (``Content-Length`` checked first);
 * requests are spaced by the process-wide literature rate limiters: bucket ``arxiv`` for arxiv.org (one
   request every three seconds, its terms of use), bucket ``fulltext`` (one per second) for other hosts;
+  a back-off in force on the bucket (a service asked Orange to wait, e.g. arXiv's ``Retry-After`` on a
+  literature request) is waited for up to :data:`MAX_WAIT_S` and refuses the download when longer, and
+  a ``Retry-After`` arxiv.org sends a download holds the ``arxiv`` bucket for the literature requests too;
 * the User-Agent is Orange's generic one, without the contact e-mail.
 
 The address check resolves the name once and httpx resolves it again when it connects; a host that
@@ -31,11 +34,17 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from orange_core.literature.http import RateLimiterRegistry, global_rate_limiters, user_agent
+from orange_core.literature.http import (
+    RateLimiterRegistry,
+    global_rate_limiters,
+    parse_retry_after,
+    user_agent,
+)
 from orange_core.references.errors import FulltextDownloadFailed, FulltextTooLarge, HostRefused
 
 __all__ = [
     "MAX_REDIRECTS",
+    "MAX_WAIT_S",
     "Downloaded",
     "Resolver",
     "check_url",
@@ -47,6 +56,9 @@ __all__ = [
 
 MAX_REDIRECTS = 5
 TIMEOUT_S = 60.0
+MAX_WAIT_S = 60.0
+"""A longer back-off of the host's rate bucket fails the download at once (as the literature requests
+do: ``LiteratureHttp.max_retry_after``)."""
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 Resolver = Callable[[str], Awaitable[list[str]]]
@@ -148,7 +160,20 @@ async def download(
     headers = {"User-Agent": user_agent(None), "Accept": "*/*"}
     for _ in range(MAX_REDIRECTS + 1):
         host = await check_url(current, resolve)
-        await registry.get(rate_bucket(host)).acquire()
+        bucket = rate_bucket(host)
+        limiter = registry.get(bucket)
+        wait = limiter.backoff_remaining()
+        if wait > MAX_WAIT_S:
+            raise FulltextDownloadFailed(
+                f"{host} asked Orange to wait; {wait:.0f} s left",
+                details={
+                    "host": host,
+                    "status": None,
+                    "error": "rate_limited",
+                    "retry_after": round(wait, 1),
+                },
+            )
+        await limiter.acquire()
         try:
             async with client.stream(
                 "GET", current, headers=headers, follow_redirects=False, timeout=TIMEOUT_S
@@ -157,6 +182,9 @@ async def download(
                     current = urljoin(str(response.url), response.headers["Location"])
                     continue
                 if response.status_code >= 400:
+                    retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                    if bucket == "arxiv" and retry_after and response.status_code in (429, 503):
+                        limiter.defer(retry_after)  # arXiv asked: its API requests wait as well
                     raise FulltextDownloadFailed(
                         f"{host} answered {response.status_code}",
                         details={"host": host, "status": response.status_code, "error": "http"},

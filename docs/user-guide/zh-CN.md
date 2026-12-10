@@ -1390,7 +1390,7 @@ Orange 读不出的字形（字体没有给出对应的 Unicode）会作为一�
 `orange ref`，或者在网页的**文献库**页面：
 
 ```sh
-orange ref add 10.1145/3292500.3330701          # DOI、arXiv:1706.03762、dblp 键、OpenAlex 编号或标题
+orange ref add 10.1145/3292500.3330701          # DOI、arXiv:1706.03762、dblp 键、pmid:…、OpenAlex 编号或标题
 orange ref add "A handbook of bridge monitoring" --author "Grace Hopper" --year 1987 --allow-unverified
 orange ref from-point P0007                     # 研究点提到的文献（最接近的工作等）
 orange ref list --status unverified             # all | citable | unverified | retracted
@@ -1406,7 +1406,8 @@ orange ref remove hopper1987handbook
   时什么都不会加入，Orange 会说明原因并列出相近的文献。加上 `--allow-unverified`（网页上勾选“以未核验状态保留”）仍然
   可以保留，但在你**手动确认**（附一句说明你核对了什么）之前不能引用——适用于书、报告、学位论文或数据库里查不到的论文。
   已撤稿的文献不能手动确认。加入已经在文献库里的文献（包括换了一个标识符的情况，比如你先用 arXiv 编号加入了预印本，
-  再用期刊 DOI 加入）时，原有条目保持不变。
+  再用期刊 DOI 加入）时，原有条目保持不变。PubMed 编号需要项目的文献来源中有 `europepmc`；OpenReview 编号
+  （`openreview:…`）要和标题（`--title`）一起核验，规则同 15.1 节。
 - **研究点提到的文献**——新颖性筛查时找到的最接近的工作、推翻某个研究点的工作、你提供的论文——可以用
   `orange ref from-point` 加入（最多 20 个研究点），也可以在论文页面点“添加本论文研究点提到的文献”。每篇都会重新核验。
 - **撤稿。** 论文可能在你引用之后被撤稿。`orange ref check-retractions` 会重新询问 Crossref 和 OpenAlex（只发送
@@ -1417,7 +1418,7 @@ orange ref remove hopper1987handbook
   `orange paper cite-check` 和标为可投稿时会自动为被引文献做这一步。没有期刊 DOI 的预印本无法检查，撤稿状态保持
   “未知”（警告，不算错误）。连不上这些服务时，会保留之前的状态并显示错误。
 - **全文**只在你要求时下载（`orange ref fetch`，或网页上的“获取全文”），而且只从开放获取来源下载：arXiv 论文优先
-  取 LaTeX 源文件（转换成干净的文本），其次是 arXiv 的 PDF，再其次是 OpenAlex 知道的免费 PDF。付费墙后面的内容
+  取 LaTeX 源文件（转换成干净的文本），其次是 arXiv 的 PDF，再其次是 OpenAlex（或已设置联系邮箱的 Unpaywall）知道的免费 PDF。付费墙后面的内容
   一律不取，已撤稿的文献也不取（`--all` 会跳过它们，网页上也不提供“获取全文”）。隐藏文字会被删除并计数：LaTeX 注释和
   被排除的注释环境，白色、极小、零尺寸或占位（phantom）的文字，永远不会排版的条件分支（`\iffalse`、`\if0`、
   `\ifnum0=1`、从未打开的 `\newif` 开关），以及不排版任何内容的宏的参数（`\newcommand{\hide}[1]{}`、禁用

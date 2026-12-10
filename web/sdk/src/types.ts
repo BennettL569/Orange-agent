@@ -1891,12 +1891,16 @@ export interface ReferenceEntry {
   arxiv?: string | null;
   dblp?: string | null;
   openalex?: string | null;
+  /** PubMed id. */
+  pmid?: string | null;
+  /** OpenReview forum id. */
+  openreview?: string | null;
   url?: string | null;
   status: 'verified' | 'unverified' | 'retracted';
   verified: boolean;
   citable: boolean;
   retracted?: boolean | null;
-  /** Verification method (`doi`, `arxiv`, `dblp`, `crossref`, `openalex`, `arxiv_title`, `manual`, `none`). */
+  /** Verification method (`doi`, `arxiv`, `dblp`, `pmid`, `openreview`, `datacite`, `crossref`, `openalex`, `arxiv_title`, `europepmc`, `openreview_title`, `semantic_scholar`, `manual`, `none`). */
   method?: string | null;
   note?: string | null;
   checked_at?: string | null;

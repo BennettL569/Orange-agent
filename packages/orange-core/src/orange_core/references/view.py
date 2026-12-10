@@ -74,6 +74,8 @@ def reference_json(entry: LibraryEntry, root: Path | None = None, *, csl: bool =
         "arxiv": ids.get("arxiv"),
         "dblp": ids.get("dblp"),
         "openalex": ids.get("openalex"),
+        "pmid": ids.get("pmid") or (str(entry.csl["PMID"]) if entry.csl.get("PMID") else None),
+        "openreview": ids.get("openreview"),
         "url": entry.csl.get("URL"),
         "status": entry_status(entry),
         "verified": entry.verified,

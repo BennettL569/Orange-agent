@@ -307,7 +307,15 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   const issueText = useIssueText();
   const fetch = useFetchFulltext(ws);
   const [dialog, setDialog] = useState<'confirm' | 'remove' | 'read' | null>(null);
-  const href = entry.doi ? safeHttpUrl(`https://doi.org/${entry.doi}`) : entry.arxiv ? safeHttpUrl(`https://arxiv.org/abs/${entry.arxiv}`) : null;
+  const href = entry.doi
+    ? safeHttpUrl(`https://doi.org/${entry.doi}`)
+    : entry.arxiv
+      ? safeHttpUrl(`https://arxiv.org/abs/${entry.arxiv}`)
+      : entry.pmid
+        ? safeHttpUrl(`https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(entry.pmid)}/`)
+        : entry.openreview
+          ? safeHttpUrl(`https://openreview.net/forum?id=${encodeURIComponent(entry.openreview)}`)
+          : null;
   const canConfirm = !entry.verified && entry.retracted !== true;
   // Orange does not fetch the full text of a retracted work (a text fetched earlier stays readable)
   const canFetch = entry.retracted !== true;

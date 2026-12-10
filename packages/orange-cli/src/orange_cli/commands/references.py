@@ -125,7 +125,7 @@ def _entry_lines(state: CliState, entry: dict[str, Any]) -> None:
         state.text(meta)
     ids = [
         f"{name}: {render.s(entry.get(name))}"
-        for name in ("doi", "arxiv", "dblp", "openalex")
+        for name in ("doi", "arxiv", "dblp", "openalex", "pmid", "openreview")
         if entry.get(name)
     ]
     if ids:

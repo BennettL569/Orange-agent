@@ -26,7 +26,12 @@ import yaml
 from orange_core.clock import format_ts, utcnow
 from orange_core.errors import ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
-from orange_core.literature.errors import InvalidIdentifier, LibraryEntryNotFound, LiteratureError
+from orange_core.literature.errors import (
+    InvalidIdentifier,
+    LibraryEntryNotFound,
+    LiteratureError,
+    LookupUnsupported,
+)
 from orange_core.literature.identifiers import KeyScheme, make_key, normalize_arxiv_id, parse_identifier
 from orange_core.literature.library import CITEKEY_RE, Library, LibraryEntry, retraction_check_failed
 from orange_core.literature.model import Author, Work, WorkIds
@@ -138,6 +143,26 @@ def _candidate(work: Work) -> dict[str, Any]:
         "year": work.year,
         "authors": [a.display_name for a in work.authors[:5]],
     }
+
+
+def _unresolved_openalex(key: str, exc: LookupUnsupported | None) -> VerificationResult:
+    """The result for an ``openalex:`` id that could not be resolved: ``identifier_uncheckable`` when
+    OpenAlex is not among the project's sources (the literature service's rule for an identifier no
+    enabled source can look up), else ``not_found``."""
+    if exc is not None:
+        issue = VerificationIssue(
+            code=IssueCode.IDENTIFIER_UNCHECKABLE,
+            details={
+                "identifier": key,
+                "reason": str(exc.details.get("reason") or "disabled"),
+                "source": str(exc.details.get("source") or "openalex"),
+            },
+        )
+    else:
+        issue = VerificationIssue(code=IssueCode.NOT_FOUND, details={"identifier": key})
+    return VerificationResult(
+        exists=False, verified=False, issues=[issue], reference={"openalex": key.partition(":")[2]}
+    )
 
 
 def _not_verified(result: VerificationResult) -> ReferenceNotVerified:
@@ -282,19 +307,28 @@ class ReferenceService:
             if existing is not None:
                 return {"entry": existing, "created": False, "verification": None}
 
-        doi = arxiv = dblp = None
+        doi = arxiv = dblp = pmid = openreview = None
         v_title, v_authors, v_year = title, list(names), year
         resolved: Work | None = None
+        unsupported: LookupUnsupported | None = None
         if parsed is not None:
             scheme, value = parsed
             if scheme is KeyScheme.OPENALEX:
-                resolved = await self.literature.get(make_key(scheme, value))
+                try:
+                    resolved = await self.literature.get(make_key(scheme, value))
+                except LookupUnsupported as exc:  # OpenAlex is not among the project's sources
+                    unsupported = exc
                 if resolved is not None:
                     for alias in resolved.aliases():
                         existing = self.library.find(alias)
                         if existing is not None:
                             return {"entry": existing, "created": False, "verification": None}
-                    doi, arxiv, dblp = resolved.ids.doi, resolved.ids.arxiv, resolved.ids.dblp
+                    doi, arxiv, dblp, pmid = (
+                        resolved.ids.doi,
+                        resolved.ids.arxiv,
+                        resolved.ids.dblp,
+                        resolved.ids.pmid,
+                    )
                     v_title = title or resolved.title
                     v_authors = names or [a.display_name for a in resolved.authors]
                     v_year = year or resolved.year
@@ -304,19 +338,23 @@ class ReferenceService:
                 arxiv = value
             elif scheme is KeyScheme.DBLP:
                 dblp = value
+            elif scheme is KeyScheme.PMID:
+                pmid = value
+            elif scheme is KeyScheme.OPENREVIEW:  # checked through a title search (needs the title)
+                openreview = value
 
         if parsed is not None and parsed[0] is KeyScheme.OPENALEX and resolved is None:
-            result = VerificationResult(
-                exists=False,
-                verified=False,
-                issues=[
-                    VerificationIssue(code=IssueCode.NOT_FOUND, details={"identifier": make_key(*parsed)})
-                ],
-                reference={"openalex": parsed[1]},
-            )
+            result = _unresolved_openalex(make_key(*parsed), unsupported)
         else:
             result = await self.literature.verify_reference(
-                title=v_title, doi=doi, arxiv=arxiv, authors=v_authors or None, year=v_year, dblp=dblp
+                title=v_title,
+                doi=doi,
+                arxiv=arxiv,
+                authors=v_authors or None,
+                year=v_year,
+                dblp=dblp,
+                pmid=pmid,
+                openreview=openreview,
             )
         # The work found may be in the library already under another identifier (a title lookup, a DOI
         # whose record carries the arXiv id of a preprint entry): that entry is returned untouched — a
@@ -470,14 +508,18 @@ class ReferenceService:
 
     async def _verify_key(self, key: str, title: str | None, year: int | None) -> VerificationResult | None:
         """Verify a canonical work key (``openalex:`` resolved first); ``None`` when OpenAlex does not
-        know it."""
+        know it. An ``openreview:`` key is checked through a title search (the title the point gives);
+        an identifier none of the project's sources can look up gives ``identifier_uncheckable``."""
         scheme_text, _, value = key.partition(":")
         scheme = KeyScheme(scheme_text)
         if scheme is KeyScheme.OPENALEX:
-            work = await self.literature.get(key)
+            try:
+                work = await self.literature.get(key)
+            except LookupUnsupported as exc:  # OpenAlex is not among the project's sources
+                return _unresolved_openalex(key, exc)
             if work is None:
                 return None
-            if not (work.ids.doi or work.ids.arxiv or work.ids.dblp):
+            if not (work.ids.doi or work.ids.arxiv or work.ids.dblp or work.ids.pmid):
                 return await self.literature.verify_reference(
                     title=title or work.title,
                     authors=[a.display_name for a in work.authors] or None,
@@ -488,6 +530,7 @@ class ReferenceService:
                 doi=work.ids.doi,
                 arxiv=work.ids.arxiv,
                 dblp=work.ids.dblp,
+                pmid=work.ids.pmid,
                 year=year or work.year,
             )
         return await self.literature.verify_reference(
@@ -495,6 +538,8 @@ class ReferenceService:
             doi=value if scheme is KeyScheme.DOI else None,
             arxiv=value if scheme is KeyScheme.ARXIV else None,
             dblp=value if scheme is KeyScheme.DBLP else None,
+            pmid=value if scheme is KeyScheme.PMID else None,
+            openreview=value if scheme is KeyScheme.OPENREVIEW else None,
             year=year,
         )
 

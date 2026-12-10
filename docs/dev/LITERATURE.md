@@ -95,6 +95,7 @@ usage record of §4.
 | `openreview` | 3 s | `ratelimit-policy: 20;w=60` on `/notes/search` |
 | `europepmc`, `datacite` | 0.5 s | no published per-second limit / 3,000 requests per 5 minutes per IP (documented) |
 | `semantic_scholar` / `semantic_scholar_public` | 1 s / 3 s | with a key / the keyless pool shared by every user (answers 429 often) |
+| `fulltext` | 1 s | open-access PDF downloads from publishers' hosts (`orange ref fetch`; arXiv downloads use `arxiv`; `docs/dev/REFERENCES.md` §4.2) |
 
 Cached successful answers stay fresh for 7 days (OpenAlex, arXiv, OpenReview, Europe PMC, OpenCitations,
 Semantic Scholar, Unpaywall) or 30 days (Crossref, dblp, doi.org, DataCite); a 404 for one day
@@ -110,6 +111,9 @@ remembers the back-off (`backoff_remaining`), and `RateLimiterRegistry.peek` / `
 it without creating limiters. Only a back-off the service asked for — a `Retry-After`, or Orange's delay
 after a 429 — is written to the usage record of §4; Orange's own back-off after a network error or a 5xx
 without `Retry-After` is held by the limiter only.
+Full-text downloads (`orange_core.references.download`) share these limiters but not `LiteratureHttp`:
+they wait for a back-off of their bucket up to 60 s and fail at once when it is longer, and are not
+counted in the usage record.
 
 ## 4. Today's usage and the rate-limit status (plan §5.9, §7)
 
