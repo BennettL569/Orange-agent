@@ -1,0 +1,125 @@
+"""``manifest.json`` of a reproduction package (``schemas/repro/manifest.schema.json``)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+__all__ = [
+    "REPRO_FORMAT",
+    "REPRO_VERSION",
+    "ReproArtifact",
+    "ReproCode",
+    "ReproExcluded",
+    "ReproFigure",
+    "ReproManifest",
+    "ReproRun",
+    "ReproScope",
+    "ReproTable",
+    "ReproValue",
+]
+
+REPRO_FORMAT = "orange-repro"
+REPRO_VERSION = 1
+
+FileStatus = Literal["match", "differs", "missing", "not_recorded"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReproScope(_Model):
+    paper: str | None = None
+    """Paper id (``W0001``) when the package is for a paper."""
+    runs: list[str] = Field(default_factory=list)
+    """Runs named explicitly."""
+
+
+class ReproCode(_Model):
+    commit: str | None = None
+    dirty: bool | None = None
+    snapshot: Literal[
+        "included", "no_repo", "missing_commit", "too_large", "excluded", "not_recorded", "failed"
+    ]
+    file: str | None = None
+    """``experiments/<E>/code-<commit12>.tar`` when included."""
+
+
+class ReproArtifact(_Model):
+    path: str
+    bytes: int
+    sha256: str
+
+
+class ReproRun(_Model):
+    id: str
+    experiment: str
+    point: str | None = None
+    mark: str
+    provenance: Literal["complete", "partial"]
+    missing_provenance: list[str] = Field(default_factory=list)
+    command: list[str] | None = None
+    seeds: dict[str, int] | None = None
+    data_manifest: Literal["match", "differs", "not_recorded", "no_manifest"]
+    env_lock: FileStatus
+    contract: FileStatus
+    code: ReproCode
+    files: list[str] = Field(default_factory=list)
+    """Files of the run copied into ``runs/<R>/``."""
+    files_changed: list[str] = Field(default_factory=list)
+    """Copied files whose SHA-256 is no longer the one ``run.json`` records."""
+    artifacts: list[ReproArtifact] = Field(default_factory=list)
+    """Files under ``artifacts/`` (not copied: verify them with these sizes and hashes)."""
+
+
+class ReproValue(_Model):
+    key: str
+    entry: str
+    run: str
+
+
+class ReproFigure(_Model):
+    path: str
+    """Path in the package (``figures/<name>``)."""
+    source: str
+    """Workspace-relative path of the figure."""
+    generator: str | None = None
+    tool: str | None = None
+    script: str | None = None
+    script_included: bool = False
+    runs: list[str] = Field(default_factory=list)
+    ledger_entries: list[str] = Field(default_factory=list)
+    status: str
+
+
+class ReproTable(_Model):
+    path: str
+    source: str
+    runs: list[str] = Field(default_factory=list)
+    keys: list[str] = Field(default_factory=list)
+
+
+class ReproExcluded(_Model):
+    item: str
+    reason: str
+
+
+class ReproManifest(_Model):
+    format: Literal["orange-repro"] = REPRO_FORMAT
+    version: int = REPRO_VERSION
+    orange_version: str
+    created_at: datetime
+    language: str
+    scope: ReproScope
+    runs: list[ReproRun] = Field(default_factory=list)
+    values: list[ReproValue] = Field(default_factory=list)
+    figures: list[ReproFigure] = Field(default_factory=list)
+    tables: list[ReproTable] = Field(default_factory=list)
+    datasets: int = 0
+    paper_build: dict[str, Any] | None = None
+    excluded: list[ReproExcluded] = Field(default_factory=list)
+    files: dict[str, str] = Field(default_factory=dict)
+    """Every file of the package except ``manifest.json`` and ``CHECKSUMS.sha256`` → SHA-256."""

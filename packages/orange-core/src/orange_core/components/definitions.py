@@ -49,7 +49,9 @@ RUNNER_PROTOCOL = 1
 #: Resolution cutoff of the component locks (= ``[tool.uv] exclude-newer`` of the root pyproject.toml).
 EXCLUDE_NEWER = "2026-11-20T00:00:00Z"
 #: The TeX Live image of ``orange_core.papers.engine.DEFAULT_DOCKER_IMAGE`` (components cannot import
-#: papers; a test keeps the two equal) and its override variable.
+#: papers; a test keeps ``docker_reference`` of the ``texlive`` component equal to it) and its override
+#: variable. Not pinned by digest yet: when it is, the component gets ``digest=`` and the engine's default
+#: becomes ``<this>@<digest>`` (``docs/dev/COMPONENTS.md`` §8).
 TEX_DOCKER_IMAGE = "texlive/texlive:TL2025-historic"
 TEX_DOCKER_IMAGE_ENV = "ORANGE_TEX_DOCKER_IMAGE"
 

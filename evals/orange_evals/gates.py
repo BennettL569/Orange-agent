@@ -71,6 +71,15 @@ GATES: tuple[Gate, ...] = (
     # rule-based: what a section may contain is decided by the writing job's deterministic checks
     # (lint-numbers against the ledger), not by the model, so the gate is enforced under demo too
     Gate("provenance", "unsourced_numbers", "<=", 0.0, "没有来源的数字个数 = 0", needs_llm=False),
+    # the same count after the review job revised the paper (its revisions go through the same gates)
+    Gate(
+        "provenance-review",
+        "unsourced_numbers",
+        "<=",
+        0.0,
+        "没有来源的数字个数 = 0（审稿修改后）",
+        needs_llm=False,
+    ),
 )
 #: venue-tier is "先只记录基线" (baseline only) in the plan: no gate, not in gold set v0.
 

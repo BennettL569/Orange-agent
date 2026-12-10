@@ -49,6 +49,7 @@ import type {
   CacheInfo,
   CacheLocationKind,
   CacheMoveResult,
+  ChartRequest,
   ComputeBackend,
   ComputeBackendsResponse,
   ComputeCheckReport,
@@ -56,8 +57,15 @@ import type {
   ConfigPatch,
   ConnectionTestResult,
   CreatePaperRequest,
+  DataManifestStatus,
+  Dataset,
+  DatasetOutcome,
+  DatasetRehashResult,
+  DatasetsResponse,
   Direction,
   ErrorEnvelope,
+  FigureInfo,
+  ImportDatasetRequest,
   ImportRankListRequest,
   HistoryList,
   HistoryListQuery,
@@ -97,6 +105,10 @@ import type {
   RankListsResponse,
   RankLookupResponse,
   ReferenceProposal,
+  RegisterDatasetRequest,
+  RegisterFigureRequest,
+  ReproRequest,
+  ReproResult,
   RescorePlan,
   RescoreRequest,
   ResearchPoint,
@@ -105,6 +117,7 @@ import type {
   ReviewRoundsResponse,
   RollbackPreview,
   RollbackResult,
+  RunDetail,
   RunListQuery,
   RunSummary,
   SaveApiRequest,
@@ -115,6 +128,9 @@ import type {
   SelectSubDirectionsRequest,
   SetProviderKeyRequest,
   StartJobRequest,
+  TableInfo,
+  TableRequest,
+  UpdateDatasetRequest,
   UpdatesInfo,
   VenuesResponse,
   VenueFactsResponse,
@@ -634,6 +650,58 @@ export function createClient(options: ClientOptions = {}) {
           query: { experiment: query.experiment, point: query.point, mark: query.mark },
         }),
       ),
+    /** One run with its record and `data_manifest` (the run's data against `data/MANIFEST.sha256`). */
+    getRun: (id: WorkspaceId, rid: string) => request<RunDetail>('GET', `${ws(id)}/runs/${seg(rid)}`),
+
+    // -- datasets (orange data …, docs/dev/COMPUTE.md §11) ----------------------------------------
+    /** Registered datasets with their file status, the manifest status and the runs that recorded other data. */
+    listDatasets: async (id: WorkspaceId): Promise<DatasetsResponse> => {
+      const body = await request<Partial<DatasetsResponse>>('GET', `${ws(id)}/datasets`);
+      return { items: body?.items ?? [], manifest: body?.manifest ?? null, runs_data_differs: body?.runs_data_differs ?? [] };
+    },
+    getDataset: (id: WorkspaceId, did: string) => request<Dataset>('GET', `${ws(id)}/datasets/${seg(did)}`),
+    /** Copy a file or folder of the server's machine into `data/raw/` or `data/processed/` (may take long: no timeout). */
+    importDataset: (id: WorkspaceId, body: ImportDatasetRequest) =>
+      request<DatasetOutcome>('POST', `${ws(id)}/datasets:import`, { body }),
+    /** Register files already under `data/raw/` or `data/processed/` (workspace-relative path). */
+    registerDataset: (id: WorkspaceId, body: RegisterDatasetRequest) =>
+      request<DatasetOutcome>('POST', `${ws(id)}/datasets`, { body }),
+    /** Edit the description of a dataset; a stale `revision` → 409 `conflict`. */
+    updateDataset: (id: WorkspaceId, did: string, body: UpdateDatasetRequest) =>
+      request<Dataset>('PATCH', `${ws(id)}/datasets/${seg(did)}`, { body }),
+    /** Hash the dataset's files again (after a change under `data/processed/`). */
+    rehashDataset: (id: WorkspaceId, did: string) =>
+      request<DatasetRehashResult>('POST', `${ws(id)}/datasets/${seg(did)}/rehash`, { body: {} }),
+    /** Unregister a dataset; its files stay where they are. */
+    removeDataset: (id: WorkspaceId, did: string) => request<void>('DELETE', `${ws(id)}/datasets/${seg(did)}`),
+    getDataManifest: (id: WorkspaceId) => request<DataManifestStatus>('GET', `${ws(id)}/data/manifest`),
+    /** Write `data/MANIFEST.sha256` and `data/DATASHEET.md` again (hashes changed files). */
+    refreshDataManifest: (id: WorkspaceId) => request<DataManifestStatus>('POST', `${ws(id)}/data/manifest`, { body: {} }),
+    /** Hash the data files never checked on this computer (no manifest rewrite); can take long. */
+    checkDataFiles: (id: WorkspaceId) => request<DataManifestStatus>('POST', `${ws(id)}/data/manifest:check`, { body: {} }),
+
+    // -- figures and tables from the ledger (orange figure / table …) -----------------------------
+    listFigures: async (id: WorkspaceId) => unwrapList(await request<ListResponse<FigureInfo>>('GET', `${ws(id)}/figures`)),
+    /** A figure with its provenance and, for an Orange chart, the plotted data. */
+    getFigure: (id: WorkspaceId, name: string) => request<FigureInfo>('GET', `${ws(id)}/figures/${seg(name)}`),
+    /** `<img src>` of a figure the browser can show (`preview: true`; same-origin, sandboxed). */
+    figurePreviewUrl: (id: WorkspaceId, name: string) => buildUrl(baseUrl, `${ws(id)}/figures/${seg(name)}/preview`),
+    /** Record the provenance of an image in `results/figures/` made elsewhere. */
+    registerFigure: (id: WorkspaceId, name: string, body: RegisterFigureRequest) =>
+      request<FigureInfo>('POST', `${ws(id)}/figures/${seg(name)}/provenance`, { body }),
+    /** Draw a chart from the ledger into `results/figures/<name>.pdf` (+ SVG preview and provenance). */
+    createChart: (id: WorkspaceId, body: ChartRequest) => request<FigureInfo>('POST', `${ws(id)}/charts`, { body }),
+    listTables: async (id: WorkspaceId) => unwrapList(await request<ListResponse<TableInfo>>('GET', `${ws(id)}/tables`)),
+    /** A table with its LaTeX source, CSV and provenance. */
+    getTable: (id: WorkspaceId, name: string) => request<TableInfo>('GET', `${ws(id)}/tables/${seg(name)}`),
+    /** Generate `results/tables/<name>.tex` (+ CSV); with `paper` also the paper's copy. */
+    createTable: (id: WorkspaceId, body: TableRequest) => request<TableInfo>('POST', `${ws(id)}/tables`, { body }),
+
+    // -- reproduction packages (orange repro export) ----------------------------------------------
+    /** Export a reproduction package for a paper or chosen runs; without `out` it goes to `results/repro/`. */
+    exportRepro: (id: WorkspaceId, body: ReproRequest) => request<ReproResult>('POST', `${ws(id)}/repro`, { body }),
+    /** Download URL of a zip package in `results/repro/` (same-origin; the session cookie authenticates). */
+    reproDownloadUrl: (id: WorkspaceId, name: string) => buildUrl(baseUrl, `${ws(id)}/repro/${seg(name)}`),
 
     // -- chat attachments (the conversation's own knowledge layer) -----------------------------
     /** Files attached to one conversation (`thread` = the AG-UI `threadId`), with the server's limits. */

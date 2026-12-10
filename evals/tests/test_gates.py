@@ -21,6 +21,8 @@ def test_gates_match_plan_table() -> None:
         ("score-stability", "max_model_std_N"): ("<=", 0.7),
         ("score-stability", "max_model_std_F"): ("<=", 0.7),
         ("provenance", "unsourced_numbers"): ("<=", 0.0),
+        # the same plan §5.14 gate, measured after the review job revised the paper
+        ("provenance-review", "unsourced_numbers"): ("<=", 0.0),
     }
 
 

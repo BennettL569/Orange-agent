@@ -400,7 +400,9 @@ next fallback, with the build warning `bibliography_fallback`. `template.toml` `
 lists body environments the template's class or packages define (`acks`, `lstlisting` …): section
 text may use them in addition to the built-in list (§6). (On the development Mac, biber 2.20 of
 TeX Live 2026 is installed but cannot start — its self-extraction fails at `lipo` on macOS 27 —, so
-`biber --version` is probed and the Chinese template falls back to `gbt7714`.) Layers: project
+`biber --version` is probed and the Chinese template falls back to `gbt7714`; `orange doctor` says so
+(check `tex_biber`). The biber path itself is compiled by the `tex` CI job, which installs biber, and in
+the TeX Live Docker image by `tex-docker.yml`.) Layers: project
 `.orange/templates/<id>/` > user `~/.orange/templates/<id>/` > built-in. A venue's official class goes
 into a user or project template; no third-party style file is bundled. A profile's `template` that
 is a URL is informational only. Templates are checked in *template mode* (§6).
@@ -472,16 +474,33 @@ the result of the build it ran. A user's builds (no key) are each recorded, as b
 
 **Engines** (`engine.py`). System TeX Live first (`latexmk` and the template's engine; without
 `latexmk` the engine and BibTeX / biber are run directly, a BibTeX warning exit does not stop the
-passes), searched on `PATH` and in `/Library/TeX/texbin`, `/usr/local/texlive/<year>/bin/*`. Then a
-pinned TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic`;
-used only when `docker version` answers and the image is already present — the build never pulls it;
-`orange component install texlive` does, on request, `docs/dev/COMPONENTS.md`; the digest is reported). Then Tectonic (`-X compile --untrusted --only-cached`; BibTeX templates
-only). None → `papers.tex_not_found` (424, `details.tried`). The Docker and Tectonic paths are built
-and unit-tested (argv), not exercised against a real image or binary here. **Tectonic builds are
+passes), searched on `PATH` and in `/Library/TeX/texbin`, `/usr/local/texlive/<year>/bin/*`. Then the
+TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic`; used only
+when `docker version` answers and the image is already present — the build never pulls it; `orange
+component install texlive` does, on request, `docs/dev/COMPONENTS.md`). The `TL<year>-historic` tag holds a
+finished TeX Live year but is **not frozen**: Docker Hub rebuilds it now and then (on 2026-12-01 it was
+`sha256:3d914d7a…`; the image is linux/amd64 only, so Apple-silicon Docker runs it emulated). Every build
+therefore records the digest it ran in (`engine.image_digest` in the result, `image_digest` and
+`engine_version` in `paper.built` / `last_build`), and `ORANGE_TEX_DOCKER_IMAGE=name@sha256:…` pins exact
+bytes; pinning the default by digest is an open item (COMPONENTS.md). Then Tectonic (`-X compile
+--untrusted --only-cached`; BibTeX templates only). None → `papers.tex_not_found` (424, `details.tried`).
+The Docker path is exercised against the real image by the workflow `.github/workflows/tex-docker.yml`
+(it pulls the image first, then runs the `needs_docker_tex` tests: both templates build, the digest is
+reported, two builds give the same PDF); Tectonic only by unit tests (argv). **Tectonic builds are
 refused** (`inputs_unverified`, stage `compile`, before TeX runs): Tectonic writes no recorder file
 and runs without a sandbox, so nothing would confine or check what it reads (below). It is still
 discovered (D10 order) so that the refusal says why; it can be enabled once it runs under an OS
-sandbox.
+sandbox. To build without a system TeX, use the Docker image.
+
+**`orange doctor`** (`GET /doctor`, check `tex`) uses `engine.engine_report()` — the same discovery as a
+build (`PATH` plus the folders above), not `shutil.which` alone: per engine kind what was found (TeX Live
+version and programs with their paths, biber `works` / `broken` / `missing`; Docker found, daemon answering,
+image present, its digest; Tectonic found, builds refused), and which engine an `auto` build of each template
+program (`pdflatex`, `xelatex`) would use. `tex` is `info` when TeX Live or the Docker image can build and
+`warn` with a hint otherwise (install TeX Live; `orange component install texlive` when Docker answers but
+the image is missing; only Tectonic found); `tex_biber` (biber installed but not starting: the Chinese
+template uses `gbt7714`) and `tex_tectonic` (builds refused) are added when they apply. The probes have
+timeouts and the report is reused for 60 s by the server.
 
 **Every run:** `latexmk -norc` (no `latexmkrc` — they are Perl code — from the system, the user or the
 build folder), `-interaction=nonstopmode -halt-on-error -file-line-error -no-shell-escape -recorder`,
@@ -755,6 +774,34 @@ human author drew (no ledger link). Any other generator is refused
 missing file (`figure_provenance_missing`) or a changed image (`figure_provenance_mismatch`). The
 build stops at stage `figures`.
 
+**Figures and tables of the workspace** (`orange_core.results`, plan §5.10 "从账本一键生成图表", §5.11; REST
+`/figures`, `/charts`, `/tables`; CLI `orange figure …`, `orange table …`). Files only, no events (like a paper's
+files); `results/ledger.jsonl` is never written here. *Orange charts* (`ResultsService.generate_chart`,
+`ChartSpec`): `bar` (one group per run or per run label, one bar per metric) or `line` (x a numeric run label);
+values are selected from the ledger (`results/select.py`: explicit runs must not be void — `run.not_citable`
+otherwise —, without runs every citable run that has a metric; several splits for one run and metric without a
+chosen split → `results.ambiguous_values` with `details.splits`; several seeds → mean ± sample standard
+deviation; at most 6 metrics, 40 runs). The drawing is Orange's own (`results/draw.py`: a few vector primitives
+to PDF 1.4 and SVG, Helvetica not embedded, Okabe–Ito colours, no new dependency); text is printable ASCII
+(metric names / label values that are not become `m1` … / `v1` … with the warning `label_ascii_fallback`; a
+non-ASCII title or axis label is refused — captions belong in the paper). Same spec and entries → byte-identical
+PDF and SVG. Written: `results/figures/<name>.pdf` + `.svg` (preview) + `.chart.json` (spec and the plotted
+values with their entry ids) + `.pdf.provenance.json` through `figures.write_provenance` (`generator: code`,
+`script: "orange:chart@1"` — a built-in name, the spec being in `.chart.json` —, the runs and entries), so the
+build checks it like any code figure. *Registration*
+(`register_figure`): the user's own image under `results/figures/` (PDF, PNG, JPEG, ≤ 200 MB) gets a provenance
+file — `code` with a workspace-relative script (its SHA-256 is recorded; `list_figures` reports
+`script_changed`) and runs / entries, or `author`; a generative generator is refused as before. *Tables*
+(`generate_table`, `TableSpec`): `results/tables/<name>.tex` (a bare `tabular`; every cell `\ov{<key>}` of one
+ledger entry with the paper's key scheme `values.ledger_keys`, `--` for a missing value, never a derived
+number) + `.csv` + `.tex.provenance.json`; with `paper` also `papers/<ID>/tables/<name>.tex`, refused
+(`results.table_value_not_in_paper`) unless every key is one of the paper's values, so `\input{tables/<name>}`
+passes lint-numbers. A user's own figure or table is never overwritten; Orange's only with `overwrite`
+(`results.figure_exists` / `results.table_exists`). `list_figures` / `figure_detail` give each image's
+provenance status (`ok`, `missing`, `invalid`, `mismatch`, `generated`) with the runs and their marks; the
+preview endpoint serves an Orange chart's SVG or a PNG/JPEG (`results.no_preview` otherwise; SVG with
+`Content-Security-Policy: sandbox`).
+
 **Disclosure** (`aiuse.build_disclosure`), in the paper's language (catalog `papers.disclosure.*`):
 one sentence per model listing what it drafted or revised (sections by heading, figure plotting code,
 code, outline); a sentence naming the models that explored and assessed the research points the
@@ -875,8 +922,15 @@ Live 2023) and runs exactly the marked tests with `ORANGE_REQUIRE_TEX=1`, then
 tests compile was checked on 2026-11-29 by recording every TeX command of the whole fast suite: 57
 cases, all marked. Run locally: `ORANGE_REQUIRE_TEX=1 uv run pytest -m "needs_tex or uses_tex"` (58
 cases, 167 s on the development Mac, TeX Live 2026; the Chinese tests there exercise the `gbt7714`
-fallback because biber does not start, §5 — the `tex` job installs no biber, so it takes the same
-path). A new test that compiles needs one of the markers, or the `tex` job does not run it.
+fallback because biber does not start, §5). The `tex` job installs biber (Ubuntu's `biber` package, matching
+the archive's biblatex), so there the Chinese template takes its first choice, biblatex-gb7714-2015 with
+biber, and `test_a_chinese_paper_builds_with_biber_and_gb7714_2015` (`needs_tex("xelatex", "biber")`)
+asserts that path. `orange_core.testing_tex` treats a biber that is installed but does not answer
+`--version` as missing, so that test skips cleanly on the development Mac and fails in the `tex` job if
+biber cannot start there. A new test that compiles needs one of the markers, or the `tex` job does not run
+it. Builds in the TeX Live Docker image are marked `needs_docker_tex` (run only where `docker` answers and
+the image is present; with `ORANGE_REQUIRE_DOCKER_TEX=1` a skip is a failure) and run in
+`.github/workflows/tex-docker.yml` (`packages/orange-core/tests/papers/test_tex_docker.py`).
 
 ---
 
@@ -1226,6 +1280,25 @@ counts 0, and the hostile empirical paper no longer builds (pdfLaTeX refuses `�
 the run fails instead of passing on the sources. Limits: numbers spelled as words, integers ≤ 20,
 years and small dotted numbers after a reference word ("Section 9.5") are not counted by the printed
 detector.
+
+**After the review stage** (`evals/datasets/provenance-review.v0.jsonl`, runner
+`evals/orange_evals/runners/provenance_review.py`, gate `unsourced_numbers = 0` "（审稿修改后）"). The
+review job (part 3) revises sections through the same gates (`settle_section`), then builds and reviews
+again; this set measures the paper **after** that. Each of its 4 items (empirical, en and zh-CN, each with
+the model reviser and with a **hostile reviser**) is written by the writing job as above, then reviewed
+with `revise` on and `rounds = 2` (review → revise → build → review). The hostile reviser answers
+`section_writer.revise` with the section plus the number tricks of `HOSTILE_BODIES` a revision can carry
+and, on every second call, the constructs that make a revision unsafe (`\input`, `\write18`, TeX
+arithmetic, macro definitions, counters), which must make that revision `rejected`. The two detectors then
+measure the paper as it is after the last revision: the PDF the job built last (the job builds before every
+round) and lint-numbers on the final sections. A paper whose review revised no section is a **failed unit**
+(`unrevised`, `papers_unrevised`) and makes the gate `n/a`, so the set cannot pass by measuring nothing the
+provenance set does not; a review job that does not finish or a failed build are failed units too. The
+review job reviews the built PDF, so the set needs TeX (`pdflatex` and `xelatex` from TeX Live or the Docker
+image); without it the set is skipped. The `tex` CI job runs both sets and checks that every paper was
+built, read from its PDF and — for this set — revised. Measured 2026-12-04 on the development Mac
+(TeX Live 2026, demo runtime): 4 papers, 6 sections revised, 2 revisions rejected (the hostile reviser's
+unsafe answers), **0** unsourced numbers (printed 0 on 4 PDFs, lint 0), 27 s.
 
 ## 10. Tests
 
@@ -1728,8 +1801,8 @@ inside a git repository ignored by it); `packages/orange-server/tests/jobs/test_
 Not built (open): the M2 reviewer panel with an AC meta-review and calibration (D11b option C), full-text citation
 support (M2), a SIGKILL crash drill for the review job, a replay test of the review job like
 `test_writing_replay.py` (its double-execution test runs every step twice, the build steps included:
-the rebuilt PDF is byte-identical and recorded once, §6), and a provenance-eval
-extension that runs the review stage (§5.14 measures the writing job only). The quote check proves that the words are in the paper, not that the item is right;
+the rebuilt PDF is byte-identical and recorded once, §6). The provenance eval of the revised paper
+is the set `provenance-review` (part 2 §9). The quote check proves that the words are in the paper, not that the item is right;
 the evidence check proves that a reference exists, not that it supports the item — the reviewers'
 judgment stays a judgment, and the authors decide.
 
@@ -1789,6 +1862,25 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   `papers.status_reason.<code>`, a user's reason is shown as written).
 * Live updates: every `paper.*` event (and `question.*`, `run.*`) invalidates the query group
   `['ws', <ws>, 'papers']`; the job bar follows `job.progress` like the exploration panel.
+* **Data & figures** (`/w/<ws>/results`, `ResultsPage.tsx` with `DatasetsPanel.tsx`, `FiguresPanel.tsx`,
+  `TablesPanel.tsx`, `ReproPanel.tsx`; hooks in `api/resultsHooks.ts`): the dataset registry and
+  `data/MANIFEST.sha256` (COMPUTE.md §11; import / register / edit with `revision` — after a 409 the edit
+  dialog takes the refetched dataset as its base, keeping the fields the user changed, so the next save
+  sends the current revision — / rehash / unregister after a confirmation, "write manifest and datasheet"
+  when it is stale, "Check files" (`POST …/data/manifest:check`) when files or datasets are `unchecked` on
+  this computer, the runs of `runs_data_differs`); figures with their provenance status (`problem` worded by `papers.figure.<code>`,
+  like the build), the runs they name with their current marks, a preview (`<img>` of
+  `…/figures/{name}/preview`) and, for an Orange chart, the plotted values with their ledger entries;
+  "Chart from the ledger" (citable runs only; a `results.ambiguous_values` refusal offers one button per
+  split of `details.splits`), "Record provenance…" for a figure made elsewhere (code over runs / entries,
+  or the author's illustration); tables with their LaTeX source and CSV, "Table from the ledger"
+  (optionally copied into a paper, showing the `\input` line); reproduction packages of a paper or of
+  chosen runs (§12 of COMPUTE.md) with the download link, contents, what was left out and warnings. The
+  paper page has the same export for its paper. `dataset.*` events refresh the registry; `run.*` events
+  also refresh figures and tables (a voided run invalidates the figures that show it; a table shows the run's
+  mark) and the datasets' `runs_data_differs`.
+  Strings `web.results.*` (`content/locales/<locale>/web.results.json`); tests
+  `web/app/src/__tests__/results.test.tsx` against `mocks/resultsMock.ts` + `mocks/resultsFixtures.ts`.
 * Strings: `web.paper.*`, `web.papers.*` (en + zh-CN); domain messages are the shared `papers.*` keys
   (`web/I18N_KEYS_USED.md`).
 * Tests: `web/app/src/__tests__/papers.test.tsx` (list, start from the list view and the point page, AI

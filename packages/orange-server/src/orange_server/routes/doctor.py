@@ -15,7 +15,8 @@ listed, as a warning, when ``ORANGE_LLM_CACHE`` turned it on), knowledge index o
 built-in layers, orphaned jobs (every job waiting for a resume / cancel decision: the undecided
 entries of the home-level registry ``~/.orange/jobs_orphaned.json`` - workspace unreachable - plus
 the ``orphaned`` jobs of the open workspaces; ``details.orphans`` lists them, ``details.ids`` names
-them in the message), informational TeX / MATLAB detection, optional components (installed ones;
+them in the message), the TeX engine a paper build would use (``tex``: a warning when none can build; ``tex_biber``,
+``tex_tectonic``), informational MATLAB detection, optional components (installed ones;
 a warning for a failed or outdated installation). Workspace checks run for
 ``?workspace=<id>`` or for every workspace the server has open: schema version, state mirror vs.
 event log, project knowledge index, orphaned jobs (of that workspace), storage location.
@@ -47,7 +48,9 @@ from orange_server.workspaces import OpenWorkspace, optional_import
 router = APIRouter(tags=["doctor"])
 log = logging.getLogger(__name__)
 
-TEX_TOOLS = ("latexmk", "xelatex", "lualatex", "pdflatex", "tectonic", "bibtex", "biber")
+#: Seconds the TeX engine report is reused (its probes start TeX, biber and Docker).
+TEX_REPORT_TTL_S = 60.0
+_tex_report_cache: tuple[float, dict[str, Any]] | None = None
 MATLAB_TOOLS = ("matlab",)
 _ORPHANS_MODULE = "orange_server.jobs.orphans"
 
@@ -340,13 +343,7 @@ def machine_checks(
             )
         else:
             out.append(_check("orphaned_jobs", "ok", locale, key="orphans_none", scope="home"))
-    tex = {tool: shutil.which(tool) for tool in TEX_TOOLS}
-    found_tex = {k: v for k, v in tex.items() if v}
-    if found_tex:
-        names = ", ".join(sorted(found_tex))
-        out.append(_check("tex", "info", locale, code="doctor.tex_found", names=names, tools=found_tex))
-    else:
-        out.append(_check("tex", "info", locale, code="doctor.tex_missing", tools={}))
+    out.extend(tex_checks(locale))
     matlab = {tool: shutil.which(tool) for tool in MATLAB_TOOLS}
     found_matlab = {k: v for k, v in matlab.items() if v}
     if found_matlab:
@@ -357,6 +354,68 @@ def machine_checks(
     reserved = _reserved_provider_check(state, locale)
     if reserved is not None:
         out.append(reserved)
+    return out
+
+
+def tex_report() -> dict[str, Any]:
+    """:func:`orange_core.papers.engine.engine_report`, reused for :data:`TEX_REPORT_TTL_S` seconds."""
+    global _tex_report_cache
+    from orange_core.papers.engine import engine_report
+
+    now = time.monotonic()
+    if _tex_report_cache is not None and now - _tex_report_cache[0] < TEX_REPORT_TTL_S:
+        return _tex_report_cache[1]
+    report = engine_report()
+    _tex_report_cache = (now, report)
+    return report
+
+
+def tex_checks(locale: str, report: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The TeX engine a paper build would use (plan D10: TeX Live, then the TeX Live Docker image, then
+    Tectonic), found as a build finds it (``PATH`` plus the usual TeX Live folders). ``tex`` is ``info``
+    when TeX Live or the Docker image can build, ``warn`` with a hint when nothing can; ``tex_biber``
+    (biber installed but not running) and ``tex_tectonic`` (Tectonic found: its builds are refused) are
+    added when they apply. ``details.engines`` / ``details.auto`` hold the whole report."""
+    report = report if report is not None else tex_report()
+    engines = {str(e.get("kind")): e for e in report.get("engines") or [] if isinstance(e, dict)}
+    texlive = engines.get("texlive") or {}
+    docker = engines.get("docker") or {}
+    tectonic = engines.get("tectonic") or {}
+    auto = report.get("auto") or {}
+    usable = list(report.get("usable") or [])
+    facts = {"engines": report.get("engines") or [], "auto": auto, "usable": usable}
+    programs = ", ".join(usable) or "-"
+    out: list[dict[str, Any]] = []
+    if "texlive" in auto.values():
+        found = texlive.get("programs") if isinstance(texlive.get("programs"), dict) else {}
+        out.append(
+            _check(
+                "tex", "info", locale, code="doctor.tex_texlive", version=str(texlive.get("version") or "?"),
+                path=str(texlive.get("bin_dir") or "-"), programs=programs, names=", ".join(sorted(found)), **facts,
+            )
+        )  # fmt: skip
+    elif usable:
+        out.append(
+            _check(
+                "tex", "info", locale, code="doctor.tex_docker", image=str(docker.get("image") or "-"),
+                digest=str(docker.get("image_digest") or "-"), programs=programs, **facts,
+            )
+        )  # fmt: skip
+    elif docker.get("daemon"):
+        image = str(docker.get("image"))
+        out.append(_check("tex", "warn", locale, code="doctor.tex_docker_image_missing", image=image, **facts))
+    elif tectonic.get("available"):
+        path = str(tectonic.get("path"))
+        out.append(_check("tex", "warn", locale, code="doctor.tex_tectonic_only", path=path, **facts))
+    else:
+        out.append(_check("tex", "warn", locale, code="doctor.tex_missing", **facts))
+    if texlive.get("biber") == "broken":
+        found = texlive.get("programs") if isinstance(texlive.get("programs"), dict) else {}
+        path = str(found.get("biber") or "biber")
+        out.append(_check("tex_biber", "info", locale, code="doctor.tex_biber_broken", path=path))
+    if tectonic.get("available") and (usable or docker.get("daemon")):
+        path = str(tectonic.get("path"))
+        out.append(_check("tex_tectonic", "info", locale, code="doctor.tex_tectonic_refused", path=path))
     return out
 
 

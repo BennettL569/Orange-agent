@@ -41,8 +41,9 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +106,7 @@ class _HostileWriter:
         self.count += 1
         key = _KEY_RE.search(call.instructions or "")
         group = HOSTILE_GROUPS[self.count % len(HOSTILE_GROUPS)]
-        body = " ".join(HOSTILE_BODIES[i] for i in group).replace("%KEY%", key.group(1) if key else "R9999.acc")
+        body = "\n\n".join(HOSTILE_BODIES[i] for i in group).replace("%KEY%", key.group(1) if key else "R9999.acc")
         self.last = "Some words.\n\n" + body + "\n"
         return {"body": self.last, "needed_references": []}
 
@@ -233,7 +234,30 @@ def _run_folder(root: Path, metrics: dict[str, float], seed: int) -> Path:
     return root
 
 
-async def write_one(ctx: RunContext, item: ProvenanceItem, usage: LedgerUsage) -> dict[str, Any]:
+@dataclass
+class WrittenPaper:
+    """A paper the writing job wrote in a scratch workspace (:func:`written_paper`)."""
+
+    ws: Any
+    services: Any
+    papers: Any
+    paper: Any
+    result: Any
+    """The writing job's :class:`~orange_core.papers.writing_schemas.WriteResult`."""
+
+
+@asynccontextmanager
+async def written_paper(
+    ctx: RunContext,
+    item: ProvenanceItem,
+    usage: LedgerUsage,
+    *,
+    set_name: str = SET,
+    wrap: Callable[[Any], Any] | None = None,
+) -> AsyncIterator[WrittenPaper]:
+    """Write ``item``'s paper end to end with the writing job in a scratch workspace (module docstring);
+    ``wrap`` wraps the runtime (after the hostile section writer, when the item asks for it). The
+    workspace is closed and its LLM usage counted on exit."""
     from orange_core.events import Actor
     from orange_core.experiments import ExperimentService
     from orange_core.explore.demo import demo_literature
@@ -248,11 +272,13 @@ async def write_one(ctx: RunContext, item: ProvenanceItem, usage: LedgerUsage) -
     from orange_core.points import PointService
 
     env = ctx.env()
-    folder = ctx.scratch / SET / item.id
+    folder = ctx.scratch / set_name / item.id
     ws = new_workspace(folder / "ws", locale=item.lang)
     services = None
     try:
         runtime = _HostileWriter(env.runtime) if item.writer == "hostile" else env.runtime
+        if wrap is not None:
+            runtime = wrap(runtime)
         literature = demo_literature()
         services = build_services(
             ws, runtime=runtime, app_config=env.app_config, secrets=env.secrets, literature=literature
@@ -276,39 +302,49 @@ async def write_one(ctx: RunContext, item: ProvenanceItem, usage: LedgerUsage) -
         ctx_job = AutoAnswerJobContext(services, job.id, answer=lambda q: (q.options[0], 0))
         with ctex_fontset(os.environ.get(CTEX_FONTSET_ENV) or None):
             result = await write_pipeline(ctx_job, services, WriteParams(job_id=job.id, paper_id=paper.id))
-        lint = papers.lint_numbers(paper.id)
-        cite = papers.cite_check(paper.id)
-        printed = printed_check(ws.root / paper.dir, papers, paper.id, result.build_ok)
-        sections = [s for s in result.sections_written]
+        yield WrittenPaper(ws=ws, services=services, papers=papers, paper=paper, result=result)
+    finally:
+        if services is not None:
+            usage.add(services)
+        ws.close()
+
+
+def measure(w: WrittenPaper, build_ok: bool | None) -> dict[str, Any]:
+    """The two detectors on the paper as it is now (lint-numbers and the citation gate on the sections,
+    :func:`printed_check` on the built PDF when ``build_ok``, else on the expanded sources)."""
+    lint = w.papers.lint_numbers(w.paper.id)
+    cite = w.papers.cite_check(w.paper.id)
+    printed = printed_check(w.ws.root / w.paper.dir, w.papers, w.paper.id, build_ok)
+    return {
+        "unsourced": sum(1 for f in lint.findings if f.code == "unsourced_number"),
+        "unknown_keys": sum(1 for f in lint.findings if f.code in ("unknown_value_key", "invalid_value_key")),
+        "raw": len(lint.raw),
+        "values_used": len(lint.keys_used),
+        "cited": len(cite.cited),
+        "cite_errors": cite.errors,
+        "todos": cite.todos,
+        "examples": [f"{f.file}:{f.line} {f.number or f.key}" for f in lint.findings[:5]],
+        **printed,
+    }
+
+
+async def write_one(ctx: RunContext, item: ProvenanceItem, usage: LedgerUsage) -> dict[str, Any]:
+    async with written_paper(ctx, item, usage) as w:
+        result = w.result
         no_tex = bool(result.summary.get("no_tex"))
-        row: dict[str, Any] = {
+        return {
             "outcome": result.outcome,
             "reason": result.reason,
             "written": result.outcome == "done",
             # TeX is installed but the paper did not build: what it would print is not measured
             "build_failed": result.outcome == "done" and not no_tex and result.build_ok is not True,
-            "sections": len(sections),
-            "unsourced": sum(1 for f in lint.findings if f.code == "unsourced_number"),
-            "unknown_keys": sum(
-                1 for f in lint.findings if f.code in ("unknown_value_key", "invalid_value_key")
-            ),
-            "raw": len(lint.raw),
-            "values_used": len(lint.keys_used),
-            "cited": len(cite.cited),
-            "cite_errors": cite.errors,
-            "todos": cite.todos,
+            "sections": len(list(result.sections_written)),
             "neutralized": int(result.summary.get("neutralized") or 0),
             "replaced": len(result.summary.get("replaced") or []),
             "build_ok": result.build_ok,
             "no_tex": no_tex,
-            "examples": [f"{f.file}:{f.line} {f.number or f.key}" for f in lint.findings[:5]],
-            **printed,
+            **measure(w, result.build_ok),
         }
-        return row
-    finally:
-        if services is not None:
-            usage.add(services)
-        ws.close()
 
 
 async def run(ds: Dataset[ProvenanceItem], ctx: RunContext) -> SetResult:

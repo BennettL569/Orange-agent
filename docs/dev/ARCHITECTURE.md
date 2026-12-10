@@ -38,6 +38,14 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   The web UI has a **Papers** page and a paper page over these routes (start a paper from points,
   outline confirm / edit, sections, build and log, checks, proposed references, AI use, self-check
   rounds, the submittable checklist, the timeline; `docs/dev/WRITING.md` part 4).
+* Experiment data (plan §5.10; `docs/dev/COMPUTE.md` §11–12, `docs/dev/WRITING.md` §7): the **dataset
+  registry** (slice `datasets`, `D` ids: source, licence, version, SHA-256 fingerprint; import of a local
+  file or folder into `data/raw/` (read-only) or `data/processed/`, registration in place;
+  `data/MANIFEST.sha256` and `data/DATASHEET.md` generated; a run's recorded data-manifest hash compared
+  with the current one), **figures and tables from the ledger** (`orange_core.results`: Orange's own
+  stdlib chart drawing to PDF + SVG with provenance, `\ov` tables, provenance registration of figures made
+  elsewhere, no events), and **reproduction packages** for a paper or chosen runs (`orange_core.repro`).
+  The web has a **Data & figures** page over these routes.
 * Venue data (`docs/dev/VENUES.md`): profile format version and JSON Schema, SHA-256 integrity of the
   built-in profiles, expiry listing in CI, the evaluation basis and the systems registry (incl. SJR,
   Scopus, CSSCI), ranking lists the user imports (CSV) or downloads on request (official CCF list,
@@ -145,7 +153,10 @@ Generated point views (§5.1): while a workspace is open, the server subscribes
 Git snapshots (`[git] auto_commit`, default on): while a workspace is open, the server also subscribes
 `orange_core.snapshots.subscribe_snapshots`, which commits the workspace (`git add -A`, git-ignored
 state stays out; author `Orange <orange@localhost>`, hooks and signing off) on a background thread
-after a job ends, after `direction.set` and after any user change of a point. Workspaces without
+after a job ends, after `direction.set`, after any user change of a point, and after the changes listed in
+`snapshots.py` (run imports and marks, paper milestones, any `dataset.*` event). Registered data are
+git-ignored (`data/raw/`, `data/processed/`, the import staging folders): only `data/MANIFEST.sha256` and
+`data/DATASHEET.md` are committed. Workspaces without
 their own repository (`orange init --no-git`) are skipped; git problems are only logged. Every git call
 passes `-c core.hooksPath=/dev/null -c core.fsmonitor=false`.
 
@@ -199,7 +210,7 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
   `assumption.*` → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
   `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments;
   `paper.*` → papers; `reference.*` → references (`library.json` stays authoritative,
-  `docs/dev/REFERENCES.md` §5).
+  `docs/dev/REFERENCES.md` §5); `dataset.*` → datasets.
 
 ## 5. AgentRuntime contract (`orange_core/runtime_api.py`)
 
@@ -362,9 +373,12 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
 | GET `/compute/backends`, PUT/DELETE `/compute/backends/{id}`, POST `…/test` | compute servers (`[compute.backends.<id>]`, never a password or key); the test is an SSH connection check (`docs/dev/COMPUTE.md`) |
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |
-| GET `/workspaces/{ws}/experiments`, GET `…/runs`, GET `…/runs/{rid}` | experiments, run summaries (`?experiment=&point=&mark=`), run detail with `run.json` and ledger entries |
-| POST `/workspaces/{ws}/runs:import`, POST `…/runs/{rid}/mark` | import a results folder (absolute local path, validated; the same files twice → 409 `run.already_imported` unless `allow_duplicate`) / mark `for_paper` / `void` (final) / `none` |
+| GET `/workspaces/{ws}/experiments`, GET `…/runs`, GET `…/runs/{rid}` | experiments, run summaries (`?experiment=&point=&mark=`), run detail with `run.json`, ledger entries and `data_manifest` `{recorded, current, status: match\|differs\|not_recorded\|no_manifest}` |
+| POST `/workspaces/{ws}/runs:import`, POST `…/runs/{rid}/mark` | import a results folder (absolute local path, validated; the same files twice → 409 `run.already_imported` unless `allow_duplicate`; warning `data_manifest_differs` when the run recorded another data manifest) / mark `for_paper` / `void` (final) / `none` |
 | GET/POST `/workspaces/{ws}/references`, POST `…/references:from-points`, POST `…/references:check-retractions`, GET/DELETE `…/references/{citekey}`, POST `…/references/{citekey}/confirm`, POST/GET `…/references/{citekey}/fulltext` | the reference library (`?status=all\|citable\|unverified\|retracted` → `{items, counts}`) / add a known work with verification `{text \| identifier \| title, authors?, year?, citekey?, allow_unverified?}` (201; not verified → 422 `references.not_verified` with `issues`, `issue_details`, `candidates`) / the works points name `{points, keys?}` → `{items: [{key, outcome, citekey?}]}` / re-check retraction status `{citekeys?, paper?, force?}` → the report / one entry, remove (`?revision=`) / confirm by hand `{note, revision?}` / download the open-access full text `{prefer?: auto\|source\|pdf, refresh?}` (409 `references.offline` in demo mode or with literature access off) and read its parsed text (`docs/dev/REFERENCES.md`) |
+| GET/POST `/workspaces/{ws}/datasets`, POST `…/datasets:import`, GET/PATCH/DELETE `…/datasets/{did}`, POST `…/datasets/{did}/rehash`, GET/POST `…/data/manifest` | dataset registry (`docs/dev/COMPUTE.md` §11): list with status `ok\|changed\|missing`, the manifest status and `runs_data_differs` / register files already under `data/raw\|processed/` `{path, name, source?, license?, version?, description?, citation?}` / import a local file or folder `{path (absolute or ~), name, kind?, …}` (links leaving it → 422 `data.import_symlink_escape`; limits → 413 `data.import_too_large`; disk → 507 `data.storage_failed`; a path already registered → 409 `data.already_registered`) / detail, metadata edit `{revision?, …}` (stale → 409 `conflict`), unregister (files kept) → 204 / rehash `{dataset, changed}` / manifest status, regenerate `MANIFEST.sha256` + `DATASHEET.md` |
+| GET `/workspaces/{ws}/figures`, GET `…/figures/{name}`, GET `…/figures/{name}/preview`, POST `…/figures/{name}/provenance`, POST `…/charts`, GET/POST `…/tables`, GET `…/tables/{name}` | figures of `results/figures/` with provenance status (`ok\|missing\|invalid\|mismatch\|generated`), runs and marks / detail with chart data / preview (an Orange chart's SVG or a PNG/JPEG; PDF → 404 `results.no_preview`; `nosniff`, sandbox CSP, `no-store`) / register the provenance of a figure made elsewhere `{generator: code\|author, script?, runs?, entries?, note?, overwrite?}` / draw a chart from the ledger `{name, kind?, metrics, runs?, split?, x?, title?, y_label?, overwrite?}` → 201 (ambiguous split → 422 `results.ambiguous_values` with `details.splits`; a user's file is never overwritten → 409 `results.figure_exists`) / tables from the ledger `{name, metrics, runs?, split?, paper?, overwrite?}` → 201 (`\ov` cells; `paper` also writes `papers/<ID>/tables/`) (`docs/dev/WRITING.md` §7) |
+| POST `/workspaces/{ws}/repro`, GET `…/repro/{name}` | export a reproduction package `{paper?, runs?, out?, zip?, include_code?}` → 201 (nothing selected → 422 `repro.nothing_to_export`; never overwrites → 409 `repro.destination_exists`; default `results/repro/`) / download a zip of `results/repro/` (`docs/dev/COMPUTE.md` §12) |
 | POST `/workspaces/{ws}/papers:pack`, GET `…/papers/packs/{name}` | export a writing package `{points, venue?, out?, zip?}` (unknown point → 404 `point.not_found`; never overwrites → 409 `papers.destination_exists`; default `papers/packs/`) / download a zip of `papers/packs/` (`docs/dev/WRITING-PACK.md`) |
 | GET/POST `/workspaces/{ws}/papers`, GET `…/papers:templates`, GET `…/papers/{pid}` | paper projects: list (`?all=`) / create `{title, type?, paper_language?, venue?, template?, points?, experiments?, runs?, authors?, keywords?, prefix?}` (an AI author → 422 `papers.ai_author_forbidden`) / templates / detail (`docs/dev/WRITING.md`) |
 | POST `…/papers/{pid}/{values,lint-numbers,cite-check,build}`, GET `…/papers/{pid}/{gates,pdf}`, POST `…/papers/{pid}/mark` | regenerate `orange-values.tex`; number check; citation gate (+ `library.bib`; first re-checks the retraction status of the cited works unless `{recheck_retractions: false}`: `retractions` / `retractions_error`); synchronous safe build `{engine?, timeout_s?}` (a failing build is `ok: false`, no TeX → 424 `papers.tex_not_found`); failing submittable gates; the PDF; status actions `{action, reason?, revision?}`. The paper carries `history` (its timeline) and `last_build.issues` (first errors / warnings with file and line) |
@@ -376,7 +390,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | POST `/kb/refresh` | `{workspace?, rebuild?, wait?, locale?}`: index changed files now (`rebuild`: from scratch); `wait` returns the report, else 202 while it runs in the background (behind a refresh already running) |
 | GET `/workspaces/{ws}/cache`, POST `…/cache/move` | cache location `{location, path, size_bytes, storage_warnings}` / move it `{to: home|workspace}` (maintenance, below) |
 | GET `/workspaces/{ws}/history?limit=&skip=`, GET `…/history/{version}`, POST `…/history/{version}/rollback` | saved versions `{status: ok|no_repo|unavailable, items: [{commit, short, at, subject, author_name, by_orange, reasons}], has_more, hide_git, auto_commit}` / rollback preview (`changed_files`, `blockers`, `can_rollback`; changes nothing) / roll back `{confirm: true}` (maintenance, below) |
-| GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`) |
+| GET `/doctor` | health checks (with `?workspace=`: also `schema` and `cache`); `tex` reports the engine a paper build would use (`orange_core.papers.engine.engine_report`, reused for 60 s): `info` when TeX Live or the TeX Live Docker image builds, `warn` with a hint when nothing does; `tex_biber` / `tex_tectonic` when biber does not start / Tectonic is installed (its builds are refused) |
 | GET `/updates`, POST `/updates/check` | installed version, `[updates]` settings (`channel`, `auto_check`, `remind`), `feed_host`, the cached last check (`checked_at`, `latest {version, tag, prerelease, published_at, url}`, `update_available`, `error {code, message, at}`), `can_check`, `update_command` (no network) / read the release list now and answer the same (demo mode → 409 `updates.offline` unless the list is a local file, the same rule as `orange self check|update`; feed errors → 502 `updates.feed_not_found` \| `feed_unavailable` \| `feed_invalid`; bad `feed_url` → 422 `updates.feed_location_invalid`). The server never installs (`packaging/README.md` §8) |
 
 Maintenance (`WorkspaceManager.maintenance`, used by the cache move and the rollback): requests for the

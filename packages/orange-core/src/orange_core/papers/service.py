@@ -661,10 +661,11 @@ class PaperService:
         actor: Actor | None,
         idem: str | None = None,
     ) -> None:
+        engine = result.engine or {}
         data = {
             "ok": result.ok,
             "stage": result.stage,
-            "engine": (result.engine or {}).get("kind") if result.engine else None,
+            "engine": engine.get("kind") if result.engine else None,
             "program": result.program,
             "template": result.template,
             "bibliography": result.bibliography,
@@ -679,6 +680,10 @@ class PaperService:
             "undefined_references": result.undefined_references,
             "issues": _issue_summaries(result),
         }
+        if isinstance(engine.get("version"), str) and engine.get("version"):
+            data["engine_version"] = str(engine["version"])[:200]
+        if isinstance(engine.get("image_digest"), str) and engine.get("image_digest"):
+            data["image_digest"] = str(engine["image_digest"])[:200]
         with self.ws.transaction():
             fresh = self.get(paper.id)
             key = idem

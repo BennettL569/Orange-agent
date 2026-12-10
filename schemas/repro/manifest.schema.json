@@ -1,0 +1,509 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/repro/manifest.schema.json",
+  "$comment": "Generated from orange_core.repro.model.ReproManifest by scripts/export_schemas.py (version 1). Do not edit by hand.",
+  "$defs": {
+    "ReproArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "sha256"
+      ],
+      "title": "ReproArtifact",
+      "type": "object"
+    },
+    "ReproCode": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Commit"
+        },
+        "dirty": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dirty"
+        },
+        "snapshot": {
+          "enum": [
+            "included",
+            "no_repo",
+            "missing_commit",
+            "too_large",
+            "excluded",
+            "not_recorded",
+            "failed"
+          ],
+          "title": "Snapshot",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "title": "ReproCode",
+      "type": "object"
+    },
+    "ReproExcluded": {
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "title": "Item",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "reason"
+      ],
+      "title": "ReproExcluded",
+      "type": "object"
+    },
+    "ReproFigure": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "generator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generator"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "script": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Script"
+        },
+        "script_included": {
+          "default": false,
+          "title": "Script Included",
+          "type": "boolean"
+        },
+        "runs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "ledger_entries": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Ledger Entries",
+          "type": "array"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "source",
+        "status"
+      ],
+      "title": "ReproFigure",
+      "type": "object"
+    },
+    "ReproRun": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "experiment": {
+          "title": "Experiment",
+          "type": "string"
+        },
+        "point": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point"
+        },
+        "mark": {
+          "title": "Mark",
+          "type": "string"
+        },
+        "provenance": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "missing_provenance": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Provenance",
+          "type": "array"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "seeds": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seeds"
+        },
+        "data_manifest": {
+          "enum": [
+            "match",
+            "differs",
+            "not_recorded",
+            "no_manifest"
+          ],
+          "title": "Data Manifest",
+          "type": "string"
+        },
+        "env_lock": {
+          "enum": [
+            "match",
+            "differs",
+            "missing",
+            "not_recorded"
+          ],
+          "title": "Env Lock",
+          "type": "string"
+        },
+        "contract": {
+          "enum": [
+            "match",
+            "differs",
+            "missing",
+            "not_recorded"
+          ],
+          "title": "Contract",
+          "type": "string"
+        },
+        "code": {
+          "$ref": "#/$defs/ReproCode"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "files_changed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Files Changed",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ReproArtifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "experiment",
+        "mark",
+        "provenance",
+        "data_manifest",
+        "env_lock",
+        "contract",
+        "code"
+      ],
+      "title": "ReproRun",
+      "type": "object"
+    },
+    "ReproScope": {
+      "additionalProperties": false,
+      "properties": {
+        "paper": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper"
+        },
+        "runs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Runs",
+          "type": "array"
+        }
+      },
+      "title": "ReproScope",
+      "type": "object"
+    },
+    "ReproTable": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "runs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "source"
+      ],
+      "title": "ReproTable",
+      "type": "object"
+    },
+    "ReproValue": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "entry": {
+          "title": "Entry",
+          "type": "string"
+        },
+        "run": {
+          "title": "Run",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "entry",
+        "run"
+      ],
+      "title": "ReproValue",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "orange-repro",
+      "default": "orange-repro",
+      "title": "Format",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "orange_version": {
+      "title": "Orange Version",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "language": {
+      "title": "Language",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/ReproScope"
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/ReproRun"
+      },
+      "title": "Runs",
+      "type": "array"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/$defs/ReproValue"
+      },
+      "title": "Values",
+      "type": "array"
+    },
+    "figures": {
+      "items": {
+        "$ref": "#/$defs/ReproFigure"
+      },
+      "title": "Figures",
+      "type": "array"
+    },
+    "tables": {
+      "items": {
+        "$ref": "#/$defs/ReproTable"
+      },
+      "title": "Tables",
+      "type": "array"
+    },
+    "datasets": {
+      "default": 0,
+      "title": "Datasets",
+      "type": "integer"
+    },
+    "paper_build": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Paper Build"
+    },
+    "excluded": {
+      "items": {
+        "$ref": "#/$defs/ReproExcluded"
+      },
+      "title": "Excluded",
+      "type": "array"
+    },
+    "files": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Files",
+      "type": "object"
+    }
+  },
+  "required": [
+    "orange_version",
+    "created_at",
+    "language",
+    "scope"
+  ],
+  "title": "Orange reproduction package manifest.json",
+  "type": "object"
+}

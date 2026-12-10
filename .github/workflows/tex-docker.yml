@@ -1,0 +1,96 @@
+# Paper builds in the TeX Live Docker image (plan D10's second engine; docs/dev/CI.md §2, WRITING.md §6).
+# Orange itself never pulls the image (a build only uses an image that is already there; the user starts
+# the download with `orange component install texlive`), so this workflow pulls it first and then runs
+# the needs_docker_tex tests with ORANGE_REQUIRE_DOCKER_TEX=1: a test that does not run is a failure.
+# The image is about 2.6 GB and linux/amd64 only, hence a weekly run plus runs on changes to the build.
+name: tex-docker
+
+on:
+  schedule:
+    - cron: "41 3 * * 1" # Monday 03:41 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - packages/orange-core/src/orange_core/papers/engine.py
+      - packages/orange-core/src/orange_core/papers/build.py
+      - packages/orange-core/src/orange_core/papers/_texpass.py
+      - packages/orange-core/src/orange_core/papers/recorder.py
+      - packages/orange-core/src/orange_core/papers/sanitize.py
+      - packages/orange-core/src/orange_core/components/definitions.py
+      - packages/orange-core/src/orange_core/testing_tex.py
+      - packages/orange-core/tests/papers/test_tex_docker.py
+      - content/templates/**
+      - .github/workflows/tex-docker.yml
+  pull_request:
+    paths:
+      - packages/orange-core/src/orange_core/papers/engine.py
+      - packages/orange-core/src/orange_core/papers/build.py
+      - packages/orange-core/src/orange_core/papers/_texpass.py
+      - packages/orange-core/src/orange_core/papers/recorder.py
+      - packages/orange-core/src/orange_core/papers/sanitize.py
+      - packages/orange-core/src/orange_core/components/definitions.py
+      - packages/orange-core/src/orange_core/testing_tex.py
+      - packages/orange-core/tests/papers/test_tex_docker.py
+      - content/templates/**
+      - .github/workflows/tex-docker.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tex-docker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  docker-tex:
+    name: TeX Live Docker image (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        run: uv sync --all-packages --frozen
+
+      # The reference comes from Orange (orange_core.papers.engine.docker_image()), so the test builds in
+      # exactly the image a user's `orange component install texlive` would fetch.
+      - name: Pull the TeX Live image Orange uses
+        run: |
+          image="$(uv run --frozen python -c 'from orange_core.papers.engine import docker_image; print(docker_image())')"
+          echo "image: $image"
+          docker pull "$image"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
+          created="$(docker image inspect --format '{{.Created}}' "$image")"
+          echo "digest: $digest (image created $created)"
+          # The value the default is to be pinned to (docs/dev/COMPONENTS.md §8): a digest that passed the
+          # tests below and is at least 7 days old.
+          {
+            echo "### TeX Live image"
+            echo ""
+            echo "- reference: \`$image\`"
+            echo "- digest: \`$digest\`"
+            echo "- created: $created"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Docker TeX tests (needs_docker_tex; a skip is a failure)
+        env:
+          ORANGE_REQUIRE_DOCKER_TEX: "1"
+        run: uv run --frozen pytest -m needs_docker_tex -q -rs

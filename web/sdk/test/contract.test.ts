@@ -111,6 +111,25 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   removeChatAttachment: (c) => c.removeChatAttachment('w1', 'thread-1', 'notes.md'),
   dropChatAttachments: (c) => c.dropChatAttachments('w1', 'thread-1'),
   listRuns: (c) => c.listRuns('w1', { point: 'P0001' }),
+  getRun: (c) => c.getRun('w1', 'R0001'),
+  listDatasets: (c) => c.listDatasets('w1'),
+  getDataset: (c) => c.getDataset('w1', 'D0001'),
+  importDataset: (c) => c.importDataset('w1', { path: '/data/mnist', name: 'MNIST', kind: 'raw', license: 'CC-BY-SA-3.0' }),
+  registerDataset: (c) => c.registerDataset('w1', { path: 'data/processed/features', name: 'Features' }),
+  updateDataset: (c) => c.updateDataset('w1', 'D0001', { revision: 1, license: 'MIT' }),
+  rehashDataset: (c) => c.rehashDataset('w1', 'D0001'),
+  removeDataset: (c) => c.removeDataset('w1', 'D0001'),
+  getDataManifest: (c) => c.getDataManifest('w1'),
+  refreshDataManifest: (c) => c.refreshDataManifest('w1'),
+  checkDataFiles: (c) => c.checkDataFiles('w1'),
+  listFigures: (c) => c.listFigures('w1'),
+  getFigure: (c) => c.getFigure('w1', 'acc.pdf'),
+  registerFigure: (c) => c.registerFigure('w1', 'loss.png', { generator: 'code', script: 'analysis/plot.py', runs: ['R0002'] }),
+  createChart: (c) => c.createChart('w1', { name: 'acc', metrics: ['acc'], runs: ['R0002'], kind: 'bar' }),
+  listTables: (c) => c.listTables('w1'),
+  getTable: (c) => c.getTable('w1', 'main'),
+  createTable: (c) => c.createTable('w1', { name: 'main', metrics: ['acc'], paper: 'W0001' }),
+  exportRepro: (c) => c.exportRepro('w1', { paper: 'W0001', zip: true, include_code: true }),
   listPapers: (c) => c.listPapers('w1', true),
   createPaper: (c) => c.createPaper('w1', { title: 'T', points: ['P0001'] }),
   getPaper: (c) => c.getPaper('w1', 'W0001'),
@@ -155,7 +174,11 @@ describe('client endpoints vs openapi.json', () => {
 
   it('covers every client method', () => {
     const methods = Object.entries(client)
-      .filter(([name, v]) => typeof v === 'function' && !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl'].includes(name))
+      .filter(
+        ([name, v]) =>
+          typeof v === 'function' &&
+          !['request', 'chatUrl', 'packDownloadUrl', 'paperPdfUrl', 'figurePreviewUrl', 'reproDownloadUrl'].includes(name),
+      )
       .map(([name]) => name)
       .sort();
     expect(Object.keys(CALLS).sort()).toEqual(methods);
@@ -173,6 +196,9 @@ describe('client endpoints vs openapi.json', () => {
     // writing-package and PDF downloads are plain links
     expect(findOperation('GET', client.packDownloadUrl('w1', 'writing-pack-P0001-20261128-120000.zip'))).not.toBeNull();
     expect(findOperation('GET', client.paperPdfUrl('w1', 'W0001'))).not.toBeNull();
+    // figure previews and reproduction-package downloads are plain links / images
+    expect(findOperation('GET', client.figurePreviewUrl('w1', 'acc.pdf'))).not.toBeNull();
+    expect(findOperation('GET', client.reproDownloadUrl('w1', 'repro-W0001-20261204-120000.zip'))).not.toBeNull();
     // SSE stream (sse.ts)
     expect(findOperation('GET', '/api/workspaces/w1/events')).not.toBeNull();
   });

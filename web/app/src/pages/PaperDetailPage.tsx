@@ -17,6 +17,7 @@ import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
 import { ReviewsPanel } from '../components/PaperReviews';
+import { PaperReproPanel } from '../components/ReproPanel';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
@@ -77,6 +78,7 @@ export function PaperDetailPage() {
           <Checklist ws={ws} paper={p} gates={gates.data} gatesError={gates.error} loading={gates.isPending && gates.fetchStatus !== 'idle'} />
           <ReferencesPanel ws={ws} paper={p} />
           <AiUsePanel ws={ws} paper={p} />
+          <PaperReproPanel ws={ws} paperId={p.id} />
           <Timeline paper={p} />
         </div>
       </div>

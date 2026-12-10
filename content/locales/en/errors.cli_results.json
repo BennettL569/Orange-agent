@@ -1,0 +1,6 @@
+{
+  "errors.cli.data.nothing_to_change": "Give at least one field to change (--name, --source, --license, --version, --description, --citation).",
+  "errors.cli.data.refresh_or_check": "Give --refresh (write the manifest again) or --check (compare the files with it), not both.",
+  "errors.cli.figure.script_or_author": "Give either --script (a plotting script of the project) or --author (an illustration you drew).",
+  "errors.cli.repro.paper_or_runs": "Give --paper or at least one --run."
+}

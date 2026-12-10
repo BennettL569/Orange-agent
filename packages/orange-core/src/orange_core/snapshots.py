@@ -14,7 +14,9 @@ experiment code … are, see ``workspace.GITIGNORE_LINES``) after the moments wo
   with ``ok``, ``paper.status_changed``: its sources and generated files are worth a restore point);
 * the reference library changed (``reference.added`` / ``confirmed`` / ``removed``, and a retraction
   re-check that changed a status: ``references/library.json`` is committed — fetched full texts in
-  ``references/pdf`` / ``references/parsed`` are git-ignored).
+  ``references/pdf`` / ``references/parsed`` are git-ignored);
+* the dataset registry changed (any ``dataset.*`` event: ``data/MANIFEST.sha256`` and
+  ``data/DATASHEET.md`` change with it; the data files themselves are git-ignored).
 
 Snapshots never block or fail the operation that triggered them: they run on one background thread
 per workspace (triggers that arrive while a snapshot runs are folded into the next one), and every
@@ -184,6 +186,8 @@ def snapshot_reason(events: Iterable[Event]) -> str | None:
             data.get("newly_retracted") or data.get("unretracted")
         ):
             reasons.append("reference retraction status changed")
+        elif event.type.startswith("dataset.") and event.subject:
+            reasons.append(f"dataset {event.subject} {event.type.removeprefix('dataset.')}")
     if not reasons:
         return None
     unique = list(dict.fromkeys(reasons))

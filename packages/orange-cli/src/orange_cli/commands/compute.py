@@ -305,6 +305,8 @@ def run_import(
                 state.text(msg("cli.run.duplicate_of", run=warning.partition(":")[2]), style="yellow")
             elif warning.startswith("renamed:"):
                 state.text(msg("cli.run.renamed", path=warning.partition(":")[2]), style="yellow")
+            elif warning == "data_manifest_differs":
+                state.text(msg("cli.run.data_manifest_differs"), style="yellow")
         if run.get("provenance") != "complete":
             state.text(msg("cli.run.partial", fields=_missing_text(run)), style="yellow")
         state.text(msg("cli.run.stored_at", dir=render.s(run.get("dir"))), style="dim")
@@ -393,6 +395,13 @@ def run_show(ctx: typer.Context, rid: Annotated[str, typer.Argument()]) -> None:
             (msg("cli.run.field.files"), str(len(files))),
             (msg("cli.run.field.dir"), render.s(run.get("dir"))),
         ]
+        data_manifest = run.get("data_manifest") if isinstance(run.get("data_manifest"), dict) else None
+        if data_manifest is not None:
+            status = str(data_manifest.get("status") or "not_recorded")
+            rows.append(
+                (msg("cli.run.field.data"), Text(label(f"data.manifest_status.{status}", status),
+                                                 style="yellow" if status == "differs" else ""))
+            )  # fmt: skip
         if run.get("mark_reason"):
             rows.insert(9, (msg("cli.run.field.reason"), render.s(run.get("mark_reason"))))
         state.print(render.titled(msg("cli.run.title", id=render.s(run.get("id"))), render.kv_table(rows)))

@@ -36,7 +36,14 @@ __all__ = ["LITERATURE_SETS", "RUNNERS", "github_annotations", "main", "run_sets
 
 
 def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
-    from orange_evals.runners import ask_or_not, citation_fake, novelty, provenance, score_stability
+    from orange_evals.runners import (
+        ask_or_not,
+        citation_fake,
+        novelty,
+        provenance,
+        provenance_review,
+        score_stability,
+    )
 
     return {
         "citation-fake": citation_fake.run,
@@ -45,6 +52,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         "ask-or-not": ask_or_not.run,
         "score-stability": score_stability.run,
         "provenance": provenance.run,
+        "provenance-review": provenance_review.run,
     }
 
 

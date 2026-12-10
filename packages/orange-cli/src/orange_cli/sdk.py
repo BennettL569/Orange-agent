@@ -1160,6 +1160,89 @@ class OrangeClient:
         )
         return self._post(f"/workspaces/{_seg(ws)}/papers:pack", body, timeout=IMPORT_TIMEOUT)
 
+    # --- datasets (docs/dev/COMPUTE.md §11) ------------------------------------------------------
+    def list_datasets(self, ws: str) -> dict[str, Any]:
+        """``GET …/datasets`` → ``{items, manifest, runs_data_differs}``."""
+        return self._get(f"/workspaces/{_seg(ws)}/datasets")
+
+    def get_dataset(self, ws: str, did: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/datasets/{_seg(did)}")
+
+    def import_dataset(self, ws: str, path: str | Path, fields: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/datasets:import {path, name, kind?, source?, license?, version?, description?,
+        citation?}`` → ``{dataset, warnings}``. No read timeout: the answer comes once the data are copied."""
+        body = _drop_none({"path": str(path), **fields})
+        return self._post(f"/workspaces/{_seg(ws)}/datasets:import", body, timeout=IMPORT_TIMEOUT)
+
+    def register_dataset(self, ws: str, path: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/datasets {path (under data/raw or data/processed), name, …}`` → ``{dataset, warnings}``."""
+        body = _drop_none({"path": path, **fields})
+        return self._post(f"/workspaces/{_seg(ws)}/datasets", body, timeout=IMPORT_TIMEOUT)
+
+    def update_dataset(self, ws: str, did: str, changes: dict[str, Any]) -> dict[str, Any]:
+        return self.request("PATCH", f"/workspaces/{_seg(ws)}/datasets/{_seg(did)}", json_body=_drop_none(changes))
+
+    def rehash_dataset(self, ws: str, did: str) -> dict[str, Any]:
+        return self._post(f"/workspaces/{_seg(ws)}/datasets/{_seg(did)}/rehash", timeout=IMPORT_TIMEOUT)
+
+    def remove_dataset(self, ws: str, did: str) -> None:
+        self.request("DELETE", f"/workspaces/{_seg(ws)}/datasets/{_seg(did)}")
+
+    def data_manifest(self, ws: str, *, refresh: bool = False) -> dict[str, Any]:
+        """``GET`` (or, with ``refresh``, ``POST``) ``…/data/manifest`` → the manifest status."""
+        if refresh:
+            return self._post(f"/workspaces/{_seg(ws)}/data/manifest", timeout=IMPORT_TIMEOUT)
+        return self._get(f"/workspaces/{_seg(ws)}/data/manifest")
+
+    def check_data_files(self, ws: str) -> dict[str, Any]:
+        """``POST …/data/manifest:check``: hash the files never checked on this computer → the manifest
+        status. No read timeout (:data:`IMPORT_TIMEOUT`): it reads the files."""
+        return self._post(f"/workspaces/{_seg(ws)}/data/manifest:check", timeout=IMPORT_TIMEOUT)
+
+    # --- figures and tables from the ledger (docs/dev/WRITING.md §7) -----------------------------
+    def list_figures(self, ws: str) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/figures"))
+
+    def get_figure(self, ws: str, name: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/figures/{_seg(name)}")
+
+    def register_figure(self, ws: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/figures/{name}/provenance {generator, script?, runs?, entries?, note?, overwrite?}``."""
+        return self._post(f"/workspaces/{_seg(ws)}/figures/{_seg(name)}/provenance", _drop_none(body))
+
+    def create_chart(self, ws: str, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/charts {name, kind?, metrics, runs?, split?, x?, title?, y_label?, overwrite?}``."""
+        return self._post(f"/workspaces/{_seg(ws)}/charts", _drop_none(body))
+
+    def list_tables(self, ws: str) -> list[dict[str, Any]]:
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/tables"))
+
+    def get_table(self, ws: str, name: str) -> dict[str, Any]:
+        return self._get(f"/workspaces/{_seg(ws)}/tables/{_seg(name)}")
+
+    def create_table(self, ws: str, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST …/tables {name, metrics, runs?, split?, paper?, overwrite?}``."""
+        return self._post(f"/workspaces/{_seg(ws)}/tables", _drop_none(body))
+
+    # --- reproduction packages (docs/dev/COMPUTE.md §12) -----------------------------------------
+    def export_repro(
+        self,
+        ws: str,
+        *,
+        paper: str | None = None,
+        runs: list[str] | None = None,
+        out: str | Path | None = None,
+        zip_file: bool = True,
+        include_code: bool = True,
+    ) -> dict[str, Any]:
+        """``POST …/repro {paper?, runs?, out?, zip?, include_code?}`` → ``{name, path, zip, files, bytes,
+        manifest, warnings, …}``. No read timeout (code snapshots can take a while)."""
+        body = _drop_none(
+            {"paper": paper, "runs": list(runs or []), "out": str(out) if out is not None else None,
+             "zip": zip_file, "include_code": include_code}
+        )  # fmt: skip
+        return self._post(f"/workspaces/{_seg(ws)}/repro", body, timeout=IMPORT_TIMEOUT)
+
     # --- paper projects (docs/dev/WRITING.md) ---------------------------------------------------
     def list_papers(self, ws: str, *, include_archived: bool = False) -> list[dict[str, Any]]:
         return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/papers", all=include_archived or None))

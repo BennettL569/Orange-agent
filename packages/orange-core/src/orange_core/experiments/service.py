@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 
 from orange_core.clock import utcnow
 from orange_core.compute.record import BackendRef, RunRecord
+from orange_core.datasets.manifest import compare_recorded, manifest_sha256
 from orange_core.errors import ConflictError, ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
 from orange_core.experiments import events as xevents
@@ -230,6 +231,26 @@ class ExperimentService:
         except (OSError, ValueError) as exc:
             log.warning("run %s: cannot read %s: %s", run_id, path, str(exc)[:200])
             return None
+
+    def data_manifest(self, run_id: str, record: RunRecord | None = None) -> dict[str, Any]:
+        """The run's recorded ``data_manifest_sha256`` against the workspace's ``data/MANIFEST.sha256``:
+        ``{recorded, current, status: match | differs | not_recorded | no_manifest}``."""
+        record = record if record is not None else self.run_record(run_id)
+        recorded = record.provenance.data_manifest_sha256 if record is not None else None
+        return compare_recorded(self.ws.paths, recorded)
+
+    def runs_data_differs(self) -> list[str]:
+        """Runs whose ``run.json`` records a data-manifest hash that is not the current manifest's."""
+        current = manifest_sha256(self.ws.paths)
+        if current is None:
+            return []
+        out = []
+        for run in self.list_runs():
+            record = self.run_record(run.id)
+            recorded = record.provenance.data_manifest_sha256 if record is not None else None
+            if recorded and recorded.lower() != current:
+                out.append(run.id)
+        return sorted(out)
 
     def ledger(self, *, run_id: str | None = None, citable_only: bool = False) -> list[LedgerEntry]:
         """Ledger entries of committed runs (optionally of one run / only citable runs)."""
@@ -530,6 +551,8 @@ class ExperimentService:
         ).with_provenance_status()
         if record.provenance_status == "partial":
             warnings.append("provenance_partial")
+        if compare_recorded(self.ws.paths, record.provenance.data_manifest_sha256)["status"] == "differs":
+            warnings.append("data_manifest_differs")
         _write_json(run_dir / "run.json", record.model_dump(mode="json", exclude_none=True))
 
         entries = [

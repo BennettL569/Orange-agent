@@ -515,6 +515,10 @@ class BuildRecord(BaseModel):
     stage: str = "compile"
     """Where it stopped: ``prepare``, ``sanitize``, ``citations``, ``figures``, ``compile`` (or ``done``)."""
     engine: str | None = None
+    engine_version: str | None = None
+    """The TeX engine's version line (TeX Live year, or the Docker image reference)."""
+    image_digest: str | None = None
+    """Docker engine: the digest of the image the build ran in (``sha256:…``)."""
     program: str | None = None
     template: str | None = None
     bibliography: str | None = None

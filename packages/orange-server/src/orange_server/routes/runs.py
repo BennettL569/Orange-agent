@@ -2,8 +2,9 @@
 
 * ``GET …/experiments`` → ``{items: [Experiment + runs]}``
 * ``GET …/runs?experiment=&point=&mark=`` → ``{items: [RunSummary + citable]}`` (newest first)
-* ``GET …/runs/{rid}`` → the summary plus ``record`` (the run's ``run.json``) and ``ledger`` (its
-  ledger entries)
+* ``GET …/runs/{rid}`` → the summary plus ``record`` (the run's ``run.json``), ``ledger`` (its
+  ledger entries) and ``data_manifest`` ``{recorded, current, status: match | differs | not_recorded |
+  no_manifest}`` (the run's recorded ``data/MANIFEST.sha256`` hash against the current one)
 * ``POST …/runs:import`` ``{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?,
   allow_duplicate?}`` → 201 ``{run, experiment, experiment_created, ledger_entries, warnings}``.
   ``path`` is a folder on this machine chosen by the (authenticated) user; it must be absolute (or
@@ -94,6 +95,7 @@ def get_run(ow: WorkspaceDep, rid: str) -> dict[str, Any]:
     record = svc.run_record(run.id)
     data = run.as_json()
     data["record"] = record.model_dump(mode="json", exclude_none=True) if record is not None else None
+    data["data_manifest"] = svc.data_manifest(run.id, record)
     data["ledger"] = [e.model_dump(mode="json", exclude_none=True) for e in svc.ledger(run_id=run.id)]
     return data
 

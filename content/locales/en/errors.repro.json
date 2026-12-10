@@ -1,0 +1,7 @@
+{
+  "errors.repro.nothing_to_export": "Nothing to export: no citable run is behind this paper or selection. A paper needs \\ov values or figures from runs; void runs are never exported.",
+  "errors.repro.destination_invalid": "{reason, select, not_absolute {Give the destination as an absolute path ({path}).} internal {A reproduction package cannot go into Orange's internal folders ({path}).} parent_missing {The folder for {path} does not exist.} other {The destination {path} cannot be used.}}",
+  "errors.repro.destination_exists": "{path} already exists. Orange never overwrites it: choose another destination.",
+  "errors.repro.write_failed": "{reason, select, no_space {The reproduction package was not written: the disk is full.} other {The reproduction package could not be written to {path}.}}",
+  "errors.repro.not_found": "There is no reproduction package named {name}."
+}

@@ -1,6 +1,6 @@
 """Export Orange's own file-format JSON Schemas into ``schemas/`` (plan §5.19).
 
-    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers,venues,components,updates}/*.schema.json
+    uv run python scripts/export_schemas.py            # (re)writes schemas/{compute,papers,venues,components,updates,repro}/*.schema.json
     uv run python scripts/export_schemas.py --check    # exit 1 if a file is out of date
 
 The schemas are generated from the Pydantic models that read and write the files, so they cannot
@@ -29,6 +29,8 @@ drift from the code (``packages/orange-core/tests/compute/test_schemas.py`` runs
   component (:class:`orange_core.components.InstallRecord`, ``docs/dev/COMPONENTS.md``)
 * ``schemas/updates/backup-manifest.schema.json`` — ``manifest.json`` of a backup made by ``orange self
   backup`` / before ``orange self update`` (:class:`orange_core.updates.BackupManifest`, packaging/README.md)
+* ``schemas/repro/manifest.schema.json`` — ``manifest.json`` of a reproduction package
+  (:class:`orange_core.repro.ReproManifest`, ``docs/dev/COMPUTE.md`` §12)
 
 ``$id`` URIs use the placeholder host ``orange.local`` (identifiers, not URLs that resolve), like
 ``schemas/third_party/``.
@@ -62,6 +64,7 @@ def _targets() -> list[tuple[str, Any, str, str]]:
         ReviewRound,
         SectionRevision,
     )
+    from orange_core.repro import REPRO_VERSION, ReproManifest
     from orange_core.updates.backup import BACKUP_FORMAT, BackupManifest
     from orange_core.venues.schema import VENUE_PROFILE_SCHEMA_VERSION, VenueProfile
 
@@ -142,6 +145,12 @@ def _targets() -> list[tuple[str, Any, str, str]]:
             BackupManifest,
             "Orange backup manifest (<ORANGE_HOME>/backups/<name>/manifest.json)",
             f"format {BACKUP_FORMAT}",
+        ),
+        (
+            "repro/manifest.schema.json",
+            ReproManifest,
+            "Orange reproduction package manifest.json",
+            f"version {REPRO_VERSION}",
         ),
     ]
 

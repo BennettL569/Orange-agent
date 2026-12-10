@@ -1,7 +1,7 @@
 """TeX engine discovery and the safe build run (plan D10; ``docs/dev/WRITING.md`` §6).
 
 Discovery order (D10): the system **TeX Live** (``latexmk`` plus the template's engine; without
-``latexmk`` the engine and BibTeX / biber are run directly), then a pinned **TeX Live Docker image**
+``latexmk`` the engine and BibTeX / biber are run directly), then the **TeX Live Docker image**
 — only when Docker answers and the image is already present (a build never pulls it: that is a
 download the user starts, ``orange component install texlive``; ``docs/dev/COMPONENTS.md``) —, then **Tectonic** as an optional component (``--untrusted``,
 ``--only-cached``: no shell escape, no network; BibTeX templates only, Tectonic has no biber).
@@ -60,10 +60,12 @@ __all__ = [
     "ENGINE_KINDS",
     "FILE_LIMIT_BLOCKS",
     "OUTPUT_TAIL_BYTES",
+    "TEMPLATE_PROGRAMS",
     "RunOutcome",
     "TexEngine",
     "build_argv",
     "discover_engine",
+    "docker_image",
     "engine_report",
     "run_build",
     "tex_env",
@@ -76,8 +78,15 @@ MAX_TIMEOUT_S = 1800
 CPU_LIMIT_S = 900
 FILE_LIMIT_BLOCKS = 1_048_576  # 512 MiB in 512-byte blocks (1 GiB where the shell counts 1 KiB blocks)
 OUTPUT_TAIL_BYTES = 64 * 1024
-#: Pinned TeX Live image (override with ``ORANGE_TEX_DOCKER_IMAGE``, ideally ``name@sha256:…``).
-#: Orange does not pull it; the build reports the digest it used.
+#: The TeX Live image (override with ``ORANGE_TEX_DOCKER_IMAGE``, ideally ``name@sha256:…``). The
+#: ``TL<year>-historic`` tags hold a finished TeX Live release but are not frozen: Docker Hub rebuilds
+#: them now and then (about monthly), so the tag pins the TeX Live year, not the bytes. Orange does not
+#: pull it; every build records the digest it ran in (``BuildRecord.image_digest``).
+#: **Not pinned yet** (open item, ``docs/dev/COMPONENTS.md`` §8): once ``.github/workflows/tex-docker.yml``
+#: has passed with a digest at least 7 days old, set this to
+#: ``texlive/texlive:TL2025-historic@sha256:<digest>`` (a reference with a digest is used unchanged:
+#: ``tests/papers/test_tex_engines.py``) and the ``texlive`` component's ``digest`` to the same value
+#: (``components/definitions.py``; ``tests/components/test_definitions.py`` keeps the two equal).
 DEFAULT_DOCKER_IMAGE = "texlive/texlive:TL2025-historic"
 #: Where TeX Live puts its binaries when they are not on PATH (macOS MacTeX, Linux installer).
 _EXTRA_BIN_DIRS = (
@@ -188,66 +197,146 @@ def _program_works(path: str) -> bool:
     return _WORKS[key]
 
 
-def _texlive(which: Callable[[str], str | None]) -> TexEngine | None:
+def _texlive_probe(which: Callable[[str], str | None]) -> tuple[TexEngine | None, dict[str, object]]:
+    """TeX Live as a build would use it, plus what ``doctor`` reports: the programs found (on ``PATH``
+    and in the usual TeX Live folders) and whether biber is ``missing``, ``works`` or ``broken``."""
     names = ("latexmk", "pdflatex", "xelatex", "xdvipdfmx", "lualatex", "bibtex", "biber", "kpsewhich")
-    programs = {name: path for name in names if (path := _which(name, which))}
-    if not ({"pdflatex", "xelatex"} & set(programs)):
-        return None
-    if "biber" in programs and not _program_works(programs["biber"]):
-        programs.pop("biber")
+    found = {name: path for name in names if (path := _which(name, which))}
+    info: dict[str, object] = {
+        "kind": "texlive",
+        "available": False,
+        "version": None,
+        "programs": dict(found),
+    }
+    if not ({"pdflatex", "xelatex"} & set(found)):
+        info["biber"] = "missing" if "biber" not in found else "unchecked"
+        return None, info
+    programs = dict(found)
+    biber = "missing"
+    if "biber" in programs:
+        biber = "works" if _program_works(programs["biber"]) else "broken"
+        if biber == "broken":
+            programs.pop("biber")
     version = None
     probe = programs.get("pdflatex") or programs.get("xelatex")
     res = _run_quiet([probe, "--version"]) if probe else None
     if res is not None and res.returncode == 0:
         first = res.stdout.decode("utf-8", "replace").splitlines()[:1]
         version = first[0].strip()[:120] if first else None
-    return TexEngine(kind="texlive", programs=programs, version=version)
+    engine = TexEngine(kind="texlive", programs=programs, version=version)
+    info.update({"available": True, "version": version, "biber": biber, "bin_dir": engine.bin_dir})
+    return engine, info
+
+
+def _texlive(which: Callable[[str], str | None]) -> TexEngine | None:
+    return _texlive_probe(which)[0]
+
+
+def _docker_probe(
+    which: Callable[[str], str | None], image: str
+) -> tuple[TexEngine | None, dict[str, object]]:
+    """The Docker engine (only with the daemon answering and ``image`` already present: Orange never
+    pulls it), plus what ``doctor`` reports about each step."""
+    info: dict[str, object] = {
+        "kind": "docker",
+        "available": False,
+        "docker": None,
+        "daemon": False,
+        "image": image,
+        "image_present": False,
+        "image_digest": None,
+    }
+    docker = which("docker")
+    if not docker:
+        return None, info
+    info["docker"] = docker
+    res = _run_quiet([docker, "version", "--format", "{{.Server.Version}}"], timeout=8)
+    if res is None or res.returncode != 0:
+        return None, info
+    info["daemon"] = True
+    res = _run_quiet([docker, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image], timeout=8)
+    if res is None or res.returncode != 0:
+        return None, info
+    digest = res.stdout.decode("utf-8", "replace").strip() or None
+    info.update({"available": True, "image_present": True, "image_digest": digest, "version": image})
+    return TexEngine(kind="docker", docker=docker, image=image, image_digest=digest, version=image), info
 
 
 def _docker(which: Callable[[str], str | None], image: str) -> TexEngine | None:
-    docker = which("docker")
-    if not docker:
-        return None
-    res = _run_quiet([docker, "version", "--format", "{{.Server.Version}}"], timeout=8)
-    if res is None or res.returncode != 0:
-        return None
-    res = _run_quiet([docker, "image", "inspect", "--format", "{{index .RepoDigests 0}}", image], timeout=8)
-    if res is None or res.returncode != 0:
-        return None
-    digest = res.stdout.decode("utf-8", "replace").strip() or None
-    return TexEngine(kind="docker", docker=docker, image=image, image_digest=digest, version=image)
+    return _docker_probe(which, image)[0]
 
 
-def _tectonic(which: Callable[[str], str | None]) -> TexEngine | None:
+def _tectonic_probe(which: Callable[[str], str | None]) -> tuple[TexEngine | None, dict[str, object]]:
+    """Tectonic, if installed. ``doctor`` reports that builds with it are refused: it writes no recorder
+    file and runs in no container, so what a build read cannot be checked (``inputs_unverified``)."""
+    info: dict[str, object] = {
+        "kind": "tectonic",
+        "available": False,
+        "path": None,
+        "version": None,
+        "builds_refused": True,
+        "reason": "inputs_unverified",
+    }
     path = which("tectonic")
     if not path:
-        return None
+        return None, info
     res = _run_quiet([path, "--version"])
     version = (
         res.stdout.decode("utf-8", "replace").strip()[:120]
         if res is not None and res.returncode == 0
         else None
     )
-    return TexEngine(kind="tectonic", tectonic=path, version=version)
+    info.update({"available": True, "path": path, "version": version})
+    return TexEngine(kind="tectonic", tectonic=path, version=version), info
+
+
+def _tectonic(which: Callable[[str], str | None]) -> TexEngine | None:
+    return _tectonic_probe(which)[0]
+
+
+def _can_run(engine: TexEngine | None, program: str, bib_backend: str | None) -> bool:
+    """Whether ``engine`` (``None``: not found) can build with ``program`` and ``bib_backend`` (the D10
+    choice of :func:`discover_engine`; a Tectonic build is still refused later, ``inputs_unverified``)."""
+    if engine is None:
+        return False
+    if engine.kind == "texlive":
+        return engine.has(program) and (bib_backend is None or engine.has(bib_backend))
+    if engine.kind == "docker":
+        return True
+    return program in ("pdflatex", "xelatex") and bib_backend in (None, "bibtex")
 
 
 def docker_image() -> str:
     return os.environ.get("ORANGE_TEX_DOCKER_IMAGE") or DEFAULT_DOCKER_IMAGE
 
 
-def engine_report(which: Callable[[str], str | None] = shutil.which) -> list[dict[str, object]]:
-    """What each engine kind looks like on this machine (for ``doctor`` and error details)."""
-    out: list[dict[str, object]] = []
-    for kind, probe in (
-        ("texlive", lambda: _texlive(which)),
-        ("docker", lambda: _docker(which, docker_image())),
-        ("tectonic", lambda: _tectonic(which)),
-    ):
-        engine = probe()
-        out.append(
-            {"kind": kind, "available": engine is not None, **({"version": engine.version} if engine else {})}
-        )
-    return out
+#: TeX programs of the built-in templates (``content/templates``): pdfLaTeX (English), XeLaTeX (Chinese).
+TEMPLATE_PROGRAMS: tuple[str, ...] = ("pdflatex", "xelatex")
+
+
+def engine_report(which: Callable[[str], str | None] = shutil.which) -> dict[str, object]:
+    """What each engine kind looks like on this machine (``orange doctor``, error details):
+
+    * ``engines`` — one entry per kind in D10 order: TeX Live (``version``, ``programs`` found with their
+      paths, ``biber``: ``missing`` | ``works`` | ``broken``, or ``unchecked`` without a TeX engine),
+      Docker (``docker``, ``daemon`` answering, ``image`` reference, ``image_present``,
+      ``image_digest``), Tectonic (``path``, ``version``, ``builds_refused``);
+    * ``auto`` — the engine kind an ``auto`` build of each template program would use (``None``: none);
+    * ``usable`` — the programs an engine that builds (TeX Live or Docker) can run.
+
+    Every probe is bounded by a timeout (the Docker ones by a few seconds)."""
+    texlive, texlive_info = _texlive_probe(which)
+    docker, docker_info = _docker_probe(which, docker_image())
+    tectonic, tectonic_info = _tectonic_probe(which)
+    engines = {"texlive": texlive, "docker": docker, "tectonic": tectonic}
+    auto: dict[str, str | None] = {}
+    for program in TEMPLATE_PROGRAMS:
+        auto[program] = next((kind for kind in ENGINE_KINDS if _can_run(engines[kind], program, None)), None)
+    return {
+        "engines": [texlive_info, docker_info, tectonic_info],
+        "auto": auto,
+        "usable": [program for program, kind in auto.items() if kind in ("texlive", "docker")],
+    }
 
 
 def discover_engine(
@@ -266,20 +355,13 @@ def discover_engine(
         tried.append(kind)
         if kind == "texlive":
             engine = _texlive(which)
-            if (
-                engine is not None
-                and engine.has(program)
-                and (bib_backend is None or engine.has(bib_backend))
-            ):
-                return engine
         elif kind == "docker":
             engine = _docker(which, docker_image())
-            if engine is not None:
-                return engine
         else:
             engine = _tectonic(which)
-            if engine is not None and program in ("pdflatex", "xelatex") and bib_backend in (None, "bibtex"):
-                return engine
+        if _can_run(engine, program, bib_backend):
+            assert engine is not None
+            return engine
     raise TexEngineNotFound(
         "no usable TeX engine found",
         details={

@@ -429,6 +429,55 @@ def test_build_a_chinese_paper_with_gb7714(workspace: Workspace, paper_ws: dict[
     assert values["values"] == []
 
 
+@pytest.mark.needs_tex("xelatex", "biber")
+def test_a_chinese_paper_builds_with_biber_and_gb7714_2015(
+    workspace: Workspace, paper_ws: dict[str, Any]
+) -> None:
+    """The Chinese template's first choice, biblatex-gb7714-2015 with biber, no fallback, and every
+    biber pass checked by the recorder like the TeX passes. The CI job ``tex`` installs biber; where
+    biber does not start (the development Mac) this test is skipped (orange_core.testing_tex)."""
+    svc = PaperService(workspace)
+    paper = svc.create(title="图神经网络的迁移", paper_language="zh-CN", authors=["张三"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        f"\\section{{引言}}\n已有工作[@{paper_ws['good']}]讨论了这个问题。\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert result.program == "xelatex" and result.engine is not None and result.engine["kind"] == "texlive"
+    assert result.bibliography == "biblatex/gb7714-2015 (biber)" and not result.bibliography_fallback
+    assert result.cited == [paper_ws["good"]] and result.undefined_citations == 0
+
+
+@needs_xetex
+def test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run(
+    workspace: Workspace, paper_ws: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fallback every user without a working biber gets (the development Mac among them): biber
+    counts as broken, so the Chinese template takes the gbt7714 BibTeX style, compiled for real with the
+    recorder check of the BibTeX pass. The CI job ``tex`` installs a working biber, so without this test
+    no CI job would compile the fallback."""
+    import orange_core.papers.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "_program_works", lambda path: False)  # biber is the only probed program
+    svc = PaperService(workspace)
+    paper = svc.create(title="图神经网络的迁移", paper_language="zh-CN", authors=["张三"])
+    folder = workspace.root / paper.dir
+    _write(
+        folder,
+        "sections/introduction.tex",
+        f"\\section{{引言}}\n已有工作[@{paper_ws['good']}]讨论了这个问题。\n",
+    )
+    result = svc.build(paper.id, timeout_s=300)
+    assert result.ok, [e.model_dump() for e in result.errors]
+    assert result.program == "xelatex" and result.engine is not None and result.engine["kind"] == "texlive"
+    assert "biber" not in result.engine["programs"]
+    assert result.bibliography == "gbt7714/gbt7714-numerical (bibtex)" and result.bibliography_fallback
+    assert result.cited == [paper_ws["good"]] and result.undefined_citations == 0
+
+
 INPUTS = FigureInputs(
     runs={"R0001": "for_paper", "R0002": "void"}, entries={"led_1": "R0001", "led_2": "R0002"}
 )

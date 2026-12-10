@@ -58,8 +58,8 @@ orange doctor             # installation, workspace and local server
 ```
 
 `orange doctor` marks each check with ✓ / ! / ✗. It covers the Orange home, app settings, the
-server connection, the keyring, the web UI files, telemetry being off, the search index and
-interrupted jobs. The first time, it also starts the local server ("Starting the Orange server…").
+server connection, the keyring, the web UI files, telemetry being off, the search index,
+interrupted jobs and the TeX engine for paper builds (15.1). The first time, it also starts the local server ("Starting the Orange server…").
 
 The interface language follows the project. To change it for one command, use
 `orange --lang zh-CN doctor`; for a whole session, set `ORANGE_LOCALE=zh-CN`.
@@ -1104,9 +1104,16 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
 - overview and point board;
 - point detail, with the **Export writing package** and **Start a paper** buttons (15);
 - **Papers**: the paper projects and, for each paper, its outline, sections, build, checks, proposed
-  references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5);
+  references, AI-use statement, self-check rounds and the "ready to submit" checklist (15.5); a
+  paper's page also has an **Export reproduction package** button (14.5);
 - **References**: the reference library — add works with verification, confirm by hand, re-check
   retractions, fetch and read open-access full text (15.6);
+- **Data & figures**: the datasets with their source, licence, version, size, SHA-256 and whether their
+  files changed (import, register, edit, rehash, unregister), the state of `data/MANIFEST.sha256` and
+  the runs that recorded other data (14.3); the figures of `results/figures/` with their provenance
+  status, a preview and the plotted values, **Chart from the ledger** and **Record provenance…** for
+  figures made elsewhere; the tables of `results/tables/` with their LaTeX source and **Table from the
+  ledger** (14.4); reproduction packages of a paper or of chosen runs, with a download link (14.5);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report;
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
@@ -1374,6 +1381,123 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
   stops it cleanly. Artifacts (checkpoints and other large files) are kept out of the project's git
   history; `run.json` records the size and SHA-256 of every file.
 - The web shows the runs of a research point on its page (read-only).
+- `orange run show` has a **Data** line: whether the run's `data_manifest_sha256` is the SHA-256 of the
+  project's current `data/MANIFEST.sha256` (14.3) — "same data", "data changed since the run", "not recorded
+  by the run". An import whose `run.json` records another manifest says so.
+
+### 14.3 Datasets: where the data come from
+
+Register the data your experiments use, with their source, licence and version. Orange keeps the files in
+the project and their SHA-256 in a manifest, so a reader can check that a result was computed on the data
+the paper names.
+
+```sh
+orange data import ~/Downloads/mnist --name MNIST --license CC-BY-SA-3.0 --version 1998 \
+    --source http://yann.lecun.com/exdb/mnist/ --citation lecun1998
+orange data import ~/work/mnist-normalised --name "MNIST normalised" --processed
+orange data register data/processed/features --name "Features v2"   # already under data/
+orange data list
+orange data show D0001
+orange data edit D0001 --license CC-BY-SA-3.0
+orange data rehash D0001          # after you changed files under data/processed/
+orange data manifest              # data/MANIFEST.sha256 against the files; --refresh rewrites it
+orange data manifest --check      # read the files never checked on this computer (see below)
+orange data remove D0002          # unregister; the files stay
+```
+
+- `import` **copies** a local file or folder into `data/raw/<name>/` (or `data/processed/<name>/` with
+  `--processed`); your original is not changed. Orange never downloads data: `--source` is a note (a URL, a
+  DOI or a description). Raw data are made read-only, so that nothing changes them by accident; processed
+  data stay writable (run `orange data rehash` after you changed them).
+- `data/MANIFEST.sha256` lists every file under `data/raw/` and `data/processed/` with its SHA-256, in the
+  format `sha256sum` reads: `cd data && sha256sum -c MANIFEST.sha256` checks the data without Orange.
+  `data/DATASHEET.md` describes each dataset (source, licence, version, citation, files, size). Both are
+  rewritten by Orange; edit the datasets, not these files.
+- The data files are **not** in the project's git history (`data/raw/` and `data/processed/` are in
+  `.gitignore`; datasets can be large); the manifest and the datasheet are.
+- A dataset without a licence is marked "licence unknown": check the licence before you publish anything
+  made from it.
+- Have your experiment record which data it used: put the SHA-256 of `data/MANIFEST.sha256` into the run's
+  `run.json` as `data_manifest_sha256` (`sha256sum data/MANIFEST.sha256` gives it). `orange run show` then
+  tells whether the data are still the same (14.2).
+- Limits: 100 000 files and 64 GB per import, and 256 MB must stay free on the disk. Links, `.git` folders,
+  files that are not regular files and hidden files and folders (names that start with a dot, such as
+  `.gitattributes` or `.zenodo.json`; the manifest leaves them out too) are skipped and listed.
+- Showing the datasets or the manifest never reads your data files: Orange compares sizes and dates with
+  what it hashed before. After you copied the project to another computer (or deleted Orange's cache), the
+  files are shown as **not checked on this computer** until you run `orange data manifest --check` (on the
+  web: **Check files**), which reads each file once — with many GB of data that takes a while.
+- `data/` may be a link to a folder on another disk; `data/raw/`, `data/processed/` and what is inside them
+  must not be links.
+- On the web, **Data & figures** (11) lists the datasets and the manifest and does the same: **Import
+  dataset…** (a path on the computer where Orange runs), **Register existing…**, **Edit**, **Rehash**,
+  **Unregister**, **Write manifest and datasheet** and **Check files**.
+
+### 14.4 Figures and tables from the ledger
+
+A paper's figures must come from code (15.1). Orange can draw simple charts and tables itself, straight
+from the ledger, and records where every number came from.
+
+```sh
+orange figure chart --name acc-by-rank --metric acc --run R0001 --run R0002 --run R0003
+orange figure chart --name lr-sweep --metric loss --kind line --x label:lr --split test
+orange figure list                    # every image in results/figures/ and its provenance
+orange figure show acc-by-rank
+orange figure register loss.png --script analysis/plot_loss.py --run R0004   # a figure you plotted
+orange figure register overview.pdf --author                               # a diagram you drew
+orange table generate --name main --metric acc --metric f1 --run R0001 --run R0002 --paper W0001
+orange table list
+orange table show main
+```
+
+- `figure chart` writes `results/figures/<name>.pdf` (for the paper), an `.svg` preview, the chart's data
+  (`.chart.json`) and its provenance (`.pdf.provenance.json`: the runs and ledger entries it shows). `bar`
+  (default): one group per run (or per run label with `--x label:<key>`), one bar per metric; `line`: x is a
+  numeric run label (`--x label:lr`). Several seeds give the mean with an error bar (±1 standard deviation).
+  Without `--run`, the citable runs that have the metric are used (at most 40 runs, 6 metrics). If a metric has
+  values for several splits, Orange asks you to choose one (`--split`). In a paper:
+  `\includegraphics{figures/<name>}`.
+- Chart labels are plain ASCII (the font is not embedded): metric names that are not are shown as m1, m2 …;
+  write titles and captions in another language in the paper itself.
+- `figure register` records the provenance of an image you made (PDF, PNG or JPEG in `results/figures/`):
+  the plotting script (its SHA-256 is recorded; `figure list` warns when it changed since) and the runs or
+  ledger entries it plots, or `--author` for an illustration you drew. Images made with a generative model
+  cannot be registered.
+- `table generate` writes `results/tables/<name>.tex` (a plain `tabular`, one row per run and seed) and a
+  `.csv`. Every cell is `\ov{…}` of one ledger entry, never a number Orange computed, so the table passes the
+  number check. With `--paper` the table is also copied into that paper (`papers/W0001-…/tables/<name>.tex`;
+  every value must be one of the paper's values); include it with `\input{tables/<name>}`.
+- Orange never overwrites a figure or table you made; its own charts and tables only with `--overwrite`.
+- On the web, **Data & figures** (11) shows every figure's provenance status, a preview and, for an Orange
+  chart, the plotted values with their ledger entries; **Chart from the ledger**, **Record provenance…** and
+  **Table from the ledger** do what the commands above do.
+
+### 14.5 Reproduction package
+
+```sh
+orange repro export --paper W0001                  # everything behind one paper
+orange repro export --run R0001 --run R0002 --zip  # chosen runs, as a .zip
+orange repro export --paper W0001 --out ~/Desktop/repro-W0001 --no-code
+```
+
+A reproduction package is what someone needs to rerun your experiments: per run its `run.json`, command line,
+metrics, logs and ledger values; per experiment its contract, configurations, environment lock and — when the
+experiment's `code/` is a git repository that has the run's commit — a snapshot of that commit's files as
+stored in git (Orange reads them from git itself and runs none of the repository's filters, so a Git LFS file
+stays a pointer; `--no-code` leaves the snapshot out); the dataset registry with `MANIFEST.sha256` and `DATASHEET.md`; for a paper also its
+values, build record and the figures and tables it includes with their provenance and plotting scripts. A
+`README.md` explains how to reproduce each run and says honestly what is missing (incomplete provenance, data
+that changed since a run, files changed since the import, code that could not be included). `manifest.json`
+and `CHECKSUMS.sha256` (`sha256sum -c CHECKSUMS.sha256`) describe and check the package.
+
+- With `--paper`, the runs are those whose values the paper uses (`\ov{…}`) plus those behind its figures and
+  tables. Void runs are never included.
+- **The data files themselves are not included**, nor large artifacts (checkpoints; they are listed with size and
+  SHA-256) or the PDFs of your library: share data where their licence allows and point to them in the README.
+- The package goes to `results/repro/` (not in git) unless you give `--out`; Orange never overwrites an existing
+  folder or file.
+- On the web: **Export reproduction package** on a paper's page, or **Reproduction package** on **Data &
+  figures** for a paper or chosen runs; a zip can then be downloaded.
 
 ## 15. Writing package
 
@@ -1510,7 +1634,10 @@ orange paper mark W1 submittable                # only when every check passes
   the build folder and the TeX installation stops the build and deletes its files, and so does a
   record of a pass that Orange cannot check. Orange uses TeX
   Live on this computer, else the TeX Live Docker image (`orange component install texlive`, §1.2;
-  a build never downloads it). Tectonic is recognized but not used: it cannot show which files it read. Errors and warnings
+  a build never downloads it). Tectonic is recognized but not used: it cannot show which files it read; to build
+  without installing TeX, use the Docker image. `orange doctor` shows which TeX engine paper builds will use, and
+  tells you when something is missing (no TeX, the Docker image not installed, biber installed but not starting —
+  Chinese papers then use the `gbt7714` BibTeX style instead of biblatex). Errors and warnings
   are shown with file and line. On Ubuntu or Debian these packages are enough (the set Orange's own
   tests compile with): `sudo apt install --no-install-recommends latexmk texlive-latex-extra lmodern`,
   and for papers in Chinese also `texlive-xetex texlive-lang-chinese texlive-bibtex-extra`.

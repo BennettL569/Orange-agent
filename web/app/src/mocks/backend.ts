@@ -40,6 +40,7 @@ import {
 import * as fx from './fixtures';
 import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
+import { createResultsMock } from './resultsMock';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -260,6 +261,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     for (const s of sources) if (s.url.includes(`/workspaces/${encodeURIComponent(fx.WS_ID)}/events`)) s.dispatch(event);
     return event;
   };
+
+  /** Datasets, data manifest, figures, charts, tables and reproduction packages ("Data & figures"). */
+  const results = createResultsMock({
+    emit,
+    runs: () => state.runs,
+    paperIds: () => state.papers.map((p) => p.detail.id),
+    wsId: fx.WS_ID,
+  });
 
   const nextId = (prefix: string, existing: { id: string }[]) => {
     const max = existing.reduce((m, e) => Math.max(m, Number(e.id.slice(1)) || 0), 0);
@@ -1528,6 +1537,10 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       emit('direction.subdirections_selected', null, { selected: b.selected }, WEB_USER);
       return json(state.direction);
     }
+    {
+      const res = results.handle(method, sub, body);
+      if (res) return res;
+    }
     if (sub === '/runs' && method === 'GET') {
       const point = query.get('point');
       const mark = query.get('mark');
@@ -2028,6 +2041,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
 
   return {
     state,
+    /** State of the "Data & figures" mock (datasets, manifest, figures, tables). */
+    results: results.state,
     requests,
     fetch,
     eventSource,

@@ -33,7 +33,8 @@ it never edits `pyproject.toml`, `uv.lock` or `pnpm-lock.yaml`.
 | gate self-tests (license policy table, eval-gate decision, weekly-eval and install-test helpers) | `uv run --frozen python scripts/check_licenses.py --self-test`, `… .github/scripts/eval_gate.py --self-test`, `… .github/scripts/evals_weekly.py --self-test`, `… .github/scripts/install_report.py --self-test` (`check_all.sh` does not run the last two yet) | python | D12, §5.14 |
 | licenses (Python deps + vendored / ported material) | `uv run --frozen python scripts/check_licenses.py --only python` | python | D12, D1′ |
 | tests | `uv run --frozen pytest -m "not slow and not live"` | python (ubuntu + macOS) | §5.14 |
-| TeX compiles (every `needs_tex` / `uses_tex` test, none may skip) + provenance eval on built PDFs | `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live"`, `uv run --frozen python evals/run.py provenance --runtime demo --offline` (`check_all.sh` does not run it: with TeX installed its tests step compiles already) | tex (ubuntu) | §5.14 |
+| TeX compiles (every `needs_tex` / `uses_tex` test, none may skip; biber installed) + provenance evals on built PDFs, after writing and after the review's revisions | `ORANGE_REQUIRE_TEX=1 uv run --frozen pytest -m "(needs_tex or uses_tex) and not live"`, `uv run --frozen python evals/run.py provenance provenance-review --runtime demo --offline` (`check_all.sh` does not run it: with TeX installed its tests step compiles already) | tex (ubuntu) | §5.14 |
+| paper builds in the TeX Live Docker image (every `needs_docker_tex` test, none may skip) | `docker pull <image>`, then `ORANGE_REQUIRE_DOCKER_TEX=1 uv run --frozen pytest -m needs_docker_tex` | tex-docker (weekly, build changes) | D10 |
 | web install (pnpm also checks every locked version against `minimumReleaseAge`) | `pnpm --dir web install --frozen-lockfile` | web | §5.16 |
 | web typecheck / lint / test | `pnpm --dir web typecheck` / `lint` / `test` | web | |
 | web build, mock backend never shipped | `pnpm --dir web build` + grep of `web/app/dist` | web | |
@@ -60,7 +61,8 @@ after one repo-wide `ruff format` commit.
     2. TeX Live from the runner's Ubuntu archive, nothing cached (the packages as they are that day):
        `apt-get install --no-install-recommends latexmk texlive-latex-base texlive-latex-recommended
        texlive-latex-extra lmodern texlive-xetex texlive-luatex texlive-lang-chinese
-       texlive-bibtex-extra texlive-fonts-recommended unicode-data` (about 350 MB to download at most).
+       texlive-bibtex-extra texlive-fonts-recommended unicode-data biber` (about 350 MB to download at
+       most).
        Why each:
        `lmodern` is what `article-en` loads and only a *Recommends* of `texlive-base`; `texlive-xetex`
        + `texlive-lang-chinese` (pulls `texlive-lang-cjk`: xeCJK) give ctex and the Fandol fonts of
@@ -70,14 +72,24 @@ after one repo-wide `ruff format` commit.
        `ScriptExtensions.txt`, which luaotfload reads when it loads (without it `lualatex` stops with
        "Failed to load luaotfload module multiscript"); both were found missing by the job's first run;
        `texlive-luatex` brings luaotfload, without which Debian's `lualatex` link (shipped by
-       `texlive-latex-base`) cannot run the LuaLaTeX test. Not installed: biber (the Chinese template
-       then takes the `gbt7714` fallback, as on the development Mac, whose biber does not start), and
-       poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
+       `texlive-latex-base`) cannot run the LuaLaTeX test; `biber` (added 2026-12-04) runs the Chinese
+       template's first choice, `biblatex-gb7714-2015` with biber — Debian's `texlive-bibtex-extra` holds
+       biblatex and biblatex-gb7714-2015, and the archive's `biber` matches its biblatex — so the biber
+       pass (and its recorder check) is compiled somewhere: the development Mac's biber does not start, and
+       there the `gbt7714` fallback is used. With biber working, every Chinese paper of this job (the
+       provenance evals' zh-CN papers included) takes biblatex-gb7714-2015, unlike local runs on the
+       development Mac; the `gbt7714` BibTeX fallback that users without a working biber get is compiled
+       here by `test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run`,
+       which makes biber count as broken (`engine._program_works`) and asserts the fallback style and a
+       clean build. Not installed: poppler-utils (nothing calls `pdftotext`; PDF text is read with pypdf, CID fonts without
        `/ToUnicode` — Fandol — through Orange's tables of the Adobe collections, `docs/dev/WRITING.md`
        part 3 §2);
-    3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex kpsewhich` are on `PATH`
+    3. a check that `latexmk pdflatex xelatex lualatex luaotfload-tool bibtex biber kpsewhich` are on `PATH`
        and `kpsewhich` finds the template files (`lmodern.sty`, `natbib.sty`, `ctexart.cls`, the Fandol
-       fonts, `gbt7714.sty`, `pzdr.tfm`, `ScriptExtensions.txt` …); it prints the versions and the TeX trees the recorder check accepts;
+       fonts, `gbt7714.sty`, `pzdr.tfm`, `ScriptExtensions.txt`, `biblatex.sty`, `gb7714-2015.bbx` /
+       `.cbx` …); it prints the versions (`biber --version` must succeed: a biber that does not start
+       would make the biber test fail under `ORANGE_REQUIRE_TEX=1`, `orange_core.testing_tex`) and the TeX
+       trees the recorder check accepts;
     4. `luaotfload-tool --update`: the font name database is built here, not inside a test's 120 s
        timeout;
     5. `uv sync --all-packages --frozen`, then
@@ -86,10 +98,11 @@ after one repo-wide `ruff format` commit.
        programs are missing fail, reports a marked test skipped for any other reason as failed, and
        turns a test module skipped as a whole into a collection error; no test selected is pytest exit
        code 5. So the job cannot pass by not compiling;
-    6. `uv run --frozen python evals/run.py provenance --runtime demo --offline`, then a check of its
-       `summary.json`: every paper built (`builds_ok` = `papers`, no `papers_failed`, `papers_unbuilt`,
-       `builds_without_tex`) and measured on its PDF (`printed_from_pdf` = `papers`). The harness
-       already fails on the `unsourced_numbers` gate.
+    6. `uv run --frozen python evals/run.py provenance provenance-review --runtime demo --offline`, then a
+       check of its `summary.json` for **both** sets: every paper built (`builds_ok` = `papers`, no
+       `papers_failed`, `papers_unbuilt`, `builds_without_tex`) and measured on its PDF
+       (`printed_from_pdf` = `papers`), and for `provenance-review` every paper revised by the review job
+       (`papers_unrevised` = 0). The harness already fails on the two `unsourced_numbers` gates.
 
     `ubuntu-latest` was Ubuntu 26.04 with TeX Live 2025 (Debian packaging) at the job's first run on
     2026-11-29, not 24.04 with TeX Live 2023 as first assumed; the notes below were written for TeX Live
@@ -115,6 +128,21 @@ after one repo-wide `ruff format` commit.
     `chown -R runner /src`, so that file-permission tests behave as there), uv `UV_VERSION` for it
     (`curl -LsSf https://astral.sh/uv/<UV_VERSION>/install.sh | sh`) and steps 3–6 as that user.
   * `web`: Node `NODE_VERSION` + pnpm from `"packageManager"` in `web/package.json` (12.18.0).
+* **`workflows/tex-docker.yml`**: paper builds in the TeX Live Docker image (D10's second engine). Orange
+  itself never pulls the image (a build only uses one that is present; the user starts the download with
+  `orange component install texlive`), so the workflow does: checkout and setup-uv as in `ci.yml` (actions
+  pinned by commit SHA, `persist-credentials: false`, `permissions: contents: read`), `uv sync --all-packages
+  --frozen`, the image reference from `orange_core.papers.engine.docker_image()` (so the test uses exactly
+  the image a user would get), `docker pull`, the digest printed, then `ORANGE_REQUIRE_DOCKER_TEX=1 uv run
+  --frozen pytest -m needs_docker_tex -q -rs` (`packages/orange-core/tests/papers/test_tex_docker.py`: the
+  English template with pdfLaTeX + BibTeX and the Chinese one with XeLaTeX + biber build, the image digest
+  is reported and recorded, two builds give the same PDF). With that variable a skipped `needs_docker_tex`
+  test fails (`orange_core.testing_tex`). Triggers: weekly (Monday 03:41 UTC), manual dispatch, and pushes /
+  pull requests that change the build (`papers/{engine,build,_texpass,recorder,sanitize}.py`,
+  `components/definitions.py`, `testing_tex.py`, `content/templates/**`, the test, the workflow). The image is
+  about 2.6 GB and linux/amd64 only. **There is no Docker daemon on the development machine**: the
+  workflow's first GitHub run is the first time these builds run against the real image (added
+  2026-12-04).
   * `eval-gate` (PRs only): runs when the PR touches `content/{prompts,skills,catalog,kb-venues}/`,
     `orange_core/prompts.py`, `orange_core/points/scoring.py`, `orange_core/models/{presets,roles,routing,catalog}.py`,
     prompt text that lives inline in Python (`orange_core/explore/` incl. `services.py`
@@ -605,11 +633,14 @@ Run the check with the other checks when a component changes.
 * A hard per-run cost cap: `evals/run.py` has no cost limit, so the budget guard decides only whether
   a run starts. An option that stops a run at a given spend belongs to the eval harness (evals
   owner).
-* TeX paths no CI job compiles: biber (the Chinese template's first choice, `biblatex-gb7714-2015`; the
-  `tex` job installs no biber and the development Mac's does not start, so only the `gbt7714`
-  fallback is compiled anywhere), TeX on macOS (only the development Mac; the `python (macos-latest)`
-  job installs none), the Docker and Tectonic engines (argv only, WRITING.md §6), and LuaLaTeX paper
-  builds (no template uses it; one engine-level test).
+* TeX paths no CI job compiles: TeX on macOS (only the development Mac; the `python (macos-latest)`
+  job installs none), the Tectonic engine (argv only; its builds are refused, WRITING.md §6), the
+  Docker engine on every pull request (`tex-docker.yml` runs weekly and on build changes), and LuaLaTeX
+  paper builds (no template uses it; one engine-level test). Both bibliography paths of the Chinese
+  template are compiled by the `tex` job (since 2026-12-04): biblatex-gb7714-2015 with biber, and the
+  `gbt7714` BibTeX fallback through a test that makes biber count as broken; biber also runs in the
+  Docker image (`tex-docker.yml`). The first CI runs of the biber leg and of `tex-docker.yml` are still to
+  be watched.
 * Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
   (it is compared with the last default-branch run), or run the small sample by hand
   (`evals/README.md`).

@@ -128,6 +128,14 @@ export function applyEvent(qc: QueryClient, ws: WorkspaceId, event: OrangeEvent)
       // ledger values and number check follow the marks.
       invalidate(qk.runs(ws));
       invalidate(qk.papers(ws));
+      // a run's mark decides whether figures / tables naming it are valid; an import may record
+      // another data manifest (the dataset list names those runs)
+      invalidate(qk.results(ws));
+      invalidate(qk.datasets(ws));
+      break;
+    case 'dataset':
+      // dataset.* (docs/dev/COMPUTE.md §11): the registry, its file status and the data manifest
+      invalidate(qk.datasets(ws));
       break;
     case 'config':
       // orange.toml: [budget] limits/currency, [venues] targets, [models] routing, [locale].

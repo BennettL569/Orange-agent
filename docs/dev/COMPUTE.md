@@ -1,8 +1,8 @@
 # Compute servers, runs and the evidence ledger
 
-Plan references: D7 (experiment execution and sandbox), §5.1 (`experiments/`, `results/`), §5.9
-(providers), §5.10 (RunSpec, run.json, evidence ledger), §5.17 (security baseline), §5.18 (privacy),
-§5.19 (schema versions).
+Plan references: D7 (experiment execution and sandbox), §5.1 (`experiments/`, `data/`, `results/`), §5.9
+(providers), §5.10 (RunSpec, run.json, evidence ledger, dataset registry, reproduction packages), §5.17
+(security baseline), §5.18 (privacy), §5.19 (schema versions).
 
 ## 0. Scope of this release
 
@@ -17,7 +17,10 @@ results computed elsewhere:
 | `ComputeBackend` protocol, the `local` and `ssh` backends with a real `check()` | `submit` / `status` / `logs` / `fetch` / `cancel`: they raise `compute.execution_not_available` |
 | Plugin discovery (`orange.compute_backends` entry points) | Docker, Slurm, SkyPilot, Modal backends (M2/M3 in the plan) |
 | `[compute.backends.<id>]` in the app config, `[executors] default` naming a backend | Syncing code and data to a server, remote working directories (`remote_workdir` is stored, not used) |
-| `orange run import`: copy a results folder into `experiments/E…/runs/R…/`, metrics into `results/ledger.jsonl`, marks (`for_paper` / `void`); papers print ledger values as `\ov{}` and `orange lint-numbers` checks them (`docs/dev/WRITING.md`) | Analysis scripts that write the ledger; figures from code with `.provenance.json` are checked by the paper build, but no Orange plotting step exists yet |
+| `orange run import`: copy a results folder into `experiments/E…/runs/R…/`, metrics into `results/ledger.jsonl`, marks (`for_paper` / `void`); papers print ledger values as `\ov{}` and `orange lint-numbers` checks them (`docs/dev/WRITING.md`) | Analysis scripts that write the ledger |
+| Dataset registry (§11): `orange data import / register`, `data/MANIFEST.sha256`, `data/DATASHEET.md`, the run ↔ data-manifest check | Fetching data from a URL (Orange never downloads data; `source` is text) |
+| Figures and tables from the ledger (`orange figure chart`, `orange table generate`, provenance registration of figures made elsewhere; `docs/dev/WRITING.md` §7) | Charts other than bar / line; running the user's own plotting scripts (that needs the executor) |
+| Reproduction packages for a paper or chosen runs (§12, `orange repro export`) | Re-running a package (needs the executor) |
 | Self-hosted model servers as first-class providers (`self_hosted`) | — |
 
 The verify pipeline's `standard` depth still falls back to reasoning verification
@@ -29,12 +32,20 @@ The verify pipeline's `standard` depth still falls back to reasoning verificatio
 orange_core.hosts        validation of host / user / jump host / key path, loopback test (pure)
 orange_core.compute      RunSpec, RunRecord, ComputeBackend, local + ssh backends, registry, config helpers
 orange_core.experiments  slice "experiments", ExperimentService (import, marks), ledger
-orange_server.routes.compute / .runs   REST
+orange_core.datasets     slice "datasets", DatasetService (import, register, manifest, datasheet)  (§11)
+orange_core.results      figures and tables from the ledger, figure provenance (WRITING.md §7)
+orange_core.repro        reproduction packages (§12)
+orange_server.routes.compute / .runs / .datasets / .results / .repro   REST
 orange_cli.commands.compute            orange compute …, orange run …
-web: Settings → Compute servers; point detail → Runs (read-only)
+orange_cli.commands.results            orange data …, orange figure …, orange table …, orange repro …
+web: Settings → Compute servers; point detail → Runs (read-only); Data & figures (datasets, figures,
+     tables, reproduction packages)
 ```
 
-`orange_core.compute` and `orange_core.experiments` are framework-free (no FastAPI, no pydantic-ai).
+`orange_core.compute`, `orange_core.experiments`, `orange_core.datasets`, `orange_core.results` and
+`orange_core.repro` are framework-free (no FastAPI, no pydantic-ai). Import rules (import-linter):
+`datasets` imports none of `experiments`, `papers`, `results`, `repro` (experiments reads the data
+manifest); `papers` imports neither `results` nor `repro` (they build on it).
 
 ## 2. RunSpec (`orange_core.compute.spec`)
 
@@ -378,7 +389,8 @@ is loopback, so it counts as `this_machine`; Orange cannot see what the tunnel l
 
 ## 9. Schemas
 
-`uv run python scripts/export_schemas.py` writes `schemas/compute/{run,run-spec,ledger-entry}.schema.json`
+`uv run python scripts/export_schemas.py` writes `schemas/compute/{run,run-spec,ledger-entry}.schema.json` (and the
+reproduction package's `schemas/repro/manifest.schema.json`, §12)
 from the Pydantic models; `--check` fails when they are stale
 (`packages/orange-core/tests/compute/test_local_registry_schemas.py` runs it).
 
@@ -393,12 +405,169 @@ from the Pydantic models; `--check` fails when they are stale
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `{default}` (`[executors] default`) |
 | GET `/workspaces/{ws}/experiments` | experiments with run counts |
 | GET `/workspaces/{ws}/runs?experiment=&point=&mark=` | run summaries (newest first); a filter that is not an id → 404 (`experiment.not_found` / `experiment.point_not_found`) |
-| GET `/workspaces/{ws}/runs/{rid}` | summary + `record` (run.json) + `ledger` |
-| POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; same files again → 409 `run.already_imported` |
+| GET `/workspaces/{ws}/runs/{rid}` | summary + `record` (run.json) + `ledger` + `data_manifest` `{recorded, current, status}` (§11) |
+| POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; same files again → 409 `run.already_imported`; warning `data_manifest_differs` (§11) |
 | POST `/workspaces/{ws}/runs/{rid}/mark` | `{mark, reason?, revision?}` |
 | POST `/providers` `{…, self_hosted}`, PUT `/providers/{id}/self_hosted` | the self-hosted flag |
+| `…/datasets`, `…/datasets:import`, `…/datasets/{did}`, `…/datasets/{did}/rehash`, `…/data/manifest`, `…/data/manifest:check` | the dataset registry (§11) |
+| `…/figures`, `…/charts`, `…/tables` | figures and tables from the ledger (`docs/dev/WRITING.md` §7) |
+| POST `…/repro`, GET `…/repro/{name}` | reproduction packages (§12) |
 
-## 11. What an executor will add
+## 11. Datasets (`orange_core.datasets`, plan §5.10 "数据集登记", §5.1 `data/`)
+
+The workspace keeps its data in `data/raw/` (as received: read-only), `data/processed/` (derived) and two
+generated files, `data/MANIFEST.sha256` and `data/DATASHEET.md`. Slice `datasets`:
+
+```
+dataset.created   subject=D0001  {display_id, slug, name, kind: raw|processed, path, source, license, version,
+                                  description, citation, files, bytes, sha256, imported, original_name}
+dataset.updated   subject=D0001  {changed: {name?, source?, license?, version?, description?, citation?}}
+dataset.rehashed  subject=D0001  {sha256, files, bytes, previous}
+dataset.removed   subject=D0001  {path}            (unregistered; the files stay)
+```
+
+`D` ids come from the foundation counters (`dataset.created` is a `*.created` event). A dataset's
+`sha256` is a fingerprint: SHA-256 over the sorted (path, size, SHA-256) of its files, like a run's
+`content_sha256`. `license` is free text (an SPDX id recommended); empty, `unknown`, `NOASSERTION` …
+make `license_known` false, which the CLI and the web show as "licence unknown". `source` is text (a URL,
+a DOI, "lab instrument …"): Orange never fetches it. Every `dataset.*` event triggers a git snapshot.
+
+**Import** (`DatasetService.import_dataset`, `POST …/datasets:import`, `orange data import`): an absolute
+local file or folder (or `~…`) is copied into `data/<kind>/<slug>/` (a single file keeps its name inside
+that folder; the slug comes from the name, `-2`, `-3` … when taken; a CJK name gives `dataset`). The
+same path rules as a run import: the source may not contain the workspace or lie inside its internal
+folders; the walk does not follow links; a link that leaves the source aborts the import
+(`data.import_symlink_escape`), links inside it, special files and `.git` / `__pycache__` are skipped
+with a warning; so are hidden files and folders (`.gitattributes`, `.zenodo.json`, `.cache/`: warning
+`hidden_skipped:<path>`, a hidden folder is not entered), because the fingerprint, the status and the manifest
+never count hidden names — one rule, so a dataset is `ok` right after its import (a folder holding only hidden
+files → `data.path_invalid` reason `empty`); each file is opened with `O_NOFOLLOW | O_NONBLOCK` and must still be the scanned file
+(`data.path_invalid`, reason `changed`). Limits (`DataImportLimits`): 100 000 files, 64 GiB, plus 256 MiB
+that must stay free (`data.import_too_large`, 413; the free space is checked before copying). The copy goes
+into a hidden staging folder inside `data/` (same file system: the final step is a rename) while hashing,
+outside the workspace lock; then one transaction allocates the id, renames the folder into place, commits
+`dataset.created` and regenerates the manifest and the datasheet. A failure removes what was copied
+(`data.storage_failed`, 507, for a full disk). The files of a `raw` dataset are made read-only (write bits
+removed; folders stay writable so git, rollback and the next import keep working). The CLI and the web send
+the request without a read timeout: the server answers when the copy is done.
+
+**Register** (`register`, `POST …/datasets`, `orange data register`): a file or folder already under
+`data/raw/` or `data/processed/` (workspace-relative; a path that is or passes a link below `data/` →
+`data.path_invalid` reason `link`; overlapping a registered dataset → 409 `data.already_registered`). It is hashed, committed with
+`imported: false`, and a `raw` one made read-only.
+
+**Edits.** `update` (`PATCH`, `orange data edit`) changes the metadata (`revision` checked, stale → 409
+`conflict`); `rehash` hashes the files again after processed data changed (`dataset.rehashed` only when the
+fingerprint changed); `remove` unregisters (the files stay). `status` of a dataset: `ok`, `changed` (its files
+no longer give the registered fingerprint: a file's size, modification time or inode changed since it was
+hashed, or the file count or total size differs), `unchecked` (a file was never hashed on this computer — the
+workspace was copied here or the cache deleted — and nothing is known to have changed) or `missing`. A status
+**reads no data file**: `GET …/datasets` and `GET …/data/manifest` are reads, and hashing files the cache does
+not know could mean reading tens of GB inside a request (and a client timeout). `rehash` and the check below
+read them.
+
+**`data/` linked to another disk.** `data/` itself may be a symbolic link (a data folder on another disk is the
+user's choice); every dataset path is resolved below the real `data/` folder (`data_root`), so statuses, hash-cache
+keys (always the path relative to `data/`, e.g. `raw/<slug>/README.txt`), registration, rehash, the manifest and
+the reproduction package work through it. `raw/`, `processed/` and everything below must not be links.
+
+**Manifest.** `data/MANIFEST.sha256` is in `sha256sum` format: one `<hex>  <path relative to data/>` line per
+regular file below `data/`, sorted, LF endings, so `cd data && sha256sum -c MANIFEST.sha256` checks it without
+Orange. Left out: the manifest and the datasheet themselves, hidden files and folders (`.DS_Store`, the staging
+folders), links (never followed; listed in the status) and names a manifest line cannot carry. A hash cache
+(`<cache>/data-hashes.json`, keyed by path, size, mtime and inode; rebuildable) avoids reading unchanged files.
+`GET …/data/manifest` reports `{exists, sha256, files, files_on_disk, bytes_on_disk, stale, added, changed,
+removed, unchecked (≤ 50 each), counts, links, unsafe_names}` without reading any file: `changed` comes from stat
+against the cache; a listed file the cache never saw is `unchecked` (neither changed nor making the manifest
+`stale`). `POST …/data/manifest:check` (`orange data manifest --check`, the web's "Check files") hashes every file
+the cache cannot vouch for, fills the cache and returns the status; it writes neither the manifest nor any
+workspace state (so no lock, and it works in a read-only workspace) and costs one read of each such file — after
+copying a project with tens of GB of data, minutes. Clients send it without a read timeout. The manifest is
+regenerated after every import, registration and rehash (they hash files anyway) and with `POST …/data/manifest`
+(`orange data manifest --refresh`); a metadata edit or an unregistration changes no file and rewrites only the
+datasheet (naming the current manifest), so it reads no data file under the workspace lock. A manifest that
+cannot be written after a committed change is the warning `manifest_not_written`, not a failure.
+
+**Datasheet.** `data/DATASHEET.md` is a generated view in the workspace's UI language: one section per dataset
+(name, id, kind, path, source, licence, version, citation, description, files, size, SHA-256, registered date)
+and the manifest's SHA-256. Its first line says it is generated; hand edits are overwritten (edit with
+`orange data edit` or the web page).
+
+**Git.** `data/raw/`, `data/processed/` and `data/.orange-staging-*/` are git-ignored (new workspaces; an
+existing workspace gets the lines before its first import or registration copies or hashes anything): data can
+be many GB and the workspace is committed after every change. `MANIFEST.sha256` and `DATASHEET.md` stay tracked:
+the history keeps the integrity record of what the data were. `orange export` still includes `data/`.
+
+**Runs and data.** A run records the SHA-256 of the manifest it used as `provenance.data_manifest_sha256`
+(`run.json`). `GET …/runs/{rid}` returns `data_manifest: {recorded, current, status}` with `status` `match`,
+`differs`, `not_recorded` (the run has none) or `no_manifest` (the workspace has none); `orange run show` prints
+it. An import of a run whose recorded hash differs from the current manifest succeeds with the warning
+`data_manifest_differs`; `GET …/datasets` lists those runs as `runs_data_differs`.
+
+## 12. Reproduction packages (`orange_core.repro`, plan §5.10 "导出复现包")
+
+`orange repro export --paper W1 | --run R… [--out PATH] [--zip] [--no-code]` (`POST …/repro`, the web's
+Data & figures page and the paper page) writes, for one paper or for chosen runs, what someone needs to
+reproduce the results. Default destination `results/repro/` (git-ignored; derived data), as a zip by default
+(`GET …/repro/{name}` downloads it); `out` is an absolute folder or file. The writer is the writing package's
+(`papers/pack.py`: assembled under a temporary name, renamed when complete, never overwrites → 409
+`repro.destination_exists`).
+
+**Scope.** A paper: the runs and ledger entries behind the `\ov` / `\ovn` keys its sections use
+(`lint-numbers` → the paper's values), plus the runs and entries named by the provenance of the figures and
+tables the paper includes (the sanitizer's graphics and inputs), plus explicit runs. Runs: those runs. A void
+run is never included (named explicitly → 409 `run.not_citable`; behind a paper → listed as excluded). Nothing
+selected → 422 `repro.nothing_to_export`.
+
+**Contents** (`<name>/`):
+
+* `README.md` — what is inside and, per run, the command, the code commit and its dirty state, the environment
+  lock, the contract, the data manifest, seeds and artifacts, with honesty notes (partial provenance, data that
+  changed since the run, files that changed since the import, code snapshots that could not be made). Catalog
+  strings in the workspace's agent language.
+* `manifest.json` — `schemas/repro/manifest.schema.json` (`ReproManifest`): scope, per run its provenance,
+  `data_manifest` (`match|differs|not_recorded|no_manifest`), `env_lock` / `contract`
+  (`match|differs|missing|not_recorded`), code (`commit`, `dirty`, `snapshot`: `included|no_repo|missing_commit|
+  too_large|excluded|failed|not_recorded`), `files_changed`, artifacts (path, size, SHA-256); the paper's values
+  (key, entry, run), figures, tables, the number of datasets, the paper's last build (engine, image digest,
+  `sources_sha256`, PDF SHA-256), what was left out and why, and the SHA-256 of every file.
+* `CHECKSUMS.sha256` — `sha256sum -c` format over every other file.
+* `runs/<R>/` — `run.json` byte for byte, `run.source.json`, `cmd.sh`, `metrics.json(l)`, `stdout.log`,
+  `stderr.log` when present, and the run's `ledger.jsonl`. **No `artifacts/`** (listed with size and SHA-256 so
+  they can be verified). A file whose hash no longer matches `run.json` is copied and flagged (`files_changed`).
+* `experiments/<E>/` — `contract.yaml`, `configs/**` (≤ 500 files, 20 MiB), `env/uv.lock` / `pixi.lock`, and,
+  when `experiments/<E>/code/` is a git repository that has the run's commit, `code-<commit12>.tar` unless
+  `--no-code` (≤ 200 MiB of file contents, checked from `git ls-tree -l` before any file is read; made once per
+  experiment and commit, however many runs share it). **Not `git archive`**: it converts files as a checkout
+  does, which runs the smudge filter (`filter.<name>.smudge`) a `.gitattributes` names — a command taken from
+  the code repository's own `.git/config` (verified: a filter command runs during `git archive`). Orange reads
+  the commit's tree and blobs with plumbing that converts nothing (`git ls-tree -r -z -l --full-tree`, `git
+  cat-file --batch` without `--filters`; clean environment, hooks and fsmonitor off) and writes the tar itself:
+  the files exactly as stored in git (an LFS pointer stays a pointer; `export-ignore` / `export-subst` do not
+  apply), sorted by path, mtime = the commit's committer time, uid / gid 0 without names, mode 0644 / 0755
+  from git, symbolic links as links; submodules and paths with `.` / `..` / `.git` parts are left out. The
+  same commit gives the same bytes. The commit must be a hex id (as `run.json` validates).
+* `data/` — `MANIFEST.sha256`, `DATASHEET.md` and `datasets.json` (the registry). **Never the data files**
+  (licences, size): the manifest says which files a run needs.
+* `paper/` (paper scope) — `paper.toml`, `values.json`, `orange-values.tex`, `build.json`.
+* `figures/`, `tables/` — the figures and tables the paper includes with their provenance, an Orange chart's
+  spec and SVG, and the plotting script when the provenance names a workspace file (`figures/scripts/<path>`).
+
+Never included: third-party PDFs, `references/pdf|parsed`, `.orange-cache`, `.orange`, `.git`, secrets. Every
+file is read without following links and must lie inside the workspace (else it is listed in `excluded` with the
+reason; `data/MANIFEST.sha256` and `DATASHEET.md` must lie inside the real `data/` folder, which may be a link to
+another disk). The README gives each reason in the workspace's language (`repro.readme.reason_<code>`).
+Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `code_<snapshot>`,
+`file_excluded`) are returned with the result and printed by the CLI.
+
+**Memory.** The package is assembled in memory (`ReproPackage.files`), bounded only by the per-file limits above
+(run files ≤ 50 MiB each, code ≤ 200 MiB per commit, figures ≤ 100 MiB); a zip is written straight into its
+temporary file, not built in a second buffer, and a commit shared by several runs is snapshotted once. A paper
+backed by many runs with large logs can still need several GB in the server process for one export (20 runs
+with 50 MiB logs: about 2 GB); streaming the files into the staging folder as they are gathered, keeping only
+paths and hashes in memory, is an open item.
+
+## 13. What an executor will add
 
 `submit` builds the per-backend command from a `RunSpec` (local: uv/pixi in a sandbox; SSH: rsync of
 `code/` at a commit + `env/` lock, remote `uv sync --frozen`, the run under a process supervisor),

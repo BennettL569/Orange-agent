@@ -2475,7 +2475,7 @@ export type JobProgressEventData = { progress: Partial<JobProgress>; state?: Job
  * Event types the SSE client subscribes to (named `event:` frames need explicit listeners; an
  * unnamed/default frame is also handled). Exactly the core registries — events/foundation.py,
  * points/events.py, questions/events.py, budget/events.py, explore/events.py, venues/events.py,
- * kb/events.py, experiments/events.py, papers/events.py — checked by app/src/__tests__/eventTypes.test.ts. Anything new is still caught by
+ * kb/events.py, experiments/events.py, papers/events.py, datasets/events.py — checked by app/src/__tests__/eventTypes.test.ts. Anything new is still caught by
  * the seq-gap detection in sse.ts, which triggers a full refetch.
  */
 export const KNOWN_EVENT_TYPES = [
@@ -2562,6 +2562,11 @@ export const KNOWN_EVENT_TYPES = [
   'reference.removed',
   'reference.retractions_checked',
   'reference.fulltext_fetched',
+  // datasets (docs/dev/COMPUTE.md §11)
+  'dataset.created',
+  'dataset.updated',
+  'dataset.rehashed',
+  'dataset.removed',
 ] as const;
 
 /** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */
@@ -2599,4 +2604,314 @@ export interface AttachChatFileRequest {
   content_base64: string;
   /** Replace a different attached file with the same name. */
   overwrite?: boolean;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Datasets, figures and tables from the ledger, reproduction packages (plan §5.10, §5.11;
+// docs/dev/COMPUTE.md §11–12, docs/dev/WRITING.md §7)
+// ---------------------------------------------------------------------------------------------
+
+export type DatasetKind = 'raw' | 'processed';
+
+/**
+ * How a dataset's files compare with the fingerprint recorded when it was registered or rehashed. A read
+ * never reads data files: `unchecked` = some file was never hashed on this computer (the project was
+ * copied here, or Orange's cache was deleted); `POST …/data/manifest:check` or a rehash reads them.
+ */
+export type DatasetFileStatus = 'ok' | 'changed' | 'unchecked' | 'missing';
+
+/** One registered dataset (`GET …/datasets`, `GET …/datasets/{did}`), with its file status. */
+export interface Dataset {
+  /** Display id, `D0001`. */
+  id: string;
+  name: string;
+  slug: string;
+  kind: DatasetKind;
+  /** Workspace-relative path (`data/raw/mnist`). */
+  path: string;
+  source: string;
+  license: string;
+  /** False when no licence is known (empty, `unknown`, …). */
+  license_known: boolean;
+  version: string;
+  description: string;
+  citation: string;
+  files: number;
+  bytes: number;
+  /** Fingerprint over the dataset's files (path, size, SHA-256). */
+  sha256: string;
+  /** Copied in by Orange (`import`) rather than registered in place. */
+  imported: boolean;
+  original_name?: string | null;
+  created_at?: Timestamp | null;
+  updated_at?: Timestamp | null;
+  revision: number;
+  updated_seq?: number;
+  status?: DatasetFileStatus;
+  files_now?: number;
+  bytes_now?: number;
+}
+
+/** `data/MANIFEST.sha256` against the files under `data/raw/` and `data/processed/`. */
+export interface DataManifestStatus {
+  exists: boolean;
+  path: string;
+  /** SHA-256 of the manifest file (what runs record as `data_manifest_sha256`). */
+  sha256: string | null;
+  /** Files listed in the manifest. */
+  files: number;
+  files_on_disk: number;
+  bytes_on_disk: number;
+  /** The manifest does not describe the files (or is missing while there are data). */
+  stale: boolean;
+  added: string[];
+  changed: string[];
+  removed: string[];
+  /** Listed files never hashed on this computer (not read by a status; `checkDataFiles` reads them). */
+  unchecked?: string[];
+  counts: { added: number; changed: number; removed: number; unchecked?: number };
+  links: string[];
+  unsafe_names: string[];
+  written: boolean;
+}
+
+/** `GET …/datasets`. */
+export interface DatasetsResponse {
+  items: Dataset[];
+  manifest: DataManifestStatus | null;
+  /** Runs whose `run.json` recorded a data manifest that is not the current one. */
+  runs_data_differs: string[];
+}
+
+/** What the user says about a dataset (empty strings = not given). */
+export interface DatasetMetaInput {
+  name: string;
+  source?: string;
+  license?: string;
+  version?: string;
+  description?: string;
+  citation?: string;
+}
+
+/** `POST …/datasets:import`: copy a file or folder of this computer into `data/<kind>/`. */
+export interface ImportDatasetRequest extends DatasetMetaInput {
+  /** Absolute path (or `~/…`) on the server's machine. */
+  path: string;
+  kind?: DatasetKind;
+}
+
+/** `POST …/datasets`: register a file or folder already under `data/raw/` or `data/processed/`. */
+export interface RegisterDatasetRequest extends DatasetMetaInput {
+  /** Workspace-relative path. */
+  path: string;
+}
+
+/** `PATCH …/datasets/{did}`; `revision` is the one the edit was based on (stale → 409 `conflict`). */
+export interface UpdateDatasetRequest {
+  revision?: number;
+  name?: string;
+  source?: string;
+  license?: string;
+  version?: string;
+  description?: string;
+  citation?: string;
+}
+
+/** Import / registration result; warnings are `data.warning.<code>` codes (`code:path` for a file). */
+export interface DatasetOutcome {
+  dataset: Dataset;
+  warnings: string[];
+}
+
+export interface DatasetRehashResult {
+  dataset: Dataset;
+  /** The files changed since the last fingerprint (the dataset was updated). */
+  changed: boolean;
+}
+
+/** A run's recorded `data_manifest_sha256` against the workspace's current `data/MANIFEST.sha256`. */
+export interface RunDataManifest {
+  recorded: string | null;
+  current: string | null;
+  status: 'match' | 'differs' | 'not_recorded' | 'no_manifest';
+}
+
+/** `GET …/runs/{rid}`: the run summary plus its record and the data check. */
+export interface RunDetail extends RunSummary {
+  data_manifest?: RunDataManifest;
+  [key: string]: unknown;
+}
+
+/** Provenance check of a figure (the build refuses all but `ok`). */
+export type FigureStatus = 'ok' | 'missing' | 'invalid' | 'mismatch' | 'generated';
+
+/** A run a figure or table names, with its current mark. */
+export interface ResultRunRef {
+  id: string;
+  mark: RunMark | null;
+  citable: boolean;
+  exists: boolean;
+}
+
+/** `<image>.provenance.json` as written (unknown fields kept). */
+export interface FigureProvenanceRecord {
+  schema_version?: number;
+  generator?: string;
+  script?: string | null;
+  script_sha256?: string;
+  ledger_entries?: string[];
+  runs?: string[];
+  sha256?: string;
+  created_at?: Timestamp | null;
+  note?: string | null;
+  /** `orange-chart` / `orange-table` for what Orange made. */
+  tool?: string;
+  [key: string]: unknown;
+}
+
+export type ChartKind = 'bar' | 'line';
+
+/** What an Orange chart shows (`results/figures/<name>.chart.json` → `spec`). */
+export interface ChartSpec {
+  name: string;
+  kind: ChartKind;
+  metrics: string[];
+  runs: string[];
+  split?: string | null;
+  /** `run` or `label:<key>`. */
+  x: string;
+  title?: string | null;
+  y_label?: string | null;
+}
+
+/** A plotted value of an Orange chart (`chart_data.data`). */
+export interface ChartDatum {
+  run: string;
+  metric: string;
+  split?: string | null;
+  seed?: number | null;
+  value: number;
+  entry: string;
+}
+
+/** One image of `results/figures/` (`GET …/figures`, `GET …/figures/{name}`, `POST …/charts`). */
+export interface FigureInfo {
+  name: string;
+  path: string;
+  /** `pdf`, `png`, `jpeg`. */
+  kind: string;
+  bytes: number | null;
+  sha256: string | null;
+  status: FigureStatus;
+  /** Why the status is not `ok`: `papers.figure.<code>` with `detail`. */
+  problem: { code: string; detail?: string | null } | null;
+  provenance: FigureProvenanceRecord | null;
+  runs: ResultRunRef[];
+  /** The spec of an Orange chart. */
+  chart: ChartSpec | null;
+  /** `GET …/figures/{name}/preview` can be shown (an Orange chart's SVG, a PNG / JPEG). */
+  preview: boolean;
+  /** The recorded plotting script changed since (null: no script recorded). */
+  script_changed: boolean | null;
+  /** Chart / selection warnings (`code` or `code:detail`), returned when a chart is drawn. */
+  warnings?: string[];
+  /** Detail only: the chart's data file. */
+  chart_data?: { spec?: ChartSpec; data?: ChartDatum[]; warnings?: string[]; [key: string]: unknown } | null;
+}
+
+/** `POST …/charts`. Without `runs`: every citable run with the metrics. */
+export interface ChartRequest {
+  /** Lower-case file name without extension. */
+  name: string;
+  kind?: ChartKind;
+  metrics: string[];
+  runs?: string[];
+  split?: string | null;
+  x?: string;
+  title?: string | null;
+  y_label?: string | null;
+  overwrite?: boolean;
+}
+
+/** `POST …/figures/{name}/provenance`: record where a figure made elsewhere comes from. */
+export interface RegisterFigureRequest {
+  generator: 'code' | 'author';
+  /** Workspace-relative plotting script (`code`). */
+  script?: string | null;
+  runs?: string[];
+  entries?: string[];
+  note?: string | null;
+  overwrite?: boolean;
+}
+
+export type TableStatus = 'ok' | 'missing' | 'mismatch' | 'invalid';
+
+/** One table of `results/tables/` (`GET …/tables`, `GET …/tables/{name}`, `POST …/tables`). */
+export interface TableInfo {
+  name: string;
+  path: string;
+  bytes: number | null;
+  sha256: string | null;
+  status: TableStatus;
+  provenance: (FigureProvenanceRecord & { keys?: string[]; spec?: Partial<TableRequest> }) | null;
+  runs: ResultRunRef[];
+  /** A CSV with the same data exists. */
+  csv: boolean;
+  /** Detail only. */
+  tex?: string;
+  csv_text?: string | null;
+  warnings?: string[];
+  /** With `paper`: the copy in the paper and the line that includes it. */
+  paper_path?: string;
+  input?: string;
+}
+
+/** `POST …/tables`: every cell is `\ov{<key>}` of one ledger entry. */
+export interface TableRequest {
+  name: string;
+  metrics: string[];
+  runs?: string[];
+  split?: string | null;
+  /** Also write `papers/<ID>/tables/<name>.tex` (every value must be one of the paper's). */
+  paper?: string | null;
+  overwrite?: boolean;
+}
+
+/** `POST …/repro`: a paper, or chosen runs. */
+export interface ReproRequest {
+  paper?: string | null;
+  runs?: string[];
+  /** Absolute destination on the server's machine (default `results/repro/`). */
+  out?: string | null;
+  zip?: boolean;
+  include_code?: boolean;
+}
+
+/** A reproduction-package warning (args `run`, `detail`). */
+export interface ReproWarning {
+  code: string;
+  run?: string | null;
+  detail?: string | null;
+}
+
+export interface ReproResult {
+  name: string;
+  path: string;
+  relative_path?: string;
+  zip: boolean;
+  files: number;
+  bytes: number;
+  in_workspace: boolean;
+  /** API path of a zip in `results/repro/` (download link). */
+  download?: string;
+  manifest: {
+    scope: { paper?: string | null; runs?: string[] };
+    runs: string[];
+    values: number;
+    figures: number;
+    tables: number;
+    datasets: number;
+    excluded: { item: string; reason: string }[];
+  };
+  warnings: ReproWarning[];
 }
