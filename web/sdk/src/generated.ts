@@ -241,9 +241,31 @@ export interface paths {
         put?: never;
         /**
          * Add Point
-         * @description Add a user point (``unverified``; queued right away with ``[points] verify_mode = "auto"``).
+         * @description Add a user point: ``unverified`` (queued right away with ``[points] verify_mode = "auto"``) or, with
+         *     ``draft``, a card draft completed by a ``draft`` job (``draft_job``).
          */
         post: operations["add_point_api_workspaces__ws__points_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points:pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Point Pdf
+         * @description Store one PDF for a point about to be added; the answer goes into ``pdfs: [{stored: …}]`` of
+         *     ``POST …/points`` (one PDF per request keeps every body under the server's size cap).
+         */
+        post: operations["upload_point_pdf_api_workspaces__ws__points_pdf_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -285,6 +307,27 @@ export interface paths {
          * @description Import edited sections of the point's Markdown view (nothing is written on conflicts).
          */
         post: operations["sync_point_view_api_workspaces__ws__points__pid__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points/{pid}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Point
+         * @description Confirm a card draft (``draft`` → ``unverified``; queued with ``verify_mode = "auto"``), with the
+         *     edits of ``patch`` applied first; the draft's open questions are withdrawn.
+         */
+        post: operations["confirm_point_api_workspaces__ws__points__pid__confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -691,6 +734,275 @@ export interface paths {
         put?: never;
         /** Mark Run */
         post: operations["mark_run_api_workspaces__ws__runs__rid__mark_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/datasets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Datasets */
+        get: operations["list_datasets_api_workspaces__ws__datasets_get"];
+        put?: never;
+        /**
+         * Register Dataset
+         * @description Register files already under ``data/raw/`` or ``data/processed/``.
+         */
+        post: operations["register_dataset_api_workspaces__ws__datasets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/datasets/{did}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dataset */
+        get: operations["get_dataset_api_workspaces__ws__datasets__did__get"];
+        put?: never;
+        post?: never;
+        /** Remove Dataset */
+        delete: operations["remove_dataset_api_workspaces__ws__datasets__did__delete"];
+        options?: never;
+        head?: never;
+        /** Update Dataset */
+        patch: operations["update_dataset_api_workspaces__ws__datasets__did__patch"];
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/datasets:import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Dataset
+         * @description Copy a file or folder of this computer into ``data/`` (see the module docstring).
+         */
+        post: operations["import_dataset_api_workspaces__ws__datasets_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/datasets/{did}/rehash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rehash Dataset */
+        post: operations["rehash_dataset_api_workspaces__ws__datasets__did__rehash_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/data/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Manifest */
+        get: operations["get_manifest_api_workspaces__ws__data_manifest_get"];
+        put?: never;
+        /** Refresh Manifest */
+        post: operations["refresh_manifest_api_workspaces__ws__data_manifest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/data/manifest:check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Data Files
+         * @description Hash the files the hash cache cannot vouch for (see the module docstring).
+         */
+        post: operations["check_data_files_api_workspaces__ws__data_manifest_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/figures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Figures */
+        get: operations["list_figures_api_workspaces__ws__figures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/figures/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Figure */
+        get: operations["get_figure_api_workspaces__ws__figures__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/figures/{name}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Figure Preview */
+        get: operations["figure_preview_api_workspaces__ws__figures__name__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/figures/{name}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register Figure */
+        post: operations["register_figure_api_workspaces__ws__figures__name__provenance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/charts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Chart */
+        post: operations["create_chart_api_workspaces__ws__charts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tables */
+        get: operations["list_tables_api_workspaces__ws__tables_get"];
+        put?: never;
+        /** Create Table */
+        post: operations["create_table_api_workspaces__ws__tables_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/tables/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Table */
+        get: operations["get_table_api_workspaces__ws__tables__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/repro": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Repro */
+        post: operations["create_repro_api_workspaces__ws__repro_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/repro/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Repro */
+        get: operations["download_repro_api_workspaces__ws__repro__name__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1401,6 +1713,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/providers/{provider_id}/zero_data_retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Provider Zero Data Retention
+         * @description Set or clear "my account with this provider has a zero-data-retention agreement" (404 for a
+         *     provider that is not configured). ``[privacy] zdr_only`` then accepts it (plan §5.18).
+         */
+        put: operations["set_provider_zero_data_retention_api_providers__provider_id__zero_data_retention_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/providers/{provider_id}/self_hosted": {
         parameters: {
             query?: never;
@@ -1475,6 +1808,11 @@ export interface paths {
         /**
          * Save Api
          * @description Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed).
+         *
+         *     A request that only switches a known API on or off (``id`` = its kind, ``enabled``, nothing else)
+         *     while no entry has that id but entries of that kind exist switches those entries instead of creating
+         *     a second one (``orange api enable semantic_scholar`` after ``orange api add s2 --kind
+         *     semantic_scholar``); the answer is the first switched entry (its own ``id``).
          */
         post: operations["save_api_api_apis_post"];
         delete?: never;
@@ -1497,6 +1835,94 @@ export interface paths {
          * @description One lightweight request to the API with the stored settings (10 s timeout).
          */
         post: operations["test_api_api_apis__api_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/privacy/dataflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dataflow
+         * @description Every feature that can contact something outside this computer: hosts, what is sent, when, and
+         *     whether it is active, off (with the reason) or refused by a project privacy mode.
+         */
+        get: operations["get_dataflow_api_privacy_dataflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/crash-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Crash Reports
+         * @description Local crash reports, newest first, and whether recording is on.
+         */
+        get: operations["get_crash_reports_api_crash_reports_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Crash Reports
+         * @description Delete every local crash report.
+         */
+        delete: operations["delete_crash_reports_api_crash_reports_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/crash-reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Crash Report
+         * @description One report (404 ``privacy.crash_report_not_found``).
+         */
+        get: operations["get_crash_report_api_crash_reports__report_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Permissions
+         * @description What the chat agent may do without asking: the app settings, the project's overrides, the
+         *     effective policy, problems (rules naming unknown tools: side-effect tools are then denied) and
+         *     every tool with its decision under each mode. Edits go through ``PATCH /config`` and
+         *     ``PATCH /workspaces/{ws}/config`` (key ``permissions``).
+         */
+        get: operations["get_permissions_api_permissions_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1963,7 +2389,7 @@ export interface paths {
         };
         /**
          * List Jobs
-         * @description Jobs of the workspace, newest first (optional ``kind`` / ``state`` filters).
+         * @description Jobs of the workspace, newest first (optional ``kind`` / ``state`` / ``via`` filters).
          */
         get: operations["list_jobs_api_workspaces__ws__jobs_get"];
         put?: never;
@@ -2093,6 +2519,48 @@ export interface paths {
          *     ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and the cost estimate.
          */
         post: operations["rescore_points_api_workspaces__ws__points_rescore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points:import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Points
+         * @description Import research ideas from notes or a PDF as card drafts (plan §5.2.1) in one ``draft`` job.
+         */
+        post: operations["import_points_api_workspaces__ws__points_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/points:assess": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assess Points
+         * @description Assess points against venues in one background job (plan D11a option C, §5.4): the judge panel plus
+         *     the ``venue_assessor`` models, one verdict per point and target (verdicts only: no status change). With
+         *     ``dry_run`` nothing starts: 200 with the points, those skipped (and why) and each point's targets.
+         */
+        post: operations["assess_points_api_workspaces__ws__points_assess_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2240,10 +2708,29 @@ export interface components {
             method?: string | null;
             /** Dataset */
             dataset?: string | null;
-            /** Papers */
+            /** Datasets */
+            datasets?: string[];
+            /**
+             * Papers
+             * @description DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles
+             */
             papers?: string[];
-            /** Venue */
+            /**
+             * Pdfs
+             * @description At most 5 PDFs
+             */
+            pdfs?: components["schemas"]["PdfUpload"][];
+            /**
+             * Venue
+             * @description A venue or tier profile id
+             */
             venue?: string | null;
+            /**
+             * Draft
+             * @description Start as a card draft that Orange completes (plan §5.2.1)
+             * @default false
+             */
+            draft?: boolean;
         };
         /** AddProviderRequest */
         AddProviderRequest: {
@@ -2341,6 +2828,37 @@ export interface components {
             /** Revision */
             revision?: number | null;
         };
+        /** AssessRequest */
+        AssessRequest: {
+            /**
+             * Ids
+             * @description Points to assess
+             */
+            ids: string[];
+            /**
+             * Targets
+             * @description Venue / tier profile ids (short names such as 'neurips' allowed); omitted: each point's primary venue, its own venue, then the configured targets
+             */
+            targets?: string[] | null;
+            /**
+             * Budget
+             * @description Job budget (display currency)
+             */
+            budget?: number | null;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7): role -> "provider:model", the judge panel -> a list of models; this job only, on top of the project / app routing
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
+            /**
+             * Dry Run
+             * @description Only return the points, the skipped ones and the targets
+             * @default false
+             */
+            dry_run?: boolean;
+        };
         /** AttachRequest */
         AttachRequest: {
             /**
@@ -2415,6 +2933,44 @@ export interface components {
              */
             to: "home" | "workspace";
         };
+        /** ChartRequest */
+        ChartRequest: {
+            /**
+             * Name
+             * @description File name without extension
+             */
+            name: string;
+            /**
+             * Kind
+             * @default bar
+             * @enum {string}
+             */
+            kind?: "bar" | "line";
+            /** Metrics */
+            metrics: string[];
+            /**
+             * Runs
+             * @description Empty: every citable run
+             */
+            runs?: string[];
+            /** Split */
+            split?: string | null;
+            /**
+             * X
+             * @description "run" or "label:<key>"
+             * @default run
+             */
+            x?: string;
+            /** Title */
+            title?: string | null;
+            /** Y Label */
+            y_label?: string | null;
+            /**
+             * Overwrite
+             * @default false
+             */
+            overwrite?: boolean;
+        };
         /** CheckRetractionsRequest */
         CheckRetractionsRequest: {
             /** Citekeys */
@@ -2448,6 +3004,21 @@ export interface components {
             expires_in: number;
             /** Url */
             url: string;
+        };
+        /** ConfirmPointRequest */
+        ConfirmPointRequest: {
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+            /**
+             * Patch
+             * @description Card edits applied before the confirmation
+             */
+            patch?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** ConfirmReferenceRequest */
         ConfirmReferenceRequest: {
@@ -2547,6 +3118,53 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** ImportDatasetRequest */
+        ImportDatasetRequest: {
+            /**
+             * Name
+             * @description Name of the dataset
+             */
+            name: string;
+            /**
+             * Source
+             * @description Where the data come from (URL, DOI, text)
+             * @default
+             */
+            source?: string;
+            /**
+             * License
+             * @description SPDX id or free text; empty = unknown
+             * @default
+             */
+            license?: string;
+            /**
+             * Version
+             * @default
+             */
+            version?: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
+            /**
+             * Citation
+             * @description DOI or citekey
+             * @default
+             */
+            citation?: string;
+            /**
+             * Path
+             * @description Absolute path (or ~) of a file or folder on this computer
+             */
+            path: string;
+            /**
+             * Kind
+             * @default raw
+             * @enum {string}
+             */
+            kind?: "raw" | "processed";
+        };
         /** ImportListRequest */
         ImportListRequest: {
             /**
@@ -2587,6 +3205,44 @@ export interface components {
              * @description Record venue.imported in this workspace
              */
             workspace?: string | null;
+        };
+        /** ImportPointsRequest */
+        ImportPointsRequest: {
+            /**
+             * Name
+             * @description File name (with content_base64 / text)
+             */
+            name?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Path
+             * @description Or a file on this machine
+             */
+            path?: string | null;
+            /**
+             * Text
+             * @description Or pasted notes (Markdown)
+             */
+            text?: string | null;
+            /**
+             * Venue
+             * @description Target venue of the imported points
+             */
+            venue?: string | null;
+            /**
+             * Max Points
+             * @description At most this many ideas are imported
+             * @default 10
+             */
+            max_points?: number;
+            /**
+             * Models
+             * @description Task-level model routing (plan §5.7) of this job
+             */
+            models?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /** ImportRunRequest */
         ImportRunRequest: {
@@ -2745,6 +3401,27 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * PdfUpload
+         * @description A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a
+         *     PDF uploaded before (``stored``). Exactly one of the three.
+         */
+        PdfUpload: {
+            /**
+             * Name
+             * @description File name (with content_base64)
+             */
+            name?: string | null;
+            /** Content Base64 */
+            content_base64?: string | null;
+            /**
+             * Path
+             * @description Or an absolute path of a PDF on this machine
+             */
+            path?: string | null;
+            /** @description Or a PDF uploaded with POST …/points:pdf */
+            stored?: components["schemas"]["StoredPdf"] | null;
+        };
         /** PointActionRequest */
         PointActionRequest: {
             /**
@@ -2862,6 +3539,98 @@ export interface components {
              * @description Language of the report's texts
              */
             locale?: string | null;
+        };
+        /** RegisterDatasetRequest */
+        RegisterDatasetRequest: {
+            /**
+             * Name
+             * @description Name of the dataset
+             */
+            name: string;
+            /**
+             * Source
+             * @description Where the data come from (URL, DOI, text)
+             * @default
+             */
+            source?: string;
+            /**
+             * License
+             * @description SPDX id or free text; empty = unknown
+             * @default
+             */
+            license?: string;
+            /**
+             * Version
+             * @default
+             */
+            version?: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
+            /**
+             * Citation
+             * @description DOI or citekey
+             * @default
+             */
+            citation?: string;
+            /**
+             * Path
+             * @description Workspace-relative path under data/raw/ or data/processed/
+             */
+            path: string;
+        };
+        /** RegisterFigureRequest */
+        RegisterFigureRequest: {
+            /**
+             * Generator
+             * @enum {string}
+             */
+            generator: "code" | "author";
+            /**
+             * Script
+             * @description Workspace-relative plotting script
+             */
+            script?: string | null;
+            /** Runs */
+            runs?: string[];
+            /** Entries */
+            entries?: string[];
+            /** Note */
+            note?: string | null;
+            /**
+             * Overwrite
+             * @default false
+             */
+            overwrite?: boolean;
+        };
+        /** ReproRequest */
+        ReproRequest: {
+            /**
+             * Paper
+             * @description Paper id (W0001)
+             */
+            paper?: string | null;
+            /** Runs */
+            runs?: string[];
+            /**
+             * Out
+             * @description Absolute destination; default results/repro/
+             */
+            out?: string | null;
+            /**
+             * Zip
+             * @description One .zip file (default) instead of a folder
+             * @default true
+             */
+            zip?: boolean;
+            /**
+             * Include Code
+             * @description Include git snapshots of the experiments' code
+             * @default true
+             */
+            include_code?: boolean;
         };
         /** RescoreRequest */
         RescoreRequest: {
@@ -3047,13 +3816,86 @@ export interface components {
         StartJobRequest: {
             /**
              * Kind
-             * @description explore | verify | scan | analyze | write | review | rescore
+             * @description explore | verify | scan | analyze | write | review | rescore | draft | assess
              */
             kind: string;
             /** Params */
             params?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * StoredPdf
+         * @description A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``).
+         */
+        StoredPdf: {
+            /**
+             * Path
+             * @description references/pdf/<sha256[:12]>-<name>.pdf
+             */
+            path: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /** TableRequest */
+        TableRequest: {
+            /**
+             * Name
+             * @description File name without extension
+             */
+            name: string;
+            /** Metrics */
+            metrics: string[];
+            /** Runs */
+            runs?: string[];
+            /** Split */
+            split?: string | null;
+            /**
+             * Paper
+             * @description Also write papers/<ID>/tables/<name>.tex
+             */
+            paper?: string | null;
+            /**
+             * Overwrite
+             * @default false
+             */
+            overwrite?: boolean;
+        };
+        /** UpdateDatasetRequest */
+        UpdateDatasetRequest: {
+            /**
+             * Revision
+             * @description Revision the client last saw (stale → 409)
+             */
+            revision?: number | null;
+            /** Name */
+            name?: string | null;
+            /** Source */
+            source?: string | null;
+            /** License */
+            license?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Citation */
+            citation?: string | null;
+        };
+        /**
+         * UploadPdfRequest
+         * @description One PDF for a point about to be added (``POST …/points:pdf``).
+         */
+        UploadPdfRequest: {
+            /**
+             * Name
+             * @description File name
+             */
+            name: string;
+            /**
+             * Content Base64
+             * @description At most 10 MiB of PDF
+             */
+            content_base64: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -3114,6 +3956,14 @@ export interface components {
             models?: {
                 [key: string]: string | string[];
             } | null;
+        };
+        /** ZeroRetentionRequest */
+        ZeroRetentionRequest: {
+            /**
+             * Zero Data Retention
+             * @description My account with this provider has a zero-data-retention agreement: zdr_only accepts it
+             */
+            zero_data_retention: boolean;
         };
     };
     responses: never;
@@ -3660,6 +4510,44 @@ export interface operations {
             };
         };
     };
+    upload_point_pdf_api_workspaces__ws__points_pdf_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadPdfRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_point_api_workspaces__ws__points__pid__get: {
         parameters: {
             query?: never;
@@ -3746,6 +4634,45 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_point_api_workspaces__ws__points__pid__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPointRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4534,6 +5461,715 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_datasets_api_workspaces__ws__datasets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_dataset_api_workspaces__ws__datasets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterDatasetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataset_api_workspaces__ws__datasets__did__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                did: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_dataset_api_workspaces__ws__datasets__did__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                did: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_dataset_api_workspaces__ws__datasets__did__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                did: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDatasetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_dataset_api_workspaces__ws__datasets_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportDatasetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rehash_dataset_api_workspaces__ws__datasets__did__rehash_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                did: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_manifest_api_workspaces__ws__data_manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_manifest_api_workspaces__ws__data_manifest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_data_files_api_workspaces__ws__data_manifest_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_figures_api_workspaces__ws__figures_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_figure_api_workspaces__ws__figures__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    figure_preview_api_workspaces__ws__figures__name__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_figure_api_workspaces__ws__figures__name__provenance_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterFigureRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_chart_api_workspaces__ws__charts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tables_api_workspaces__ws__tables_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_table_api_workspaces__ws__tables_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_table_api_workspaces__ws__tables__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_repro_api_workspaces__ws__repro_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReproRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_repro_api_workspaces__ws__repro__name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -6228,6 +7864,43 @@ export interface operations {
             };
         };
     };
+    set_provider_zero_data_retention_api_providers__provider_id__zero_data_retention_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ZeroRetentionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_provider_self_hosted_api_providers__provider_id__self_hosted_put: {
         parameters: {
             query?: never;
@@ -6391,6 +8064,152 @@ export interface operations {
             path: {
                 api_id: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dataflow_api_privacy_dataflow_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id: include the project's settings */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_crash_reports_api_crash_reports_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    delete_crash_reports_api_crash_reports_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_crash_report_api_crash_reports__report_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Report id (12 hex characters) */
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_permissions_api_permissions_get: {
+        parameters: {
+            query?: {
+                /** @description Workspace id: include the project's overrides */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -7394,6 +9213,8 @@ export interface operations {
             query?: {
                 kind?: string | null;
                 state?: string | null;
+                /** @description Who delegated the job (delegation ledger) */
+                via?: ("user" | "chat" | "auto_verify" | "auto_assess" | "answer" | "api") | null;
             };
             header?: never;
             path: {
@@ -7657,6 +9478,80 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["RescoreRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_points_api_workspaces__ws__points_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPointsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    assess_points_api_workspaces__ws__points_assess_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssessRequest"];
             };
         };
         responses: {

@@ -707,7 +707,7 @@
           "points"
         ],
         "summary": "Add Point",
-        "description": "Add a user point (``unverified``; queued right away with ``[points] verify_mode = \"auto\"``).",
+        "description": "Add a user point: ``unverified`` (queued right away with ``[points] verify_mode = \"auto\"``) or, with\n``draft``, a card draft completed by a ``draft`` job (``draft_job``).",
         "operationId": "add_point_api_workspaces__ws__points_post",
         "parameters": [
           {
@@ -741,6 +741,63 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Add Point Api Workspaces  Ws  Points Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points:pdf": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Upload Point Pdf",
+        "description": "Store one PDF for a point about to be added; the answer goes into ``pdfs: [{stored: …}]`` of\n``POST …/points`` (one PDF per request keeps every body under the server's size cap).",
+        "operationId": "upload_point_pdf_api_workspaces__ws__points_pdf_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadPdfRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Upload Point Pdf Api Workspaces  Ws  Points Pdf Post"
                 }
               }
             }
@@ -916,6 +973,79 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Sync Point View Api Workspaces  Ws  Points  Pid  Sync Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points/{pid}/confirm": {
+      "post": {
+        "tags": [
+          "points"
+        ],
+        "summary": "Confirm Point",
+        "description": "Confirm a card draft (``draft`` → ``unverified``; queued with ``verify_mode = \"auto\"``), with the\nedits of ``patch`` applied first; the draft's open questions are withdrawn.",
+        "operationId": "confirm_point_api_workspaces__ws__points__pid__confirm_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ConfirmPointRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Point Api Workspaces  Ws  Points  Pid  Confirm Post"
                 }
               }
             }
@@ -2344,6 +2474,1053 @@
                   "additionalProperties": true,
                   "title": "Response Mark Run Api Workspaces  Ws  Runs  Rid  Mark Post"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/datasets": {
+      "get": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "List Datasets",
+        "operationId": "list_datasets_api_workspaces__ws__datasets_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Datasets Api Workspaces  Ws  Datasets Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Register Dataset",
+        "description": "Register files already under ``data/raw/`` or ``data/processed/``.",
+        "operationId": "register_dataset_api_workspaces__ws__datasets_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDatasetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Register Dataset Api Workspaces  Ws  Datasets Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/datasets/{did}": {
+      "get": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Get Dataset",
+        "operationId": "get_dataset_api_workspaces__ws__datasets__did__get",
+        "parameters": [
+          {
+            "name": "did",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Did"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Dataset Api Workspaces  Ws  Datasets  Did  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Update Dataset",
+        "operationId": "update_dataset_api_workspaces__ws__datasets__did__patch",
+        "parameters": [
+          {
+            "name": "did",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Did"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDatasetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Dataset Api Workspaces  Ws  Datasets  Did  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Remove Dataset",
+        "operationId": "remove_dataset_api_workspaces__ws__datasets__did__delete",
+        "parameters": [
+          {
+            "name": "did",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Did"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/datasets:import": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Import Dataset",
+        "description": "Copy a file or folder of this computer into ``data/`` (see the module docstring).",
+        "operationId": "import_dataset_api_workspaces__ws__datasets_import_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDatasetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Dataset Api Workspaces  Ws  Datasets Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/datasets/{did}/rehash": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Rehash Dataset",
+        "operationId": "rehash_dataset_api_workspaces__ws__datasets__did__rehash_post",
+        "parameters": [
+          {
+            "name": "did",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Did"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Rehash Dataset Api Workspaces  Ws  Datasets  Did  Rehash Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/data/manifest": {
+      "get": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Get Manifest",
+        "operationId": "get_manifest_api_workspaces__ws__data_manifest_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Manifest Api Workspaces  Ws  Data Manifest Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Refresh Manifest",
+        "operationId": "refresh_manifest_api_workspaces__ws__data_manifest_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Refresh Manifest Api Workspaces  Ws  Data Manifest Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/data/manifest:check": {
+      "post": {
+        "tags": [
+          "datasets"
+        ],
+        "summary": "Check Data Files",
+        "description": "Hash the files the hash cache cannot vouch for (see the module docstring).",
+        "operationId": "check_data_files_api_workspaces__ws__data_manifest_check_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Check Data Files Api Workspaces  Ws  Data Manifest Check Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/figures": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "List Figures",
+        "operationId": "list_figures_api_workspaces__ws__figures_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Figures Api Workspaces  Ws  Figures Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/figures/{name}": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Get Figure",
+        "operationId": "get_figure_api_workspaces__ws__figures__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Figure Api Workspaces  Ws  Figures  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/figures/{name}/preview": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Figure Preview",
+        "operationId": "figure_preview_api_workspaces__ws__figures__name__preview_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/figures/{name}/provenance": {
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Register Figure",
+        "operationId": "register_figure_api_workspaces__ws__figures__name__provenance_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterFigureRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Register Figure Api Workspaces  Ws  Figures  Name  Provenance Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/charts": {
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Create Chart",
+        "operationId": "create_chart_api_workspaces__ws__charts_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Chart Api Workspaces  Ws  Charts Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/tables": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "List Tables",
+        "operationId": "list_tables_api_workspaces__ws__tables_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Tables Api Workspaces  Ws  Tables Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Create Table",
+        "operationId": "create_table_api_workspaces__ws__tables_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Table Api Workspaces  Ws  Tables Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/tables/{name}": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "Get Table",
+        "operationId": "get_table_api_workspaces__ws__tables__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Table Api Workspaces  Ws  Tables  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/repro": {
+      "post": {
+        "tags": [
+          "repro"
+        ],
+        "summary": "Create Repro",
+        "operationId": "create_repro_api_workspaces__ws__repro_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReproRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Repro Api Workspaces  Ws  Repro Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/repro/{name}": {
+      "get": {
+        "tags": [
+          "repro"
+        ],
+        "summary": "Download Repro",
+        "operationId": "download_repro_api_workspaces__ws__repro__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -5123,6 +6300,61 @@
         }
       }
     },
+    "/api/providers/{provider_id}/zero_data_retention": {
+      "put": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Set Provider Zero Data Retention",
+        "description": "Set or clear \"my account with this provider has a zero-data-retention agreement\" (404 for a\nprovider that is not configured). ``[privacy] zdr_only`` then accepts it (plan §5.18).",
+        "operationId": "set_provider_zero_data_retention_api_providers__provider_id__zero_data_retention_put",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZeroRetentionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Provider Zero Data Retention Api Providers  Provider Id  Zero Data Retention Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/providers/{provider_id}/self_hosted": {
       "put": {
         "tags": [
@@ -5286,7 +6518,7 @@
           "apis"
         ],
         "summary": "Save Api",
-        "description": "Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed).",
+        "description": "Create or update ``[apis.<id>]``; ``api_key`` goes to the keyring (never echoed).\n\nA request that only switches a known API on or off (``id`` = its kind, ``enabled``, nothing else)\nwhile no entry has that id but entries of that kind exist switches those entries instead of creating\na second one (``orange api enable semantic_scholar`` after ``orange api add s2 --kind\nsemantic_scholar``); the answer is the first switched entry (its own ``id``).",
         "operationId": "save_api_api_apis_post",
         "requestBody": {
           "content": {
@@ -5352,6 +6584,208 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Test Api Api Apis  Api Id  Test Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/privacy/dataflow": {
+      "get": {
+        "tags": [
+          "privacy"
+        ],
+        "summary": "Get Dataflow",
+        "description": "Every feature that can contact something outside this computer: hosts, what is sent, when, and\nwhether it is active, off (with the reason) or refused by a project privacy mode.",
+        "operationId": "get_dataflow_api_privacy_dataflow_get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id: include the project's settings",
+              "title": "Workspace"
+            },
+            "description": "Workspace id: include the project's settings"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Dataflow Api Privacy Dataflow Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/crash-reports": {
+      "get": {
+        "tags": [
+          "privacy"
+        ],
+        "summary": "Get Crash Reports",
+        "description": "Local crash reports, newest first, and whether recording is on.",
+        "operationId": "get_crash_reports_api_crash_reports_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Crash Reports Api Crash Reports Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "privacy"
+        ],
+        "summary": "Delete Crash Reports",
+        "description": "Delete every local crash report.",
+        "operationId": "delete_crash_reports_api_crash_reports_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Delete Crash Reports Api Crash Reports Delete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/crash-reports/{report_id}": {
+      "get": {
+        "tags": [
+          "privacy"
+        ],
+        "summary": "Get Crash Report",
+        "description": "One report (404 ``privacy.crash_report_not_found``).",
+        "operationId": "get_crash_report_api_crash_reports__report_id__get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "Report id (12 hex characters)",
+              "title": "Report Id"
+            },
+            "description": "Report id (12 hex characters)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Crash Report Api Crash Reports  Report Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/permissions": {
+      "get": {
+        "tags": [
+          "privacy"
+        ],
+        "summary": "Get Permissions",
+        "description": "What the chat agent may do without asking: the app settings, the project's overrides, the\neffective policy, problems (rules naming unknown tools: side-effect tools are then denied) and\nevery tool with its decision under each mode. Edits go through ``PATCH /config`` and\n``PATCH /workspaces/{ws}/config`` (key ``permissions``).",
+        "operationId": "get_permissions_api_permissions_get",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Workspace id: include the project's overrides",
+              "title": "Workspace"
+            },
+            "description": "Workspace id: include the project's overrides"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Permissions Api Permissions Get"
                 }
               }
             }
@@ -6856,7 +8290,7 @@
           "jobs"
         ],
         "summary": "List Jobs",
-        "description": "Jobs of the workspace, newest first (optional ``kind`` / ``state`` filters).",
+        "description": "Jobs of the workspace, newest first (optional ``kind`` / ``state`` / ``via`` filters).",
         "operationId": "list_jobs_api_workspaces__ws__jobs_get",
         "parameters": [
           {
@@ -6901,6 +8335,32 @@
               ],
               "title": "State"
             }
+          },
+          {
+            "name": "via",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "user",
+                    "chat",
+                    "auto_verify",
+                    "auto_assess",
+                    "answer",
+                    "api"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who delegated the job (delegation ledger)",
+              "title": "Via"
+            },
+            "description": "Who delegated the job (delegation ledger)"
           }
         ],
         "responses": {
@@ -7344,6 +8804,116 @@
         }
       }
     },
+    "/api/workspaces/{ws}/points:import": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Import Points",
+        "description": "Import research ideas from notes or a PDF as card drafts (plan §5.2.1) in one ``draft`` job.",
+        "operationId": "import_points_api_workspaces__ws__points_import_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPointsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Points Api Workspaces  Ws  Points Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/points:assess": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Assess Points",
+        "description": "Assess points against venues in one background job (plan D11a option C, §5.4): the judge panel plus\nthe ``venue_assessor`` models, one verdict per point and target (verdicts only: no status change). With\n``dry_run`` nothing starts: 200 with the points, those skipped (and why) and each point's targets.",
+        "operationId": "assess_points_api_workspaces__ws__points_assess_post",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/orphaned": {
       "get": {
         "tags": [
@@ -7656,13 +9226,33 @@
             ],
             "title": "Dataset"
           },
+          "datasets": {
+            "items": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Datasets"
+          },
           "papers": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 2000
             },
             "type": "array",
             "maxItems": 100,
-            "title": "Papers"
+            "title": "Papers",
+            "description": "DOIs, arXiv ids, OpenAlex / DBLP keys or paper titles"
+          },
+          "pdfs": {
+            "items": {
+              "$ref": "#/components/schemas/PdfUpload"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Pdfs",
+            "description": "At most 5 PDFs"
           },
           "venue": {
             "anyOf": [
@@ -7674,7 +9264,14 @@
                 "type": "null"
               }
             ],
-            "title": "Venue"
+            "title": "Venue",
+            "description": "A venue or tier profile id"
+          },
+          "draft": {
+            "type": "boolean",
+            "title": "Draft",
+            "description": "Start as a card draft that Orange completes (plan §5.2.1)",
+            "default": false
           }
         },
         "type": "object",
@@ -7963,6 +9560,88 @@
         "type": "object",
         "title": "AnswerRequest"
       },
+      "AssessRequest": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Ids",
+            "description": "Points to assess"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 200,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targets",
+            "description": "Venue / tier profile ids (short names such as 'neurips' allowed); omitted: each point's primary venue, its own venue, then the configured targets"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget",
+            "description": "Job budget (display currency)"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7): role -> \"provider:model\", the judge panel -> a list of models; this job only, on top of the project / app routing"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "description": "Only return the points, the skipped ones and the targets",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "AssessRequest"
+      },
       "AttachRequest": {
         "properties": {
           "name": {
@@ -8172,6 +9851,103 @@
         ],
         "title": "CacheMoveRequest"
       },
+      "ChartRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "description": "File name without extension"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bar",
+              "line"
+            ],
+            "title": "Kind",
+            "default": "bar"
+          },
+          "metrics": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Metrics"
+          },
+          "runs": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Runs",
+            "description": "Empty: every citable run"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "x": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "X",
+            "description": "\"run\" or \"label:<key>\"",
+            "default": "run"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "y_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Y Label"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "metrics"
+        ],
+        "title": "ChartRequest"
+      },
       "CheckRetractionsRequest": {
         "properties": {
           "citekeys": {
@@ -8248,6 +10024,38 @@
           "url"
         ],
         "title": "CodeResponse"
+      },
+      "ConfirmPointRequest": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch",
+            "description": "Card edits applied before the confirmation"
+          }
+        },
+        "type": "object",
+        "title": "ConfirmPointRequest"
       },
       "ConfirmReferenceRequest": {
         "properties": {
@@ -8509,6 +10317,73 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "ImportDatasetRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "description": "Name of the dataset"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Source",
+            "description": "Where the data come from (URL, DOI, text)",
+            "default": ""
+          },
+          "license": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "License",
+            "description": "SPDX id or free text; empty = unknown",
+            "default": ""
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Version",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Description",
+            "default": ""
+          },
+          "citation": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Citation",
+            "description": "DOI or citekey",
+            "default": ""
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "description": "Absolute path (or ~) of a file or folder on this computer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "processed"
+            ],
+            "title": "Kind",
+            "default": "raw"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "ImportDatasetRequest"
+      },
       "ImportListRequest": {
         "properties": {
           "path": {
@@ -8643,6 +10518,111 @@
         },
         "type": "object",
         "title": "ImportListRequest"
+      },
+      "ImportPointsRequest": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64 / text)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Or a file on this machine"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2097152
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "Or pasted notes (Markdown)"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue",
+            "description": "Target venue of the imported points"
+          },
+          "max_points": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Max Points",
+            "description": "At most this many ideas are imported",
+            "default": 10
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "object",
+                "maxProperties": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models",
+            "description": "Task-level model routing (plan §5.7) of this job"
+          }
+        },
+        "type": "object",
+        "title": "ImportPointsRequest"
       },
       "ImportRunRequest": {
         "properties": {
@@ -9023,6 +11003,63 @@
         ],
         "title": "PatchPointRequest"
       },
+      "PdfUpload": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path",
+            "description": "Or an absolute path of a PDF on this machine"
+          },
+          "stored": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoredPdf"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Or a PDF uploaded with POST …/points:pdf"
+          }
+        },
+        "type": "object",
+        "title": "PdfUpload",
+        "description": "A PDF given with a point: its content (``name`` + ``content_base64``), a file on this machine, or a\nPDF uploaded before (``stored``). Exactly one of the three."
+      },
       "PointActionRequest": {
         "properties": {
           "revision": {
@@ -9336,6 +11373,188 @@
         },
         "type": "object",
         "title": "RefreshRequest"
+      },
+      "RegisterDatasetRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "description": "Name of the dataset"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Source",
+            "description": "Where the data come from (URL, DOI, text)",
+            "default": ""
+          },
+          "license": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "License",
+            "description": "SPDX id or free text; empty = unknown",
+            "default": ""
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Version",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Description",
+            "default": ""
+          },
+          "citation": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Citation",
+            "description": "DOI or citekey",
+            "default": ""
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "description": "Workspace-relative path under data/raw/ or data/processed/"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "RegisterDatasetRequest"
+      },
+      "RegisterFigureRequest": {
+        "properties": {
+          "generator": {
+            "type": "string",
+            "enum": [
+              "code",
+              "author"
+            ],
+            "title": "Generator"
+          },
+          "script": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Script",
+            "description": "Workspace-relative plotting script"
+          },
+          "runs": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Runs"
+          },
+          "entries": {
+            "items": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Entries"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "generator"
+        ],
+        "title": "RegisterFigureRequest"
+      },
+      "ReproRequest": {
+        "properties": {
+          "paper": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paper",
+            "description": "Paper id (W0001)"
+          },
+          "runs": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Runs"
+          },
+          "out": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out",
+            "description": "Absolute destination; default results/repro/"
+          },
+          "zip": {
+            "type": "boolean",
+            "title": "Zip",
+            "description": "One .zip file (default) instead of a folder",
+            "default": true
+          },
+          "include_code": {
+            "type": "boolean",
+            "title": "Include Code",
+            "description": "Include git snapshots of the experiments' code",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReproRequest"
       },
       "RescoreRequest": {
         "properties": {
@@ -9850,7 +12069,7 @@
           "kind": {
             "type": "string",
             "title": "Kind",
-            "description": "explore | verify | scan | analyze | write | review | rescore"
+            "description": "explore | verify | scan | analyze | write | review | rescore | draft | assess"
           },
           "params": {
             "additionalProperties": true,
@@ -9863,6 +12082,214 @@
           "kind"
         ],
         "title": "StartJobRequest"
+      },
+      "StoredPdf": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 400,
+            "title": "Path",
+            "description": "references/pdf/<sha256[:12]>-<name>.pdf"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "title": "StoredPdf",
+        "description": "A PDF stored before with ``POST …/points:pdf`` (its answer's ``path`` and ``sha256``)."
+      },
+      "TableRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "description": "File name without extension"
+          },
+          "metrics": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Metrics"
+          },
+          "runs": {
+            "items": {
+              "type": "string",
+              "maxLength": 16,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Runs"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "paper": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paper",
+            "description": "Also write papers/<ID>/tables/<name>.tex"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "title": "Overwrite",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "metrics"
+        ],
+        "title": "TableRequest"
+      },
+      "UpdateDatasetRequest": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision",
+            "description": "Revision the client last saw (stale → 409)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "license": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UpdateDatasetRequest"
+      },
+      "UploadPdfRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "description": "File name"
+          },
+          "content_base64": {
+            "type": "string",
+            "maxLength": 14680064,
+            "title": "Content Base64",
+            "description": "At most 10 MiB of PDF"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "content_base64"
+        ],
+        "title": "UploadPdfRequest",
+        "description": "One PDF for a point about to be added (``POST …/points:pdf``)."
       },
       "ValidationError": {
         "properties": {
@@ -10017,6 +12444,20 @@
         },
         "type": "object",
         "title": "WriteRequest"
+      },
+      "ZeroRetentionRequest": {
+        "properties": {
+          "zero_data_retention": {
+            "type": "boolean",
+            "title": "Zero Data Retention",
+            "description": "My account with this provider has a zero-data-retention agreement: zdr_only accepts it"
+          }
+        },
+        "type": "object",
+        "required": [
+          "zero_data_retention"
+        ],
+        "title": "ZeroRetentionRequest"
       }
     }
   }
