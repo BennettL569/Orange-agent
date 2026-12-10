@@ -335,6 +335,78 @@ async def test_the_configured_targets_still_decide_and_are_assessed(
     assert {v.target_id: v.level.value for v in s.points.get(pid).venue_fit} == levels
 
 
+@pytest.mark.parametrize("configured_as", ["venue/jcp", "jcp"])
+@pytest.mark.parametrize("depth", ["quick", "standard"])
+async def test_a_configured_target_the_user_named_is_assessed_first(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, depth: str, configured_as: str
+) -> None:
+    """The user names ``jcp``, the project's secondary target: it is assessed first (and keeps its say in
+    the save rule as a configured target), so the early stop cannot skip it."""
+    seen: list[str] = []
+    levels = {"venue/jcp": "meets", "jcp": "meets", "tier/ccf-a-ai-ml-conf": "meets"}
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor(levels, seen))
+    s = _services(
+        workspace,
+        runtime=_verifying_runtime([]),
+        targets=[
+            VenueTarget(id="tier/ccf-a-ai-ml-conf", priority="primary"),
+            VenueTarget(id=configured_as, priority="secondary"),
+        ],
+    )
+    cfg = s.workspace.config.model_copy(deep=True)
+    cfg.points.verify_depth = depth  # type: ignore[assignment]
+    s.workspace.save_config(cfg)
+    pid, result = await _verify_user_point(s)
+    assert seen == [configured_as]  # first, and it meets the save rule: quick / standard stop there
+    assert result.outcomes[pid] == "verified", result
+    assert [(v.target_id, v.level.value) for v in s.points.get(pid).venue_fit] == [(configured_as, "meets")]
+
+
+async def test_a_configured_target_the_user_named_still_decides_the_save_rule(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    levels = {"venue/jcp": "below", "tier/ccf-a-ai-ml-conf": "below"}
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor(levels, seen))
+    s = _services(
+        workspace,
+        runtime=_verifying_runtime([]),
+        targets=[
+            VenueTarget(id="tier/ccf-a-ai-ml-conf", priority="primary"),
+            VenueTarget(id="venue/jcp", priority="secondary"),
+        ],
+    )
+    pid, result = await _verify_user_point(s)
+    assert seen == ["venue/jcp", "tier/ccf-a-ai-ml-conf"]
+    assert result.outcomes[pid] == "below_bar", result
+
+
+async def test_runs_recorded_before_user_venue_first_keep_the_priority_order(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = pipelines.common_settings
+
+    def old_settings(s: Any, depth: Any) -> dict[str, Any]:
+        st = original(s, depth)
+        st.pop("user_venue_first")
+        return st
+
+    monkeypatch.setattr(pipelines, "common_settings", old_settings)
+    seen: list[str] = []
+    levels = {"venue/jcp": "meets", "tier/ccf-a-ai-ml-conf": "meets"}
+    monkeypatch.setattr(pipelines, "_assess_venue", _fake_assessor(levels, seen))
+    s = _services(
+        workspace,
+        runtime=_verifying_runtime([]),
+        targets=[
+            VenueTarget(id="tier/ccf-a-ai-ml-conf", priority="primary"),
+            VenueTarget(id="venue/jcp", priority="secondary"),
+        ],
+    )
+    pid, result = await _verify_user_point(s)
+    assert seen == ["tier/ccf-a-ai-ml-conf"] and result.outcomes[pid] == "verified"
+
+
 async def test_runs_recorded_without_the_setting_keep_their_steps(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

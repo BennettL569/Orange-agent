@@ -149,10 +149,13 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   fallback). **quick / standard** stop as soon as the save rule (`venues.save_threshold` on any target,
   plan §5.4) is met. **deep** assesses every target. Verdicts are recorded with
   `PointService.record_venue_verdicts`; the conclusion comes from `points.scoring.build_conclusion`.
-  A venue the user gave with the point (`user_inputs.venue`, the snapshot's `venue`) that has a profile and is not a configured
-  target is assessed first (step `<tag>:user_venue`, then `<tag>:venue:0`; settings key
-  `assess_user_venue`, absent in runs recorded before it existed, which keep their step sequence). Its
-  verdict is recorded with the others but takes no part in the save rule: the early stop of quick /
+  A venue the user gave with the point (`user_inputs.venue`, the snapshot's `venue`) that has a profile
+  is assessed first (step `<tag>:user_venue`, then `<tag>:venue:0`; settings key `assess_user_venue`,
+  absent in runs recorded before it existed, which keep their step sequence). When it is one of the
+  configured targets (`same_target`), that target moves to the front and keeps its say in the save rule
+  (settings key `user_venue_first`; runs recorded before it assess the targets in priority order). A
+  venue that is not a configured target has its verdict recorded with the others but takes no part in
+  the save rule: the early stop of quick /
   standard, `below_bar` and `venue_assessment_failed` consider the configured targets only, and without
   configured targets the point is kept as before (a failed assessment of the user's venue only adds a
   `venue_failed` finding).

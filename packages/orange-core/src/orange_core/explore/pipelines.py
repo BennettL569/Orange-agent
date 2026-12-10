@@ -941,6 +941,8 @@ def common_settings(s: ExploreServices, depth: Any) -> dict[str, Any]:
         # a venue the user gave with the point is assessed first and recorded, but takes no part in the save
         # rule (absent in runs recorded before it existed: they keep their recorded step sequence)
         "assess_user_venue": True,
+        # ... also when it is one of the configured targets (then it counts for the save rule, as configured)
+        "user_venue_first": True,
         "save_threshold": cfg.venues.save_threshold,
         # canonical ids (``cas`` -> ``cas2025``), deduplicated: the judges and ``verdict.record`` see the
         # same system ids as GET …/venues and the locale catalogue
@@ -1726,15 +1728,24 @@ async def _assess_venue(s: ExploreServices, payload: dict[str, Any]) -> dict[str
     return {"verdict": verdict.model_dump(mode="json")}
 
 
-def _user_venue_target(s: ExploreServices, text: str, targets: list[dict[str, Any]]) -> dict[str, Any]:
-    """The profile id of the venue the user gave with a point, unless it has no profile or is one of the
-    configured targets already (``{"target": None}``)."""
+def _user_venue_target(
+    s: ExploreServices, text: str, targets: list[dict[str, Any]], configured_first: bool = False
+) -> dict[str, Any]:
+    """The profile id of the venue the user gave with a point (``{"target": id}``), unless it has no
+    profile (``{"target": None}``) or is one of the configured targets already: then ``{"target": None}``
+    and, with ``configured_first`` (settings key ``user_venue_first``), ``"configured"``: that target's
+    id as configured, which verification assesses first."""
     from orange_core.explore.assess_job import resolve_profile_ref
     from orange_core.venues.save_rule import same_target
 
     tid = resolve_profile_ref(s.venues, text)
-    if tid is None or any(same_target(tid, str(t.get("id") or "")) for t in targets):
+    if tid is None:
         return {"target": None}
+    configured = next(
+        (str(t.get("id")) for t in targets if same_target(tid, str(t.get("id") or ""))), None
+    )
+    if configured is not None:
+        return {"target": None, "configured": configured} if configured_first else {"target": None}
     return {"target": tid}
 
 
@@ -2781,18 +2792,30 @@ async def _verify_body(run: _Run, pid: str, snap: dict[str, Any], st: dict[str, 
     # the save rule's targets: the configured ones only (an empty list keeps every good point)
     targets = st["targets"]
     user_target: str | None = None
+    user_first: str | None = None  # a configured target the user named: assessed first
     # the venue the user gave with the point, as the ``:load`` step resolved it (``None``: none given, or
     # no profile of it)
     user_venue = snap.get("venue")
     if provisional.outcome is PointStatus.VERIFIED and st.get("assess_user_venue") and user_venue:
         # the venue the user named for this point (``orange point add --venue``) is assessed first and its
-        # verdict recorded, but it does not decide whether the point is kept (the save rule)
-        uv = await run.step(f"{tag}:user_venue", _user_venue_target, s, str(user_venue), targets)
+        # verdict recorded, but it does not decide whether the point is kept (the save rule) — unless it
+        # is one of the configured targets, which keeps its say in the save rule
+        uv = await run.step(
+            f"{tag}:user_venue",
+            _user_venue_target,
+            s,
+            str(user_venue),
+            targets,
+            bool(st.get("user_venue_first")),
+        )
         user_target = uv.get("target") or None
+        user_first = uv.get("configured") or None
     if provisional.outcome is PointStatus.VERIFIED and (targets or user_target):
         ordered = ([{"id": user_target, "priority": None}] if user_target else []) + _targets_by_priority(
             targets
         )
+        if user_first is not None:
+            ordered.sort(key=lambda t: 0 if t["id"] == user_first else 1)  # stable: the rest by priority
         await run.progress(
             tag,
             "assessing",

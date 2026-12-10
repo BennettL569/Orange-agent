@@ -226,8 +226,9 @@ orange-venue-builder refresh --all --auto-only --no-llm --out venue-drafts   # w
 
 **Fine assessment.** Verification assesses a verified point against the configured targets with the
 `venue_assessor` models. Since this change it also assesses the venue the user named with the point
-(first; runs recorded before keep their steps) and records that verdict, but the user's venue does **not**
-decide whether the point is kept: the save rule (§5.4 item 4), the quick / standard early stop and the
+(first, also when it is one of the configured targets; runs recorded before keep their steps) and records
+that verdict, but a user's venue that is not a configured target does **not** decide whether the point is
+kept: the save rule (§5.4 item 4), the quick / standard early stop and the
 `venue_assessment_failed` outcome use the configured targets only, and a project without targets keeps
 good points as before. The fine assessment is the `assess` job (`explore.pipelines.assess_pipeline`,
 helpers in `explore.assess_job`): the judge panel joins the `venue_assessor` models as simulated
