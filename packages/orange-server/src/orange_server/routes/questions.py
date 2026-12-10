@@ -161,15 +161,24 @@ def _needs_new_verification(ow: Any, question: Any) -> str | None:
 
 def _needs_new_draft(ow: Any, question: Any) -> str | None:
     """The card draft to complete again after ``question`` was answered (plan §5.2.1), or ``None``: the
-    point is no longer a draft, still has an open blocking question, or another active ``draft`` job
-    will still draft it. The job that asked the question is done with the point (a draft job never
-    waits for an answer), so it does not count even while it works on its other points."""
+    point is no longer a draft, its draft already completed (an answer to a non-blocking question of a
+    filled card — e.g. a refused ``wording`` / ``ordering`` / ``default_param`` assumption — cannot change
+    it: a redraft fills only empty fields and would only repeat the paid model call), it still has an
+    open blocking question, or another active ``draft`` job will still draft it. The job that asked the
+    question is done with the point (a draft job never waits for an answer), so it does not count even
+    while it works on its other points."""
     from orange_core.explore.jobs import ACTIVE_STATES
     from orange_core.jobs import JobKind
     from orange_core.points import PointStatus
 
     pid = question.point_id
-    if not pid or not ow.points.exists(pid) or ow.points.get(pid).status is not PointStatus.DRAFT:
+    if not pid or not ow.points.exists(pid):
+        return None
+    point = ow.points.get(pid)
+    if point.status is not PointStatus.DRAFT:
+        return None
+    draft = getattr(point, "draft", None)
+    if draft is not None and draft.completed:
         return None
     if ow.questions.open_blocking_for_point(pid) or ow.jobs is None:
         return None

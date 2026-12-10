@@ -334,8 +334,9 @@ All notable changes to Orange are listed here. The format follows
   project setting or a note of yours. Without a valid basis, in a category Orange never assumes (hypothesis,
   metric, dataset, venue, budget, ethics) or with `points.ask_policy = "strict"` it asks you instead.
   Assumptions are listed with their basis on the point (`orange point show`, the web point page) and counted
-  in the inbox; a card draft whose assumption is refused asks you and waits for your answer. Other steps
-  still ask questions (non-blocking where the code rule allows).
+  in the inbox; a card draft whose assumption is refused asks you, and waits for your answer when the
+  question is blocking (a non-blocking one is asked while the draft completes; answering it does not draft
+  the card again). Other steps still ask questions (non-blocking where the code rule allows).
 - **Jobs say what "done" means and prove it** (D1′ DeerFlow `batch_task`, reference rebuild;
   `docs/dev/ARCHITECTURE.md` §6, user guide 7): every job kind has acceptance criteria (a card-draft job:
   every draft was completed, waits for your answer, was confirmed or stopped at its budget; a venue

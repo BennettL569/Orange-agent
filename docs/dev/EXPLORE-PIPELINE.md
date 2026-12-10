@@ -175,8 +175,10 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   asked with stage `draft.complete_card`; a blocking one makes the draft wait like `NeedsInput`) and
   `:fill` (`_fill_draft`: only empty fields, the title only while it is still the one derived from
   the idea; `DraftInfo.completed`). `NeedsInput` ⇒ a blocking question with stage `draft.complete_card`
-  (finding `draft_needs_input`); the answer route starts a new `draft` job for a draft whose blocking
-  questions are all answered. A failed call ⇒ `DraftInfo.error = draft_failed`, budget ⇒ `budget`.
+  (finding `draft_needs_input`); the answer route starts a new `draft` job for a draft that is still waiting
+  (`DraftInfo.completed` false) and whose blocking questions are all answered — an answer to a
+  non-blocking question of a completed draft (a refused `wording` / `ordering` / `default_param`
+  assumption) starts none, since a redraft fills only empty fields. A failed call ⇒ `DraftInfo.error = draft_failed`, budget ⇒ `budget`.
   `POST …/points:import` first runs `import:read` / `import:extract` (`explorer/extract_points`, at most
   `max_points` ≤ 30 ideas; the source is untrusted data and reaches the prompt HTML-escaped — like the
   PDF excerpts of `complete_card` — so its text cannot close the `<source>` block; the text the model

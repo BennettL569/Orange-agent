@@ -135,3 +135,81 @@ def test_an_answer_redrafts_unless_another_live_job_will() -> None:
     assert _needs_new_draft(ow, question) == "P0001"
     open_questions.append("Q0002")
     assert _needs_new_draft(ow, question) is None
+
+
+def test_an_answer_does_not_redraft_a_completed_draft() -> None:
+    """A card that is already drafted (a refused non-blocking assumption asked a question after the
+    draft completed) is not drafted again: the redraft would fill no field and repeat the paid call. A
+    draft still waiting for the answer (``completed=False``, also after a non-blocking ``NeedsInput``)
+    is."""
+    from types import SimpleNamespace
+
+    from orange_core.points import PointStatus
+    from orange_core.points.model import DraftInfo
+    from orange_server.routes.questions import _needs_new_draft
+
+    point = SimpleNamespace(status=PointStatus.DRAFT, draft=DraftInfo(job_id="J0001", completed=True))
+    ow = SimpleNamespace(
+        points=SimpleNamespace(exists=lambda pid: pid == "P0001", get=lambda pid: point),
+        questions=SimpleNamespace(open_blocking_for_point=lambda pid: []),
+        jobs=SimpleNamespace(list=lambda kind=None: []),
+    )
+    question = SimpleNamespace(point_id="P0001", job_id="J0001", job_ids=["J0001"], blocking=False)
+    assert _needs_new_draft(ow, question) is None
+    point.draft = DraftInfo(job_id="J0001", completed=False)
+    assert _needs_new_draft(ow, question) == "P0001"
+
+
+async def test_a_refused_non_blocking_assumption_does_not_redraft_the_card(workspace: Any) -> None:
+    """The card draft proposes a ``default_param`` assumption whose paper basis was not given: it becomes
+    a non-blocking question and the draft completes. Answering it starts no new (paid) draft."""
+    from types import SimpleNamespace
+
+    from orange_core.config import VenueTarget
+    from orange_core.events import Actor
+    from orange_core.explore.contracts import DraftParams
+    from orange_core.explore.demo import build_demo_runtime, demo_handler
+    from orange_core.explore.drafting import draft_pipeline
+    from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
+    from orange_core.questions import QuestionStatus
+    from orange_server.routes.questions import _needs_new_draft
+
+    card = {
+        "hypothesis": "[DEMO] Graph surrogates cut crack-growth error by 10%; less refutes it.",
+        "method": "[DEMO] Train a graph surrogate and compare with a Paris-law baseline.",
+        "problem": "[DEMO] crack growth",
+        "datasets": ["public benchmark subset"],
+        "validation_idea": "[DEMO] 3 seeds",
+        "search_queries": ["graph surrogate crack growth"],
+        "assumptions": [
+            {
+                "text": "Report the error as mean +- std over 3 seeds.",
+                "category": "default_param",
+                "basis_kind": "paper",
+                "basis_ref": "doi:10.9999/not-given",
+                "question": "How many seeds should the validation report?",
+                "options": ["3 seeds", "5 seeds"],
+            }
+        ],
+    }
+    cfg = workspace.config.model_copy(deep=True)
+    cfg.venues.targets = [VenueTarget(id="tier/ccf-c-ai-ml-conf", priority="primary")]
+    workspace.save_config(cfg)
+    rt = build_demo_runtime()
+    rt.set_handler(
+        "explorer",
+        lambda call: card if call.prompt_ref.split("@", 1)[0] == "explorer.complete_card" else demo_handler(call),
+    )
+    s = make_demo_services(workspace, runtime=rt)
+    s.direction.set_text("Fatigue crack growth surrogates", expected_revision=0, actor=Actor.user())
+    point = s.points.add_user_point("Graph surrogates for crack growth", papers=["doi:10.1000/demo-paper"], draft=True)
+    job = s.jobs.create("draft", {"point_ids": [point.id]}, actor=Actor.user())
+    result = await draft_pipeline(
+        AutoAnswerJobContext(s, job.id), s, DraftParams(job_id=job.id, point_ids=[point.id])
+    )
+    assert result.outcomes[point.id] == "drafted" and s.points.get(point.id).draft.completed
+    [question] = s.questions.list(QuestionStatus.OPEN, point_id=point.id)
+    assert not question.blocking and question.stage == "draft.complete_card"
+    answered = s.questions.answer(question.id, "5 seeds", actor=Actor.user())
+    ow = SimpleNamespace(points=s.points, questions=s.questions, jobs=s.jobs)
+    assert _needs_new_draft(ow, answered) is None

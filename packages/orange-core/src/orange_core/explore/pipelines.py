@@ -1507,15 +1507,25 @@ def _record_card_assumptions(
     """Each proposed assumption goes through :meth:`QuestionService.assume_or_ask` (idempotent per
     index). A basis that fails :func:`_basis_checked` is dropped first, so the assumption becomes its
     question (blocking or not by the code rule, plan §5.6; asked with ``stage``: the card draft's
-    questions use ``draft.complete_card``). Returns the recorded assumption ids, the questions asked and
-    whether any of them blocks."""
+    questions use ``draft.complete_card``). An assumption another job already recorded for the point
+    (same text and category — a redraft after an answer proposes it again) is skipped, so it is not
+    listed twice. Returns the recorded assumption ids, the questions asked and whether any of them
+    blocks."""
     from orange_core.questions import Question
 
+    def same(text: str, category: Any) -> tuple[str, str]:
+        return " ".join(text.split()).casefold(), str(getattr(category, "value", category))
+
+    known = {
+        same(x.text, x.category) for x in s.questions.list_assumptions(point_id=pid) if x.job_id != job_id
+    }
     recorded: list[str] = []
     asked: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     for i, raw in enumerate(assumptions):
         a = SourcedAssumption.model_validate(raw)
+        if same(a.text, a.category) in known:
+            continue
         ok, reason = _basis_checked(s, a.basis_kind, a.basis_ref, papers=papers)
         basis = {"kind": a.basis_kind, "ref": a.basis_ref, "quote": a.quote} if ok else None
         if not ok:

@@ -191,6 +191,27 @@ async def test_draft_refused_assumption_is_asked_as_a_draft_question(workspace: 
     assert s.questions.list_assumptions(point_id=pid) == []
 
 
+async def test_redraft_after_the_answer_does_not_record_the_assumption_again(workspace: Workspace) -> None:
+    """An accepted assumption next to a refused blocking one: the draft waits; the draft job the answer
+    starts proposes the accepted one again, which is not recorded twice."""
+    from orange_core.explore.contracts import DraftParams
+    from orange_core.explore.drafting import draft_pipeline
+    from orange_core.questions import QuestionStatus
+
+    card = _card(_assumption(), _assumption(text="Use CIFAR-10.", category="dataset", question="Which dataset?"))
+    s = _services(workspace, card)
+    pid, first = await _draft(s)
+    assert first.outcomes == {pid: "needs_input"}
+    assert len(s.questions.list_assumptions(point_id=pid)) == 1
+    [question] = s.questions.list(QuestionStatus.OPEN, point_id=pid)
+    s.questions.answer(question.id, "A public benchmark", actor=Actor.user())
+
+    job = s.jobs.create("draft", {"point_ids": [pid]}, actor=Actor.user())
+    await draft_pipeline(AutoAnswerJobContext(s, job.id), s, DraftParams(job_id=job.id, point_ids=[pid]))
+    texts = [a.text for a in s.questions.list_assumptions(point_id=pid)]
+    assert texts == ["Report the error as mean ± std over 3 seeds."]
+
+
 def test_paper_bases_include_the_resolved_works() -> None:
     from orange_core.explore.pipelines import paper_bases
 
