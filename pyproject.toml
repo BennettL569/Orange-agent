@@ -8,7 +8,7 @@ members = ["packages/*"]
 [tool.uv]
 # Supply-chain rule (plan §5.16): a release must be >= 7 days old before it may enter the lock file.
 # Bump this date at most once a month together with the paired pydantic-ai-slim / harness pins.
-exclude-newer = "2026-11-20T00:00:00Z"
+exclude-newer = "2026-12-03T00:00:00Z"
 
 [tool.uv.sources]
 orange-core = { workspace = true }

@@ -227,7 +227,7 @@ class AgentRuntime(Protocol):
     async def run(self, call: AgentCall[T]) -> AgentResult[T]: ...
 
     def describe(self) -> dict[str, Any]:
-        """Name/version info recorded in provenance (e.g. {"runtime": "pydantic-ai", "version": "2.71.0"})."""
+        """Name/version info recorded in provenance (e.g. {"runtime": "pydantic-ai", "version": "2.78.0"})."""
         ...
 
 

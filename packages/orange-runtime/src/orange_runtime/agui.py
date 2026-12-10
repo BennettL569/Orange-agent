@@ -125,10 +125,10 @@ def _framework_code(error: BaseException) -> str | None:
         return AgentCancelled.code
     if isinstance(error, UsageLimitExceeded):
         return UsageLimitReached.code
+    if isinstance(error, ModelAPIError | FallbackExceptionGroup):  # first: empty responses are both (2.75+)
+        return ModelUnavailable.code
     if isinstance(error, UnexpectedModelBehavior):
         return OutputValidationFailed.code
-    if isinstance(error, ModelAPIError | FallbackExceptionGroup):
-        return ModelUnavailable.code
     return None
 
 

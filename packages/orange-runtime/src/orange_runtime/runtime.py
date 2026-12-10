@@ -25,9 +25,14 @@ Error mapping (pydantic-ai -> Orange):
 ``RunTimedOut``                                 :class:`AgentTimeout`
 ``RunCancelled`` (``cancel()``, ``ctx.cancel``)   :class:`AgentCancelled`
 ``UsageLimitExceeded``                          :class:`~orange_runtime.errors.UsageLimitReached`
+``FallbackExceptionGroup`` / ``ModelAPIError``    :class:`ModelUnavailable` (``details.transient``)
+(incl. empty / unreadable responses, which are
+also ``UnexpectedModelBehavior`` since 2.75)
+``ModelFeatureUnsupportedError`` (2.78, also a   :class:`ModelUnavailable` (non-transient)
+``ModelAPIError``): the model cannot serve the
+request and ``FallbackModel`` tries the next one
 ``UnexpectedModelBehavior`` (output retries,     :class:`OutputValidationFailed`
 tool retries exhausted, content filter...)
-``FallbackExceptionGroup`` / ``ModelAPIError``    :class:`ModelUnavailable` (``details.transient``)
 ``UserError`` from a model (setup / request)     :class:`ModelUnavailable`
 any other ``UserError`` (the call itself is      :class:`RuntimeFailure` (``details.reason``)
 wrong: resume misuse, conflicting names...)
@@ -481,20 +486,23 @@ class PydanticAIRuntime:
         if isinstance(exc, UsageLimitExceeded):
             details["max_requests"] = call.max_requests
             return UsageLimitReached(redact(str(exc))[:300], details=details)
+        if isinstance(exc, FallbackExceptionGroup):
+            details["errors"] = [api_error_summary(e) for e in exc.exceptions]
+            details["transient"] = all(is_transient_api_error(e) for e in exc.exceptions)
+            return ModelUnavailable(f"all models failed for role {call.role!r}", details=details)
+        # Before UnexpectedModelBehavior: since pydantic-ai 2.75 an empty / unreadable provider response is a
+        # ModelEmptyResponseError / ModelInvalidResponseError, which subclasses *both*. It is a provider
+        # failure (FallbackModel falls back on it), so it maps the same with or without fallback models.
+        if isinstance(exc, ModelAPIError):
+            details["errors"] = [api_error_summary(exc)]
+            details["transient"] = is_transient_api_error(exc)
+            return ModelUnavailable(f"model request failed for role {call.role!r}", details=details)
         if isinstance(exc, UnexpectedModelBehavior):
             details["reason"] = type(exc).__name__
             return OutputValidationFailed(
                 f"model output for role {call.role!r} was not usable: {redact(exc.message)[:300]}",
                 details=details,
             )
-        if isinstance(exc, FallbackExceptionGroup):
-            details["errors"] = [api_error_summary(e) for e in exc.exceptions]
-            details["transient"] = all(is_transient_api_error(e) for e in exc.exceptions)
-            return ModelUnavailable(f"all models failed for role {call.role!r}", details=details)
-        if isinstance(exc, ModelAPIError):
-            details["errors"] = [api_error_summary(exc)]
-            details["transient"] = is_transient_api_error(exc)
-            return ModelUnavailable(f"model request failed for role {call.role!r}", details=details)
         if isinstance(exc, UserError):
             if _is_model_error(exc):
                 return ModelUnavailable(f"model setup failed: {redact(str(exc))[:300]}", details=details)

@@ -21,7 +21,14 @@ from orange_runtime.chat import build_chat_agent, load_skill_catalog
 from orange_runtime.conversations import SqliteConversationStore
 from orange_runtime.errors import InvalidAnswer
 from orange_runtime.testing import CallTools, FakeResolver, Turn, call_tool, function_model, text
-from pydantic_ai import ModelHTTPError, UsageLimitExceeded, UserError
+from pydantic_ai import (
+    ModelEmptyResponseError,
+    ModelFeatureUnsupportedError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+    UserError,
+)
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai_harness.ask_user import DECLINED, AskUserRequest
@@ -261,6 +268,11 @@ PROTOCOL_ZH = "无法处理这次对话请求。请重新加载对话后再试�
 def test_public_error_mapping() -> None:
     assert public_error(UsageLimitExceeded("too many"))[0] == "runtime.usage_limit"
     assert public_error(ModelHTTPError(status_code=500, model_name="m"))[0] == "runtime.model_unavailable"
+    # Empty responses are also UnexpectedModelBehavior; unsupported features are also UserError.
+    assert public_error(ModelEmptyResponseError("m", "no choices"))[0] == "runtime.model_unavailable"
+    assert public_error(UnexpectedModelBehavior("bad output"))[0] == "runtime.output_invalid"
+    unsupported = ModelFeatureUnsupportedError("m", "tool_output", "Tool output is unavailable")
+    assert public_error(unsupported)[0] == "runtime.model_unavailable"
     # UserError text (paths, ids, English framework prose) never reaches the client: catalog message only.
     leaky = UserError("Skill library '/Users/alice/secret-project/.orange/skills' token=abcdef1234567890")
     assert public_error(leaky) == ("agui.protocol_error", PROTOCOL_EN)

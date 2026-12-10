@@ -258,7 +258,12 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
 Domain code calls LLMs only through `AgentRuntime.run(AgentCall) -> AgentResult` (read the
 module; it is the source of truth). Key rules:
 * `AgentCall.output_type` is a Pydantic model; the runtime must return a validated instance or
-  raise `OutputValidationFailed` after retries.
+  raise `OutputValidationFailed` after retries. A provider failure raises `ModelUnavailable` once the
+  call's fallback models are used up (a model whose profile cannot serve the request, e.g. without tool
+  output, is skipped before anything is sent). Job steps retry it only when `details["transient"]` is
+  true: empty responses, connection errors, timeouts, rate limits and 5xx are; rejected requests, invalid
+  provider responses and exhausted credits (even as HTTP 429) are not; behind fallbacks every model's
+  failure must be transient.
 * If `allow_needs_input=True` the model may instead return `NeedsInput` (a typed question);
   background jobs turn it into an inbox question. Never use AskUser in background jobs: it cannot
   work inside a DBOS workflow, because a tool call cannot wait for an external event there. The

@@ -23,6 +23,7 @@ from orange_core.components import (
     UnsupportedPlatform,
     UvMissing,
 )
+from orange_core.components.definitions import EXCLUDE_NEWER
 from orange_core.components.env import OFFLINE_ENV, PRIVACY_ENV
 from orange_core.components.locks import fingerprint, lock_path
 from orange_core.components.model import InstallState
@@ -145,7 +146,7 @@ def test_install_environment_has_mirrors_and_privacy_switches_but_no_secrets(
         assert env["UV_DEFAULT_INDEX"] == "https://mirrors.example.cn/pypi/simple"
         assert env["HF_ENDPOINT"] == "https://hf-mirror.example.cn"
         assert env["HTTPS_PROXY"] == "http://proxy.example:3128"
-        assert env["UV_EXCLUDE_NEWER"] == "2026-11-20T00:00:00Z"
+        assert env["UV_EXCLUDE_NEWER"] == EXCLUDE_NEWER
         for key, value in PRIVACY_ENV.items():
             assert env[key] == value
         assert not [k for k in env if k.startswith("ORANGE_")], env

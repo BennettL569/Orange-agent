@@ -703,7 +703,9 @@ tag; a human should confirm or delete it. Vendored/ported material (`third_party
 `uv.lock`, are never shipped with Orange, and are installed by the user into separate environments that
 Orange talks to only through a pipe or HTTP (no import, vendoring or linking). Their review is
 `docs/dev/COMPONENTS.md` §7 (2026-12-04: 156 pinned packages, no GPL / AGPL / LGPL; MPL-2.0 for
-certifi, tqdm and orjson; NVIDIA's proprietary CUDA wheels that torch pulls in on Linux x86_64). MinerU
+certifi, tqdm and orjson; NVIDIA's proprietary CUDA wheels that torch pulls in on Linux x86_64; updated
+2026-12-10 for the locks regenerated with the 2026-12-03 cutoff: 159 distinct pins, every changed or
+added pin permissive and uploaded before the cutoff, one new package, `kernels` 0.19.1, Apache-2.0). MinerU
 4.2.3 itself is `LicenseRef-MinerU-Open-Source-License` (Apache-2.0 plus additional terms; MinerU
 releases before 2.x were AGPL-3.0), so `orange component install mineru` requires an explicit
 acceptance, which `component.json` records. `uv run python scripts/lock_components.py --check` (offline)
@@ -726,7 +728,7 @@ Run the check with the other checks when a component changes.
   `pnpm install --frozen-lockfile`. Exact versions in every `package.json`. pnpm runs dependency build
   scripts only for packages in `allowBuilds`.
 * **7-day delay.** `[tool.uv] exclude-newer` in the root `pyproject.toml` (currently
-  `2026-11-20T00:00:00Z`) stops uv from considering any release uploaded after that instant. It must
+  `2026-12-03T00:00:00Z`) stops uv from considering any release uploaded after that instant. It must
   always be at least 7 days in the past. CI toolchain pins (uv, Node, actions) follow the same rule:
   each pinned release predates the `exclude-newer` cutoff. Dependabot's cooldown is 7 days.
   npm: `minimumReleaseAge: 10080` (minutes, 7 days) in `web/pnpm-workspace.yaml` (since 2026-12-04).

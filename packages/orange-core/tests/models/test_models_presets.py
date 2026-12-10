@@ -26,7 +26,7 @@ REQUIRED = (
     "openai", "anthropic", "google", "deepseek", "moonshot", "dashscope", "zai", "minimax",
     "volcengine", "siliconflow", "openrouter", "ollama", "vllm", "lmstudio",
 )  # fmt: skip
-#: pydantic-ai provider modules the runtime may be told to prefer (installed pydantic-ai-slim 2.71).
+#: pydantic-ai provider modules the runtime may be told to prefer (present in pydantic-ai-slim 2.71 and 2.78).
 NATIVE_KEYS = {
     "openai",
     "anthropic",

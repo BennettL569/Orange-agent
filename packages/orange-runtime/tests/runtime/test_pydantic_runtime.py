@@ -27,7 +27,7 @@ from orange_core.runtime_api import (
     ToolSpec,
     Usage,
 )
-from orange_runtime.errors import UsageLimitReached
+from orange_runtime.errors import UsageLimitReached, is_transient_api_error
 from orange_runtime.runtime import (
     NEEDS_INPUT_TOOL,
     OUTPUT_TOOL,
@@ -38,9 +38,21 @@ from orange_runtime.runtime import (
 )
 from orange_runtime.testing import FakeResolver, Turn, ask, call_tool, final, function_model_runtime
 from pydantic import BaseModel, ConfigDict
-from pydantic_ai import ModelHTTPError, UserError
+from pydantic_ai import (
+    ModelConnectionError,
+    ModelContextWindowExceededError,
+    ModelEmptyResponseError,
+    ModelHTTPError,
+    ModelInvalidResponseError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    ModelRequestRejectedError,
+    ModelSchemaTooComplexError,
+    UserError,
+)
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 
@@ -388,6 +400,69 @@ async def test_provider_errors_are_model_unavailable(status: int, transient: boo
         await function_model_runtime(script).run(make_call())
     assert info.value.details["transient"] is transient
     assert info.value.details["errors"][0]["status_code"] == status
+
+
+NON_HTTP_ERRORS = [
+    (ModelEmptyResponseError, True),
+    (ModelInvalidResponseError, False),
+    (ModelRequestRejectedError, False),
+    (ModelContextWindowExceededError, False),
+    (ModelSchemaTooComplexError, False),
+    (ModelQuotaExceededError, False),
+    (ModelConnectionError, True),
+]
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["single", "with_fallback"])
+@pytest.mark.parametrize(
+    ("error", "transient"), NON_HTTP_ERRORS, ids=[e.__name__ for e, _ in NON_HTTP_ERRORS]
+)
+async def test_non_http_provider_errors_are_model_unavailable(
+    error: type[Exception], transient: bool, fallback: bool
+) -> None:
+    def script(turn: Turn):
+        raise error(turn.model, "provider said no")
+
+    backup = [ModelRef(provider="test", model="backup")] if fallback else []
+    with pytest.raises(ModelUnavailable) as info:
+        await function_model_runtime(script).run(make_call(fallback_models=backup))
+    assert info.value.details["transient"] is transient
+    assert [e["type"] for e in info.value.details["errors"]] == [error.__name__] * (1 + len(backup))
+
+
+def test_http_429_is_transient_unless_quota_is_exhausted() -> None:
+    assert not is_transient_api_error(
+        ModelHTTPError.for_category(ModelQuotaExceededError, status_code=429, model_name="m")
+    )
+    assert is_transient_api_error(ModelHTTPError(status_code=429, model_name="m"))
+    assert is_transient_api_error(
+        ModelHTTPError.for_category(ModelRateLimitError, status_code=429, model_name="m")
+    )
+
+
+def only_backup_supports_tools(ref: ModelRef, provider: ResolvedProvider) -> FunctionModel:
+    def respond(messages: list[Any], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(OUTPUT_TOOL, {"label": ref.model, "score": 1})])
+
+    return FunctionModel(
+        respond, model_name=ref.model, profile=ModelProfile(supports_tools=ref.model == "backup")
+    )
+
+
+async def test_model_without_tool_output_is_permanently_unavailable() -> None:
+    runtime = PydanticAIRuntime(FakeResolver(), model_factory=only_backup_supports_tools)
+    with pytest.raises(ModelUnavailable) as info:
+        await runtime.run(make_call())
+    assert info.value.details["transient"] is False
+    assert info.value.details["errors"][0]["type"] == "ModelFeatureUnsupportedError"
+
+
+async def test_model_without_tool_output_falls_back_to_capable_model() -> None:
+    backup = ModelRef(provider="test", model="backup")
+    runtime = PydanticAIRuntime(FakeResolver(), model_factory=only_backup_supports_tools)
+    result = await runtime.run(make_call(fallback_models=[backup]))
+    assert result.model == backup
+    assert result.output == Verdict(label="backup", score=1)
 
 
 # --- model resolution and fallbacks ------------------------------------------------------------------

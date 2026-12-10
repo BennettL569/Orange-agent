@@ -1,11 +1,20 @@
-# pydantic-ai-harness 0.76.0: API notes for Orange
+# Harness API notes (written for 0.76.0 / slim 2.76.0, Orange now pins slim 2.78.0 / harness 0.78.0)
 
-Runtime this was checked against: `pydantic-ai-slim==2.76.0`, `pydantic-ai-harness==0.76.0`, `dbos==3.7.0`, Python 3.12.
+Runtime used by the original probes on 2026-11-27: `pydantic-ai-slim==2.76.0`, `pydantic-ai-harness==0.76.0`, `dbos==3.7.0`, Python 3.12.
 Each claim below comes from the installed source or READMEs, and most were confirmed by running a probe script
 with `FunctionModel`/`TestModel` (there were no API keys). Probe scripts: `scratchpad/recon/harness/p01..p18_*.py`
 (see the index at the end). Anything not run is marked **UNVERIFIED**.
 
 ---
+
+## Changes up to 0.78.0 (checked against the installed source on 2026-12-10)
+
+- (0.77+) `pydantic_ai_harness.conversation_store` ships `SqliteConversationStore`, `PostgresConversationStore`
+  and `MongoConversationStore`. Orange continues to use its own SQLite store for chat history.
+- (0.78+) `CurrentTime` is deprecated. Its new name and module are
+  `pydantic_ai_harness.announce_current_time.AnnounceCurrentTime`.
+- (0.77+) Skills skip missing directories by default. Section 3 describes how to inspect skipped skills and
+  advice without running an agent.
 
 ## 0. Package-level facts and cross-cutting gotchas
 
@@ -15,7 +24,7 @@ with `FunctionModel`/`TestModel` (there were no API keys). Probe scripts: `scrat
   Memory, SlidingWindowCompaction, TieredCompaction, SummarizingCompaction, ClearToolResults, ...` all work.
   Helper types (requests, events, stores) come only from the submodules, e.g. `pydantic_ai_harness.ask_user`.
 - **Version.** The package has no `__version__`. Use `from pydantic_ai_harness._version import harness_version`.
-  `harness_version()` returns `'0.76.0'` (read from dist metadata, `'unknown'` if missing). It is private API.
+  The original probe returned `'0.76.0'` from `harness_version()` (read from dist metadata, `'unknown'` if missing). It is private API.
 - **Renamed modules (verified, p15).** These still import but emit `HarnessDeprecationWarning`:
   `pydantic_ai_harness.subagents` (now `sub_agents`), `pydantic_ai_harness.spend` (now `spend_limits`), and
   `pydantic_ai_harness.experimental.{planning,step_persistence,subagents,compaction,context,docs,dynamic_workflow,media,overflow,authoring}`.
@@ -24,8 +33,8 @@ with `FunctionModel`/`TestModel` (there were no API keys). Probe scripts: `scrat
   Protocol server). It calls `warn_experimental` and needs the `acp` package, which isn't installed. The only other
   experimental item is "Background compaction" inside `compaction` (`background_start`). Nothing Orange plans to use is
   experimental. The whole harness is 0.x, though: minor releases may break APIs, announced with deprecation warnings.
-- **Banner on stdout.** The first `Agent` run prints an ASCII "observability: off" banner to stdout. Set
-  `PYDANTIC_AI_NO_BANNER=1`, which the CLI and tests must do so the banner doesn't corrupt output.
+- **First-run banner.** The first `Agent` run can print an ASCII "observability: off" banner to stderr.
+  Orange sets `PYDANTIC_AI_NO_BANNER=1` to suppress it.
 - **FunctionModel needs `stream_function` once events are observed (verified, p03).** If any capability uses
   `@on_event(...)`, or an `event_stream_handler` is set, `agent.run()` streams its model requests, and a `FunctionModel`
   built without `stream_function` fails with
@@ -198,11 +207,12 @@ SubAgent(agent, name=None, description=None, models=None, usage_limits=None, tim
 from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness import Skills
 Skills(directories: str | Path | Sequence[str | Path], *, include=None, exclude=None,
-       missing_directories: 'error'|'skip' = 'error', duplicate_names: 'error'|'keep_first' = 'error',
+       missing_directories: 'error'|'skip' = 'skip', duplicate_names: 'error'|'keep_first' = 'error',
        unknown_names: 'error'|'skip' = 'error', workspace: WorkspaceBackend | None = None,
        scanner: ArtifactScanner | None = None, read_files: bool = False)
 ```
 
+- (0.77+) `missing_directories` defaults to `'skip'`. Orange passes this explicitly.
 - Each **immediate child directory** of a library that contains `SKILL.md` is one skill. Libraries are read at the start
   of **every run** from the run's workspace, or from `workspace=` (an app-shipped backend, so the agent needs no workspace).
   A run with neither fails at start.
@@ -224,10 +234,15 @@ Skills(directories: str | Path | Sequence[str | Path], *, include=None, exclude=
   because the model's file tools don't work there. Skills don't run scripts.
 - Host-side use (for a CLI `/skill`): `catalog = await skills.load(backend)`, then `catalog.skills` (`SkillDefinition`
   with `name`, `description`, `body`, `directory`, `model_invocable`, `user_invocable`) and `catalog.skipped`
-  (`SkippedSkill.reason` in `invalid|duplicate_name|not_a_directory|skill_package|flagged`).
+  (`SkippedSkill.reason` in `invalid|duplicate_name|not_a_directory|skill_package|flagged|unreadable`).
+  (0.77+) `SkipReason` includes `'unreadable'` for permission errors, and `SkillCatalog.advice` reports issues
+  with loaded skills, such as overlong descriptions or unsupported frontmatter.
   `skill.render('args')` replaces `$ARGUMENTS` (verified).
-- A skill whose `SKILL.md` has workspace authority below `'operator'` is moved out of the catalog and offered through
-  `list_skills` and `load_skill` tools instead (README; **UNVERIFIED**).
+- (0.75+) Skills below `'operator'` workspace authority are exposed through `list_skills` and `load_skill`.
+  Orange's `LocalWorkspaceBackend` gives its skills operator authority, so the catalog flow above applies.
+- (by 0.78; 0.71 had a private `_normalize_name`) The loader's name normalizer is the public
+  `normalize_skill_name`. The `_loader.parse_skill(text, skill_file)` signature used in Orange's parity tests
+  is unchanged.
 
 ```python
 skills = Skills(['project', 'personal', 'missing'], workspace=LocalWorkspaceBackend(ROOT),

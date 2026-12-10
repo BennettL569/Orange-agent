@@ -7,8 +7,8 @@ readme = "README.md"
 dependencies = [
     "orange-core",
     "orange-capabilities",
-    "pydantic-ai-slim[openai,anthropic,google,ag-ui,dbos]==2.71.0",
-    "pydantic-ai-harness==0.71.0",
+    "pydantic-ai-slim[openai,anthropic,google,ag-ui,dbos]==2.78.0",
+    "pydantic-ai-harness==0.78.0",
 ]
 
 [project.scripts]

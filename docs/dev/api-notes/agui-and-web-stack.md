@@ -1,6 +1,6 @@
-# AG-UI integration (pydantic-ai 2.76.0) and web stack versions
+# AG-UI and web stack notes (written for 2.76.0, Orange now pins slim 2.78.0 / harness 0.78.0)
 
-Developer notes for Orange. Everything below was **verified by running probes** on 2026-11-27
+Developer notes for Orange. The original 2.76.0 notes were **verified by running probes** on 2026-11-27
 unless marked **UNVERIFIED**. Probe scripts are in the session scratchpad under `recon/agui-web/`
 (p1 to p6 for Python, `node/p5_client.mjs` for the real `@ag-ui/client` round trip). They are not part of the repo.
 
@@ -8,6 +8,17 @@ Runtime used: Python 3.12, `pydantic-ai-slim==2.76.0` with the `[ag-ui]` extra (
 `pydantic-ai-harness==0.76.0`, `fastapi==0.165.0`, `starlette==1.10.0`, Node v24.14.1, npm 11.11.0.
 
 ---
+
+## Changes up to 2.78.0 (checked against the installed source on 2026-12-10)
+
+- (2.76+) A tool can set `ui_visibility` to `'public'`, `'redacted'` or `'private'`, overriding the
+  adapter's `default_ui_visibility`. The base adapter passes the default to Orange's event stream.
+- (2.78+) A rejected streamed response emits a `CUSTOM` event named `pydantic_ai_model_response_rejected`.
+  The retry starts a new assistant message. A `RUN_ERROR` from an `on_error` override, `on_complete`
+  or `on_cancel` is terminal. Orange's explicit `self._error = True` is redundant but harmless.
+- (2.78+) Conflicting answers for the same `interruptId` in one resume produce `RUN_ERROR`.
+  Identical duplicates are accepted. `AGUIAdapter.load_messages` restores inline user images as `BinaryImage`.
+- (0.77+) The harness includes persistent conversation stores alongside the in-memory store in slim (section 7).
 
 ## 0. Things you will probably get wrong (read first)
 
@@ -23,7 +34,7 @@ Runtime used: Python 3.12, `pydantic-ai-slim==2.76.0` with the `[ag-ui]` extra (
 | `@ag-ui/client` README: `agent.runAgent({ messages: [...] })` | Type error in 1.0.5 (`'messages' does not exist in type 'RunHttpAgentConfig'`). Use `agent.addMessage(...)` or `setMessages(...)`, then call `runAgent()`. |
 | Latest TypeScript works with everything | TS **7.0.2** (the native port) is `latest` on npm. `openapi-typescript@7.13.0` has peer `typescript ^5.x`, which makes npm fail with ERESOLVE. `typescript-eslint@8.74.0` requires `<6.1.0`. **Pin `typescript@5.9.3`.** |
 | `react-router-dom` follows react-router | `react-router` is **8.5.3**, while `react-router-dom` stops at 7.18.7 (no v8 exists). Import everything from `react-router`. |
-| A startup banner is harmless | pydantic-ai prints an ASCII banner to stdout when the first agent runs. Set `PYDANTIC_AI_NO_BANNER=1` in the server, tests, and CLI, or it pollutes CLI output. |
+| A startup banner is harmless | pydantic-ai can print its first-run ASCII banner to stderr. Orange suppresses it with `PYDANTIC_AI_NO_BANNER=1`. |
 
 ---
 
@@ -176,7 +187,7 @@ data: {"type":"RUN_FINISHED","threadId":"thread-1","runId":"run-1","outcome":{"t
 | `TOOL_CALL_START/ARGS/END` | every tool call, including deferred calls, AskUser, and frontend tools. ARGS can arrive as several deltas. | yes |
 | `TOOL_CALL_RESULT` | the result of a server-executed tool. `content` is a string (JSON for structured values). Not emitted for results the client supplied itself. | yes |
 | `STATE_SNAPSHOT` / `STATE_DELTA` | **only** when a tool returns them in `ToolReturn(metadata=...)` (section 5). Nothing is emitted automatically. | SNAPSHOT yes |
-| `CUSTOM` | `ctx.emit(MyCustomEvent(...))`, `pydantic_ai_conversation_saved` (store), or your own forwarding | yes |
+| `CUSTOM` | `ctx.emit(MyCustomEvent(...))`, `pydantic_ai_conversation_saved` (store), your own forwarding, or (2.78+) `pydantic_ai_model_response_rejected` | 2.76 cases probed, 2.78 source checked |
 | `REASONING_ENCRYPTED_VALUE` | after non-success tool results such as denied or failed, carrying `{"pydantic_ai":{"outcome":"denied"}}`. Also used for thinking signatures. | yes |
 | `REASONING_START/MESSAGE_*/END` | model thinking parts | UNVERIFIED (TestModel has no thinking) |
 | `ACTIVITY_SNAPSHOT` | tool-availability deltas, compaction, enqueued messages, MCP Apps | UNVERIFIED |
@@ -342,7 +353,8 @@ exactly as in 6.1 A, by appending a `tool` message.
   HTTP 404 `{"detail":"Conversation not found."}` (verified, p7_scope.py). A `threadId` the store has never seen creates a new conversation.
 - Usage accumulates across the stored conversation, so the default `request_limit=50` applies to the **whole chat**.
   Pass `usage_limits=UsageLimits(request_limit=None)` or set a deliberate limit.
-- **Only `InMemoryConversationStore` ships.** For SQLite you must subclass `ConversationStore` and implement
+- Slim ships `InMemoryConversationStore`. (0.77+) The harness also ships SQLite, Postgres and MongoDB backends.
+  Orange's SQLite store subclasses `ConversationStore` and implements
   `read_record(conversation_id)`, `read_records(*, scope, limit)`, `write_record(record, *, new_entries, expected_revision)`
   (raise `ConversationConflict` when the revision doesn't match), `delete_record(conversation_id, *, expected_revision)`, and `read_entry(entry_id)`.
   Optionally implement `write_details(...)` for `store.update(title=..., metadata=...)`, and override `read_history` for one-query loads.
@@ -374,13 +386,14 @@ By default a tool that raises `RuntimeError('secret db password=hunter2')` produ
 class SafeStream(AGUIEventStream):
     async def on_error(self, error: Exception) -> AsyncIterator[BaseEvent]:
         logging.getLogger('orange').exception('run failed', exc_info=error)
-        self._error = True  # suppresses the trailing RUN_FINISHED, as the base on_error does
+        self._error = True  # needed by this override on 2.76; RUN_ERROR is terminal in 2.78+
         msg = str(error) if isinstance(error, UserError) else f'Internal error ({type(error).__name__})'
         yield RunErrorEvent(message=msg, code='internal_error')
 # -> {'type': 'RUN_ERROR', 'message': 'Internal error (RuntimeError)', 'code': 'internal_error'}
 ```
 Wire it in through `build_event_stream()` as shown in 6.3. One combined `OrangeAGUIAdapter` should do both jobs.
-Keep `UserError` text visible: the adapter uses it for protocol errors such as a bad resume payload or a missing conversation.
+Orange localizes protocol errors such as a bad resume payload. (2.78+) Its handler checks `ModelAPIError`
+before `UserError` so an unsupported model feature gets `runtime.model_unavailable`.
 
 ---
 

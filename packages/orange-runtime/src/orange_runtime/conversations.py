@@ -1,10 +1,12 @@
 """SQLite :class:`pydantic_ai.conversation_store.ConversationStore` for foreground chat sessions.
 
-pydantic-ai 2.71 ships the ``ConversationStore`` interface but only an in-memory backend, so Orange
+pydantic-ai-slim ships the ``ConversationStore`` interface but only an in-memory backend, so Orange
 implements the five storage primitives (``read_record``, ``read_records``, ``write_record``,
 ``delete_record``, ``read_entry``) plus ``write_details`` (titles / metadata) and a one-query
 ``read_history``. The store holds the server-side history of the AG-UI chat (plan §5.1:
 ``<workspace>/.orange-cache/sessions/``, rebuildable cache, not part of the event log).
+pydantic-ai-harness 0.77+ ships its own ``pydantic_ai_harness.conversation_store.SqliteConversationStore``
+plus Postgres and MongoDB stores. Orange still uses the store below (see docs/dev/M0-UPGRADE-DRILL.md).
 
 Layout (one SQLite file, WAL mode)::
 

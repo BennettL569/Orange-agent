@@ -289,8 +289,14 @@ shipped with Orange. uv downloads them from PyPI (or the user's mirror) into the
 environment on the user's machine, and Orange talks to them only through a subprocess pipe (JSON lines)
 or HTTP to a container: nothing is imported, vendored or linked. `scripts/check_licenses.py` therefore
 does not cover them; this section is their review, done on 2026-12-04 from PyPI's JSON metadata of
-every locked version (156 distinct pins across the three locks) and, where the metadata was missing,
-the licence files inside the wheels.
+every locked version (156 distinct pins across the three locks then) and, where the metadata was
+missing, the licence files inside the wheels. Updated 2026-12-10, when the locks were regenerated with the
+2026-12-03 cutoff (monthly upgrade): now 159 distinct pins. Every changed or added pin (26 changed and 1
+added in `mineru.txt`, 12 changed in each Qwen3 lock) was checked on PyPI for its licence (MIT, BSD,
+Apache-2.0, or MPL-2.0 for certifi, as before) and its upload date (before the cutoff). The added pin is
+the only new package, `kernels==0.19.1` (Apache-2.0), which `transformers==5.25.1` pulls in on macOS arm64
+only. Because the fingerprint includes each lock's sha256 (§1), installations made before the
+regeneration show as `outdated` until `orange component install <id>` re-syncs them; they keep working.
 
 * **MinerU 4.2.3**: `LicenseRef-MinerU-Open-Source-License` (Apache-2.0 plus additional terms; releases
   before 2.x were AGPL-3.0). Because of the additional terms the user must accept it explicitly
@@ -298,7 +304,7 @@ the licence files inside the wheels.
   `component.json` (`license_accepted: {license, at}`). Orange never imports MinerU.
 * **Qwen3-Embedding-0.6B, Qwen3-Reranker-0.6B, GROBID**: Apache-2.0.
 * **TeX Live image**: TeX Live's own free-software licences (`https://tug.org/texlive/copying.html`).
-* **Locked Python packages** (`mineru.txt` 130 pins, `qwen3-embedding.txt` / `qwen3-reranker.txt` 75 each):
+* **Locked Python packages** (`mineru.txt` 131 pins, `qwen3-embedding.txt` / `qwen3-reranker.txt` 75 each):
   * permissive, almost all: MIT (about 70), BSD-2/3-Clause (about 40), Apache-2.0 (about 30), PSF-2.0,
     ISC, MIT-0, MIT-CMU, Zlib, CNRI-Python, 0BSD, CC0-1.0 parts;
   * MPL-2.0 (file-level copyleft, fine unmodified): `certifi`, `tqdm` (MPL-2.0 AND MIT), `orjson`
