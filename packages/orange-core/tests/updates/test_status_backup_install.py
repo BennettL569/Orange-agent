@@ -200,6 +200,55 @@ def test_backup_of_home_and_workspaces(orange_home, tmp_path):
     assert again.name.endswith("-2")  # the same second: a new folder, never overwritten
 
 
+def test_workspace_backups_leave_the_datasets_out(orange_home, tmp_path):
+    """Update and migration backups do not copy registered datasets, interrupted imports, reproduction
+    packages or writing packs (often many GB, once per update); the data manifest stays as the record.
+    A plain ``orange export`` still contains the datasets (only interrupted imports are left out)."""
+    import zipfile
+
+    from orange_core.archive import BACKUP_EXCLUDED_PATTERNS, MANIFEST_NAME as EXPORT_MANIFEST, export_workspace
+    from orange_core.migrations import backup_workspace
+
+    ws = init_workspace(tmp_path / "ws", name="Thesis", git=False)
+    ws.close()
+    root = tmp_path / "ws"
+    files = {
+        "data/raw/big/x.bin": b"0" * 1024,
+        "data/processed/clean.csv": b"a,b\n",
+        "data/.orange-staging-01ABC/partial.bin": b"1",
+        "data/MANIFEST.sha256": b"",
+        "results/repro/W1-pkg/README.md": b"r",
+        "papers/packs/W1.zip": b"p",
+        "notes.md": b"n",
+    }
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+
+    def members(archive: Path) -> set[str]:
+        with zipfile.ZipFile(archive) as zf:
+            return {n.split("/", 1)[1] for n in zf.namelist() if "/" in n}
+
+    def manifest(archive: Path) -> dict:
+        with zipfile.ZipFile(archive) as zf:
+            return json.loads(zf.read(EXPORT_MANIFEST))
+
+    _, made = make_backup(reason="update", orange_version="0.1.0", target_version="0.3.0", now=NOW)
+    archives = [Path(backup_workspace(root, reason="migration"))]
+    archives += [Path(w.archive) for w in made.workspaces if w.status == "ok"]
+    for archive in archives:
+        names = members(archive)
+        assert {"data/MANIFEST.sha256", "notes.md"} <= names
+        assert not any(n.startswith(("data/raw/", "data/processed/", "data/.orange-staging-")) for n in names)
+        assert not any(n.startswith(("results/repro/", "papers/packs/")) for n in names)
+        assert set(BACKUP_EXCLUDED_PATTERNS) <= set(manifest(archive)["excluded"])
+
+    export = export_workspace(root, tmp_path / "out.orange.zip")
+    names = members(export.path)
+    assert {"data/raw/big/x.bin", "data/processed/clean.csv", "results/repro/W1-pkg/README.md"} <= names
+    assert not any(n.startswith("data/.orange-staging-") for n in names)
+
+
 def test_backup_fails_when_a_workspace_cannot_be_archived(orange_home, tmp_path, monkeypatch):
     from orange_core import migrations
 

@@ -82,6 +82,7 @@ from orange_core.errors import ConflictError, OrangeError, ValidationFailed
 from orange_core.paths import CACHE_DIR_NAME
 
 __all__ = [
+    "BACKUP_EXCLUDED_PATTERNS",
     "CORRUPT_REASONS",
     "DEFAULT_MAX_BYTES",
     "EXCLUDED_PATTERNS",
@@ -111,7 +112,19 @@ log = logging.getLogger(__name__)
 MANIFEST_NAME = "orange-export.json"
 EXPORT_FORMAT = 1
 EXPORT_SUFFIX = ".orange.zip"
-EXCLUDED_PATTERNS = (".orange-cache/", "references/pdf/", "references/parsed/", "experiments/*/code/")
+EXCLUDED_PATTERNS = (
+    ".orange-cache/",
+    "references/pdf/",
+    "references/parsed/",
+    "experiments/*/code/",
+    "data/.orange-staging-*/",
+)
+#: Also left out of the backups Orange makes itself (before an update, ``orange self backup``, before a
+#: migration): registered datasets (often many GB; ``data/MANIFEST.sha256`` and ``DATASHEET.md`` stay as
+#: the record to check them against), reproduction packages and writing packs (both rebuilt on demand).
+#: A backup protects Orange's own files; the data stay in the workspace, which a backup never deletes.
+BACKUP_EXCLUDED_PATTERNS = ("data/raw/", "data/processed/", "results/repro/", "papers/packs/")
+_STAGING_PREFIX = ".orange-staging-"
 _SKIP_NAMES = frozenset({".DS_Store", "Thumbs.db"})
 
 #: Default limit of the uncompressed size of an archive that ``orange import`` accepts.
@@ -221,14 +234,26 @@ class ExportResult:
         }
 
 
-def is_excluded(rel: PurePosixPath, *, is_dir: bool, include_git: bool = False) -> bool:
-    """Whether a workspace-relative path is left out of the export."""
+def is_excluded(
+    rel: PurePosixPath, *, is_dir: bool, include_git: bool = False, without_data: bool = False
+) -> bool:
+    """Whether a workspace-relative path is left out of the export (``without_data``: of a backup,
+    :data:`BACKUP_EXCLUDED_PATTERNS` too)."""
     parts = rel.parts
     if not parts:
         return False
     if parts[0] == ".orange-cache":
         return True
     if parts[:2] in (("references", "pdf"), ("references", "parsed")):
+        return True
+    if len(parts) >= 2 and parts[0] == "data" and parts[1].startswith(_STAGING_PREFIX):
+        return True  # a data import that was interrupted (copied, not yet registered)
+    if without_data and parts[:2] in (
+        ("data", "raw"),
+        ("data", "processed"),
+        ("results", "repro"),
+        ("papers", "packs"),
+    ):
         return True
     if len(parts) >= 3 and parts[0] == "experiments" and parts[2] == "code":
         return True
@@ -268,13 +293,23 @@ def export_workspace(
     *,
     include_git: bool = False,
     manifest: dict[str, Any] | None = None,
+    without_data: bool = False,
 ) -> ExportResult:
-    """Write the zip atomically (temp file + rename) and return what was written."""
+    """Write the zip atomically (temp file + rename) and return what was written. ``without_data``: a
+    backup — registered datasets, reproduction packages and writing packs are left out too
+    (:data:`BACKUP_EXCLUDED_PATTERNS`; listed in the manifest's ``excluded``)."""
     root = root.resolve()
     out = out.expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     top = root.name or "workspace"
-    result = ExportResult(path=out, excluded=list(EXCLUDED_PATTERNS) + ([] if include_git else [".git/"]))
+    result = ExportResult(
+        path=out,
+        excluded=[
+            *EXCLUDED_PATTERNS,
+            *(BACKUP_EXCLUDED_PATTERNS if without_data else ()),
+            *([] if include_git else [".git/"]),
+        ],
+    )
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
     os.close(fd)
     tmp = Path(tmp_name)
@@ -292,7 +327,7 @@ def export_workspace(
                     if full.is_symlink():
                         result.skipped_symlinks.append(rel.as_posix())
                         continue
-                    if is_excluded(rel, is_dir=True, include_git=include_git):
+                    if is_excluded(rel, is_dir=True, include_git=include_git, without_data=without_data):
                         continue
                     kept_dirs.append(name)
                 dirnames[:] = kept_dirs
@@ -304,7 +339,7 @@ def export_workspace(
                     if full.is_symlink():
                         result.skipped_symlinks.append(rel.as_posix())
                         continue
-                    if is_excluded(rel, is_dir=False, include_git=include_git):
+                    if is_excluded(rel, is_dir=False, include_git=include_git, without_data=without_data):
                         continue
                     if not full.is_file():
                         continue

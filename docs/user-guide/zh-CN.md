@@ -1794,6 +1794,9 @@ orange import 归档文件 --new-id                   # 作为一份拥有独立
   必须正好叫 `.git`：如果归档里用的是别的写法（`.GIT`、`.git.` 等，在不区分大小写的磁盘上它们是同一个文件夹），
   导入会被拒绝，因为这样的文件夹不会被重置设置。
 - **缓存。** 导出的归档从不包含 `.orange-cache/`；如果某个归档里有，导入时会跳过这个文件夹，缓存会重新生成。
+- **数据。** `orange export` 包含你登记的数据集（`data/raw/`、`data/processed/`），所以数据集很大的项目，归档也会很大：
+  导入时请调高 `--max-size`。只有中断的数据导入（`data/.orange-staging-*`）不会导出。Orange 自己做的备份（16.4、16.5）
+  不包含数据集。
 
 ### 16.2 工作空间在同步盘或外接硬盘上：缓存放在哪里
 
@@ -1850,7 +1853,7 @@ orange migrate --all         # 这台电脑上登记的所有工作空间
 `orange self update` 会替你运行新版本的 `orange migrate --all`（16.5）。如果你是自己重新运行安装脚本升级的，先用
 `orange server stop` 停止服务，再运行 `orange migrate --all`；安装脚本会提醒你这一步。
 
-`orange migrate` 会先写一份备份（缓存 `backups/` 文件夹里的导出归档），然后在副本上运行迁移，确认研究状态仍然可以读取，
+`orange migrate` 会先写一份备份（缓存 `backups/` 文件夹里的导出归档，不含登记的数据集，见 16.5），然后在副本上运行迁移，确认研究状态仍然可以读取，
 之后才替换改动的文件，`orange.toml` 最后替换。事件日志不会被改写，迁移只能在末尾追加。某一步失败时，工作空间保持原样，
 提示信息会给出备份的位置。`--all` 遇到找不到的文件夹（例如硬盘没有连接）会报告出来，然后继续处理其他工作空间。
 
@@ -1912,11 +1915,14 @@ orange self backup                 # 单独做一次同样的备份
   服务的文件。系统钥匙串里的 key 不是文件，留在原处。
 - `manifest.json`：备份了什么、来自哪个版本、每个工作空间的归档在哪里。
 - 每个工作空间都会导出（与 `orange export` 相同）到它缓存里的 `backups/` 文件夹（`.orange-cache/backups/`；如果
-  你移动过缓存，则在 `~/.orange/workspaces/<工作空间 ID>/` 下，见 16.2），与 `orange migrate` 用的位置相同。文件夹
+  你移动过缓存，则在 `~/.orange/workspaces/<工作空间 ID>/` 下，见 16.2），与 `orange migrate` 用的位置相同。这些备份
+  不包含登记的数据集（`data/raw/`、`data/processed/`；会保留 `data/MANIFEST.sha256` 和 `DATASHEET.md`，以便用
+  `orange data manifest --check` 确认数据是否未变）、复现包（`results/repro/`）和写作包（`papers/packs/`）：数据集可能
+  有好几 GB，而更新从不改动它们。需要数据集的第二份副本时，请自己复制。文件夹
   找不到的工作空间（例如硬盘没有连接）会标为未备份；其他无法备份的工作空间会让这次更新停下来。
 
 恢复方法：先停止服务，把 `orange-home.tar.gz` 解压到 `~/.orange`（`tar -xzf orange-home.tar.gz -C ~/.orange`），
-工作空间用 `orange import <归档>` 导回（16.1）。
+工作空间用 `orange import <归档>` 导回（16.1）；备份里没有 `data/raw/` 和 `data/processed/`，请从原来的文件夹复制过去。
 
 **旧备份。** 每次更新都会生成新的备份，所以 `orange self update` 只保留它自己生成的最新三个备份
 （`updates.keep_backups`；`0` 表示全部保留），并删除更早的备份以及其 `manifest.json` 中列出的工作空间归档；删除时会

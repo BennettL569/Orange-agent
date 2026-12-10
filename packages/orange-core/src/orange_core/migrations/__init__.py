@@ -305,7 +305,9 @@ def _workspace_paths(root: Path) -> Any:
 def backup_workspace(root: str | os.PathLike[str], *, reason: str, label: str | None = None) -> Path:
     """Back the workspace up as an ``orange export`` archive in its cache's ``backups/`` folder (honours a
     relocated cache) and return the archive path. Used before every migration; the update flow may use it
-    before an upgrade."""
+    before an upgrade. Registered datasets, reproduction packages and writing packs are left out
+    (:data:`~orange_core.archive.BACKUP_EXCLUDED_PATTERNS`): every update would otherwise copy every
+    dataset; nothing in a backup's flow deletes them from the workspace."""
     from orange_core.archive import EXPORT_SUFFIX, export_workspace
     from orange_core.clock import utcnow
     from orange_core.config import read_toml
@@ -324,6 +326,7 @@ def backup_workspace(root: str | os.PathLike[str], *, reason: str, label: str | 
     export_workspace(
         root,
         out,
+        without_data=True,
         manifest={
             "reason": reason,
             "workspace_id": project.get("workspace_id"),

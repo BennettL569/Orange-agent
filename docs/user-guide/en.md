@@ -2208,6 +2208,10 @@ place at the end, so a failed import leaves nothing behind.
   on a case-insensitive disk) is refused, because its settings would not be reset.
 - **Cache.** An export never contains `.orange-cache/`; if an archive does, that folder is skipped and the
   cache is rebuilt.
+- **Data.** `orange export` includes your registered datasets (`data/raw/`, `data/processed/`), so an archive
+  of a project with large datasets is large too: raise `--max-size` when you import it. Only a data import
+  that was interrupted (`data/.orange-staging-*`) is left out. The backups Orange makes itself (16.4, 16.5)
+  leave the datasets out.
 
 ### 16.2 Workspaces on a synced folder or an external drive: where the cache lives
 
@@ -2272,7 +2276,8 @@ orange migrate --all         # every workspace registered on this computer
 running the installer yourself, stop the server with `orange server stop` and run `orange migrate --all`;
 the installer reminds you of this.
 
-`orange migrate` first writes a backup (an export archive in the cache's `backups/` folder). It runs the
+`orange migrate` first writes a backup (an export archive in the cache's `backups/` folder, without the
+registered datasets, 16.5). It runs the
 migration on a copy, checks that the research state can still be read, and only then replaces the changed
 files. `orange.toml` is replaced last. The event log is never rewritten: a migration may only add to it.
 If a step fails, your workspace is left as it was and the message names the backup. `--all` reports
@@ -2344,12 +2349,17 @@ nothing about you or your research: no version, no ID, only a generic program na
 - `manifest.json`: what was backed up, from which version, and where each workspace's archive is.
 - Each workspace is exported (like `orange export`) into the `backups/` folder of its cache
   (`.orange-cache/backups/`, or below `~/.orange/workspaces/<workspace ID>/` if you moved the cache, 16.2),
-  the same place `orange migrate` uses. A workspace whose folder is missing (a drive that is not
+  the same place `orange migrate` uses. These backups leave out the registered datasets (`data/raw/`,
+  `data/processed/`; `data/MANIFEST.sha256` and `DATASHEET.md` are kept, so `orange data manifest --check`
+  can tell whether the data are still the same), reproduction packages (`results/repro/`) and writing
+  packs (`papers/packs/`): datasets can be many GB and an update never changes them. Copy large datasets
+  yourself if you want a second copy of them. A workspace whose folder is missing (a drive that is not
   connected) is listed as not backed up; any other workspace that cannot be backed up stops the update.
 
 To restore: stop the server, unpack `orange-home.tar.gz` into `~/.orange`
 (`tar -xzf orange-home.tar.gz -C ~/.orange`), and bring a workspace back with
-`orange import <archive>` (16.1).
+`orange import <archive>` (16.1); copy its `data/raw/` and `data/processed/` over from the old folder, since
+the backup does not contain them.
 
 **Old backups.** Each update makes a new backup, so `orange self update` keeps only the newest three of its
 own backups (`updates.keep_backups`; `0` keeps all) and removes older ones together with the workspace

@@ -496,7 +496,10 @@ and the manifest's SHA-256. Its first line says it is generated; hand edits are 
 **Git.** `data/raw/`, `data/processed/` and `data/.orange-staging-*/` are git-ignored (new workspaces; an
 existing workspace gets the lines before its first import or registration copies or hashes anything): data can
 be many GB and the workspace is committed after every change. `MANIFEST.sha256` and `DATASHEET.md` stay tracked:
-the history keeps the integrity record of what the data were. `orange export` still includes `data/`.
+the history keeps the integrity record of what the data were. `orange export` still includes `data/` (not
+`data/.orange-staging-*/`); the backups Orange makes itself (before an update or a migration,
+`migrations.backup_workspace`) leave `data/raw/`, `data/processed/`, `results/repro/` and `papers/packs/` out
+(`archive.BACKUP_EXCLUDED_PATTERNS`, listed in the archive manifest's `excluded`).
 
 **Runs and data.** A run records the SHA-256 of the manifest it used as `provenance.data_manifest_sha256`
 (`run.json`). `GET …/runs/{rid}` returns `data_manifest: {recorded, current, status}` with `status` `match`,
