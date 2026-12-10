@@ -371,3 +371,74 @@ describe('model routing: embedding and reranking roles', () => {
     expect(screen.queryByTestId('route-embedder-other')).toBeNull();
   });
 });
+
+describe('literature APIs (GET /apis: usage and rate-limit status)', () => {
+  it('shows every literature service with its status, usage and credits; switches one on and tests it', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Literature and other APIs' });
+    const sources = await within(section).findByTestId('api-group-source');
+    expect(within(sources).getByText('Search sources')).toBeTruthy();
+    const helpers = within(section).getByTestId('api-group-helper');
+    expect(within(helpers).getByText('DataCite')).toBeTruthy();
+    expect(within(helpers).getByText('OpenCitations')).toBeTruthy();
+
+    // OpenAlex: requests and credits are different units
+    const openalex = within(section).getByTestId('api-openalex');
+    expect(within(openalex).getByText('OK')).toBeTruthy();
+    expect(within(openalex).getByText(/312 requests today/)).toBeTruthy();
+    expect(within(openalex).getByText(/OpenAlex credits left today: 98,760 of 100,000/)).toBeTruthy();
+    // a back-off the service asked for, and a window the service reported
+    const openreview = within(section).getByTestId('api-openreview');
+    expect(within(openreview).getByText('Waiting 42 s')).toBeTruthy();
+    expect(within(openreview).getByText(/asked Orange to slow down/)).toBeTruthy();
+    expect(within(within(section).getByTestId('api-europepmc')).getByText(/18 of 20 requests left in the current window/)).toBeTruthy();
+    expect(within(within(section).getByTestId('api-arxiv')).getByText(/At most one request every 3 s/)).toBeTruthy();
+    // Unpaywall has no e-mail of its own but uses the Crossref / OpenAlex one: ready, not "needs an e-mail"
+    const unpaywall = within(section).getByTestId('api-unpaywall');
+    expect(within(unpaywall).queryByText('Needs a contact e-mail')).toBeNull();
+    expect(within(unpaywall).getByText(/Uses me@example\.edu/)).toBeTruthy();
+    expect(within(unpaywall).getByText(/Today: 0 \/ 100,000 requests/)).toBeTruthy();
+
+    // Semantic Scholar: off, its terms shown; the switch turns it on
+    const s2 = within(section).getByTestId('api-semantic_scholar');
+    expect(within(s2).getByText('Off')).toBeTruthy();
+    expect(within(s2).getByText(/non-commercial use only/)).toBeTruthy();
+    const toggle = within(s2).getByRole('checkbox', { name: 'Use Semantic Scholar' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await user.click(toggle);
+    expect(await screen.findByText('Semantic Scholar turned on.')).toBeTruthy();
+    expect(requestsTo(backend, 'POST', /^\/apis$/)[0]?.body).toEqual({ id: 'semantic_scholar', kind: 'semantic_scholar', enabled: true });
+    await waitFor(() => expect((within(within(section).getByTestId('api-semantic_scholar')).getByRole('checkbox') as HTMLInputElement).checked).toBe(true));
+
+    // every row has a test button; services without a key or an e-mail have nothing to configure
+    const arxiv = within(section).getByTestId('api-arxiv');
+    expect(within(arxiv).queryByRole('button', { name: 'Configure arXiv' })).toBeNull();
+    await user.click(within(arxiv).getByRole('button', { name: 'Test connection to arXiv' }));
+    expect(await within(arxiv).findByText('Connected (180 ms)')).toBeTruthy();
+    expect(requestsTo(backend, 'POST', /^\/apis\/arxiv\/test$/)).toHaveLength(1);
+  });
+
+  it("chooses the project's literature sources, what may be sent and the DOI check (PATCH …/config)", async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Literature sources' });
+    const s2 = (await within(section).findByRole('checkbox', { name: /^Semantic Scholar/ })) as HTMLInputElement;
+    expect(s2.checked).toBe(false);
+    // opt-in: the non-commercial terms are named next to the checkbox
+    expect(within(section).getByText(/Non-commercial use only/)).toBeTruthy();
+    expect((within(section).getByRole('checkbox', { name: /^Europe PMC/ }) as HTMLInputElement).checked).toBe(true);
+    await user.click(s2);
+    await waitFor(() => expect(requestsTo(backend, 'PATCH', /\/config$/)).toHaveLength(1));
+    expect(requestsTo(backend, 'PATCH', /\/config$/)[0]?.body).toEqual({
+      literature: { sources: ['openalex', 'crossref', 'arxiv', 'dblp', 'openreview', 'europepmc', 'semantic_scholar'] },
+    });
+    // listed for the project, but still off app-wide
+    expect(await within(section).findByText(/Turned off under APIs/)).toBeTruthy();
+
+    await user.click(within(section).getByRole('checkbox', { name: /^Confirm DOIs at their registry/ }));
+    await waitFor(() => expect(requestsTo(backend, 'PATCH', /\/config$/)).toHaveLength(2));
+    expect(requestsTo(backend, 'PATCH', /\/config$/)[1]?.body).toEqual({ literature: { doi_cross_check: false } });
+    await user.selectOptions(within(section).getByLabelText('What may be sent'), 'off');
+    await waitFor(() => expect(requestsTo(backend, 'PATCH', /\/config$/)).toHaveLength(3));
+    expect(requestsTo(backend, 'PATCH', /\/config$/)[2]?.body).toEqual({ literature: { external_search: 'off' } });
+  });
+});

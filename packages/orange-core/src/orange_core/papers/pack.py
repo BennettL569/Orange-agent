@@ -137,7 +137,7 @@ SKILL_NAME = "paper-drafting"
 MANIFEST_FILE = "manifest.json"
 #: Fixed time stamp of zip members: the archive bytes depend on the content only (plus the manifest).
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
-_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
+_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp|pmid|openreview):[^\s\]\)\[,;]+", re.IGNORECASE)
 _PACK_NAME_RE = re.compile(r"^writing-pack-[A-Za-z0-9][A-Za-z0-9_-]{0,120}(\.zip)?$")
 #: Largest ``run.json`` copied into a package (a real one is a few KiB).
 MAX_RUN_JSON_BYTES = 4 * 1024 * 1024

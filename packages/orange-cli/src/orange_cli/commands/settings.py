@@ -406,11 +406,15 @@ def api_list(ctx: typer.Context) -> None:
             (msg("cli.provider.col.key"), {}),
             (msg("cli.api.col.mailto"), {}),
             (msg("cli.api.col.usage"), {"justify": "right"}),
+            (msg("cli.api.col.credits"), {"justify": "right"}),
+            (msg("cli.api.col.status"), {}),
             (msg("cli.provider.col.enabled"), {"justify": "center"}),
         )
         for a in items:
             usage = a.get("usage_today")
             limit = a.get("daily_limit")
+            credits = a.get("credits") if isinstance(a.get("credits"), dict) else {}
+            remaining, credit_limit = credits.get("remaining"), credits.get("limit")
             table.add_row(
                 render.cell(a.get("id")),
                 render.cell(a.get("kind")),
@@ -419,9 +423,13 @@ def api_list(ctx: typer.Context) -> None:
                 else Text("—", style="dim"),
                 render.cell(a.get("mailto")),
                 render.cell(f"{usage}/{limit}" if usage is not None and limit else usage),
+                render.cell(f"{remaining}/{credit_limit}" if remaining is not None and credit_limit else None),
+                _api_status(a.get("rate_limit")),
                 _yes_no(a.get("enabled", True)),
             )
         state.print(table)
+        if any(a.get("terms") == "non_commercial" and not a.get("enabled") for a in items):
+            state.text(msg("literature.api_status.semantic_scholar_terms"), style="dim")
 
     state.result({"items": items}, show)
 
@@ -439,7 +447,61 @@ def api_add(
     state = get_state(ctx)
     api_key = read_secret(state, from_stdin=key_stdin, prompt_key="cli.api.key_prompt", ask=False)
     info = state.client().save_api(api_id, kind, api_key=api_key, mailto=mailto, base_url=base_url)
-    state.result(info, lambda: state.text(msg("cli.api.saved", id=api_id), style="green"))
+    def show() -> None:
+        state.text(msg("cli.api.saved", id=api_id), style="green")
+        if info.get("terms") == "non_commercial" and not info.get("enabled"):
+            state.text(msg("literature.api_status.semantic_scholar_terms"), style="yellow")
+
+    state.result(info, show)
+
+
+_STATUS_STYLES = {
+    "ok": "green",
+    "idle": "dim",
+    "off": "dim",
+    "backing_off": "yellow",
+    "rate_limited": "yellow",
+    "exhausted": "red",
+    "auth_failed": "red",
+    "blocked": "red",
+    "unavailable": "red",
+}
+
+
+def _api_status(status: Any) -> Text:
+    """The localized rate-limit state of a literature service (``—`` for other APIs)."""
+    if not isinstance(status, dict) or not status.get("state"):
+        return Text("—", style="dim")
+    state_name = str(status["state"])
+    seconds = status.get("retry_after_s")
+    text = label(f"literature.api_status.{state_name}", state_name, seconds=round(seconds) if seconds else 0)
+    return Text(text, style=_STATUS_STYLES.get(state_name, ""))
+
+
+def _set_api_enabled(ctx: typer.Context, api_id: str, enabled: bool) -> None:
+    state = get_state(ctx)
+    info = state.client().set_api_enabled(api_id, enabled)
+
+    def show() -> None:
+        # the entry actually switched (``enable semantic_scholar`` switches an ``[apis.s2]`` of that kind)
+        shown = str(info.get("id") or api_id)
+        state.text(msg("cli.api.enabled" if enabled else "cli.api.disabled", id=shown), style="green")
+        if enabled and info.get("terms") == "non_commercial":
+            state.text(msg("literature.api_status.semantic_scholar_terms"), style="yellow")
+
+    state.result(info, show)
+
+
+@api_app.command("enable", cls=LocalizedCommand)
+@cli_command
+def api_enable(ctx: typer.Context, api_id: Annotated[str, typer.Argument()]) -> None:
+    _set_api_enabled(ctx, api_id, True)
+
+
+@api_app.command("disable", cls=LocalizedCommand)
+@cli_command
+def api_disable(ctx: typer.Context, api_id: Annotated[str, typer.Argument()]) -> None:
+    _set_api_enabled(ctx, api_id, False)
 
 
 @api_app.command("test", cls=LocalizedCommand)

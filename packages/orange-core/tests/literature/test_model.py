@@ -314,3 +314,18 @@ def test_mappers_keep_the_fetch_time() -> None:
     assert {w.retrieved_at for w in [oa, cr, *ax, *db, *dd]} == {then}
     with frozen_clock(then):
         assert work_from_openalex(load("openalex.work.by_doi.json")).retrieved_at == then  # type: ignore[union-attr]
+
+
+
+def test_work_ids_pmid_and_openreview() -> None:
+    ids = WorkIds(pmid=32015507, openreview="https://openreview.net/forum?id=gbxhesw4UH")  # type: ignore[arg-type]
+    assert ids.pmid == "32015507" and ids.openreview == "gbxhesw4UH"
+    assert ids.key() == "pmid:32015507"
+    assert ids.aliases() == ["pmid:32015507", "openreview:gbxhesw4UH"]
+    assert WorkIds(pmid="PMC123", openreview="a b").key() is None  # invalid values are dropped
+    merged = WorkIds(doi="10.1000/x").merged_with(ids)
+    assert merged.key() == "doi:10.1000/x" and merged.pmid == "32015507" and merged.openreview == "gbxhesw4UH"
+    assert "pmid:32015507" in merged.aliases()
+    work = Work(ids=ids, title="T", type=WorkType.SOFTWARE)
+    assert WorkRef.model_validate(work.to_work_ref().model_dump()).key == "pmid:32015507"
+    assert WorkType("software") is WorkType.SOFTWARE

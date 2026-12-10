@@ -42,6 +42,11 @@ disagree, this file wins for code; raise the conflict in the PR / report.
   built-in profiles, expiry listing in CI, the evaluation basis and the systems registry (incl. SJR,
   Scopus, CSSCI), ranking lists the user imports (CSV) or downloads on request (official CCF list,
   DOAJ, OpenAlex facts), and the judgment record of every venue verdict.
+* Literature layer (`docs/dev/LITERATURE.md`): the search sources (OpenAlex, Crossref, arXiv, dblp,
+  OpenReview, Europe PMC; Semantic Scholar only as a non-commercial opt-in) and the identifier helpers
+  (doi.org, DataCite, OpenCitations, Unpaywall), what each receives per privacy mode, per-service pacing,
+  back-off and today's usage with a rate-limit status (plan §5.9, §7), the DataCite verification layer,
+  and the DOI cross-check that replaces OpenDraft's 2-of-3 rule.
 * M0 P1-4 tooling: the cost baseline report (`orange budget report`, `scripts/cost_baseline.py`,
   `docs/dev/COST-BASELINE.md`), with literature requests counted per job and point
   (`budget.literature_used`).
@@ -343,7 +348,7 @@ checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {
 | GET `/models`, GET/PUT `/models/routing` | catalog (each model with its catalog `type`; plus Orange's own `local:` models, with `installed`, `component` and `dimensions`); routing per scope `app|project` (`roles` with their `kind`: `chat`, `embedding`, `reranking`, `none`; `fallbacks`, `panels`); a catalog or `local:` model of the wrong kind for a role → 422 `models.kind_mismatch`, a `local:` name Orange does not have → 404 `components.unknown_model` (other models the catalog does not know are accepted); in demo mode `demo: true` and the demo-routed roles show `source: demo` |
 | GET `/components`, GET `/components/{id}`, POST `…/install`, POST `…/cancel`, DELETE `/components/{id}`, POST `…/check` | optional components: list / detail (state, progress, error, log tail, record) / install `{accept_license?}` → 202, runs in the background (licence needing review → 422 `components.license_not_accepted`; one at a time → 409 `components.install_running`; no uv / Docker → 424; disk → 507) / cancel / remove → 204 (idempotent; 409 `components.install_running` while this or another Orange process installs it: remove holds the component's install lock) / self-test (`docs/dev/COMPONENTS.md`) |
 | GET/POST `/providers`, PUT `/providers/{id}/key`, PUT `…/enabled`, DELETE `/providers/{id}`, POST `…/test` | providers (keys go to the keyring only, never echoed) |
-| GET/POST `/apis`, POST `/apis/{id}/test` | non-model API credentials (OpenAlex, Crossref mailto…) |
+| GET/POST `/apis`, POST `/apis/{id}/test` | non-model APIs (plan §5.9): every known literature service with role, `enabled`, `ready`, `opt_in`, `terms`, today's requests, OpenAlex `credits` and the `rate_limit` status; save `{id, kind?, api_key?, mailto?, enabled?}` (keys never echoed); the test makes one light request and counts it (`docs/dev/LITERATURE.md` §4) |
 | PUT `/providers/{id}/self_hosted` | `{self_hosted}`: "I run this model server myself", recorded for the current host (`self_hosted_host`); only then does `[privacy] local_models_only` accept a non-loopback `base_url` (`locality`: `this_machine` / `own_server` / `remote`; `self_hosted_issue` when a flag does not count) |
 | GET `/compute/backends`, PUT/DELETE `/compute/backends/{id}`, POST `…/test` | compute servers (`[compute.backends.<id>]`, never a password or key); the test is an SSH connection check (`docs/dev/COMPUTE.md`) |
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `[executors] default` |

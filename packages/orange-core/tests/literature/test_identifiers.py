@@ -14,7 +14,9 @@ from orange_core.literature.identifiers import (
     normalize_dblp_key,
     normalize_doi,
     normalize_openalex_id,
+    normalize_openreview_id,
     normalize_orcid,
+    normalize_pmid,
     parse_identifier,
     parse_key,
     split_arxiv_version,
@@ -200,3 +202,77 @@ def test_arxiv_id_any_version_same_key(year: int, month: int, number: int, versi
     ident = f"{yymm}.{number:05d}" if int(yymm) >= 1501 else f"{yymm}.{number % 10000:04d}"
     assert make_key("arxiv", f"{ident}v{version}") == f"arxiv:{ident}"
     assert make_key("doi", arxiv_doi(ident)) == f"arxiv:{ident}"
+
+
+# --- PubMed / OpenReview (p07a) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("32015507", "32015507"),
+        ("PMID: 32015507", "32015507"),
+        ("pmid:32015507", "32015507"),
+        ("https://pubmed.ncbi.nlm.nih.gov/32015507/", "32015507"),
+        ("https://www.ncbi.nlm.nih.gov/pubmed/32015507", "32015507"),
+        ("https://europepmc.org/article/MED/32015507", "32015507"),
+        ("europepmc.org/abstract/MED/32015507", "32015507"),
+        ("0123", None),  # PubMed ids have no leading zero
+        ("1234567890", None),  # at most nine digits
+        ("PMC7092803", None),  # a PMC id is not a PMID
+        ("", None),
+        (None, None),
+    ],
+)
+def test_normalize_pmid(raw: str | None, expected: str | None) -> None:
+    assert normalize_pmid(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("gbxhesw4UH", "gbxhesw4UH"),  # case is kept: ids are case-sensitive
+        ("https://openreview.net/forum?id=gbxhesw4UH", "gbxhesw4UH"),
+        ("https://openreview.net/pdf?id=gbxhesw4UH&noteId=x", "gbxhesw4UH"),
+        ("openreview.net/forum?id=rJ4km2R5t7", "rJ4km2R5t7"),
+        ("abc", None),
+        ("https://openreview.net/forum?id=a b", None),
+        (None, None),
+    ],
+)
+def test_normalize_openreview_id(raw: str | None, expected: str | None) -> None:
+    assert normalize_openreview_id(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("pmid:32015507", (KeyScheme.PMID, "32015507")),
+        ("PMID: 32015507", (KeyScheme.PMID, "32015507")),
+        ("https://pubmed.ncbi.nlm.nih.gov/32015507/", (KeyScheme.PMID, "32015507")),
+        ("https://europepmc.org/article/MED/32015507", (KeyScheme.PMID, "32015507")),
+        ("openreview:gbxhesw4UH", (KeyScheme.OPENREVIEW, "gbxhesw4UH")),
+        ("https://openreview.net/forum?id=gbxhesw4UH", (KeyScheme.OPENREVIEW, "gbxhesw4UH")),
+        ("32015507", None),  # a bare number is never taken for a PMID
+        ("https://openreview.net/forum?id=", None),
+    ],
+)
+def test_parse_identifier_pmid_and_openreview(text: str, expected: tuple[KeyScheme, str] | None) -> None:
+    assert parse_identifier(text) == expected
+
+
+def test_keys_and_precedence_of_pmid_and_openreview() -> None:
+    assert make_key("pmid", "PMID: 32015507") == "pmid:32015507"
+    assert make_key(KeyScheme.OPENREVIEW, "https://openreview.net/forum?id=gbxhesw4UH") == "openreview:gbxhesw4UH"
+    assert parse_key("pmid:32015507") == (KeyScheme.PMID, "32015507")
+    assert parse_key("openreview:gbxhesw4UH") == (KeyScheme.OPENREVIEW, "gbxhesw4UH")
+    with pytest.raises(InvalidIdentifier):
+        parse_key("pmid:0123")
+    # DOI > arXiv > OpenAlex > dblp > PMID > OpenReview: the existing keys do not change
+    assert canonical_key(doi="10.1000/x", pmid="1", openreview="gbxhesw4UH") == "doi:10.1000/x"
+    assert canonical_key(arxiv="1706.03762", pmid="1") == "arxiv:1706.03762"
+    assert canonical_key(openalex="W1", pmid="1") == "openalex:W1"
+    assert canonical_key(dblp="conf/nips/VaswaniSPUJGKP17", pmid="1") == "dblp:conf/nips/VaswaniSPUJGKP17"
+    assert canonical_key(pmid="32015507", openreview="gbxhesw4UH") == "pmid:32015507"
+    assert canonical_key(openreview="gbxhesw4UH") == "openreview:gbxhesw4UH"
+    assert canonical_key(doi="10.48550/arXiv.1706.03762", pmid="1") == "arxiv:1706.03762"

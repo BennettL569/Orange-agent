@@ -1,0 +1,274 @@
+{
+ "version": "6.9",
+ "hitCount": 26024,
+ "nextCursorMark": "AoIIQK3tzCg1Njg0ODUwMg==",
+ "request": {
+  "queryString": "TITLE_ABS:(\"graph neural\" OR transformer) AND PUB_YEAR:[2024 TO 3000]",
+  "resultType": "core",
+  "cursorMark": "*",
+  "pageSize": 3,
+  "sort": "",
+  "synonym": false
+ },
+ "resultList": {
+  "result": [
+   {
+    "id": "42886592",
+    "source": "MED",
+    "pmid": "42886592",
+    "doi": "10.1109/tcbbio.2026.3740828",
+    "title": "Inferring gene regulatory networks from single-cell transcriptomics jointly through graph neural networks and Transformer.",
+    "authorString": "Gan Y, Liu T, Xu G, Guo W, Zou G.",
+    "authorList": {
+     "author": [
+      {
+       "fullName": "Gan Y",
+       "firstName": "Yanglan",
+       "lastName": "Gan",
+       "initials": "Y"
+      },
+      {
+       "fullName": "Liu T",
+       "firstName": "Tao",
+       "lastName": "Liu",
+       "initials": "T"
+      },
+      {
+       "fullName": "Xu G",
+       "firstName": "Guangwei",
+       "lastName": "Xu",
+       "initials": "G"
+      },
+      {
+       "fullName": "Guo W",
+       "firstName": "Wenjing",
+       "lastName": "Guo",
+       "initials": "W"
+      },
+      {
+       "fullName": "Zou G",
+       "firstName": "Guobing",
+       "lastName": "Zou",
+       "initials": "G"
+      }
+     ]
+    },
+    "pubYear": "2026",
+    "firstPublicationDate": "2026-10-16",
+    "journalInfo": {
+     "yearOfPublication": 2026,
+     "printPublicationDate": "2026-10-01",
+     "volume": "PP",
+     "journal": {
+      "title": "IEEE transactions on computational biology and bioinformatics",
+      "isoabbreviation": "IEEE Trans Comput Biol Bioinform",
+      "medlineAbbreviation": "IEEE Trans Comput Biol Bioinform",
+      "issn": "2998-4165",
+      "essn": "2998-4165"
+     }
+    },
+    "pubTypeList": {
+     "pubType": [
+      "Journal Article"
+     ]
+    },
+    "abstractText": "Inferring gene regulatory networks (GRNs) is crucial for understanding the complex regulatory relationships that govern gene expression in cells. Recently, several computational methods have been proposed for reconstructing GRNs from single-cell RNA sequencing (scRNA-seq) data. However, most of these methods primarily focus on pairwise regulatory relationships between genes, failing to leverage th",
+    "citedByCount": 0,
+    "isOpenAccess": "N",
+    "inEPMC": "N",
+    "inPMC": "N",
+    "hasPDF": "N",
+    "fullTextUrlList": {
+     "fullTextUrl": [
+      {
+       "availability": "Subscription required",
+       "availabilityCode": "S",
+       "documentStyle": "doi",
+       "site": "DOI",
+       "url": "https://doi.org/10.1109/TCBBIO.2026.3740828"
+      }
+     ]
+    },
+    "electronicPublicationDate": "2026-10-16"
+   },
+   {
+    "id": "42590482",
+    "source": "MED",
+    "pmid": "42590482",
+    "pmcid": "PMC13468849",
+    "doi": "10.3390/s26154705",
+    "title": "CD-TrGNN: A Complex-Domain Transformer-Graph Neural Network for ISAR Space Target Attitude Estimation.",
+    "authorString": "He Y, Wang J, Pan A, Qu W, Zhu W, Li Y, Ji W.",
+    "authorList": {
+     "author": [
+      {
+       "fullName": "He Y",
+       "firstName": "Yonghua",
+       "lastName": "He",
+       "initials": "Y"
+      },
+      {
+       "fullName": "Wang J",
+       "firstName": "Jiahao",
+       "lastName": "Wang",
+       "initials": "J"
+      },
+      {
+       "fullName": "Pan A",
+       "firstName": "Aoxiang",
+       "lastName": "Pan",
+       "initials": "A"
+      },
+      {
+       "fullName": "Qu W",
+       "firstName": "Wei",
+       "lastName": "Qu",
+       "initials": "W"
+      },
+      {
+       "fullName": "Zhu W",
+       "firstName": "Weigang",
+       "lastName": "Zhu",
+       "initials": "W"
+      },
+      {
+       "fullName": "Li Y",
+       "firstName": "Yonggang",
+       "lastName": "Li",
+       "initials": "Y"
+      }
+     ]
+    },
+    "pubYear": "2026",
+    "firstPublicationDate": "2026-07-24",
+    "journalInfo": {
+     "yearOfPublication": 2026,
+     "printPublicationDate": "2026-07-01",
+     "volume": "26",
+     "issue": "15",
+     "journal": {
+      "title": "Sensors (Basel, Switzerland)",
+      "isoabbreviation": "Sensors (Basel)",
+      "medlineAbbreviation": "Sensors (Basel)",
+      "issn": "1424-8220",
+      "essn": "1424-8220"
+     }
+    },
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "abstractText": "In ground-based space surveillance, space target attitude estimation is critical for space situational awareness, yet existing methods based on inverse synthetic aperture radar (ISAR) images suffer from three core limitations: phase information is discarded in amplitude-only processing, convolutional neural networks have a restricted global receptive field, and the physical topology of satellite c",
+    "citedByCount": 0,
+    "isOpenAccess": "Y",
+    "inEPMC": "Y",
+    "inPMC": "Y",
+    "hasPDF": "Y",
+    "fullTextUrlList": {
+     "fullTextUrl": [
+      {
+       "availability": "Subscription required",
+       "availabilityCode": "S",
+       "documentStyle": "doi",
+       "site": "DOI",
+       "url": "https://doi.org/10.3390/s26154705"
+      },
+      {
+       "availability": "Open access",
+       "availabilityCode": "OA",
+       "documentStyle": "html",
+       "site": "Europe_PMC",
+       "url": "https://europepmc.org/articles/PMC13468849"
+      },
+      {
+       "availability": "Open access",
+       "availabilityCode": "OA",
+       "documentStyle": "pdf",
+       "site": "Europe_PMC",
+       "url": "https://europepmc.org/articles/PMC13468849?pdf=render"
+      }
+     ]
+    },
+    "electronicPublicationDate": "2026-07-24"
+   },
+   {
+    "id": "42981351",
+    "source": "MED",
+    "pmid": "42981351",
+    "pmcid": "PMC13734498",
+    "doi": "10.1371/journal.pone.0361820",
+    "title": "Transformer-aided guard: A hybrid spatio-temporal framework for confidence-aware intrusion detection in cyber-physical systems.",
+    "authorString": "Aljohani A.",
+    "authorList": {
+     "author": [
+      {
+       "fullName": "Aljohani A",
+       "firstName": "Abeer",
+       "lastName": "Aljohani",
+       "initials": "A",
+       "authorId": {
+        "type": "ORCID",
+        "value": "0000-0002-4164-4940"
+       }
+      }
+     ]
+    },
+    "pubYear": "2026",
+    "firstPublicationDate": "2026-11-04",
+    "journalInfo": {
+     "yearOfPublication": 2026,
+     "printPublicationDate": "2026-01-01",
+     "volume": "21",
+     "issue": "11",
+     "journal": {
+      "title": "PloS one",
+      "isoabbreviation": "PLoS One",
+      "medlineAbbreviation": "PLoS One",
+      "issn": "1932-6203",
+      "essn": "1932-6203"
+     }
+    },
+    "pubTypeList": {
+     "pubType": [
+      "research-article",
+      "Journal Article"
+     ]
+    },
+    "abstractText": "In this age of ubiquitous networks, Cyber-Physical Systems (CPSs) have evolved into an essentail part of critical infrastructures like smart grids and Internet of Things (IoT) ecosystems. The interconnectedness of cyber and physical components, however, makes CPSs more vulnerability to sophisticated and stealthy cyber intrusions which are typically untraceable by conventional Intrusion Detection S",
+    "citedByCount": 0,
+    "isOpenAccess": "Y",
+    "inEPMC": "Y",
+    "inPMC": "Y",
+    "hasPDF": "Y",
+    "fullTextUrlList": {
+     "fullTextUrl": [
+      {
+       "availability": "Subscription required",
+       "availabilityCode": "S",
+       "documentStyle": "doi",
+       "site": "DOI",
+       "url": "https://doi.org/10.1371/journal.pone.0361820"
+      },
+      {
+       "availability": "Open access",
+       "availabilityCode": "OA",
+       "documentStyle": "html",
+       "site": "Europe_PMC",
+       "url": "https://europepmc.org/articles/PMC13734498"
+      },
+      {
+       "availability": "Open access",
+       "availabilityCode": "OA",
+       "documentStyle": "pdf",
+       "site": "Europe_PMC",
+       "url": "https://europepmc.org/articles/PMC13734498?pdf=render"
+      }
+     ]
+    },
+    "electronicPublicationDate": "2026-11-04"
+   }
+  ]
+ }
+}

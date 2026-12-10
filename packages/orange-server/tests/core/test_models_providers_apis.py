@@ -210,8 +210,30 @@ def test_anthropic_and_missing_key_tests(api: Any) -> None:
 
 def test_apis_list_and_save(api: Any, state: Any, err: Any) -> None:
     listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
-    assert {"openalex", "crossref", "unpaywall", "semantic_scholar"} <= set(listed)
+    assert {
+        "openalex",
+        "crossref",
+        "arxiv",
+        "dblp",
+        "openreview",
+        "europepmc",
+        "semantic_scholar",
+        "doi",
+        "datacite",
+        "opencitations",
+        "unpaywall",
+    } <= set(listed)
     assert listed["openalex"]["configured"] is False and listed["openalex"]["key_optional"] is True
+    # every literature service: on (except the opt-in Semantic Scholar), idle, its pacing shown
+    assert listed["europepmc"]["role"] == "source" and listed["datacite"]["role"] == "helper"
+    assert listed["arxiv"]["enabled"] is True and listed["arxiv"]["ready"] is True
+    assert listed["arxiv"]["usage_today"] == 0 and listed["arxiv"]["rate_limit"]["state"] == "idle"
+    assert listed["arxiv"]["rate_limit"]["interval_s"] == 3.0
+    s2 = listed["semantic_scholar"]
+    assert s2["opt_in"] is True and s2["terms"] == "non_commercial"
+    assert s2["enabled"] is False and s2["ready"] is False and s2["rate_limit"]["state"] == "off"
+    assert listed["unpaywall"]["ready"] is False  # needs a contact e-mail
+    assert listed["openalex"]["credits"] is None  # nothing used today
     saved = api.post(
         "/api/apis", {"id": "openalex", "kind": "openalex", "api_key": SECRET, "mailto": "me@uni.edu"}
     )
@@ -236,11 +258,156 @@ def test_api_connection_tests(api: Any, err: Any) -> None:
     )
     ok = api.post("/api/apis/openalex/test").json()
     assert ok["ok"] is True
-    params = route.calls.last.request.url.params
-    assert params["mailto"] == "me@uni.edu" and params["api_key"] == SECRET
+    request = route.calls.last.request
+    # the key in a header and the e-mail in the user agent: never in the URL (URLs end up in logs)
+    assert request.headers["authorization"] == f"Bearer {SECRET}"
+    assert request.headers["user-agent"].endswith("; mailto:me@uni.edu)")
+    assert "api_key" not in request.url.params and "mailto" not in request.url.params
+    assert SECRET not in str(request.url)
     respx.get(url__startswith="https://api.crossref.org/works").mock(return_value=httpx.Response(503))
     crossref = api.post("/api/apis/crossref/test").json()
     assert crossref["ok"] is False and crossref["code"] == "connection.http_error"
-    unpaywall = api.post("/api/apis/unpaywall/test").json()
-    assert unpaywall["code"] == "apis.mailto_required"
     err(api.post("/api/apis/zotero-x/test"), 404, "apis.not_found")
+    # a test request counts as today's usage and sets the service's latest outcome
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    assert listed["openalex"]["usage_today"] == 1 and listed["openalex"]["rate_limit"]["state"] == "ok"
+    assert listed["crossref"]["usage_today"] == 1
+    assert listed["crossref"]["rate_limit"]["state"] == "unavailable"
+    assert listed["crossref"]["rate_limit"]["last_error"] == "literature.source_unavailable"
+
+
+@respx.mock
+def test_api_tests_of_the_new_literature_services(api: Any) -> None:
+    """Every literature service has a test request; none of them gets the contact e-mail."""
+    api.post("/api/apis", {"id": "crossref", "mailto": "me@uni.edu"})
+    routes = {
+        "openreview": respx.get(url__startswith="https://api2.openreview.net/notes/search").mock(
+            return_value=httpx.Response(200, json={"notes": [], "count": 0})
+        ),
+        "europepmc": respx.get(url__startswith="https://www.ebi.ac.uk/europepmc/webservices/rest/search").mock(
+            return_value=httpx.Response(200, json={"hitCount": 0})
+        ),
+        "doi": respx.get(url__startswith="https://doi.org/ra/").mock(
+            return_value=httpx.Response(200, json=[{"DOI": "10.1038/nature12373", "RA": "Crossref"}])
+        ),
+        "datacite": respx.get("https://api.datacite.org/heartbeat").mock(return_value=httpx.Response(200, text="OK")),
+        "opencitations": respx.get(url__startswith="https://api.opencitations.net/meta/v1/metadata/").mock(
+            return_value=httpx.Response(200, json=[])
+        ),
+        "arxiv": respx.get(url__startswith="https://export.arxiv.org/api/query").mock(
+            return_value=httpx.Response(200, text="<feed/>")
+        ),
+        "dblp": respx.get(url__startswith="https://sparql.dblp.org/sparql").mock(
+            return_value=httpx.Response(200, json={"boolean": True})
+        ),
+    }
+    for kind, route in routes.items():
+        result = api.post(f"/api/apis/{kind}/test").json()
+        assert result["ok"] is True, (kind, result)
+        assert "mailto" not in route.calls.last.request.headers["user-agent"], kind
+    # Semantic Scholar can be tested before it is turned on (the user asks for the request)
+    s2 = respx.get(url__startswith="https://api.semanticscholar.org/graph/v1/paper/search").mock(
+        return_value=httpx.Response(429, json={"message": "Too Many Requests.", "code": "429"})
+    )
+    limited = api.post("/api/apis/semantic_scholar/test").json()
+    assert limited["ok"] is False and limited["code"] == "connection.rate_limited" and s2.called
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    assert listed["semantic_scholar"]["rate_limit"]["state"] == "off"  # still off: not turned on
+    assert listed["semantic_scholar"]["rate_limit"]["rate_limited_today"] == 1
+    # turning it on (the switch on the settings page) creates an entry
+    on = api.post("/api/apis", {"id": "semantic_scholar", "kind": "semantic_scholar", "enabled": True}).json()
+    assert on["enabled"] is True and on["configured"] is True
+    assert on["rate_limit"]["state"] == "rate_limited"
+    off = api.post("/api/apis", {"id": "datacite", "kind": "datacite", "enabled": False}).json()
+    assert off["enabled"] is False and off["rate_limit"]["state"] == "off"
+
+
+def test_api_rows_show_backoff_and_openalex_credits(api: Any) -> None:
+
+    from orange_core.literature.http import OpenAlexUsageStore
+    from orange_core.literature.usage import LiteratureUsageStore
+
+    usage = LiteratureUsageStore()
+    usage.record("openreview", status=429, error="literature.rate_limited", retry_after=45)
+    usage.record(
+        "europepmc", status=200, headers={"ratelimit-policy": "20;w=60", "ratelimit-remaining": "7"}
+    )
+    OpenAlexUsageStore().record(
+        {
+            "x-ratelimit-limit": "100000",
+            "x-ratelimit-remaining": "99960",
+            "x-ratelimit-credits-used": "10",
+        },
+        account="anonymous",
+    )
+    usage.record("openalex", status=200)
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    openreview = listed["openreview"]["rate_limit"]
+    assert openreview["state"] == "backing_off" and 0 < openreview["retry_after_s"] <= 45
+    assert openreview["until"] is not None and openreview["rate_limited_today"] == 1
+    europepmc = listed["europepmc"]["rate_limit"]
+    assert (europepmc["remaining"], europepmc["limit"], europepmc["window_s"]) == (7, 20, 60.0)
+    openalex = listed["openalex"]
+    # requests and credits are different units: one keyword search is 1 request and 10 credits
+    assert openalex["usage_today"] == 1 and openalex["daily_limit"] is None
+    assert openalex["credits"] == {"used": 10, "remaining": 99960, "limit": 100000}
+
+
+@respx.mock
+def test_unpaywall_uses_the_contact_email_of_another_literature_api(api: Any, state: Any) -> None:
+    """At run time Unpaywall gets the contact e-mail of a Crossref / OpenAlex entry when it has none of
+    its own: the row, its readiness and its test request say the same."""
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    assert listed["unpaywall"]["ready"] is False and listed["unpaywall"]["mailto_effective"] is None
+    assert api.post("/api/apis/unpaywall/test").json()["code"] == "apis.mailto_required"
+    api.post("/api/apis", {"id": "crossref", "mailto": "me@uni.edu"})
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    unpaywall = listed["unpaywall"]
+    assert unpaywall["ready"] is True and unpaywall["configured"] is False
+    assert unpaywall["mailto"] is None and unpaywall["mailto_effective"] == "me@uni.edu"
+    assert listed["crossref"]["mailto_effective"] == "me@uni.edu"
+    assert listed["arxiv"]["mailto_effective"] is None  # the e-mail goes only to the services that use it
+    route = respx.get(url__startswith="https://api.unpaywall.org/v2/").mock(
+        return_value=httpx.Response(200, json={"doi": "10.1038/nature12373", "is_oa": True})
+    )
+    result = api.post("/api/apis/unpaywall/test").json()
+    assert result["ok"] is True, result
+    assert route.calls.last.request.url.params["email"] == "me@uni.edu"
+    # Unpaywall's own e-mail comes first; a switched-off entry's e-mail is not used
+    own = api.post("/api/apis", {"id": "unpaywall", "mailto": "own@uni.edu"}).json()
+    assert own["mailto_effective"] == "own@uni.edu"
+    api.post("/api/apis", {"id": "unpaywall", "mailto": ""})
+    api.post("/api/apis", {"id": "crossref", "enabled": False})
+    listed = {a["id"]: a for a in api.get("/api/apis").json()["items"]}
+    assert listed["unpaywall"]["mailto_effective"] is None and listed["unpaywall"]["ready"] is False
+
+
+def test_switching_a_known_api_on_by_its_kind_switches_the_existing_entry(api: Any, state: Any) -> None:
+    """``orange api add s2 --kind semantic_scholar --key-stdin`` then ``orange api enable
+    semantic_scholar`` (what the terms note says): the ``s2`` entry is turned on, no keyless second entry
+    is created."""
+    saved = api.post("/api/apis", {"id": "s2", "kind": "semantic_scholar", "api_key": SECRET}).json()
+    assert saved["enabled"] is False and saved["key_present"] is True
+    on = api.post("/api/apis", {"id": "semantic_scholar", "enabled": True}).json()
+    assert on["id"] == "s2" and on["enabled"] is True and on["key_present"] is True
+    assert on["terms"] == "non_commercial" and on["ready"] is True
+    assert set(state.app_config.apis) == {"s2"} and state.app_config.apis["s2"].enabled is True
+    off = api.post("/api/apis", {"id": "semantic_scholar", "enabled": False}).json()
+    assert off["id"] == "s2" and off["enabled"] is False
+    assert set(load_app_config(state.settings.home / "config.toml").apis) == {"s2"}
+    # more than the switch, or no entry of that kind: [apis.<id>] is created as before
+    labelled = api.post("/api/apis", {"id": "semantic_scholar", "enabled": True, "label": "S2"}).json()
+    assert labelled["id"] == "semantic_scholar" and set(state.app_config.apis) == {"s2", "semantic_scholar"}
+    fresh = api.post("/api/apis", {"id": "datacite", "enabled": False}).json()
+    assert fresh["id"] == "datacite" and fresh["enabled"] is False and "datacite" in state.app_config.apis
+
+
+def test_semantic_scholar_key_alone_does_not_turn_it_on(api: Any, state: Any) -> None:
+    """Semantic Scholar's terms are non-commercial: saving a key keeps it off until it is turned on."""
+    saved = api.post("/api/apis", {"id": "semantic_scholar", "api_key": SECRET}).json()
+    assert saved["configured"] is True and saved["key_present"] is True and saved["enabled"] is False
+    assert saved["accepts_key"] is True and saved["accepts_mailto"] is False
+    on = api.post("/api/apis", {"id": "semantic_scholar", "enabled": True}).json()
+    assert on["enabled"] is True and on["key_present"] is True and on["ready"] is True
+    # other APIs: a new entry is on
+    assert api.post("/api/apis", {"id": "crossref", "mailto": "me@uni.edu"}).json()["enabled"] is True

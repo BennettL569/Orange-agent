@@ -12,6 +12,7 @@ __all__ = [
     "LibraryEntryNotFound",
     "LibraryInvalid",
     "LiteratureError",
+    "LookupUnsupported",
     "OfflineCacheMiss",
     "PrivacyRestricted",
     "SourceAuthFailed",
@@ -72,6 +73,17 @@ class InvalidIdentifier(LiteratureError):
     """A DOI / arXiv id / OpenAlex id / dblp key / work key is malformed."""
 
     code = "literature.invalid_identifier"
+    http_status = 422
+
+
+class LookupUnsupported(LiteratureError):
+    """No enabled service can look this kind of identifier up. ``details.reason``:
+    ``no_anonymous_lookup`` — an OpenReview id (OpenReview answers id lookups of anonymous clients with a
+    bot wall; it is checked through the paper's title instead); ``disabled`` — the services that could
+    are not among the project's literature sources (a PubMed id without Europe PMC); ``details.source``
+    names the service to add."""
+
+    code = "literature.lookup_unsupported"
     http_status = 422
 
 

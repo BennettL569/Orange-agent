@@ -203,7 +203,7 @@ MAX_VERIFY_FAILURES = 3
 MAX_SCOPE_ASKS = 3
 KNOWN_POINTS_IN_CONTEXT = 40
 FINDINGS_IN_CONTEXT = 20
-_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp):[^\s\]\)\[,;]+", re.IGNORECASE)
+_KEY_RE = re.compile(r"\b(?:doi|arxiv|openalex|dblp|pmid|openreview):[^\s\]\)\[,;]+", re.IGNORECASE)
 _DIMS = ("N", "S", "F", "V", "C")
 
 

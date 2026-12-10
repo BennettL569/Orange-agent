@@ -29,7 +29,9 @@ from orange_core.literature.identifiers import (
     normalize_dblp_key,
     normalize_doi,
     normalize_openalex_id,
+    normalize_openreview_id,
     normalize_orcid,
+    normalize_pmid,
 )
 from orange_core.literature.terms import AbstractProfile
 from orange_core.shared_types import WorkRef
@@ -47,8 +49,20 @@ __all__ = [
     "reconstruct_abstract",
 ]
 
-#: Field-preference order when records from several services are merged.
-SOURCE_PRIORITY: tuple[str, ...] = ("openalex", "crossref", "dblp", "arxiv")
+#: Field-preference order when records from several services are merged (OpenCitations' titles are
+#: title-cased, so it comes after arXiv).
+SOURCE_PRIORITY: tuple[str, ...] = (
+    "openalex",
+    "crossref",
+    "datacite",
+    "dblp",
+    "europepmc",
+    "semantic_scholar",
+    "openreview",
+    "arxiv",
+    "opencitations",
+    "unpaywall",
+)
 
 
 class WorkType(StrEnum):
@@ -61,6 +75,7 @@ class WorkType(StrEnum):
     BOOK_CHAPTER = "book-chapter"
     DISSERTATION = "dissertation"
     DATASET = "dataset"
+    SOFTWARE = "software"
     REPORT = "report"
     REVIEW = "review"
     OTHER = "other"
@@ -216,6 +231,10 @@ class WorkIds(BaseModel):
     """OpenAlex work id (``W…``)."""
     dblp: str | None = None
     """dblp record key (``conf/nips/VaswaniSPUJGKP17``)."""
+    pmid: str | None = None
+    """PubMed id (Europe PMC / PubMed records)."""
+    openreview: str | None = None
+    """OpenReview forum id (``gbxhesw4UH``)."""
 
     @field_validator("doi", mode="before")
     @classmethod
@@ -237,6 +256,18 @@ class WorkIds(BaseModel):
     def _dblp(cls, v: Any) -> str | None:
         return normalize_dblp_key(v) if isinstance(v, str) else None
 
+    @field_validator("pmid", mode="before")
+    @classmethod
+    def _pmid(cls, v: Any) -> str | None:
+        if isinstance(v, int) and not isinstance(v, bool):
+            v = str(v)
+        return normalize_pmid(v) if isinstance(v, str) else None
+
+    @field_validator("openreview", mode="before")
+    @classmethod
+    def _openreview(cls, v: Any) -> str | None:
+        return normalize_openreview_id(v) if isinstance(v, str) else None
+
     @model_validator(mode="after")
     def _arxiv_from_doi(self) -> WorkIds:
         if self.arxiv is None and (arx := arxiv_id_from_doi(self.doi)):
@@ -244,7 +275,14 @@ class WorkIds(BaseModel):
         return self
 
     def key(self) -> str | None:
-        return canonical_key(doi=self.doi, arxiv=self.arxiv, openalex=self.openalex, dblp=self.dblp)
+        return canonical_key(
+            doi=self.doi,
+            arxiv=self.arxiv,
+            openalex=self.openalex,
+            dblp=self.dblp,
+            pmid=self.pmid,
+            openreview=self.openreview,
+        )
 
     def aliases(self) -> list[str]:
         """Every key under which this work can be found (canonical key first)."""
@@ -260,6 +298,10 @@ class WorkIds(BaseModel):
             out.append(f"openalex:{self.openalex}")
         if self.dblp:
             out.append(f"dblp:{self.dblp}")
+        if self.pmid:
+            out.append(f"pmid:{self.pmid}")
+        if self.openreview:
+            out.append(f"openreview:{self.openreview}")
         return list(dict.fromkeys(out))
 
     def merged_with(self, other: WorkIds) -> WorkIds:
@@ -272,6 +314,8 @@ class WorkIds(BaseModel):
             arxiv=self.arxiv or other.arxiv,
             openalex=self.openalex or other.openalex,
             dblp=self.dblp or other.dblp,
+            pmid=self.pmid or other.pmid,
+            openreview=self.openreview or other.openreview,
         )
 
 
@@ -368,7 +412,7 @@ class Work(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def key(self) -> str:
-        """Canonical key (DOI > arXiv > OpenAlex > dblp)."""
+        """Canonical key (DOI > arXiv > OpenAlex > dblp > PMID > OpenReview)."""
         key = self.ids.key()
         assert key is not None  # guaranteed by _needs_identifier
         return key
@@ -435,7 +479,7 @@ def _strip_accents(text: str) -> str:
 def merge_works(works: Sequence[Work]) -> Work:
     """Merge records of the *same* work from several services into one.
 
-    Field preference follows :data:`SOURCE_PRIORITY` (OpenAlex, Crossref, dblp, arXiv); identifiers,
+    Field preference follows :data:`SOURCE_PRIORITY` (OpenAlex, Crossref, DataCite, dblp, …); identifiers,
     topics and ``sources_seen`` are unions; ``cited_by`` is the maximum; ``retracted`` is ``True`` if any
     service says so, else ``False`` if any service checked, else ``None``. A real venue beats ``arXiv``.
     """
@@ -471,7 +515,9 @@ def merge_works(works: Sequence[Work]) -> Work:
         year=_first(w.year for w in ordered),
         # a service record with a year but no ``years`` has only a weak year (Crossref: the DOI
         # registration date): it stays the record's display year but is not a publication year
-        years=sorted({y for w in ordered for y in (w.years if w.years or w.sources_seen else w.known_years())}),
+        years=sorted(
+            {y for w in ordered for y in (w.years if w.years or w.sources_seen else w.known_years())}
+        ),
         dated_years=sorted({y for w in ordered for y in w.dated_years}),
         venue=venue,
         type=_merged_type(ordered),

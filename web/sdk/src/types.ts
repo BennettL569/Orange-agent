@@ -1087,6 +1087,16 @@ export interface ProjectConfig {
   points?: { verify_mode: 'auto' | 'manual'; verify_depth: ExploreDepth; ask_policy: 'balanced' | 'strict' };
   explore?: { max_rounds: number; max_hours: number; top_k: number };
   venues?: { systems: string[]; save_threshold: 'borderline' | 'meets'; targets: VenueTarget[] };
+  literature?: {
+    /** Search sources in query order (`openalex`, `crossref`, `arxiv`, `dblp`, `openreview`, `europepmc`, `semantic_scholar`). */
+    sources: string[];
+    mailto?: string | null;
+    external_search: 'off' | 'keywords_only' | 'full';
+    dblp_keyword_search: boolean;
+    /** Confirm a DOI found by an aggregator at its registry (Crossref / DataCite) before it is used. */
+    doi_cross_check: boolean;
+    query_expansion?: boolean;
+  };
   [section: string]: unknown;
 }
 
@@ -1963,18 +1973,79 @@ export interface ConnectionTestResult {
   code?: string | null;
 }
 
+/** Rate-limit state of a literature service (`orange_core.literature.status`). */
+export type ApiRateState =
+  | 'ok'
+  | 'idle'
+  | 'backing_off'
+  | 'rate_limited'
+  | 'exhausted'
+  | 'auth_failed'
+  | 'blocked'
+  | 'unavailable'
+  | 'off';
+
+/** Today's usage (UTC day) and rate-limit status of one literature service. */
+export interface ApiRateStatus {
+  service: string;
+  state: ApiRateState;
+  requests_today: number;
+  rate_limited_today: number;
+  errors_today: number;
+  /** Orange's own pacing: at most one request every `interval_s` seconds. */
+  interval_s?: number | null;
+  /** End of the current back-off (`backing_off`) or of the exhausted day. */
+  until?: Timestamp | null;
+  retry_after_s?: number | null;
+  last_request_at?: Timestamp | null;
+  last_limited_at?: Timestamp | null;
+  /** Error code of the latest failed request (`literature.source_unavailable` …). */
+  last_error?: string | null;
+  last_error_at?: Timestamp | null;
+  /** The window the service itself reported (rate-limit headers), when it does. */
+  remaining?: number | null;
+  limit?: number | null;
+  window_s?: number | null;
+  reset_at?: Timestamp | null;
+  credits_used?: number | null;
+  credits_remaining?: number | null;
+  credits_limit?: number | null;
+}
+
 export interface ApiInfo {
   id: string;
-  /** e.g. `openalex`, `crossref`, `semantic_scholar`, `unpaywall`, `zotero`. */
+  /** e.g. `openalex`, `crossref`, `europepmc`, `semantic_scholar`, `datacite`, `unpaywall`, `zotero`. */
   kind: string;
   label?: string | null;
+  /** `source`: a literature search source; `helper`: identifier / citation checks only. */
+  role?: 'source' | 'helper' | null;
+  /** Off until the user turns it on (Semantic Scholar). */
+  opt_in?: boolean;
+  /** Licence note to show (`literature.api_status.<kind>_terms`), e.g. `non_commercial`. */
+  terms?: string | null;
   configured: boolean;
   key_present: boolean;
   mailto?: string | null;
+  /** The contact e-mail actually sent: this entry's, else that of another enabled Crossref / OpenAlex /
+   *  Unpaywall entry (Crossref, OpenAlex and Unpaywall only). */
+  mailto_effective?: string | null;
   base_url?: string | null;
   enabled: boolean;
+  /** Enabled and has what it needs (a required key / e-mail). */
+  ready?: boolean;
+  needs_key?: boolean;
+  key_optional?: boolean;
+  mailto_required?: boolean;
+  /** The settings form offers a key field / a contact e-mail field. */
+  accepts_key?: boolean;
+  accepts_mailto?: boolean;
+  /** Requests sent today (UTC), test requests included. */
   usage_today?: number | null;
+  /** Documented daily request limit, when there is one. */
   daily_limit?: number | null;
+  /** OpenAlex: today's credits (a keyword search costs 10, a lookup 1); not requests. */
+  credits?: { used?: number | null; remaining?: number | null; limit?: number | null } | null;
+  rate_limit?: ApiRateStatus | null;
 }
 
 export interface SaveApiRequest {

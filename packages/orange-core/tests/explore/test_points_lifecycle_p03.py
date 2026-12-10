@@ -29,7 +29,7 @@ from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobState
 from orange_core.literature import Work
 from orange_core.literature.errors import SourceUnavailable
-from orange_core.literature.http import SERVICES
+from orange_core.literature.http import CORE_SOURCES
 from orange_core.literature.model import WorkIds
 from orange_core.literature.testing import FakeLiteratureService
 from orange_core.points import Action, PointStatus
@@ -381,7 +381,7 @@ async def test_literature_watch_without_any_answer_is_not_a_check(workspace: Wor
     down = FakeLiteratureService(
         [_fresh_work()],
         LiteratureSection(external_search="keywords_only"),
-        failures={name: SourceUnavailable(f"{name} cannot be reached") for name in SERVICES},
+        failures={name: SourceUnavailable(f"{name} cannot be reached") for name in CORE_SOURCES},
     )
     s = _services(workspace, runtime=FakeRuntime(default=_screening(calls)), literature=down)
     pid = _verified(s)

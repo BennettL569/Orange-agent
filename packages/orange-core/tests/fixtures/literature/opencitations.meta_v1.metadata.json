@@ -1,0 +1,28 @@
+[
+ {
+  "id": "doi:10.1103/physreva.87.032118 openalex:W2963941855 omid:br/06101350332",
+  "title": "Timekeeping With Electron Spin States In Diamond",
+  "author": "Hodges, J. S. [omid:ra/06103966296]; Yao, Norman Y. [orcid:0000-0003-0194-7266 omid:ra/0611011427508]; Maclaurin, D. [omid:ra/06103966297]; Rastogi, Chaitanya [orcid:0000-0001-9155-9341 omid:ra/06340486944]; Lukin, M. D. [omid:ra/06103966298]; Englund, D. [omid:ra/06103966299]",
+  "pub_date": "2013-03-28",
+  "issue": "3",
+  "volume": "87",
+  "venue": "Physical Review A [issn:1050-2947 issn:1094-1622 openalex:S164566984 omid:br/061032719]",
+  "page": "",
+  "type": "journal article",
+  "publisher": "American Physical Society (Aps) [crossref:16 omid:ra/0610116311]",
+  "editor": ""
+ },
+ {
+  "id": "doi:10.1007/s10549-012-2393-x openalex:W2093130510 pmid:23288346 omid:br/061101490124",
+  "title": "A Systematic Review Of Elastography, Electrical Impedance Scanning, And Digital Infrared Thermography For Breast Cancer Screening And Diagnosis",
+  "author": "Vreugdenburg, Thomas D. [omid:ra/061104559752]; Willis, Cameron D. [omid:ra/061104559753]; Mundy, Linda [omid:ra/061104559754]; Hiller, Janet E [orcid:0000-0002-8532-4033 omid:ra/067011274517]",
+  "pub_date": "2013-01-04",
+  "issue": "3",
+  "volume": "137",
+  "venue": "Breast Cancer Research And Treatment [issn:0167-6806 issn:1573-7217 openalex:S142211178 omid:br/0623035432]",
+  "page": "665-676",
+  "type": "journal article",
+  "publisher": "Springer Science And Business Media Llc [crossref:297 omid:ra/0610116006]",
+  "editor": ""
+ }
+]

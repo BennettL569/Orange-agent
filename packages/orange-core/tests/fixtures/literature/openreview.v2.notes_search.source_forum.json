@@ -1,0 +1,129 @@
+{
+ "notes": [
+  {
+   "content": {
+    "venue": {
+     "value": "1st Workshop on Multimodal Augmented Generation via Multimodal Retrieval (MAGMaR) @ ACL 2025"
+    },
+    "venueid": {
+     "value": "OpenReview.net/Archive"
+    },
+    "abstract": {
+     "value": "Retrieval-augmented generation (RAG) is a powerful paradigm for leveraging external data to enhance the capabilities of large language models (LLMs). However, most existing RAG solutions are tailored for single-modality or limited multimodal scenarios, restricting their applicability in real-world contexts where diverse data sources—including text, tables, images, and videos—must be integrated sea"
+    },
+    "title": {
+     "value": "Multimodal Retrieval-Augmented Generation: Unified Information Processing Across Text, Image, Table, and Video Modalities"
+    },
+    "authors": {
+     "value": [
+      "Nazarii Drushchak",
+      "Nataliya Polyakovska",
+      "Maryna Bautina",
+      "Taras Semenchenko",
+      "Jakub Koscielecki",
+      "Wojciech Sykala",
+      "Michal Wegrzynowski"
+     ]
+    }
+   },
+   "pdate": 1759004343600,
+   "forum": "5p7WYSDFMB",
+   "license": "CC BY 4.0",
+   "number": 39430,
+   "cdate": 1759000747388,
+   "invitations": [
+    "OpenReview.net/Archive/-/Direct_Upload"
+   ],
+   "mdate": 1759000747388,
+   "id": "5p7WYSDFMB"
+  },
+  {
+   "content": {
+    "venue": {
+     "value": "EMNLP 2023 Findings"
+    },
+    "abstract": {
+     "value": "Neural code generation models are nowadays widely adopted to generate code from natural language descriptions automatically. Recently,  pre-trained neural models equipped with token-level retrieval capabilities have exhibited great potentials in neural machine translation. However, applying them directly to code generation experience challenges: the use of the retrieval-based mechanism inevitably "
+    },
+    "_bibtex": {
+     "value": "@inproceedings{\nzhang2023syntaxaware,\ntitle={Syntax-Aware Retrieval Augmented Code Generation},\nauthor={Xiangyu Zhang and Yu Zhou and Guang Yang and Taolue Chen},\nbooktitle={The 2023 Conference on Empirical Methods in Natural Language Processing},\nyear={2023},\nurl={https://openreview.net/forum?id=wFILOtxmxU}\n}"
+    },
+    "title": {
+     "value": "Syntax-Aware Retrieval Augmented Code Generation"
+    },
+    "pdf": {
+     "value": "/attachment/737fa0efc7fa491aba63523d815f58237c251e8c.pdf"
+    },
+    "venueid": {
+     "value": "EMNLP/2023/Conference"
+    },
+    "authors": {
+     "value": [
+      "Xiangyu Zhang",
+      "Yu Zhou",
+      "Guang Yang",
+      "Taolue Chen"
+     ]
+    }
+   },
+   "pdate": 1696709260964,
+   "forum": "wFILOtxmxU",
+   "number": 2332,
+   "cdate": 1686881789954,
+   "mdate": 1701459739502,
+   "invitations": [
+    "EMNLP/2023/Conference/-/Submission",
+    "EMNLP/2023/Conference/-/Post_Submission",
+    "EMNLP/2023/Conference/Submission2332/-/Revision",
+    "EMNLP/2023/Conference/-/Edit",
+    "EMNLP/2023/Conference/Submission2332/-/Camera_Ready_Revision"
+   ],
+   "odate": 1701459739489,
+   "id": "wFILOtxmxU"
+  },
+  {
+   "content": {
+    "venue": {
+     "value": "ICLR 2026 Poster"
+    },
+    "abstract": {
+     "value": "Despite recent advances, Large Language Models (LLMs) still generate vulnerable code. \nRetrieval-Augmented Generation (RAG) has the potential to enhance LLMs for secure code generation by incorporating external security knowledge. However, the conventional RAG design struggles with the noise of raw security-related documents, and existing retrieval methods overlook the significant security semanti"
+    },
+    "_bibtex": {
+     "value": "@inproceedings{\nshi2026rescue,\ntitle={{RESCUE}: Retrieval Augmented Secure Code Generation},\nauthor={Jiahao Shi and Tianyi Zhang},\nbooktitle={The Fourteenth International Conference on Learning Representations},\nyear={2026},\nurl={https://openreview.net/forum?id=gbxhesw4UH}\n}"
+    },
+    "title": {
+     "value": "RESCUE: Retrieval Augmented Secure Code Generation"
+    },
+    "pdf": {
+     "value": "/pdf/0005de31032d40ba398e70b1fed63164f41fdaec.pdf"
+    },
+    "venueid": {
+     "value": "ICLR.cc/2026/Conference"
+    },
+    "authors": {
+     "value": [
+      "Jiahao Shi",
+      "Tianyi Zhang"
+     ]
+    }
+   },
+   "pdate": 1769436238946,
+   "forum": "gbxhesw4UH",
+   "license": "CC BY 4.0",
+   "number": 15108,
+   "cdate": 1758247865353,
+   "invitations": [
+    "ICLR.cc/2026/Conference/-/Submission",
+    "ICLR.cc/2026/Conference/-/Post_Submission",
+    "ICLR.cc/2026/Conference/Submission15108/-/Full_Submission",
+    "ICLR.cc/2026/Conference/-/Edit",
+    "ICLR.cc/2026/Conference/Submission15108/-/Camera_Ready_Revision"
+   ],
+   "mdate": 1775877202081,
+   "odate": 1759896705795,
+   "id": "gbxhesw4UH"
+  }
+ ],
+ "count": 10000
+}

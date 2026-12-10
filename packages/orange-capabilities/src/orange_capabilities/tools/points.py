@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 from orange_core.errors import ValidationFailed
 from orange_core.i18n import t
+from orange_core.literature.errors import LookupUnsupported
 from orange_core.literature.identifiers import KeyScheme, parse_key
 from orange_core.points import PointService, PointStatus, PointSummary, ResearchPoint
 from orange_core.points.model import ValidationKind
@@ -376,7 +377,14 @@ class ClosestWorkInput(BaseModel):
 
     key: str = Field(
         max_length=300,
-        description='Work key from search_literature / get_work, e.g. "doi:10.1109/cvpr.2016.90" or "arxiv:1706.03762".',
+        description='Work key from search_literature / get_work, e.g. "doi:10.1109/cvpr.2016.90" or "arxiv:1706.03762". '
+        'An "openreview:" key needs the title too.',
+    )
+    title: str | None = Field(
+        default=None,
+        max_length=1000,
+        description='The work\'s title as search_literature returned it. Required for an "openreview:" key '
+        "(OpenReview ids can only be checked together with the title); ignored for other keys.",
     )
     differences: Differences = Field(default_factory=Differences)
 
@@ -421,7 +429,14 @@ async def _verified_ref(literature: Any, item: ClosestWorkInput) -> WorkRef:
     """Re-verify a cited work (citation gate) and return it as a verified ``WorkRef``."""
     scheme, value = parse_key(item.key)  # InvalidIdentifier for malformed keys
     if scheme is KeyScheme.OPENALEX:
-        work = await literature.get(f"openalex:{value}")
+        try:
+            work = await literature.get(f"openalex:{value}")
+        except LookupUnsupported as exc:  # OpenAlex is not among the project's literature sources
+            raise ReferenceNotVerified(
+                f"work {item.key} cannot be checked: OpenAlex is not among the project's literature "
+                "sources; cite the work's DOI or arXiv id instead (search_literature finds them)",
+                details={"key": item.key, "issues": ["identifier_uncheckable"]},
+            ) from exc
         if work is None:
             raise ReferenceNotVerified(
                 f"work {item.key} was not found", details={"key": item.key, "issues": ["not_found"]}
@@ -432,13 +447,26 @@ async def _verified_ref(literature: Any, item: ClosestWorkInput) -> WorkRef:
             scheme, value = KeyScheme.ARXIV, work.ids.arxiv
         elif work.ids.dblp:
             scheme, value = KeyScheme.DBLP, work.ids.dblp
+        elif work.ids.pmid:
+            scheme, value = KeyScheme.PMID, work.ids.pmid
         else:
             raise ReferenceNotVerified(
-                f"work {item.key} has no DOI, arXiv id or dblp key to verify it by",
+                f"work {item.key} has no DOI, arXiv id, dblp key or PubMed id to verify it by",
                 details={"key": item.key, "issues": ["unverifiable"]},
             )
-    claim = {KeyScheme.DOI: "doi", KeyScheme.ARXIV: "arxiv", KeyScheme.DBLP: "dblp"}[scheme]
-    result = await literature.verify_reference(**{claim: value})
+    claims = {KeyScheme.DOI: "doi", KeyScheme.ARXIV: "arxiv", KeyScheme.DBLP: "dblp", KeyScheme.PMID: "pmid"}
+    claim = claims.get(scheme)
+    if claim is None:  # an OpenReview id: OpenReview has no anonymous lookup by id, only by title
+        title = (item.title or "").strip()
+        if not title:
+            raise ReferenceNotVerified(
+                f"work {item.key} can only be verified together with its title: pass the title as "
+                "search_literature returned it, or cite the published version's DOI or the arXiv id",
+                details={"key": item.key, "issues": ["identifier_uncheckable"]},
+            )
+        result = await literature.verify_reference(openreview=value, title=title)
+    else:
+        result = await literature.verify_reference(**{claim: value})
     if not result.verified or result.work is None:
         issues = [i.code.value for i in result.blocking_issues] or ["not_found"]
         raise ReferenceNotVerified(

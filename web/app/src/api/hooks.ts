@@ -266,9 +266,10 @@ export const useProviders = () => {
   return useQuery({ queryKey: qk.providers(), queryFn: () => client.listProviders() });
 };
 
+/** Non-model APIs with today's usage and rate-limit status (refreshed every 30 s while shown). */
 export const useApis = () => {
   const client = useClient();
-  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis() });
+  return useQuery({ queryKey: qk.apis(), queryFn: () => client.listApis(), refetchInterval: 30_000 });
 };
 
 /** Compute servers; with `ws` the project's default backend is marked. */
@@ -839,5 +840,7 @@ export const useSetProviderSelfHosted = () => {
 
 export const useTestApi = () => {
   const client = useClient();
-  return useMutation({ mutationFn: (aid: string) => client.testApi(aid) });
+  const qc = useQueryClient();
+  // a test request counts as usage and updates the service's status
+  return useMutation({ mutationFn: (aid: string) => client.testApi(aid), onSettled: () => void qc.invalidateQueries({ queryKey: qk.apis() }) });
 };

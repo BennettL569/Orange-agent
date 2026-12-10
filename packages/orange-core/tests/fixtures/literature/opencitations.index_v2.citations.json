@@ -1,0 +1,56 @@
+[
+ {
+  "oci": "06010048871-06120344846",
+  "citing": "omid:br/06010048871 openalex:W4409995113 doi:10.1063/5.0251893",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-05-01",
+  "timespan": "P11Y9M1D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06010126079-06120344846",
+  "citing": "omid:br/06010126079 doi:10.1021/acsanm.5c00276 openalex:W4409314817",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-04-10",
+  "timespan": "P11Y8M10D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06010143295-06120344846",
+  "citing": "omid:br/06010143295 doi:10.1002/adom.202501050 openalex:W4412091679",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-07-07",
+  "timespan": "P11Y11M7D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06010226526-06120344846",
+  "citing": "omid:br/06010226526 doi:10.1002/tee.70091 openalex:W4411977429",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-07-03",
+  "timespan": "P11Y11M3D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06010227493-06120344846",
+  "citing": "omid:br/06010227493 openalex:W4411992900 doi:10.1016/j.ceramint.2025.07.018",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-10",
+  "timespan": "P12Y2M",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06010272516-06120344846",
+  "citing": "omid:br/06010272516 doi:10.1098/rsta.2023.0382 openalex:W4410188017",
+  "cited": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "creation": "2025-05-08",
+  "timespan": "P11Y9M8D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ }
+]

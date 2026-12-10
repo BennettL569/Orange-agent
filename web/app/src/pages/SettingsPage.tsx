@@ -4,6 +4,8 @@ import {
   TARGET_PRIORITIES,
   isApiError,
   type ApiInfo,
+  type ApiRateState,
+  type ApiRateStatus,
   type AppConfig,
   type ComputeBackend,
   type ComputeCheckReport,
@@ -54,7 +56,7 @@ import {
   useVenues,
 } from '../api/hooks';
 import { useToast } from '../components/Toasts';
-import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
+import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText, type Tone } from '../components/ui';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
 import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
@@ -65,7 +67,7 @@ export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'compute', 'updates', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'literature', 'compute', 'updates', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -84,6 +86,7 @@ export function SettingsPage() {
         <RoutingSettings ws={ws} />
         <ProviderSettings />
         <ApiSettings />
+        <LiteratureSettings ws={ws} />
         <ComputeSettings ws={ws} />
         <UpdateSettings />
         <AppSettings />
@@ -1638,32 +1641,20 @@ function AddProviderDialog({ open, onClose }: { open: boolean; onClose: () => vo
 
 // -- non-model APIs ----------------------------------------------------------------------------------
 
-/** Known non-model APIs (proper names are not translated) and which credential each takes. */
-const KNOWN_APIS: { kind: string; name: string; key: boolean; mailto: boolean }[] = [
-  { kind: 'openalex', name: 'OpenAlex', key: true, mailto: true },
-  { kind: 'semantic_scholar', name: 'Semantic Scholar', key: true, mailto: false },
-  { kind: 'crossref', name: 'Crossref', key: false, mailto: true },
-  { kind: 'unpaywall', name: 'Unpaywall', key: false, mailto: true },
-  { kind: 'zotero', name: 'Zotero', key: true, mailto: false },
+/** APIs the server lists only once configured (proper names are not translated). */
+const EXTRA_APIS: ApiInfo[] = [
+  { id: 'zotero', kind: 'zotero', label: 'Zotero', configured: false, key_present: false, enabled: true, accepts_key: true, accepts_mailto: false },
 ];
 
+const API_GROUPS = ['source', 'helper', 'other'] as const;
+
+/** Literature services (search sources and identifier helpers) and other APIs, each with today's usage,
+ * its rate-limit / back-off status, an on/off switch and a test button (`GET /apis`, refreshed every 30 s). */
 function ApiSettings() {
   const { t } = useT();
   const apis = useApis();
-  const rows: (ApiInfo & { name: string; needsKey: boolean; needsMailto: boolean })[] = [];
-  const list = apis.data ?? [];
-  for (const k of KNOWN_APIS) {
-    const found = list.find((a) => a.kind === k.kind || a.id === k.kind);
-    rows.push({
-      ...(found ?? { id: k.kind, kind: k.kind, configured: false, key_present: false, enabled: true }),
-      name: found?.label ?? k.name,
-      needsKey: k.key,
-      needsMailto: k.mailto,
-    });
-  }
-  for (const a of list) {
-    if (!KNOWN_APIS.some((k) => k.kind === a.kind || k.kind === a.id)) rows.push({ ...a, name: a.label ?? a.id, needsKey: true, needsMailto: false });
-  }
+  const rows = [...(apis.data ?? [])];
+  for (const extra of EXTRA_APIS) if (!rows.some((a) => a.kind === extra.kind || a.id === extra.id)) rows.push(extra);
 
   return (
     <Section id="settings-apis" title={t('web.settings.apis.title')}>
@@ -1673,19 +1664,70 @@ function ApiSettings() {
       ) : apis.isError ? (
         <ErrorState error={apis.error} onRetry={() => void apis.refetch()} />
       ) : (
-        <ul className="divide-y divide-stone-100 dark:divide-stone-800">
-          {rows.map((a) => (
-            <li key={a.id} className="py-3">
-              <ApiRow api={a} />
-            </li>
-          ))}
-        </ul>
+        API_GROUPS.map((group) => {
+          const items = rows.filter((a) => (a.role ?? 'other') === group);
+          if (items.length === 0) return null;
+          return (
+            <div key={group} className="mb-3" data-testid={`api-group-${group}`}>
+              <h3 className="text-sm font-semibold">{t(`web.settings.apis.group.${group}`)}</h3>
+              <ul className="divide-y divide-stone-100 dark:divide-stone-800">
+                {items.map((a) => (
+                  <li key={a.id} className="py-3" data-testid={`api-${a.id}`}>
+                    <ApiRow api={a} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })
       )}
     </Section>
   );
 }
 
-function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; needsMailto: boolean } }) {
+const STATUS_TONES: Record<ApiRateState, Tone> = {
+  ok: 'success',
+  idle: 'neutral',
+  off: 'neutral',
+  backing_off: 'warning',
+  rate_limited: 'warning',
+  exhausted: 'danger',
+  auth_failed: 'danger',
+  blocked: 'danger',
+  unavailable: 'danger',
+};
+
+/** Status badge plus today's requests, OpenAlex credits, Orange's pacing and the service's own window. */
+function ApiStatusLine({ api, status }: { api: ApiInfo; status: ApiRateStatus }) {
+  const { t, label, tryT, formatDate, formatNumber } = useT();
+  const seconds = Math.max(1, Math.round(status.retry_after_s ?? 0));
+  const hint = tryT(`literature.api_status.hint.${status.state}`, { until: status.until ? formatDate(status.until) : '—' });
+  const credits = api.credits;
+  const facts: string[] = [];
+  facts.push(
+    typeof api.daily_limit === 'number'
+      ? t('web.settings.apis.usage', { used: formatNumber(status.requests_today), limit: formatNumber(api.daily_limit) })
+      : label('literature.api_status.requests_today', { count: status.requests_today }),
+  );
+  if (credits && typeof credits.limit === 'number' && typeof credits.remaining === 'number')
+    facts.push(t('web.settings.apis.credits', { remaining: formatNumber(credits.remaining), limit: formatNumber(credits.limit) }));
+  if (typeof status.interval_s === 'number' && status.interval_s > 0) facts.push(label('literature.api_status.pacing', { seconds: formatNumber(status.interval_s) }));
+  if (typeof status.remaining === 'number' && typeof status.limit === 'number')
+    facts.push(label('literature.api_status.window', { remaining: formatNumber(status.remaining), limit: formatNumber(status.limit) }));
+  return (
+    <div className="mt-1 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={STATUS_TONES[status.state] ?? 'neutral'} title={hint ?? undefined}>
+          {label(`literature.api_status.${status.state}`, { seconds })}
+        </Badge>
+        <span className="muted">{facts.join(' · ')}</span>
+      </div>
+      {hint && <p className="muted mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+function ApiRow({ api }: { api: ApiInfo }) {
   const { t, label } = useT();
   const save = useSaveApi();
   const test = useTestApi();
@@ -1695,6 +1737,10 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
   const [key, setKey] = useState('');
   const [mailto, setMailto] = useState(api.mailto ?? '');
   const [result, setResult] = useState<ConnectionTestResult>();
+  const name = api.label ?? api.id;
+  const takesKey = api.accepts_key ?? true;
+  const takesMailto = api.accepts_mailto ?? false;
+  const isLiterature = Boolean(api.role);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -1702,7 +1748,7 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
     setKey('');
     save.mutate(
       {
-        body: { id: api.id, kind: api.kind, mailto: api.needsMailto ? mailto.trim() || undefined : undefined },
+        body: { id: api.id, kind: api.kind, mailto: takesMailto ? mailto.trim() || undefined : undefined },
         key: secret.present ? secret : undefined,
       },
       {
@@ -1714,21 +1760,44 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
       },
     );
   };
+  const setEnabled = (enabled: boolean) =>
+    save.mutate(
+      { body: { id: api.id, kind: api.kind, enabled } },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message: t(enabled ? 'web.settings.apis.turned_on' : 'web.settings.apis.turned_off', { name }) }),
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
 
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{api.name}</span>
-        {api.configured ? <Badge tone="success">{t('web.settings.apis.configured')}</Badge> : <Badge>{t('web.settings.apis.not_configured')}</Badge>}
-        {api.needsKey && api.key_present && <Badge tone="success">{label('models.status.key_present')}</Badge>}
+        <span className="font-medium">{name}</span>
+        {(takesKey || takesMailto) &&
+          (api.configured ? <Badge tone="success">{t('web.settings.apis.configured')}</Badge> : <Badge>{t('web.settings.apis.not_configured')}</Badge>)}
+        {takesKey && api.key_present && <Badge tone="success">{label('models.status.key_present')}</Badge>}
+        {api.mailto_required && !(api.mailto_effective ?? api.mailto) && <Badge tone="warning">{t('web.settings.apis.needs_mailto')}</Badge>}
         {api.mailto && <span className="muted font-mono text-xs">{api.mailto}</span>}
-        {typeof api.usage_today === 'number' && (
-          <span className="muted text-xs">
-            {t('web.settings.apis.usage', { used: api.usage_today, limit: api.daily_limit ?? '∞' })}
-          </span>
+        {!api.mailto && api.mailto_effective && (
+          <span className="muted text-xs">{t('web.settings.apis.mailto_shared', { mailto: api.mailto_effective })}</span>
+        )}
+        {!api.rate_limit && typeof api.usage_today === 'number' && (
+          <span className="muted text-xs">{t('web.settings.apis.usage', { used: api.usage_today, limit: api.daily_limit ?? '∞' })}</span>
         )}
         <span className="ml-auto flex items-center gap-2">
           <TestResult result={result} />
+          {isLiterature && (
+            <label className="flex items-center gap-1 text-sm">
+              <input
+                type="checkbox"
+                checked={api.enabled}
+                disabled={save.isPending}
+                onChange={(e) => setEnabled(e.target.checked)}
+                aria-label={t('web.settings.apis.enable_aria', { name })}
+              />
+              {t('web.settings.apis.enabled')}
+            </label>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -1739,23 +1808,27 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
                 onError: (err) => setResult({ ok: false, message: errorText(err) }),
               })
             }
-            aria-label={t('web.settings.test.aria', { name: api.name })}
+            aria-label={t('web.settings.test.aria', { name })}
           >
             {t('web.settings.test.button')}
           </button>
-          <button type="button" className="btn btn-sm" aria-expanded={editing} onClick={() => setEditing((v) => !v)}>
-            {t('web.settings.apis.configure')}
-          </button>
+          {(takesKey || takesMailto) && (
+            <button type="button" className="btn btn-sm" aria-expanded={editing} onClick={() => setEditing((v) => !v)} aria-label={t('web.settings.apis.configure_aria', { name })}>
+              {t('web.settings.apis.configure')}
+            </button>
+          )}
         </span>
       </div>
+      {api.rate_limit && <ApiStatusLine api={api} status={api.rate_limit} />}
+      {api.terms && <p className="mt-1 max-w-prose text-xs text-amber-800 dark:text-amber-200">{label([`literature.api_status.${api.kind}_terms`, 'web.settings.apis.terms_fallback'])}</p>}
       {editing && (
         <form onSubmit={submit} className="mt-3 grid gap-x-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" autoComplete="off">
-          {api.needsKey && (
+          {takesKey && (
             <Field label={t('web.settings.apis.key')} htmlFor={`api-key-${api.id}`} hint={t('web.settings.providers.api_key_hint')}>
               <input id={`api-key-${api.id}`} type="password" autoComplete="new-password" className="input font-mono" value={key} onChange={(e) => setKey(e.target.value)} />
             </Field>
           )}
-          {api.needsMailto && (
+          {takesMailto && (
             <Field label={t('web.settings.apis.mailto')} htmlFor={`api-mail-${api.id}`} hint={t('web.settings.apis.mailto_hint')}>
               <input id={`api-mail-${api.id}`} type="email" className="input" value={mailto} onChange={(e) => setMailto(e.target.value)} />
             </Field>
@@ -1768,6 +1841,94 @@ function ApiRow({ api }: { api: ApiInfo & { name: string; needsKey: boolean; nee
         </form>
       )}
     </div>
+  );
+}
+
+// -- literature sources (project) ---------------------------------------------------------------------
+
+/** Search sources a project can query, in the default order (proper names are not translated). */
+const SEARCH_SOURCES = ['openalex', 'crossref', 'arxiv', 'dblp', 'openreview', 'europepmc', 'semantic_scholar'] as const;
+const EXTERNAL_SEARCH = ['off', 'keywords_only', 'full'] as const;
+
+/** `[literature]` of orange.toml: which sources this project searches, what may leave the machine, the DOI check. */
+function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
+  const { t, label } = useT();
+  const config = useConfig(ws);
+  const apis = useApis();
+  const patch = usePatchConfig(ws);
+  const toast = useToast();
+  const errorText = useErrorText();
+  const modeId = useId();
+  const lit = config.data?.literature;
+  if (config.isPending) return <Section id="settings-literature" title={t('web.settings.literature.title')}><Loading /></Section>;
+  if (config.isError || !lit)
+    return (
+      <Section id="settings-literature" title={t('web.settings.literature.title')}>
+        <ErrorState error={config.error} onRetry={() => void config.refetch()} />
+      </Section>
+    );
+  const save = (body: Partial<NonNullable<ProjectConfig['literature']>>) =>
+    patch.mutate(
+      { literature: body },
+      {
+        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.saved') }),
+        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
+      },
+    );
+  const sources = lit.sources ?? [];
+  const toggle = (source: string, on: boolean) => save({ sources: on ? [...sources.filter((s) => s !== source), source] : sources.filter((s) => s !== source) });
+  const info = (kind: string) => apis.data?.find((a) => a.kind === kind);
+  const offApp = (kind: string) => info(kind)?.enabled === false;
+
+  return (
+    <Section id="settings-literature" title={t('web.settings.literature.title')}>
+      <p className="muted mb-3 text-sm">{t('web.settings.literature.intro')}</p>
+      <fieldset className="mb-4">
+        <legend className="mb-1 text-sm font-semibold">{t('web.settings.literature.sources')}</legend>
+        <ul className="grid gap-1 sm:grid-cols-2">
+          {SEARCH_SOURCES.map((source) => (
+            <li key={source}>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={sources.includes(source)} disabled={patch.isPending} onChange={(e) => toggle(source, e.target.checked)} />
+                <span>
+                  {info(source)?.label ?? label(`literature.source.${source}`)}
+                  {source === 'semantic_scholar' && <span className="muted block text-xs">{t('web.settings.literature.non_commercial')}</span>}
+                  {sources.includes(source) && offApp(source) && <span className="block text-xs text-amber-800 dark:text-amber-200">{t('web.settings.literature.off_app_wide')}</span>}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        {sources.length === 0 && <p className="mt-1 text-xs text-amber-800 dark:text-amber-200">{t('web.settings.literature.no_sources')}</p>}
+      </fieldset>
+      <div className="grid gap-x-4 sm:grid-cols-2">
+        <Field label={t('web.settings.literature.external_search')} htmlFor={modeId} hint={label(`literature.privacy.mode.${lit.external_search}`)}>
+          <select id={modeId} className="input" value={lit.external_search} disabled={patch.isPending} onChange={(e) => save({ external_search: e.target.value as (typeof EXTERNAL_SEARCH)[number] })}>
+            {EXTERNAL_SEARCH.map((mode) => (
+              <option key={mode} value={mode}>
+                {t(`web.settings.literature.mode.${mode}`)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <div className="grid gap-2 text-sm">
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={lit.doi_cross_check} disabled={patch.isPending} onChange={(e) => save({ doi_cross_check: e.target.checked })} />
+            <span>
+              {t('web.settings.literature.doi_cross_check')}
+              <span className="muted block text-xs">{t('web.settings.literature.doi_cross_check_hint')}</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={lit.dblp_keyword_search} disabled={patch.isPending} onChange={(e) => save({ dblp_keyword_search: e.target.checked })} />
+            <span>
+              {t('web.settings.literature.dblp_keyword_search')}
+              <span className="muted block text-xs">{t('web.settings.literature.dblp_keyword_search_hint')}</span>
+            </span>
+          </label>
+        </div>
+      </div>
+    </Section>
   );
 }
 

@@ -3,12 +3,22 @@
 :class:`LiteratureHttp` wraps **one** ``httpx.AsyncClient`` (injectable for tests) and adds:
 
 * **User-Agent** ``Orange-research-agent/<version> (+https://github.com/; mailto:<mailto>)``. The
-  ``mailto`` part appears only when the user configured a contact address (never invented). Crossref
-  puts such requests in its polite pool (a ``mailto`` in the UA is enough, api-notes §3), so the
-  address is never added to URLs — URLs end up in httpx's INFO log, caches and error details.
+  ``mailto`` part appears only when the user configured a contact address (never invented), and only
+  in requests to the services whose polite pool uses it (:data:`MAILTO_SERVICES`: Crossref, OpenAlex;
+  Unpaywall gets it as its required ``email`` parameter). arXiv, dblp, Europe PMC, OpenReview,
+  OpenCitations, DataCite, Semantic Scholar and doi.org never see it. Crossref puts such requests in its
+  polite pool (a ``mailto`` in the UA is enough, api-notes §3), so the address is never added to URLs —
+  URLs end up in httpx's INFO log, caches and error details.
 * **Process-wide rate limiters** per bucket (:data:`RATE_INTERVALS`): arXiv 1 request / 3 s, Crossref
   polite 3/s (public 1/s), OpenAlex 5/s for singletons and lists, 1/s for keyword and semantic search,
-  dblp SPARQL 1/s. Limiters space requests (no bursts) and are shared by every client in the process.
+  dblp SPARQL 1/s, OpenReview 1 / 3 s (its search allows 20 a minute), Europe PMC and DataCite 2/s,
+  OpenCitations 1/s, Semantic Scholar 1/s with a key and 1 / 3 s without. Limiters space requests (no
+  bursts) and are shared by every client in the process.
+* **Back-off**: a 429 / 5xx answer (or a network error) pushes its bucket's next slot by the
+  ``Retry-After`` (or the exponential back-off delay), so every concurrent request of that bucket waits
+  too; while a back-off longer than ``max_retry_after`` is in force, requests of that bucket are refused
+  locally, without being sent (:class:`~orange_core.literature.errors.SourceRateLimited` with
+  ``details.local``).
 * **Retries** on 429/5xx and request errors (network, broken encodings, redirect loops), honouring
   ``Retry-After`` (header or OpenAlex's
   ``retryAfter`` body field), at most ``max_retries`` times; a ``Retry-After`` longer than
@@ -36,6 +46,10 @@
   sent over the network (each retry included) and every cache hit is counted per service in a
   :class:`LiteratureCalls`. Nothing is logged or stored here; the explore pipelines turn the counts of
   one lookup step into a single ``budget.literature_used`` event.
+* **Today's usage and rate-limit state** per service (plan §5.9): every network attempt is written to
+  :class:`~orange_core.literature.usage.LiteratureUsageStore` (status, failure, ``Retry-After``, the
+  service's own rate-limit headers); :mod:`orange_core.literature.status` turns it, with the limiters'
+  back-off state, into what the API settings show.
 """
 
 from __future__ import annotations
@@ -67,21 +81,28 @@ from orange_core import __version__
 from orange_core.clock import utcnow
 from orange_core.literature.errors import (
     CreditsExhausted,
+    LiteratureError,
     OfflineCacheMiss,
     SourceAuthFailed,
     SourceBlocked,
     SourceRateLimited,
     SourceUnavailable,
 )
+from orange_core.literature.usage import LiteratureUsageStore
 from orange_core.paths import ensure_private_dir, home_paths
 
 __all__ = [
+    "ALL_SERVICES",
+    "CORE_SOURCES",
+    "DEFAULT_SOURCES",
     "DEFAULT_TTL",
     "HELPER_SERVICES",
+    "MAILTO_SERVICES",
     "NEGATIVE_TTL",
     "RATE_INTERVALS",
+    "SEARCH_SOURCES",
     "SECRET_PARAMS",
-    "SERVICES",
+    "SERVICE_BUCKETS",
     "HttpCache",
     "HttpResponse",
     "LiteratureCalls",
@@ -102,11 +123,33 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-SERVICES: tuple[str, ...] = ("openalex", "crossref", "arxiv", "dblp")
-#: Services that are not literature sources but answer questions about identifiers: ``doi`` is the DOI
-#: Foundation's registration-agency lookup (``https://doi.org/ra/<doi>``), asked only for a DOI that
-#: neither Crossref nor OpenAlex knows.
-HELPER_SERVICES: tuple[str, ...] = ("doi",)
+#: The four sources of the first build. The demo corpus, the in-memory test corpus
+#: (:mod:`orange_core.literature.testing`) and the recorded eval fixtures use exactly these.
+CORE_SOURCES: tuple[str, ...] = ("openalex", "crossref", "arxiv", "dblp")
+#: Literature sources: the names ``[literature] sources`` may list. Each has keyword search, title
+#: lookups for the citation gate and identifier lookups.
+SEARCH_SOURCES: tuple[str, ...] = (
+    "openalex",
+    "crossref",
+    "arxiv",
+    "dblp",
+    "openreview",
+    "europepmc",
+    "semantic_scholar",
+)
+#: ``[literature] sources`` of a new project (plan §5.8: the open sources). Semantic Scholar is never a
+#: default: its API terms are non-commercial, so a project opts in by listing it.
+DEFAULT_SOURCES: tuple[str, ...] = ("openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc")
+#: Services that only answer questions about public identifiers (never searched with keywords; not
+#: listed in ``[literature] sources``; switched off app-wide with ``[apis.<id>] enabled = false``):
+#: ``doi`` is the DOI Foundation's registration-agency lookup (``https://doi.org/ra/<doi>``), ``datacite``
+#: the DataCite registry (DOIs doi.org names DataCite for), ``opencitations`` the CC0 citation graph (when
+#: OpenAlex's is not available), ``unpaywall`` open-access copies of a DOI (only with a contact e-mail).
+HELPER_SERVICES: tuple[str, ...] = ("doi", "datacite", "opencitations", "unpaywall")
+#: Every service :class:`LiteratureHttp` talks to.
+ALL_SERVICES: tuple[str, ...] = SEARCH_SOURCES + HELPER_SERVICES
+#: Services that get the user's contact e-mail (when one is configured).
+MAILTO_SERVICES: frozenset[str] = frozenset({"crossref", "openalex", "unpaywall"})
 
 #: Minimum seconds between two requests of a bucket (process-wide).
 RATE_INTERVALS: dict[str, float] = {
@@ -118,6 +161,20 @@ RATE_INTERVALS: dict[str, float] = {
     "arxiv": 3.0,  # ToU: one request every three seconds
     "dblp": 1.0,  # SPARQL endpoint: no published policy, be gentle
     "doi": 1.0,  # doi.org registration-agency lookups: rare, be gentle
+    "openreview": 3.0,  # /notes/search: ratelimit-policy 20;w=60 (verified 2026-12-04)
+    "europepmc": 0.5,  # no published per-second limit; a search takes seconds anyway
+    "datacite": 0.5,  # REST API: 3000 requests / 5 min per IP (documented); stay far below
+    "opencitations": 1.0,  # no published limit found; be gentle
+    "semantic_scholar": 1.0,  # with an API key: 1 request / s
+    "semantic_scholar_public": 3.0,  # keyless: a pool shared by every user, often 429
+    "unpaywall": 1.0,  # 100,000 calls / day documented; no rate headers
+}
+#: The limiter buckets of each service that has more than one (the first is the one its status reports,
+#: unless the caller names another); every other service has one bucket named like the service.
+SERVICE_BUCKETS: dict[str, tuple[str, ...]] = {
+    "openalex": ("openalex", "openalex_search", "openalex_semantic"),
+    "crossref": ("crossref_polite", "crossref_public"),
+    "semantic_scholar": ("semantic_scholar", "semantic_scholar_public"),
 }
 
 #: Freshness of cached successful responses per service.
@@ -127,6 +184,12 @@ DEFAULT_TTL: dict[str, timedelta] = {
     "arxiv": timedelta(days=7),
     "dblp": timedelta(days=30),
     "doi": timedelta(days=30),
+    "openreview": timedelta(days=7),
+    "europepmc": timedelta(days=7),
+    "datacite": timedelta(days=30),
+    "opencitations": timedelta(days=7),
+    "semantic_scholar": timedelta(days=7),
+    "unpaywall": timedelta(days=7),
 }
 #: Freshness of cached 404 ("no such work") responses.
 NEGATIVE_TTL = timedelta(days=1)
@@ -234,7 +297,8 @@ class RateLimiter:
     """At most one request per ``interval`` seconds (spacing, no bursts).
 
     Slot reservation happens under a ``threading.Lock`` and the wait outside it, so one limiter can be
-    shared by several event loops and threads.
+    shared by several event loops and threads. :meth:`defer` (a ``Retry-After`` or back-off) pushes the
+    next slot and is remembered until it ends (:meth:`backoff_remaining`).
     """
 
     def __init__(self, interval: float, clock: Callable[[], float] = time.monotonic) -> None:
@@ -242,6 +306,21 @@ class RateLimiter:
         self._clock = clock
         self._lock = threading.Lock()
         self._next = float("-inf")
+        self._backoff_until = float("-inf")
+
+    def defer(self, seconds: float) -> None:
+        """No request before ``seconds`` from now (the service asked to wait, or Orange backs off)."""
+        if seconds <= 0:
+            return
+        with self._lock:
+            until = self._clock() + float(seconds)
+            self._next = max(self._next, until)
+            self._backoff_until = max(self._backoff_until, until)
+
+    def backoff_remaining(self) -> float:
+        """Seconds until the current back-off ends (0 when none is in force)."""
+        with self._lock:
+            return max(0.0, self._backoff_until - self._clock())
 
     def reserve(self) -> float:
         """Reserve the next slot; returns how long the caller must wait before sending."""
@@ -279,6 +358,16 @@ class RateLimiterRegistry:
 
     def interval(self, bucket: str) -> float:
         return self._intervals.get(bucket, 1.0)
+
+    def peek(self, bucket: str) -> RateLimiter | None:
+        """The bucket's limiter if a request ever used it (``None`` otherwise; nothing is created)."""
+        with self._lock:
+            return self._limiters.get(bucket)
+
+    def backoff_remaining(self, bucket: str) -> float:
+        """Seconds left of the bucket's back-off (0 when none, or when the bucket was never used)."""
+        limiter = self.peek(bucket)
+        return limiter.backoff_remaining() if limiter is not None else 0.0
 
 
 _GLOBAL_LIMITERS = RateLimiterRegistry()
@@ -669,6 +758,20 @@ def _is_daily_budget(resp: httpx.Response) -> bool:
     return isinstance(body, dict) and body.get("reason") == "daily_budget"
 
 
+def _attempt_error(resp: httpx.Response) -> str | None:
+    """Error code of one answer for the usage record (``None``: the service answered)."""
+    status = resp.status_code
+    if status == 401:
+        return SourceAuthFailed.code
+    if status == 403:
+        return SourceBlocked.code
+    if status == 429:
+        return SourceRateLimited.code
+    if status >= 500:
+        return SourceUnavailable.code
+    return None
+
+
 def _error_message(resp: httpx.Response) -> str:
     try:
         body = resp.json()
@@ -720,6 +823,7 @@ class LiteratureHttp:
         max_retry_after: float = 60.0,
         backoff_base: float = 1.0,
         usage_store: OpenAlexUsageStore | None = None,
+        service_usage: LiteratureUsageStore | None = None,
         timeout: float = 30.0,
     ) -> None:
         self._client = client
@@ -735,6 +839,7 @@ class LiteratureHttp:
         self.max_retry_after = max_retry_after
         self.backoff_base = backoff_base
         self.usage = usage_store or OpenAlexUsageStore()
+        self.service_usage = service_usage or LiteratureUsageStore()
 
     # --- lifecycle ----------------------------------------------------------------------------
     @property
@@ -759,7 +864,12 @@ class LiteratureHttp:
     # --- properties ---------------------------------------------------------------------------
     @property
     def user_agent(self) -> str:
+        """The User-Agent of the services that get the contact e-mail (:data:`MAILTO_SERVICES`)."""
         return user_agent(self.mailto)
+
+    def user_agent_for(self, service: str) -> str:
+        """The User-Agent sent to ``service``: the contact e-mail only for :data:`MAILTO_SERVICES`."""
+        return user_agent(self.mailto if service in MAILTO_SERVICES else None)
 
     @property
     def is_offline(self) -> bool:
@@ -793,20 +903,24 @@ class LiteratureHttp:
         expected_credits: int = 0,
         request_timeout: float | None = None,
         retry_timeouts: bool = True,
+        negative: Callable[[HttpResponse], bool] | None = None,
     ) -> HttpResponse:
         """Send (or serve from cache) one request.
 
         Returns 2xx and other 4xx responses (callers interpret 400/404). Raises
         :class:`SourceAuthFailed` (401), :class:`SourceBlocked` (403, bot walls),
-        :class:`SourceRateLimited` / :class:`CreditsExhausted` (429 after retries, daily budget) and
+        :class:`SourceRateLimited` / :class:`CreditsExhausted` (429 after retries, daily budget, or —
+        without sending — while the bucket backs off longer than ``max_retry_after``) and
         :class:`SourceUnavailable` (5xx / network errors after retries), :class:`OfflineCacheMiss`.
 
         ``ttl`` sets the freshness of the stored response (default per service); ``max_age`` refuses
         cached entries older than that (e.g. retraction checks want answers from the last day).
         ``request_timeout`` (seconds) overrides the client's timeout for this request; ``retry_timeouts=False``
         fails client and server timeouts at once instead of retrying them (module docstring).
+        ``negative``: says whether a successful answer means "unknown" (doi.org answers 200 for a DOI that
+        does not exist); such an answer is cached like a 404, for :data:`NEGATIVE_TTL` only.
         """
-        if service not in SERVICES and service not in HELPER_SERVICES:
+        if service not in ALL_SERVICES:
             raise ValueError(f"unknown literature service {service!r}")
         query: dict[str, Any] = {k: v for k, v in (params or {}).items() if v is not None}
         shown = public_url(url, query)
@@ -822,7 +936,7 @@ class LiteratureHttp:
             raise OfflineCacheMiss(
                 f"offline and not cached: {shown}", details={"source": service, "url": shown}
             )
-        send_headers = {"User-Agent": self.user_agent, **(headers or {})}
+        send_headers = {"User-Agent": self.user_agent_for(service), **(headers or {})}
         account = "key" if any(h.lower() == "authorization" for h in send_headers) else "anonymous"
         if service == "openalex" and expected_credits > 0:
             remaining = self.usage.remaining(account=account)
@@ -832,6 +946,12 @@ class LiteratureHttp:
                     details={"source": service, "remaining": remaining, "needed": expected_credits},
                 )
         limiter = self.limiters.get(bucket or self.bucket_for(service))
+        wait = limiter.backoff_remaining()
+        if wait > self.max_retry_after:
+            raise SourceRateLimited(
+                f"{service} asked Orange to wait; {wait:.0f} s left",
+                details={"source": service, "url": shown, "retry_after": round(wait, 1), "local": True},
+            )
         resp = await self._send(
             service,
             method,
@@ -850,11 +970,15 @@ class LiteratureHttp:
             url=shown,
             headers={k.lower(): v for k, v in resp.headers.items()},
         )
-        self._raise_for_status(service, resp, shown)
+        try:
+            self._raise_for_status(service, resp, shown)
+        except LiteratureError as exc:
+            if _attempt_error(resp) is None:  # a bot wall or an HTML page answered "successfully"
+                self.service_usage.note_error(service, exc.code)
+            raise
         if cache and self.cache is not None and resp.status_code in _CACHEABLE_STATUSES:
-            life = (
-                NEGATIVE_TTL if resp.status_code == 404 else (ttl or self.ttl.get(service, timedelta(days=1)))
-            )
+            unknown = resp.status_code == 404 or (negative is not None and negative(result))
+            life = NEGATIVE_TTL if unknown else (ttl or self.ttl.get(service, timedelta(days=1)))
             self.cache.put(key, service=service, method=method, response=result, ttl=life)
         return result
 
@@ -883,19 +1007,32 @@ class LiteratureHttp:
             except httpx.RequestError as exc:  # transport, decoding (broken gzip), too many redirects
                 # a connect timeout is a transient network failure, not a query the server could not
                 # finish: it is retried like any transport error
-                if not retry_timeouts and isinstance(exc, httpx.TimeoutException) and not isinstance(
-                    exc, httpx.ConnectTimeout
+                if (
+                    not retry_timeouts
+                    and isinstance(exc, httpx.TimeoutException)
+                    and not isinstance(exc, httpx.ConnectTimeout)
                 ):
+                    self._log(service, status=None, error=SourceUnavailable.code)
                     raise SourceUnavailable(
                         f"{service} timed out: {type(exc).__name__}",
-                        details={"source": service, "url": shown, "error": type(exc).__name__, "timeout": True},
+                        details={
+                            "source": service,
+                            "url": shown,
+                            "error": type(exc).__name__,
+                            "timeout": True,
+                        },
                     ) from exc
                 if attempt >= self.max_retries:
+                    self._log(service, status=None, error=SourceUnavailable.code)
                     raise SourceUnavailable(
                         f"{service} unreachable: {type(exc).__name__}",
                         details={"source": service, "url": shown, "error": type(exc).__name__},
                     ) from exc
                 delay = self._backoff(attempt)
+                # Orange's own back-off, not the service's request: held by this process's limiter but not
+                # recorded as a back-off the service asked for (the status shows "not answering")
+                self._log(service, status=None, error=SourceUnavailable.code)
+                limiter.defer(delay)
                 attempt += 1
                 await self._sleep(delay)
                 continue
@@ -903,24 +1040,65 @@ class LiteratureHttp:
                 self.usage.record(resp.headers, account=account)
             if service == "openalex" and _is_daily_budget(resp):
                 self.usage.mark_exhausted(account=account)
+                self._log(service, status=resp.status_code, headers=resp.headers, error=CreditsExhausted.code)
                 raise CreditsExhausted(
                     "OpenAlex daily credits are used up",
                     details={"source": service, "url": shown, "account": account},
                 )
+            error = _attempt_error(resp)
             if resp.status_code not in _RETRY_STATUSES:
+                self._log(service, status=resp.status_code, headers=resp.headers, error=error)
                 return resp
             if not retry_timeouts and _is_server_timeout(resp):
                 log.info("%s answered %s (server timeout); not retrying", service, resp.status_code)
+                self._log(service, status=resp.status_code, headers=resp.headers, error=error)
                 return resp
             retry_after = _retry_after_of(resp)
-            if attempt >= self.max_retries:
-                return resp
-            if retry_after is not None and retry_after > self.max_retry_after:
+            if attempt >= self.max_retries or (
+                retry_after is not None and retry_after > self.max_retry_after
+            ):
+                if retry_after is not None:  # remembered: later requests wait, or are refused locally
+                    limiter.defer(retry_after)
+                self._log(
+                    service,
+                    status=resp.status_code,
+                    headers=resp.headers,
+                    error=error,
+                    retry_after=retry_after,
+                )
                 return resp
             delay = retry_after if retry_after is not None else self._backoff(attempt)
             log.info("%s answered %s; retrying in %.1fs", service, resp.status_code, delay)
+            limiter.defer(delay)  # every request of the bucket waits, not only this one
+            # recorded as the service's request only when it asked: a Retry-After, or "too many requests"
+            asked = retry_after is not None or resp.status_code == 429
+            self._log(
+                service,
+                status=resp.status_code,
+                headers=resp.headers,
+                error=error,
+                retry_after=delay if asked else None,
+            )
             attempt += 1
             await self._sleep(delay)
+
+    def _log(
+        self,
+        service: str,
+        *,
+        status: int | None,
+        headers: Mapping[str, str] | None = None,
+        error: str | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        """One network attempt into today's usage record (never raises)."""
+        self.service_usage.record(
+            service,
+            status=status,
+            headers={k.lower(): v for k, v in headers.items()} if headers is not None else None,
+            error=error,
+            retry_after=retry_after,
+        )
 
     def _backoff(self, attempt: int) -> float:
         return min(self.backoff_base * (2**attempt), 30.0)

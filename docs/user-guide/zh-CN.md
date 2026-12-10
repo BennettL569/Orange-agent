@@ -461,14 +461,48 @@ orange model set --app reranker local:qwen3-reranker-0.6b
 ## 5. 文献 API 与目标期刊
 
 ```sh
-orange api list
+orange api list                          # 所有文献服务：是否开启、今天的请求数、状态
 orange api add openalex --kind openalex --mailto you@example.com
 orange api add crossref --kind crossref --mailto you@example.com
-orange api add semantic_scholar --kind semantic_scholar --key-stdin    # 有 key 时
-orange api test openalex
+orange api test openalex                 # 发一个小请求（计入今天的请求数）
+orange api disable europepmc             # 在这台电脑上关闭某个服务（enable：重新开启）
 ```
 
-填写 `--mailto` 后，OpenAlex 和 Crossref 会把你的请求放进礼貌访问池，速度更稳定。
+填写 `--mailto` 后，OpenAlex 和 Crossref 会把你的请求放进礼貌访问池，速度更稳定。你的邮箱只会发给
+OpenAlex、Crossref 和 Unpaywall（它要求提供邮箱），不会发给其他服务。填一个邮箱就够了：Unpaywall 自己
+没有填写邮箱时，会使用 Crossref 或 OpenAlex 条目的邮箱（设置页在它旁边显示“使用 …”）。
+
+**Orange 会查询哪些服务。** 新建的项目按顺序检索 OpenAlex、Crossref、arXiv、dblp、OpenReview 和
+Europe PMC（覆盖 PubMed）：见 `literature.sources`，或“设置 → 文献来源”。用旧版本创建的项目保留原来的
+列表；要加入新的来源，运行
+`orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc"]'`。
+除检索来源外，Orange 还会用到一些只接收标识符的辅助服务：doi.org（DOI 由哪个注册机构登记）、DataCite
+（数据和软件的 DOI，例如 Zenodo 的）、OpenCitations（OpenAlex 关闭或额度用完时提供引用关系）和 Unpaywall
+（智能体查询某篇论文时提供合法的开放获取 PDF 链接，只在填写了邮箱时使用）。`literature.external_search`
+对它们全部适用：默认的 `keywords_only` 只会把关键词和标识符发出你的电脑；设为 `off` 时 Orange 只用缓存
+回答。PubMed 编号（`pmid:…`）在 Europe PMC 上查询：如果项目的文献来源中没有 `europepmc`，Orange 会说明
+无法核验这类编号（请把 `europepmc` 加入文献来源），而不会说找不到这篇文献。
+
+**Semantic Scholar** 只有在你开启两次后才会使用，因为它的 API 条款只允许非商业用途：先在这台电脑上开启，
+再把它加入项目的文献来源。
+
+```sh
+orange api add semantic_scholar --kind semantic_scholar --key-stdin    # 可选：有 key 时填写
+orange api enable semantic_scholar
+orange config set literature.sources '["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc", "semantic_scholar"]'
+```
+
+没有 key 时，它和所有其他用户共用一个公共额度，经常返回“请求过多”。如果你用别的名字保存了条目（例如
+`orange api add s2 --kind semantic_scholar --key-stdin`），`orange api enable semantic_scholar` 也会开启
+它，提示信息会写出实际开启的条目名。
+
+**限流与今天的用量。** Orange 会控制发给每个服务的请求间隔，把结果放进缓存（按服务不同保留 7 天或
+30 天），服务要求等待时就等待；如果服务要求等待超过一分钟，Orange 在此期间完全不向它发送请求，并把请求
+报告为被限流。`orange api list` 和“设置 → 文献及其他 API”会为每个服务显示：是否开启、今天的请求数
+（OpenAlex：已用和剩余的额度）以及状态（设置页还会显示 Orange 的请求间隔，以及服务报告的当前时间窗口内
+剩余的请求数，该窗口结束后不再显示）：**正常**、**今天未使用**、**等待 N 秒**（服务要求 Orange 放慢速度）、
+**被限流**、**今日额度已用完**（OpenAlex 额度，北京时间 8:00 即 UTC 0:00 重置）、**key 被拒绝**、
+**被拒绝访问**（封禁或人机验证）、**无响应**（请求失败后 Orange 等待重试期间也显示这个状态）、**已关闭**。计数按天保存在 `~/.orange/cache/literature_usage.json`。
 
 目标期刊决定了期刊评估对照哪些标准：
 
@@ -828,6 +862,8 @@ orange config set --app locale.ui_locale zh-CN
 | `venues.save_threshold` | `borderline` 或 `meets` |
 | `venues.systems` | 评价依据：你所在单位采用的评价体系（JSON 列表，如 `["ccf", "jcr"]`，见 5.1） |
 | `literature.external_search` | `off` / `keywords_only` / `full`：允许发给外部文献服务的内容。设为 `full` 时，新颖性检查还会把卡片的标题、问题和方法发给 OpenAlex 做语义检索 |
+| `literature.sources` | 按顺序排列的检索来源（JSON 列表）：`openalex`、`crossref`、`arxiv`、`dblp`、`openreview`、`europepmc`（新项目默认全部六个）、`semantic_scholar`（仅限非商业用途，还需要 `orange api enable semantic_scholar`，见第 5 节） |
+| `literature.doi_cross_check` | `true`（默认）/ `false`：只由聚合服务给出的 DOI，先到其注册机构确认，参考文献才算通过核验（15.1） |
 | `literature.query_expansion` | `true`（默认）/ `false`：是否让 `literature_scout` 为你添加的研究点建议检索关键词 |
 | `privacy.local_models_only` | `true` 时这个项目只允许本地模型：这台电脑，或者你标记为自己服务器的模型服务器（4.4） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
@@ -1097,6 +1133,15 @@ orange paper mark W1 submittable                # 所有检查都通过时才能
   的条目。逗号后面只能写页码或章节等位置（`p. 12`、`pp. 3–5`、`sec. 3.2`、`第 3 页`），写别的内容算格式错误。
   未知、未核验、已撤稿的键，以及任何手写的引用命令（`\cite`、`\citep`、`\citetalias`、`\textcites` 等），都算
   错误；查不到是否撤稿的文献给出警告。撰写时可以用 `\todo{…}` 标出还缺的引用，但它会阻止标为可投稿。
+- **参考文献如何核验。** Orange 在项目的文献来源中查询所写的 DOI、arXiv 编号、PubMed 编号（`pmid:…`）、
+  dblp key 或标题，并核对标题、作者和年份。Crossref 和 OpenAlex 都不认识的 DOI 会去 doi.org 查询；如果它由
+  DataCite 登记（Zenodo、figshare、Dryad、软件和数据），就核对 DataCite 的记录。只由聚合服务（OpenAlex、
+  Europe PMC、Semantic Scholar、dblp）给出的 DOI，会先到其注册机构确认（`literature.doi_cross_check`，
+  默认开启）：没有任何机构登记、或登记的是另一篇文献的 DOI，会让引用它的参考文献不通过（“请检查这个
+  DOI”），按标题找到的文献则去掉这个 DOI。注册机构暂时连不上时，请稍后重新核验。OpenReview 编号
+  （`openreview:…`）只能和论文标题一起核验（没有账号时 OpenReview 不允许按编号查询），最好改引正式发表版或
+  arXiv 版。项目的文献来源都无法查询的编号（例如没有 `europepmc` 时的 PubMed 编号）会报告为“只能在 … 上
+  核验”，而不是“找不到”：请加入对应的来源，或改用这篇文献的其他标识符。
 - **安全编译。** 运行 LaTeX 之前，Orange 会拒绝可能读写文件或运行程序的正文（`\write18`、
   `\input{/etc/…}`、`\catcode`、`\directlua`、`\string` 等），检查引用，并确认每张图都有 `.provenance.json`，
   说明它是由代码根据写明的账本条目或运行生成的（生成式模型做的图会被拒绝）。正文里只能用常见的环境（`figure`、

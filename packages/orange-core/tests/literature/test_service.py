@@ -14,6 +14,7 @@ from orange_core.literature.errors import (
     PrivacyRestricted,
     SourceUnavailable,
 )
+from orange_core.literature.http import CORE_SOURCES, DEFAULT_SOURCES
 from orange_core.literature.identifiers import KeyScheme
 from orange_core.literature.keywords import keywords_only
 from orange_core.literature.model import Work
@@ -34,14 +35,14 @@ OA_ONE = r"https://api\.openalex\.org/works/.+"
 CR = "https://api.crossref.org/works"
 CR_ONE = r"https://api\.crossref\.org/works/.+"
 RA = r"https://doi\.org/ra/.+"
+AX = "https://export.arxiv.org/api/query"
+DB = "https://sparql.dblp.org/sparql"
 
 
 def _ra(agency: str | None = None) -> httpx.Response:
     """doi.org's registration-agency answer: the agency, or "DOI does not exist"."""
     entry = {"DOI": "10.x/y", "RA": agency} if agency else {"DOI": "10.x/y", "status": "DOI does not exist"}
     return httpx.Response(200, json=[entry])
-AX = "https://export.arxiv.org/api/query"
-DB = "https://sparql.dblp.org/sparql"
 
 IDEA = "We propose a novel method for retrieval augmented generation with large language models"
 CVPR = "10.1109/cvpr.2016.90"
@@ -65,7 +66,8 @@ def cvpr_message(**updates: Any) -> dict[str, Any]:
 def service(
     tmp_path: Path, mode: str = "keywords_only", sources: list[str] | None = None, *, dblp_search: bool = False, **kw: Any
 ) -> LiteratureService:
-    extra: dict[str, Any] = {"sources": sources} if sources else {}
+    # the four sources these tests mock (a new project also lists openreview and europepmc)
+    extra: dict[str, Any] = {"sources": sources or list(CORE_SOURCES)}
     if dblp_search:
         extra["dblp_keyword_search"] = True  # an orange.toml key of [literature] (extra keys are kept)
     section = LiteratureSection(external_search=mode, **extra)  # type: ignore[arg-type]
@@ -103,14 +105,68 @@ def test_settings_resolution() -> None:
             "cr": ApiConfig(kind="crossref", enabled=False),
         }
     )
-    s = LiteratureSettings.resolve(LiteratureSection(sources=["openalex", "openreview", "crossref", "arxiv"]), app)
-    assert s.sources == ["openalex", "arxiv"]
+    s = LiteratureSettings.resolve(
+        LiteratureSection(sources=["openalex", "openreview", "crossref", "arxiv", "scopus", "semantic_scholar"]), app
+    )
+    # crossref is disabled app-wide, scopus is unknown, Semantic Scholar is not opted in
+    assert s.sources == ["openalex", "openreview", "arxiv"]
     assert s.openalex_key_ref == "openalex-key"
     assert s.mailto == "app@uni.edu"
     assert s.external_search == "keywords_only"
+    assert s.helpers == ["doi", "datacite", "opencitations", "unpaywall"]  # unpaywall: a contact e-mail exists
+    assert s.doi_cross_check is True
     s2 = LiteratureSettings.resolve(LiteratureSection(mailto="me@lab.org", external_search="full"), app)
     assert s2.mailto == "me@lab.org" and s2.external_search == "full"
-    assert LiteratureSettings.resolve().sources == ["openalex", "crossref", "arxiv", "dblp"]
+    default = LiteratureSettings.resolve()
+    assert default.sources == list(DEFAULT_SOURCES) == ["openalex", "crossref", "arxiv", "dblp", "openreview", "europepmc"]
+    assert LiteratureSection().sources == list(DEFAULT_SOURCES)
+    assert default.helpers == ["doi", "datacite", "opencitations"]  # no e-mail: no Unpaywall
+
+
+def test_settings_semantic_scholar_opt_in_and_helpers() -> None:
+    section = LiteratureSection(sources=["openalex", "semantic_scholar"], doi_cross_check="no")  # type: ignore[arg-type]
+    opted = AppConfig(
+        apis={
+            "s2": ApiConfig(kind="semantic_scholar", key_ref="api.s2"),
+            "oc": ApiConfig(kind="opencitations", enabled=False),
+            "dc": ApiConfig(kind="datacite", enabled=False),
+        }
+    )
+    s = LiteratureSettings.resolve(section, opted)
+    assert s.sources == ["openalex", "semantic_scholar"]
+    assert s.semantic_scholar_key_ref == "api.s2"
+    assert s.helpers == ["doi"]
+    assert s.doi_cross_check is False
+    # listed in the project but not opted in on this machine, or switched off: never used
+    assert LiteratureSettings.resolve(section, AppConfig()).sources == ["openalex"]
+    off = AppConfig(apis={"s2": ApiConfig(kind="semantic_scholar", enabled=False)})
+    assert LiteratureSettings.resolve(section, off).sources == ["openalex"]
+    # opted in on this machine, not listed in the project: not used either
+    assert "semantic_scholar" not in LiteratureSettings.resolve(LiteratureSection(), opted).sources
+
+
+def test_settings_an_enabled_entry_wins_over_a_switched_off_one_of_the_same_kind() -> None:
+    """``orange api add s2 --kind semantic_scholar --key-stdin`` (starts off) next to an enabled
+    ``[apis.semantic_scholar]``: Semantic Scholar is on, with the key stored under ``s2``."""
+    section = LiteratureSection(sources=["openalex", "semantic_scholar", "crossref"])
+    app = AppConfig(
+        apis={
+            "s2": ApiConfig(kind="semantic_scholar", key_ref="api.s2", enabled=False),
+            "semantic_scholar": ApiConfig(kind="semantic_scholar", enabled=True),
+            "cr-off": ApiConfig(kind="crossref", enabled=False),
+            "cr": ApiConfig(kind="crossref"),
+        }
+    )
+    s = LiteratureSettings.resolve(section, app)
+    assert s.sources == ["openalex", "semantic_scholar", "crossref"]
+    assert s.semantic_scholar_key_ref == "api.s2"
+    # every entry of a kind switched off: the kind is off, and its key is not used
+    only_off = AppConfig(apis={"oa-off": ApiConfig(kind="openalex", key_ref="api.oa", enabled=False)})
+    off = LiteratureSettings.resolve(LiteratureSection(sources=["openalex", "crossref"]), only_off)
+    assert off.sources == ["crossref"] and off.openalex_key_ref is None
+    s2_only = AppConfig(apis={"s2": ApiConfig(kind="semantic_scholar", key_ref="api.s2", enabled=False)})
+    s2_off = LiteratureSettings.resolve(section, s2_only)
+    assert "semantic_scholar" not in s2_off.sources and s2_off.semantic_scholar_key_ref is None
 
 
 @respx.mock
@@ -150,7 +206,7 @@ def test_create_for_workspace(workspace, secret_store) -> None:  # type: ignore[
     assert svc.http.cache is not None
     assert svc.http.cache.directory == workspace.paths.http_cache
     assert svc.settings.external_search == "keywords_only"
-    assert svc.enabled_sources == ["openalex", "crossref", "arxiv", "dblp"]
+    assert svc.enabled_sources == list(DEFAULT_SOURCES)
     plain = LiteratureService.create(config=LiteratureSection(external_search="off"), app_config=AppConfig())
     assert plain.settings.external_search == "off"
 
@@ -348,7 +404,9 @@ async def test_get_doi_falls_back_from_openalex_to_crossref(tmp_path: Path) -> N
     assert w is not None and w.key == f"doi:{CVPR}" and w.sources_seen == ["crossref"]
     assert oa.call_count == 1 and cr.call_count == 1
     cr.mock(return_value=httpx.Response(404, text="Resource not found."))
+    ra = respx.get(url__regex=RA).mock(return_value=_ra())  # doi.org: "DOI does not exist"
     assert await svc.get("doi:10.1000/unknown") is None
+    assert ra.call_count == 1
 
 
 @respx.mock
@@ -730,11 +788,13 @@ async def test_verify_openalex_retraction_flag_counts_when_crossref_does_not_kno
     respx.get(DB).mock(return_value=httpx.Response(200, json=describe))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
     respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(200, json=load("openalex.work.retracted.select.json")))
+    respx.get(url__regex=RA).mock(return_value=_ra("Crossref"))  # the DOI cross-check: registered
     r = await service(tmp_path, sources=["dblp", "crossref", "openalex"]).verify_reference(dblp="journals/x/W98")
     assert r.exists and not r.verified
     assert r.work is not None and r.work.retracted is True
     assert [i.code for i in r.issues] == [IssueCode.RETRACTED]
-    assert [q.source for q in r.lookups] == ["dblp", "crossref", "openalex"]
+    # dblp, the DOI cross-check (Crossref, doi.org), the retraction check (Crossref from the cache, OpenAlex)
+    assert [q.source for q in r.lookups] == ["dblp", "crossref", "doi", "crossref", "openalex"]
 
 
 # ============================================================================================
@@ -770,13 +830,18 @@ async def test_retraction_unchecked_blocks_when_crossref_and_openalex_fail(tmp_p
     respx.get(DB).mock(return_value=httpx.Response(200, json=dblp_record()))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(503))
     respx.get(url__regex=OA_ONE).mock(side_effect=httpx.ConnectError("offline"))
+    respx.get(url__regex=RA).mock(side_effect=httpx.ConnectError("offline"))
     svc = service(tmp_path, sources=["dblp", "crossref", "openalex"])
     r = await svc.verify_reference(dblp="journals/x/Foo20", title="Some Paper on Graphs", authors=["Lovelace"], year=2020)
     assert r.exists and not r.verified
     assert r.work is not None and r.work.retracted is None
+    # the DOI cross-check could not ask a registry either: the (unclaimed) DOI is kept, no extra issue
+    assert r.work.ids.doi == "10.1234/paper.1"
     assert [(i.code, i.blocking) for i in r.issues] == [(IssueCode.RETRACTION_UNCHECKED, True)]
     assert r.issues[0].details == {"reason": "error", "code": "literature.source_unavailable"}
     assert [(q.source, q.error) for q in r.lookups][1:] == [
+        ("crossref", "literature.source_unavailable"),
+        ("doi", "literature.source_unavailable"),
         ("crossref", "literature.source_unavailable"),
         ("openalex", "literature.source_unavailable"),
     ]
@@ -791,6 +856,7 @@ async def test_retraction_unchecked_blocks_when_crossref_and_openalex_fail(tmp_p
 @respx.mock
 async def test_retraction_unchecked_when_no_retraction_source_is_enabled(tmp_path: Path) -> None:
     respx.get(DB).mock(return_value=httpx.Response(200, json=dblp_record()))
+    respx.get(url__regex=RA).mock(return_value=_ra("Crossref"))  # the DOI cross-check: registered
     r = await service(tmp_path, sources=["dblp", "arxiv"]).verify_reference(dblp="journals/x/Foo20")
     assert r.exists and not r.verified
     assert [(i.code, i.details) for i in r.issues] == [(IssueCode.RETRACTION_UNCHECKED, {"reason": "no_source", "code": ""})]
@@ -808,6 +874,7 @@ async def test_retraction_is_checked_via_openalex_when_crossref_is_disabled(tmp_
     oa = respx.get(url__regex=OA_ONE).mock(
         return_value=httpx.Response(200, json=openalex_record("10.1234/retracted.1", is_retracted=True))
     )
+    respx.get(url__regex=RA).mock(return_value=_ra("Crossref"))  # the DOI cross-check: registered
     svc = service(tmp_path, sources=["dblp", "openalex"])
     r = await svc.verify_reference(dblp="journals/x/Foo20")
     assert not r.verified and [i.code for i in r.issues] == [IssueCode.RETRACTED]
@@ -1029,8 +1096,13 @@ async def test_retraction_status_unknown_to_every_registry_is_a_warning(tmp_path
     respx.get(DB).mock(return_value=httpx.Response(200, json=dblp_record(doi="10.5281/zenodo.42")))
     respx.get(url__regex=CR_ONE).mock(return_value=httpx.Response(404, text="Resource not found."))
     respx.get(url__regex=OA_ONE).mock(return_value=httpx.Response(404))
+    # the DOI cross-check: doi.org names DataCite, whose API does not hold the record (yet): registered
+    respx.get(url__regex=RA).mock(return_value=_ra("DataCite"))
+    dc = respx.get(url__regex=r"https://api\.datacite\.org/dois/.+").mock(
+        return_value=httpx.Response(404, json=load("datacite.dois.404.json"))
+    )
     r = await service(tmp_path, sources=["dblp", "crossref", "openalex"]).verify_reference(dblp="journals/x/Foo20")
-    assert r.verified
+    assert r.verified and dc.call_count == 1
     assert [(i.code, i.blocking, i.details["reason"]) for i in r.issues] == [(IssueCode.RETRACTION_UNCHECKED, False, "unknown")]
     assert "Neither Crossref nor OpenAlex" in r.issues[0].message("en")
     assert "都没有收录" in r.issues[0].message("zh-CN")

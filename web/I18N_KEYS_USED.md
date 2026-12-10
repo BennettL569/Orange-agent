@@ -82,7 +82,12 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 |---|---|---|---|
 | `papers.warning.<code>` | point_not_verified, point_stale, point_needs_input, no_venue, venue_data_outdated, no_references, run_provenance_partial | ✓ | Warnings after “Export writing package” on point detail and in the board's List view (args `point_id`, `detail`; a status in `detail` is shown as `points.status.<status>`) |
 | `budget.report.note.<code>` | no_data, unknown_prices, estimated_prices, no_literature_counts | ✓ | Notes under the cost baseline (Settings → Budget) |
-| `literature.source.<service>` | openalex, crossref, arxiv, dblp | ✓ | Literature requests per source in the cost baseline |
+| `literature.source.<service>` | openalex, crossref, arxiv, dblp, openreview, europepmc, semantic_scholar, doi, datacite, opencitations, unpaywall | ✓ | Literature requests per source in the cost baseline; source names in Settings → Literature sources (when `GET /apis` has no label) |
+| `literature.api_status.<state>` | ok, idle, backing_off (`{seconds}`), rate_limited, exhausted, auth_failed, blocked, unavailable, off | ✓ | Status badge of each literature service (Settings → APIs; also `orange api list`) |
+| `literature.api_status.hint.<state>` | backing_off (`{until}`), rate_limited, exhausted, auth_failed, blocked, unavailable | ✓ | Explanation under a status badge that is not ok / idle / off |
+| `literature.api_status.{requests_today,pacing,window}` | `{count}` (plural) / `{seconds}` / `{remaining}`, `{limit}` | ✓ | Today's requests, Orange's pacing and the window the service reported |
+| `literature.api_status.<kind>_terms` | semantic_scholar (fallback `web.settings.apis.terms_fallback`) | ✓ | Terms note of an API with `terms` (non-commercial Semantic Scholar) |
+| `literature.privacy.mode.<mode>` | off, keywords_only, full | ✓ | Hint under "What may be sent" (Settings → Literature sources) |
 
 ## Paper projects (`papers.*`, owner: papers; `docs/dev/WRITING.md` part 4)
 

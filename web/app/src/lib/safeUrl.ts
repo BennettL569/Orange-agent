@@ -12,7 +12,8 @@ export function safeHttpUrl(url: string | null | undefined): string | null {
 
 /**
  * Link for a work key when no URL is given. Core keys are canonical (`doi:<doi>`, `arxiv:<id>`,
- * `openalex:<W-id>`, `dblp:<key>`); bare DOIs / arXiv ids / OpenAlex ids are accepted too.
+ * `openalex:<W-id>`, `dblp:<key>`, `pmid:<digits>`, `openreview:<forum id>`); bare DOIs / arXiv ids /
+ * OpenAlex ids are accepted too (a bare number is never taken for a PubMed id).
  */
 export function workKeyUrl(key: string): string | null {
   const raw = key.trim();
@@ -24,5 +25,7 @@ export function workKeyUrl(key: string): string | null {
   if (scheme === 'arxiv' && /^[a-z-]+(?:\.[A-Z]{2})?\/\d{7}(?:v\d+)?$/i.test(k)) return `https://arxiv.org/abs/${k}`;
   if ((scheme === null || scheme === 'openalex') && /^W\d+$/i.test(k)) return `https://openalex.org/${k.toUpperCase()}`;
   if (scheme === 'dblp' && /^[\w/.-]+$/.test(k)) return `https://dblp.org/rec/${k}`;
+  if (scheme === 'pmid' && /^[1-9]\d{0,8}$/.test(k)) return `https://pubmed.ncbi.nlm.nih.gov/${k}/`;
+  if (scheme === 'openreview' && /^[A-Za-z0-9_-]{5,32}$/.test(k)) return `https://openreview.net/forum?id=${k}`;
   return null;
 }

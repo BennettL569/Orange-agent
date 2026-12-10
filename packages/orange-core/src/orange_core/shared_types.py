@@ -55,8 +55,8 @@ class VerifyDepth(StrEnum):
 
 class WorkRef(BaseModel):
     """Reference to an existing published work. ``key`` is canonical and must come from a real
-    literature lookup (never from model memory): ``doi:<doi>``, ``arxiv:<id>``, ``openalex:<W-id>`` or
-    ``dblp:<key>``."""
+    literature lookup (never from model memory): ``doi:<doi>``, ``arxiv:<id>``, ``openalex:<W-id>``,
+    ``dblp:<key>``, ``pmid:<PubMed id>`` or ``openreview:<forum id>``."""
 
     key: str
     title: str

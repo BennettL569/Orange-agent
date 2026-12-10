@@ -49,6 +49,8 @@ Methods: **direct port** (code / text / schema copied and adapted, upstream lice
 | Typed "needs user input" return instead of output; background runs never ask interactively, the affected point waits | DeerFlow 2.x `needs_user_input` / RunInteractionPolicy (bytedance/deer-flow) | MIT (GitHub license API and LICENSE file checked 2026-11-27; per plan, DeerFlow's harness depends on Elastic-2.0 components, which are not used) | **reference rebuild — no code copied** | M1a | `orange_core/runtime_api.py` (`NeedsInput`, `allow_needs_input`), ARCHITECTURE §5–§6 | — |
 | Web chat: SSE event rendering, ask-user / human-in-the-loop cards | AgentScope `examples/web_ui` (agentscope-ai/agentscope) | Apache-2.0 (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** (the plan allows copying components; none were copied) | M1a | `web/app/src/pages/ChatPage.tsx`, `web/app/src/pages/InboxPage.tsx`, `web/sdk/src/sse.ts` | — |
 | Auto / manual verification switch with triage | Hermes Kanban (NousResearch/hermes-agent) | MIT (GitHub license API and LICENSE file checked 2026-11-27) | **reference rebuild — no code copied** (interaction only, not the storage design) | M1a | `orange_core/config.py` (`verify_mode: auto | manual`), plan §5.2 | — |
+| DOI cross-check ("a DOI passes only if 2 of Crossref / OpenAlex / Semantic Scholar find it") | OpenDraft | MIT per plan (not checked: no code or text was read) | **decision — rule not adopted literally**: replaced by registry confirmation (Crossref / doi.org / DataCite), so Semantic Scholar is not needed; the design idea only, no code read | M1b (done in M1) | `orange_core/literature/service.py` (`_confirm_doi`, `[literature] doi_cross_check`) | `docs/dev/LITERATURE.md` §8 |
+| Literature connectors: Europe PMC (PubMed), OpenReview, OpenCitations, DataCite, Semantic Scholar (opt-in), Unpaywall | OpenScience (planned source) | Apache-2.0 per plan (not used) | **not ported — written independently** from each service's public API documentation and live probes (`docs/dev/api-notes/literature-and-data-sources.md`); no OpenScience code was read | M1a/M1b | `orange_core/literature/sources/` | `docs/dev/LITERATURE.md` |
 
 The licenses of the five reference rebuilds were checked on 2026-11-27 against each repository's
 `LICENSE` file and the GitHub license API; all match the plan. Because no code or text was copied, the
@@ -65,7 +67,7 @@ is Apache-2.0.
 | Sub-agents, permissions, skills, ask-user, spend limits, goal, trajectory judge, model router | Pydantic AI Harness | MIT | used as a library; copy into `third_party/pydantic-ai-harness/<module>/` only when a module must be modified | M0/M1a |
 | Sessions, web/terminal shared session, plugin interface | Pax (Pydantic) | MIT | reference rebuild | M1a |
 | Experiment ledger tables, provenance envelope, StudyDriver, SubagentBudget | OpenScience | Apache-2.0 (TS) | reference rebuild, keep NOTICE | M1a/M1b |
-| Literature connectors, pre-submission checks | OpenScience | Apache-2.0 (TS) | reference rebuild | M1a/M1b |
+| Pre-submission checks (the literature connectors: done, written independently, see above) | OpenScience | Apache-2.0 (TS) | reference rebuild | M1a/M1b |
 | Compute control plane (local / SSH / Slurm / PBS / Modal) | OpenScience, Hermes | Apache-2.0 / MIT | reference rebuild (RunSpec) | M1b/M3 |
 | Skill auto-proposal and curation | EvoScientist AutoSkills, Hermes Curator | Apache-2.0 / MIT | reference rebuild | M2 |
 | Batch tasks: acceptance criteria, verification receipts (schemas may be copied) | DeerFlow 2.x | MIT | reference rebuild (leases / retries via DBOS) | M1a |
@@ -79,7 +81,7 @@ is Apache-2.0.
 | Evaluation sealing, multi-level reference retrieval, `rubric_status`, reference provenance | Sakana AI-Scientist-v3 | Apache-2.0 | reference rebuild (behaviour) / schema port | M1a/M1b |
 | Bounded tree search for experiment debugging | AIDE | MIT | direct port | M2 |
 | Collaboration modes, SmartPause, PIVOT / REFINE, 4-layer citation verification | AutoResearchClaw | MIT (to be verified; evidence thin) | direct port after verification | M1a/M1b |
-| DOI 2-of-3 cross-check, claim–citation match | OpenDraft | MIT | reference rebuild | M1b |
+| Claim–citation match (the DOI 2-of-3 rule: decided, see Done) | OpenDraft | MIT | reference rebuild | M1b |
 | Number provenance | data-to-paper | MIT | reference rebuild | M1b |
 | Citation support check | PaperQA2 | Apache-2.0 | used as a library (S2 off for commercial use) | M2 |
 | Fixed-budget keep-if-better loop | karpathy/autoresearch | no LICENSE file | ideas only | M1a |

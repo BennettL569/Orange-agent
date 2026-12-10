@@ -987,6 +987,11 @@ class OrangeClient:
         )
         return self._post("/apis", body)
 
+    def set_api_enabled(self, api_id: str, enabled: bool) -> dict[str, Any]:
+        """Switch an API on or off: the ``[apis.<id>]`` entry; for a known API's kind without such an
+        entry, the existing entries of that kind, else a new entry (the answer names the entry)."""
+        return self._post("/apis", {"id": api_id, "enabled": enabled})
+
     def test_api(self, api_id: str) -> dict[str, Any]:
         return self._post(f"/apis/{_seg(api_id)}/test")
 

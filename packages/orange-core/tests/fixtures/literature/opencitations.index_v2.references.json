@@ -1,0 +1,56 @@
+[
+ {
+  "oci": "06120344846-06101350332",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/06101350332 doi:10.1103/physreva.87.032118 openalex:W2963941855",
+  "creation": "2013-07-31",
+  "timespan": "P0Y4M3D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06120344846-061101490124",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/061101490124 pmid:23288346 doi:10.1007/s10549-012-2393-x openalex:W2093130510",
+  "creation": "2013-07-31",
+  "timespan": "P0Y6M27D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06120344846-06120517599",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/06120517599 doi:10.1063/1.3652910 openalex:W2060274041",
+  "creation": "2013-07-31",
+  "timespan": "P1Y9M14D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06120344846-061301842764",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/061301842764 doi:10.1021/jp073938o openalex:W2043069843 pmid:17705460",
+  "creation": "2013-07-31",
+  "timespan": "P5Y11M13D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06120344846-061401459642",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/061401459642 openalex:W2036328014 doi:10.1021/nl300389y pmid:22394124",
+  "creation": "2013-07-31",
+  "timespan": "P1Y4M19D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ },
+ {
+  "oci": "06120344846-061401460138",
+  "citing": "omid:br/06120344846 doi:10.1038/nature12373 pmid:23903748 openalex:W2159974629",
+  "cited": "omid:br/061401460138 doi:10.1021/nl2026585 openalex:W2326403914 pmid:21967343",
+  "creation": "2013-07-31",
+  "timespan": "P1Y9M24D",
+  "journal_sc": "no",
+  "author_sc": "no"
+ }
+]

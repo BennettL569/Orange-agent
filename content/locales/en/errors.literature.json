@@ -7,6 +7,7 @@
   "errors.literature.blocked": "The literature service refused the request.",
   "errors.literature.offline_miss": "This result is not available offline because it is not in the local cache.",
   "errors.literature.invalid_identifier": "The DOI, arXiv id or other identifier is not valid.",
+  "errors.literature.lookup_unsupported": "No enabled literature source can look this identifier up. OpenReview ids can only be found through the paper's title; for other ids, add their service (europepmc for PubMed ids) to the project's literature sources, or search for the title instead.",
   "errors.literature.invalid_query": "The literature query is empty or not valid.",
   "errors.literature.privacy_restricted": "The project's privacy setting does not allow this literature request.",
   "errors.literature.library_invalid": "references/library.json is damaged or is not valid CSL-JSON.",

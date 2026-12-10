@@ -855,6 +855,11 @@ async def _w_lookup_reference(
                         doi=work.ids.doi,
                         arxiv=work.ids.arxiv,
                         dblp=work.ids.dblp,
+                        pmid=work.ids.pmid,
+                        # an OpenReview id is checked through the title: only when nothing else identifies it
+                        openreview=work.ids.openreview
+                        if not (work.ids.doi or work.ids.arxiv or work.ids.dblp or work.ids.pmid)
+                        else None,
                         authors=[a.display_name for a in work.authors[:5]] or None,
                         year=work.year,
                     )
