@@ -8,6 +8,360 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **`orange self check`, `orange self update` and `orange self backup`** (§5.16 "更新", §7;
+  `packaging/README.md` §8, user guides 16.5): Orange now updates itself on request, never in the
+  background. `orange self check` reads the release list (GitHub's releases of the repository, or
+  `[updates] feed_url` / `ORANGE_UPDATE_FEED`: an `https://` URL or a local file; plain http and redirects
+  to http are refused) and shows the newest version of the **stable** or **beta** channel
+  (`[updates] channel`, `--channel`, `--beta`; beta also offers a/b/rc/dev releases). `orange self update`
+  shows the plan and asks (`--yes`, `--dry-run`, `--version X.Y.Z`; an older version is refused), refuses
+  while the server runs, **backs up** `~/.orange` and every registered workspace
+  (`~/.orange/backups/<time>-update-<from>-to-<to>/`: `orange-home.tar.gz` without the program, caches and
+  earlier backups, workspace export archives, `manifest.json` with
+  `schemas/updates/backup-manifest.schema.json`), downloads the new release's `install.sh`, checks it
+  against that release's `SHA256SUMS`, runs it with the remembered mirror options, and then runs the new
+  version's `orange migrate --all`. A failed update leaves the installed Orange as it was and names the
+  backup; what decides is the version the environment reports afterwards, so an installer that fails only
+  after the new version is in place (e.g. on the `orange` link) is reported as such, and the workspaces are
+  still migrated (exit status 1). A release file that cannot be downloaded is the new
+  `updates.release_file_unavailable`, not a release-list error. An Orange that the installer did not
+  install (a checkout run with `uv run`, an old uv-tool installation) only gets the manual steps (for a
+  checkout: `git pull`, then `sh packaging/install.sh --source . --force` in it). `orange self backup
+  [--skip-workspaces]` makes the same backup on demand.
+- **Old update backups are removed** (`[updates] keep_backups`, default 3; `0` keeps all): right after its
+  backup, `orange self update` keeps the newest three of its own backups and removes older ones with the
+  workspace archives their manifests list (only `*.orange.zip` files in a `backups/` folder, never through a
+  link) and says so. Backups made by `orange self backup` and anything else in `~/.orange/backups/` are
+  never removed.
+- **Update reminders, automatic checks off by default** (§5.16, §5.17): after a command in a terminal
+  the CLI prints one line when the last check found a newer version (at most once a day per version), or
+  suggests `orange self check` when nothing was checked for 30 days (at most weekly); never with `--json`,
+  and only from a local file (`~/.orange/cache/update-check.json`). The web UI shows a banner you can hide
+  per version and a new **Updates** section in Settings (installed version, channel, automatic check,
+  reminders, last result, **Check now**). `[updates] auto_check = true` lets the local server read the
+  release list about once a day; it is off by default and never runs in demo mode, and the request
+  carries only a generic User-Agent. In demo mode (`ORANGE_RUNTIME=demo`) a release list or release folder
+  is read only from a local file, by `orange self check|update` and the server alike. New `GET /updates`
+  and `POST /updates/check` (409 `updates.offline` in demo mode unless the list is a local file, 502 for
+  feed errors, 422 for a bad `feed_url`); `[updates] remind = false` turns all reminders off.
+- **Release workflow, draft only** (§5.16; `docs/dev/CI.md` §2, `packaging/README.md` §1.1): pushing a
+  tag `vX.Y.Z` (or a manual run for an existing tag) makes `.github/workflows/release.yml` check the tag
+  against the package version, build the release files with `scripts/build_release.sh --smoke` and create
+  a **draft** GitHub release (a/b/rc/dev versions as pre-releases). It never publishes: publishing a
+  release and the repository's visibility stay the owner's decision. Only its draft job has a write token;
+  no caches; actionlint and zizmor pass.
+
+- **More literature sources, a DataCite layer and a DOI cross-check** (§5.8, §5.11, D1′;
+  `docs/dev/LITERATURE.md`, user guides 5 and 15.1): new projects also search **OpenReview** (anonymous
+  `/notes/search`) and **Europe PMC**, which covers PubMed (`literature.sources` default
+  `openalex, crossref, arxiv, dblp, openreview, europepmc`; existing projects keep their list). PubMed ids
+  (`pmid:…`, PubMed and Europe PMC URLs) and OpenReview ids (`openreview:…`, forum URLs) are identifiers
+  of their own in `verify_reference`, `get_work`, closest works and refutations of research points and
+  the library (CSL `PMID`); an OpenReview id is checked through a title search, because OpenReview
+  answers no id lookups without an account, so a closest work known only to OpenReview is recorded with
+  its title (`search_literature` says so next to such results). An identifier that none of the project's
+  sources can look up (a PubMed id in a project without `europepmc`, such as every project created
+  before this version) is reported as "can only be checked on europepmc" (`identifier_uncheckable`,
+  naming the source to add), never as a reference that does not exist. **Semantic Scholar** is available
+  as a non-commercial opt-in only: it is used when an `[apis.<id>]` entry of that kind is enabled
+  (`orange api enable semantic_scholar`, Settings → APIs; this also switches on an entry saved under
+  another name, such as `orange api add s2 --kind semantic_scholar`) *and* the project lists it. Helpers
+  that only receive identifiers: doi.org's registration-agency lookup, **DataCite** (a DOI that Crossref
+  and OpenAlex do not know is verified against DataCite's record — Zenodo, figshare, Dryad, software and
+  data DOIs — method `datacite`; other agencies stay "confirm by hand"), **OpenCitations** (CC0 citation
+  graph for `citation_neighbours` when OpenAlex is switched off or out of credits) and **Unpaywall** (a
+  legal open-access PDF link in the agents' `get_work` lookups, only with a contact e-mail; the e-mail of
+  the Crossref or OpenAlex entry is used when Unpaywall has none of its own, and Settings shows it).
+  `literature.external_search` applies to every service; the contact e-mail now goes only to OpenAlex,
+  Crossref and Unpaywall. **DOI cross-check** (`[literature] doi_cross_check`, on by default): a DOI that
+  only an aggregator reported (OpenAlex, Europe PMC, Semantic Scholar, dblp) is confirmed at its registry
+  before the reference counts as verified; a DOI no agency registered, or one registered for a clearly
+  different work, blocks the reference that claims it (`doi_unconfirmed`) and is dropped, with a warning,
+  from a work found by title or another id. doi.org's "DOI does not exist" is cached for one day only,
+  so a freshly registered DOI is not refused for long. This replaces OpenDraft's "2 of Crossref / OpenAlex /
+  Semantic Scholar" rule from the porting plan (decision and rationale in `docs/dev/LITERATURE.md` §8 and
+  `docs/porting/README.md`; no OpenDraft code was read).
+- **Rate-limit status and today's usage for every literature API** (§5.9, §7; `docs/dev/LITERATURE.md`
+  §3–4): Orange records per day and service the requests it sent, "too many requests" answers, failures,
+  the latest outcome and the limits the service reports in its headers
+  (`~/.orange/cache/literature_usage.json`; the reported window is shown only until it ends), and a
+  back-off a service asks for now holds every request of that service; a wait longer than a minute is
+  refused locally instead of being sent. Orange's own back-off after a failed request shows as "not
+  answering", not as the service asking Orange to slow down. `GET /apis` lists
+  all eleven services (search sources, identifier helpers) with `enabled`, `ready`, `opt_in`, `terms`,
+  OpenAlex `credits` and a `rate_limit` status (OK, not used today, waiting N s, rate limited, used up
+  today, key rejected, blocked, not answering, off); `POST /apis` takes `enabled`; the test button records
+  its request. `orange api list` shows the status and credits columns, and `orange api enable|disable
+  <id>` switches a service on or off on this computer. Settings → Literature and other APIs groups the
+  services, shows each one's status line (requests today, credits, Orange's pacing, the service's window),
+  an on/off switch and the test button; Settings → Literature sources picks the project's sources in
+  order, what may be sent and the DOI cross-check.
+
+- **The reference library outside the writing job** (§5.1, §5.11, M1b; `docs/dev/REFERENCES.md`, user guides
+  15.6 and 13): new `orange ref list|show|add|from-point|confirm|remove|check-retractions|fetch|text`, the
+  REST routes under `/workspaces/{ws}/references` and a **References** page in the web UI. Add a work you
+  already know by DOI, arXiv id, PubMed id, OpenReview id, dblp key, OpenAlex id or title: it is verified
+  exactly like the writing job's proposals (existence, title / author / year match, retraction status), and
+  a work that cannot be verified is not added — Orange shows why and the works that came close — unless you
+  keep it unverified (`--allow-unverified`); such an entry becomes citable only when you **confirm it by
+  hand** with a note of what you checked (books, reports, theses, papers no database knows; never a
+  retracted work). `orange ref from-point` (and "Add the works this paper's points name" on the paper page)
+  brings the verified works your research points name — closest works, refutations, the papers you gave, and
+  the works a card draft found for a title or a PDF you gave — into the library. An identifier the project's
+  literature services cannot check (a PubMed id without Europe PMC, an OpenAlex id while OpenAlex is off) is
+  reported as such, naming the source to add (`identifier_uncheckable`), never as not found. Adding a work
+  that is already there, also under another identifier (a title, or the DOI of a preprint added by its arXiv
+  id), leaves the existing entry untouched: a new lookup never downgrades a verified entry. Every change
+  records a `reference.*` event (new projection slice `references`; the web refreshes live).
+- **Retractions are re-checked before submission** (§5.11 "撤稿检查"): `orange ref check-retractions
+  [citekeys…] [--paper W1] [--force]` asks Crossref / OpenAlex again (only the DOIs are sent; works
+  checked in the last day are skipped unless forced, and a forced re-check uses no cached answer; the
+  stored check time is the time of the services' answer). `orange paper cite-check` now re-checks the cited
+  works first (`--no-retraction-check` skips it; the report is returned as `retractions`), and marking a
+  paper submittable does the same; the new submittable gate `retractions_unchecked` fails while a cited
+  work with a DOI has had no successful check in the last 7 days. A newly retracted work loses its
+  citable status and the citation gate reports it; a full text fetched before is kept but marked
+  RETRACTED in its title, first heading and a notice line, so every passage agents find in it says so.
+  A check that cannot reach the services keeps the stored status and says so.
+- **Open-access full texts, fetched on request and searchable by the agents** (plan D8; §5.8): `orange ref
+  fetch <citekey…> | --all` (web: "Fetch full text", "Read") downloads the arXiv LaTeX source first —
+  unpacked as untrusted data and turned into Markdown with hidden text removed and counted, best effort:
+  comments and excluded comment environments, white, phantom, zero-size and tiny text, conditional branches
+  that are never typeset (`\iffalse`, `\if0`, `\ifnum0=1`, `\newif` switches never turned on) and the
+  arguments of macros that typeset nothing (`\newcommand{\hide}[1]{}`, `\todo` with `todonotes` disabled) —
+  else the arXiv PDF, else the open-access PDF OpenAlex names, or Unpaywall's when Unpaywall is enabled with
+  a contact e-mail (visible text only). Nothing behind a paywall is fetched, nor anything for a retracted
+  work; every download and redirect is restricted to public internet addresses, size-capped and
+  rate-limited. Downloads share the literature services' rate limits: when a service has asked Orange to
+  wait more than 60 seconds, a download fails at once with `rate_limited` and the time to wait instead of
+  hanging. Downloads are refused in demo mode and with literature access off. The files stay in
+  `references/pdf/` and `references/parsed/` — git-ignored, never exported or packed — and the knowledge
+  base indexes the parsed texts as a new read-only `references` layer (between project and user), so agents
+  can search what a cited paper says. No new dependency.
+
+- **Adding a research point is a card draft you confirm, with papers, PDFs and imported notes** (§5.2.1,
+  §5.1, §5.2, §5.4, §5.17; user guides 2, 8 and 8.2, `docs/dev/EXPLORE-PIPELINE.md` §3,
+  `docs/dev/ARCHITECTURE.md` §6–7): `orange point add` and the board's **+ Add research point** now create a
+  point in the new `draft` status. A background `draft` job looks up the papers you gave (DOI, arXiv id,
+  PubMed id, OpenReview id or link, OpenAlex / DBLP key or title; only identifiers and title keywords leave
+  your computer and each result is shown as found and verified, retracted, not found, cannot be checked,
+  invalid or failed; an identifier the project's literature services cannot check — a PubMed id without
+  Europe PMC, an OpenReview id without a title, an OpenAlex id while OpenAlex is off — shows "cannot be
+  checked", not "not found", and is not retried), reads your PDFs on this machine with hidden text left out
+  (kept in `references/pdf/`, git-ignored and never exported) and has the `explorer` model fill only the
+  card fields you left empty; a missing decision goes to the inbox and the draft is redone after your
+  answer. You review the card and confirm it (`orange point confirm P11,P12`, **Confirm draft** on the point
+  page, **Confirm drafts (n)** for ticked points); only then is it verified and scored, at once with
+  `verify_mode = "auto"` (a draft refuses `verify` with `not_confirmed`). The CLI waits for the draft, shows
+  it with the resolved papers and asks before confirming (`--yes`, `--no-wait`, `--no-draft` for the old
+  behaviour); `--paper` takes PDF paths, `--dataset` repeats. The web add dialog gains method, datasets and
+  PDF upload (up to five PDFs of 10 MiB each: each is uploaded in its own request, so no request comes near
+  the server's 16 MiB body cap). The target venue you give is checked against the venue registry (unknown →
+  `venues.not_found`) and is assessed first when the point is verified, even when it is not one of the
+  project's targets; its verdict is shown, but only the project's targets decide whether the point is kept.
+  The papers Orange verified become the card's closest works and are put first among the works the novelty
+  critic and the judges compare the point with (a paper found on OpenReview by its title stays among them).
+  New `orange point edit` and the web **Edit card** (title, problem, hypothesis, motivation, method, claimed
+  contribution, datasets, compute, validation plan, success threshold, stop criteria, risks) change a card
+  against the revision you saw: on a 409 the form keeps your values, lists the fields changed on both sides
+  and offers **Save my changes over the new version** or **Discard my edits**; **Sync point.md** imports
+  file edits from the web. New `orange point import ideas.md` (`-` for stdin, `--max`, `--venue`) and
+  **Import ideas** on the board turn the research ideas in your notes or a PDF into drafts, leaving out
+  ideas already on the board (archived ones included) or repeated in the file; the import's job page on the
+  web lists the drafts it added, the ideas it left out (with the point each one repeats) and says when a
+  long source was cut at 60,000 characters. An imported PDF is parsed and identified once per import, not
+  once per idea, and the imported text reaches the model escaped as data. API: `POST …/points` takes
+  `datasets`, `pdfs` (content, a local path, or `stored` for a PDF uploaded with the new `POST
+  …/points:pdf`) and `draft` and answers `draft_job`; new `POST …/points/{pid}/confirm` and `POST
+  …/points:import` (202 `draft` job, results in its `progress`); refusals `points.pdf_rejected`,
+  `points.import_rejected` (with reason labels), `points.import_source_missing`, `points.import_failed`.
+  Verification of a point added with `draft: false` resolves its papers first; recorded verification runs
+  replay unchanged. Prompts: `explorer/complete_card` v3 (the whole card, the researcher's papers as data,
+  sourced assumptions), new `explorer/extract_points` v1.
+
+- **Fine venue assessment after selection and on demand** (D11a option C, §5.2, §5.4 items 2–3;
+  `docs/dev/VENUES.md` §8, `docs/dev/EXPLORE-PIPELINE.md` §3, user guides §5 and §8): selecting a point now
+  starts a background `assess` job in which the whole judge panel joins the venue assessor as simulated
+  reviewers of the confirmed primary venue (when Orange has a profile of that venue itself — a tier primary
+  target such as `tier/ccf-b-ai-ml-conf` was checked during verification and gets no automatic fine pass —,
+  the point's scores use the current rubric and no panel verdict of the profile's current version exists;
+  `[venues] assess_on_select = false`, or the new checkbox in Settings, turns it off). The select answer
+  says what happens next (`fine_assessment: {target, planned, reason}`), and
+  the CLI and the web say it too. Any verified point can be assessed by hand against any venue or tier
+  profile: `orange point assess P0007 --venue jcp [--venue …] [--budget N]` (shows the plan and asks first),
+  `POST …/points:assess {ids, targets?, dry_run?}` (404 `venues.not_found` for an unknown venue, 422
+  `points.nothing_to_assess` with the reason per point) and **Assess venues** in the point's venue matrix.
+  Only the verdicts change; the cost is charged to the point's budget. A paused or budget-paused assessment
+  that is resumed continues where it stopped: venues it already assessed are not assessed or charged again.
+  `orange point select --venue` accepts short names (`jcp` → `venue/jcp`), and verification now also
+  assesses the venue you gave with `orange point add --venue`, first, and shows its verdict; whether the
+  point is kept still depends on your configured targets only (runs recorded earlier keep their steps).
+- **Scope similarity to a venue's recently accepted papers** (§5.4 item 2.1): with an embedding model
+  configured, the scope check compares the point with up to 50 papers the venue published in the last three
+  years (OpenAlex, abstracts only; the profile's exemplars when the venue has no OpenAlex source) and
+  reports a calibrated value (1 = as close as the venue's own papers are to each other). The judgment record
+  says how many papers, which window and which embedding model (`orange point show`, `venue-fit.md`, the
+  web). Without an embedder, in demo mode or with OpenAlex disabled nothing is computed and nothing is sent;
+  a failure never stops an assessment. Its OpenAlex requests count in `orange budget report` (stage
+  `venue_assess`).
+- **Auto-generated venue data: three-year topic distribution and exemplar papers** (§5.4 item 1, §5.21;
+  `docs/dev/VENUES.md` §6, `docs/dev/api-notes/openalex-venues.md`): venue profiles gain `openalex_id`,
+  `scope.topic_distribution` (the venue's OpenAlex topics of the last three complete years with their
+  shares) and five exemplar DOIs, each with field provenance. The scope check shows the reviewers the topic
+  shares, and `orange venue show` lists topics, exemplars and the OpenAlex id. A monthly GitHub workflow
+  (`venue-refresh.yml`, OpenAlex only, no keys) drafts refreshed profiles and uploads them for review; it
+  never changes the built-in profiles itself. `venue/jcp` (profile 2026.12.0) now carries the three fields,
+  drafted with the builder from OpenAlex and marked "pending human review"; `venue/neurips` and
+  `venue/iclr` have no ISSN and get them once a maintainer has confirmed their OpenAlex source.
+- **`orange-venue-builder`, the venue-profile authoring tool** (§5.21; `docs/dev/VENUES.md` §7): `draft`
+  builds a new profile from OpenAlex (by ISSN or OpenAlex id; an ambiguous name lists the candidates) and
+  the venue's author-guide, AI-policy and scope pages (the `venue_assessor` model extracts each value with a
+  verbatim quote; a number whose quote is not on the page is dropped, an unquoted text is flagged;
+  `--like tier/…` copies Orange's estimates and says so), and `refresh` re-reads a profile (`--auto-only`,
+  `--pages`) with a diff and a `profile_version` bump. Every value carries its source, retrieval and expiry
+  dates and "pending human review"; the output is a draft plus a Markdown review checklist in `--out`, never
+  the built-in folder, and git is never run. `--no-llm` uses OpenAlex only. Its help is in English or
+  Chinese (`--locale`, else the app's UI language).
+
+- **Dataset registry with a checksum manifest** (§5.10 "数据集登记", §5.1 `data/`; `docs/dev/COMPUTE.md` §11,
+  user guides 14.3): `orange data import <path> --name … [--processed] [--source --license --version
+  --description --citation]` copies a local file or folder into `data/raw/<name>/` (made read-only) or
+  `data/processed/<name>/`; `orange data register` records data already under `data/`; `orange data list |
+  show | edit | rehash | remove` and `orange data manifest [--refresh | --check]`. Hidden files and folders
+  (`.gitattributes`, `.zenodo.json`) are skipped by the import with a warning, as the manifest leaves them
+  out, so a fresh dataset is "unchanged". Showing datasets or the manifest reads no data file: files never
+  hashed on this computer (a copied project, a deleted cache) are "not checked on this computer" until
+  `orange data manifest --check` (web: **Check files**) reads them. `data/` may be a link to another disk.
+  Orange keeps `data/MANIFEST.sha256` (`sha256sum -c` format, over every data file) and a generated
+  `data/DATASHEET.md` (source, licence — "unknown" is flagged —, version, citation, files, size) up to date
+  and tracked in git, while the data files themselves are git-ignored (before anything is copied). Orange
+  never downloads data. Runs are checked against the data: `orange run show` has a **Data** line (`GET
+  /runs/{id}` `data_manifest`: same data / data changed since the run / not recorded), an import whose
+  `run.json` `data_manifest_sha256` is not the current manifest warns, and the dataset list names the runs
+  that recorded other data. REST: `/datasets`, `/datasets:import`, `/datasets/{id}` (`PATCH` with
+  `revision`, `DELETE`), `/datasets/{id}/rehash`, `/data/manifest`, `/data/manifest:check`; events
+  `dataset.created | updated | rehashed | removed` (display ids `D0001` …).
+- **Figures and tables generated from the ledger, with provenance** (§5.10 "从账本一键生成图表", §5.11, §5.1
+  `results/figures/`, `results/tables/`; `docs/dev/WRITING.md` §7, user guides 14.4): `orange figure chart
+  --name … --metric … [--run …] [--kind bar|line] [--x label:<key>] [--split …]` draws a bar or line chart
+  (mean ± sample standard deviation over seeds) straight from the ledger into `results/figures/<name>.pdf`
+  plus an SVG preview, the chart data and a `.provenance.json` naming the runs and ledger entries —
+  byte-identical for the same inputs, no new dependency; a value present for several splits asks for
+  `--split`. `orange figure register <image> (--script <path> --run/--entry … | --author)` records the
+  provenance of a figure made elsewhere (the script's SHA-256 is kept and `figure list` flags a changed
+  script; generative images are refused as before); `orange figure list | show`. `orange table generate
+  --name … --metric … [--paper W…]` writes `results/tables/<name>.tex` + `.csv` whose every cell is `\ov{…}`
+  of one ledger entry (so it passes lint-numbers), and with `--paper` copies it into the paper
+  (`\input{tables/<name>}`); `orange table list | show`. REST: `/figures`, `/figures/{name}` (+ `/preview`,
+  `/provenance`), `/charts`, `/tables`, `/tables/{name}`.
+- **Reproduction package export** (§5.10 "导出复现包"; `docs/dev/COMPUTE.md` §12, user guides 14.5): `orange
+  repro export (--paper W… | --run R… …) [--out PATH] [--zip] [--no-code]` (REST `POST /repro`, download
+  `GET /repro/{name}`) writes, for a paper (the runs behind its `\ov` keys, figures and tables) or chosen
+  runs: each run's `run.json`, command, metrics, logs and ledger lines; the experiments' contract, configs,
+  environment locks and a snapshot of the run's commit when the code repository has it (the files as stored
+  in git, read from its object database and written into a deterministic tar by Orange — not `git archive`,
+  so no smudge filter or other command from the repository's config runs; once per commit); the dataset
+  registry, manifest and datasheet (never the data files, large artifacts — listed with size and SHA-256 —
+  or library PDFs); for a paper its values, build record, figures and tables with their provenance and
+  plotting scripts; a `README.md` in the workspace language with honest notes on what is missing (partial
+  provenance, changed data or files, no code snapshot; the reasons for what was left out are translated
+  too), `manifest.json` (`schemas/repro/manifest.schema.json`) and `CHECKSUMS.sha256`. Default destination
+  `results/repro/` (git-ignored); nothing is overwritten; void runs are never included.
+- **Web page "Data & figures"** (`/w/<ws>/results`, navigation after References; `docs/dev/WRITING.md` part
+  4, user guides 11, 14.3–14.5): the dataset registry (source, licence with "unknown licence" flagged,
+  version, files, size, fingerprint, whether the files changed; import a path of this computer, register
+  data under `data/`, edit with the dataset's revision, rehash, unregister after a confirmation), the state
+  of `data/MANIFEST.sha256` with "write manifest and datasheet" when stale, and the runs that recorded other
+  data; figures with their provenance status (worded like the build), the runs they name with current marks,
+  a preview and the plotted values of an Orange chart; "Chart from the ledger" (citable runs only; a value
+  with several splits offers one button per split), "Record provenance…" for figures made elsewhere; tables
+  with their LaTeX source and CSV and "Table from the ledger" (optionally copied into a paper); reproduction
+  packages of a paper or chosen runs with a download link, contents, what was left out and warnings. A
+  paper's page has an "Export reproduction package" box. `dataset.*` events refresh the page; a voided run
+  marks the figures that show it invalid. SDK methods for every new endpoint; texts in English and Chinese
+  (`web.results.*`).
+- **Provenance eval after the review stage** (§5.14 "没有来源的数字个数 = 0"; `evals/README.md`,
+  `docs/dev/WRITING.md` part 2 §9): new gold set `provenance-review.v0` (4 papers, en + zh-CN, two with a
+  hostile reviser that answers revisions with number tricks and unsafe constructs) and gate
+  `provenance-review / unsourced_numbers = 0`: each paper is written by the writing job, then reviewed and
+  revised by the review job (2 rounds), and the printed PDF plus lint-numbers are measured after the last
+  revision; a paper the review did not revise is a failed unit, so the set cannot pass by measuring nothing.
+  Demo run on the development Mac: 4 papers, 6 sections revised, 2 unsafe revisions rejected, 0 unsourced
+  numbers. The CI `tex` job runs both provenance sets.
+
+- **CI checks that Orange contacts nothing it should not** (§5.18; `docs/dev/PRIVACY.md` §2,
+  `docs/dev/CI.md`): a new egress gate (`packages/orange-server/tests/privacy/test_egress.py`) runs the real
+  server in a fresh interpreter with a socket guard installed before any import, drives an exploration, a
+  verification, knowledge-base indexing and search, the doctor, the data-flow report and the chat in demo
+  mode, and fails when any Python socket tries a host outside the allow-list derived from the configured
+  providers and literature services (with their identifier helpers: doi.org, DataCite, OpenCitations; and
+  the release-feed host when automatic update checks are on). `orange_core.testing_egress.EgressGuard` and
+  an `egress_guard` fixture are available to any test.
+- **See where your data goes** (§5.18; user guide 12.1): a data-flow report lists, for every feature that
+  can reach outside this computer (model roles; literature search in OpenAlex, Crossref, arXiv, dblp,
+  OpenReview, Europe PMC and Semantic Scholar; the identifier helpers doi.org, DataCite and OpenCitations;
+  Unpaywall, only with a contact e-mail; open-access full-text downloads; venue data and venue scope
+  comparison; component downloads; connection tests; compute servers; update checks and installs;
+  telemetry), the hosts it contacts, what it sends under the current settings and whether it is active, off
+  or refused by a privacy mode — built from the same settings the features read. The contact e-mail is
+  listed only for the services that receive it. `orange privacy dataflow [--all]`, `GET
+  /api/privacy/dataflow`, web Settings → Privacy.
+- **Zero-data-retention-only projects and a local-only switch in the web** (§5.18; user guide 12.1):
+  `privacy.zdr_only = true` routes only local models and providers you marked as having a
+  zero-data-retention agreement (`orange provider zdr <id> [--off]`, web Settings → Providers); a role
+  with no allowed model fails with `models.zdr_only` instead of silently using another model. Both
+  modes can be switched in web Settings → Privacy, which shows before saving which roles would be left
+  without a model. The ZDR mark is your statement about your account; Orange says it cannot verify it.
+- **The chat agent's permissions are yours to set** (D1′ AgentScope / Codex CLI / OpenCode, reference
+  rebuild; user guide 12.2): permission modes `default`, `accept_edits`, `read_only` and `bypass`, plus
+  `allow / ask / deny` rules per tool, tool group and resource (deny beats ask beats allow), in the app
+  config and per project. The policy fails closed: an unknown tool is denied, a rule naming an unknown tool
+  is refused, and a broken policy denies every tool that changes something. A project's `orange.toml` (which
+  may come from a shared or cloned project) can only make the agent stricter than your app settings — the
+  stricter mode wins, its deny and ask rules apply, its allow rules and an automatic reviewer are ignored
+  and listed as such — unless you turn on `permissions.project_may_relax` (app setting; web "Let projects
+  relax permissions"). Calls that need approval show an approval card in the chat; with
+  `permissions.approvals_reviewer = "auto_review"` a model of the new `approval_reviewer` role answers first
+  (the tool's arguments and your message reach it as fenced data that cannot forge a request) and any
+  failure hands the request to you. `orange permissions show|mode|reviewer|rule add|rule remove`, `GET
+  /api/permissions` (rules are saved through the app and project config, which refuses a rule naming an
+  unknown tool), web Settings → Agent permissions. Background jobs are unchanged: fixed tools, questions in
+  the inbox.
+- **Assumptions with a checked basis instead of needless questions** (§5.6; user guide 9): when Orange
+  completes the card of a research point you added (the card draft of `orange point add` and `orange point
+  import`, or verification), it may fill a small gap (a default parameter, a wording, an ordering) with an
+  assumption when it cites a basis the code can check — a paper it was given, an earlier answer of yours, a
+  project setting or a note of yours. Without a valid basis, in a category Orange never assumes (hypothesis,
+  metric, dataset, venue, budget, ethics) or with `points.ask_policy = "strict"` it asks you instead.
+  Assumptions are listed with their basis on the point (`orange point show`, the web point page) and counted
+  in the inbox; a card draft whose assumption is refused asks you and waits for your answer. Other steps
+  still ask questions (non-blocking where the code rule allows).
+- **Jobs say what "done" means and prove it** (D1′ DeerFlow `batch_task`, reference rebuild;
+  `docs/dev/ARCHITECTURE.md` §6, user guide 7): every job kind has acceptance criteria (a card-draft job:
+  every draft was completed, waits for your answer, was confirmed or stopped at its budget; a venue
+  assessment: every target of every point that can be assessed got a verdict), and a finished, failed or
+  cancelled job records one verification receipt (`job.receipt_recorded`) saying which criteria passed; who
+  started a job is recorded (`delegation.via`: CLI, web, chat, an inbox answer, the automatic verification,
+  or the fine assessment that follows a selection, shown as "started automatically (fine assessment …)" and
+  filtered with `?via=auto_assess`). A machine-wide capacity controller runs at most `jobs.max_running` jobs
+  at once (app setting, default 4); further jobs queue (also a resumed job, or one that continues after your
+  answer: it then shows running and queued), a job waiting for your answer frees its slot, and a queued job
+  is paused or cancelled at once. `orange explore status`, the web job panel and `GET
+  /api/workspaces/{ws}/jobs/{jid}` show the criteria, the receipt, who started the job and whether it is
+  queued.
+- **Three new built-in thinking skills** (§5.8 builtin skill seeds, D1′; user guide 13):
+  `research-brainstorming` and `creative-research-thinking` (stage `explore`, ported from Orchestra
+  Research AI-Research-SKILLs, MIT) and `claim-appraisal` (stage `verify`, ported from K-Dense
+  Scientific Agent Skills, MIT), adapted with Orange's rules: cite only papers a literature tool
+  returned, no invented numbers, ask about goals and constraints, kept ideas become research-point
+  cards, no scripts, no files, never a change to scores. Licences were checked at pinned commits and
+  recorded in `third_party/` and `docs/porting/`; PaperSpine and AutoResearchClaw's skills were checked
+  and not ported (reasons in `docs/porting/paperspine.md` and `docs/porting/autoresearchclaw.md`).
+- **Collaboration styles** (D1′ AutoResearchClaw, mapping only; user guide 12.3): how `verify_mode`,
+  `ask_policy`, the permission mode and reviewer, and budget limits combine into a full-auto, a
+  gates-only or a co-pilot way of working; `docs/porting/autoresearchclaw.md` records why SmartPause's
+  self-confidence trigger and PIVOT / REFINE were not adopted.
+
 - **The knowledge base is wired into every agent and kept indexed** (§5.8, §D8, §5.7, §5.1;
   `docs/dev/KNOWLEDGE.md`, user guides 4.5 and 13): exploration, verification, writing, reviewing and the
   chat agent now search the workspace's knowledge base (session → project → user → built-in), and each
@@ -545,6 +899,65 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **The installer puts Orange into `~/.orange/runtime/env` and checks every package's hash** (§5.15,
+  §5.16, §7; `packaging/README.md` §2.3 and §3, user guide 1): a release now carries `requirements.txt`
+  (every third-party package of `uv.lock` with its sha256) and its own `install.sh`, and
+  `packaging/install.sh` installs them with `uv pip sync --require-hashes` into a relocatable environment,
+  the Orange wheels by path with their sha256, with the uv-managed Python in `runtime/python`. Before,
+  `uv tool install` pinned versions but ignored hashes, so a mirror or a damaged cache could have handed
+  over a different file; now every file must match, also through `--mirror cn`. A new version is built in
+  `runtime/env.new` and replaces the old environment only once it runs; after that switch no later step
+  (removing the old environment, the link, the record) can fail the installer any more, it only prints a
+  note. `orange` is linked into
+  `~/.local/bin` (or `ORANGE_BIN_DIR` / `XDG_BIN_HOME`); an existing installation is left alone without
+  `--force`, which also moves an old uv-tool installation over. Uninstall: delete `~/.orange/runtime` and
+  the `orange` link.
+- **Installing without a published release** (§5.16; `packaging/README.md` §1.2, READMEs): no Orange
+  release has been published yet. When the default GitHub release cannot be downloaded, `install.sh`
+  now says so and names the alternatives (this checkout, a fresh clone, or release files with
+  `--source`) instead of a bare download error; `--source git+ssh://…[@ref]` clones and builds like a
+  checkout. Once a release is published, `curl -LsSf
+  https://github.com/BennettL569/Orange-agent/releases/latest/download/install.sh | sh` installs it.
+- **npm packages follow the 7-day rule too** (§5.16; `docs/dev/CI.md` §4): `web/pnpm-workspace.yaml`
+  sets `minimumReleaseAge: 10080`, which pnpm checks on every frozen install. The new
+  `scripts/check_release_age.py` (in `ci.yml` and `scripts/check_all.sh`) fails when the rule is not
+  configured: pnpm's setting, uv's `exclude-newer` at least 7 days old, `uv.lock` resolved with it (every
+  upload time before the cutoff) and the optional components' locks.
+- `orange self update` no longer just prints the installer command; the install test
+  (`packaging/install_test.sh`, `install-test.yml`) checks the new layout and runs `orange self check`,
+  `orange self update --dry-run` and `orange self backup` against a local release list.
+  `packaging/measure_install.py` measures `runtime/env` (`--env`; `--tool-env` still works).
+
+- **`orange doctor` reports the TeX engine paper builds will really use** (D10, §5.16; `docs/dev/WRITING.md`
+  §6): the `tex` check now uses the build's own discovery (`PATH` plus `/Library/TeX/texbin` and
+  `/usr/local/texlive/<year>/bin/*`, so a MacTeX installation outside the server's `PATH` is found) and says
+  which engine each template program gets — TeX Live (with version), or the TeX Live Docker image (daemon
+  answering, image present, its digest) — with a hint when nothing can build (install TeX Live, or `orange
+  component install texlive` when Docker answers but the image is missing). New rows: biber installed but
+  not starting (Chinese papers then use the `gbt7714` BibTeX style), and Tectonic found but refused (it
+  records no inputs; builds stay refused).
+- **CI compiles the biber path and the Docker engine** (`docs/dev/CI.md` §2): the `tex` job installs
+  `biber`, checks biblatex and biblatex-gb7714-2015 are present and runs a new test that builds a Chinese
+  paper with biber and GB/T 7714-2015, next to a test that makes biber count as broken and compiles the
+  `gbt7714` BibTeX fallback (what users without a working biber get); a biber that is installed but does not
+  start counts as missing for the test markers, so local runs on the development Mac skip cleanly. New
+  workflow `.github/workflows/tex-docker.yml` (weekly, manual, and on changes to the build code or
+  templates) pulls the default TeX Live image itself — Orange never pulls — and runs the new
+  `needs_docker_tex` tests (`ORANGE_REQUIRE_DOCKER_TEX=1`: both templates build in the image, the digest is
+  recorded, two builds give the same PDF) and writes the image's digest and creation date to the job
+  summary. The default image tag `texlive/texlive:TL2025-historic` is documented as not frozen (Docker Hub
+  rebuilds it; every build records the digest; `ORANGE_TEX_DOCKER_IMAGE=…@sha256:…` pins bytes and is used
+  unchanged); pinning the default by digest (plan D10's "pinned image") stays open until a digest that
+  passed `tex-docker.yml` is 7 days old (`docs/dev/COMPONENTS.md` §8).
+
+- **"Send crash reports" became "Record crash reports on this computer"** (§5.18; user guide 12.1): the
+  setting (`telemetry.crash_reports`, off by default) used to be saved but did nothing. When on, an
+  unhandled server error, an internal job failure or an unexpected CLI error writes a small local report —
+  error types, code locations and versions only, never prompts, points, papers, literature, messages or
+  paths. Nothing is ever sent (the data-flow report shows them as "Stays on this computer"); `orange privacy
+  crash-reports list|show|clear` and web Settings → Privacy let you read or delete them and attach one to a
+  bug report yourself. Telemetry stays at zero.
+
 - The 300 MB core-size target of §5.16 / P1-7 was dropped (decision of 2026-11-29). The installation
   test (`packaging/install_test.sh`, `install-test.yml`) still measures and reports the installed size
   but no longer has `--max-core-mib` / `--size-gate` or a size verdict.
@@ -598,6 +1011,11 @@ All notable changes to Orange are listed here. The format follows
   (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
+
+- **API usage units** (§5.9): the APIs page showed OpenAlex's request count against its daily *credit*
+  limit ("12/100000"). It now shows requests as requests and OpenAlex's credits used / left / limit
+  separately; a daily limit is shown only where a service publishes a daily request limit (Unpaywall).
+  The OpenAlex test request sends its key in the `Authorization` header instead of the URL.
 
 - **Chinese papers set in Fandol reached the reviewers as garbage** (`docs/dev/WRITING.md` part 3 §2).
   XeLaTeX + ctex with the Fandol fonts (ctex's default on Linux / WSL) writes Adobe-GB1-5 fonts with
@@ -859,8 +1277,9 @@ All notable changes to Orange are listed here. The format follows
 
 ### Known limitations
 
-- Third-party packages are pinned by version but not hash-checked at install time (`uv tool install`
-  ignores hashes in constraint files).
+- No public release or tag exists, so the installer's default source and the default release list answer
+  404 until the owner publishes one; `release.yml` and the install test's update step have not run on
+  GitHub yet.
 
 ## [0.1.0] — 2026-11-27
 
