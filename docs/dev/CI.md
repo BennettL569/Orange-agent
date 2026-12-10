@@ -59,12 +59,51 @@ after one repo-wide `ruff format` commit.
     ever run on the development Mac (TeX Live 2026). Steps:
     1. checkout and setup-uv as in `python` (pinned, `persist-credentials: false`, uv cache keyed on
        `uv.lock`);
-    2. TeX Live from the runner's Ubuntu archive, nothing cached (the packages as they are that day):
-       `apt-get install --no-install-recommends latexmk texlive-latex-base texlive-latex-recommended
-       texlive-latex-extra lmodern texlive-xetex texlive-luatex texlive-lang-chinese
-       texlive-bibtex-extra texlive-fonts-recommended unicode-data biber` (about 350 MB to download at
-       most).
-       Why each:
+    2. TeX Live from the runner's Ubuntu archive, the packages as they are that day (`TEX_PACKAGES` in
+       the job's `env`): `apt-get install --no-install-recommends latexmk texlive-latex-base
+       texlive-latex-recommended texlive-latex-extra lmodern texlive-xetex texlive-luatex
+       texlive-lang-chinese texlive-bibtex-extra texlive-fonts-recommended unicode-data biber` (before
+       biber: 45 .deb files, 415 MB to download, 984 MB installed). Since 2026-12-10 the **.deb files
+       are cached**; the cache never decides what is installed.
+       * Why: the archive mirror (`azure.archive.ubuntu.com`, from the runner's
+         `/etc/apt/apt-mirrors.txt`) is fast on one run and very slow on the next. The same 415 MB took
+         36 s (11.5 MB/s; run 47341807875, 2026-12-04 13:14 UTC), 24 min 19 s (284 kB/s; run
+         46718446932, 2026-12-01: 29.5 of the job's 40 min) and had not arrived after 40 min (about
+         65 kB/s; run 47257630191, 2026-12-04 03:14, cancelled at the job's limit while fetching
+         `texlive-lang-chinese`, 129 MB). Unpacking and the triggers (`tex-common`: `mktexlsr`,
+         `updmap-sys`, the formats; fontconfig) took about 70 s in every run, and the man-db trigger
+         nothing (its `auto-update` flag is removed first). So the time goes into the download: a smaller
+         dpkg footprint (e.g. a `path-exclude` for `/usr/share/doc`) would save seconds, not minutes, and
+         the package list cannot shrink without losing what the tests load.
+       * How (steps `tex-plan`, `tex-cache`, `tex-install` and the save step): `apt-get update`; then
+         `apt-get install --print-uris -o Acquire::ForceHash=SHA256` (without the option apt prints
+         MD5 sums) lists the .deb files the install will fetch, with size and SHA256 from the index that
+         `apt-get update` has just checked against the archive's signature (`$RUNNER_TEMP/tex-debs.list`).
+         The cache key is `tex-debs-v1-<codename>-<arch>-` plus 16 hex digits of that list's SHA256.
+         `actions/cache/restore` restores the entry with that key, or else the newest one with the prefix
+         (an older list: the unchanged files still serve). Each listed file found in the cache is copied
+         into `/var/cache/apt/archives` and the root-owned copy's SHA256 is compared with the list; a
+         mismatch is removed with a warning and downloaded (symbolic links are ignored). This check is
+         ours because apt takes a file already in its archive folder when only its **size** matches
+         (`pkgAcqArchive::QueueNext` in apt's `acquire-item.cc`), and dpkg checks no signature. Then
+         `apt-get install --download-only` fetches the rest (apt checks every download against the
+         index); for a new key the listed files are copied to `$RUNNER_TEMP/tex-debs` and
+         `actions/cache/save` stores them at once, before the tests, so a failing test does not lose
+         them; then `apt-get install`. The two cache steps are `continue-on-error` with a 10-minute
+         limit, and a stalled cache download is cut after 5 minutes per 128 MB segment
+         (`SEGMENT_DOWNLOAD_TIMEOUT_MINS`): a cache problem only means the job downloads, as before.
+         The log and the job summary say how many files came from the cache and whether the key hit.
+       * What the cache can and cannot do: it only changes where the bytes come from. A corrupted or
+         poisoned entry (whoever can write this repository's Actions cache) can at most make the job
+         download again; it cannot change a package. Pull requests read `main`'s entry and write their
+         own (GitHub's cache scopes); one entry is about 415 MB; an entry unused for 7 days is evicted.
+         To start over, bump `v1` in the key or delete the entry (`gh cache list`, `gh cache delete`).
+       * Time: with the cache the job takes about 6 minutes (install about 1.5 min, TeX tests about
+         3 min, provenance evals about 20 s). Without it (first run, a changed archive state with no
+         older entry, or after 7 days without a CI run) it is the download plus that, so the job's
+         limit is 45 minutes (40 before): the 2026-12-01 mirror (24 min) fits with margin; a mirror at
+         65 kB/s (about 1 h 45 min for 415 MB) fits in no sensible limit, only the cache avoids it.
+       Why each package:
        `lmodern` is what `article-en` loads and only a *Recommends* of `texlive-base`; `texlive-xetex`
        + `texlive-lang-chinese` (pulls `texlive-lang-cjk`: xeCJK) give ctex and the Fandol fonts of
        `article-zh-cn`; `texlive-bibtex-extra` holds `gbt7714`, the Chinese template's BibTeX fallback;
@@ -125,8 +164,10 @@ after one repo-wide `ruff format` commit.
     (`mkdir /tmp/orange-tex && git archive HEAD | tar -x -C /tmp/orange-tex`, plus uncommitted changes
     if they are what you check), then in `docker run --rm -it -v /tmp/orange-tex:/src -w /src
     ubuntu:24.04 bash`: `apt-get update && apt-get install -y --no-install-recommends ca-certificates
-    curl git` and the job's step 2 as root; then a non-root user like the runner's (`useradd -m runner`,
-    `chown -R runner /src`, so that file-permission tests behave as there), uv `UV_VERSION` for it
+    curl git` and the job's step 2 as root (only `apt-get install -y --no-install-recommends` of
+    `TEX_PACKAGES`; the cache steps need GitHub's cache service); then a non-root user like the
+    runner's (`useradd -m runner`, `chown -R runner /src`, so that file-permission tests behave as
+    there), uv `UV_VERSION` for it
     (`curl -LsSf https://astral.sh/uv/<UV_VERSION>/install.sh | sh`) and steps 3–6 as that user.
   * `web`: Node `NODE_VERSION` + pnpm from `"packageManager"` in `web/package.json` (12.18.0).
 * **`workflows/tex-docker.yml`**: paper builds in the TeX Live Docker image (D10's second engine). Orange
@@ -585,9 +626,12 @@ Run the check with the other checks when a component changes.
   | actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | 2026-10-07 |
   | actions/download-artifact (new) | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 2026-10-07 |
   | Vampire/setup-wsl (new, Apache-2.0; annotated tag dereferenced) | v7.2.0 | `4c48163d9f981914dd8caa0fc335fe19cca5bff4` | 2026-10-14 |
+  | actions/cache (`restore` + `save`; added 2026-12-10, MIT; lightweight tag, the commit of `v6` too) | v6.1.0 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` | 2026-06-26 |
 
   download-artifact v8 fails on a digest mismatch by default (`digest-mismatch: error`), which is what
-  we want; it is used with upload-artifact v7 (same artifact backend).
+  we want; it is used with upload-artifact v7 (same artifact backend). actions/cache is used only by the
+  `tex` job of `ci.yml`, for apt's .deb files, which are checked against the SHA256 of the day's signed
+  archive index before use (§2), so a poisoned entry cannot change what is installed.
 * `permissions: contents: read` at workflow level; `persist-credentials: false` on every checkout; no
   `pull_request_target`, no untrusted `${{ }}` expansion inside `run:` (values go through `env:`). The one
   write token is the `draft` job of `release.yml` (`contents: write`: creating a release and uploading its
@@ -620,6 +664,8 @@ Run the check with the other checks when a component changes.
   this, move them into a GitHub environment (e.g. `evals`) restricted to the default branch, and add
   `environment: evals` to the job. It also adds one `misfeature` finding (low) for the `wsl-bash {0}`
   shell of `install-test.yml`, which is how a step runs inside WSL; there is no well-known equivalent.
+  Checked again on 2026-12-10 with zizmor 1.33.1 and actionlint 1.7.12 (actionlint-py, with
+  shellcheck-py) after the `tex` job's .deb cache: no findings, the same 27 suppressed as before.
 * Helper scripts under `.github/scripts/` are stdlib-only Python: `eval_gate.py` (regression-gate
   decision), `evals_weekly.py` (weekly eval: preflight, budget guard + baseline, report + ledger),
   `canary_relax_pins.py` (throwaway pin relaxation for the canary) and `install_report.py` (one table
@@ -642,6 +688,13 @@ Run the check with the other checks when a component changes.
   `gbt7714` BibTeX fallback through a test that makes biber count as broken; biber also runs in the
   Docker image (`tex-docker.yml`). The first CI runs of the biber leg and of `tex-docker.yml` are still to
   be watched.
+* The `tex` job's .deb cache (§2) cannot help a run that finds no entry: the first run after it was
+  added, or the first after 7 days without any CI run (GitHub evicts the entry). That run downloads
+  from the mirror as before, and on a day like 2026-12-04 03:14 (about 65 kB/s) it still runs into the
+  45-minute limit; a rerun then usually meets a faster mirror. If that happens often, keep the entry
+  alive from `nightly.yml` (a restore with the same key prefix counts as a use). The first runs with
+  the cache (the first saves the entry; the next must show "exact key hit: true", the files taken from
+  the cache and no download of them) are still to be watched.
 * Real-model evaluation of a prompt PR is not automatic. Dispatch `evals-weekly.yml` on the branch
   (it is compared with the last default-branch run), or run the small sample by hand
   (`evals/README.md`).

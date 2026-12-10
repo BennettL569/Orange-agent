@@ -887,7 +887,7 @@ All notable changes to Orange are listed here. The format follows
   compiles, which until now ran only on the development Mac (the `python` job installs no TeX and
   skips them). It installs a minimal TeX Live from Ubuntu's archive (`ubuntu-latest`, 26.04 with TeX Live 2025 on 2026-11-29; `latexmk`,
   LaTeX base / recommended / extra, `lmodern`, XeTeX, LuaTeX, `texlive-lang-chinese` for ctex and the
-  Fandol fonts, `texlive-bibtex-extra` for `gbt7714`, `texlive-fonts-recommended` (ZapfDingbats for hyperref under XeTeX) and `unicode-data` (for luaotfload); nothing cached), checks that every program and
+  Fandol fonts, `texlive-bibtex-extra` for `gbt7714`, `texlive-fonts-recommended` (ZapfDingbats for hyperref under XeTeX) and `unicode-data` (for luaotfload); the .deb files are cached, and a cached file is used only when its SHA256 is the one in that day's signed archive index, because the mirror's speed varies from 36 s to over 40 min for the 415 MB), checks that every program and
   template file is there, runs only the tests that compile and then `evals/run.py provenance --runtime
   demo --offline`, whose papers must all be built and read from their PDFs. Tests that compile are
   marked `@pytest.mark.needs_tex` (skipped without TeX) or `@pytest.mark.uses_tex` (also run without

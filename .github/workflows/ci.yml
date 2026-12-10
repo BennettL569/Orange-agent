@@ -2,7 +2,8 @@
 #   python      ubuntu + macOS: lock check, frozen hash-locked install, the 7-day release-age rule (§5.16),
 #               ruff, import boundaries (§5.15), i18n catalogs (§5.13), dependency + vendored-code licenses
 #               (D12, D1'), fast tests (§5.14)
-#   tex         ubuntu: TeX Live + biber from apt; only the tests that compile with TeX (needs_tex / uses_tex,
+#   tex         ubuntu: TeX Live + biber from apt (the .deb files cached, each used only with the SHA256 of
+#               the day's signed index); only the tests that compile with TeX (needs_tex / uses_tex,
 #               none may skip: ORANGE_REQUIRE_TEX=1) and the provenance evals on built PDFs, after the writing
 #               job and after the review job's revisions (WRITING.md §6, §9)
 #   (tex-docker.yml: the same builds in the TeX Live Docker image, weekly and on build changes)
@@ -128,11 +129,30 @@ jobs:
   tex:
     name: tex (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Normally about 6 minutes. 45 leaves room for an empty .deb cache on a slow mirror day (the
+    # download alone took 24 min on 2026-12-01); a mirror at about 65 kB/s (2026-12-04) needs the cache.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
+    env:
+      # TeX Live from the runner's Ubuntu archive. --no-install-recommends keeps it to what the
+      # templates and the tests load: lmodern (article-en) is only a Recommends of texlive-base;
+      # texlive-luatex brings luaotfload, without which Debian's lualatex link cannot run;
+      # texlive-bibtex-extra holds gbt7714; texlive-fonts-recommended holds ZapfDingbats (pzdr), which
+      # hyperref's XeTeX driver loads; unicode-data holds ScriptExtensions.txt, without which luaotfload
+      # stops at load time. biber: the Chinese template's first choice is biblatex-gb7714-2015 with biber
+      # (Debian's texlive-bibtex-extra holds biblatex and biblatex-gb7714-2015; the biber package matches
+      # the archive's biblatex). With biber working every Chinese paper here takes biblatex-gb7714-2015,
+      # so the gbt7714 BibTeX fallback (what users without a working biber get, the development Mac
+      # among them) is compiled by its own test, which makes biber count as broken
+      # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run). No
+      # poppler-utils: nothing calls pdftotext (PDF text is read with pypdf).
+      TEX_PACKAGES: >-
+        latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern
+        texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra
+        texlive-fonts-recommended unicode-data biber
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,26 +164,111 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      # Not cached: the packages come from the archive as they are that day. --no-install-recommends
-      # keeps it to what the templates and the tests load: lmodern (article-en) is only a Recommends of
-      # texlive-base; texlive-luatex brings luaotfload, without which Debian's lualatex link cannot
-      # run; texlive-bibtex-extra holds gbt7714; texlive-fonts-recommended holds ZapfDingbats (pzdr),
-      # which hyperref's XeTeX driver loads; unicode-data holds ScriptExtensions.txt, without which
-      # luaotfload stops at load time. biber: the Chinese template's first choice is biblatex-gb7714-2015
-      # with biber (Debian's texlive-bibtex-extra holds biblatex and biblatex-gb7714-2015; the biber
-      # package matches the archive's biblatex). With biber working every Chinese paper here takes
-      # biblatex-gb7714-2015, so the gbt7714 BibTeX fallback (what users without a working biber get, the
-      # development Mac among them) is compiled by its own test, which makes biber count as broken
-      # (test_tex_build.py::test_a_chinese_paper_falls_back_to_gbt7714_when_biber_does_not_run). No
-      # poppler-utils: nothing calls pdftotext (PDF text is read with pypdf).
-      - name: Install TeX Live (apt, minimal)
+      # The .deb files (about 415 MB) are cached, because the archive mirror's speed varies wildly: they
+      # took 36 s on 2026-12-04 13:14 UTC, 24 min on 2026-12-01 (284 kB/s) and had not arrived after
+      # 40 min on 2026-12-04 03:14 (about 65 kB/s); unpacking and the TeX triggers take about 70 s every
+      # time. The cache never decides what is installed: apt-get update reads the archive's signed index
+      # of the day, apt lists the .deb files this install needs with their SHA256 from that index, and a
+      # cached file is used only if its SHA256 matches (apt itself takes any file of the right size from
+      # its archive folder, so this check is ours). Everything else is downloaded and checked by apt as
+      # before. The key is the hash of that list, so a package update in the archive gives a new entry,
+      # restored from the previous one for the files that did not change. Details: docs/dev/CI.md §2.
+      - name: TeX Live packages of the day (apt index, cache key)
+        id: tex-plan
         run: |
           sudo rm -f /var/lib/man-db/auto-update  # no man-db trigger run for TeX's man pages
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra lmodern \
-            texlive-xetex texlive-luatex texlive-lang-chinese texlive-bibtex-extra \
-            texlive-fonts-recommended unicode-data biber
+          read -ra pkgs <<<"$TEX_PACKAGES"
+          # 'URI' file size SHA256:hex for every .deb the install will fetch (apt prints MD5 unless a
+          # hash is forced; --print-uris takes no lock, so no sudo). Kept: "file size sha256" lines with
+          # a plain file name and a full SHA256; a URI line in any other form is downloaded, not cached.
+          # If apt cannot list them, nothing is cached and the install downloads everything.
+          if ! apt-get install --print-uris -qq --no-install-recommends -o Acquire::ForceHash=SHA256 \
+              "${pkgs[@]}" >"$RUNNER_TEMP/tex-uris.txt"; then
+            echo "::warning title=TeX cache::apt-get --print-uris failed; the .deb files are not cached this run"
+            : >"$RUNNER_TEMP/tex-uris.txt"
+          fi
+          list="$RUNNER_TEMP/tex-debs.list"
+          awk -v list="$list" '
+            $2 ~ /^[A-Za-z0-9][A-Za-z0-9.+~%_-]*\.deb$/ && $3 ~ /^[0-9]+$/ &&
+            $4 ~ /^SHA256:[0-9a-f]+$/ && length($4) == 71 { print $2, $3, substr($4, 8) > list; next }
+            index($0, "\047") == 1 { print "::warning title=TeX cache::not cached (no SHA256): " $0 }
+          ' "$RUNNER_TEMP/tex-uris.txt"
+          touch "$list"
+          LC_ALL=C sort -o "$list" "$list"
+          awk '{ n++; s += $2 } END { printf "%d .deb files to fetch, %.0f MB\n", n, s / 1e6 }' "$list"
+          codename="$(awk -F= '$1 == "VERSION_CODENAME" { gsub(/"/, "", $2); print $2 }' /etc/os-release)"
+          prefix="tex-debs-v1-${codename:-unknown}-$(dpkg --print-architecture)-"
+          {
+            echo "prefix=$prefix"
+            echo "key=${prefix}$(sha256sum "$list" | cut -c1-16)"
+          } >>"$GITHUB_OUTPUT"
+
+      # A cache problem never fails the job: without the files everything is downloaded.
+      - name: Restore the cached .deb files (an older entry too; every file is checked before use)
+        id: tex-cache
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "5"
+        with:
+          path: ${{ runner.temp }}/tex-debs
+          key: ${{ steps.tex-plan.outputs.key }}
+          restore-keys: ${{ steps.tex-plan.outputs.prefix }}
+
+      - name: Install TeX Live (apt, minimal)
+        id: tex-install
+        env:
+          CACHE_HIT: ${{ steps.tex-cache.outputs.cache-hit }}
+        run: |
+          read -ra pkgs <<<"$TEX_PACKAGES"
+          list="$RUNNER_TEMP/tex-debs.list"
+          debs="$RUNNER_TEMP/tex-debs"
+          archives=/var/cache/apt/archives
+          total="$(awk 'END { print NR }' "$list")"
+          # A cached file goes into apt's archive folder only with the index's SHA256. The root-owned
+          # copy is what is checked, so nothing can change the file after the check.
+          used=0 used_bytes=0 rejected=0
+          while read -r file size sha <&3; do
+            [[ -f "$debs/$file" && ! -L "$debs/$file" ]] || continue
+            sudo cp "$debs/$file" "$archives/$file"
+            if [[ "$(sudo sha256sum "$archives/$file" | cut -d ' ' -f 1)" == "$sha" ]]; then
+              used=$((used + 1)) used_bytes=$((used_bytes + size))
+            else
+              sudo rm -f "$archives/$file"
+              rejected=$((rejected + 1))
+              echo "::warning title=TeX cache::$file in the cache does not match the archive's SHA256; downloaded instead"
+            fi
+          done 3<"$list"
+          summary="$used of $total .deb files from the cache ($((used_bytes / 1000000)) MB), $rejected rejected, exact key hit: ${CACHE_HIT:-false}"
+          echo "$summary"
+          echo "TeX Live .deb files: $summary" >>"$GITHUB_STEP_SUMMARY"
+          # The rest from the archive (apt checks every download against the index).
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only \
+            "${pkgs[@]}"
+          # A new key: this install's .deb files (and nothing else) go to the cache folder, copied
+          # before dpkg runs; the save step after this one stores them.
+          save=false
+          if [[ "$CACHE_HIT" != true && "$total" -gt 0 ]]; then
+            rm -rf "$debs"
+            mkdir -p "$debs"
+            save=true
+            while read -r file _ _ <&3; do
+              cp "$archives/$file" "$debs/$file" || save=false
+            done 3<"$list"
+          fi
+          echo "save=$save" >>"$GITHUB_OUTPUT"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+
+      - name: Save the .deb files for the next runs (new key only)
+        if: steps.tex-install.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tex-debs
+          key: ${{ steps.tex-plan.outputs.key }}
 
       - name: TeX is complete (no TeX test may skip)
         run: |
