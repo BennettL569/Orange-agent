@@ -129,6 +129,19 @@ _ACTION_ALIASES = {
 }
 
 
+def parse_action(action: str | PaperAction) -> PaperAction | None:
+    """The paper action ``action`` names (``mark_submittable``, ``mark-submittable``, ``submittable`` …,
+    surrounding spaces ignored); ``None`` when it names none."""
+    raw = str(getattr(action, "value", action)).strip()
+    act = _ACTION_ALIASES.get(raw) or _ACTION_ALIASES.get(raw.replace("_", "-"))
+    if act is None:
+        try:
+            act = PaperAction(raw.replace("-", "_"))
+        except ValueError:
+            act = None
+    return act
+
+
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -868,12 +881,7 @@ class PaperService:
         from orange_core.errors import ConflictError
 
         raw = str(getattr(action, "value", action)).strip()
-        act = _ACTION_ALIASES.get(raw) or _ACTION_ALIASES.get(raw.replace("_", "-"))
-        if act is None:
-            try:
-                act = PaperAction(raw.replace("-", "_"))
-            except ValueError:
-                act = None
+        act = parse_action(raw)
         paper = self.get(paper_id)
         if act is None or act not in USER_ACTIONS:
             raise InvalidPaperTransition(

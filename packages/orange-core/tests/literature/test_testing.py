@@ -128,3 +128,13 @@ async def test_retraction_semantics_follow_the_real_gate() -> None:
     ]
     one_down = await FakeLiteratureService([paper], failures={"openalex": down}).verify_reference(doi="10.1000/paper")
     assert one_down.verified
+
+
+async def test_the_demo_literature_keeps_no_record_of_retraction_checks() -> None:
+    """The demo server keeps its literature service as long as a workspace is open: the fake's test
+    record of retraction checks must not grow there."""
+    from orange_core.explore.demo import demo_literature
+
+    lit = demo_literature()
+    status, _ = await lit.recheck_retraction("10.1000/not-in-the-demo-corpus")
+    assert status.retracted is None and getattr(lit, "retraction_checks", None) is None

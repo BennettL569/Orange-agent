@@ -271,13 +271,17 @@ def test_cite_check_rechecks_the_cited_works_first(
     assert degraded.json()["retractions_error"]["code"] == "literature.source_unavailable"
 
 
-def test_mark_submittable_rechecks_first(api: Any, ws_id: str, ow: Any, lit: FakeLiteratureService) -> None:
+@pytest.mark.parametrize("action", ["mark_submittable", "mark-submittable", "submittable", " mark_submittable"])
+def test_mark_submittable_rechecks_first(
+    api: Any, ws_id: str, ow: Any, lit: FakeLiteratureService, action: str
+) -> None:
+    """Every spelling PaperService.mark accepts (aliases, surrounding spaces) re-checks first."""
     entry = _old_entry(ow, ATTN, "lovelace2021attn")
     paper = ow.papers.create(title="T")
     (ow.workspace.root / paper.dir / "sections/introduction.tex").write_text(
         f"\\section{{Introduction}}\nAs shown [@{entry.citekey}].\n", encoding="utf-8"
     )
-    response = api.post(f"/api/workspaces/{ws_id}/papers/{paper.id}/mark", {"action": "mark_submittable"})
+    response = api.post(f"/api/workspaces/{ws_id}/papers/{paper.id}/mark", {"action": action})
     assert response.status_code in (200, 409), response.text  # other gates (build …) may still fail
     if response.status_code == 409:
         failing = {g["gate"] for g in response.json()["error"]["details"]["failing"]}

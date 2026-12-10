@@ -222,7 +222,9 @@ class FakeLiteratureService(LiteratureService):
         self.works: list[Work] = list(works)
         self.registries = {k.lower(): v for k, v in (registries or {}).items()}
         self.unregistered = {d.lower() for d in unregistered}
-        self.retraction_checks: list[tuple[str, timedelta | None]] = []
+        self.retraction_checks: list[tuple[str, timedelta | None]] | None = []
+        """Every retraction check as ``(doi, max_age)`` (tests); ``None`` records nothing (the demo
+        server's long-lived instance)."""
         self.retraction_fetched_at: datetime | None = None
         failures = dict(failures or {})
         self.corpus_sources = {
@@ -287,9 +289,10 @@ class FakeLiteratureService(LiteratureService):
         """The corpus is the truth: a corpus work is retracted iff ``Work.retracted is True``. Unknown
         (``retracted=None``) when the DOI is not in the corpus, or when every enabled retraction
         service (Crossref, OpenAlex) has a configured failure. Each call is recorded in
-        :attr:`retraction_checks` as ``(doi, max_age)``; ``retraction_fetched_at`` (when set) is the
+        :attr:`retraction_checks` as ``(doi, max_age)`` (unless it is ``None``); ``retraction_fetched_at`` (when set) is the
         ``fetched_at`` of every answer."""
-        self.retraction_checks.append((norm, max_age))
+        if self.retraction_checks is not None:
+            self.retraction_checks.append((norm, max_age))
         if trace is not None:
             trace.append(SourceQuery(source="fake", query=f"doi:{norm}"))
         sources = [
