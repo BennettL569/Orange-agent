@@ -1476,7 +1476,7 @@
   "cli.ref.show.retraction_stale": "Retraction status last checked {time}: check again before submitting (orange ref check-retractions).",
   "cli.ref.show.retraction_never": "Retraction status never checked: orange ref check-retractions.",
   "cli.ref.show.retraction_error": "The last retraction check failed: {error}",
-  "cli.ref.show.retraction_no_doi": "No DOI: the retraction status cannot be checked.",
+  "cli.ref.show.retraction_no_doi": "No DOI or PubMed id: the retraction status cannot be checked.",
   "cli.ref.show.concern": "An expression of concern was published about this work.",
   "cli.ref.show.fulltext": "Full text: {path} ({origin})",
   "cli.ref.show.no_fulltext": "No full text yet (orange ref fetch).",

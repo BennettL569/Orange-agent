@@ -1343,7 +1343,7 @@
   "web.references.note": "备注：{note}",
   "web.references.retraction_checked": "撤稿状态检查于 {time}",
   "web.references.retraction_never": "撤稿状态从未复查",
-  "web.references.retraction_no_doi": "没有可用于检查撤稿状态的 DOI",
+  "web.references.retraction_no_doi": "没有可用于检查撤稿状态的 DOI 或 PubMed id",
   "web.references.confirm.button": "手动确认",
   "web.references.confirm.title": "手动确认 {citekey}",
   "web.references.confirm.intro": "你确认“{title}”确实存在且记录无误。确认后即可引用；之后的撤稿复查仍可能阻止引用。",

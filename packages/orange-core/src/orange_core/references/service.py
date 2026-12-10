@@ -79,6 +79,7 @@ from orange_core.references.retractions import (
     RECHECK_AFTER,
     RetractionReport,
     entry_doi,
+    entry_pmid,
     retraction_checked_at,
 )
 from orange_core.references.view import reference_json
@@ -610,7 +611,8 @@ class ReferenceService:
         older_than: timedelta | None = RECHECK_AFTER,
         actor: Actor,
     ) -> RetractionReport:
-        """Ask again whether the works are retracted (only their DOIs are sent). ``citekeys``: these
+        """Ask again whether the works are retracted (only their DOIs and PubMed ids are sent;
+        :meth:`LiteratureService.recheck_retraction`). ``citekeys``: these
         entries (``None``: the whole library); ``older_than``: skip entries checked more recently
         (``None`` forces, and then no cached service answer is used either — except offline, where
         only the cache answers; otherwise cached answers at most a day old are used). The answers
@@ -635,8 +637,8 @@ class ReferenceService:
         now = utcnow()
         max_age = timedelta(0) if older_than is None else RETRACTION_MAX_AGE
         for entry in entries:
-            doi = entry_doi(entry)
-            if doi is None:
+            doi, pmid = entry_doi(entry), entry_pmid(entry)
+            if doi is None and pmid is None:
                 report.no_doi.append(entry.citekey)
                 continue
             checked = retraction_checked_at(entry)
@@ -645,7 +647,9 @@ class ReferenceService:
                 continue
             report.checked.append(entry.citekey)
             try:
-                status, issues = await self.literature.recheck_retraction(doi, max_age=max_age)
+                status, issues = await self.literature.recheck_retraction(
+                    doi, max_age=max_age, pmid=pmid, retracted=entry.retracted
+                )
             except LiteratureError as exc:
                 report.errors.append({"citekey": entry.citekey, "code": exc.code})
                 continue

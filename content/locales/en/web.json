@@ -1343,7 +1343,7 @@
   "web.references.note": "Note: {note}",
   "web.references.retraction_checked": "retraction checked {time}",
   "web.references.retraction_never": "retraction never re-checked",
-  "web.references.retraction_no_doi": "no DOI to check retraction against",
+  "web.references.retraction_no_doi": "no DOI or PubMed id to check retraction against",
   "web.references.confirm.button": "Confirm by hand",
   "web.references.confirm.title": "Confirm {citekey} by hand",
   "web.references.confirm.intro": "You confirm that “{title}” exists as recorded. It becomes citable; a later retraction re-check can still block it.",

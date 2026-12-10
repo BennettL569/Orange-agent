@@ -583,14 +583,18 @@ class RetractionNotice(BaseModel):
     """``retraction``, ``withdrawal``, ``removal``, ``expression_of_concern``, ``correction`` …"""
     notice_doi: str | None = None
     source: str | None = None
-    """``retraction-watch`` or ``publisher`` (Crossref), ``openalex``."""
+    """``retraction-watch`` or ``publisher`` (Crossref), ``openalex``, ``pubmed`` (Europe PMC)."""
     date: str | None = None
 
 
 class RetractionStatus(BaseModel):
-    """Retraction check of one DOI. ``retracted`` is ``None`` when no service could tell."""
+    """Retraction check of one DOI (and/or PubMed id). ``retracted`` is ``None`` when no service could
+    tell."""
 
-    doi: str
+    doi: str = ""
+    """The DOI checked (empty when the work has only a PubMed id)."""
+    pmid: str | None = None
+    """The PubMed id Europe PMC was asked about, if any (PubMed's ``Retracted Publication`` flag)."""
     retracted: bool | None = None
     notices: list[RetractionNotice] = Field(default_factory=list)
     """Retraction / withdrawal / removal notices."""

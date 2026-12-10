@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from orange_core.clock import utcnow
@@ -300,7 +300,9 @@ class EuropePmcSource:
         works, _, _ = await self._search(sent, min(limit, 20))
         return works
 
-    async def get(self, scheme: KeyScheme, value: str) -> Work | None:
+    async def get(self, scheme: KeyScheme, value: str, *, max_age: timedelta | None = None) -> Work | None:
+        """The PubMed record of a PMID. ``max_age``: use a cached answer only when it is at most that old
+        (``timedelta(0)``: ask again; the retraction re-check)."""
         if scheme is not KeyScheme.PMID:
             return None
         pmid = normalize_pmid(value)
@@ -310,6 +312,7 @@ class EuropePmcSource:
             self.name,
             f"{self.base_url}/article/MED/{pmid}",
             params={"format": "json", "resultType": "core"},
+            max_age=max_age,
         )
         if resp.status in (400, 404):
             return None

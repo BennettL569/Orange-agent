@@ -1476,7 +1476,7 @@
   "cli.ref.show.retraction_stale": "撤稿状态上次检查于 {time}：投稿前请重新检查（orange ref check-retractions）。",
   "cli.ref.show.retraction_never": "从未检查过撤稿状态：orange ref check-retractions。",
   "cli.ref.show.retraction_error": "上次撤稿检查失败：{error}",
-  "cli.ref.show.retraction_no_doi": "没有 DOI，无法检查撤稿状态。",
+  "cli.ref.show.retraction_no_doi": "没有 DOI 或 PubMed id，无法检查撤稿状态。",
   "cli.ref.show.concern": "这篇文献被发布过关注声明（expression of concern）。",
   "cli.ref.show.fulltext": "全文：{path}（{origin}）",
   "cli.ref.show.no_fulltext": "还没有全文（orange ref fetch）。",

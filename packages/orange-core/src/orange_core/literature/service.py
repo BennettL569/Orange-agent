@@ -695,6 +695,42 @@ def _retraction_findings(
     return retracted, issues
 
 
+def _with_pubmed(
+    status: RetractionStatus | None,
+    pubmed: RetractionStatus | None,
+    *,
+    doi: str,
+    pmid: str | None,
+    prior: bool | None,
+) -> RetractionStatus:
+    """Combine the DOI's retraction status (Crossref / OpenAlex; ``None``: no checkable DOI) with
+    PubMed's answer (``None``: no PubMed id). Any service saying "retracted" wins. Otherwise the DOI's
+    status stands (PubMed's missing flag proves nothing about a DOI), and a work with only a PubMed id
+    takes PubMed's answer. A ``prior`` "retracted" of a work with a PubMed id is kept — the check fails
+    with PubMed's error — when Europe PMC could not answer: PubMed may be what flagged it."""
+    if pubmed is None:
+        return status if status is not None else RetractionStatus(doi=doi, retracted=None)
+    if pubmed.retracted is True:
+        base = status if status is not None and status.retracted is True else None
+        return RetractionStatus(
+            doi=doi,
+            pmid=pmid,
+            retracted=True,
+            notices=[*(status.notices if status else []), *pubmed.notices],
+            concerns=list(status.concerns) if status else [],
+            checked_via=base.checked_via if base is not None else "europepmc",
+            fetched_at=_oldest(status.fetched_at if status else None, pubmed.fetched_at),
+        )
+    if status is not None and status.retracted is True:
+        return status.model_copy(update={"pmid": pmid})
+    if prior is True and pubmed.error:
+        return RetractionStatus(doi=doi, pmid=pmid, retracted=None, error=pubmed.error)
+    if status is not None:
+        seen = _oldest(status.fetched_at, pubmed.fetched_at) if pubmed.checked_via else status.fetched_at
+        return status.model_copy(update={"pmid": pmid, "fetched_at": seen})
+    return pubmed.model_copy(update={"doi": doi})
+
+
 def _has_registry_id(work: Work) -> bool:
     """The work has an identifier of a registry that dates publications (a DOI other than arXiv's, a
     dblp key)."""
@@ -1546,28 +1582,82 @@ class LiteratureService:
         return (await self.retraction_status(doi)).retracted
 
     async def recheck_retraction(
-        self, doi: str, trace: list[SourceQuery] | None = None, *, max_age: timedelta | None = None
+        self,
+        doi: str | None,
+        trace: list[SourceQuery] | None = None,
+        *,
+        max_age: timedelta | None = None,
+        pmid: str | None = None,
+        retracted: bool | None = None,
     ) -> tuple[RetractionStatus, list[VerificationIssue]]:
-        """A fresh retraction check of a stored reference's DOI (``orange ref check-retractions``, the
-        citation gate before submission): the status and the issues :meth:`verify_reference` would
-        record for it — ``retracted`` (blocking), ``retraction_unchecked`` (blocking when a service
-        failed or both are disabled, a warning when neither knows the DOI), ``expression_of_concern``.
-        Only the DOI is sent; with ``external_search = "off"`` only the cache answers. An arXiv DOI has
-        nothing to check (``retracted=None``, no issues). ``max_age``: the oldest cached answer to use
-        (``timedelta(0)``: ask the services again; offline the cache still answers); the status's
+        """A fresh retraction check of a stored reference (``orange ref check-retractions``, the citation
+        gate before submission): the status and the issues :meth:`verify_reference` would record for
+        it — ``retracted`` (blocking), ``retraction_unchecked`` (blocking when a service failed or no
+        service could be asked, a warning when none knows the work), ``expression_of_concern``.
+
+        The DOI goes to Crossref, then OpenAlex. With ``europepmc`` enabled the work's PubMed id
+        (``pmid``) goes to Europe PMC too: PubMed's ``Retracted Publication`` flag counts like any other
+        service saying "retracted" (any service saying "retracted" wins, as in verification). A work with
+        only a PubMed id is checked through Europe PMC alone (no flag: not retracted). ``retracted``: the
+        stored status — a stored "retracted" of a work with a PubMed id is never turned into "not
+        retracted" by a check that could not ask Europe PMC (disabled, failed, offline cache miss), since
+        PubMed may be the service that flagged it; that check counts as failed (``error``) and the stored
+        status stays.
+
+        Only identifiers are sent; with ``external_search = "off"`` only the cache answers. An arXiv DOI
+        has nothing to check (``retracted=None``, no issues). ``max_age``: the oldest cached answer to
+        use (``timedelta(0)``: ask the services again; offline the cache still answers); the status's
         ``fetched_at`` says when the answer was given."""
-        norm = normalize_doi(doi)
-        if norm is None:
+        norm = normalize_doi(doi) if doi else None
+        if doi and norm is None:
             raise InvalidIdentifier(f"not a DOI: {doi!r}", details={"value": doi})
-        if is_arxiv_doi(norm):
-            return RetractionStatus(doi=norm, retracted=None), []
+        pm = normalize_pmid(pmid) if pmid else None
+        checkable = norm if norm is not None and not is_arxiv_doi(norm) else None
+        if checkable is None and pm is None:
+            return RetractionStatus(doi=norm or "", retracted=None), []
+        can_check = self.can_check_retractions()
         with self._scope():
-            if self.can_check_retractions():
-                status = await self._retraction_status(norm, trace, max_age=max_age)
-            else:
-                status = RetractionStatus(doi=norm, retracted=None)
-        _, issues = _retraction_findings(status, None, can_check=self.can_check_retractions())
+            status: RetractionStatus | None = None
+            if checkable is not None:
+                if can_check:
+                    status = await self._retraction_status(checkable, trace, max_age=max_age)
+                else:
+                    status = RetractionStatus(doi=checkable, retracted=None)
+            pubmed = await self._pubmed_retraction(pm, trace, max_age=max_age) if pm is not None else None
+        status = _with_pubmed(status, pubmed, doi=checkable or "", pmid=pm, prior=retracted)
+        _, issues = _retraction_findings(status, None, can_check=can_check or checkable is None)
         return status, issues
+
+    async def _pubmed_retraction(
+        self, pmid: str, trace: list[SourceQuery] | None = None, *, max_age: timedelta | None = None
+    ) -> RetractionStatus:
+        """PubMed's answer through Europe PMC: ``retracted=True`` when the record has the ``Retracted
+        Publication`` type, ``False`` when the record has none, ``None`` when the PMID is unknown or
+        Europe PMC could not be asked (``error``: the failure's code, ``literature.lookup_unsupported``
+        when Europe PMC is not enabled)."""
+        src = self.source("europepmc")
+        if src is None:
+            return RetractionStatus(pmid=pmid, retracted=None, error=LookupUnsupported.code)
+        sent = f"pmid:{pmid}"
+        try:
+            if isinstance(src, EuropePmcSource):
+                work = await src.get(KeyScheme.PMID, pmid, max_age=max_age)
+            else:
+                work = await src.get(KeyScheme.PMID, pmid)
+        except LiteratureError as exc:
+            _trace(trace, "europepmc", sent, error=exc.code)
+            return RetractionStatus(pmid=pmid, retracted=None, error=exc.code)
+        _trace(trace, "europepmc", sent, count=0 if work is None else 1)
+        if work is None:
+            return RetractionStatus(pmid=pmid, retracted=None, checked_via="europepmc")
+        flagged = work.retracted is True
+        return RetractionStatus(
+            pmid=pmid,
+            retracted=flagged,
+            notices=[RetractionNotice(type="retraction", source="pubmed")] if flagged else [],
+            checked_via="europepmc",
+            fetched_at=work.retrieved_at,
+        )
 
     # --- verification -------------------------------------------------------------------------
     async def verify_reference(
@@ -2082,6 +2172,8 @@ def _confirmation(doi: str, work: Work, record: Work, *, via: str) -> DoiConfirm
     return DoiConfirmation(
         doi=doi, confirmed=True, reason="registered", via=via, record=record if titles and authors else None
     )
+
+
 def _oldest(*times: datetime | None) -> datetime | None:
     known = [t for t in times if t is not None]
     return min(known) if known else None

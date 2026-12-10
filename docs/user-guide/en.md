@@ -2123,7 +2123,9 @@ orange ref remove hopper1987handbook
   you gave, 8.2) — are added with `orange ref from-point` (up to 20 points) or, on the paper page, with
   "Add the works this paper's points name". Each is verified again.
 - **Retractions.** Papers are retracted after you cite them. `orange ref check-retractions` asks
-  Crossref and OpenAlex again (only the DOIs are sent; works checked in the last day are skipped unless
+  Crossref and OpenAlex again, and Europe PMC for PubMed's retraction flag when `europepmc` is one of the
+  project's sources (only the DOIs and PubMed ids are sent; a work any of them reports as retracted counts
+  as retracted, and a work PubMed flagged stays retracted while Europe PMC cannot be asked; works checked in the last day are skipped unless
   you add `--force`, which also asks the services afresh instead of using answers Orange saved up to a
   day ago — except when the literature access is off, where only saved answers exist). The time shown
   as "checked" is when the services gave the answer. A newly retracted work is no longer citable and the

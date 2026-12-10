@@ -82,11 +82,19 @@ Removes the entry and the full-text files its record names (only inside `referen
 An entry's retraction status is checked when it is verified; papers are submitted weeks later. Rules
 (`orange_core.references.retractions`):
 
-* Only entries with a DOI that is not an arXiv DOI can be checked (`retraction_checkable`); only the DOI
-  is sent (Crossref, then OpenAlex; `LiteratureService.recheck_retraction`).
+* Entries with a DOI that is not an arXiv DOI, or with a PubMed id, can be checked
+  (`retraction_checkable`); only these identifiers are sent (`LiteratureService.recheck_retraction`):
+  the DOI to Crossref, then OpenAlex, and — with `europepmc` among the project's sources — the PubMed id
+  to Europe PMC, whose `Retracted Publication` type is PubMed's retraction flag. As in verification, any
+  service saying "retracted" wins. An entry with only a PubMed id is checked through Europe PMC alone (no
+  flag: not retracted; Europe PMC not enabled: the check fails with `literature.lookup_unsupported`).
+* A stored "retracted" of an entry with a PubMed id is never undone by a check that could not ask Europe
+  PMC (not enabled, failed, offline cache miss): PubMed may be the service that flagged it. That check
+  counts as failed (`errors`, stored status kept); only an answer from Europe PMC without the flag, with
+  Crossref and OpenAlex not reporting a retraction, makes it `unretracted`.
 * `RECHECK_AFTER` = 1 day: automatic re-checks skip entries checked more recently (`skipped_fresh`) and
-  use cached service answers at most a day old (Crossref's retraction answer and the OpenAlex
-  cross-check). `force` (CLI `--force`, web "also works checked in the last day") checks them anyway and
+  use cached service answers at most a day old (Crossref's retraction answer, the OpenAlex cross-check
+  and Europe PMC's record). `force` (CLI `--force`, web "also works checked in the last day") checks them anyway and
   asks the services again without using any cached answer (`max_age=0`; offline the cache still answers).
 * The stored `checked_at` is the time of the (oldest) service answer the status relies on
   (`RetractionStatus.fetched_at`; a cached answer keeps the time it was fetched), never later than now.
@@ -124,7 +132,8 @@ Triggers:
   decides;
 * marking a paper submittable re-checks the cited entries before evaluating the gates.
 
-The report (`RetractionReport`): `checked`, `skipped_fresh`, `no_doi`, `missing`, `newly_retracted`,
+The report (`RetractionReport`): `checked`, `skipped_fresh`, `no_doi` (neither a checkable DOI nor a
+PubMed id), `missing`, `newly_retracted`,
 `retracted`, `unretracted`, `unknown`, `concerns`, `errors [{citekey, code}]`, `offline`. One
 `reference.retractions_checked` event per re-check that checked anything; a git snapshot is taken only
 when something changed (`snapshots.snapshot_reason`). The CLI exits 1 when a checked work is retracted.

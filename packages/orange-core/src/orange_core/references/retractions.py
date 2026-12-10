@@ -9,8 +9,9 @@ much later. Before a paper is marked submittable the status of every cited work 
 * :data:`GATE_MAX_AGE` — the submittable gate ``retractions_unchecked`` fails for a cited entry whose
   last *successful* check is older (or that was never checked).
 
-Only works with a DOI that is not an arXiv DOI can be checked (Retraction Watch data is keyed by DOI;
-arXiv withdrawals are not retractions of a publication).
+Only works with a DOI that is not an arXiv DOI (Retraction Watch data is keyed by DOI; arXiv withdrawals
+are not retractions of a publication) or with a PubMed id (PubMed's ``Retracted Publication`` flag, asked
+through Europe PMC) can be checked.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from orange_core.clock import parse_ts, utcnow
-from orange_core.literature.identifiers import is_arxiv_doi, normalize_doi
+from orange_core.literature.identifiers import is_arxiv_doi, normalize_doi, normalize_pmid
 from orange_core.literature.library import LibraryEntry
 from orange_core.literature.service import IssueCode, VerificationMethod
 
@@ -30,6 +31,7 @@ __all__ = [
     "RECHECK_AFTER",
     "RetractionReport",
     "entry_doi",
+    "entry_pmid",
     "needs_retraction_check",
     "retraction_checked_at",
     "retraction_fresh",
@@ -46,7 +48,7 @@ class RetractionReport(BaseModel):
     """Citekeys whose status was asked for (successfully or not)."""
     skipped_fresh: list[str] = Field(default_factory=list)
     no_doi: list[str] = Field(default_factory=list)
-    """Entries that cannot be checked (no DOI, or an arXiv DOI)."""
+    """Entries that cannot be checked (neither a PubMed id nor a DOI other than an arXiv DOI)."""
     missing: list[str] = Field(default_factory=list)
     """Asked-for citekeys that are not in the library."""
     newly_retracted: list[str] = Field(default_factory=list)
@@ -55,7 +57,8 @@ class RetractionReport(BaseModel):
     unretracted: list[str] = Field(default_factory=list)
     """Entries stored as retracted that no service reports as retracted any more."""
     unknown: list[str] = Field(default_factory=list)
-    """Both services answered but neither knows the DOI (no Retraction Watch data for it)."""
+    """The services answered but none knows the work (no Retraction Watch data for the DOI, PubMed
+    does not know the PMID)."""
     concerns: list[str] = Field(default_factory=list)
     """Entries with an expression of concern (a warning)."""
     errors: list[dict[str, str]] = Field(default_factory=list)
@@ -73,21 +76,32 @@ class RetractionReport(BaseModel):
         }
 
 
+def _stored_ids(entry: LibraryEntry) -> dict[str, Any]:
+    custom = entry.csl.get("custom")
+    meta = custom.get("orange", {}) if isinstance(custom, dict) else {}
+    ids = meta.get("ids") if isinstance(meta, dict) else None
+    return ids if isinstance(ids, dict) else {}
+
+
 def entry_doi(entry: LibraryEntry) -> str | None:
     """The entry's DOI if it can be checked for retraction (``None`` for none or an arXiv DOI)."""
-    raw = entry.csl.get("DOI")
-    meta = entry.csl.get("custom", {}).get("orange", {}) if isinstance(entry.csl.get("custom"), dict) else {}
-    ids = meta.get("ids") if isinstance(meta, dict) else None
-    if not raw and isinstance(ids, dict):
-        raw = ids.get("doi")
+    raw = entry.csl.get("DOI") or _stored_ids(entry).get("doi")
     doi = normalize_doi(str(raw)) if raw else None
     if doi is None or is_arxiv_doi(doi):
         return None
     return doi
 
 
+def entry_pmid(entry: LibraryEntry) -> str | None:
+    """The entry's PubMed id (PubMed's retraction flag is asked through Europe PMC), if any."""
+    raw = entry.csl.get("PMID") or _stored_ids(entry).get("pmid")
+    return normalize_pmid(str(raw)) if raw else None
+
+
 def needs_retraction_check(entry: LibraryEntry) -> bool:
-    return entry_doi(entry) is not None
+    """The entry has something a retraction check can ask about: a DOI (not an arXiv DOI) or a PubMed
+    id."""
+    return entry_doi(entry) is not None or entry_pmid(entry) is not None
 
 
 def _ts(value: Any) -> datetime | None:
@@ -126,7 +140,8 @@ def retraction_checked_at(entry: LibraryEntry) -> datetime | None:
 def retraction_fresh(
     entry: LibraryEntry, *, max_age: timedelta = GATE_MAX_AGE, now: datetime | None = None
 ) -> bool:
-    """``True`` when the entry needs no check (no checkable DOI) or was checked within ``max_age``."""
+    """``True`` when the entry needs no check (no checkable DOI or PubMed id) or was checked within
+    ``max_age``."""
     if not needs_retraction_check(entry):
         return True
     checked = retraction_checked_at(entry)
