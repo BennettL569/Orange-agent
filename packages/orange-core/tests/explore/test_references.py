@@ -136,7 +136,13 @@ async def test_identifiers_no_enabled_source_can_check_are_unverifiable(tmp_path
     papers, _ = pending_references(
         UserInputs(idea="x", papers=["PMID: 32015507"], references=out.references[:1])
     )
-    assert papers == []  # not a failed lookup: not tried again
+    # tried again (the missing source may have been enabled since; while it is not, asking costs nothing)
+    assert papers == ["PMID: 32015507"]
+    registry = ReferenceResolution(
+        input="10.12345/cnki.1", kind="doi", status="unverifiable", issues=["unverifiable_registry"]
+    )
+    papers, _ = pending_references(UserInputs(idea="x", papers=["10.12345/cnki.1"], references=[registry]))
+    assert papers == []  # a DOI of another registration agency stays as it is
 
 
 async def test_openalex_id_without_openalex_is_unverifiable(tmp_path: Path) -> None:
@@ -149,3 +155,48 @@ async def test_openalex_id_without_openalex_is_unverifiable(tmp_path: Path) -> N
     out = await resolve_references(NoOpenAlex(), tmp_path, ["W2626778328"], [])
     (ref,) = out.references
     assert (ref.kind, ref.status, ref.issues) == ("openalex", "unverifiable", ["identifier_uncheckable"])
+
+
+async def test_an_openalex_id_is_verified_through_its_identifiers(tmp_path: Path) -> None:
+    """OpenAlex's record of an ``openalex:`` id is verified like any reference: a DOI the registry does
+    not know (an aggregator's wrong DOI) fails the DOI cross-check instead of resolving."""
+    from orange_core.literature import Work, WorkIds
+    from orange_core.literature.model import Author
+    from orange_core.literature.testing import FakeLiteratureService
+
+    ghost = Work(
+        ids=WorkIds(openalex="W2626778328", doi="10.1234/ghost.2017"),
+        title="Attention over ghost graphs",
+        authors=[Author(family="Vaswani", given="Ashish")],
+        year=2017,
+    )
+    lit = FakeLiteratureService([ghost], unregistered=["10.1234/ghost.2017"])
+    out = await resolve_references(lit, tmp_path, ["W2626778328"], [])
+    (ref,) = out.references
+    assert ref.kind == "openalex" and ref.status == "not_found" and "doi_unconfirmed" in ref.issues
+    assert closest_from_references(out.references) == []
+
+    lit = FakeLiteratureService([ghost])
+    (ref,) = (await resolve_references(lit, tmp_path, ["W2626778328"], [])).references
+    assert ref.status == "resolved" and ref.work is not None and ref.work.verified
+
+
+def test_an_unreachable_doi_registry_is_a_lookup_error() -> None:
+    """A DOI whose registry could not be asked (Crossref and doi.org failed) is ``error`` — looked up
+    again later — not ``not_found``."""
+    from types import SimpleNamespace
+
+    from orange_core.explore.references import _status_of
+    from orange_core.literature.service import IssueCode, VerificationIssue
+
+    def result(*issues: VerificationIssue) -> SimpleNamespace:
+        return SimpleNamespace(verified=False, exists=True, work=object(), issues=list(issues))
+
+    unreachable = VerificationIssue(
+        code=IssueCode.DOI_UNCONFIRMED, blocking=True, details={"reason": "error", "code": "literature.source_unavailable"}
+    )
+    wrong = VerificationIssue(code=IssueCode.DOI_UNCONFIRMED, blocking=True, details={"reason": "not_registered"})
+    mismatch = VerificationIssue(code=IssueCode.TITLE_MISMATCH, blocking=True, details={})
+    assert _status_of(result(unreachable)) == "error"
+    assert _status_of(result(wrong)) == "not_found"
+    assert _status_of(result(unreachable, mismatch)) == "not_found"

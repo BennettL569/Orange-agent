@@ -988,7 +988,8 @@ A background **draft** job then:
    status: found and verified, retracted, not found, cannot be checked, not a valid identifier, or the
    lookup failed (tried again later). "Cannot be checked" is not "not found": a DOI registered with an
    agency Orange cannot read, a PubMed id while `europepmc` is not among the sources, or an OpenReview
-   id (OpenReview ids are checked only together with the title: give the paper's title instead).
+   id (OpenReview ids are checked only together with the title: give the paper's title instead). After you
+   add the missing source, "Draft again" or the next verification looks such an id up again.
 2. **Reads the PDFs on this machine.** The text a reader cannot see (white or tiny text, text outside
    the page …) is left out, so a PDF cannot slip instructions to the model; the card says when such text
    was found. The paper's DOI / arXiv id on its first two pages, or else its title, is looked up so the

@@ -248,10 +248,21 @@ def _identity(ref: ReferenceResolution) -> str:
     return f"pdf:{ref.pdf_path}" if ref.kind == "pdf" else f"in:{ref.input}"
 
 
+def _settled(ref: ReferenceResolution) -> bool:
+    """A resolution that is not looked up again: everything but a failed lookup (``error``) and an
+    identifier none of the project's sources could look up (``identifier_uncheckable`` — a PubMed id
+    without Europe PMC, an OpenAlex id without OpenAlex: the source may have been enabled since; asking
+    again costs nothing while it is not). A DOI of another registration agency (``unverifiable_registry``)
+    stays as it is."""
+    if ref.status == "error":
+        return False
+    return not (ref.status == "unverifiable" and "identifier_uncheckable" in ref.issues)
+
+
 def pending_references(user: UserInputs) -> tuple[list[str], list[ReferencePdf]]:
-    """The papers and PDFs of ``user`` without a resolution yet, or whose last lookup failed (``error``:
-    tried again)."""
-    done = {_identity(r) for r in user.references if r.status != "error"}
+    """The papers and PDFs of ``user`` without a resolution yet, or whose last lookup failed (``error``)
+    or could not be made with the project's sources (:func:`_settled`): tried again."""
+    done = {_identity(r) for r in user.references if _settled(r)}
     papers = [p for p in dict.fromkeys(user.papers) if f"in:{p}" not in done]
     pdfs = [p for p in {p.path: p for p in user.pdfs}.values() if f"pdf:{p.path}" not in done]
     return papers, pdfs
@@ -310,6 +321,16 @@ _NOT_BLOCKING_FOR_EXISTENCE = frozenset({"retraction_unchecked", "expression_of_
 _UNCHECKABLE_ISSUES = frozenset({"unverifiable_registry", "identifier_uncheckable"})
 
 
+def _transient(issue: Any) -> bool:
+    """A blocking issue that says a service could not be asked (try again later), not that the work is
+    wrong: a failed or offline source, a DOI whose registry could not be reached (``doi_unconfirmed``
+    with reason ``error``)."""
+    code = issue.code.value
+    if code in _ERROR_ISSUES:
+        return True
+    return code == "doi_unconfirmed" and (issue.details or {}).get("reason") == "error"
+
+
 def _status_of(result: Any) -> str:
     codes = {i.code.value for i in result.issues}
     if result.verified:
@@ -317,10 +338,12 @@ def _status_of(result: Any) -> str:
     if result.exists and result.work is not None:
         if "retracted" in codes:
             return "retracted"
-        blocking = {i.code.value for i in result.issues if i.blocking}
-        if blocking <= _NOT_BLOCKING_FOR_EXISTENCE:
+        blocking = [i for i in result.issues if i.blocking and i.code.value not in _NOT_BLOCKING_FOR_EXISTENCE]
+        if not blocking:
             return "resolved"  # the work exists; whether it may be cited is the citation gate's question
-        return "not_found"  # found something else (title mismatch, identifier conflict)
+        if all(_transient(i) for i in blocking):
+            return "error"  # a registry could not be asked: looked up again later
+        return "not_found"  # found something else (title mismatch, identifier conflict, a wrong DOI)
     if codes & _ERROR_ISSUES:
         return "error"
     if codes & _UNCHECKABLE_ISSUES:
@@ -365,9 +388,11 @@ async def _verify(
 async def _lookup_key(
     literature: Any, key: str, out: ResolvedReferences
 ) -> tuple[str, WorkRef | None, list[str]]:
-    """An OpenAlex id: the registry record itself (``verify_reference`` takes no OpenAlex id). Without
-    OpenAlex among the project's sources the id cannot be checked (``identifier_uncheckable``, as in the
-    reference library), which is not a failed lookup to try again."""
+    """An OpenAlex id (``verify_reference`` takes none): OpenAlex's record is looked up, then verified like
+    any other reference through the identifiers it lists — the DOI cross-check and the retraction check
+    included, as ``orange ref add`` does — or through its title when it lists none. Without OpenAlex
+    among the project's sources the id cannot be checked (``identifier_uncheckable``, as in the reference
+    library), which is not a failed lookup to try again."""
     try:
         work = await literature.get(key)
     except LookupUnsupported:
@@ -379,11 +404,23 @@ async def _lookup_key(
         return "error", None, ["source_error"]
     if work is None:
         return "not_found", None, ["not_found"]
-    if work.abstract:
-        out.abstracts[work.key] = work.abstract[:MAX_ABSTRACT]
-    if work.retracted:
-        return "retracted", _work_ref(work, verified=False), ["retracted"]
-    return "resolved", _work_ref(work, verified=True), []
+    ids = work.ids
+    if ids.doi or ids.arxiv or ids.dblp or ids.pmid:
+        claim: dict[str, Any] = {
+            "title": work.title or None,
+            "doi": ids.doi,
+            "arxiv": ids.arxiv,
+            "dblp": ids.dblp,
+            "pmid": ids.pmid,
+            "year": work.year,
+        }
+    else:
+        claim = {
+            "title": work.title or None,
+            "authors": [a.display_name for a in work.authors] or None,
+            "year": work.year,
+        }
+    return await _verify(literature, out, **claim)
 
 
 async def _resolve_text(literature: Any, value: str, out: ResolvedReferences) -> ReferenceResolution:

@@ -171,7 +171,12 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   recorded as `UserInputs.references`, a resolved work becomes `closest_work` when that is empty;
   an identifier no enabled source can check — `identifier_uncheckable` (a PMID without Europe PMC, an
   OpenReview id, which needs a title, an OpenAlex id without OpenAlex) or `unverifiable_registry` — is
-  status `unverifiable`, not `not_found`, and is not retried like a failed lookup (`error`)),
+  status `unverifiable`, not `not_found`; `identifier_uncheckable` is looked up again by the next draft or
+  verification (the source may have been enabled since; `references.pending_references`), like a failed
+  lookup (`error`, also a work whose DOI registry could not be reached: `doi_unconfirmed` reason `error`),
+  `unverifiable_registry` is not; an OpenAlex id is resolved through OpenAlex, then verified with
+  `verify_reference` through the identifiers its record lists — DOI cross-check and retraction check
+  included — or its title),
   `:load`, then `explorer/complete_card` (v3: the whole card; its `papers` variable holds the resolved
   references — key, title, year, venue, abstract — and the PDFs' visible text in `<pdf name="…">` blocks,
   data only), `:assume` when the card lists sourced assumptions (`_assume_in_draft`, §4: recorded, or
