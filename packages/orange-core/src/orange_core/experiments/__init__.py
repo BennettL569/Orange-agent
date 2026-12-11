@@ -4,6 +4,7 @@
   ``run.imported``, ``run.marked``);
 * :mod:`~orange_core.experiments.service` — :class:`ExperimentService` (import, marks, ledger);
 * :mod:`~orange_core.experiments.importer` — reading a folder of results computed elsewhere;
+* :mod:`~orange_core.experiments.curves` — metric curves of one run (read-only);
 * :mod:`~orange_core.experiments.ledger` — ``results/ledger.jsonl`` (append-only).
 
 Runs are recorded in ``run.json`` (:class:`orange_core.compute.RunRecord`).
@@ -11,6 +12,7 @@ Runs are recorded in ``run.json`` (:class:`orange_core.compute.RunRecord`).
 
 from __future__ import annotations
 
+from orange_core.experiments.curves import read_curves
 from orange_core.experiments.errors import (
     ExperimentNotFound,
     ExperimentPointMismatch,
@@ -69,5 +71,6 @@ __all__ = [
     "RunVoidReasonRequired",
     "append_entries",
     "normalize_display_id",
+    "read_curves",
     "read_ledger",
 ]

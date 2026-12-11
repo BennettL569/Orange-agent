@@ -1,4 +1,4 @@
-import { useParams } from 'react-router';
+import { Link, useParams } from 'react-router';
 import { DatasetsPanel } from '../components/DatasetsPanel';
 import { FiguresPanel } from '../components/FiguresPanel';
 import { ReproPanel } from '../components/ReproPanel';
@@ -17,7 +17,15 @@ export function ResultsPage() {
   usePageTitle(t('web.results.title'), ws);
   return (
     <>
-      <PageHeader title={t('web.results.title')} subtitle={t('web.results.subtitle')} />
+      <PageHeader
+        title={t('web.results.title')}
+        subtitle={
+          <>
+            {t('web.results.subtitle')} {t('web.results.experiments_link')}{' '}
+            <Link to={`/w/${encodeURIComponent(ws)}/runs`}>{t('web.nav.runs')}</Link>
+          </>
+        }
+      />
       <div className="grid grid-cols-1 gap-5">
         <DatasetsPanel ws={ws} />
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">

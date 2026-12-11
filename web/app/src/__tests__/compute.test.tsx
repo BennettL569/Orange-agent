@@ -126,6 +126,10 @@ describe('runs on the point detail page', () => {
     expect(within(voided).getByText('Void: wrong boundary conditions')).toBeTruthy();
     expect(within(voided).getByText('R0001').className).toContain('line-through');
     expect(within(section).queryByRole('button')).toBeNull();
-    expect(section.textContent).toContain('orange run import FOLDER --point P0001');
+    // each run id links to the run page; the hint links to the Experiments page filtered by point
+    expect(within(ok).getByRole('link', { name: 'R0002' }).getAttribute('href')).toContain('/runs/R0002');
+    const open = within(section).getByRole('link', { name: 'Open in Experiments' });
+    expect(open.getAttribute('href')).toContain('/runs?point=P0001');
+    expect(section.textContent).toContain('runs are marked for paper or void there');
   });
 });

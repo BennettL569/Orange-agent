@@ -234,16 +234,6 @@ export function createResultsMock(deps: ResultsMockDeps) {
       state.manifest = { ...state.manifest, unchecked: [], counts: { ...state.manifest.counts, unchecked: 0 }, written: false };
       return json(state.manifest);
     }
-    if ((m = sub.match(/^\/runs\/([^/]+)$/)) && method === 'GET') {
-      const run = deps.runs().find((r) => r.id === decodeURIComponent(m![1]!));
-      if (!run) return error(404, 'run.not_found', 'no such run', { run: m[1] });
-      const differs = state.runsDataDiffers.includes(run.id);
-      return json({
-        ...run,
-        data_manifest: { recorded: differs ? fakeSha('old') : state.manifest.sha256, current: state.manifest.sha256, status: differs ? 'differs' : 'match' },
-      });
-    }
-
     // -- figures and charts ---------------------------------------------------------------------
     if (sub === '/figures' && method === 'GET') return json({ items: state.figures.map(figureView) });
     if ((m = sub.match(/^\/figures\/([^/]+)$/)) && method === 'GET') {

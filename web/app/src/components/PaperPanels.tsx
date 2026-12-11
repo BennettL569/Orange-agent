@@ -16,8 +16,10 @@ import {
   useReferencesFromPoints,
   useSavePaperOutline,
 } from '../api/hooks';
+import { usePaperValues } from '../api/runsHooks';
 import { useT } from '../i18n/useT';
 import { citeText, issueText, lintText, useSectionLabel, where } from '../lib/paperText';
+import { LatexWithValues } from './PaperValues';
 import { safeHttpUrl } from '../lib/safeUrl';
 import { useClient } from '../services';
 import { FromPointsResult, RetractionSummary } from './ReferenceParts';
@@ -257,11 +259,18 @@ export function SectionsPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDeta
 function SectionSource({ ws, pid, name }: { ws: WorkspaceId; pid: string; name: string }) {
   const { t } = useT();
   const source = usePaperSection(ws, pid, name, true);
+  const values = usePaperValues(ws, pid);
   if (source.isPending) return <Loading />;
   if (source.isError) return <ErrorState error={source.error} onRetry={() => void source.refetch()} />;
   return (
     <>
-      <SourceBlock text={source.data.text} label={t('web.paper.sections.source_label', { name })} />
+      <pre
+        className="mt-2 max-h-96 overflow-auto rounded-md border border-stone-200 bg-stone-50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap dark:border-stone-700 dark:bg-stone-900"
+        aria-label={t('web.paper.sections.source_label', { name })}
+        tabIndex={0}
+      >
+        <LatexWithValues ws={ws} text={source.data.text} values={values.data} error={values.error} />
+      </pre>
       {source.data.truncated && <p className="muted mt-1 text-xs">{t('web.paper.sections.truncated')}</p>}
     </>
   );
@@ -294,6 +303,7 @@ export function BuildPanel({ ws, paper, canBuild }: { ws: WorkspaceId; paper: Pa
   const build = useBuildPaper(ws, paper.id);
   const errorText = useErrorText();
   const [showLog, setShowLog] = useState(false);
+  const [showPdf, setShowPdf] = useState(false);
   const log = usePaperBuildLog(ws, paper.id, showLog);
   const last = paper.last_build;
   const issues = last?.issues ?? [];
@@ -308,9 +318,17 @@ export function BuildPanel({ ws, paper, canBuild }: { ws: WorkspaceId; paper: Pa
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {hasPdf && (
-            <a className="btn btn-sm" href={client.paperPdfUrl(ws, paper.id)} download={`${paper.id}.pdf`} data-testid="pdf-link">
-              {t('web.paper.build.download')}
-            </a>
+            <>
+              <button type="button" className="btn btn-sm" aria-expanded={showPdf} onClick={() => setShowPdf((v) => !v)} data-testid="pdf-preview-toggle">
+                {showPdf ? t('web.paper.preview.hide') : t('web.paper.preview.toggle')}
+              </button>
+              <a className="btn btn-sm" href={client.paperPdfUrl(ws, paper.id, { inline: true })} target="_blank" rel="noopener noreferrer" data-testid="pdf-open-tab">
+                {t('web.paper.preview.open')}
+              </a>
+              <a className="btn btn-sm" href={client.paperPdfUrl(ws, paper.id)} download={`${paper.id}.pdf`} data-testid="pdf-link">
+                {t('web.paper.build.download')}
+              </a>
+            </>
           )}
           <button type="button" className="btn btn-primary btn-sm" disabled={!canBuild || build.isPending} aria-busy={build.isPending} onClick={() => build.mutate()}>
             {build.isPending ? t('web.paper.build.building') : t('web.paper.build.run')}
@@ -318,6 +336,16 @@ export function BuildPanel({ ws, paper, canBuild }: { ws: WorkspaceId; paper: Pa
         </div>
       }
     >
+      {hasPdf && showPdf && (
+        <div className="mb-3" data-testid="pdf-preview">
+          <iframe
+            title={t('web.paper.preview.title', { id: paper.id })}
+            src={client.paperPdfUrl(ws, paper.id, { inline: true, v: last?.pdf_sha256 ?? last?.at ?? undefined })}
+            className="h-[75vh] w-full rounded-md border border-stone-200 dark:border-stone-700"
+          />
+          <p className="muted mt-1 text-xs">{t('web.paper.preview.hint')}</p>
+        </div>
+      )}
       {build.isError && (
         <p role="alert" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           {errorText(build.error)}

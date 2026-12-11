@@ -25,6 +25,15 @@ export const qk = {
   budgetReport: (ws: WorkspaceId) => ['ws', ws, 'budget', 'report'] as const,
   runs: (ws: WorkspaceId) => ['ws', ws, 'runs'] as const,
   runList: (ws: WorkspaceId, point?: string) => ['ws', ws, 'runs', 'list', point ?? 'all'] as const,
+  /** The Experiments page's filtered run list (experiment / point / mark kept in the URL). */
+  runFilteredList: (ws: WorkspaceId, query: { experiment?: string; point?: string; mark?: string }) =>
+    ['ws', ws, 'runs', 'filtered', query.experiment ?? 'all', query.point ?? 'all', query.mark ?? 'all'] as const,
+  /** Experiments, run detail, curves and the ledger live under `runs` so `run.*` events refresh them. */
+  experiments: (ws: WorkspaceId) => ['ws', ws, 'runs', 'experiments'] as const,
+  run: (ws: WorkspaceId, rid: string) => ['ws', ws, 'runs', 'detail', rid] as const,
+  runCurves: (ws: WorkspaceId, rid: string, metrics?: string[]) =>
+    ['ws', ws, 'runs', 'curves', rid, metrics && metrics.length > 0 ? [...metrics].sort().join(',') : 'all'] as const,
+  ledger: (ws: WorkspaceId, query: Record<string, unknown> = {}) => ['ws', ws, 'runs', 'ledger', query] as const,
   /** Dataset registry + data manifest (`dataset.*` events; run imports change `runs_data_differs`). */
   datasets: (ws: WorkspaceId) => ['ws', ws, 'datasets'] as const,
   /** Figures and tables of `results/` (files, no events: refreshed after Orange's own changes and run marks). */

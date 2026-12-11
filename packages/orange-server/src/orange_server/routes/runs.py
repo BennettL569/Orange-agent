@@ -5,6 +5,16 @@
 * ``GET …/runs/{rid}`` → the summary plus ``record`` (the run's ``run.json``), ``ledger`` (its
   ledger entries) and ``data_manifest`` ``{recorded, current, status: match | differs | not_recorded |
   no_manifest}`` (the run's recorded ``data/MANIFEST.sha256`` hash against the current one)
+* ``GET …/runs/{rid}/curves?metric=`` → ``{run, source: {file, sha256} | null, metrics, series:
+  [{name, split, seed, unit, x: step | index, points: [[x, y], …], count, downsampled}], truncated,
+  skipped, lines}`` — the run's own ``metrics.jsonl`` read only (no event, no file written);
+  ``metric`` optional and repeatable (≤ 50 names, each ≤ 200 characters), default every metric.
+  A missing / linked / special ``metrics.jsonl`` → ``series: []``, ``source: null``. Void runs can
+  be viewed (void only forbids citing)
+* ``GET …/ledger?experiment=&point=&run=&metric=&citable=&mark=&limit=&offset=`` → ``{items: [ledger
+  entry + citable, mark, experiment_id, point_id], total}`` in ledger (append) order, oldest first;
+  ``limit`` default 200, max 2 000, ``offset`` ≥ 0; ``metric`` matches the entry's metric name exactly;
+  ``mark`` (``for_paper`` / ``none`` / ``void``) only entries of runs with that mark
 * ``POST …/runs:import`` ``{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?,
   allow_duplicate?}`` → 201 ``{run, experiment, experiment_created, ledger_entries, warnings}``.
   ``path`` is a folder on this machine chosen by the (authenticated) user; it must be absolute (or
@@ -98,6 +108,38 @@ def get_run(ow: WorkspaceDep, rid: str) -> dict[str, Any]:
     data["data_manifest"] = svc.data_manifest(run.id, record)
     data["ledger"] = [e.model_dump(mode="json", exclude_none=True) for e in svc.ledger(run_id=run.id)]
     return data
+
+
+@router.get("/workspaces/{ws}/runs/{rid}/curves")
+def run_curves(
+    ow: WorkspaceDep,
+    rid: str,
+    metric: Annotated[
+        list[Annotated[str, Field(max_length=200)]] | None,
+        Query(max_length=50, description="Only these metrics (repeatable); default every metric"),
+    ] = None,
+) -> dict[str, Any]:
+    """Metric curves of the run's own ``metrics.jsonl`` (read-only; see the module docstring)."""
+    return ow.experiments.curves(rid, metric)
+
+
+@router.get("/workspaces/{ws}/ledger")
+def list_ledger(
+    ow: WorkspaceDep,
+    experiment: Annotated[str | None, Query(description="Only entries of this experiment (E0001)")] = None,
+    point: Annotated[str | None, Query(description="Only entries of this research point (P0007)")] = None,
+    run: Annotated[str | None, Query(description="Only entries of this run (R0003)")] = None,
+    metric: Annotated[str | None, Query(max_length=200, description="Exact metric name")] = None,
+    citable: Annotated[bool | None, Query(description="Only entries of citable / void runs")] = None,
+    mark: Annotated[Literal["for_paper", "none", "void"] | None, Query(description="Only entries of runs with this mark")] = None,
+    limit: Annotated[int, Query(ge=1, le=2_000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
+    """The workspace's evidence ledger, oldest first (see the module docstring)."""
+    return ow.experiments.ledger_view(
+        experiment=experiment, point=point, run=run, metric=metric, citable=citable, mark=mark,
+        limit=limit, offset=offset,
+    )
 
 
 @router.post("/workspaces/{ws}/runs:import", status_code=201)

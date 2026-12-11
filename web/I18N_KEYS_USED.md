@@ -70,9 +70,9 @@ Run `pnpm --dir web test` — `i18n.test.tsx` also checks that every static `web
 |---|---|---|---|
 | `compute.kind.<kind>` | local, ssh | ✓ | Settings → Compute servers (kind column; `local` = "This computer") |
 | `compute.warning.<key>` | probe_incomplete, python3_missing, no_remote_workdir | ✓ | Connection-test warnings |
-| `compute.run_status.<status>` | succeeded, failed, cancelled, unknown | ✓ | Point detail → Runs |
-| `compute.mark.<mark>` | for_paper, void, none | ✓ | Run mark badges |
-| `compute.provenance.<value>`, `compute.provenance.field.<field>` | complete, partial; the 11 provenance fields | ✓ | Provenance badge and its tooltip (missing fields) |
+| `compute.run_status.<status>` | succeeded, failed, cancelled, unknown | ✓ | Point detail → Runs, the Experiments page (status column / filter) and the run page |
+| `compute.mark.<mark>` | for_paper, void, none | ✓ | Run mark badges (point detail, Experiments page, run page, values source view) |
+| `compute.provenance.<value>`, `compute.provenance.field.<field>` | complete, partial; the 11 provenance fields | ✓ | Provenance badge and its tooltip (missing fields); the run page's Provenance box and the values source view label each field |
 | `models.locality.<locality>` | this_machine, own_server (`{host}`), network_unflagged | ✓ | Settings → providers, "where prompts go" column |
 | `errors.compute.*` | ssh_host_key_unknown, ssh_auth_failed, … (formatted with the check's `details`) | ✓ | Failed connection tests |
 
@@ -106,7 +106,7 @@ come from the shared catalog:
 | `papers.lint.<code>`, `papers.lint.suggest_*` | unsourced_number (args `number, context`), unknown_value_key, invalid_value_key (`key`) | ✓ | "Check numbers" findings |
 | `papers.cite.<code>` | unknown_citekey, unverified_citekey, retracted_citekey, retraction_unknown, expression_of_concern, raw_cite_command, malformed_citation, todo (args `key, token`) | ✓ | "Check citations" findings |
 | `papers.gate.<gate>` | authors, lint_numbers, citations, todos, sources, disclosure_not_placed, disclosure_missing, build, build_outdated, undefined_citations, undefined_references, review_missing, review_blockers, review_outdated (arg `count`) | ✓ | "Ready to submit?" checklist (failing gates) |
-| `papers.review.kind.<kind>` | pre_submission_self_check | ✓ | The label of the self-check box and of every round (a self-check, never the venue's review) |
+| `papers.review.kind.<kind>` | pre_submission_self_check, external_review_aid | ✓ | The label of the self-check box and of every round (a self-check, never the venue's review); the external-review result (`external_review_aid`) |
 | `papers.review.md.section_status.<status>`, `papers.review.md.notes`, `papers.review.md.unassigned` | revised, unchanged, failed, rejected, too_long; — ; arg `items` | ✓ | What the revision did to each section of a round, the reviser's notes, the items left to the authors |
 | `papers.status_reason.<code>` | sources_changed, aborted | ✓ | Timeline: reasons of status changes made by Orange (a user's reason is shown as written) |
 | `papers.review.md.severity.<s>`, `papers.review.md.origin.<o>`, `papers.review.md.action.<a>`, `papers.review.md.verdict.<v>`, `papers.review.md.downgraded.<reason>` | blocker/major/minor; methods/citations/check; changed/declined/not_addressed; pass/fail/unclear/not_applicable; quote_not_found/quote_only (arg `proposed`) | ✓ | Review items, the revision's answers, the rigor checklist |
@@ -121,6 +121,7 @@ The page's own strings are `web.results.*` (`content/locales/{en,zh-CN}/web.resu
 |---|---|---|---|
 | `data.kind.<kind>` | raw, processed | ✓ | Dataset kind column |
 | `data.status.<status>` | ok, changed, unchecked, missing | ✓ | Whether a dataset's files changed since its fingerprint |
+| `data.manifest_status.<status>` | match, differs, not_recorded, no_manifest | ✓ | The run page's data-manifest line and the values source view (the run's recorded hash against the current manifest) |
 | `data.warning.<code>` | symlink_skipped, dir_skipped, hidden_skipped, special_file_skipped, unsafe_name_skipped, manifest_not_written (arg `path` from `code:path`) | ✓ | Warnings after an import or registration |
 | `papers.figure.<code>` → `web.results.figure.problem.<code>` | figure_provenance_missing, figure_provenance_invalid, figure_provenance_mismatch, figure_generated; figure_unreadable (web) | ✓ | Why a figure's provenance is not valid (args `figure`, `detail`), worded as the build does |
 | `web.results.warning.<code>` | no_numeric_label, label_ascii_fallback, runs_capped, missing, duplicate_entries (arg `detail`) | ✓ | Chart / table selection warnings (`code:detail`) |

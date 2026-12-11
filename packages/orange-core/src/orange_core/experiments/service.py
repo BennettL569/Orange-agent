@@ -45,6 +45,7 @@ import re
 import shutil
 import tempfile
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -55,6 +56,7 @@ from orange_core.datasets.manifest import compare_recorded, manifest_sha256
 from orange_core.errors import ConflictError, ReadOnlyWorkspace
 from orange_core.events import Actor, NewEvent
 from orange_core.experiments import events as xevents
+from orange_core.experiments.curves import read_curves
 from orange_core.experiments.errors import (
     ExperimentNotFound,
     ExperimentPointMismatch,
@@ -116,6 +118,21 @@ def normalize_display_id(value: str | None, prefix: str) -> str | None:
     if m is None or int(m.group(1)) < 1:
         return None
     return format_display_id(prefix, int(m.group(1)))
+
+
+def _filter_id(value: str | None, prefix: str) -> str | None:
+    """A filter id normalised like :meth:`ExperimentService.list_runs` refuses it: not an id → the
+    matching error (``experiment.not_found`` / ``experiment.point_not_found`` / ``run.not_found``)."""
+    if not value:
+        return None
+    key = normalize_display_id(value, prefix)
+    if key is not None:
+        return key
+    if prefix == EXPERIMENT_PREFIX:
+        raise ExperimentNotFound(f"{value!r} is not an experiment id", details={"experiment": value})
+    if prefix == "P":
+        raise ExperimentPointNotFound(f"{value!r} is not a research point id", details={"point": value})
+    raise RunNotFound(f"{value!r} is not a run id", details={"run": value})
 
 
 def _slug(title: str) -> str:
@@ -232,6 +249,34 @@ class ExperimentService:
             log.warning("run %s: cannot read %s: %s", run_id, path, str(exc)[:200])
             return None
 
+    def curves(self, run_id: str, metrics: Sequence[str] | None = None) -> dict[str, Any]:
+        """Metric curves of the run's own ``metrics.jsonl`` (read-only; no event, no file written).
+
+        ``metrics`` names the metrics to return (default: all). A void run can be viewed — void only
+        forbids citing. See :mod:`orange_core.experiments.curves` for the limits and the safety rules."""
+        run = self.get_run(run_id)
+        run_dir = self.run_dir(run.id)
+        record = self.run_record(run.id)
+        default_seed = single_seed({"seeds": record.provenance.seeds}) if record is not None else None
+        file_rel = f"{run.dir}/metrics.jsonl"
+        sha256 = next(
+            (
+                e.source.sha256
+                for e in self.ledger(run_id=run.id)
+                if e.source.file == file_rel and e.source.sha256
+            ),
+            None,
+        )
+        data = read_curves(
+            run_dir / "metrics.jsonl",
+            run_dir=run_dir,
+            file_rel=file_rel,
+            default_seed=default_seed,
+            metrics=metrics,
+            sha256=sha256,
+        )
+        return {"run": run.id, **data}
+
     def data_manifest(self, run_id: str, record: RunRecord | None = None) -> dict[str, Any]:
         """The run's recorded ``data_manifest_sha256`` against the workspace's ``data/MANIFEST.sha256``:
         ``{recorded, current, status: match | differs | not_recorded | no_manifest}``."""
@@ -264,6 +309,62 @@ class ExperimentService:
                 continue
             out.append(entry)
         return out
+
+    def ledger_view(
+        self,
+        *,
+        experiment: str | None = None,
+        point: str | None = None,
+        run: str | None = None,
+        metric: str | None = None,
+        citable: bool | None = None,
+        mark: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """The evidence ledger, oldest first, as the web and CLI show it: ``{items, total}``.
+
+        Each item is a ledger entry plus ``citable``, ``mark``, ``experiment_id`` and ``point_id`` of
+        its run. Filters: experiment / point / run (ids normalised and refused like :meth:`list_runs`),
+        ``metric`` (exact name), ``citable``, ``mark`` (``for_paper`` / ``none`` / ``void``; an unknown
+        mark raises :class:`InvalidRunMark`). ``limit`` (default 200) and ``offset`` page the result;
+        ``total`` is the full count. Read-only: no event, no file written."""
+        exp_key = _filter_id(experiment, EXPERIMENT_PREFIX)
+        point_key = _filter_id(point, "P")
+        run_key = _filter_id(run, RUN_PREFIX)
+        wanted_mark: RunMark | None = None
+        if mark:
+            try:
+                wanted_mark = RunMark(mark)
+            except ValueError:
+                raise InvalidRunMark(
+                    f"unknown mark {mark!r}", details={"mark": str(mark), "allowed": [m.value for m in RunMark]}
+                ) from None
+        runs = {r.id: r for r in self.list_runs()}
+        out: list[dict[str, Any]] = []
+        for entry in self.ledger():
+            if exp_key and entry.experiment_id != exp_key:
+                continue
+            if point_key and entry.point_id != point_key:
+                continue
+            if run_key and entry.run_id != run_key:
+                continue
+            if metric and entry.name != metric:
+                continue
+            run_summary = runs.get(entry.run_id)
+            entry_citable = run_summary.citable if run_summary is not None else False
+            entry_mark = run_summary.mark if run_summary is not None else None
+            if citable is not None and entry_citable != citable:
+                continue
+            if wanted_mark is not None and entry_mark is not wanted_mark:
+                continue
+            data = entry.model_dump(mode="json", exclude_none=True)
+            data["citable"] = entry_citable
+            data["mark"] = entry_mark.value if entry_mark is not None else None
+            data["experiment_id"] = entry.experiment_id
+            data["point_id"] = entry.point_id
+            out.append(data)
+        return {"items": out[offset : offset + limit], "total": len(out)}
 
     def is_citable(self, run_id: str) -> bool:
         return self.get_run(run_id).citable
@@ -600,6 +701,7 @@ class ExperimentService:
                 )
             )
         seeds = record.provenance.seeds or {}
+        cost = record.cost.model_dump(exclude_none=True) if record.cost is not None else {}
         batch.append(
             NewEvent(
                 type=xevents.RUN_IMPORTED,
@@ -621,6 +723,7 @@ class ExperimentService:
                     "seeds": seeds,
                     "labels": record.labels,
                     "metrics": dict(list(record.metrics_summary.items())[:100]),
+                    **({"cost": cost} if cost else {}),
                     "ledger_count": count,
                     "content_sha256": fingerprint,
                     "imported_at": now.isoformat(),

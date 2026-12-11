@@ -9,6 +9,10 @@ Paper projects (``orange_core.papers.PaperService``):
 * ``GET …/papers:templates`` → ``{items: [template]}`` (project, user and built-in templates);
 * ``GET …/papers/{pid}`` → the paper plus ``toml`` (paper.toml), ``files``, ``actions``;
 * ``POST …/papers/{pid}/values`` → regenerates ``orange-values.tex`` → ``{values, runs, excluded}``;
+* ``GET …/papers/{pid}/values`` → the same shape read-only (nothing written, no event) plus
+  ``keys_used`` (sorted ``\\ov`` / ``\\ovn`` keys the body uses), ``unknown_keys`` (used but no value of
+  this paper) and, when the body cannot be read (a linked section, a broken template), ``keys_used:
+  null``, ``unknown_keys: null`` and ``keys_error: {code, message, details}``;
 * ``POST …/papers/{pid}/lint-numbers`` → ``{ok, files, findings, raw, keys_used}``;
 * ``POST …/papers/{pid}/cite-check`` ``{recheck_retractions?: true}`` → ``{ok, submittable, cited,
   bib_keys, findings, …, retractions, retractions_error?}`` (writes ``library.bib``). First the retraction
@@ -26,7 +30,10 @@ Paper projects (``orange_core.papers.PaperService``):
   ``papers.invalid_transition`` with ``details.failing``; the cited entries' retraction status is
   re-checked first, like ``cite-check`` —, ``reopen``, ``cancel``, ``resume``,
   ``archive``, ``restore``);
-* ``GET …/papers/{pid}/pdf`` → the PDF of the last successful build;
+* ``GET …/papers/{pid}/pdf`` → the PDF of the last successful build (a download; ``?inline=true``
+  serves the same bytes for the browser's own PDF viewer in a same-origin iframe: ``inline``
+  disposition, ``X-Frame-Options: SAMEORIGIN``, ``Content-Security-Policy: frame-ancestors 'self'``,
+  ``nosniff``, ``no-store`` — no ``sandbox``, no ``object-src``; other query parameters are ignored);
 * read-only views for the web paper page: ``GET …/papers/{pid}/build/log`` → ``{log, bytes, truncated,
   stage, ok, file, running}`` (the end of ``build/main.log`` of the last build; ``log: null`` when that
   build stopped before TeX ran, and while a build of the paper runs — ``running: true``); ``GET …/papers/{pid}/sections`` → ``{items: [{name, kind, file, exists,
@@ -87,13 +94,27 @@ The review stage (``docs/dev/WRITING.md`` part 3; every review is a pre-submissi
   ``items`` a round of earlier sources is also accepted for the current ones (gate ``review_outdated``);
   without any round it waives the self-check. Unknown item 404 ``papers.review_item_not_found``, nothing
   open and nothing outdated 409 ``papers.review_nothing_to_accept``;
-* ``POST …/papers:review-external`` ``{path, out?, confirm_remote?}`` → someone else's manuscript,
-  synchronously, results only in a local folder (default ``~/.orange/reviews/external/<id>/``):
-  refused with 409 ``papers.external_review_remote`` unless every reviewer role runs on this computer or
-  the user's own server, or ``confirm_remote`` is true for this request; the response carries the
-  publishers' ``warning``. A results folder inside the current or any registered workspace (by real path)
-  is refused before the PDF is read: 409 ``papers.external_review_in_workspace`` (a workspace's snapshots
-  would commit the manuscript's text). Unreadable PDF 422 ``papers.pdf_unreadable``.
+* ``GET …/papers:review-external`` → the preflight of an external review (no manuscript involved):
+  ``{models: [{role, model, primary, locality}], needs_confirmation, remote_fallbacks, warning,
+  default_dir}`` — the reviewer models exactly as the POST computes them (a role without a routed
+  model → the routing error), whether a remote primary needs confirmation, whether only fallbacks are
+  remote, the publishers' warning in the agent language and the default results folder (``~`` for the
+  user's home);
+* ``POST …/papers:review-external`` ``{path | name + content_base64, out?, confirm_remote?}`` → someone
+  else's manuscript, synchronously, results only in a local folder (default
+  ``~/.orange/reviews/external/<id>/``): refused with 409 ``papers.external_review_remote`` unless every
+  reviewer role runs on this computer or the user's own server, or ``confirm_remote`` is true for this
+  request; the response carries the publishers' ``warning`` and the round's ``items``. Exactly one of
+  ``path`` (a PDF on this machine) and ``content_base64`` (an upload ≤ 10 MiB, ``name`` kept for
+  ``review.md``); both or neither → 422 ``papers.pdf_unreadable`` ``details.reason = source``. An upload
+  is validated and decoded first (``invalid_base64`` / ``empty`` / ``upload_too_large`` / ``not_pdf``),
+  the models are checked before anything is written, then the bytes go to a private temporary folder
+  outside every workspace (``<home>/reviews/external/.incoming/<random>/``, folders ``0700``, file
+  ``0600``, the folder chain checked for links before it is created; copies older than six hours are
+  cleaned up first) and are deleted after the review — also on refusal, failure or disconnect. A results folder
+  inside the current or any registered workspace (by real path) is refused before the PDF is read: 409
+  ``papers.external_review_in_workspace`` (a workspace's snapshots would commit the manuscript's text).
+  Unreadable PDF 422 ``papers.pdf_unreadable``.
 
 Writing packages:
 
@@ -135,6 +156,7 @@ from orange_core.papers.templates import list_templates
 from pydantic import BaseModel, Field
 
 from orange_server.routes import ActorDep, LocalPath, StateDep, WorkspaceDep, items
+from orange_server.routes.points import MAX_PDF_BASE64_CHARS, decode_base64
 from orange_server.routes.references import recheck_cited
 
 router = APIRouter(tags=["papers"])
@@ -282,6 +304,13 @@ def paper_values(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
     }
 
 
+@router.get("/workspaces/{ws}/papers/{pid}/values")
+def paper_values_view(ow: WorkspaceDep, pid: str) -> dict[str, Any]:
+    """The paper's ledger values, read-only: nothing is written and no event is appended (the web's
+    "Numbers from the ledger" panel; see the module docstring)."""
+    return ow.papers.values_view(pid)
+
+
 @router.post("/workspaces/{ws}/papers/{pid}/lint-numbers")
 def paper_lint_numbers(ow: WorkspaceDep, actor: ActorDep, pid: str) -> dict[str, Any]:
     return ow.papers.lint_numbers(pid, actor=actor).as_json()
@@ -356,11 +385,38 @@ async def mark_paper(
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/pdf")
-def paper_pdf(ow: WorkspaceDep, pid: str) -> Response:
+def paper_pdf(
+    ow: WorkspaceDep,
+    pid: str,
+    inline: Annotated[bool, Query(description="Serve for the browser's own PDF viewer (same-origin iframe)")] = False,
+) -> Response:
     """The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response
-    would open the file again, after a build may have replaced it)."""
+    would open the file again, after a build may have replaced it).
+
+    ``inline=true`` serves the same bytes for the web's preview: ``Content-Disposition: inline``,
+    ``X-Frame-Options: SAMEORIGIN`` and ``Content-Security-Policy: frame-ancestors 'self'`` (the
+    middleware only adds headers that are not present, so these win over its ``DENY``). This is safe:
+    the bytes are Orange's own build of the sanitized sources, served as ``application/pdf`` with
+    ``nosniff`` — no HTML is served, and the document can only be framed by the same origin. There is
+    deliberately no ``sandbox`` directive and no ``default-src`` / ``object-src`` on this response:
+    Chrome refuses to render a PDF in a sandboxed document or under ``object-src 'none'``. The app's
+    HTML CSP is unchanged (its ``frame-src`` falls back to ``default-src 'self'``, so a same-origin
+    frame is already allowed; ``object-src 'none'`` does not apply to iframes). Other query parameters
+    (the web's cache-busting ``v``) are ignored. Without ``inline`` the response is a download as before."""
     data = ow.papers.pdf_bytes(pid)
     name = ow.papers.get(pid).id
+    if inline:
+        return Response(
+            content=data,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{name}.pdf"',
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "SAMEORIGIN",
+                "Content-Security-Policy": "frame-ancestors 'self'",
+                "Cache-Control": "no-store",
+            },
+        )
     return Response(
         content=data,
         media_type="application/pdf",
@@ -479,7 +535,15 @@ class AcceptReviewRequest(BaseModel):
 
 
 class ExternalReviewRequest(BaseModel):
-    path: LocalPath = Field(description="Absolute path of the manuscript PDF on this machine")
+    path: LocalPath | None = Field(
+        default=None, description="Absolute path of the manuscript PDF on this machine (or an upload)"
+    )
+    name: str | None = Field(default=None, max_length=255, description="File name (with content_base64)")
+    content_base64: str | None = Field(
+        default=None,
+        max_length=MAX_PDF_BASE64_CHARS,
+        description="The manuscript PDF uploaded from the browser (≤ 10 MiB)",
+    )
     out: LocalPath | None = Field(default=None, description="Absolute results folder (new or empty)")
     confirm_remote: bool = Field(
         default=False, description="Use remote reviewer models for this run (the user confirmed the warning)"
@@ -541,32 +605,183 @@ def accept_review(
     return {**ow.papers.detail(paper.id), "gates": ow.papers.gates(paper.id)}
 
 
+def _external_out(body: ExternalReviewRequest) -> Any:
+    """The results folder, refused when not absolute (before the manuscript is read or written)."""
+    from pathlib import Path
+
+    from orange_core.papers.errors import PackDestinationInvalid
+
+    out = Path(body.out).expanduser() if body.out else None
+    if out is not None and not out.is_absolute():
+        raise PackDestinationInvalid("give an absolute folder", details={"reason": "not_absolute"})
+    return out
+
+
+def _sanitize_upload_name(name: str) -> str:
+    """Base name only, control and path characters removed, NFC, ≤ 200 characters, forced ``.pdf``."""
+    import re
+    import unicodedata
+
+    base = unicodedata.normalize("NFC", name.replace("\\", "/").rsplit("/", 1)[-1])
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
+    if base.lower().endswith(".pdf"):
+        base = base[:-4].strip()
+    return (base[:196].strip() or "manuscript") + ".pdf"
+
+
+def _write_upload(home: Any, name: str, data: bytes) -> Any:
+    """Write the uploaded manuscript to a private temporary folder outside every workspace:
+    ``<home>/reviews/external/.incoming/<random>/`` (folders ``0700``, file ``0600``, created with
+    ``O_CREAT | O_EXCL | O_NOFOLLOW``). The folder chain is checked for links before anything is
+    created and each missing level is made ``0700``; stale copies older than six hours (a crashed
+    review) are removed first, never following links. Returns ``(folder, pdf path)``; the caller
+    deletes the folder in a ``finally`` (also on refusal, failure or client disconnect)."""
+    import logging
+    import os
+    import secrets
+    import shutil
+    import time
+    from pathlib import Path
+
+    from orange_core.papers import files as paper_files
+    from orange_core.papers.review_external import EXTERNAL_DIR
+
+    log = logging.getLogger(__name__)
+    home_path = Path(home)
+    base = home_path / EXTERNAL_DIR / ".incoming"
+    # refuse any link on the way before creating anything (check_folder accepts missing folders)
+    paper_files.check_folder(home_path, base)
+    for level in (home_path / "reviews", home_path / EXTERNAL_DIR, base):
+        try:
+            level.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    paper_files.check_folder(home_path, base)
+    os.chmod(home_path / EXTERNAL_DIR, 0o700)
+    os.chmod(base, 0o700)
+    # stale copies (a crashed review must not keep someone else's manuscript): remove entries older
+    # than six hours; a younger entry may belong to a review still running
+    cutoff = time.time() - 6 * 3600
+    try:
+        entries = list(base.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if entry.lstat().st_mtime >= cutoff:
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                os.unlink(entry)
+            else:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError as exc:
+            log.debug("could not remove stale upload %s: %s", entry, exc)
+    folder = base / secrets.token_hex(16)
+    folder.mkdir(mode=0o700)
+    os.chmod(folder, 0o700)
+    pdf = folder / _sanitize_upload_name(name)
+    fd = os.open(pdf, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder, pdf
+
+
+@router.get("/workspaces/{ws}/papers:review-external")
+async def external_review_plan(state: StateDep, ow: WorkspaceDep) -> dict[str, Any]:
+    """Preflight of an external review (no manuscript involved): the reviewer models with where they
+    run, whether a remote primary needs the user's confirmation, the publishers' warning and the
+    default results folder (see the module docstring)."""
+    from pathlib import Path
+
+    from orange_core.i18n import t
+    from orange_core.papers.review_external import EXTERNAL_DIR, external_review_models
+
+    from orange_server.jobs.runtime_select import job_services
+
+    services = await run_in_threadpool(job_services, state, ow)
+    models = await run_in_threadpool(external_review_models, services)
+    remote = [m for m in models if m["locality"] == "remote"]
+    folder = Path(state.settings.home) / EXTERNAL_DIR
+    try:  # show the user's home as ~
+        shown = Path("~") / folder.relative_to(Path.home())
+    except ValueError:
+        shown = folder
+    return {
+        "models": models,
+        "needs_confirmation": any(m["primary"] for m in remote),
+        "remote_fallbacks": any(not m["primary"] for m in remote),
+        "warning": t("papers.review.external.warning", services.agent_language),
+        "default_dir": f"{shown}/",
+    }
+
+
 @router.post("/workspaces/{ws}/papers:review-external")
 async def review_external_manuscript(
     state: StateDep, ow: WorkspaceDep, body: Annotated[ExternalReviewRequest, Body()]
 ) -> dict[str, Any]:
-    """Review someone else's manuscript on this machine (see the module docstring)."""
+    """Review someone else's manuscript on this machine (see the module docstring). The manuscript is
+    a path on this machine or an upload (``name`` + ``content_base64``, exactly one of the two). An
+    upload is validated and decoded, the reviewer models are checked (a remote primary without
+    confirmation is refused before anything is written), then the bytes go to a private temporary
+    folder outside every workspace and are deleted after the review — also on failure."""
+    import shutil
     from pathlib import Path
 
-    from orange_core.papers.errors import PackDestinationInvalid, PdfUnreadable
-    from orange_core.papers.review_external import review_external
+    from orange_core.explore.references import MAX_UPLOAD_PDF_BYTES
+    from orange_core.papers.errors import PdfUnreadable
+    from orange_core.papers.review_external import (
+        check_external_models,
+        external_review_models,
+        review_external,
+    )
 
     from orange_server.jobs.runtime_select import job_services
 
-    def paths() -> tuple[Path, Path | None]:
+    if (body.path is None) == (body.content_base64 is None):
+        raise PdfUnreadable("send one of path or content_base64 (with name)", details={"reason": "source"})
+    upload: tuple[str, bytes] | None = None
+    if body.content_base64 is not None:
+        name = body.name or "manuscript.pdf"
+        data = decode_base64(body.content_base64, PdfUnreadable, name)
+        if not data:
+            raise PdfUnreadable(f"{name}: the file is empty", details={"reason": "empty", "name": name})
+        if len(data) > MAX_UPLOAD_PDF_BYTES:
+            raise PdfUnreadable(
+                f"{name} is larger than {MAX_UPLOAD_PDF_BYTES} bytes",
+                details={"reason": "upload_too_large", "name": name, "max": MAX_UPLOAD_PDF_BYTES},
+            )
+        if not data.startswith(b"%PDF-"):
+            raise PdfUnreadable(f"{name}: not a PDF", details={"reason": "not_pdf", "name": name})
+        upload = (name, data)
+
+    services = await run_in_threadpool(job_services, state, ow)
+    home = Path(state.settings.home)
+    if upload is not None:
+        # the models are checked before the manuscript touches the disk
+        models = await run_in_threadpool(external_review_models, services)
+        check_external_models(models, body.confirm_remote, services.agent_language)
+        out = _external_out(body)
+        folder, pdf = await run_in_threadpool(_write_upload, home, upload[0], upload[1])
+        try:
+            return await review_external(
+                services, pdf, home=home, out=out, confirm_remote=body.confirm_remote
+            )
+        finally:
+            await run_in_threadpool(shutil.rmtree, folder, ignore_errors=True)
+
+    def path_source() -> Path:
         pdf = Path(body.path).expanduser()
         if not pdf.is_absolute():
             raise PdfUnreadable("give the absolute path of the PDF", details={"reason": "not_absolute"})
-        out = Path(body.out).expanduser() if body.out else None
-        if out is not None and not out.is_absolute():
-            raise PackDestinationInvalid("give an absolute folder", details={"reason": "not_absolute"})
-        return pdf, out
+        return pdf
 
-    pdf, out = await run_in_threadpool(paths)
-    services = await run_in_threadpool(job_services, state, ow)
-    return await review_external(
-        services, pdf, home=Path(state.settings.home), out=out, confirm_remote=body.confirm_remote
-    )
+    pdf = await run_in_threadpool(path_source)
+    out = _external_out(body)
+    return await review_external(services, pdf, home=home, out=out, confirm_remote=body.confirm_remote)
 
 
 @router.get("/workspaces/{ws}/papers/{pid}/outline")

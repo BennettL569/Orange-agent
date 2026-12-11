@@ -85,6 +85,7 @@ __all__ = [
     "copy_files",
     "destination_name",
     "file_entries",
+    "metrics_of_line",
     "metrics_summary",
     "parse_metrics",
     "parse_source_record",
@@ -870,6 +871,24 @@ def _metric(
     )
 
 
+def metrics_of_line(obj: dict[str, Any], number: int, default_seed: int | None = None) -> list[MetricValue]:
+    """The metric values of one ``metrics.jsonl`` line, exactly as the import reads them: the
+    ``{"name", "value", …}`` row form, or the wide form whose non-reserved columns are metrics
+    (``split``, ``seed``, ``unit``, ``step`` shared by the line). Invalid values are left out;
+    a value without its own seed gets ``default_seed``."""
+    if "name" in obj and "value" in obj:
+        m = _metric(obj.get("name"), obj.get("value"), obj, "metrics.jsonl", number, None, default_seed)
+        return [m] if m is not None else []
+    out: list[MetricValue] = []
+    for col, value in obj.items():
+        if col in _RESERVED_COLUMNS:
+            continue
+        m = _metric(col, value, obj, "metrics.jsonl", number, None, default_seed)
+        if m is not None:
+            out.append(m)
+    return out
+
+
 @dataclass
 class MetricsResult:
     final: dict[tuple[str, str | None, int | None], MetricValue] = field(default_factory=dict)
@@ -907,22 +926,9 @@ def parse_metrics(
                 if not isinstance(obj, dict):
                     result.skipped += 1
                     continue
-                found = False
-                if "name" in obj and "value" in obj:
-                    m = _metric(
-                        obj.get("name"), obj.get("value"), obj, "metrics.jsonl", number, None, default_seed
-                    )
-                    if m is not None:
-                        result.final[m.key_tuple] = m
-                        found = True
-                else:
-                    for col, value in obj.items():
-                        if col in _RESERVED_COLUMNS:
-                            continue
-                        m = _metric(col, value, obj, "metrics.jsonl", number, None, default_seed)
-                        if m is not None:
-                            result.final[m.key_tuple] = m
-                            found = True
+                found = metrics_of_line(obj, number, default_seed)
+                for m in found:
+                    result.final[m.key_tuple] = m
                 if not found:
                     result.skipped += 1
     if final_json is not None:

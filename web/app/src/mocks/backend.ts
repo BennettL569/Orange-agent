@@ -49,6 +49,8 @@ import * as fx from './fixtures';
 import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
 import { createResultsMock } from './resultsMock';
+import { createRunsMock } from './runsMock';
+import * as rfx from './runsFixtures';
 
 export class MockEventSource implements EventSourceLike {
   readyState = 0;
@@ -151,6 +153,8 @@ function createState() {
     compute: clone(fx.computeBackends),
     crashReports: clone(fx.crashReports),
     runs: clone(fx.runs),
+    experiments: clone(rfx.experiments),
+    ledger: clone(rfx.ledgerEntries),
     budgetReport: clone(fx.budgetReport),
     packs: [] as string[],
     /** sha256 of the PDFs uploaded with `POST …/points:pdf` (a point may then name them as `stored`). */
@@ -361,6 +365,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     emit,
     runs: () => state.runs,
     paperIds: () => state.papers.map((p) => p.detail.id),
+    wsId: fx.WS_ID,
+  });
+
+  /** Experiments, runs, curves, the ledger, marks/import, the paper values view and external review. */
+  const runs = createRunsMock({
+    emit,
+    runs: state.runs,
+    experiments: state.experiments,
+    ledger: state.ledger,
+    papers: () => state.papers,
+    resultsState: () => results.state,
     wsId: fx.WS_ID,
   });
 
@@ -1659,16 +1674,12 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json(state.direction);
     }
     {
-      const res = results.handle(method, sub, body);
+      const res = runs.handle(method, sub, query, body);
       if (res) return res;
     }
-    if (sub === '/runs' && method === 'GET') {
-      const point = query.get('point');
-      const mark = query.get('mark');
-      const experiment = query.get('experiment');
-      return json({
-        items: state.runs.filter((r) => (!point || r.point_id === point) && (!mark || r.mark === mark) && (!experiment || r.experiment_id === experiment)),
-      });
+    {
+      const res = results.handle(method, sub, body);
+      if (res) return res;
     }
     if ((m = sub.match(/^\/chat\/([^/]+)\/attachments(?:\/([^/]+))?$/))) {
       const thread = decodeURIComponent(m[1]!);
@@ -2165,6 +2176,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     state,
     /** State of the "Data & figures" mock (datasets, manifest, figures, tables). */
     results: results.state,
+    /** State of the experiment-data mock (curves, records, external-review flags). */
+    runs: runs.state,
     requests,
     fetch,
     eventSource,

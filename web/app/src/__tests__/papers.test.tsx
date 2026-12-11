@@ -577,3 +577,216 @@ describe('paper page: build log, references, self-check details', () => {
     expect(within(reviews).queryByTestId('review-accept')).toBeNull(); // nothing open in the latest round
   });
 });
+
+describe('paper page: numbers from the ledger (values view)', () => {
+  it('lists the values with their used state, excluded runs, and opens the source with provenance', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const values = await screen.findByRole('region', { name: 'Numbers from the ledger' });
+    const row = await within(values).findByTestId('value-row-R0003.mae.test.s1');
+    expect(row.textContent).toContain('0.042');
+    expect(row.textContent).toContain('used'); // the experiments section uses this key
+    // a void run of the point is excluded with its reason
+    const excluded = within(values).getByTestId('values-excluded');
+    expect(excluded.textContent).toContain('R0001');
+    expect(excluded.textContent).toContain('void');
+    // open the source: ledger entry + run provenance
+    await user.click(within(row).getByRole('button', { name: 'Source' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Source of R0003.mae.test.s1' });
+    expect(within(dialog).getByTestId('value-source-R0003.mae.test.s1').textContent).toContain('led_0004');
+    expect(dialog.textContent).toContain('Run provenance');
+    expect(dialog.textContent).toContain('git commit');
+    expect(within(dialog).getByRole('link', { name: 'Open run R0003' })).toBeTruthy();
+  });
+
+  it('opens the source from a \\ov{key} clicked in a section', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const sections = await screen.findByRole('region', { name: 'Sections' });
+    const row = await within(sections).findByTestId('section-experiments');
+    await user.click(within(row).getByRole('button', { name: 'Show LaTeX' }));
+    const ov = await within(row).findByTestId('ov-R0003.mae.test.s1');
+    await user.click(ov);
+    const dialog = await screen.findByRole('dialog', { name: 'Source of R0003.mae.test.s1' });
+    expect(dialog.textContent).toContain('Run provenance');
+  });
+
+  it('marks an excluded not-marked run for paper and refreshes the values', async () => {
+    const backend = createMockBackend();
+    // R0002 becomes unmarked: it is linked (P0001) but not for_paper → excluded not_marked
+    backend.state.runs.find((r) => r.id === 'R0002')!.mark = 'none';
+    backend.state.runs.find((r) => r.id === 'R0002')!.citable = true;
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const values = await screen.findByRole('region', { name: 'Numbers from the ledger' });
+    const excluded = await within(values).findByTestId('values-excluded');
+    expect(excluded.textContent).toContain('not marked for paper');
+    await user.click(within(excluded).getByRole('button', { name: 'Mark for paper' }));
+    await screen.findByText('R0002 is marked for paper; the values were refreshed.');
+    const [req] = requestsTo(backend, 'POST', /\/runs\/R0002\/mark$/);
+    expect(req?.body).toMatchObject({ mark: 'for_paper', revision: 1 });
+  });
+
+  it('a stale revision when marking for paper shows the changed-meanwhile message', async () => {
+    const backend = createMockBackend();
+    backend.state.runs.find((r) => r.id === 'R0002')!.mark = 'none';
+    backend.state.runs.find((r) => r.id === 'R0002')!.citable = true;
+    backend.failNext('POST', /\/runs\/R0002\/mark$/, 409, 'conflict', 'the run changed since it was read', { run: 'R0002', revision: 9, expected_revision: 1 });
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const values = await screen.findByRole('region', { name: 'Numbers from the ledger' });
+    const excluded = await within(values).findByTestId('values-excluded');
+    await user.click(within(excluded).getByRole('button', { name: 'Mark for paper' }));
+    expect(await screen.findByText(/changed meanwhile/)).toBeTruthy();
+  });
+
+  it('a \\ov{key} says the values are unavailable when the values GET failed', async () => {
+    const backend = createMockBackend();
+    backend.runs.valuesError = true;
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const sections = await screen.findByRole('region', { name: 'Sections' });
+    const row = await within(sections).findByTestId('section-experiments');
+    await user.click(within(row).getByRole('button', { name: 'Show LaTeX' }));
+    const ov = await within(row).findByTestId('ov-R0003.mae.test.s1');
+    await user.click(ov);
+    const dialog = await screen.findByRole('dialog', { name: 'R0003.mae.test.s1' });
+    expect(within(dialog).getByTestId('ov-unavailable').textContent).toContain('not available');
+    expect(within(dialog).queryByTestId('ov-build-stop')).toBeNull();
+  });
+
+  it('a \\ov{key} that is no value says the build stops at it', async () => {
+    const backend = createMockBackend();
+    const sec = backend.state.papers[0]!.sections.find((s) => s.name === 'experiments')!;
+    sec.text = '\\section{Experiments}\nThe error drops to \\ov{R0003.mae.test.s1}; see \\ov{R0003.nope}.\n';
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const values = await screen.findByRole('region', { name: 'Numbers from the ledger' });
+    expect((await within(values).findByTestId('values-unknown')).textContent).toContain('R0003.nope');
+    const sections = screen.getByRole('region', { name: 'Sections' });
+    const row = within(sections).getByTestId('section-experiments');
+    await user.click(within(row).getByRole('button', { name: 'Show LaTeX' }));
+    const ov = await within(row).findByTestId('ov-R0003.nope');
+    await user.click(ov);
+    const dialog = await screen.findByRole('dialog', { name: 'R0003.nope' });
+    expect(within(dialog).getByTestId('ov-build-stop').textContent).toContain('build stops at this key');
+  });
+});
+
+describe('paper page: per-item blocker acceptance', () => {
+  it('sends only the ticked blockers', async () => {
+    const backend = createMockBackend();
+    const p = backend.state.papers[0]!;
+    // a second open blocker K2 (a methods blocker promoted to blocker for the test)
+    p.detail.last_review!.open_blockers = ['K1', 'K2'];
+    p.reviews[0]!.items.push({ id: 'K2', origin: 'methods', severity: 'blocker', section: 'method', quote: '', quote_found: false, issue: 'The baseline is not fair.', evidence: [], required_change: 'Use the same budget.' });
+    const { user } = renderApp(wsPath('/papers/W0001'), { backend });
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const form = await within(reviews).findByTestId('review-accept');
+    // both ticked by default; untick K2
+    const k2 = within(form).getByRole('checkbox', { name: /K2/ });
+    await user.click(k2);
+    await user.type(within(form).getByLabelText('Your reason (kept with the paper)'), 'K1 is handled by hand.');
+    await user.click(within(form).getByRole('button', { name: 'Accept with this reason' }));
+    await screen.findByText('Accepted. The reason is recorded with the paper.');
+    expect(requestsTo(backend, 'POST', /\/papers\/W0001\/review\/accept$/)[0]?.body).toEqual({ reason: 'K1 is handled by hand.', items: ['K1'] });
+  });
+
+  it('refuses to submit when nothing is ticked', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const reviews = await screen.findByRole('region', { name: /Self-check/ });
+    const form = await within(reviews).findByTestId('review-accept');
+    await user.click(within(form).getByRole('checkbox', { name: /K1/ }));
+    await user.type(within(form).getByLabelText('Your reason (kept with the paper)'), 'reason');
+    expect((within(form).getByRole('button', { name: 'Accept with this reason' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(form).getByText('Tick at least one blocker to accept.')).toBeTruthy();
+  });
+});
+
+describe('paper page: PDF preview', () => {
+  it('mounts the inline iframe only after the click, and offers a new tab and the download', async () => {
+    const { user } = renderApp(wsPath('/papers/W0001'));
+    const build = await screen.findByRole('region', { name: 'Build' });
+    expect(within(build).queryByTestId('pdf-preview')).toBeNull();
+    expect(within(build).getByTestId('pdf-link').getAttribute('href')).toMatch(/\/papers\/W0001\/pdf$/);
+    expect(within(build).getByTestId('pdf-open-tab').getAttribute('href')).toContain('inline=true');
+    await user.click(within(build).getByRole('button', { name: 'Preview PDF' }));
+    const preview = await within(build).findByTestId('pdf-preview');
+    const iframe = preview.querySelector('iframe')!;
+    expect(iframe.getAttribute('src')).toContain('inline=true');
+    expect(iframe.getAttribute('title')).toBe('PDF of W0001');
+    expect(iframe.hasAttribute('sandbox')).toBe(false);
+    // hiding removes the iframe again
+    await user.click(within(build).getByRole('button', { name: 'Hide preview' }));
+    expect(within(build).queryByTestId('pdf-preview')).toBeNull();
+  });
+});
+
+describe('starting a paper: experiments and runs', () => {
+  it('sends the ticked experiments and runs only when chosen', async () => {
+    const { user, backend } = renderApp(wsPath('/papers'));
+    await user.click(screen.getByRole('button', { name: 'New paper' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Start a paper' });
+    await user.type(within(dialog).getByLabelText('Title'), 'Operators');
+    await user.click(within(dialog).getByText('Experiments and runs this paper uses'));
+    await user.click(within(dialog).getByRole('checkbox', { name: /Fourier neural operator surrogate/ }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /R0002/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Create paper' }));
+    await screen.findByRole('heading', { level: 1, name: 'Operators' });
+    const [create] = requestsTo(backend, 'POST', /\/papers$/);
+    expect(create?.body).toMatchObject({ experiments: ['E0001'], runs: ['R0002'] });
+  });
+});
+
+describe('reviewing someone else’s manuscript from the web', () => {
+  const pdfFile = () => new File(['%PDF-1.4 mock manuscript'], 'manuscript.pdf', { type: 'application/pdf' });
+
+  it('always shows the publishers’ warning and the reviewer models', async () => {
+    const { user } = renderApp(wsPath('/papers'));
+    await user.click(screen.getByRole('button', { name: "Review someone else's manuscript" }));
+    const dialog = await screen.findByRole('dialog', { name: "Review someone else's manuscript" });
+    const warning = within(dialog).getByTestId('external-warning');
+    expect(warning.getAttribute('role')).toBe('note');
+    expect(warning.textContent).toContain('Springer Nature');
+    expect(within(dialog).getByTestId('external-models').textContent).toContain('this computer');
+  });
+
+  it('uploads a PDF as base64 and shows the result items', async () => {
+    const { user, backend } = renderApp(wsPath('/papers'));
+    await user.click(screen.getByRole('button', { name: "Review someone else's manuscript" }));
+    const dialog = await screen.findByRole('dialog', { name: "Review someone else's manuscript" });
+    await user.upload(within(dialog).getByLabelText('Upload a PDF from this browser'), pdfFile());
+    await user.click(within(dialog).getByRole('button', { name: 'Start review' }));
+    const result = await within(dialog).findByTestId('external-result');
+    expect(result.textContent).toContain('Review aid');
+    expect(result.textContent).toContain('hidden text');
+    expect(within(result).getByTestId('item-K1')).toBeTruthy();
+    const [req] = requestsTo(backend, 'POST', /\/papers:review-external$/);
+    expect(req?.body).toMatchObject({ name: 'manuscript.pdf' });
+    expect(typeof (req?.body as { content_base64?: string }).content_base64).toBe('string');
+  });
+
+  it('requires the confirmation box for remote primary models', async () => {
+    const backend = createMockBackend();
+    backend.runs.external.remotePrimary = true;
+    const { user } = renderApp(wsPath('/papers'), { backend });
+    await user.click(screen.getByRole('button', { name: "Review someone else's manuscript" }));
+    const dialog = await screen.findByRole('dialog', { name: "Review someone else's manuscript" });
+    await within(dialog).findByTestId('external-confirm');
+    await user.upload(within(dialog).getByLabelText('Upload a PDF from this browser'), pdfFile());
+    const start = within(dialog).getByRole('button', { name: 'Start review' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    await user.click(within(dialog).getByTestId('external-confirm').querySelector('input')!);
+    expect(start.disabled).toBe(false);
+    await user.click(start);
+    const result = await within(dialog).findByTestId('external-result');
+    expect(result.textContent).toContain('Remote models were confirmed for this run.');
+  });
+
+  it('shows the confirm box when the server refuses with external_review_remote', async () => {
+    const backend = createMockBackend();
+    backend.failNext('POST', /\/papers:review-external$/, 409, 'papers.external_review_remote', 'needs local models', { models: 'anthropic:claude-x-1' });
+    const { user } = renderApp(wsPath('/papers'), { backend });
+    await user.click(screen.getByRole('button', { name: "Review someone else's manuscript" }));
+    const dialog = await screen.findByRole('dialog', { name: "Review someone else's manuscript" });
+    await user.type(within(dialog).getByLabelText('Or an absolute path on this computer'), '/tmp/manuscript.pdf');
+    await user.click(within(dialog).getByRole('button', { name: 'Start review' }));
+    const err = await within(dialog).findByTestId('external-remote-error');
+    expect(err.textContent).toContain('anthropic:claude-x-1');
+    expect(err.querySelector('input[type="checkbox"]')).toBeTruthy();
+  });
+});

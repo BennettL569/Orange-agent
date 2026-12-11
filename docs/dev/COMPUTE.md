@@ -38,8 +38,9 @@ orange_core.repro        reproduction packages (§12)
 orange_server.routes.compute / .runs / .datasets / .results / .repro   REST
 orange_cli.commands.compute            orange compute …, orange run …
 orange_cli.commands.results            orange data …, orange figure …, orange table …, orange repro …
-web: Settings → Compute servers; point detail → Runs (read-only); Data & figures (datasets, figures,
-     tables, reproduction packages)
+web: Settings → Compute servers; Experiments (runs: list / filter / compare / curves / mark / import,
+     experiments, the evidence ledger) and the run page; point detail → Runs (read-only, links to the
+     run page and Experiments); Data & figures (datasets, figures, tables, reproduction packages)
 ```
 
 `orange_core.compute`, `orange_core.experiments`, `orange_core.datasets`, `orange_core.results` and
@@ -245,7 +246,8 @@ Slice `experiments` (event log + projection, ARCHITECTURE.md §4):
 experiment.created  subject=E0001  {display_id, slug, title, point_id, dir}
 run.imported        subject=R0003  {display_id, experiment_id, point_id, dir, import_id, status,
                                     exit_code, started_at, ended_at, backend, provenance,
-                                    missing_provenance, seeds, labels, metrics, ledger_count, …}
+                                    missing_provenance, seeds, labels, metrics,
+                                    cost?: {amount?, currency?, gpu_hours?}, ledger_count, …}
 run.marked          subject=R0003  {mark: none|for_paper|void, previous, reason, experiment_id, point_id}
 ```
 
@@ -404,14 +406,41 @@ from the Pydantic models; `--check` fails when they are stale
 | POST `/compute/backends/{id}/test` | `CheckReport` (problems are `ok: false`, not HTTP errors); up to `check_time_limit` (≤ 620 s) |
 | PUT `/workspaces/{ws}/compute/default` | `{backend}` → `{default}` (`[executors] default`) |
 | GET `/workspaces/{ws}/experiments` | experiments with run counts |
-| GET `/workspaces/{ws}/runs?experiment=&point=&mark=` | run summaries (newest first); a filter that is not an id → 404 (`experiment.not_found` / `experiment.point_not_found`) |
+| GET `/workspaces/{ws}/runs?experiment=&point=&mark=` | run summaries (newest first), each with `cost` when the import recorded one; a filter that is not an id → 404 (`experiment.not_found` / `experiment.point_not_found`) |
 | GET `/workspaces/{ws}/runs/{rid}` | summary + `record` (run.json) + `ledger` + `data_manifest` `{recorded, current, status}` (§11) |
+| GET `/workspaces/{ws}/runs/{rid}/curves?metric=` | metric curves of the run's own `metrics.jsonl` (read-only; §10.1); `metric` optional, repeatable |
+| GET `/workspaces/{ws}/ledger?experiment=&point=&run=&metric=&citable=&mark=&limit=&offset=` | the evidence ledger oldest first (`ExperimentService.ledger_view`): `{items: [entry + citable, mark, experiment_id, point_id], total}`; `limit` default 200, max 2 000; `mark` (`for_paper`/`none`/`void`) only entries of runs with that mark |
 | POST `/workspaces/{ws}/runs:import` | `{path, experiment?, title?, point?, backend?, labels?, mark?, mark_reason?, allow_duplicate?}` → 201; same files again → 409 `run.already_imported`; warning `data_manifest_differs` (§11) |
-| POST `/workspaces/{ws}/runs/{rid}/mark` | `{mark, reason?, revision?}` |
+| POST `/workspaces/{ws}/runs/{rid}/mark` | `{mark, reason?, revision?}` (stale `revision` → 409 `conflict`) |
 | POST `/providers` `{…, self_hosted}`, PUT `/providers/{id}/self_hosted` | the self-hosted flag |
 | `…/datasets`, `…/datasets:import`, `…/datasets/{did}`, `…/datasets/{did}/rehash`, `…/data/manifest`, `…/data/manifest:check` | the dataset registry (§11) |
 | `…/figures`, `…/charts`, `…/tables` | figures and tables from the ledger (`docs/dev/WRITING.md` §7) |
 | POST `…/repro`, GET `…/repro/{name}` | reproduction packages (§12) |
+
+### 10.1 Metric curves (`orange_core.experiments.curves`, `ExperimentService.curves`)
+
+`GET …/runs/{rid}/curves` reads **only** the run's own `metrics.jsonl` (the copy made at import, kept at
+the run root by `destination_name`) — never the source folder, never another run's files. It is a
+read-only view: it appends no event and writes no file, and works in a read-only workspace. The file is
+opened like the importer opens its files (`O_NOFOLLOW`, regular-file check via `fstat`, real path inside
+the run directory); a symlink or a special file planted after the import is treated as *absent*
+(`series: []`, `source: null`), never followed.
+
+Each line is interpreted exactly like the import (`metrics_of_line`, shared with `parse_metrics`): the
+`{"name", "value", …}` row form and the wide form, with `split` / `seed` / `unit` / `step` and the run's
+single seed (`single_seed` of the record) as the default. One series per `(name, split, seed)`; `x` is
+`"step"` when every point of the series logged one (points sorted by step, stable), else `"index"` (the
+1-based position). Non-finite values are skipped as at import. Limits: bytes ≤
+`ImportLimits.max_meta_file_bytes` (a bigger file is read up to the limit, `truncated`), lines ≤
+`max_metric_lines`, ≤ 100 series (first seen, then `truncated`), ≤ 2 000 points per series (first and last
+kept, the rest downsampled into min/max buckets so spikes survive, `downsampled`). Two passes over the
+file keep at most the cap per series in memory. `source.sha256` is the ledger's hash of the file when an
+entry names it, else computed while reading. A void run can be viewed — void only forbids citing.
+
+**Cost in summaries.** `run.imported` carries `cost: {amount?, currency?, gpu_hours?}` from the record
+(omitted when absent / empty), and the projection reads it tolerantly (a missing key, a non-dict or an
+invalid value → `None`, never dropping the run). Runs imported **before** this change have no cost in
+their summary; their `run.json` still has it, and the run page shows the record's cost.
 
 ## 11. Datasets (`orange_core.datasets`, plan §5.10 "数据集登记", §5.1 `data/`)
 

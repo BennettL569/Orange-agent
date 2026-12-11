@@ -672,7 +672,7 @@
   "web.point.runs.provenance": "来源信息：{value}",
   "web.point.runs.computed_on": "计算位置：{host}",
   "web.point.runs.void_reason": "作废原因：{reason}",
-  "web.point.runs.import_hint": "在别处算好的结果用“orange run import 文件夹 --point {id}”导入，用“orange run mark”标记。",
+
   "web.point.section.writing_pack": "写作包",
   "web.point.pack.intro": "导出根据这个研究点写论文所需的全部材料：研究点卡片、仅已核验的文献、关联的运行记录（不含作废的）、目标期刊的要求和大纲骨架。不会包含第三方 PDF。",
   "web.point.pack.unverified": "这个研究点还没有通过验证。写作包里会写明这一点，它的论点只能写成待检验的假设。",
@@ -959,7 +959,7 @@
   "web.paper.review.change": "修改建议：",
   "web.paper.review.evidence": "依据：",
   "web.paper.review.reason": "你的理由（会和论文一起记录）",
-  "web.paper.review.accept_intro": "未解决的阻断意见 {ids} 会让论文无法标为可投稿。可以修改后再自查一轮，也可以写明理由后接受。",
+
   "web.paper.review.accept_outdated_intro": "最近一轮自查之后论文又改过。可以再自查一轮，也可以写明理由，接受这一轮对当前内容有效（比如只改了错别字）。",
   "web.paper.review.accept_then_outdated": "另外，这一轮之后论文又改过：接受这些阻断意见并不等于把这一轮算作对当前文本的自查，那是另外一步。",
   "web.paper.review.accept": "写明理由并接受",

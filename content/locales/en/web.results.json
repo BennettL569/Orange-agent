@@ -2,6 +2,7 @@
   "web.nav.results": "Data & figures",
   "web.results.title": "Data & figures",
   "web.results.subtitle": "The datasets your experiments use, figures and tables made from the evidence ledger, and reproduction packages.",
+  "web.results.experiments_link": "Runs and the evidence ledger:",
   "web.results.name_hint": "Lower-case letters, digits, “_” and “-” (it becomes the file name).",
   "web.results.runs.none": "No citable run yet. Import runs with “orange run import” first.",
   "web.results.runs.unknown": "unknown run",

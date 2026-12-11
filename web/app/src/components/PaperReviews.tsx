@@ -292,7 +292,7 @@ function RoundDetail({ round }: { round: ReviewRoundDetail }) {
   );
 }
 
-function ItemView({ item, accepted, response }: { item: ReviewItem; accepted: boolean; response?: ReviewItemResponse }) {
+export function ItemView({ item, accepted, response }: { item: ReviewItem; accepted: boolean; response?: ReviewItemResponse }) {
   const tr = useT();
   const { t, label } = tr;
   const sectionLabel = useSectionLabel();
@@ -360,25 +360,43 @@ function AcceptForm({
   const toast = useToast();
   const errorText = useErrorText();
   const [reason, setReason] = useState('');
+  const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const id = useId();
   const last = paper.last_review;
   const open = last ? last.open_blockers.filter((x) => !last.accepted.includes(x)) : [];
+  // the latest round's items give each blocker's issue text (first ~160 characters)
+  const round = usePaperReview(ws, paper.id, last?.round ?? 0, open.length > 0);
+  const issueOf = (itemId: string): string => {
+    const item = round.data?.items.find((i) => i.id === itemId);
+    const text = item?.issue ?? '';
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  };
   if (waived && !hasRounds) return null;
   if (paper.status === 'submittable' || paper.status === 'archived' || paper.status === 'cancelled') return null;
   if (hasRounds && open.length === 0 && !outdated) return null; // nothing to accept
   const mode = hasRounds ? 'accept' : 'waive';
+  const chosen = open.filter((x) => !unchecked.has(x));
+  const toggle = (itemId: string, on: boolean) =>
+    setUnchecked((prev) => {
+      const next = new Set(prev);
+      if (on) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  const canSubmit = reason.trim() && (open.length === 0 || chosen.length > 0);
   return (
     <form
       className="mt-4 rounded-md border border-dashed border-stone-300 p-3 dark:border-stone-700"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!reason.trim()) return;
+        if (!canSubmit) return;
         accept.mutate(
           // with items the server accepts exactly these blockers (not the round for the current text)
-          open.length > 0 ? { reason: reason.trim(), items: open } : { reason: reason.trim() },
+          open.length > 0 ? { reason: reason.trim(), items: chosen } : { reason: reason.trim() },
           {
             onSuccess: () => {
               setReason('');
+              setUnchecked(new Set());
               toast.push({ kind: 'success', message: t(mode === 'accept' ? 'web.paper.review.accept_done' : 'web.paper.review.waive_done') });
             },
             onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
@@ -390,16 +408,39 @@ function AcceptForm({
       <p className="mb-2 text-xs leading-relaxed">
         {mode === 'accept'
           ? open.length > 0
-            ? t('web.paper.review.accept_intro', { ids: open.join(', ') })
+            ? t('web.paper.review.accept_items_intro', { count: open.length })
             : t('web.paper.review.accept_outdated_intro')
           : t('web.paper.review.waive_intro')}
         {mode === 'accept' && open.length > 0 && outdated && ` ${t('web.paper.review.accept_then_outdated')}`}
       </p>
+      {mode === 'accept' && open.length > 0 && (
+        <ul className="mb-3 grid gap-1.5" aria-label={t('web.paper.review.accept_list')}>
+          {open.map((itemId) => (
+            <li key={itemId}>
+              <label className="inline-flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={!unchecked.has(itemId)}
+                  onChange={(e) => toggle(itemId, e.target.checked)}
+                />
+                <span>
+                  <span className="font-mono text-xs font-semibold">{itemId}</span>
+                  {issueOf(itemId) && <span className="muted block text-xs">{issueOf(itemId)}</span>}
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      {mode === 'accept' && open.length > 0 && chosen.length === 0 && (
+        <p className="mb-2 text-xs text-amber-700 dark:text-amber-300">{t('web.paper.review.pick_one')}</p>
+      )}
       <label className="label" htmlFor={id}>
         {t('web.paper.review.reason')}
       </label>
       <textarea id={id} className="input min-h-16" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000} required />
-      <button type="submit" className="btn btn-sm mt-2" disabled={!reason.trim() || accept.isPending}>
+      <button type="submit" className="btn btn-sm mt-2" disabled={!canSubmit || accept.isPending}>
         {mode === 'accept' ? (open.length > 0 ? t('web.paper.review.accept') : t('web.paper.review.accept_round')) : t('web.paper.review.waive')}
       </button>
     </form>
