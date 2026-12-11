@@ -19,6 +19,7 @@
   "server.doctor.tex_tectonic": "Tectonic",
   "server.doctor.matlab": "MATLAB",
   "server.doctor.schema": "工作空间格式版本",
+  "server.doctor.events": "事件日志格式版本",
   "server.doctor.state_mirror": "状态缓存",
   "server.doctor.orphaned_jobs": "孤儿作业",
   "server.doctor.storage": "工作空间位置",

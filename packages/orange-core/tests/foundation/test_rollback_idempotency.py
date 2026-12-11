@@ -80,10 +80,14 @@ def test_a_voided_key_is_free_again(tmp_path):
 def test_budget_ledger_keys_survive_a_rollback(tmp_path):
     store = EventStore(tmp_path / "events")
     [base] = store.append([_event(None)])
-    [charge] = store.append([_event("charge:abc", "budget.charged", usd=1)])
+    [charge] = store.append(
+        [_event("charge:abc", "budget.charged", usd=1, role="explorer", model="test:model")]
+    )
     _rollback(store, base.seq)
     assert store.get_by_idem("charge:abc").seq == charge.seq
-    [again] = store.append([_event("charge:abc", "budget.charged", usd=1)])
+    [again] = store.append(
+        [_event("charge:abc", "budget.charged", usd=1, role="explorer", model="test:model")]
+    )
     assert again.seq == charge.seq
     assert EventStore(tmp_path / "events").get_by_idem("charge:abc").seq == charge.seq
 

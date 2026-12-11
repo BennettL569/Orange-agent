@@ -114,3 +114,7 @@ register_slice(
         REFERENCE_FULLTEXT_FETCHED: _on_fulltext,
     },
 )
+
+from orange_core.references.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

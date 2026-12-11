@@ -1,0 +1,683 @@
+{
+  "schemas": [
+    {
+      "path": "components/component-record.schema.json",
+      "title": "Orange optional component install record (component.json)",
+      "model": "orange_core.components.model.InstallRecord",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "compute/ledger-entry.schema.json",
+      "title": "Orange results/ledger.jsonl entry (one JSON object per line)",
+      "model": "orange_core.experiments.model.LedgerEntry",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "compute/run-spec.schema.json",
+      "title": "Orange RunSpec",
+      "model": "orange_core.compute.spec.RunSpec",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "compute/run.schema.json",
+      "title": "Orange run.json",
+      "model": "orange_core.compute.record.RunRecord",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "config/config-toml.schema.json",
+      "title": "Orange ~/.orange/config.toml (app defaults)",
+      "model": "orange_core.config.AppConfig",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "config/orange-toml.schema.json",
+      "title": "Orange orange.toml (project manifest)",
+      "model": "orange_core.config.ProjectConfig",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "events/approval.reviewed.schema.json",
+      "title": "Orange event approval.reviewed",
+      "model": "orange_core.questions.event_payloads.ApprovalReviewedData",
+      "version": "envelope v1",
+      "event_type": "approval.reviewed"
+    },
+    {
+      "path": "events/assumption.recorded.schema.json",
+      "title": "Orange event assumption.recorded",
+      "model": "orange_core.questions.event_payloads.AssumptionRecordedData",
+      "version": "envelope v1",
+      "event_type": "assumption.recorded"
+    },
+    {
+      "path": "events/budget.charged.schema.json",
+      "title": "Orange event budget.charged",
+      "model": "orange_core.budget.events.ChargeData",
+      "version": "envelope v1",
+      "event_type": "budget.charged"
+    },
+    {
+      "path": "events/budget.limit_set.schema.json",
+      "title": "Orange event budget.limit_set",
+      "model": "orange_core.budget.events.LimitSetData",
+      "version": "envelope v1",
+      "event_type": "budget.limit_set"
+    },
+    {
+      "path": "events/budget.literature_used.schema.json",
+      "title": "Orange event budget.literature_used",
+      "model": "orange_core.budget.events.LiteratureUseData",
+      "version": "envelope v1",
+      "event_type": "budget.literature_used"
+    },
+    {
+      "path": "events/budget.raised.schema.json",
+      "title": "Orange event budget.raised",
+      "model": "orange_core.budget.events.RaisedData",
+      "version": "envelope v1",
+      "event_type": "budget.raised"
+    },
+    {
+      "path": "events/config.changed.schema.json",
+      "title": "Orange event config.changed",
+      "model": "orange_core.events.foundation_payloads.ConfigChangedData",
+      "version": "envelope v1",
+      "event_type": "config.changed"
+    },
+    {
+      "path": "events/dataset.created.schema.json",
+      "title": "Orange event dataset.created",
+      "model": "orange_core.datasets.event_payloads.DatasetCreatedData",
+      "version": "envelope v1",
+      "event_type": "dataset.created"
+    },
+    {
+      "path": "events/dataset.rehashed.schema.json",
+      "title": "Orange event dataset.rehashed",
+      "model": "orange_core.datasets.event_payloads.DatasetRehashedData",
+      "version": "envelope v1",
+      "event_type": "dataset.rehashed"
+    },
+    {
+      "path": "events/dataset.removed.schema.json",
+      "title": "Orange event dataset.removed",
+      "model": "orange_core.datasets.event_payloads.DatasetRemovedData",
+      "version": "envelope v1",
+      "event_type": "dataset.removed"
+    },
+    {
+      "path": "events/dataset.updated.schema.json",
+      "title": "Orange event dataset.updated",
+      "model": "orange_core.datasets.event_payloads.DatasetUpdatedData",
+      "version": "envelope v1",
+      "event_type": "dataset.updated"
+    },
+    {
+      "path": "events/direction.analyzed.schema.json",
+      "title": "Orange event direction.analyzed",
+      "model": "orange_core.explore.event_payloads.DirectionAnalyzedData",
+      "version": "envelope v1",
+      "event_type": "direction.analyzed"
+    },
+    {
+      "path": "events/direction.clarified.schema.json",
+      "title": "Orange event direction.clarified",
+      "model": "orange_core.explore.event_payloads.DirectionClarifiedData",
+      "version": "envelope v1",
+      "event_type": "direction.clarified"
+    },
+    {
+      "path": "events/direction.question_reasked.schema.json",
+      "title": "Orange event direction.question_reasked",
+      "model": "orange_core.explore.event_payloads.DirectionQuestionReaskedData",
+      "version": "envelope v1",
+      "event_type": "direction.question_reasked"
+    },
+    {
+      "path": "events/direction.scanned.schema.json",
+      "title": "Orange event direction.scanned",
+      "model": "orange_core.explore.event_payloads.DirectionScannedData",
+      "version": "envelope v1",
+      "event_type": "direction.scanned"
+    },
+    {
+      "path": "events/direction.set.schema.json",
+      "title": "Orange event direction.set",
+      "model": "orange_core.explore.event_payloads.DirectionSetData",
+      "version": "envelope v1",
+      "event_type": "direction.set"
+    },
+    {
+      "path": "events/direction.subdirections_selected.schema.json",
+      "title": "Orange event direction.subdirections_selected",
+      "model": "orange_core.explore.event_payloads.DirectionSubdirectionsSelectedData",
+      "version": "envelope v1",
+      "event_type": "direction.subdirections_selected"
+    },
+    {
+      "path": "events/envelope.schema.json",
+      "title": "Orange event envelope",
+      "model": "orange_core.events.envelope.Event",
+      "version": "envelope v1"
+    },
+    {
+      "path": "events/experiment.created.schema.json",
+      "title": "Orange event experiment.created",
+      "model": "orange_core.experiments.event_payloads.ExperimentCreatedData",
+      "version": "envelope v1",
+      "event_type": "experiment.created"
+    },
+    {
+      "path": "events/job.control_requested.schema.json",
+      "title": "Orange event job.control_requested",
+      "model": "orange_core.explore.event_payloads.JobControlRequestedData",
+      "version": "envelope v1",
+      "event_type": "job.control_requested"
+    },
+    {
+      "path": "events/job.created.schema.json",
+      "title": "Orange event job.created",
+      "model": "orange_core.explore.event_payloads.JobCreatedData",
+      "version": "envelope v1",
+      "event_type": "job.created"
+    },
+    {
+      "path": "events/job.progress.schema.json",
+      "title": "Orange event job.progress",
+      "model": "orange_core.explore.event_payloads.JobProgressData",
+      "version": "envelope v1",
+      "event_type": "job.progress"
+    },
+    {
+      "path": "events/job.receipt_recorded.schema.json",
+      "title": "Orange event job.receipt_recorded",
+      "model": "orange_core.explore.event_payloads.JobReceiptRecordedData",
+      "version": "envelope v1",
+      "event_type": "job.receipt_recorded"
+    },
+    {
+      "path": "events/job.state_changed.schema.json",
+      "title": "Orange event job.state_changed",
+      "model": "orange_core.explore.event_payloads.JobStateChangedData",
+      "version": "envelope v1",
+      "event_type": "job.state_changed"
+    },
+    {
+      "path": "events/job.workflow_attached.schema.json",
+      "title": "Orange event job.workflow_attached",
+      "model": "orange_core.explore.event_payloads.JobWorkflowAttachedData",
+      "version": "envelope v1",
+      "event_type": "job.workflow_attached"
+    },
+    {
+      "path": "events/kb.files_added.schema.json",
+      "title": "Orange event kb.files_added",
+      "model": "orange_core.kb.event_payloads.KbFilesAddedData",
+      "version": "envelope v1",
+      "event_type": "kb.files_added"
+    },
+    {
+      "path": "events/kb.indexed.schema.json",
+      "title": "Orange event kb.indexed",
+      "model": "orange_core.kb.event_payloads.KbIndexedData",
+      "version": "envelope v1",
+      "event_type": "kb.indexed"
+    },
+    {
+      "path": "events/kb.pack_added.schema.json",
+      "title": "Orange event kb.pack_added",
+      "model": "orange_core.kb.event_payloads.KbPackAddedData",
+      "version": "envelope v1",
+      "event_type": "kb.pack_added"
+    },
+    {
+      "path": "events/memory.finding_added.schema.json",
+      "title": "Orange event memory.finding_added",
+      "model": "orange_core.explore.event_payloads.MemoryFindingAddedData",
+      "version": "envelope v1",
+      "event_type": "memory.finding_added"
+    },
+    {
+      "path": "events/paper.ai_use_recorded.schema.json",
+      "title": "Orange event paper.ai_use_recorded",
+      "model": "orange_core.papers.event_payloads.PaperAiUseRecordedData",
+      "version": "envelope v1",
+      "event_type": "paper.ai_use_recorded"
+    },
+    {
+      "path": "events/paper.built.schema.json",
+      "title": "Orange event paper.built",
+      "model": "orange_core.papers.event_payloads.PaperBuiltData",
+      "version": "envelope v1",
+      "event_type": "paper.built"
+    },
+    {
+      "path": "events/paper.cite_checked.schema.json",
+      "title": "Orange event paper.cite_checked",
+      "model": "orange_core.papers.event_payloads.PaperCiteCheckedData",
+      "version": "envelope v1",
+      "event_type": "paper.cite_checked"
+    },
+    {
+      "path": "events/paper.created.schema.json",
+      "title": "Orange event paper.created",
+      "model": "orange_core.papers.event_payloads.PaperCreatedData",
+      "version": "envelope v1",
+      "event_type": "paper.created"
+    },
+    {
+      "path": "events/paper.linted.schema.json",
+      "title": "Orange event paper.linted",
+      "model": "orange_core.papers.event_payloads.PaperLintedData",
+      "version": "envelope v1",
+      "event_type": "paper.linted"
+    },
+    {
+      "path": "events/paper.outline_confirmed.schema.json",
+      "title": "Orange event paper.outline_confirmed",
+      "model": "orange_core.papers.event_payloads.PaperOutlineConfirmedData",
+      "version": "envelope v1",
+      "event_type": "paper.outline_confirmed"
+    },
+    {
+      "path": "events/paper.outline_proposed.schema.json",
+      "title": "Orange event paper.outline_proposed",
+      "model": "orange_core.papers.event_payloads.PaperOutlineProposedData",
+      "version": "envelope v1",
+      "event_type": "paper.outline_proposed"
+    },
+    {
+      "path": "events/paper.reference_accepted.schema.json",
+      "title": "Orange event paper.reference_accepted",
+      "model": "orange_core.papers.event_payloads.PaperReferenceAcceptedData",
+      "version": "envelope v1",
+      "event_type": "paper.reference_accepted"
+    },
+    {
+      "path": "events/paper.reference_dismissed.schema.json",
+      "title": "Orange event paper.reference_dismissed",
+      "model": "orange_core.papers.event_payloads.PaperReferenceDismissedData",
+      "version": "envelope v1",
+      "event_type": "paper.reference_dismissed"
+    },
+    {
+      "path": "events/paper.references_proposed.schema.json",
+      "title": "Orange event paper.references_proposed",
+      "model": "orange_core.papers.event_payloads.PaperReferencesProposedData",
+      "version": "envelope v1",
+      "event_type": "paper.references_proposed"
+    },
+    {
+      "path": "events/paper.review_accepted.schema.json",
+      "title": "Orange event paper.review_accepted",
+      "model": "orange_core.papers.event_payloads.PaperReviewAcceptedData",
+      "version": "envelope v1",
+      "event_type": "paper.review_accepted"
+    },
+    {
+      "path": "events/paper.review_started.schema.json",
+      "title": "Orange event paper.review_started",
+      "model": "orange_core.papers.event_payloads.PaperReviewStartedData",
+      "version": "envelope v1",
+      "event_type": "paper.review_started"
+    },
+    {
+      "path": "events/paper.reviewed.schema.json",
+      "title": "Orange event paper.reviewed",
+      "model": "orange_core.papers.event_payloads.PaperReviewedData",
+      "version": "envelope v1",
+      "event_type": "paper.reviewed"
+    },
+    {
+      "path": "events/paper.section_written.schema.json",
+      "title": "Orange event paper.section_written",
+      "model": "orange_core.papers.event_payloads.PaperSectionWrittenData",
+      "version": "envelope v1",
+      "event_type": "paper.section_written"
+    },
+    {
+      "path": "events/paper.status_changed.schema.json",
+      "title": "Orange event paper.status_changed",
+      "model": "orange_core.papers.event_payloads.PaperStatusChangedData",
+      "version": "envelope v1",
+      "event_type": "paper.status_changed"
+    },
+    {
+      "path": "events/paper.updated.schema.json",
+      "title": "Orange event paper.updated",
+      "model": "orange_core.papers.event_payloads.PaperUpdatedData",
+      "version": "envelope v1",
+      "event_type": "paper.updated"
+    },
+    {
+      "path": "events/point.aged.schema.json",
+      "title": "Orange event point.aged",
+      "model": "orange_core.points.event_payloads.PointAgedData",
+      "version": "envelope v1",
+      "event_type": "point.aged"
+    },
+    {
+      "path": "events/point.archived.schema.json",
+      "title": "Orange event point.archived",
+      "model": "orange_core.points.event_payloads.PointArchivedData",
+      "version": "envelope v1",
+      "event_type": "point.archived"
+    },
+    {
+      "path": "events/point.concluded.schema.json",
+      "title": "Orange event point.concluded",
+      "model": "orange_core.points.event_payloads.PointConcludedData",
+      "version": "envelope v1",
+      "event_type": "point.concluded"
+    },
+    {
+      "path": "events/point.created.schema.json",
+      "title": "Orange event point.created",
+      "model": "orange_core.points.event_payloads.PointCreatedData",
+      "version": "envelope v1",
+      "event_type": "point.created"
+    },
+    {
+      "path": "events/point.flagged.schema.json",
+      "title": "Orange event point.flagged",
+      "model": "orange_core.points.event_payloads.PointFlaggedData",
+      "version": "envelope v1",
+      "event_type": "point.flagged"
+    },
+    {
+      "path": "events/point.literature_checked.schema.json",
+      "title": "Orange event point.literature_checked",
+      "model": "orange_core.points.event_payloads.PointLiteratureCheckedData",
+      "version": "envelope v1",
+      "event_type": "point.literature_checked"
+    },
+    {
+      "path": "events/point.pinned.schema.json",
+      "title": "Orange event point.pinned",
+      "model": "orange_core.points.event_payloads.PointPinnedData",
+      "version": "envelope v1",
+      "event_type": "point.pinned"
+    },
+    {
+      "path": "events/point.purged.schema.json",
+      "title": "Orange event point.purged",
+      "model": "orange_core.points.event_payloads.PointPurgedData",
+      "version": "envelope v1",
+      "event_type": "point.purged"
+    },
+    {
+      "path": "events/point.restored.schema.json",
+      "title": "Orange event point.restored",
+      "model": "orange_core.points.event_payloads.PointRestoredData",
+      "version": "envelope v1",
+      "event_type": "point.restored"
+    },
+    {
+      "path": "events/point.score_reviewed.schema.json",
+      "title": "Orange event point.score_reviewed",
+      "model": "orange_core.points.event_payloads.PointScoreReviewedData",
+      "version": "envelope v1",
+      "event_type": "point.score_reviewed"
+    },
+    {
+      "path": "events/point.scored.schema.json",
+      "title": "Orange event point.scored",
+      "model": "orange_core.points.event_payloads.PointScoredData",
+      "version": "envelope v1",
+      "event_type": "point.scored"
+    },
+    {
+      "path": "events/point.transitioned.schema.json",
+      "title": "Orange event point.transitioned",
+      "model": "orange_core.points.event_payloads.PointTransitionedData",
+      "version": "envelope v1",
+      "event_type": "point.transitioned"
+    },
+    {
+      "path": "events/point.unpinned.schema.json",
+      "title": "Orange event point.unpinned",
+      "model": "orange_core.points.event_payloads.PointUnpinnedData",
+      "version": "envelope v1",
+      "event_type": "point.unpinned"
+    },
+    {
+      "path": "events/point.updated.schema.json",
+      "title": "Orange event point.updated",
+      "model": "orange_core.points.event_payloads.PointUpdatedData",
+      "version": "envelope v1",
+      "event_type": "point.updated"
+    },
+    {
+      "path": "events/point.venue_assessed.schema.json",
+      "title": "Orange event point.venue_assessed",
+      "model": "orange_core.points.event_payloads.PointVenueAssessedData",
+      "version": "envelope v1",
+      "event_type": "point.venue_assessed"
+    },
+    {
+      "path": "events/question.answered.schema.json",
+      "title": "Orange event question.answered",
+      "model": "orange_core.questions.event_payloads.QuestionAnsweredData",
+      "version": "envelope v1",
+      "event_type": "question.answered"
+    },
+    {
+      "path": "events/question.cancelled.schema.json",
+      "title": "Orange event question.cancelled",
+      "model": "orange_core.questions.event_payloads.QuestionCancelledData",
+      "version": "envelope v1",
+      "event_type": "question.cancelled"
+    },
+    {
+      "path": "events/question.created.schema.json",
+      "title": "Orange event question.created",
+      "model": "orange_core.questions.event_payloads.QuestionCreatedData",
+      "version": "envelope v1",
+      "event_type": "question.created"
+    },
+    {
+      "path": "events/question.reasked.schema.json",
+      "title": "Orange event question.reasked",
+      "model": "orange_core.questions.event_payloads.QuestionReaskedData",
+      "version": "envelope v1",
+      "event_type": "question.reasked"
+    },
+    {
+      "path": "events/question.released.schema.json",
+      "title": "Orange event question.released",
+      "model": "orange_core.questions.event_payloads.QuestionReleasedData",
+      "version": "envelope v1",
+      "event_type": "question.released"
+    },
+    {
+      "path": "events/question.reminded.schema.json",
+      "title": "Orange event question.reminded",
+      "model": "orange_core.questions.event_payloads.QuestionRemindedData",
+      "version": "envelope v1",
+      "event_type": "question.reminded"
+    },
+    {
+      "path": "events/reference.added.schema.json",
+      "title": "Orange event reference.added",
+      "model": "orange_core.references.event_payloads.ReferenceAddedData",
+      "version": "envelope v1",
+      "event_type": "reference.added"
+    },
+    {
+      "path": "events/reference.confirmed.schema.json",
+      "title": "Orange event reference.confirmed",
+      "model": "orange_core.references.event_payloads.ReferenceConfirmedData",
+      "version": "envelope v1",
+      "event_type": "reference.confirmed"
+    },
+    {
+      "path": "events/reference.fulltext_fetched.schema.json",
+      "title": "Orange event reference.fulltext_fetched",
+      "model": "orange_core.references.event_payloads.ReferenceFulltextFetchedData",
+      "version": "envelope v1",
+      "event_type": "reference.fulltext_fetched"
+    },
+    {
+      "path": "events/reference.removed.schema.json",
+      "title": "Orange event reference.removed",
+      "model": "orange_core.references.event_payloads.ReferenceRemovedData",
+      "version": "envelope v1",
+      "event_type": "reference.removed"
+    },
+    {
+      "path": "events/reference.retractions_checked.schema.json",
+      "title": "Orange event reference.retractions_checked",
+      "model": "orange_core.references.event_payloads.ReferenceRetractionsCheckedData",
+      "version": "envelope v1",
+      "event_type": "reference.retractions_checked"
+    },
+    {
+      "path": "events/report.generated.schema.json",
+      "title": "Orange event report.generated",
+      "model": "orange_core.explore.event_payloads.ReportGeneratedData",
+      "version": "envelope v1",
+      "event_type": "report.generated"
+    },
+    {
+      "path": "events/run.imported.schema.json",
+      "title": "Orange event run.imported",
+      "model": "orange_core.experiments.event_payloads.RunImportedData",
+      "version": "envelope v1",
+      "event_type": "run.imported"
+    },
+    {
+      "path": "events/run.marked.schema.json",
+      "title": "Orange event run.marked",
+      "model": "orange_core.experiments.event_payloads.RunMarkedData",
+      "version": "envelope v1",
+      "event_type": "run.marked"
+    },
+    {
+      "path": "events/venue.imported.schema.json",
+      "title": "Orange event venue.imported",
+      "model": "orange_core.venues.event_payloads.VenueImportedData",
+      "version": "envelope v1",
+      "event_type": "venue.imported"
+    },
+    {
+      "path": "events/venue.targets_changed.schema.json",
+      "title": "Orange event venue.targets_changed",
+      "model": "orange_core.venues.event_payloads.VenueTargetsChangedData",
+      "version": "envelope v1",
+      "event_type": "venue.targets_changed"
+    },
+    {
+      "path": "events/workspace.imported.schema.json",
+      "title": "Orange event workspace.imported",
+      "model": "orange_core.events.foundation_payloads.WorkspaceImportedData",
+      "version": "envelope v1",
+      "event_type": "workspace.imported"
+    },
+    {
+      "path": "events/workspace.initialized.schema.json",
+      "title": "Orange event workspace.initialized",
+      "model": "orange_core.events.foundation_payloads.WorkspaceInitializedData",
+      "version": "envelope v1",
+      "event_type": "workspace.initialized"
+    },
+    {
+      "path": "events/workspace.migrated.schema.json",
+      "title": "Orange event workspace.migrated",
+      "model": "orange_core.events.foundation_payloads.WorkspaceMigratedData",
+      "version": "envelope v1",
+      "event_type": "workspace.migrated"
+    },
+    {
+      "path": "events/workspace.rolled_back.schema.json",
+      "title": "Orange event workspace.rolled_back",
+      "model": "orange_core.events.foundation_payloads.WorkspaceRolledBackData",
+      "version": "envelope v1",
+      "event_type": "workspace.rolled_back"
+    },
+    {
+      "path": "kb/kb-lock.schema.json",
+      "title": "Orange .orange/kb.lock.json (knowledge pack lock)",
+      "model": "orange_core.kb.lock.KbLock",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "kb/kbpack.schema.json",
+      "title": "Orange kbpack.toml (knowledge pack manifest)",
+      "model": "orange_core.kb.model.KnowledgePack",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/ai-use-entry.schema.json",
+      "title": "Orange papers/<ID>/ai-use.jsonl entry (one JSON object per line)",
+      "model": "orange_core.papers.aiuse.AiUseEntry",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/citation-review.schema.json",
+      "title": "Orange citation reviewer output (strict JSON, prompt citation_reviewer.review)",
+      "model": "orange_core.papers.review_schemas.CitationReviewDraft",
+      "version": "prompt version 1"
+    },
+    {
+      "path": "papers/figure-provenance.schema.json",
+      "title": "Orange figure provenance (<figure>.provenance.json)",
+      "model": "orange_core.papers.figures.FigureProvenance",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/methods-review.schema.json",
+      "title": "Orange methods / statistics reviewer output (strict JSON, prompt methods_reviewer.review)",
+      "model": "orange_core.papers.review_schemas.MethodsReviewDraft",
+      "version": "prompt version 1"
+    },
+    {
+      "path": "papers/paper-toml.schema.json",
+      "title": "Orange paper.toml",
+      "model": "orange_core.papers.model.PaperToml",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/review-response.schema.json",
+      "title": "Orange response to a review round (papers/<ID>/reviews/round-<N>/response.json, a pre-submission self-check)",
+      "model": "orange_core.papers.review_schemas.ReviewResponse",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/review-round.schema.json",
+      "title": "Orange review round (papers/<ID>/reviews/round-<N>/review.json, a pre-submission self-check)",
+      "model": "orange_core.papers.review_schemas.ReviewRound",
+      "version": "schema_version 1"
+    },
+    {
+      "path": "papers/section-revision.schema.json",
+      "title": "Orange section revision after a review round (strict JSON, prompt section_writer.revise)",
+      "model": "orange_core.papers.review_schemas.SectionRevision",
+      "version": "prompt version 1"
+    },
+    {
+      "path": "papers/writing-pack-manifest.schema.json",
+      "title": "Orange writing package manifest.json",
+      "model": "orange_core.papers.manifest.PackManifest",
+      "version": "version 1"
+    },
+    {
+      "path": "repro/manifest.schema.json",
+      "title": "Orange reproduction package manifest.json",
+      "model": "orange_core.repro.model.ReproManifest",
+      "version": "version 1"
+    },
+    {
+      "path": "updates/backup-manifest.schema.json",
+      "title": "Orange backup manifest (<ORANGE_HOME>/backups/<name>/manifest.json)",
+      "model": "orange_core.updates.backup.BackupManifest",
+      "version": "format 1"
+    },
+    {
+      "path": "venues/profile.schema.json",
+      "title": "Orange venue / tier profile (content/kb-venues/**/*.yaml, ~/.orange/venues/*.yaml, <ws>/.orange/venues/*.yaml; YAML: one profile or a list of profiles)",
+      "model": "orange_core.venues.schema.VenueProfile",
+      "version": "schema_version 1"
+    }
+  ]
+}

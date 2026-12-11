@@ -75,6 +75,7 @@ from orange_core.config import (
 )
 from orange_core.errors import ConflictError, NotFoundError, ReadOnlyWorkspace, ValidationFailed
 from orange_core.events import (
+    ENVELOPE_VERSION,
     Actor,
     Event,
     EventStore,
@@ -83,6 +84,7 @@ from orange_core.events import (
     StateContainer,
     load_all_slices,
 )
+from orange_core.events.store import probe_event_log_version
 from orange_core.ids import format_display_id
 from orange_core.paths import WorkspacePaths, home_paths
 
@@ -585,8 +587,11 @@ class Workspace:
         self.paths = WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id))
         self.config = config
         self.read_only = read_only
+        self.read_only_reason: str | None = "schema" if read_only else None
+        """Why the workspace is read-only: ``schema`` (newer orange.toml) or ``events`` (newer event log)."""
         self._closed = False
         self._schema_version_seen = config.schema_version
+        self._event_version_seen = ENVELOPE_VERSION
         # signature of the orange.toml that ``config`` reflects (see :meth:`config_file_changed`)
         self._config_sig: tuple[int, int, int] | None = self._config_file_signature()
         self.events = EventStore(self.paths.events_dir, read_only=read_only)
@@ -663,26 +668,60 @@ class Workspace:
                 details={"path": str(self.root)},
             )
         if self.read_only:
+            if self.read_only_reason == "events":
+                raise ReadOnlyWorkspace(
+                    "this workspace's event log was written by a newer Orange; upgrade Orange to modify it",
+                    details={
+                        "event_version": self._event_version_seen,
+                        "supported_event_version": ENVELOPE_VERSION,
+                        "path": str(self.root),
+                    },
+                )
             raise ReadOnlyWorkspace(
                 "this workspace was written by a newer Orange; upgrade Orange to modify it",
-                details={"schema_version": self._schema_version_seen, "supported": SUPPORTED_SCHEMA_VERSION},
+                details={
+                    "schema_version": self._schema_version_seen,
+                    "supported": SUPPORTED_SCHEMA_VERSION,
+                    "path": str(self.root),
+                },
             )
 
-    def _enter_read_only(self, version: int) -> None:
-        """A newer Orange bumped ``orange.toml``'s schema while we had the workspace open (plan §5.19)."""
-        self._schema_version_seen = max(self._schema_version_seen, version)
+    def _enter_read_only(self, reason: str, version: int) -> None:
+        """A newer Orange bumped a format version while we had the workspace open (plan §5.19):
+        ``reason`` is ``schema`` (orange.toml) or ``events`` (the event log's envelope ``v``)."""
+        if reason == "events":
+            self._event_version_seen = max(self._event_version_seen, version)
+            self.events.note_newer_version(version)
+        else:
+            self._schema_version_seen = max(self._schema_version_seen, version)
         if self.read_only:
             return
-        log.warning(
-            "workspace %s: orange.toml now has schema_version %s > %s (written by a newer Orange); "
-            "switching to read-only",
-            self.root,
-            version,
-            SUPPORTED_SCHEMA_VERSION,
-        )
+        if reason == "events":
+            log.warning(
+                "workspace %s: event log now has envelope v%s > %s (written by a newer Orange); "
+                "switching to read-only",
+                self.root,
+                version,
+                ENVELOPE_VERSION,
+            )
+        else:
+            log.warning(
+                "workspace %s: orange.toml now has schema_version %s > %s (written by a newer Orange); "
+                "switching to read-only",
+                self.root,
+                version,
+                SUPPORTED_SCHEMA_VERSION,
+            )
         self.read_only = True
+        self.read_only_reason = reason
         self.events.read_only = True
         self._projector.detach_mirror()
+
+    @property
+    def read_only_event_version(self) -> int:
+        """The newer event envelope ``v`` that made the workspace read-only (``ENVELOPE_VERSION`` when
+        the log is not the reason). Recorded even when the offending line was never indexed."""
+        return self._event_version_seen
 
     def _read_disk_config(self) -> ProjectConfig:
         """``orange.toml`` as it is on disk now. A newer ``schema_version`` switches the workspace to
@@ -692,7 +731,7 @@ class Workspace:
         version = config_schema_version(raw, path)
         if version <= SUPPORTED_SCHEMA_VERSION:
             return validate_project_config(raw, path)
-        self._enter_read_only(version)
+        self._enter_read_only("schema", version)
         try:
             return validate_project_config(raw, path)
         except ConfigError as exc:
@@ -758,6 +797,8 @@ class Workspace:
                 try:
                     if outer:
                         self._refresh_locked()
+                        # the refresh may have switched to read-only (a newer event log): do not run the block
+                        self._ensure_writable()
                     yield self
                 finally:
                     self._txn_depth -= 1
@@ -769,13 +810,23 @@ class Workspace:
                 self._drain_notifications()
 
     def _refresh_locked(self) -> list[Event]:
-        applied = self._projector.catch_up(self.state)
-        if self.events.generation != self._log_generation:
-            # The log shrank underneath us (rewritten externally): the projection may contain events
-            # that no longer exist, so replay from scratch instead of trusting it.
-            log.warning("workspace %s: the event log was rewritten; replaying it", self.root)
-            self._log_generation = self.events.generation
-            self.state = self._projector.rebuild()
+        try:
+            applied = self._projector.catch_up(self.state)
+            if self.events.generation != self._log_generation:
+                # The log shrank underneath us (rewritten externally): the projection may contain events
+                # that no longer exist, so replay from scratch instead of trusting it.
+                log.warning("workspace %s: the event log was rewritten; replaying it", self.root)
+                self._log_generation = self.events.generation
+                self.state = self._projector.rebuild()
+                self._check_event_version()
+                return []
+        except ReadOnlyWorkspace as exc:
+            # An unparseable line written by a newer Orange (EventStore._parse): switch to read-only and
+            # keep the state at the last readable event. Any other ReadOnlyWorkspace propagates.
+            version = exc.details.get("event_version")
+            if not isinstance(version, int):
+                raise
+            self._enter_read_only("events", version)
             return []
         if applied:
             # Subscribers get their own copies: a subscriber mutating ``event.data`` must not reach
@@ -783,7 +834,16 @@ class Workspace:
             self._pending.append([e.model_copy(deep=True) for e in applied])
             if any(e.type in ("config.changed", "workspace.rolled_back") for e in applied):
                 self._follow_config_file()  # a rollback restored orange.toml with the files
+        self._check_event_version()
         return applied
+
+    def _check_event_version(self) -> None:
+        """A newer event appended by another process (seen on refresh / transaction) switches the
+        workspace to read-only, exactly like a newer orange.toml (plan §5.19). The caller has just
+        refreshed, so read the indexed value without scanning again."""
+        version = self.events.indexed_event_version
+        if version > ENVELOPE_VERSION:
+            self._enter_read_only("events", version)
 
     def refresh(self) -> list[Event]:
         """Project events appended by other processes / ``Workspace`` objects; returns them (and notifies)."""
@@ -1059,27 +1119,49 @@ def open_workspace(
             details={"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION, "path": str(root)},
         )
     read_only = version > SUPPORTED_SCHEMA_VERSION
+    reason: str | None = "schema" if read_only else None
+    event_version = probe_event_log_version(paths.events_dir)
+    if not read_only and event_version > ENVELOPE_VERSION:
+        read_only = True
+        reason = "events"
     try:
         config = validate_project_config(raw, paths.orange_toml)
     except ConfigError as exc:
-        if read_only:
+        if read_only and reason == "schema":
             raise ReadOnlyWorkspace(
                 "this workspace needs a newer Orange (its orange.toml cannot be read by this version)",
                 details={"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION, **exc.details},
             ) from exc
         raise
     if read_only:
-        log.warning(
-            "workspace %s has schema_version %s > %s: opened read-only",
-            root,
-            version,
-            SUPPORTED_SCHEMA_VERSION,
-        )
+        if reason == "events":
+            log.warning(
+                "workspace %s: event log envelope v%s > %s (written by a newer Orange): opened read-only",
+                root,
+                event_version,
+                ENVELOPE_VERSION,
+            )
+        else:
+            log.warning(
+                "workspace %s has schema_version %s > %s: opened read-only",
+                root,
+                version,
+                SUPPORTED_SCHEMA_VERSION,
+            )
     else:
         # e.g. empty directories are not kept by git clones; a relocated cache is created where it lives
         WorkspacePaths(root, cache_root=resolve_cache_dir(root, config.project.workspace_id)).ensure_layout()
     load_all_slices()
     ws = Workspace(root, config, read_only=read_only, strict_reducers=_strict_default(strict_reducers))
+    if reason is not None:
+        ws.read_only_reason = reason
+        if reason == "events":
+            ws._event_version_seen = max(ws._event_version_seen, event_version)
+    # The probe only reads the tail; a newer event elsewhere in the log is caught after the full replay
+    # (Projector.load has refreshed, so read the indexed value without scanning again).
+    max_event_version = ws.events.indexed_event_version
+    if max_event_version > ENVELOPE_VERSION:
+        ws._enter_read_only("events", max_event_version)
     meta = ws.state.workspace
     if meta.workspace_id and meta.workspace_id != ws.id:
         log.warning(

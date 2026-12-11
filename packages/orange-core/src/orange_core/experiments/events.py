@@ -213,3 +213,7 @@ register_slice(
     },
     entity_rows=_rows,
 )
+
+from orange_core.experiments.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

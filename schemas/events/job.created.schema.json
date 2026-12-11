@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/job.created.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.JobCreatedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event job.created",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.created"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``job.created``.",
+      "properties": {
+        "display_id": {
+          "description": "Job id (``J0001``).",
+          "title": "Display Id",
+          "type": "string"
+        },
+        "kind": {
+          "description": "The job kind (a ``JobKind`` value).",
+          "title": "Kind",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workspace Id"
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobContractData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobDelegationData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "display_id",
+        "kind"
+      ],
+      "title": "JobCreatedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "JobContractData": {
+      "additionalProperties": true,
+      "description": "The acceptance contract recorded at job creation.",
+      "properties": {
+        "version": {
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "acceptance_criteria": {
+          "items": {
+            "$ref": "#/$defs/JobCriterionData"
+          },
+          "title": "Acceptance Criteria",
+          "type": "array"
+        }
+      },
+      "title": "JobContractData",
+      "type": "object"
+    },
+    "JobCriterionData": {
+      "additionalProperties": true,
+      "description": "One acceptance criterion of a job contract.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "description_key": {
+          "default": "",
+          "title": "Description Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "JobCriterionData",
+      "type": "object"
+    },
+    "JobDelegationData": {
+      "additionalProperties": true,
+      "description": "Who delegated a job (the delegation ledger).",
+      "properties": {
+        "via": {
+          "description": "``user`` / ``chat`` / ``auto_verify`` / ``auto_assess`` / ``answer`` / ``api``.",
+          "title": "Via",
+          "type": "string"
+        },
+        "conversation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversation Id"
+        },
+        "question_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question Id"
+        },
+        "parent_job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Job Id"
+        }
+      },
+      "required": [
+        "via"
+      ],
+      "title": "JobDelegationData",
+      "type": "object"
+    }
+  }
+}

@@ -137,6 +137,15 @@ row need no index — they are read on every call. `[kb] watch = false` turns th
 and Markdown / text / PDF files and folders (`--subdir`, `--overwrite`, `--replace`). `orange kb status`
 shows the layers, the embedder and reranker state and the last refresh.
 
+**Schemas and the lock version.** `kbpack.toml` (`orange_core.kb.model.KnowledgePack`,
+`PACK_SCHEMA_VERSION`) and `.orange/kb.lock.json` (`orange_core.kb.lock.KbLock`, `LOCK_SCHEMA_VERSION`)
+have JSON Schemas under `schemas/kb/` (`kbpack.schema.json`, `kb-lock.schema.json`), exported by
+`scripts/export_schemas.py`; the pack-id rule is exposed there as the pattern
+`^[a-z0-9][a-z0-9._-]{0,63}$`. A `kbpack.toml` written for a newer version is refused by `load_manifest`.
+`write_kb_lock` never overwrites (downgrades) an existing lock whose `schema_version` is newer than
+`LOCK_SCHEMA_VERSION`: it reads the raw JSON, keeps the file, logs a warning and returns `False`
+(`schemas/kb/README.md`, `migrations/README.md`).
+
 ## 4. PDFs: visible text only
 
 Knowledge-base ingestion reads PDFs with the same extractor as the review stage,

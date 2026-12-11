@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/dataset.created.schema.json",
+  "$comment": "Generated from orange_core.datasets.event_payloads.DatasetCreatedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event dataset.created",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "dataset.created"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``dataset.created``.",
+      "properties": {
+        "display_id": {
+          "description": "Dataset id (``D0001``).",
+          "title": "Display Id",
+          "type": "string"
+        },
+        "slug": {
+          "default": "",
+          "title": "Slug",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "default": "raw",
+          "enum": [
+            "raw",
+            "processed"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "Workspace-relative path (``data/<kind>/<slug>``).",
+          "title": "Path",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "title": "Source",
+          "type": "string"
+        },
+        "license": {
+          "default": "",
+          "title": "License",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "citation": {
+          "default": "",
+          "title": "Citation",
+          "type": "string"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "sha256": {
+          "default": "",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "imported": {
+          "default": false,
+          "title": "Imported",
+          "type": "boolean"
+        },
+        "original_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Original Name"
+        }
+      },
+      "required": [
+        "display_id",
+        "path"
+      ],
+      "title": "DatasetCreatedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.added.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceAddedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.added",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.added"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.added``.",
+      "properties": {
+        "citekey": {
+          "title": "Citekey",
+          "type": "string"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Canonical work key.",
+          "title": "Key"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Verification method.",
+          "title": "Method"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``identifier`` / ``title`` / ``point`` / ``manual``.",
+          "title": "Origin"
+        },
+        "points": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Point ids, only when added from points.",
+          "title": "Points"
+        }
+      },
+      "required": [
+        "citekey"
+      ],
+      "title": "ReferenceAddedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

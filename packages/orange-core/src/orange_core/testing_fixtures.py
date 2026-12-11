@@ -6,6 +6,11 @@ Every test automatically runs isolated (autouse ``_orange_isolation``):
 * ``ORANGE_SECRETS_BACKEND=memory`` and all ``ORANGE_SECRET_*`` variables are cleared — the real
   keyring is never used;
 * ``ORANGE_STRICT_REDUCERS=1`` — a reducer exception fails the test instead of being logged;
+* ``ORANGE_STRICT_EVENT_PAYLOADS=1`` — ``EventStore.append`` validates every event's ``data`` against
+  its registered payload model (:mod:`orange_core.events.payloads`), so the suite checks that the
+  models accept what the code really writes, except for tests that opt out explicitly with
+  ``monkeypatch.delenv`` (store-mechanics and reducer-robustness tests; ``grep ORANGE_STRICT_EVENT_PAYLOADS``
+  lists them);
 * ``ORANGE_DOCKER=off`` and ``ORANGE_UV=off`` — optional components never run the real ``docker`` /
   ``uv`` (tests inject a fake command runner), and their workers and managers are reset afterwards;
 * the clock override and the i18n locale are reset afterwards.
@@ -39,6 +44,7 @@ def _orange_isolation(
     monkeypatch.setenv("ORANGE_HOME", str(home))
     monkeypatch.setenv("ORANGE_SECRETS_BACKEND", "memory")
     monkeypatch.setenv("ORANGE_STRICT_REDUCERS", "1")
+    monkeypatch.setenv("ORANGE_STRICT_EVENT_PAYLOADS", "1")
     monkeypatch.setenv("ORANGE_DOCKER", "off")
     monkeypatch.setenv("ORANGE_UV", "off")
     # update checks read a local file that does not exist unless a test writes it: never the network

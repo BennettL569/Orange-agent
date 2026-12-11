@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/dataset.rehashed.schema.json",
+  "$comment": "Generated from orange_core.datasets.event_payloads.DatasetRehashedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event dataset.rehashed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "dataset.rehashed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``dataset.rehashed``.",
+      "properties": {
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "files": {
+          "default": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "bytes": {
+          "default": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "previous": {
+          "default": "",
+          "title": "Previous",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256"
+      ],
+      "title": "DatasetRehashedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

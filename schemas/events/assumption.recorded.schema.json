@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/assumption.recorded.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.AssumptionRecordedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event assumption.recorded",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "assumption.recorded"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``assumption.recorded``.",
+      "properties": {
+        "display_id": {
+          "description": "Assumption id (``A0001``).",
+          "title": "Display Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "description": "The evidence the assumption rests on."
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "recorded_by": {
+          "title": "Recorded By",
+          "type": "string"
+        }
+      },
+      "required": [
+        "display_id",
+        "text",
+        "category",
+        "basis",
+        "recorded_by"
+      ],
+      "title": "AssumptionRecordedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "Basis": {
+      "description": "The evidence a non-blocking assumption rests on.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BasisKind"
+        },
+        "ref": {
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "title": "Basis",
+      "type": "object"
+    },
+    "BasisKind": {
+      "description": "Where a non-blocking assumption comes from (plan §5.6: \"来源文献，或者你以前的某次回答\").",
+      "enum": [
+        "paper",
+        "prior_answer",
+        "config",
+        "user_note"
+      ],
+      "title": "BasisKind",
+      "type": "string"
+    }
+  }
+}

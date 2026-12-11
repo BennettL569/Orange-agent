@@ -158,7 +158,7 @@ describe('Data & figures: datasets', () => {
     await within(section).findByTestId('dataset-row-D0001');
     act(() => {
       backend.results.datasets.push({ ...backend.results.datasets[0]!, id: 'D0007', name: 'From the CLI', path: 'data/raw/cli' });
-      backend.emit('dataset.created', 'D0007', { path: 'data/raw/cli' });
+      backend.emit('dataset.created', 'D0007', { display_id: 'D0007', path: 'data/raw/cli' });
     });
     expect((await within(section).findByTestId('dataset-row-D0007')).textContent).toContain('From the CLI');
   });

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/workspace.rolled_back.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.WorkspaceRolledBackData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event workspace.rolled_back",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "workspace.rolled_back"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``workspace.rolled_back`` (a rollback to an automatic snapshot).",
+      "properties": {
+        "to_commit": {
+          "description": "Full git commit sha of the rollback target.",
+          "title": "To Commit",
+          "type": "string"
+        },
+        "to_seq": {
+          "description": "Last complete event seq at the target version.",
+          "title": "To Seq",
+          "type": "integer"
+        },
+        "before_commit": {
+          "description": "Full sha of the snapshot taken before the rollback.",
+          "title": "Before Commit",
+          "type": "string"
+        },
+        "effective": {
+          "description": "Inclusive ``[start_seq, end_seq]`` ranges of events that stay in effect.",
+          "items": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "title": "Effective",
+          "type": "array"
+        }
+      },
+      "required": [
+        "to_commit",
+        "to_seq",
+        "before_commit",
+        "effective"
+      ],
+      "title": "WorkspaceRolledBackData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -12,6 +12,8 @@
  * exists in openapi.json.
  */
 import type { components, paths } from './generated';
+import type { EventDataByType, TypedOrangeEvent } from './events.generated';
+import type { JobProgressEventData, OrangeEvent } from './types';
 import type {
   AcceptReviewRequest,
   AddPointRequest,
@@ -155,4 +157,17 @@ export type RequestBodyContract = [
   Assignable<RegisterFigureRequest, JsonRequest<'/api/workspaces/{ws}/figures/{name}/provenance', 'post'>>,
   Assignable<TableRequest, JsonRequest<'/api/workspaces/{ws}/tables', 'post'>>,
   Assignable<ReproRequest, JsonRequest<'/api/workspaces/{ws}/repro', 'post'>>,
+];
+
+/**
+ * Compile-time link between the hand-written event types (types.ts) and the payload types generated
+ * from `schemas/events/*.schema.json` (events.generated.ts). When the server's event shape changes,
+ * the web typecheck fails here:
+ * - a typed event must still be a valid `OrangeEvent` (the envelope the SSE client parses);
+ * - the generated `job.progress` payload must still match the hand-written `JobProgressEventData`
+ *   the app and the mocks use.
+ */
+export type EventContract = [
+  Assignable<TypedOrangeEvent, OrangeEvent>,
+  Assignable<EventDataByType['job.progress'], JobProgressEventData>,
 ];

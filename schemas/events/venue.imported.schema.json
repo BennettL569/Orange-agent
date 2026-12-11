@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/venue.imported.schema.json",
+  "$comment": "Generated from orange_core.venues.event_payloads.VenueImportedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event venue.imported",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "venue.imported"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``venue.imported`` (a rank list imported into ``~/.orange/venues/imports``).",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "edition": {
+          "title": "Edition",
+          "type": "string"
+        },
+        "count": {
+          "description": "Records written by this import.",
+          "title": "Count",
+          "type": "integer"
+        },
+        "total": {
+          "description": "Records in the file after the import.",
+          "title": "Total",
+          "type": "integer"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "retrieved_at": {
+          "title": "Retrieved At",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path of the imports ``.jsonl`` file.",
+          "title": "Path",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "Warning codes.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "system",
+        "edition",
+        "count",
+        "total",
+        "retrieved_at",
+        "path"
+      ],
+      "title": "VenueImportedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

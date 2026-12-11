@@ -45,6 +45,7 @@
   "errors.doctor.matlab_found": "已找到 MATLAB。",
   "errors.doctor.matlab_missing": "PATH 中没有找到 MATLAB（可选）。",
   "errors.doctor.schema_newer": "此工作空间由更新版本的 Orange 写入（格式 {schema_version}，当前版本支持 {supported}）。升级 Orange 之前只能只读打开。",
+  "errors.doctor.events_newer": "此工作空间的事件日志由更新版本的 Orange 写入（事件格式 {event_version}，当前版本支持 {supported_event_version}）。升级 Orange 之前只能只读打开。",
   "errors.doctor.state_mirror_unreadable": "无法读取状态缓存（{error}）。",
   "errors.doctor.state_mirror_ahead": "状态缓存领先于事件日志。请停止服务后运行“orange doctor --rebuild”。",
   "errors.doctor.state_mirror_missing": "状态缓存文件缺失，将会自动重建。",

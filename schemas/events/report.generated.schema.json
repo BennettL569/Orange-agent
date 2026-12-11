@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/report.generated.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.ReportGeneratedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event report.generated",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "report.generated"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``report.generated``.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "points": {
+          "default": 0,
+          "title": "Points",
+          "type": "integer"
+        },
+        "kind": {
+          "default": "explore",
+          "description": "``explore`` / ``write`` / ``review``.",
+          "title": "Kind",
+          "type": "string"
+        },
+        "paper_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only writing / review reports carry it.",
+          "title": "Paper Id"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "job_id"
+      ],
+      "title": "ReportGeneratedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

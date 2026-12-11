@@ -1,0 +1,686 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/config/orange-toml.schema.json",
+  "$comment": "Generated from orange_core.config.ProjectConfig by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "BudgetSection": {
+      "additionalProperties": true,
+      "description": "``[budget]`` — money limits, in ``currency`` units (plan §5.9).",
+      "properties": {
+        "currency": {
+          "default": "CNY",
+          "description": "Currency used for all limits and reports.",
+          "enum": [
+            "CNY",
+            "USD"
+          ],
+          "title": "Currency",
+          "type": "string"
+        },
+        "usd_to_cny": {
+          "default": 7.2,
+          "description": "User-settable FX rate used to convert provider prices (USD) to CNY.",
+          "exclusiveMinimum": 0,
+          "title": "Usd To Cny",
+          "type": "number"
+        },
+        "project_limit": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hard limit for the whole project; omit for no project limit.",
+          "title": "Project Limit"
+        },
+        "explore_window": {
+          "default": 50.0,
+          "description": "Default budget of one autonomous exploration window.",
+          "minimum": 0,
+          "title": "Explore Window",
+          "type": "number"
+        },
+        "per_point_verify": {
+          "default": 10.0,
+          "description": "Default budget for verifying one point.",
+          "minimum": 0,
+          "title": "Per Point Verify",
+          "type": "number"
+        },
+        "verify_cost_target": {
+          "default": 5.0,
+          "description": "Target for the median (P50) cost of verifying one point, checked by ``orange budget report``\n(plan M0 P1-4 cost baseline). A target, not a limit: nothing is stopped when it is exceeded.",
+          "minimum": 0,
+          "title": "Verify Cost Target",
+          "type": "number"
+        },
+        "contract_approval_over": {
+          "default": 20.0,
+          "description": "Experiment contracts estimated above this cost need explicit approval.",
+          "minimum": 0,
+          "title": "Contract Approval Over",
+          "type": "number"
+        }
+      },
+      "title": "BudgetSection",
+      "type": "object"
+    },
+    "ExecutorsSection": {
+      "additionalProperties": true,
+      "description": "``[executors]`` (plan §5.10).",
+      "properties": {
+        "default": {
+          "type": "string",
+          "default": "local",
+          "description": "Compute backend for this project's experiments: ``local`` (this computer) or the id of a server\ndefined in the app config under ``[compute.backends.<id>]``. Orange does not run experiments\nautomatically yet; the backend is recorded with imported runs and used once execution exists.\nAny value written by an older version still loads (``orange compute default`` only writes ids\nof configured servers); an id that names no server simply matches none.",
+          "title": "Default"
+        }
+      },
+      "title": "ExecutorsSection",
+      "type": "object"
+    },
+    "ExploreSection": {
+      "additionalProperties": true,
+      "description": "``[explore]`` — autonomous exploration funnel (plan §5.5).",
+      "properties": {
+        "max_rounds": {
+          "default": 10,
+          "description": "Maximum exploration rounds per window.",
+          "minimum": 1,
+          "title": "Max Rounds",
+          "type": "integer"
+        },
+        "top_k": {
+          "default": 3,
+          "description": "Candidates promoted to verification per round.",
+          "minimum": 1,
+          "title": "Top K",
+          "type": "integer"
+        },
+        "idle_rounds_stop": {
+          "default": 3,
+          "description": "Stop after this many consecutive rounds without a new point.",
+          "minimum": 1,
+          "title": "Idle Rounds Stop",
+          "type": "integer"
+        },
+        "explorers": {
+          "description": "Explorer perspectives run in parallel each round.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Explorers",
+          "type": "array"
+        },
+        "cards_per_explorer": {
+          "default": 3,
+          "description": "Idea cards each explorer returns per round.",
+          "minimum": 1,
+          "title": "Cards Per Explorer",
+          "type": "integer"
+        },
+        "max_hours": {
+          "default": 8.0,
+          "description": "Wall-clock limit of one autonomous window (hours).",
+          "exclusiveMinimum": 0,
+          "title": "Max Hours",
+          "type": "number"
+        },
+        "exploration_c": {
+          "default": 0.5,
+          "description": "Exploration bonus coefficient (UCB-style) used when selecting top-k.",
+          "minimum": 0,
+          "title": "Exploration C",
+          "type": "number"
+        },
+        "candidate_max_unselected_rounds": {
+          "default": 3,
+          "description": "A candidate not selected for this many rounds is retired.",
+          "minimum": 1,
+          "title": "Candidate Max Unselected Rounds",
+          "type": "integer"
+        },
+        "literature_watch_points": {
+          "default": 3,
+          "description": "Literature watch (plan §5.2 flag ``stale``): at the start of each exploration, at most this many\nverified / selected / in-progress points are looked up again for newly published colliding work\n(keyword queries only; one novelty-critic call per point that has new papers). ``0`` = off.",
+          "minimum": 0,
+          "title": "Literature Watch Points",
+          "type": "integer"
+        },
+        "literature_watch_days": {
+          "default": 30,
+          "description": "A point is looked up again at most once in this many days (counted from its last check, else\nfrom its verification).",
+          "minimum": 1,
+          "title": "Literature Watch Days",
+          "type": "integer"
+        }
+      },
+      "title": "ExploreSection",
+      "type": "object"
+    },
+    "GitSection": {
+      "additionalProperties": true,
+      "description": "``[git]`` (plan §5.19).",
+      "properties": {
+        "auto_commit": {
+          "default": true,
+          "description": "Commit a snapshot automatically after each completed stage.",
+          "title": "Auto Commit",
+          "type": "boolean"
+        },
+        "hide_in_gui": {
+          "default": true,
+          "description": "Hide git concepts in the web UI (snapshots are still taken).",
+          "title": "Hide In Gui",
+          "type": "boolean"
+        }
+      },
+      "title": "GitSection",
+      "type": "object"
+    },
+    "KbSection": {
+      "additionalProperties": true,
+      "description": "``[kb]`` — the knowledge base (plan §5.8, §D8). In ``orange.toml`` a key overrides the app's.",
+      "properties": {
+        "embedding_dimensions": {
+          "anyOf": [
+            {
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector size of the model routed to the ``embedder`` role. Unset: Orange asks the model once (one\nshort request) and remembers the answer.",
+          "title": "Embedding Dimensions"
+        },
+        "request_dimensions": {
+          "default": false,
+          "description": "Ask the embedding API for ``embedding_dimensions`` (models that can shorten their vectors, such\nas ``text-embedding-3-*`` or Qwen3-Embedding). Off: the model's own size must equal it.",
+          "title": "Request Dimensions",
+          "type": "boolean"
+        },
+        "watch": {
+          "default": true,
+          "description": "Re-index ``knowledge/`` automatically when its files change (the server checks every few\nseconds). Off: run ``orange kb refresh`` after a change (searches still refresh first).",
+          "title": "Watch",
+          "type": "boolean"
+        }
+      },
+      "title": "KbSection",
+      "type": "object"
+    },
+    "LiteratureSection": {
+      "additionalProperties": true,
+      "description": "``[literature]`` — literature sources (plan §5.8).",
+      "properties": {
+        "sources": {
+          "description": "Enabled search sources, queried in this order: ``openalex``, ``crossref``, ``arxiv``, ``dblp``,\n``openreview``, ``europepmc`` and — opt-in, non-commercial terms — ``semantic_scholar`` (used only\nwhen an ``[apis.<id>]`` entry of that kind is enabled too). A project created before OpenReview and\nEurope PMC existed keeps the list it has; add them here to use them.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "mailto": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Contact e-mail for polite pools (OpenAlex / Crossref / Unpaywall); falls back to the app-level API config.",
+          "title": "Mailto"
+        },
+        "external_search": {
+          "default": "keywords_only",
+          "description": "What may leave the machine: ``off`` (local mirror only), ``keywords_only`` (default), ``full`` (abstract-level text for semantic search).",
+          "enum": [
+            "off",
+            "keywords_only",
+            "full"
+          ],
+          "title": "External Search",
+          "type": "string"
+        },
+        "dblp_keyword_search": {
+          "default": false,
+          "description": "Also send keyword searches to dblp's SPARQL endpoint. Off by default: multi-term SPARQL filters\ntime out server-side; exact-title lookups for citation checks always use dblp.",
+          "title": "Dblp Keyword Search",
+          "type": "boolean"
+        },
+        "doi_cross_check": {
+          "default": true,
+          "description": "Before a reference is verified, confirm a DOI that only an aggregator (OpenAlex, Europe PMC,\nSemantic Scholar, dblp) reported with its registry (Crossref, else doi.org and DataCite). A DOI no\nregistry holds fails a reference that cites it, and is dropped from a work found by its title.",
+          "title": "Doi Cross Check",
+          "type": "boolean"
+        },
+        "query_expansion": {
+          "default": true,
+          "description": "Before the quick verification of a point that has no search queries (one you added), ask the\n``literature_scout`` model for keyword queries in the field's vocabulary. The model sees the card\n(like every model Orange uses); only the keywords reach the literature services. Skipped when no\nmodel is routed to ``literature_scout``.",
+          "title": "Query Expansion",
+          "type": "boolean"
+        }
+      },
+      "title": "LiteratureSection",
+      "type": "object"
+    },
+    "LocaleSection": {
+      "additionalProperties": true,
+      "description": "``[locale]`` — the three language settings (plan §5.13).",
+      "properties": {
+        "ui_locale": {
+          "default": "en",
+          "description": "Interface language of CLI and web: ``en`` or ``zh-CN``.",
+          "enum": [
+            "en",
+            "zh-CN"
+          ],
+          "title": "Ui Locale",
+          "type": "string"
+        },
+        "agent_language": {
+          "default": "en",
+          "description": "BCP-47 language for conversation, questions and reports written by agents (e.g. ``zh-CN``).",
+          "title": "Agent Language",
+          "type": "string"
+        },
+        "paper_language": {
+          "default": "en",
+          "description": "Default language of papers; drives template, ctex/xeCJK, citation style. Per-paper override possible.",
+          "title": "Paper Language",
+          "type": "string"
+        }
+      },
+      "title": "LocaleSection",
+      "type": "object"
+    },
+    "ModelsSection": {
+      "additionalProperties": true,
+      "description": "``[models]`` — role → model routing (plan §5.7). Same shape at app and project level.",
+      "properties": {
+        "roles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Role id → ``\"provider:model\"`` (exact snapshot id), e.g. ``{\"explorer\": \"deepseek:deepseek-v3.2\"}``.",
+          "title": "Roles",
+          "type": "object"
+        },
+        "panels": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Multi-model panels, e.g. ``{\"judge\": [\"openai:gpt-5.1\", \"anthropic:claude-sonnet-4-5\"]}``.",
+          "title": "Panels",
+          "type": "object"
+        },
+        "fallbacks": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Role id → ordered fallback models used when the primary is unavailable.",
+          "title": "Fallbacks",
+          "type": "object"
+        }
+      },
+      "title": "ModelsSection",
+      "type": "object"
+    },
+    "MveSection": {
+      "additionalProperties": true,
+      "description": "``[mve]`` — limits of minimal verification experiments (plan §5.10).",
+      "properties": {
+        "wall_clock_hours": {
+          "default": 2,
+          "description": "Wall-clock limit per MVE.",
+          "exclusiveMinimum": 0,
+          "title": "Wall Clock Hours",
+          "type": "number"
+        },
+        "gpu_hours": {
+          "default": 1,
+          "description": "GPU-hour limit per MVE.",
+          "minimum": 0,
+          "title": "Gpu Hours",
+          "type": "number"
+        },
+        "llm_cost_per_point": {
+          "default": 10.0,
+          "description": "LLM spend limit per point for MVE design and analysis (``budget.currency``).",
+          "minimum": 0,
+          "title": "Llm Cost Per Point",
+          "type": "number"
+        }
+      },
+      "title": "MveSection",
+      "type": "object"
+    },
+    "PermissionRule": {
+      "additionalProperties": true,
+      "description": "One allow / ask / deny rule (``[[permissions.rules]]``; ``docs/dev/PRIVACY.md`` \"Permissions\").\n\nOnly the shape is checked here; the server rejects rules naming a tool or group that does not\nexist, and a policy holding such a rule denies every tool with side effects (fail closed).",
+      "properties": {
+        "tool": {
+          "description": "A tool name (``update_point``), a tool group (``group:points``) or ``*`` (every tool).",
+          "maxLength": 70,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "resource": {
+          "default": "*",
+          "description": "``fnmatch`` pattern over what the call acts on: a point id (``P0007``, ``P00*``), ``new`` for an\nadded point, ``explore`` for an exploration; ``*`` = anything.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Resource",
+          "type": "string"
+        },
+        "action": {
+          "description": "``allow`` runs the call, ``ask`` waits for your approval, ``deny`` refuses it. When several rules\nmatch a call, deny beats ask and ask beats allow.",
+          "enum": [
+            "allow",
+            "ask",
+            "deny"
+          ],
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "action"
+      ],
+      "title": "PermissionRule",
+      "type": "object"
+    },
+    "PointsSection": {
+      "additionalProperties": true,
+      "description": "``[points]`` — research-point verification and questioning policy (plan §5.2, §5.6).",
+      "properties": {
+        "verify_mode": {
+          "default": "auto",
+          "description": "``auto``: queued points are verified automatically; ``manual``: only on explicit request.",
+          "enum": [
+            "auto",
+            "manual"
+          ],
+          "title": "Verify Mode",
+          "type": "string"
+        },
+        "verify_depth": {
+          "default": "standard",
+          "description": "Default verification depth (literature + reasoning; ``deep`` adds more sources/judges).",
+          "enum": [
+            "quick",
+            "standard",
+            "deep"
+          ],
+          "title": "Verify Depth",
+          "type": "string"
+        },
+        "ask_policy": {
+          "default": "balanced",
+          "description": "``balanced``: blocking rule decides what to ask; ``strict``: every gap becomes a question.",
+          "enum": [
+            "balanced",
+            "strict"
+          ],
+          "title": "Ask Policy",
+          "type": "string"
+        }
+      },
+      "title": "PointsSection",
+      "type": "object"
+    },
+    "PrivacySection": {
+      "additionalProperties": true,
+      "description": "``[privacy]`` (plan §5.18).",
+      "properties": {
+        "local_models_only": {
+          "default": false,
+          "description": "Refuse every non-local model provider for this project (unpublished ideas).",
+          "title": "Local Models Only",
+          "type": "boolean"
+        },
+        "zdr_only": {
+          "default": false,
+          "description": "Allow only zero-data-retention providers for this project: models on this computer or on your\nown server (they count as ZDR), and providers you marked ``zero_data_retention`` (your account has\na zero-data-retention agreement). Both modes may be on; ``local_models_only`` is the stricter one.",
+          "title": "Zdr Only",
+          "type": "boolean"
+        }
+      },
+      "title": "PrivacySection",
+      "type": "object"
+    },
+    "ProjectPermissionsSection": {
+      "additionalProperties": true,
+      "description": "``[permissions]`` of a project: tightens the app policy unless the app allows projects to relax it.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "accept_edits",
+                "read_only",
+                "bypass"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This project's mode (see the app config); empty = the app's.",
+          "title": "Mode"
+        },
+        "rules": {
+          "description": "Rules of this project, applied together with the app's rules.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "approvals_reviewer": {
+          "anyOf": [
+            {
+              "enum": [
+                "user",
+                "auto_review"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This project's approval reviewer; empty = the app's.",
+          "title": "Approvals Reviewer"
+        }
+      },
+      "title": "ProjectPermissionsSection",
+      "type": "object"
+    },
+    "ProjectSection": {
+      "additionalProperties": true,
+      "description": "``[project]`` — identity of the workspace.",
+      "properties": {
+        "workspace_id": {
+          "description": "Stable UUID4 of the workspace (registry key, event subject). Never change it by hand.",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "Untitled project",
+          "description": "Human-readable project name shown in the CLI and web board.",
+          "title": "Name",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "When ``orange init`` created the workspace (UTC).",
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "title": "ProjectSection",
+      "type": "object"
+    },
+    "VenueTarget": {
+      "additionalProperties": true,
+      "description": "One entry of ``[[venues.targets]]``.",
+      "properties": {
+        "id": {
+          "description": "Venue or tier profile id (e.g. ``ccf-a``, ``neurips``), see ``content/kb-venues``.",
+          "title": "Id",
+          "type": "string"
+        },
+        "priority": {
+          "default": "primary",
+          "description": "Target priority: primary / secondary / fallback (plan §5.4 save rule).",
+          "enum": [
+            "primary",
+            "secondary",
+            "fallback"
+          ],
+          "title": "Priority",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "VenueTarget",
+      "type": "object"
+    },
+    "VenuesSection": {
+      "additionalProperties": true,
+      "description": "``[venues]`` — target venues and evaluation systems (plan §5.4).",
+      "properties": {
+        "systems": {
+          "description": "Rating systems used to compare tiers, e.g. ``[\"ccf\", \"cas\"]``. Tiers are only compared within a system.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Systems",
+          "type": "array"
+        },
+        "save_threshold": {
+          "default": "borderline",
+          "description": "A point is kept when it reaches this verdict on at least one target: ``borderline`` (default) or ``meets``.",
+          "enum": [
+            "borderline",
+            "meets"
+          ],
+          "title": "Save Threshold",
+          "type": "string"
+        },
+        "targets": {
+          "description": "Target venues / tiers with priorities. Without priorities all targets are treated equally.",
+          "items": {
+            "$ref": "#/$defs/VenueTarget"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "assess_on_select": {
+          "default": true,
+          "description": "Fine assessment after selection (plan D11a): when a point is selected with a primary venue that has a\nvenue profile, a background ``assess`` job assesses it against that venue with the whole judge panel.",
+          "title": "Assess On Select",
+          "type": "boolean"
+        }
+      },
+      "title": "VenuesSection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``orange.toml`` — the project manifest. Top-level key ``schema_version`` plus the sections below.",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "description": "Format version of this file; newer than :data:`SUPPORTED_SCHEMA_VERSION` → read-only workspace.",
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "project": {
+      "$ref": "#/$defs/ProjectSection",
+      "description": "Identity of the workspace: id, name, creation time."
+    },
+    "locale": {
+      "$ref": "#/$defs/LocaleSection",
+      "description": "Interface, agent and paper languages."
+    },
+    "venues": {
+      "$ref": "#/$defs/VenuesSection",
+      "description": "Target venues and rating systems."
+    },
+    "points": {
+      "$ref": "#/$defs/PointsSection",
+      "description": "Research-point verification and questioning policy."
+    },
+    "explore": {
+      "$ref": "#/$defs/ExploreSection",
+      "description": "Autonomous exploration limits."
+    },
+    "budget": {
+      "$ref": "#/$defs/BudgetSection",
+      "description": "Money limits and currency."
+    },
+    "mve": {
+      "$ref": "#/$defs/MveSection",
+      "description": "Limits of minimal verification experiments."
+    },
+    "models": {
+      "$ref": "#/$defs/ModelsSection",
+      "description": "Project-level model routing (overrides the app defaults)."
+    },
+    "literature": {
+      "$ref": "#/$defs/LiteratureSection",
+      "description": "Literature sources and what may be sent to them."
+    },
+    "kb": {
+      "$ref": "#/$defs/KbSection",
+      "description": "Knowledge-base settings of this project (override the app's)."
+    },
+    "privacy": {
+      "$ref": "#/$defs/PrivacySection",
+      "description": "Privacy restrictions for this project."
+    },
+    "permissions": {
+      "$ref": "#/$defs/ProjectPermissionsSection",
+      "description": "What the chat agent may do without asking in this project (adds to the app's rules)."
+    },
+    "git": {
+      "$ref": "#/$defs/GitSection",
+      "description": "Automatic git snapshots."
+    },
+    "executors": {
+      "$ref": "#/$defs/ExecutorsSection",
+      "description": "Where experiments run."
+    }
+  },
+  "title": "Orange orange.toml (project manifest)",
+  "type": "object"
+}

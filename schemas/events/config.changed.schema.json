@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/config.changed.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.ConfigChangedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event config.changed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "config.changed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``config.changed`` (``orange.toml`` saved or reloaded).",
+      "properties": {
+        "changed": {
+          "description": "Dotted config keys that changed.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed",
+          "type": "array"
+        },
+        "source": {
+          "description": "``api`` = saved through Orange; ``file`` = a hand edit taken in.",
+          "enum": [
+            "api",
+            "file"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "New project name, only when ``project.name`` changed.",
+          "title": "Name"
+        }
+      },
+      "required": [
+        "changed",
+        "source"
+      ],
+      "title": "ConfigChangedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

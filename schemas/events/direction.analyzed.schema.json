@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.analyzed.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionAnalyzedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.analyzed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.analyzed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.analyzed``.",
+      "properties": {
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Sha256"
+        },
+        "kind": {
+          "enum": [
+            "coarse",
+            "detailed"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        },
+        "checklist": {
+          "items": {
+            "$ref": "#/$defs/DirectionChecklistItemData"
+          },
+          "title": "Checklist",
+          "type": "array"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
+        },
+        "questions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Checklist item → question id.",
+          "title": "Questions",
+          "type": "object"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "DirectionAnalyzedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "DirectionChecklistItemData": {
+      "additionalProperties": true,
+      "description": "One item of the direction analysis checklist.",
+      "properties": {
+        "item": {
+          "title": "Item",
+          "type": "string"
+        },
+        "present": {
+          "default": false,
+          "title": "Present",
+          "type": "boolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "DirectionChecklistItemData",
+      "type": "object"
+    }
+  }
+}

@@ -142,3 +142,7 @@ register_slice(
     reducers={KB_PACK_ADDED: _on_pack_added, KB_FILES_ADDED: _on_files_added, KB_INDEXED: _on_indexed},
     entity_rows=_rows,
 )
+
+from orange_core.kb.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

@@ -188,6 +188,12 @@ class ArchiveNewerVersion(ValidationFailed):
     code = "import.newer_version"
 
 
+class ArchiveNewerEvents(ValidationFailed):
+    """The archived event log was written by a newer Orange (envelope ``v``)."""
+
+    code = "import.newer_events"
+
+
 class ArchiveUnsafeMember(ValidationFailed):
     """A member could escape the destination or is not a plain file / folder (``details.reason``)."""
 
@@ -842,6 +848,19 @@ def import_workspace(
             for entry in os.listdir(staging):
                 if entry != ".git" and _names_repository(entry):
                     raise _unsafe(f"{root_name}/{entry}", "repository_name")
+            from orange_core.events.envelope import ENVELOPE_VERSION
+            from orange_core.events.store import probe_event_log_version
+
+            archived_event_version = probe_event_log_version(staging / ".orange" / "events")
+            if archived_event_version > ENVELOPE_VERSION:
+                raise ArchiveNewerEvents(
+                    f"the archived event log needs a newer Orange (envelope v{archived_event_version}; "
+                    f"this version supports {ENVELOPE_VERSION})",
+                    details={
+                        "event_version": archived_event_version,
+                        "supported_event_version": ENVELOPE_VERSION,
+                    },
+                )
             if git_history == "kept":
                 _sanitize_repository(staging)
             result = ImportResult(
@@ -873,6 +892,18 @@ def import_workspace(
                 result.workspace_id = str(uuid.uuid4())
                 set_project_workspace_id(staging / "orange.toml", result.workspace_id)
             ws = open_workspace(staging, register=False)
+            if ws.read_only and ws.read_only_reason == "events":
+                # the tail probe missed a newer event followed by current ones; the full replay caught it
+                newer_version = ws.read_only_event_version
+                ws.close()
+                raise ArchiveNewerEvents(
+                    f"the archived event log needs a newer Orange (envelope v{newer_version}; "
+                    f"this version supports {ENVELOPE_VERSION})",
+                    details={
+                        "event_version": newer_version,
+                        "supported_event_version": ENVELOPE_VERSION,
+                    },
+                )
             try:
                 result.name = ws.name
                 with ws.transaction():

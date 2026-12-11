@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.cite_checked.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperCiteCheckedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.cite_checked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.cite_checked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.cite_checked``.",
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "errors": {
+          "default": 0,
+          "title": "Errors",
+          "type": "integer"
+        },
+        "warnings": {
+          "default": 0,
+          "title": "Warnings",
+          "type": "integer"
+        },
+        "todos": {
+          "default": 0,
+          "title": "Todos",
+          "type": "integer"
+        },
+        "cited": {
+          "default": 0,
+          "title": "Cited",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "PaperCiteCheckedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

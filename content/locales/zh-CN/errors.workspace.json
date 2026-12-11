@@ -14,6 +14,7 @@
   "errors.import.corrupt.reason.size_mismatch": "条目大小与记录不符",
   "errors.import.unsupported_format": "此压缩包由更新版本的 Orange 生成（压缩包格式 {format}），请先升级 Orange 再导入。",
   "errors.import.newer_version": "压缩包中的工作空间由更新版本的 Orange 写入（格式 {schema_version}，当前版本支持 {supported}），请先升级 Orange 再导入。",
+  "errors.import.newer_events": "压缩包中的事件日志由更新版本的 Orange 写入（事件格式 {event_version}，当前版本支持 {supported_event_version}），请先升级 Orange 再导入。",
   "errors.import.unsafe_member": "已拒绝导入此压缩包：其中的条目 {member} 不被允许（{reason}）。",
   "errors.import.unsafe_member.reason.nul": "名称中含有 NUL 字符",
   "errors.import.unsafe_member.reason.backslash": "名称中含有反斜杠",

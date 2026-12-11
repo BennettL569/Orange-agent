@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/question.answered.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.QuestionAnsweredData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event question.answered",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "question.answered"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``question.answered``.",
+      "properties": {
+        "answer": {
+          "title": "Answer",
+          "type": "string"
+        },
+        "option_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Option Index"
+        },
+        "answered_by": {
+          "title": "Answered By",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The first asking job.",
+          "title": "Job Id"
+        },
+        "job_ids": {
+          "description": "Every job waiting for the answer.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Job Ids",
+          "type": "array"
+        },
+        "blocking": {
+          "title": "Blocking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "answer",
+        "answered_by",
+        "job_ids",
+        "blocking"
+      ],
+      "title": "QuestionAnsweredData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

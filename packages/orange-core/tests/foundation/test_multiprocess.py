@@ -21,7 +21,8 @@ CHILD = textwrap.dedent(
         with ws.transaction():
             pid = ws.allocate_display_id("P")
             ws.commit(NewEvent(type="point.created", actor=Actor.system(sys.argv[3]), subject=pid,
-                               data={"display_id": pid}))
+                               data={"display_id": pid,
+                                     "point": {"origin": "agent", "status": "candidate", "title": "T"}}))
     ws.close()
     """
 )

@@ -1208,7 +1208,9 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | vector size of the embedding model, and whether to ask the model for it (4.5) |
 
-You can also edit `orange.toml` directly; it is the authoritative project configuration. Download
+You can also edit `orange.toml` directly; it is the authoritative project configuration. Its JSON Schema
+is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
+can validate it. Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
 (`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
 has them under **Updates**: the installed version, the release channel, "Check for new versions
@@ -2283,6 +2285,12 @@ migration on a copy, checks that the research state can still be read, and only 
 files. `orange.toml` is replaced last. The event log is never rewritten: a migration may only add to it.
 If a step fails, your workspace is left as it was and the message names the backup. `--all` reports
 folders that are missing (for example, on a drive that is not connected) and goes on.
+
+A workspace written by a **newer** Orange opens read-only: not only when `orange.toml` has a newer
+`schema_version`, but also when its event log was written by a newer Orange (a newer envelope `v`). You
+can read it but not change it until you upgrade Orange; `orange doctor` says so (`doctor.events_newer`
+for the log, `doctor.schema_newer` for `orange.toml`). `orange import` refuses an archive whose log is
+newer, and `orange migrate` refuses such a workspace — upgrade Orange instead.
 
 ### 16.5 Updating Orange
 

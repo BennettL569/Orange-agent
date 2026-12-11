@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/point.purged.schema.json",
+  "$comment": "Generated from orange_core.points.event_payloads.PointPurgedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event point.purged",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "point.purged"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``point.purged`` (removes the point; older logs wrote ``{}``).",
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PointStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Status before purging (always ``archived``)."
+        }
+      },
+      "title": "PointPurgedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "PointStatus": {
+      "description": "Main status of a research point (stable English values).",
+      "enum": [
+        "draft",
+        "candidate",
+        "unverified",
+        "queued",
+        "verifying",
+        "verified",
+        "inconclusive",
+        "below_bar",
+        "rejected",
+        "selected",
+        "in_progress",
+        "completed",
+        "archived"
+      ],
+      "title": "PointStatus",
+      "type": "string"
+    }
+  }
+}

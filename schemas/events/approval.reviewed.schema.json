@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/approval.reviewed.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.ApprovalReviewedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event approval.reviewed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "approval.reviewed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``approval.reviewed`` (audit only; the chat approval reviewer's verdict).",
+      "properties": {
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "resource": {
+          "description": "The resource the tool acts on (``*`` for an unknown tool).",
+          "title": "Resource",
+          "type": "string"
+        },
+        "approve": {
+          "title": "Approve",
+          "type": "boolean"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The served model that judged.",
+          "title": "Model"
+        },
+        "conversation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversation Id"
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Call Id"
+        }
+      },
+      "required": [
+        "tool",
+        "resource",
+        "approve",
+        "reason"
+      ],
+      "title": "ApprovalReviewedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

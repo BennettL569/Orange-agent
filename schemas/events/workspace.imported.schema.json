@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/workspace.imported.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.WorkspaceImportedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event workspace.imported",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "workspace.imported"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``workspace.imported`` (written once by ``orange import``).",
+      "properties": {
+        "workspace_id": {
+          "description": "Id of the imported copy (a new one when this machine knew the archived id).",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "archive": {
+          "description": "File name of the archive imported.",
+          "title": "Archive",
+          "type": "string"
+        },
+        "orange_version": {
+          "description": "Orange version that performed the import.",
+          "title": "Orange Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "description": "Workspace format version after the import (migrated forward when older).",
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "jobs_marked": {
+          "description": "Ids of active jobs marked ``failed`` with ``jobs.needs_restart``.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Jobs Marked",
+          "type": "array"
+        },
+        "exported_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the archive was exported (from its manifest).",
+          "title": "Exported At"
+        },
+        "export_orange_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Orange version that exported the archive.",
+          "title": "Export Orange Version"
+        },
+        "from_workspace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The archived id, when the import gave the copy a new one.",
+          "title": "From Workspace Id"
+        },
+        "migrated_from": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Older format version the archive was migrated from.",
+          "title": "Migrated From"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "archive",
+        "orange_version",
+        "schema_version",
+        "jobs_marked"
+      ],
+      "title": "WorkspaceImportedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

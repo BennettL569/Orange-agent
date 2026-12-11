@@ -206,7 +206,15 @@ _HISTORY_KEYS: dict[str, tuple[str, ...]] = {
     "paper.outline_proposed": (),
     "paper.outline_confirmed": (),
     "paper.section_written": ("section", "job_id"),
-    "paper.built": ("ok", "stage", "errors", "warnings", "pages", "undefined_citations", "undefined_references"),
+    "paper.built": (
+        "ok",
+        "stage",
+        "errors",
+        "warnings",
+        "pages",
+        "undefined_citations",
+        "undefined_references",
+    ),
     "paper.linted": ("ok", "findings"),
     "paper.cite_checked": ("ok", "errors", "warnings", "todos"),
     "paper.review_started": ("round", "job_id"),
@@ -344,7 +352,16 @@ def _on_built(state: PapersState, event: Event) -> None:
         _touch(state, event, {"last_build": record})
 
 
-_ISSUE_TEXT = {"code": 80, "stage": 20, "severity": 10, "file": 300, "key": 200, "token": 200, "detail": 300, "message": 500}
+_ISSUE_TEXT = {
+    "code": 80,
+    "stage": 20,
+    "severity": 10,
+    "file": 300,
+    "key": 200,
+    "token": 200,
+    "detail": 300,
+    "message": 500,
+}
 
 
 def _issues(value: Any) -> tuple[dict[str, Any], ...]:
@@ -553,3 +570,7 @@ register_slice(
     },
     entity_rows=_rows,
 )
+
+from orange_core.papers.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

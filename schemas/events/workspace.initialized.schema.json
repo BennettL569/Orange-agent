@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/workspace.initialized.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.WorkspaceInitializedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event workspace.initialized",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "workspace.initialized"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``workspace.initialized`` (written once by ``init_workspace``).",
+      "properties": {
+        "workspace_id": {
+          "description": "Stable UUID of the workspace.",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Project name.",
+          "title": "Name",
+          "type": "string"
+        },
+        "locale": {
+          "description": "UI locale chosen at init (``en`` / ``zh-CN``).",
+          "title": "Locale",
+          "type": "string"
+        },
+        "schema_version": {
+          "description": "Workspace format version written into ``orange.toml``.",
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "orange_version": {
+          "description": "Orange version that created the workspace.",
+          "title": "Orange Version",
+          "type": "string"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Result of ``git init``: initialized / existing / unavailable / failed / skipped.",
+          "title": "Git"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "name",
+        "locale",
+        "schema_version",
+        "orange_version"
+      ],
+      "title": "WorkspaceInitializedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

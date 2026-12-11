@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/point.scored.schema.json",
+  "$comment": "Generated from orange_core.points.event_payloads.PointScoredData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event point.scored",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "point.scored"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``point.scored``.",
+      "properties": {
+        "conclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardConclusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``."
+        },
+        "scores": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DimensionScore"
+          },
+          "description": "Aggregated judge scores per dimension.",
+          "propertyNames": {
+            "$ref": "#/$defs/Dimension"
+          },
+          "title": "Scores",
+          "type": "object"
+        },
+        "rubric_version": {
+          "description": "Rubric the scores were produced under.",
+          "title": "Rubric Version",
+          "type": "string"
+        },
+        "rigor": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Rigor checklist results.",
+          "propertyNames": {
+            "$ref": "#/$defs/RigorItem"
+          },
+          "title": "Rigor",
+          "type": "object"
+        }
+      },
+      "required": [
+        "scores",
+        "rubric_version"
+      ],
+      "title": "PointScoredData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "CardConclusion": {
+      "description": "The one-line card conclusion of plan §5.3.1: verdict + reason + suggested next step.\n\n``reason_key`` / ``next_step_key`` are i18n keys (``points.reason.*`` / ``points.next_step.*``)\nformatted with ``args``; ``note`` is optional free text from an agent.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Conclusion"
+        },
+        "reason_key": {
+          "title": "Reason Key",
+          "type": "string"
+        },
+        "next_step_key": {
+          "title": "Next Step Key",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "value",
+        "reason_key",
+        "next_step_key"
+      ],
+      "title": "CardConclusion",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "One-line card conclusion (plan §5.3.1).",
+      "enum": [
+        "recommend",
+        "doable_with_gaps",
+        "not_recommended",
+        "not_assessed"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    },
+    "Dimension": {
+      "description": "Scoring dimensions (plan §5.3). N,S,F,V,C are scored before verification, E after.",
+      "enum": [
+        "N",
+        "S",
+        "F",
+        "V",
+        "C",
+        "E"
+      ],
+      "title": "Dimension",
+      "type": "string"
+    },
+    "DimensionScore": {
+      "description": "Aggregated score of one dimension (see :func:`orange_core.points.scoring.aggregate_judges`).",
+      "properties": {
+        "value": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "judges": {
+          "items": {
+            "$ref": "#/$defs/JudgeScore"
+          },
+          "title": "Judges",
+          "type": "array"
+        },
+        "disagreement": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Disagreement",
+          "type": "number"
+        },
+        "needs_human_review": {
+          "default": false,
+          "title": "Needs Human Review",
+          "type": "boolean"
+        },
+        "human_review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScoreReview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "DimensionScore",
+      "type": "object"
+    },
+    "JudgeScore": {
+      "description": "One judge's score for one dimension.",
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "family": {
+          "title": "Family",
+          "type": "string"
+        },
+        "value": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "prompt_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Ref"
+        }
+      },
+      "required": [
+        "model",
+        "family",
+        "value"
+      ],
+      "title": "JudgeScore",
+      "type": "object"
+    },
+    "RigorItem": {
+      "description": "R checklist (post-verification, pass/fail per item).",
+      "enum": [
+        "preregistered_metric",
+        "fair_baseline",
+        "no_leakage",
+        "sealed_evaluator",
+        "no_post_hoc_metric_swap"
+      ],
+      "title": "RigorItem",
+      "type": "string"
+    },
+    "ScoreReview": {
+      "description": "The user's review of a dimension the judges disagreed on (plan §5.3 \"needs human review\").\n\nRecorded by ``point.score_reviewed``; the dimension's ``value`` becomes ``value`` here (the judges'\nmean when the user confirmed it). A later ``point.scored`` for the dimension replaces the whole\nscore, review included: a new panel is a new judgement.",
+      "properties": {
+        "value": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "previous_value": {
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Previous Value",
+          "type": "number"
+        },
+        "note": {
+          "title": "Note",
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/EventEnvelopeActor"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "previous_value",
+        "note",
+        "actor",
+        "ts"
+      ],
+      "title": "ScoreReview",
+      "type": "object"
+    },
+    "EventEnvelopeActor": {
+      "description": "Who caused an event: ``user`` (via ``cli``/``web``), an ``agent`` role, or ``system``.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    }
+  }
+}

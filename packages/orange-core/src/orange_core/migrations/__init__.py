@@ -1,5 +1,8 @@
 """Workspace format migrations (plan §5.19: forward only, back up first, ``--dry-run`` on a copy).
 
+The top-level ``migrations/README.md`` documents the format versions, the rules and the step table;
+this module is the framework that runs the steps (which ship inside the package).
+
 The workspace format is versioned by ``schema_version`` in ``orange.toml``
 (:data:`orange_core.config.SUPPORTED_SCHEMA_VERSION`). One version number covers every file of the
 workspace (``orange.toml``, ``run.json``, ledgers, ``paper.toml`` …): a step from version N to N+1 may rewrite
@@ -338,10 +341,22 @@ def backup_workspace(root: str | os.PathLike[str], *, reason: str, label: str | 
 
 
 def _verify(copy: Path) -> bool:
+    from orange_core.errors import ReadOnlyWorkspace
+    from orange_core.events.envelope import ENVELOPE_VERSION
     from orange_core.workspace import open_workspace
 
     ws = open_workspace(copy, register=False)
     try:
+        if ws.read_only and ws.read_only_reason == "events":
+            # a newer event the tail probe missed (followed by current ones): the full replay caught it
+            raise ReadOnlyWorkspace(
+                "this workspace's event log was written by a newer Orange; upgrade Orange before migrating",
+                details={
+                    "event_version": ws.read_only_event_version,
+                    "supported_event_version": ENVELOPE_VERSION,
+                    "path": str(copy),
+                },
+            )
         return not ws.state.errors
     finally:
         ws.close()
@@ -360,6 +375,20 @@ def migrate_workspace(
     from orange_core.events import Actor, EventStore, NewEvent
 
     root = Path(root).expanduser().resolve()
+    from orange_core.errors import ReadOnlyWorkspace
+    from orange_core.events.envelope import ENVELOPE_VERSION
+    from orange_core.events.store import probe_event_log_version
+
+    event_version = probe_event_log_version(root / ".orange" / "events")
+    if event_version > ENVELOPE_VERSION:
+        raise ReadOnlyWorkspace(
+            "this workspace's event log was written by a newer Orange; upgrade Orange before migrating",
+            details={
+                "event_version": event_version,
+                "supported_event_version": ENVELOPE_VERSION,
+                "path": str(root),
+            },
+        )
     version, supported, status = workspace_status(root)
     goal = supported if target is None else target
     status = "current" if version == goal else ("newer" if version > goal else "older")

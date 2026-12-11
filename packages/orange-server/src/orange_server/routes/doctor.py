@@ -34,6 +34,7 @@ from fastapi import APIRouter, Query
 from orange_core import __version__ as core_version
 from orange_core.components import LOCAL_PROVIDER_ID
 from orange_core.config import SUPPORTED_SCHEMA_VERSION
+from orange_core.events.envelope import ENVELOPE_VERSION
 from orange_core.i18n import t
 from orange_core.kb import KbLayer, KnowledgeBase
 from orange_core.secrets import UnavailableBackend
@@ -237,7 +238,9 @@ def _venue_profiles_check(locale: str) -> dict[str, Any]:
     try:
         entries = registry.entries()
     except (OrangeError, OSError) as exc:
-        return _check("venue_profiles", "error", locale, code="doctor.venue_profiles_broken", error=_error_name(exc))
+        return _check(
+            "venue_profiles", "error", locale, code="doctor.venue_profiles_broken", error=_error_name(exc)
+        )
     now = utcnow()
     stale = {e.profile.id: fields for e in entries if (fields := expired_fields(e.profile, now))}
     extra: dict[str, Any] = {"stale": len(stale), "stale_profiles": stale}
@@ -403,7 +406,9 @@ def tex_checks(locale: str, report: dict[str, Any] | None = None) -> list[dict[s
         )  # fmt: skip
     elif docker.get("daemon"):
         image = str(docker.get("image"))
-        out.append(_check("tex", "warn", locale, code="doctor.tex_docker_image_missing", image=image, **facts))
+        out.append(
+            _check("tex", "warn", locale, code="doctor.tex_docker_image_missing", image=image, **facts)
+        )
     elif tectonic.get("available"):
         path = str(tectonic.get("path"))
         out.append(_check("tex", "warn", locale, code="doctor.tex_tectonic_only", path=path, **facts))
@@ -444,7 +449,9 @@ def _components_check(state: AppState, locale: str) -> dict[str, Any]:
         views = component_manager(state).list()
     except Exception as exc:
         log.warning("cannot list the optional components", exc_info=True)
-        return _check("components", "warn", locale, code="doctor.components_unreadable", error=_error_name(exc))
+        return _check(
+            "components", "warn", locale, code="doctor.components_unreadable", error=_error_name(exc)
+        )
     rows = [
         {"id": v.id, "state": v.state, "code": v.error.code if v.error is not None else None}
         for v in views
@@ -453,7 +460,9 @@ def _components_check(state: AppState, locale: str) -> dict[str, Any]:
     attention = [r for r in rows if r["state"] in ("failed", "outdated")]
     if attention:
         names = ", ".join(r["id"] for r in attention)
-        return _check("components", "warn", locale, code="doctor.components_attention", names=names, components=rows)
+        return _check(
+            "components", "warn", locale, code="doctor.components_attention", names=names, components=rows
+        )
     if not rows:
         return _check("components", "info", locale, code="doctor.components_none", components=[])
     names = ", ".join(r["id"] for r in rows)
@@ -536,6 +545,18 @@ def workspace_checks(
     versions = {"schema_version": version, "supported": SUPPORTED_SCHEMA_VERSION}
     if version < SUPPORTED_SCHEMA_VERSION:
         out.append(_check("schema", "warn", locale, code="workspace.needs_migration", **versions, **base))
+    elif ws.read_only and ws.read_only_reason == "events":
+        out.append(
+            _check(
+                "events",
+                "error",
+                locale,
+                code="doctor.events_newer",
+                event_version=ws.read_only_event_version,
+                supported_event_version=ENVELOPE_VERSION,
+                **base,
+            )
+        )
     elif ws.read_only:
         out.append(_check("schema", "error", locale, code="doctor.schema_newer", **versions, **base))
     else:

@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/kb.indexed.schema.json",
+  "$comment": "Generated from orange_core.kb.event_payloads.KbIndexedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event kb.indexed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "kb.indexed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``kb.indexed`` (only written when an index actually changed).",
+      "properties": {
+        "layer": {
+          "title": "Layer",
+          "type": "string"
+        },
+        "added": {
+          "default": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "updated": {
+          "default": 0,
+          "title": "Updated",
+          "type": "integer"
+        },
+        "removed": {
+          "default": 0,
+          "title": "Removed",
+          "type": "integer"
+        },
+        "unchanged": {
+          "default": 0,
+          "title": "Unchanged",
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "title": "Failed",
+          "type": "integer"
+        },
+        "docs": {
+          "default": 0,
+          "title": "Docs",
+          "type": "integer"
+        },
+        "chunks": {
+          "default": 0,
+          "title": "Chunks",
+          "type": "integer"
+        },
+        "rebuilt": {
+          "default": false,
+          "title": "Rebuilt",
+          "type": "boolean"
+        },
+        "rebuild_reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rebuild Reasons",
+          "type": "array"
+        },
+        "fts_backend": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fts Backend"
+        },
+        "embedder_model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedder Model Id"
+        },
+        "vectors_added": {
+          "default": 0,
+          "title": "Vectors Added",
+          "type": "integer"
+        },
+        "vectors_pending": {
+          "default": 0,
+          "title": "Vectors Pending",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "layer"
+      ],
+      "title": "KbIndexedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -135,7 +135,7 @@ class BudgetScope(StrEnum):
 class ChargeData(BaseModel):
     """``data`` of ``budget.charged``."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", use_attribute_docstrings=True)
 
     cost_usd: float | None = None
     cost_estimated: bool = False
@@ -200,6 +200,8 @@ class ChargeData(BaseModel):
 class LimitSetData(BaseModel):
     """``data`` of ``budget.limit_set``."""
 
+    model_config = ConfigDict(extra="allow", use_attribute_docstrings=True)
+
     scope: BudgetScope
     id: str = ""
     amount: float | None = Field(default=None, ge=0)
@@ -209,6 +211,8 @@ class LimitSetData(BaseModel):
 
 class RaisedData(BaseModel):
     """``data`` of ``budget.raised``."""
+
+    model_config = ConfigDict(extra="allow", use_attribute_docstrings=True)
 
     scope: BudgetScope
     id: str = ""
@@ -220,7 +224,7 @@ class RaisedData(BaseModel):
 class LiteratureUseData(BaseModel):
     """``data`` of ``budget.literature_used``."""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", use_attribute_docstrings=True)
 
     job_id: str | None = None
     point_id: str | None = None
@@ -515,3 +519,10 @@ register_slice(
     # money spent stays spent: a rollback to an earlier snapshot never gives budget back
     keep_on_rollback=True,
 )
+
+from orange_core.events.payloads import register_payload as _register_payload  # noqa: E402
+
+_register_payload(EVENT_CHARGED, ChargeData)
+_register_payload(EVENT_LIMIT_SET, LimitSetData)
+_register_payload(EVENT_RAISED, RaisedData)
+_register_payload(EVENT_LITERATURE_USED, LiteratureUseData)

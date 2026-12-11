@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/dataset.updated.schema.json",
+  "$comment": "Generated from orange_core.datasets.event_payloads.DatasetUpdatedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event dataset.updated",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "dataset.updated"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``dataset.updated``.",
+      "properties": {
+        "changed": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Editable fields → their new values.",
+          "title": "Changed",
+          "type": "object"
+        }
+      },
+      "title": "DatasetUpdatedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

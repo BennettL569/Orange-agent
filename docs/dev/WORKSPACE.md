@@ -48,9 +48,23 @@ The module docstring is the specification. In short:
 
 ## 2. Migrations (`migrations/`)
 
+The top-level [`migrations/README.md`](../../migrations/README.md) documents the format versions, the
+per-file version constants and schemas, the rules and the step table; the steps themselves ship inside
+the package (`packages/orange-core/src/orange_core/migrations/`).
+
 `schema_version` in `orange.toml` versions the whole workspace format. `SUPPORTED_SCHEMA_VERSION` is in
 `orange_core/config.py`. `open_workspace` raises `workspace.needs_migration` (409) for an older workspace
 and opens a newer one read-only.
+
+**Read-only reasons.** A workspace is read-only when either format is newer than this Orange:
+`Workspace.read_only_reason` is `schema` (a newer `orange.toml` `schema_version`) or `events` (a newer
+event envelope `v`, `ENVELOPE_VERSION` — the event log's `schema_version`). `open_workspace` probes the
+log tail (`probe_event_log_version`) before building the workspace; a newer event elsewhere is caught
+after the replay, and one appended later by another process switches the workspace on `refresh` /
+`transaction`. Writes raise `ReadOnlyWorkspace` with `schema_version`/`supported` or
+`event_version`/`supported_event_version` accordingly. `orange doctor` reports `doctor.schema_newer` /
+`doctor.events_newer`; `orange import` refuses an archive whose log is newer (`import.newer_events`) and
+`orange migrate` refuses such a workspace.
 
 `migrate_workspace(root, dry_run=…)` holds the event-log lock for the whole run and:
 

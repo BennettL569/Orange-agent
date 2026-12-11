@@ -97,6 +97,10 @@ register_slice(
     entity_rows=_entity_rows,
 )
 
+from orange_core.venues.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()
+
 
 def record_import(ws: Any, result: ImportResult, *, actor: Actor | None = None) -> Event:
     """Commit ``venue.imported`` for ``result`` in workspace ``ws`` (idempotent per file + timestamp)."""

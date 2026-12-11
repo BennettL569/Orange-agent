@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.ai_use_recorded.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperAiUseRecordedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.ai_use_recorded",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.ai_use_recorded"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.ai_use_recorded``.",
+      "properties": {
+        "entry_id": {
+          "title": "Entry Id",
+          "type": "string"
+        },
+        "target": {
+          "enum": [
+            "section",
+            "outline",
+            "code",
+            "figure"
+          ],
+          "title": "Target",
+          "type": "string"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "generated",
+            "revised"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry_id",
+        "target",
+        "ref",
+        "action",
+        "model"
+      ],
+      "title": "PaperAiUseRecordedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

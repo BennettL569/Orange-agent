@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.question_reasked.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionQuestionReaskedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.question_reasked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.question_reasked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.question_reasked``.",
+      "properties": {
+        "item": {
+          "description": "``scope`` or a checklist item.",
+          "title": "Item",
+          "type": "string"
+        },
+        "question_id": {
+          "title": "Question Id",
+          "type": "string"
+        },
+        "previous_question_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Question Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``unclear_answer`` / ``not_answerable``.",
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "item",
+        "question_id"
+      ],
+      "title": "DirectionQuestionReaskedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

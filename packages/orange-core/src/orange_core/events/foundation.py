@@ -149,3 +149,7 @@ register_slice(
 )
 
 register_slice("counters", initial=dict, reducers={"*": _bump_counter}, keep_on_rollback=True)
+
+from orange_core.events.foundation_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

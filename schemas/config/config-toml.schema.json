@@ -1,0 +1,858 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/config/config-toml.schema.json",
+  "$comment": "Generated from orange_core.config.AppConfig by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "ApiConfig": {
+      "additionalProperties": true,
+      "description": "``[apis.<id>]`` — a non-model API (OpenAlex, Crossref, Semantic Scholar, Zotero …).",
+      "properties": {
+        "kind": {
+          "description": "API kind, e.g. ``openalex``, ``crossref``, ``semantic_scholar``, ``zotero``.",
+          "title": "Kind",
+          "type": "string"
+        },
+        "key_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Secret-store id of the API key / token, if the API needs one.",
+          "title": "Key Ref"
+        },
+        "mailto": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Contact e-mail for polite pools.",
+          "title": "Mailto"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override of the default endpoint.",
+          "title": "Base Url"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled APIs are never called.",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ApiConfig",
+      "type": "object"
+    },
+    "ComponentsSection": {
+      "additionalProperties": true,
+      "description": "``[components]`` — how Orange uses the optional components (plan §5.16; ``docs/dev/COMPONENTS.md``).\n\nComponents are only downloaded by ``orange component install <id>``; these keys never trigger a\ndownload, they only say whether an installed component is used.",
+      "properties": {
+        "pdf_parser": {
+          "default": "auto",
+          "description": "Knowledge-base PDF text: ``auto`` = MinerU (tier 1) when the ``mineru`` component is installed,\nelse the built-in pypdf reader; ``pypdf`` = always the built-in reader.",
+          "enum": [
+            "auto",
+            "pypdf"
+          ],
+          "title": "Pdf Parser",
+          "type": "string"
+        },
+        "pdf_metadata": {
+          "default": "auto",
+          "description": "PDF titles and references: ``auto`` = GROBID when the ``grobid`` component is installed and Docker\nruns; ``off`` = never start GROBID.",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "title": "Pdf Metadata",
+          "type": "string"
+        },
+        "device": {
+          "default": "auto",
+          "description": "Where local models run: ``auto`` = GPU when the component finds one (CUDA, Apple MPS), else CPU.",
+          "enum": [
+            "auto",
+            "cpu"
+          ],
+          "title": "Device",
+          "type": "string"
+        },
+        "worker_idle_s": {
+          "default": 300,
+          "description": "Seconds an unused component process (local model, MinerU, GROBID container) stays loaded.",
+          "maximum": 86400,
+          "minimum": 30,
+          "title": "Worker Idle S",
+          "type": "integer"
+        }
+      },
+      "title": "ComponentsSection",
+      "type": "object"
+    },
+    "ComputeBackendConfig": {
+      "additionalProperties": true,
+      "description": "``[compute.backends.<id>]`` — a machine that runs computations: a GPU server, a lab\nworkstation, a cloud VM (plan §5.10, D7). Machine-level, like providers.\n\nOrange never stores passwords or private keys here: SSH authentication uses your SSH agent, your\n``~/.ssh/config`` or the key file named by ``identity_file`` (only its path is stored).\nPlugin kinds may add their own keys (kept as extra keys).",
+      "properties": {
+        "kind": {
+          "default": "ssh",
+          "description": "Backend kind: ``ssh`` (built in) or a kind provided by a plugin (entry point group\n``orange.compute_backends``). The built-in ``local`` backend (this computer) needs no entry.",
+          "title": "Kind",
+          "type": "string"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Host name, IP address or ``~/.ssh/config`` alias of the server (``ssh`` kind: required).",
+          "title": "Host"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Remote user name; empty = the user from ``~/.ssh/config`` or your local user name.",
+          "title": "User"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SSH port; empty = 22 or the port from ``~/.ssh/config``.",
+          "title": "Port"
+        },
+        "identity_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Path of the private key file to use (``ssh -i``). Only the path is stored, never the key.",
+          "title": "Identity File"
+        },
+        "jump_host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bastion host(s) to go through (``ssh -J``): ``[user@]host[:port]``, several separated by commas.",
+          "title": "Jump Host"
+        },
+        "remote_workdir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Directory on the server where Orange will place runs once remote execution exists.",
+          "title": "Remote Workdir"
+        },
+        "connect_timeout_s": {
+          "default": 10,
+          "description": "Seconds to wait for the connection (``ssh -o ConnectTimeout``).",
+          "maximum": 120,
+          "minimum": 1,
+          "title": "Connect Timeout S",
+          "type": "integer"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display name.",
+          "title": "Label"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Free-form notes (e.g. GPU type, who to ask for access).",
+          "title": "Notes"
+        }
+      },
+      "title": "ComputeBackendConfig",
+      "type": "object"
+    },
+    "ComputeSection": {
+      "additionalProperties": true,
+      "description": "``[compute]`` — servers that run computations (plan §5.10). Experiments are not run\nautomatically yet; results computed elsewhere are imported with ``orange run import``.",
+      "properties": {
+        "backends": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ComputeBackendConfig"
+          },
+          "description": "Backend id → server definition. Ids: lower-case letters, digits, ``-``, ``_``; not ``local``.",
+          "title": "Backends",
+          "type": "object"
+        }
+      },
+      "title": "ComputeSection",
+      "type": "object"
+    },
+    "JobsSection": {
+      "additionalProperties": true,
+      "description": "``[jobs]`` — the machine-wide capacity controller (plan §5.5, DeerFlow's capacity controller).",
+      "properties": {
+        "max_running": {
+          "default": 4,
+          "description": "Background jobs that may execute at the same time on this computer, across all projects; a job\nwaiting for your answer, paused or orphaned does not count. Further jobs wait in the queue.",
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Running",
+          "type": "integer"
+        }
+      },
+      "title": "JobsSection",
+      "type": "object"
+    },
+    "KbSection": {
+      "additionalProperties": true,
+      "description": "``[kb]`` — the knowledge base (plan §5.8, §D8). In ``orange.toml`` a key overrides the app's.",
+      "properties": {
+        "embedding_dimensions": {
+          "anyOf": [
+            {
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Vector size of the model routed to the ``embedder`` role. Unset: Orange asks the model once (one\nshort request) and remembers the answer.",
+          "title": "Embedding Dimensions"
+        },
+        "request_dimensions": {
+          "default": false,
+          "description": "Ask the embedding API for ``embedding_dimensions`` (models that can shorten their vectors, such\nas ``text-embedding-3-*`` or Qwen3-Embedding). Off: the model's own size must equal it.",
+          "title": "Request Dimensions",
+          "type": "boolean"
+        },
+        "watch": {
+          "default": true,
+          "description": "Re-index ``knowledge/`` automatically when its files change (the server checks every few\nseconds). Off: run ``orange kb refresh`` after a change (searches still refresh first).",
+          "title": "Watch",
+          "type": "boolean"
+        }
+      },
+      "title": "KbSection",
+      "type": "object"
+    },
+    "LocaleSection": {
+      "additionalProperties": true,
+      "description": "``[locale]`` — the three language settings (plan §5.13).",
+      "properties": {
+        "ui_locale": {
+          "default": "en",
+          "description": "Interface language of CLI and web: ``en`` or ``zh-CN``.",
+          "enum": [
+            "en",
+            "zh-CN"
+          ],
+          "title": "Ui Locale",
+          "type": "string"
+        },
+        "agent_language": {
+          "default": "en",
+          "description": "BCP-47 language for conversation, questions and reports written by agents (e.g. ``zh-CN``).",
+          "title": "Agent Language",
+          "type": "string"
+        },
+        "paper_language": {
+          "default": "en",
+          "description": "Default language of papers; drives template, ctex/xeCJK, citation style. Per-paper override possible.",
+          "title": "Paper Language",
+          "type": "string"
+        }
+      },
+      "title": "LocaleSection",
+      "type": "object"
+    },
+    "MirrorsSection": {
+      "additionalProperties": true,
+      "description": "``[mirrors]`` — download mirrors (plan §5.16 \"国内网络\") for the optional components (local\nembedding models, MinerU, GROBID, TeX), which build their own uv environments and download models.\n\nUnset keys fall back to what ``packaging/install.sh`` remembered (``--mirror cn`` …) and to the preset;\n:func:`orange_core.mirrors.effective_mirrors` merges them. Nothing here changes Orange's own model or\nliterature requests.",
+      "properties": {
+        "preset": {
+          "anyOf": [
+            {
+              "enum": [
+                "cn",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``cn``: start from the mainland-China mirrors (``orange_core.mirrors.PRESETS``); ``none``: no preset,\neven if the installer used one; unset: the installer's choice.",
+          "title": "Preset"
+        },
+        "pypi_index": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "PyPI \"simple\" index for the uv environments of optional components (``UV_DEFAULT_INDEX``).",
+          "title": "Pypi Index"
+        },
+        "python_downloads": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Mirror of the python-build-standalone releases (``UV_PYTHON_INSTALL_MIRROR``).",
+          "title": "Python Downloads"
+        },
+        "hf_endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hugging Face Hub endpoint for model downloads (``HF_ENDPOINT``), e.g. ``https://hf-mirror.com``.",
+          "title": "Hf Endpoint"
+        },
+        "modelscope_endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ModelScope endpoint (``MODELSCOPE_ENDPOINT``), e.g. ``https://modelscope.cn``.",
+          "title": "Modelscope Endpoint"
+        },
+        "model_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "huggingface",
+                "modelscope"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where optional components download models from (MinerU: ``MINERU_MODEL_SOURCE``).",
+          "title": "Model Source"
+        }
+      },
+      "title": "MirrorsSection",
+      "type": "object"
+    },
+    "ModelsSection": {
+      "additionalProperties": true,
+      "description": "``[models]`` — role → model routing (plan §5.7). Same shape at app and project level.",
+      "properties": {
+        "roles": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Role id → ``\"provider:model\"`` (exact snapshot id), e.g. ``{\"explorer\": \"deepseek:deepseek-v3.2\"}``.",
+          "title": "Roles",
+          "type": "object"
+        },
+        "panels": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Multi-model panels, e.g. ``{\"judge\": [\"openai:gpt-5.1\", \"anthropic:claude-sonnet-4-5\"]}``.",
+          "title": "Panels",
+          "type": "object"
+        },
+        "fallbacks": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Role id → ordered fallback models used when the primary is unavailable.",
+          "title": "Fallbacks",
+          "type": "object"
+        }
+      },
+      "title": "ModelsSection",
+      "type": "object"
+    },
+    "PermissionRule": {
+      "additionalProperties": true,
+      "description": "One allow / ask / deny rule (``[[permissions.rules]]``; ``docs/dev/PRIVACY.md`` \"Permissions\").\n\nOnly the shape is checked here; the server rejects rules naming a tool or group that does not\nexist, and a policy holding such a rule denies every tool with side effects (fail closed).",
+      "properties": {
+        "tool": {
+          "description": "A tool name (``update_point``), a tool group (``group:points``) or ``*`` (every tool).",
+          "maxLength": 70,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "resource": {
+          "default": "*",
+          "description": "``fnmatch`` pattern over what the call acts on: a point id (``P0007``, ``P00*``), ``new`` for an\nadded point, ``explore`` for an exploration; ``*`` = anything.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Resource",
+          "type": "string"
+        },
+        "action": {
+          "description": "``allow`` runs the call, ``ask`` waits for your approval, ``deny`` refuses it. When several rules\nmatch a call, deny beats ask and ask beats allow.",
+          "enum": [
+            "allow",
+            "ask",
+            "deny"
+          ],
+          "title": "Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "action"
+      ],
+      "title": "PermissionRule",
+      "type": "object"
+    },
+    "PermissionsSection": {
+      "additionalProperties": true,
+      "description": "``[permissions]`` of the app config — what the chat agent may do without asking (plan D1′).\n\nAgent roles keep their fixed tool sets whatever this says (a background role never gets a tool\nthat changes anything); these settings only narrow or widen approvals inside those limits.",
+      "properties": {
+        "project_may_relax": {
+          "default": false,
+          "description": "Allow projects to increase tool access or delegate human approvals to a model.",
+          "title": "Project May Relax",
+          "type": "boolean"
+        },
+        "mode": {
+          "default": "default",
+          "description": "``default``: the agent may change your project records (add points, queue verification) but asks\nbefore editing a point's card and before starting work that spends money; ``accept_edits``: it also\nedits cards without asking, and still asks before spending; ``read_only``: it may only read\n(AgentScope's EXPLORE mode; renamed because \"explore\" already means Orange's exploration jobs);\n``bypass``: nothing is asked (budget limits and deny rules still hold).",
+          "enum": [
+            "default",
+            "accept_edits",
+            "read_only",
+            "bypass"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "rules": {
+          "description": "Allow / ask / deny rules; they apply before the mode's defaults.",
+          "items": {
+            "$ref": "#/$defs/PermissionRule"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "approvals_reviewer": {
+          "default": "user",
+          "description": "Who answers approval requests: ``user`` (you, in the chat) or ``auto_review`` (a reviewer model\nof the ``approval_reviewer`` role decides; when it cannot, the request comes back to you).",
+          "enum": [
+            "user",
+            "auto_review"
+          ],
+          "title": "Approvals Reviewer",
+          "type": "string"
+        }
+      },
+      "title": "PermissionsSection",
+      "type": "object"
+    },
+    "ProviderConfig": {
+      "additionalProperties": true,
+      "description": "``[providers.<id>]`` — a model provider (plan §5.9). Keys live in the keyring; only ``key_ref`` is stored.",
+      "properties": {
+        "kind": {
+          "description": "Wire protocol family.",
+          "enum": [
+            "openai-compatible",
+            "anthropic-compatible",
+            "gemini",
+            "local"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "API base URL (required for most openai-compatible providers).",
+          "title": "Base Url"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "enum": [
+                "cn",
+                "intl"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Region of the endpoint (mainland China or international), used for presets and data-flow display.",
+          "title": "Region"
+        },
+        "key_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of the API key in the secret store (``orange_core.secrets``); never the key itself.",
+          "title": "Key Ref"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display name.",
+          "title": "Label"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Disabled providers are never routed to.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Built-in preset this provider was created from (``content/catalog``), if any.",
+          "title": "Preset"
+        },
+        "zero_data_retention": {
+          "default": false,
+          "description": "Set by the user: \"I have a zero-data-retention agreement / ZDR is enabled for this provider\naccount\" (vendors grant ZDR per account, e.g. on request for enterprise API keys). Orange cannot\nverify it and the built-in presets make no ZDR claims; only with this flag does ``[privacy]\nzdr_only`` accept a cloud provider (local ones always count).",
+          "title": "Zero Data Retention",
+          "type": "boolean"
+        },
+        "self_hosted": {
+          "default": false,
+          "description": "Set by the user: \"I run this model server myself\" (a vLLM / Ollama / LM Studio server in the\nlab or on a cloud machine I control). Only then does ``[privacy] local_models_only`` accept a\n``base_url`` that is not on this computer; the data-flow display shows \"your server <host>\".\nRequires a ``base_url``.",
+          "title": "Self Hosted",
+          "type": "boolean"
+        },
+        "self_hosted_host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Host the ``self_hosted`` flag was given for (written together with it by ``orange provider\nself-hosted`` / the settings page). The flag counts only while ``base_url`` still points to this\nhost: a ``base_url`` changed later (``PATCH /config``, a hand edit) is a server on the network\nagain until the user confirms it. Hand-written configs set both keys.",
+          "title": "Self Hosted Host"
+        },
+        "max_concurrent": {
+          "anyOf": [
+            {
+              "maximum": 1024,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most this many requests to this provider in flight at once (plan §5.5 machine-level\nscheduling). The limit is shared by every project, job and chat turn of the Orange server. Unset:\n8 (``orange_core.models.providers.DEFAULT_PROVIDER_MAX_CONCURRENT``). Waiting for a free slot counts\ntoward a call's time limit.",
+          "title": "Max Concurrent"
+        },
+        "requests_per_minute": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most this many requests started per rolling minute, shared like ``max_concurrent``. Unset:\nno per-minute limit.",
+          "title": "Requests Per Minute"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "ProviderConfig",
+      "type": "object"
+    },
+    "ServerSection": {
+      "additionalProperties": true,
+      "description": "``[server]``.",
+      "properties": {
+        "port": {
+          "default": 0,
+          "description": "Local HTTP port; 0 picks a free port at start-up.",
+          "maximum": 65535,
+          "minimum": 0,
+          "title": "Port",
+          "type": "integer"
+        }
+      },
+      "title": "ServerSection",
+      "type": "object"
+    },
+    "TelemetrySection": {
+      "additionalProperties": true,
+      "description": "``[telemetry]`` (plan §5.18: zero telemetry by default).",
+      "properties": {
+        "crash_reports": {
+          "default": false,
+          "description": "Keep crash reports on this computer (``~/.orange/crash-reports/``), off by default. A report\nholds only the error type, Orange's error code, the code location (module, function, line) and\nthe versions — never prompts, research points, papers, literature, file paths or error messages.\nNothing is sent anywhere: attach a report to a bug report yourself if you want\n(``orange crash-reports``, ``orange_core.privacy.crash``).",
+          "title": "Crash Reports",
+          "type": "boolean"
+        }
+      },
+      "title": "TelemetrySection",
+      "type": "object"
+    },
+    "UpdatesSection": {
+      "additionalProperties": true,
+      "description": "``[updates]`` — new Orange versions (plan §5.16 \"更新\"; ``orange self check|update``).\n\nOrange never installs an update on its own: ``orange self update`` does, after asking, with a backup\nfirst and the workspace migrations afterwards. Checking for a new version reads the release feed\n(one GET request; nothing about you or your research is sent).",
+      "properties": {
+        "channel": {
+          "default": "stable",
+          "description": "``stable``: releases only; ``beta``: pre-releases (alphas, betas, release candidates) too.",
+          "enum": [
+            "stable",
+            "beta"
+          ],
+          "title": "Channel",
+          "type": "string"
+        },
+        "auto_check": {
+          "default": false,
+          "description": "Let the local server look at the release feed about once a day. Off by default: Orange makes no\nnetwork request on its own. Without it, ``orange self check`` (or the web Settings page) checks.",
+          "title": "Auto Check",
+          "type": "boolean"
+        },
+        "remind": {
+          "default": true,
+          "description": "Remind you in the command line and the web UI when the last check found a newer version, and\nsuggest a check when none happened for 30 days.",
+          "title": "Remind",
+          "type": "boolean"
+        },
+        "feed_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the list of releases comes from: an ``https://`` URL or a local file (``file://`` URL or\nabsolute path) in the JSON shape of GitHub's release list. Unset: the GitHub releases of Orange.\n``ORANGE_UPDATE_FEED`` overrides it.",
+          "title": "Feed Url"
+        },
+        "keep_backups": {
+          "default": 3,
+          "description": "How many backups made by ``orange self update`` are kept (``~/.orange/backups/``, with the\nworkspace archives they list); older ones are removed when a new one is made. ``0`` keeps all.\nBackups made by ``orange self backup`` are never removed.",
+          "minimum": 0,
+          "title": "Keep Backups",
+          "type": "integer"
+        }
+      },
+      "title": "UpdatesSection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``~/.orange/config.toml`` — machine-wide defaults.",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "description": "Format version of this file (plan §5.19); written by Orange, do not edit.",
+      "minimum": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "locale": {
+      "$ref": "#/$defs/LocaleSection",
+      "description": "Default language settings for new workspaces and the UI outside a workspace."
+    },
+    "models": {
+      "$ref": "#/$defs/ModelsSection",
+      "description": "App-level default routing (lowest of the three routing levels)."
+    },
+    "providers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ProviderConfig"
+      },
+      "description": "Provider id → provider configuration.",
+      "title": "Providers",
+      "type": "object"
+    },
+    "apis": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ApiConfig"
+      },
+      "description": "API id → non-model API configuration.",
+      "title": "Apis",
+      "type": "object"
+    },
+    "compute": {
+      "$ref": "#/$defs/ComputeSection",
+      "description": "Compute servers (GPU servers, lab machines) that can run experiments."
+    },
+    "server": {
+      "$ref": "#/$defs/ServerSection",
+      "description": "Local API server (``orange serve``)."
+    },
+    "telemetry": {
+      "$ref": "#/$defs/TelemetrySection",
+      "description": "Opt-in diagnostics; everything is off by default."
+    },
+    "mirrors": {
+      "$ref": "#/$defs/MirrorsSection",
+      "description": "Download mirrors for optional components (PyPI, Python builds, Hugging Face, ModelScope)."
+    },
+    "kb": {
+      "$ref": "#/$defs/KbSection",
+      "description": "Knowledge-base defaults (embedding vector size, automatic re-indexing)."
+    },
+    "components": {
+      "$ref": "#/$defs/ComponentsSection",
+      "description": "Use of the installed optional components (tier-1 PDF parser, GROBID, local models)."
+    },
+    "updates": {
+      "$ref": "#/$defs/UpdatesSection",
+      "description": "Update channel, automatic checks (off by default) and reminders."
+    },
+    "permissions": {
+      "$ref": "#/$defs/PermissionsSection",
+      "description": "What the chat agent may do without asking (mode, allow / ask / deny rules, approval reviewer)."
+    },
+    "jobs": {
+      "$ref": "#/$defs/JobsSection",
+      "description": "Background jobs on this computer (how many may run at the same time)."
+    }
+  },
+  "title": "Orange ~/.orange/config.toml (app defaults)",
+  "type": "object"
+}

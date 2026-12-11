@@ -128,7 +128,7 @@ class KnowledgePack(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     schema_version: int = PACK_SCHEMA_VERSION
-    id: str
+    id: str = Field(json_schema_extra={"pattern": r"^[a-z0-9][a-z0-9._-]{0,63}$"})
     name: str
     version: str
     description: BilingualText = Field(default_factory=BilingualText)

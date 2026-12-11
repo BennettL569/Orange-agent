@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/question.created.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.QuestionCreatedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event question.created",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "question.created"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``question.created``.",
+      "properties": {
+        "display_id": {
+          "description": "Question id (``Q0003``).",
+          "title": "Display Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        },
+        "options": {
+          "description": "Plain-text options (no numbering prefixes).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "category": {
+          "description": "Question category (a ``QuestionCategory`` value; unknown reads as ``other``).",
+          "title": "Category",
+          "type": "string"
+        },
+        "blocking": {
+          "description": "Whether a job waits for the answer.",
+          "title": "Blocking",
+          "type": "boolean"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage"
+        },
+        "asked_by": {
+          "description": "Role or ``user``.",
+          "title": "Asked By",
+          "type": "string"
+        },
+        "ask_policy": {
+          "description": "``balanced`` / ``strict``.",
+          "title": "Ask Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "display_id",
+        "text",
+        "why",
+        "options",
+        "category",
+        "blocking",
+        "asked_by",
+        "ask_policy"
+      ],
+      "title": "QuestionCreatedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

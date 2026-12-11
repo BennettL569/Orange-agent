@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/venue.targets_changed.schema.json",
+  "$comment": "Generated from orange_core.venues.event_payloads.VenueTargetsChangedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event venue.targets_changed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "venue.targets_changed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``venue.targets_changed``.",
+      "properties": {
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/VenueTargetData"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "save_threshold": {
+          "anyOf": [
+            {
+              "enum": [
+                "borderline",
+                "meets"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Save Threshold"
+        },
+        "systems": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Systems",
+          "type": "array"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "title": "VenueTargetsChangedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "VenueTargetData": {
+      "additionalProperties": true,
+      "description": "One selected venue target.",
+      "properties": {
+        "id": {
+          "description": "Canonical profile id (``venue/neurips``).",
+          "title": "Id",
+          "type": "string"
+        },
+        "priority": {
+          "default": "primary",
+          "title": "Priority",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "VenueTargetData",
+      "type": "object"
+    }
+  }
+}

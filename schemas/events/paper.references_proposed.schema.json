@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.references_proposed.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperReferencesProposedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.references_proposed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.references_proposed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.references_proposed``.",
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "proposals": {
+          "items": {
+            "$ref": "#/$defs/ReferenceProposalData"
+          },
+          "title": "Proposals",
+          "type": "array"
+        }
+      },
+      "title": "PaperReferencesProposedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "ReferenceCandidateData": {
+      "additionalProperties": true,
+      "description": "One verified candidate work of a reference proposal.",
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year"
+        },
+        "venue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue"
+        },
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "arxiv": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arxiv"
+        },
+        "work": {
+          "additionalProperties": true,
+          "description": "The work record (JSON form, without the abstract).",
+          "title": "Work",
+          "type": "object"
+        },
+        "verification": {
+          "additionalProperties": true,
+          "description": "The verification record.",
+          "title": "Verification",
+          "type": "object"
+        }
+      },
+      "title": "ReferenceCandidateData",
+      "type": "object"
+    },
+    "ReferenceProposalData": {
+      "additionalProperties": true,
+      "description": "One proposed reference of ``paper.references_proposed``.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/ReferenceCandidateData"
+          },
+          "title": "Candidates",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ReferenceProposalData",
+      "type": "object"
+    }
+  }
+}
