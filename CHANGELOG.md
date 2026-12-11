@@ -1112,6 +1112,12 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **The TeX Live Docker image is pinned by digest**: `orange component install texlive` and the Docker
+  paper build now use `texlive/texlive:TL2025-historic@sha256:3d914d7a…` (the 2026-12-01 build, which the
+  Docker TeX CI passed with and which met the 7-day rule), instead of a tag that Docker Hub rebuilds now
+  and then; `ORANGE_TEX_DOCKER_IMAGE` still overrides it. An image installed earlier from the tag shows
+  as outdated: reinstall it (`orange component install texlive`) to get the pinned build.
+
 - **The web explains read-only workspaces instead of letting every click fail**: a banner at the top of
   each workspace page says why the workspace is read-only (its project file or its event log was written
   by a newer Orange) and what to do — run `orange self update`, or open the workspace with the newer

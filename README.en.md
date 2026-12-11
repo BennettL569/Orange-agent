@@ -100,7 +100,6 @@ The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
 **Known open items**:
 
-- The TeX Live Docker image is not pinned to a digest yet.
 - The OpenAlex source ids of NeurIPS and ICLR await confirmation.
 - A reproduction package is built in memory, so very large ones need enough RAM.
 - In the browser PDF preview, clicking a number does not yet jump through the PDF text layer.

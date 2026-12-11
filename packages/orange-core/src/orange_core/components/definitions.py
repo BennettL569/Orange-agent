@@ -35,6 +35,7 @@ __all__ = [
     "EXCLUDE_NEWER",
     "LOCAL_PROVIDER_ID",
     "RUNNER_PROTOCOL",
+    "TEX_DOCKER_DIGEST",
     "TEX_DOCKER_IMAGE",
     "TEX_DOCKER_IMAGE_ENV",
     "current_platform",
@@ -50,9 +51,10 @@ RUNNER_PROTOCOL = 1
 EXCLUDE_NEWER = "2026-11-20T00:00:00Z"
 #: The TeX Live image of ``orange_core.papers.engine.DEFAULT_DOCKER_IMAGE`` (components cannot import
 #: papers; a test keeps ``docker_reference`` of the ``texlive`` component equal to it) and its override
-#: variable. Not pinned by digest yet: when it is, the component gets ``digest=`` and the engine's default
-#: becomes ``<this>@<digest>`` (``docs/dev/COMPONENTS.md`` §8).
+#: variable, and the digest both pin (the engine's default is ``<image>@<digest>``,
+#: ``docs/dev/COMPONENTS.md`` §8).
 TEX_DOCKER_IMAGE = "texlive/texlive:TL2025-historic"
+TEX_DOCKER_DIGEST = "sha256:3d914d7a71f700f1f77a6f4a4b357f05254218befd0e2c3fed14e872475f63c5"
 TEX_DOCKER_IMAGE_ENV = "ORANGE_TEX_DOCKER_IMAGE"
 
 _UV_PLATFORMS = ("darwin-arm64", "linux-x86_64")
@@ -202,7 +204,7 @@ BUILTIN_COMPONENTS: tuple[ComponentSpec, ...] = (
         homepage="https://hub.docker.com/r/texlive/texlive",
         approx_download_mb=2600,
         platforms=_DOCKER_PLATFORMS,
-        docker=DockerImage(image=TEX_DOCKER_IMAGE, env_override=TEX_DOCKER_IMAGE_ENV),
+        docker=DockerImage(image=TEX_DOCKER_IMAGE, digest=TEX_DOCKER_DIGEST, env_override=TEX_DOCKER_IMAGE_ENV),
     ),
 )
 

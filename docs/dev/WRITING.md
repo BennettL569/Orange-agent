@@ -475,14 +475,14 @@ the result of the build it ran. A user's builds (no key) are each recorded, as b
 **Engines** (`engine.py`). System TeX Live first (`latexmk` and the template's engine; without
 `latexmk` the engine and BibTeX / biber are run directly, a BibTeX warning exit does not stop the
 passes), searched on `PATH` and in `/Library/TeX/texbin`, `/usr/local/texlive/<year>/bin/*`. Then the
-TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic`; used only
+TeX Live Docker image (`ORANGE_TEX_DOCKER_IMAGE`, default `texlive/texlive:TL2025-historic@sha256:3d914d7a…`; used only
 when `docker version` answers and the image is already present — the build never pulls it; `orange
 component install texlive` does, on request, `docs/dev/COMPONENTS.md`). The `TL<year>-historic` tag holds a
 finished TeX Live year but is **not frozen**: Docker Hub rebuilds it now and then (on 2026-12-01 it was
 `sha256:3d914d7a…`; the image is linux/amd64 only, so Apple-silicon Docker runs it emulated). Every build
 therefore records the digest it ran in (`engine.image_digest` in the result, `image_digest` and
 `engine_version` in `paper.built` / `last_build`), and `ORANGE_TEX_DOCKER_IMAGE=name@sha256:…` pins exact
-bytes; pinning the default by digest is an open item (COMPONENTS.md). Then Tectonic (`-X compile
+bytes; the default itself is pinned by digest (COMPONENTS.md §8). Then Tectonic (`-X compile
 --untrusted --only-cached`; BibTeX templates only). None → `papers.tex_not_found` (424, `details.tried`).
 The Docker path is exercised against the real image by the workflow `.github/workflows/tex-docker.yml`
 (it pulls the image first, then runs the `needs_docker_tex` tests: both templates build, the digest is

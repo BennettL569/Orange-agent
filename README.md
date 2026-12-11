@@ -90,7 +90,6 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 
 **已知未尽事项**：
 
-- TeX Live Docker 镜像尚未按 digest 固定。
 - NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
 - 复现包在内存中构建，超大包需要足够内存。
 - 浏览器 PDF 预览里点数字暂不能跳转到 PDF 文字层。

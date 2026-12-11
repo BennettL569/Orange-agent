@@ -47,16 +47,15 @@ reranker factories in `orange_runtime.embeddings`.
   template either. Unpinned files an earlier download left are removed before the next download. MinerU
   downloads its own models (`mineru-kit models download --tier basic`); Orange records their sizes and
   SHA-256 in `component.json` but cannot pin them in advance (see §8).
-* **Docker images:** GROBID by digest (`grobid/grobid:0.9.1-crf@sha256:…`); TeX Live by tag
-  (`texlive/texlive:TL2025-historic`), overridable with `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper
-  build does (a test keeps the two equal). The historic tag pins the TeX Live **year**, not the bytes:
+* **Docker images:** both by digest: GROBID (`grobid/grobid:0.9.1-crf@sha256:…`) and TeX Live
+  (`texlive/texlive:TL2025-historic@sha256:3d914d7a…`, pinned 2026-12-11), overridable with `ORANGE_TEX_DOCKER_IMAGE` exactly as the paper
+  build does (a test keeps the two equal). The historic tag alone pins only the TeX Live **year**:
   Docker Hub rebuilds the `TL<year>-historic` tags now and then (checked 2026-12-04: rebuilt 2026-12-01,
   digest `sha256:3d914d7a71f700f1f77a6f4a4b357f05254218befd0e2c3fed14e872475f63c5`, about monthly
-  before), so an install on another day can get other bytes. Every paper build records the digest it ran
-  in (`image_digest` of the build), `orange doctor` shows the installed image's digest, and
-  `ORANGE_TEX_DOCKER_IMAGE=texlive/texlive@sha256:…` pins exact bytes. Pinning the default by digest is
-  an open item (§8); a reference with a digest is used unchanged by the build, `doctor` and the install
-  (tested), so the pin is a change of two constants.
+  before), which is why the default carries that digest. Every paper build records the digest it ran in
+  (`image_digest` of the build), `orange doctor` shows the installed image's digest, and
+  `ORANGE_TEX_DOCKER_IMAGE=…` overrides the reference; a reference with a digest is used unchanged by the
+  build, `doctor` and the install (tested).
 * **Fingerprint:** `locks.fingerprint(spec)` hashes the definition (requirements and lock hash, model
   revisions and hashes, image and digest, runner protocol). An installed component whose record has
   another fingerprint is shown as `outdated` (it still works); reinstalling updates it.
@@ -351,16 +350,15 @@ the licence files inside the wheels.
   remaining trust is in the pinned image. `orange component install grobid` says so (its privacy note
   differs from the uv components', which run in a no-network sandbox where the OS has one; the TeX Live
   image runs with `--network none` in paper builds).
-* **TeX Live image: tag, not digest; amd64 only.** The default `texlive/texlive:TL2025-historic` is not
-  frozen (§1), so plan D10's "pinned TeX Live Docker image" is **not done yet**. Pinning it by digest was
-  left open on 2026-12-04 because the tag's current digest was younger than the 7-day rule for new
-  dependencies (`[tool.uv] exclude-newer`, CI.md §4), and the Docker build path had never run. How to pin:
+* **TeX Live image: pinned by digest; amd64 only.** Plan D10's pinned image is done: on 2026-12-11 the
+  default became `texlive/texlive:TL2025-historic@sha256:3d914d7a…` (the 2026-12-01 build, which passed
+  `tex-docker.yml` and was then 10 days old under the 7-day rule, CI.md §4). To move to a newer build:
   take the digest a passing `tex-docker.yml` run printed (step "Pull the TeX Live image Orange uses" and the
-  job summary, with the image's creation date) once it is at least 7 days old; set the `texlive`
-  component's `digest="sha256:…"` (`components/definitions.py`, as GROBID's) and
-  `orange_core.papers.engine.DEFAULT_DOCKER_IMAGE = "texlive/texlive:TL2025-historic@sha256:…"`
-  (`tests/components/test_definitions.py` keeps `docker_reference` of the component equal to it); the
-  next `tex-docker.yml` run then builds in exactly those bytes. The image
+  job summary, with the image's creation date) once it is at least 7 days old, and set it in both places,
+  `TEX_DOCKER_DIGEST` (`components/definitions.py`) and
+  `orange_core.papers.engine.DEFAULT_DOCKER_IMAGE` (`tests/components/test_definitions.py` keeps
+  `docker_reference` of the component equal to it); the next `tex-docker.yml` run builds in exactly those
+  bytes. The image
   is published for linux/amd64 only: Docker Desktop on Apple silicon runs it emulated (slower), and on
   linux/aarch64 hosts it needs binfmt emulation although the component lists the platform.
 * **Not executed in tests:** the real backends (sentence-transformers, MinerU, the GROBID image) were

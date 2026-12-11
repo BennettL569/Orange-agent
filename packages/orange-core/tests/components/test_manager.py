@@ -487,10 +487,13 @@ def test_docker_install_pulls_the_pinned_image(manager: ComponentManager, runner
 
 
 def test_texlive_install_and_check(manager: ComponentManager, runner: FakeRunner) -> None:
+    from orange_core.components.definitions import TEX_DOCKER_DIGEST
+
+    reference = f"texlive/texlive:TL2025-historic@{TEX_DOCKER_DIGEST}"  # pinned by digest
     assert manager.install("texlive", background=False).state == "installed"
-    assert runner.find("docker-pull").argv[-1] == "texlive/texlive:TL2025-historic"
+    assert runner.find("docker-pull").argv[-1] == reference
     result = manager.check("texlive")
-    assert result["ok"] is True and result["details"]["image"] == "texlive/texlive:TL2025-historic"
+    assert result["ok"] is True and result["details"]["image"] == reference
     runner.images.clear()
     assert manager.check("texlive")["ok"] is False
 

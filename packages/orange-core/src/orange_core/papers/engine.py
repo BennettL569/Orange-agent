@@ -84,12 +84,12 @@ OUTPUT_TAIL_BYTES = 64 * 1024
 #: ``TL<year>-historic`` tags hold a finished TeX Live release but are not frozen: Docker Hub rebuilds
 #: them now and then (about monthly), so the tag pins the TeX Live year, not the bytes. Orange does not
 #: pull it; every build records the digest it ran in (``BuildRecord.image_digest``).
-#: **Not pinned yet** (open item, ``docs/dev/COMPONENTS.md`` §8): once ``.github/workflows/tex-docker.yml``
-#: has passed with a digest at least 7 days old, set this to
-#: ``texlive/texlive:TL2025-historic@sha256:<digest>`` (a reference with a digest is used unchanged:
-#: ``tests/papers/test_tex_engines.py``) and the ``texlive`` component's ``digest`` to the same value
-#: (``components/definitions.py``; ``tests/components/test_definitions.py`` keeps the two equal).
-DEFAULT_DOCKER_IMAGE = "texlive/texlive:TL2025-historic"
+#: Pinned by digest (``docs/dev/COMPONENTS.md`` §8): the TL2025-historic build of 2026-12-01, which
+#: ``.github/workflows/tex-docker.yml`` passed with; a reference with a digest is used unchanged
+#: (``tests/papers/test_tex_engines.py``). The ``texlive`` component carries the same digest
+#: (``components/definitions.py``; ``tests/components/test_definitions.py`` keeps the two equal). To move
+#: to a newer build: a digest that passed ``tex-docker.yml`` and is at least 7 days old, in both places.
+DEFAULT_DOCKER_IMAGE = "texlive/texlive:TL2025-historic@sha256:3d914d7a71f700f1f77a6f4a4b357f05254218befd0e2c3fed14e872475f63c5"
 #: Where TeX Live puts its binaries when they are not on PATH (macOS MacTeX, Linux installer).
 _EXTRA_BIN_DIRS = (
     "/Library/TeX/texbin",
