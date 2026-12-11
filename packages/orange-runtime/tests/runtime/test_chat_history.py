@@ -417,3 +417,106 @@ async def test_naive_updated_at_is_utc(store: SqliteConversationStore) -> None:
     (summary,) = await list_conversations(store)
     assert summary.updated_at.tzinfo == UTC
     assert summary.updated_at.hour == 12
+
+
+# --- cheap listing: the derived title is cached on the record ---------------------------------------
+
+
+def count_history_reads(store: SqliteConversationStore) -> dict[str, int]:
+    calls = {"n": 0}
+    original = store.read_history
+
+    async def counting(head_id: str | None, *, limit: int | None = None) -> Any:
+        calls["n"] += 1
+        return await original(head_id, limit=limit)
+
+    store.read_history = counting  # type: ignore[method-assign]
+    return calls
+
+
+async def test_listing_untitled_conversations_reads_no_histories(store: SqliteConversationStore) -> None:
+    client = client_for(make_agent(note_script), store)
+    for i in range(4):
+        assert client.post("/chat", json=body(user(f"question {i}"), thread=f"t{i}")).status_code == 200
+    await rename_conversation(store, "t0", "Renamed")
+    calls = count_history_reads(store)
+    expected = {"t0": "Renamed", "t1": "question 1", "t2": "question 2", "t3": "question 3"}
+    assert {s.id: s.title for s in await list_conversations(store)} == expected
+    assert calls["n"] == 0
+    assert {s.id: s.title for s in await list_conversations(store)} == expected
+    assert calls["n"] == 0
+
+
+async def test_old_format_records_derive_once_and_are_cached(store: SqliteConversationStore) -> None:
+    import sqlite3
+
+    client = client_for(make_agent(note_script), store)
+    client.post("/chat", json=body(user("old question"), thread="old1"))
+    client.post("/chat", json=body(user("another old"), thread="old2"))
+    # a database written before the derived-title cache: the column (and its values) are gone
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("ALTER TABLE records DROP COLUMN derived_title")
+    reopened = SqliteConversationStore(store.path)
+    calls = count_history_reads(reopened)
+    expected = {"old2": "another old", "old1": "old question"}
+    assert {s.id: s.title for s in await list_conversations(reopened)} == expected
+    assert calls["n"] == 2  # one full read per old record, once
+    assert {s.id: s.title for s in await list_conversations(reopened)} == expected
+    assert calls["n"] == 2  # cached now
+
+
+async def test_cleared_title_falls_back_to_the_derived_one(store: SqliteConversationStore) -> None:
+    client = client_for(make_agent(note_script), store)
+    client.post("/chat", json=body(user("derive me"), thread="clr"))
+    await rename_conversation(store, "clr", "My title")
+    record = await store.read_record("clr")
+    assert record is not None
+    await store.write_details("clr", {"title": None}, expected_revision=record.revision)
+    calls = count_history_reads(store)
+    (summary,) = await list_conversations(store)
+    assert summary.title == "derive me"
+    assert calls["n"] == 0
+    view = await conversation_view(store, "clr")
+    assert view is not None and view.title == "derive me"
+
+
+async def test_derived_title_is_redacted_in_the_listing(store: SqliteConversationStore) -> None:
+    secret = "sk-proj-abcdefghijklmnop"
+    prompt = f"my key is {secret} please help"  # the whole secret sits inside the first 80 characters
+    client = client_for(make_agent(lambda t: text("ok")), store)
+    client.post("/chat", json=body(user(prompt), thread="clip"))
+    (summary,) = await list_conversations(store)
+    assert summary.title is not None
+    assert secret not in summary.title
+    assert "sk-proj-ab" not in summary.title  # no visible prefix of the secret
+    assert "[REDACTED]" in summary.title  # the marker orange_core.secrets.redact masks with
+    assert len(summary.title) <= 81
+
+
+async def test_rewritten_history_re_derives_the_title(store: SqliteConversationStore) -> None:
+    client = client_for(make_agent(lambda t: text("ok")), store)
+    client.post("/chat", json=body(user("original first"), thread="br"))
+    client.post("/chat", json=body(user("second turn", mid="u2"), thread="br"))
+    record = await store.read_record("br")
+    assert record is not None
+    await store.branch("br", at=2, expected_revision=record.revision)  # keep the first turn only
+    calls = count_history_reads(store)
+    (summary,) = await list_conversations(store)
+    assert summary.title == "original first"  # the kept chain still starts with it
+    assert calls["n"] == 1  # the rewrite dropped the cache: derived once more
+    (summary,) = await list_conversations(store)
+    assert summary.title == "original first"
+    assert calls["n"] == 1
+
+
+async def test_branch_to_start_titles_from_the_new_first_prompt(store: SqliteConversationStore) -> None:
+    client = client_for(make_agent(lambda t: text("ok")), store)
+    client.post("/chat", json=body(user("original first"), thread="b0"))
+    record = await store.read_record("b0")
+    assert record is not None
+    await store.branch("b0", at=0, expected_revision=record.revision)
+    client.post("/chat", json=body(user("edited first"), thread="b0"))
+    calls = count_history_reads(store)
+    (summary,) = await list_conversations(store)
+    assert summary.title == "edited first"
+    assert calls["n"] == 0

@@ -213,3 +213,20 @@ async def test_write_details_rejects_unknown_fields(tmp_path: Path) -> None:
         await store.write_details(
             "c", {"title": "x"}, expected_revision=record.revision, expected={"title": "other"}
         )
+
+
+async def test_derived_title_is_cached_on_save_not_in_title(tmp_path: Path) -> None:
+    store = SqliteConversationStore(tmp_path / "s.sqlite")
+    await run_turn(store, "c", "hello")
+    assert await store.read_derived_titles(["c", "missing"]) == {"c": "hello"}
+    record = await store.read_record("c")
+    assert record is not None and record.title is None  # the cache is not the user-set title
+    await run_turn(store, "c", "second")
+    assert await store.read_derived_titles(["c"]) == {"c": "hello"}  # the first prompt stays
+    record = await store.read_record("c")
+    assert record is not None
+    await store.write_details("c", {"title": "Mine"}, expected_revision=record.revision)
+    assert await store.read_derived_titles(["c"]) == {"c": "hello"}  # a rename leaves the cache
+    with pytest.raises(ConversationConflict):
+        await store.write_derived_title("c", "stale", expected_revision="stale")
+    assert await store.read_derived_titles([]) == {}

@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { LOCALE_STORAGE_KEY } from '../i18n/I18nProvider';
 import { createMockBackend } from '../mocks/backend';
 import { renderApp, requestsTo, wsPath } from '../test/renderApp';
 
@@ -116,6 +117,31 @@ describe('settings: skills', () => {
     const row = await rowNamed('venue-fit-review');
     await user.click(within(row).getByRole('button', { name: 'Keep my copy' }));
     await waitFor(() => expect(requestsTo(backend, 'POST', /\/skills\/venue-fit-review\/keep$/)).toHaveLength(1));
+  });
+
+  it('shows the stage badge with the localized stage name', async () => {
+    renderApp(wsPath('/settings'));
+    const verifyRow = await rowNamed('novelty-check');
+    expect(within(verifyRow).getByText('Stage: Verification')).toBeTruthy();
+    const venueRow = await rowNamed('venue-fit-review');
+    expect(within(venueRow).getByText('Stage: Venue fit')).toBeTruthy();
+  });
+
+  it('shows the stage badge in Chinese', async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN');
+    renderApp(wsPath('/settings'), { locale: 'zh-CN' });
+    const verifyRow = await rowNamed('novelty-check');
+    expect(within(verifyRow).getByText('阶段：验证')).toBeTruthy();
+    const venueRow = await rowNamed('venue-fit-review');
+    expect(within(venueRow).getByText('阶段：期刊适配')).toBeTruthy();
+  });
+
+  it('falls back to the raw stage code for an unknown stage', async () => {
+    const backend = createMockBackend();
+    backend.chatSkills.skills.push({ ...backend.chatSkills.skills[0]!, name: 'odd-stage', stage: 'mystery_stage' });
+    renderApp(wsPath('/settings'), { backend });
+    const row = await rowNamed('odd-stage');
+    expect(within(row).getByText('Stage: mystery_stage')).toBeTruthy();
   });
 
   it('reviews and confirms scripts, sending expected_sha256, then withdraws', async () => {

@@ -83,7 +83,7 @@ function OverrideBanner({ ws }: { ws: WorkspaceId }) {
 }
 
 function SkillList({ ws }: { ws: WorkspaceId }) {
-  const { t } = useT();
+  const { t, has } = useT();
   const skills = useSkills(ws);
   const overrides = useSkillOverrides(ws);
   const override = useOverrideSkill(ws);
@@ -157,7 +157,15 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
                   <Badge tone={isBuiltin ? 'neutral' : skill.layer === 'project' ? 'accent' : 'info'}>
                     {t(`web.settings.skills.layer.${skill.layer}`)}
                   </Badge>
-                  {skill.stage && <Badge>{t('web.settings.skills.stage')}: {skill.stage}</Badge>}
+                  {skill.stage && (
+                    <Badge>
+                      {t('web.settings.skills.stage', {
+                        stage: has(`web.settings.skills.stage_name.${skill.stage}`)
+                          ? t(`web.settings.skills.stage_name.${skill.stage}`)
+                          : skill.stage,
+                      })}
+                    </Badge>
+                  )}
                   <Badge tone={status === 'needs' ? 'warning' : status === 'confirmed' ? 'success' : 'neutral'}>
                     {t(`web.settings.skills.scripts_${status}`)}
                   </Badge>

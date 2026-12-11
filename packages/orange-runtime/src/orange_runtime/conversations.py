@@ -8,8 +8,14 @@ implements the five storage primitives (``read_record``, ``read_records``, ``wri
 
 Layout (one SQLite file, WAL mode)::
 
-    records(conversation_id PK, scope, revision, updated_at, title, metadata, record)   -- record: JSON
+    records(conversation_id PK, scope, revision, updated_at, title, metadata, derived_title, record)
     entries(id PK, parent_id, kind, message)                                            -- message: JSON
+
+``records.title`` is the user-set title (``write_details``); ``records.derived_title`` caches the
+title shown when none is set (:func:`derive_title` of the first user prompt), written by the save
+that stores the chain's first messages so a listing never reads the history for it. A save that
+rewrites the history (the branches change) drops the cache; the listing derives it once more.
+Older databases without the column are migrated on first connect.
 
 ``records.updated_at`` is only a sort key: the instant normalized to UTC with microseconds
 (:func:`_sort_key`), so ``read_records`` lists newest first by time even for records whose
@@ -37,6 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from orange_core.secrets import redact
 from pydantic import TypeAdapter
 from pydantic_ai.conversation_store import (
     ConversationConflict,
@@ -45,8 +52,9 @@ from pydantic_ai.conversation_store import (
     ConversationRecord,
     ConversationStore,
 )
+from pydantic_ai.messages import ModelMessage, UserPromptPart
 
-__all__ = ["CONVERSATIONS_FILE", "SqliteConversationStore"]
+__all__ = ["CONVERSATIONS_FILE", "SqliteConversationStore", "derive_title"]
 
 CONVERSATIONS_FILE = "conversations.sqlite"
 
@@ -61,6 +69,7 @@ CREATE TABLE IF NOT EXISTS records (
     updated_at TEXT NOT NULL,
     title TEXT,
     metadata TEXT,
+    derived_title TEXT,
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS records_scope_updated ON records(scope, updated_at);
@@ -91,6 +100,40 @@ def _load_record(row: sqlite3.Row) -> ConversationRecord:
 
 def _load_entry(row: sqlite3.Row) -> ConversationEntry:
     return _ENTRY.validate_json(row["message"])
+
+
+_TITLE_CLIP = 80
+
+
+def _prompt_text(history: list[ModelMessage]) -> str | None:
+    """The first user prompt's text (whitespace collapsed), or ``None`` when there is none."""
+    for message in history:
+        for part in getattr(message, "parts", []):
+            if not isinstance(part, UserPromptPart):
+                continue
+            content = part.content
+            if isinstance(content, str):
+                text = content
+            else:
+                text = " ".join(
+                    str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("text")
+                )
+            collapsed = " ".join(text.split())
+            if collapsed:
+                return collapsed
+    return None
+
+
+def derive_title(history: list[ModelMessage]) -> str | None:
+    """The title shown for a conversation without a user-set one: the first user prompt collapsed
+    to one line, redacted and clipped (the rule :mod:`orange_runtime.chat_history` lists by)."""
+    text = _prompt_text(history)
+    if text is None:
+        return None
+    text = redact(text)  # redact the whole prompt before clipping, so no secret prefix survives the cut
+    if len(text) > _TITLE_CLIP:
+        text = text[:_TITLE_CLIP] + "…"
+    return text
 
 
 class SqliteConversationStore(ConversationStore):
@@ -128,6 +171,9 @@ class SqliteConversationStore(ConversationStore):
                     try:
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.executescript(_SCHEMA)
+                        columns = {row[1] for row in conn.execute("PRAGMA table_info(records)")}
+                        if "derived_title" not in columns:  # a database written before the cache existed
+                            conn.execute("ALTER TABLE records ADD COLUMN derived_title TEXT")
                     finally:
                         conn.close()
                     self._initialized = True
@@ -200,7 +246,8 @@ class SqliteConversationStore(ConversationStore):
         def work() -> None:
             with self._sql_write() as conn:
                 stored = conn.execute(
-                    "SELECT revision, title, metadata FROM records WHERE conversation_id = ?",
+                    "SELECT revision, title, metadata, record, derived_title FROM records "
+                    "WHERE conversation_id = ?",
                     (record.conversation_id,),
                 ).fetchone()
                 if (stored["revision"] if stored is not None else None) != expected_revision:
@@ -217,16 +264,23 @@ class SqliteConversationStore(ConversationStore):
                 if stored is not None:  # a save never changes title / metadata (write_details does)
                     title = stored["title"]
                     metadata_json = stored["metadata"]
+                    rewritten = (json.loads(stored["record"]).get("branches") or []) != list(record.branches)
+                    derived_title = None if rewritten else stored["derived_title"]
                 else:
                     title = record.title
                     metadata_json = json.dumps(record.metadata) if record.metadata is not None else None
+                    derived_title = None
+                if derived_title is None and (stored is None or (entries and entries[0].parent_id is None)):
+                    # these entries start the chain, so they hold its first user prompt; a rewritten
+                    # or older history is re-derived from the full chain by the listing instead
+                    derived_title = derive_title([e.message for e in entries])
                 to_store = dataclasses.replace(record, title=None, metadata=None)
                 conn.execute(
-                    "INSERT INTO records(conversation_id, scope, revision, updated_at, title, metadata, record) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "INSERT INTO records(conversation_id, scope, revision, updated_at, title, metadata, "
+                    "derived_title, record) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(conversation_id) DO UPDATE SET scope = excluded.scope, revision = excluded.revision, "
                     "updated_at = excluded.updated_at, title = excluded.title, metadata = excluded.metadata, "
-                    "record = excluded.record",
+                    "derived_title = excluded.derived_title, record = excluded.record",
                     (
                         record.conversation_id,
                         record.scope,
@@ -234,6 +288,7 @@ class SqliteConversationStore(ConversationStore):
                         _sort_key(record.updated_at),
                         title,
                         metadata_json,
+                        derived_title,
                         _dump_record(to_store),
                     ),
                 )
@@ -272,6 +327,50 @@ class SqliteConversationStore(ConversationStore):
                 return dataclasses.replace(current, title=title, metadata=metadata)
 
         return await asyncio.to_thread(work)
+
+    async def read_derived_titles(self, conversation_ids: Sequence[str]) -> dict[str, str | None]:
+        """The cached derived titles of these conversations (``None``: none cached), in one query.
+
+        A listing reads them instead of the histories; a missing id is simply absent from the map.
+        """
+        ids = list(conversation_ids)
+
+        def work() -> dict[str, str | None]:
+            if not ids:
+                return {}
+            marks = ", ".join("?" for _ in ids)
+            with self._sql_read() as conn:
+                rows = conn.execute(
+                    f"SELECT conversation_id, derived_title FROM records WHERE conversation_id IN ({marks})",
+                    ids,
+                ).fetchall()
+            return {row["conversation_id"]: row["derived_title"] for row in rows}
+
+        return await asyncio.to_thread(work)
+
+    async def write_derived_title(
+        self, conversation_id: str, title: str | None, *, expected_revision: str
+    ) -> None:
+        """Cache the derived title of a record written before the cache existed (or after a rewrite).
+
+        A cache write only: it changes neither the revision nor ``updated_at`` (the listing order).
+        Raises :class:`ConversationConflict` when a save got there first — that save derived or
+        invalidated the title itself, so the caller can skip the write.
+        """
+
+        def work() -> None:
+            with self._sql_write() as conn:
+                row = conn.execute(
+                    "SELECT revision FROM records WHERE conversation_id = ?", (conversation_id,)
+                ).fetchone()
+                if row is None or row["revision"] != expected_revision:
+                    raise ConversationConflict(conversation_id)
+                conn.execute(
+                    "UPDATE records SET derived_title = ? WHERE conversation_id = ?",
+                    (title, conversation_id),
+                )
+
+        await asyncio.to_thread(work)
 
     async def delete_record(self, conversation_id: str, *, expected_revision: str) -> None:
         def work() -> None:

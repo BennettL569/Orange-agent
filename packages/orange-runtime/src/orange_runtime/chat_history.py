@@ -6,7 +6,10 @@ that store into what the web chat and the CLI need to reopen a past conversation
 
 * :func:`list_conversations` — newest-first summaries (id, title, updated, model requests, whether a
   question or approval is waiting). A title is the stored one, or the first user prompt collapsed to
-  one line and clipped, passed through :func:`orange_core.secrets.redact`.
+  one line and clipped, passed through :func:`orange_core.secrets.redact`. The derived title is
+  cached on the record's row (:mod:`orange_runtime.conversations`), so a listing reads no histories;
+  a record without the cache (written before it existed, or a rewritten history) is derived from the
+  full history once and cached.
 * :func:`conversation_view` — the conversation as AG-UI message dicts exactly as the web client holds
   them (``AGUIAdapter.dump_messages`` → ``model_dump(by_alias=True, exclude_none=True, mode="json")``),
   so a reload can continue the same thread (api-notes §2.3). ``system`` / ``developer`` messages are
@@ -36,10 +39,11 @@ from pydantic_ai.conversation_store import (
     ConversationRecord,
     ConversationStore,
 )
-from pydantic_ai.messages import ModelMessage, UserPromptPart
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.ui.ag_ui import AGUIAdapter
 
 from orange_runtime.agui import DEFAULT_SCOPE, redact_tool_text
+from orange_runtime.conversations import derive_title
 from orange_runtime.errors import (
     ConversationConflictError,
     ConversationNotFound,
@@ -60,7 +64,6 @@ log = logging.getLogger(__name__)
 
 #: A conversation title is 1..200 characters after stripping whitespace.
 MAX_TITLE_CHARS = 200
-_TITLE_CLIP = 80
 _WRITE_ATTEMPTS = 4  # the first try plus three retries on a revision conflict
 
 
@@ -100,37 +103,12 @@ def _has_pending(record: ConversationRecord) -> bool:
     return bool(deferred is not None and (deferred.calls or deferred.approvals))
 
 
-def _prompt_text(history: list[ModelMessage]) -> str | None:
-    """The first user prompt's text (whitespace collapsed), or ``None`` when there is none."""
-    for message in history:
-        for part in getattr(message, "parts", []):
-            if not isinstance(part, UserPromptPart):
-                continue
-            content = part.content
-            if isinstance(content, str):
-                text = content
-            else:
-                text = " ".join(
-                    str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("text")
-                )
-            collapsed = " ".join(text.split())
-            if collapsed:
-                return collapsed
-    return None
-
-
 def _derive_title(record: ConversationRecord, history: list[ModelMessage] | None) -> str | None:
     if record.title:
         return redact(record.title)
     if history is None:
         return None
-    text = _prompt_text(history)
-    if text is None:
-        return None
-    text = redact(text)  # redact the whole prompt before clipping, so no secret prefix survives the cut
-    if len(text) > _TITLE_CLIP:
-        text = text[:_TITLE_CLIP] + "…"
-    return text
+    return derive_title(history)
 
 
 async def _history(store: ConversationStore, record: ConversationRecord) -> list[ModelMessage]:
@@ -153,17 +131,41 @@ def _summary(record: ConversationRecord, title: str | None) -> ConversationSumma
     )
 
 
+async def _cache_derived_title(
+    store: ConversationStore, record: ConversationRecord, title: str | None
+) -> None:
+    """Store a freshly derived title for the next listing (a store without the cache: skip)."""
+    if title is None:
+        return
+    write_derived = getattr(store, "write_derived_title", None)
+    if not callable(write_derived):
+        return
+    try:
+        await write_derived(record.conversation_id, title, expected_revision=record.revision)
+    except ConversationConflict:
+        pass  # a turn was saved meanwhile: that save derived or invalidated the title itself
+
+
 async def list_conversations(
     store: ConversationStore, *, scope: str | None = DEFAULT_SCOPE, limit: int = 50
 ) -> list[ConversationSummary]:
     """The conversations of ``scope``, newest first (at most ``limit``)."""
     records = await store.read_records(scope=scope, limit=limit)
+    # SqliteConversationStore caches the derived title on the record's row; another store falls
+    # back to deriving from the full history (correct, just slower).
+    read_derived = getattr(store, "read_derived_titles", None)
+    derived: dict[str, str | None] = (
+        await read_derived([r.conversation_id for r in records]) if callable(read_derived) else {}
+    )
     out: list[ConversationSummary] = []
     for record in records:
         if record.title:
             title = redact(record.title)
         else:
-            title = _derive_title(record, await _history(store, record))
+            title = derived.get(record.conversation_id)
+            if title is None:
+                title = _derive_title(record, await _history(store, record))
+                await _cache_derived_title(store, record, title)
         out.append(_summary(record, title))
     return out
 
@@ -244,9 +246,12 @@ async def conversation_view(
     if deferred is not None:
         pending_ids = [call.tool_call_id for call in deferred.calls]
         interrupts = [_interrupt_dict(call, deferred) for call in deferred.approvals]
+    title = _derive_title(record, history)
+    if record.title is None:
+        await _cache_derived_title(store, record, title)  # the history is read anyway: refresh the cache
     return ConversationView(
         id=record.conversation_id,
-        title=_derive_title(record, history),
+        title=title,
         updated_at=_utc(record.updated_at),
         messages=_redacted_messages(history),
         pending_tool_call_ids=pending_ids,
