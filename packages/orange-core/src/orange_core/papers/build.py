@@ -839,14 +839,20 @@ def compile_build(prepared: Prepared, engine: TexEngine, build: Path, *, timeout
             BuildIssue(severity="error", stage="compile", code="timeout", detail=str(int(timeout_s)))
         )
     elif outcome.returncode != 0 and not report.errors:
-        tail = (outcome.stderr_tail or outcome.stdout_tail).strip().splitlines()[-5:]
+        stderr_lines = [line for line in (outcome.stderr_tail or "").strip().splitlines() if line.strip()][
+            -10:
+        ]
+        stdout_lines = [line for line in (outcome.stdout_tail or "").strip().splitlines() if line.strip()][
+            -10:
+        ]
+        tail = "\n".join([*stderr_lines, *(["---"] if stderr_lines and stdout_lines else []), *stdout_lines])
         result.errors.append(
             BuildIssue(
                 severity="error",
                 stage="compile",
                 code="engine_failed",
                 detail=str(outcome.returncode),
-                message="\n".join(tail)[:1000] or None,
+                message=tail[:2000] or None,
             )
         )
     if ok:

@@ -34,5 +34,6 @@
   "jobs.via.api": "started through the API",
   "jobs.queued": "queued: waits for a free slot (at most {limit} jobs run at the same time on this computer)",
   "jobs.queued_short": "queued",
-  "jobs.receipt.missing": "No receipt recorded"
+  "jobs.receipt.missing": "No receipt recorded",
+  "jobs.receipt.reason.no_tex": "No TeX installation was found, so no PDF was built (TeX is optional; install TeX Live and run `orange paper build`)"
 }

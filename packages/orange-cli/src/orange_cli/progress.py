@@ -315,11 +315,23 @@ def started_by_text(delegation: Mapping[str, Any]) -> str:
 
 
 def receipt_text(receipt: Mapping[str, Any]) -> Text:
-    """The receipt's verdict, with one line per unmet criterion (``jobs.criterion.<id>``)."""
+    """The receipt's verdict, with one line per unmet criterion (``jobs.criterion.<id>``)
+    and, for a passed receipt, one dim line per not_applicable criterion that has a reason."""
     if receipt.get("status") == "error":
         return Text(msg("jobs.receipt.error"), style="yellow")
     if receipt.get("passed"):
-        return Text(msg("jobs.receipt.passed"), style="green")
+        out = Text(msg("jobs.receipt.passed"), style="green")
+        for c in receipt.get("criteria") or []:
+            if not isinstance(c, Mapping):
+                continue
+            status = str(c.get("status") or "")
+            evidence = c.get("evidence") if isinstance(c.get("evidence"), Mapping) else {}
+            reason = str(evidence.get("reason") or "")
+            if status == "not_applicable" and reason:
+                reason_label = label(f"jobs.receipt.reason.{reason}", reason)
+                criterion_label = label(f"jobs.criterion.{c.get('id')}", str(c.get("id")))
+                out.append("\n• " + criterion_label + " — " + reason_label, style="dim")
+        return out
     out = Text(msg("jobs.receipt.failed"), style="red")
     for c in receipt.get("criteria") or []:
         if not isinstance(c, Mapping):

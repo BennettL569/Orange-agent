@@ -109,8 +109,42 @@ async def test_demo_flow_writes_a_grounded_paper(workspace: Workspace, tmp_path:
     if tex_installed():
         assert result.build_ok is True and result.pdf and (workspace.root / result.pdf).is_file()
         assert paper.status == "built"
-    else:  # pragma: no cover - CI without TeX
+    else:
         assert result.summary["no_tex"] is True
+        assert job.progress["no_tex"] is True
+        from orange_core.explore.acceptance import evaluate_receipt
+
+        receipt = evaluate_receipt(services, job)
+        build = next(c for c in receipt.criteria if c.id == "build_attempted")
+        assert build.status == "not_applicable", build
+        assert build.evidence.get("reason") == "no_tex"
+
+
+async def test_demo_flow_without_tex_passes_receipt(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.explore.acceptance import evaluate_receipt
+    from orange_core.papers.errors import TexEngineNotFound
+
+    monkeypatch.setattr(
+        "orange_core.papers.service.discover_engine",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            TexEngineNotFound("no engine", details={"tried": [], "engine": "auto"})
+        ),
+    )
+    services, pid = _setup(workspace, tmp_path)
+    params = _job(services, pid)
+    ctx = AutoAnswerJobContext(services, params.job_id, answer=lambda q: (q.options[0], 0))
+    result = await write_pipeline(ctx, services, params)
+    assert result.outcome == "done", result
+    assert result.summary["no_tex"] is True
+    job = services.jobs.get(params.job_id)
+    assert job.progress["no_tex"] is True
+    receipt = evaluate_receipt(services, job)
+    assert receipt.passed, receipt
+    build = next(c for c in receipt.criteria if c.id == "build_attempted")
+    assert build.status == "not_applicable", build
+    assert build.evidence.get("reason") == "no_tex"
 
 
 def test_outline_answers_are_interpreted_conservatively() -> None:
@@ -268,7 +302,9 @@ async def test_reference_requests_survive_a_pause(workspace: Workspace, tmp_path
     papers = PaperService(workspace)
     assert papers.reference_proposals(pid) == []
     services.jobs.request_control(params.job_id, Control.RUN, actor=Actor.user())
-    again = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params)
+    again = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params
+    )
     assert again.outcome == "done" and again.sections_written == []  # every section was skipped
     proposals = papers.reference_proposals(pid)
     assert proposals and proposals[0]["section"] == "related-work" and again.summary["proposals"]
@@ -299,7 +335,9 @@ async def test_a_change_request_survives_a_pause(workspace: Workspace, tmp_path:
         asked.append(q.id)
         return q.options[0], 0
 
-    again = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params)
+    again = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params
+    )
     assert again.outcome == "done" and len(asked) == 1
     calls = [c for c in runtime.calls if c.prompt_ref.startswith("outliner.outline@")]
     assert len(calls) == 2 and "merge related work into the introduction" in calls[1].instructions
@@ -324,7 +362,8 @@ async def test_a_revision_keeps_the_header_once_and_the_authors_numbers(
     folder = _paper_dir(workspace, pid)
     method = folder / "sections" / "method.tex"
     method.write_text(
-        method.read_text(encoding="utf-8") + "\nWe set $\\gamma = \\orangeraw{0.99}$ by hand.\n", encoding="utf-8"
+        method.read_text(encoding="utf-8") + "\nWe set $\\gamma = \\orangeraw{0.99}$ by hand.\n",
+        encoding="utf-8",
     )
     seen: list[str] = []
 
@@ -338,7 +377,9 @@ async def test_a_revision_keeps_the_header_once_and_the_authors_numbers(
 
     services = make_demo_services(workspace, runtime=FakeRuntime(default=echo, usd_per_1k_tokens=0.002))
     revision = _job(services, pid, sections=["method"])
-    result = await write_pipeline(AutoAnswerJobContext(services, revision.job_id, answer=confirm), services, revision)
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, revision.job_id, answer=confirm), services, revision
+    )
     assert result.outcome == "done" and result.sections_written == ["method"]
     assert seen and "\\section{" not in seen[0] and "% " not in seen[0].split("\n", 1)[0]
     text = method.read_text(encoding="utf-8")
@@ -407,7 +448,9 @@ async def test_an_outline_edit_saved_during_the_outliner_call_is_kept(
         seen_by_user.append((_paper_dir(workspace, pid) / "outline.md").read_text(encoding="utf-8"))
         return q.options[0], 0
 
-    result = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params)
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=confirm), services, params
+    )
     assert result.outcome == "done" and saved
     calls = [c for c in runtime.calls if c.prompt_ref.startswith("outliner.outline@")]
     assert len(calls) == 2  # the first proposal was not written over the edit
@@ -434,7 +477,9 @@ def _carrying(runtime: Any, secret: str) -> list[str]:
 
 
 @pytest.mark.parametrize("planted", ["outline_before", "outline_at_answer", "section_at_answer"])
-async def test_a_linked_paper_file_never_reaches_a_model(workspace: Workspace, tmp_path: Path, planted: str) -> None:
+async def test_a_linked_paper_file_never_reaches_a_model(
+    workspace: Workspace, tmp_path: Path, planted: str
+) -> None:
     """``outline.md`` or a section file linked to a file outside the workspace (a cloned repository
     keeps the link): the writing job refuses it (``papers.file_link``) — before the job asks anything
     when the link is there at the start, at the read that would hand it to a model when it is planted
@@ -461,7 +506,9 @@ async def test_a_linked_paper_file_never_reaches_a_model(workspace: Workspace, t
         return q.options[0], 0
 
     params = _job(services, pid)
-    result = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=answer), services, params)
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=answer), services, params
+    )
     assert result.outcome == "failed" and result.reason == "papers.file_link"
     assert _carrying(runtime, "SECRET-TOKEN") == []
     if planted == "outline_before":
@@ -471,7 +518,9 @@ async def test_a_linked_paper_file_never_reaches_a_model(workspace: Workspace, t
 
 
 @pytest.mark.uses_tex
-async def test_an_outline_emptied_after_confirming_is_proposed_again(workspace: Workspace, tmp_path: Path) -> None:
+async def test_an_outline_emptied_after_confirming_is_proposed_again(
+    workspace: Workspace, tmp_path: Path
+) -> None:
     """The user answers "confirm" but ``outline.md`` is empty by the time the job applies it (emptied in
     an editor after the answer): the job does not fail — the answer counts as a change request without
     a note, the outliner proposes a fresh outline and asks again."""
@@ -486,7 +535,9 @@ async def test_an_outline_emptied_after_confirming_is_proposed_again(workspace: 
         return q.options[0], 0
 
     params = _job(services, pid)
-    result = await write_pipeline(AutoAnswerJobContext(services, params.job_id, answer=answer), services, params)
+    result = await write_pipeline(
+        AutoAnswerJobContext(services, params.job_id, answer=answer), services, params
+    )
     assert result.outcome == "done", result
     assert answers == [0, 1] and result.summary["outline_rounds"] == 2
     assert (folder / "outline.md").read_text(encoding="utf-8").strip()  # the second proposal, confirmed

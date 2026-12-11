@@ -34,7 +34,8 @@ Every run:
   group (``docker kill`` for a container); stdout / stderr go to files in the build folder and only
   their last :data:`OUTPUT_TAIL_BYTES` are read back;
 * Docker: ``--network none --read-only --cap-drop ALL --security-opt no-new-privileges``, a pids and
-  memory limit, the host user's uid / gid, only the build folder mounted.
+  memory limit, the host user's uid / gid, only the build folder mounted; ``/tmp`` is a tmpfs with
+  ``exec`` (needed by biber's PAR::Packer unpacking), ``nosuid``, ``nodev``; ``TMPDIR=/tmp``.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ __all__ = [
     "build_argv",
     "discover_engine",
     "docker_image",
+    "docker_run_argv",
     "engine_report",
     "run_build",
     "tex_env",
@@ -460,6 +462,37 @@ def _convert_argv(engine: TexEngine, stem: str) -> list[str]:
     return [engine.programs.get("xdvipdfmx", "xdvipdfmx"), "-q", "-E", "-o", f"{stem}.pdf"]
 
 
+def docker_run_argv(
+    engine: TexEngine,
+    workdir: Path,
+    *,
+    container: str | None = None,
+    source_date_epoch: int | None = None,
+) -> list[str]:
+    """The ``docker run …`` prefix for the Docker TeX Live build sandbox — up to and including the
+    image name (the same prefix the tool probe test runs to check the sandbox)."""
+    assert engine.docker and engine.image
+    uid = getattr(os, "getuid", lambda: 1000)()
+    gid = getattr(os, "getgid", lambda: 1000)()
+    envs: list[str] = []
+    for key, value in (
+        ("HOME", "/tmp"),
+        ("TMPDIR", "/tmp"),  # biber/PAR unpacks shared libraries into /tmp; Docker tmpfs is noexec by default
+        ("openin_any", "p"),
+        ("openout_any", "p"),
+        ("shell_escape", "f"),
+        ("max_print_line", "1000"),
+        *_source_date_env(source_date_epoch).items(),
+    ):
+        envs += ["-e", f"{key}={value}"]
+    return [
+        engine.docker, "run", "--rm", "--name", container or "orange-tex-build", "--network", "none",
+        "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g",
+        "--user", f"{uid}:{gid}", *envs, "-v", f"{workdir}:/work", "-w", "/work", engine.image,
+    ]  # fmt: skip
+
+
 def build_argv(
     engine: TexEngine,
     *,
@@ -491,27 +524,10 @@ def build_argv(
         ]
     bib_flag = "-bibtex" if bib_backend else "-bibtex-"
     if engine.kind == "docker":
-        assert engine.docker and engine.image and workdir is not None
-        uid = getattr(os, "getuid", lambda: 1000)()
-        gid = getattr(os, "getgid", lambda: 1000)()
-        envs: list[str] = []
-        for key, value in (
-            ("HOME", "/tmp"),
-            ("openin_any", "p"),
-            ("openout_any", "p"),
-            ("shell_escape", "f"),
-            ("max_print_line", "1000"),
-            *_source_date_env(source_date_epoch).items(),
-        ):
-            envs += ["-e", f"{key}={value}"]
+        assert workdir is not None
+        prefix = docker_run_argv(engine, workdir, container=container, source_date_epoch=source_date_epoch)
         return [
-            [
-                engine.docker, "run", "--rm", "--name", container or "orange-tex-build", "--network", "none",
-                "--read-only", "--tmpfs", "/tmp:rw,size=256m", "--cap-drop", "ALL",
-                "--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "2g",
-                "--user", f"{uid}:{gid}", *envs, "-v", f"{workdir}:/work", "-w", "/work", engine.image,
-                "latexmk", "-norc", _LATEXMK_MODE[program], *_TEX_FLAGS, "-recorder", bib_flag, main,
-            ]
+            [*prefix, "latexmk", "-norc", _LATEXMK_MODE[program], *_TEX_FLAGS, "-recorder", bib_flag, main]
         ]  # fmt: skip
     stem = main.removesuffix(".tex")
     xdv = program == "xelatex"  # Orange converts the XDV file itself (after the caller's check)

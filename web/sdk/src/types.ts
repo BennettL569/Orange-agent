@@ -942,6 +942,8 @@ export interface JobProgress {
   /** Review job: the paper's latest finished round and its open blockers. */
   review_round?: number | null;
   open_blockers?: number;
+  /** Writing job: no TeX engine was found; no PDF was built. */
+  no_tex?: boolean;
 }
 
 export type ExploreDepth = 'quick' | 'standard' | 'deep';

@@ -201,7 +201,10 @@ def check_outline_answer(papers: PaperService, question: Any, answer: str, optio
     not used up. Any other question, a change request, or a paper whose outline is already confirmed
     passes."""
     stage = str(getattr(question, "stage", None) or "")
-    if not stage.startswith(OUTLINE_STAGE_PREFIX) or outline_answer_action(answer, option_index)[0] != "confirm":
+    if (
+        not stage.startswith(OUTLINE_STAGE_PREFIX)
+        or outline_answer_action(answer, option_index)[0] != "confirm"
+    ):
         return
     try:
         paper = papers.get(stage.removeprefix(OUTLINE_STAGE_PREFIX))
@@ -439,7 +442,9 @@ def _write_outline_files(folder: Any, outline: Outline, markdown: str) -> None:
         "source_sha256": _sha(markdown),
         "outline": outline.model_dump(mode="json"),
     }
-    paper_files.write_text(folder, folder / OUTLINE_JSON, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    paper_files.write_text(
+        folder, folder / OUTLINE_JSON, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    )
     claims = claims_grounding_json(outline)
     if claims is not None:
         paper_files.write_text(folder, folder / CLAIMS_FILE, claims)
@@ -1164,7 +1169,7 @@ class _WriteRun:
         if not self.has_job:
             return
         acc = self.acc
-        data = {
+        data: dict[str, Any] = {
             "round": acc.fix_round,
             "max_rounds": MAX_FIX_ROUNDS,
             "phase": phase,
@@ -1174,6 +1179,9 @@ class _WriteRun:
             "sections_done": acc.done_count,
             "verdict": verdict,
         }
+        last_build = acc.builds[-1] if acc.builds else {}
+        if last_build.get("no_tex"):
+            data["no_tex"] = True
         await self.step(
             f"{name}:progress:{phase}",
             _write_progress,
@@ -1356,7 +1364,9 @@ async def _outline_phase(run: _WriteRun, evidence: dict[str, Any], mat: dict[str
     if qid is None and state["proposed"] and state.get("answered"):
         # answered after the last proposal, but the job stopped before it applied the answer (paused
         # at the next checkpoint, or the revisions of the last attempt were used up): apply it now
-        applied = await run.step("outline:pending", _w_apply_outline_answer, s, st, evidence, state["answered"])
+        applied = await run.step(
+            "outline:pending", _w_apply_outline_answer, s, st, evidence, state["answered"]
+        )
         acc.question_ids.append(state["answered"]["question_id"])
         if applied["confirmed"]:
             outline = applied["outline"]
@@ -1485,7 +1495,14 @@ async def _sections_phase(
                                      "author_defs": current.get("author_defs") or {},
                                      "sha256": current.get("sha256")}  # fmt: skip
         check = await run.step(
-            f"{tag}:check", _w_check, s, st, name, body, current["author_raw"], current.get("author_defs") or {}
+            f"{tag}:check",
+            _w_check,
+            s,
+            st,
+            name,
+            body,
+            current["author_raw"],
+            current.get("author_defs") or {},
         )
         if check["issues"]:
             await run.progress(f"{tag}:repair", "drafting",
@@ -1509,7 +1526,9 @@ async def _sections_phase(
             if not rep.get("error") and rep.get("output"):
                 body = rep["output"]["body"]
                 # the draft's model stays on record: the repair keeps most of its text
-                meta.update(repaired=True, repair={"model": rep.get("model"), "prompt_ref": rep.get("prompt_ref")})
+                meta.update(
+                    repaired=True, repair={"model": rep.get("model"), "prompt_ref": rep.get("prompt_ref")}
+                )
                 draft["needed_references"] = [
                     *draft.get("needed_references", []),
                     *rep["output"].get("needed_references", []),
@@ -1629,7 +1648,15 @@ async def _build_phase(run: _WriteRun, evidence: dict[str, Any], tag: str = "") 
             )
             return
         applied = await run.step(
-            f"{tag}b{rnd}:apply", _w_apply_fix, s, st, res, files, current, run.job_id, run.idem(f"{tag}b{rnd}", "fix")
+            f"{tag}b{rnd}:apply",
+            _w_apply_fix,
+            s,
+            st,
+            res,
+            files,
+            current,
+            run.job_id,
+            run.idem(f"{tag}b{rnd}", "fix"),
         )
         acc.fixes.append({"round": rnd + 1, **applied})
         if not applied["changed"]:

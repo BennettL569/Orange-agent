@@ -179,9 +179,13 @@ after one repo-wide `ruff format` commit.
   --frozen pytest -m needs_docker_tex -q -rs` (`packages/orange-core/tests/papers/test_tex_docker.py`: the
   English template with pdfLaTeX + BibTeX and the Chinese one with XeLaTeX + biber build, the image digest
   is reported and recorded, two builds give the same PDF). With that variable a skipped `needs_docker_tex`
-  test fails (`orange_core.testing_tex`). Triggers: weekly (Monday 03:41 UTC), manual dispatch, and pushes /
+  test fails (`orange_core.testing_tex`). A tool probe test runs every tool the builds use in the
+  sandbox (`test_every_tool_runs_in_the_build_sandbox`); on failure the last lines of stdout and stderr
+  pinpoint the tool that broke. Triggers: weekly (Monday 03:41 UTC), manual dispatch, and pushes /
   pull requests that change the build (`papers/{engine,build,_texpass,recorder,sanitize}.py`,
-  `components/definitions.py`, `testing_tex.py`, `content/templates/**`, the test, the workflow). The image is
+  `components/definitions.py`, `testing_tex.py`, `content/templates/**`, the tests, the workflow).
+  The pytest run uses ``--basetemp`` so that build outputs are predictable; on failure an
+  ``upload-artifact`` step uploads ``**/build/**`` from that directory (retention 7 days). The image is
   about 2.6 GB and linux/amd64 only. **There is no Docker daemon on the development machine**: the
   workflow's first GitHub run is the first time these builds run against the real image (added
   2026-12-04).
@@ -686,8 +690,13 @@ Run the check with the other checks when a component changes.
   paper builds (no template uses it; one engine-level test). Both bibliography paths of the Chinese
   template are compiled by the `tex` job (since 2026-12-04): biblatex-gb7714-2015 with biber, and the
   `gbt7714` BibTeX fallback through a test that makes biber count as broken; biber also runs in the
-  Docker image (`tex-docker.yml`). The first CI runs of the biber leg and of `tex-docker.yml` are still to
-  be watched.
+  Docker image (`tex-docker.yml`). The first CI run of `tex-docker.yml` failed — the Chinese
+  (XeLaTeX + biber) build hit ``engine_failed`` after about 40 s with no error from TeX; biber, a
+  PAR::Packer self-extracting binary, unpacked its shared libraries into ``/tmp``, which the Docker
+  ``--tmpfs`` mounts noexec by default. Changed: ``--tmpfs /tmp:rw,exec,nosuid,nodev,size=256m``,
+  ``TMPDIR=/tmp``, better ``engine_failed`` diagnostics (stderr and stdout tails), a tool probe test
+  and a build-output artifact in the workflow. The biber leg of the CI `tex` job is still to be
+  watched.
 * The `tex` job's .deb cache (§2) cannot help a run that finds no entry: the first run after it was
   added, or the first after 7 days without any CI run (GitHub evicts the entry). That run downloads
   from the mirror as before, and on a day like 2026-12-04 03:14 (about 65 kB/s) it still runs into the

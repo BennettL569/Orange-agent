@@ -13,10 +13,8 @@ from typing import Any
 
 import pytest
 from dbos import DBOS
-from orange_core.testing_tex import tex_installed
 
 pytest.importorskip("orange_core.papers.writing")
-
 
 
 def _events(root: Path) -> list[dict[str, Any]]:
@@ -90,13 +88,19 @@ async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Pat
     r = await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")
     assert r.status_code == 200 and pid in r.text
     done = await demo_server.wait_job(ws, jid, lambda j: j.get("receipt") is not None)
-    assert done["receipt"]["passed"] is True, done["receipt"]
-    assert {c["id"] for c in done["receipt"]["criteria"]} == {
+    receipt = done["receipt"]
+    print("RECEIPT:", json.dumps(receipt, indent=2))
+    assert receipt["passed"] is True, receipt
+    assert {c["id"] for c in receipt["criteria"]} == {
         "outline_confirmed",
         "sections_written",
         "build_attempted",
         "within_budget",
     }
+    by_id = {c["id"]: c for c in receipt["criteria"]}
+    assert by_id["outline_confirmed"]["status"] == "passed"
+    assert by_id["sections_written"]["status"] == "passed"
+    assert by_id["within_budget"]["status"] in ("passed", "not_applicable")
 
     paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
     assert set(paper["sections_written"]) == set(paper["toml"]["sections"])
@@ -104,10 +108,14 @@ async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Pat
     lint = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/lint-numbers")).json()
     cite = (await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/cite-check")).json()
     assert lint["ok"] and cite["ok"] and cite["bib_keys"]
-    if tex_installed():
+    if paper.get("last_build"):
+        assert by_id["build_attempted"]["status"] == "passed", by_id["build_attempted"]
         assert paper["status"] == "built" and paper["last_build"]["ok"] is True
         r = await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/pdf")
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    else:
+        assert by_id["build_attempted"]["status"] == "not_applicable", by_id["build_attempted"]
+        assert by_id["build_attempted"]["evidence"]["reason"] == "no_tex", by_id["build_attempted"]
 
     refs = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/references")).json()["items"]
     assert refs and refs[0]["status"] == "pending"
@@ -121,6 +129,68 @@ async def test_write_job_end_to_end_in_demo_mode(demo_server: Any, tmp_path: Pat
     events = _events(Path(demo_server.ows(ws).workspace.root))
     idems = Counter(e["idem"] for e in events if e.get("idem"))
     assert not [k for k, n in idems.items() if n > 1]
+
+
+async def test_write_job_passes_receipt_without_tex_engine(
+    demo_server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orange_core.papers.errors import TexEngineNotFound
+
+    monkeypatch.setattr(
+        "orange_core.papers.service.discover_engine",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            TexEngineNotFound("no TeX engine for testing", details={"tried": [], "engine": "auto"})
+        ),
+    )
+    # also patch engine_report so doctor does not discover TeX while the job runs
+    monkeypatch.setattr(
+        "orange_core.papers.engine.engine_report",
+        lambda *a, **kw: {
+            "engines": [
+                {"kind": "texlive", "available": False},
+                {"kind": "docker", "available": False},
+                {"kind": "tectonic", "available": False},
+            ],
+            "auto": {"pdflatex": None, "xelatex": None},
+            "usable": [],
+            "image": None,
+            "warnings": [],
+        },
+    )
+    ws = await demo_server.new_workspace()
+    pid = await _paper(demo_server, ws, tmp_path)
+    r = await demo_server.client.post(f"/api/workspaces/{ws}/papers/{pid}/write", json={})
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["kind"] == "write" and job["params"]["paper_id"] == pid
+    jid = job["id"]
+    await demo_server.wait_question(ws, limit_s=30)
+    await demo_server.wait_state(ws, jid, "waiting_input", limit_s=30)
+    r = await demo_server.client.post(
+        f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "confirm"}
+    )
+    assert r.status_code == 200 and r.json()["confirmed"] is True
+    final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
+    assert final["state"] == "completed", final
+    assert final["progress"]["phase"] == "done"
+    assert final["progress"].get("no_tex") is True
+    done = await demo_server.wait_job(ws, jid, lambda j: j.get("receipt") is not None)
+    receipt = done["receipt"]
+    print("RECEIPT (no-tex):", json.dumps(receipt, indent=2))
+    assert receipt["passed"] is True, receipt
+    by_id = {c["id"]: c for c in receipt["criteria"]}
+    assert by_id["outline_confirmed"]["status"] == "passed"
+    assert by_id["sections_written"]["status"] == "passed"
+    assert by_id["within_budget"]["status"] in ("passed", "not_applicable")
+    assert by_id["build_attempted"]["status"] == "not_applicable", by_id["build_attempted"]
+    assert by_id["build_attempted"]["evidence"]["reason"] == "no_tex"
+    assert by_id["build_attempted"]["evidence"]["build"] is None
+    paper = (await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}")).json()
+    assert paper.get("last_build") is None
+    r = await demo_server.client.get(f"/api/workspaces/{ws}/papers/{pid}/pdf")
+    assert r.status_code != 200
+    report = (await demo_server.client.get(f"/api/workspaces/{ws}/jobs/{jid}/report")).text
+    assert "papers.writing.report.no_tex" in report or "TeX" in report
 
 
 async def test_write_refusals_before_a_job_exists(demo_server: Any, tmp_path: Path) -> None:
@@ -232,7 +302,9 @@ def _job_sequence(events: list[dict[str, Any]], jid: str) -> list[tuple[str, str
 
 
 @pytest.mark.uses_tex
-async def test_a_confirmation_with_a_change_note_is_a_change_request(demo_server: Any, tmp_path: Path) -> None:
+async def test_a_confirmation_with_a_change_note_is_a_change_request(
+    demo_server: Any, tmp_path: Path
+) -> None:
     """``POST …/outline {action: confirm, note}`` reads the answer as the inbox does: a note that is not a
     plain confirmation word asks for changes, so the outline is not confirmed and the job revises it
     (nothing is drafted from the unrevised outline)."""
@@ -267,7 +339,9 @@ async def test_a_confirmation_with_a_change_note_is_a_change_request(demo_server
     r = await demo_server.client.post(
         f"/api/workspaces/{ws}/papers/{pid}/outline", json={"action": "confirm", "note": "OK"}
     )
-    assert r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q2["id"]
+    assert (
+        r.status_code == 200 and r.json()["confirmed"] is True and r.json()["answered_question"] == q2["id"]
+    )
     final = await demo_server.wait_state(ws, jid, "completed", "failed", "paused", "cancelled", limit_s=90)
     assert final["state"] == "completed", final
     # with no question open, a confirmation with a change note has no job to revise it: refused
@@ -351,7 +425,8 @@ async def test_confirming_an_empty_outline_keeps_the_question_open(demo_server: 
     folder = Path(demo_server.ows(ws).workspace.root) / demo_server.ows(ws).papers.get(pid).dir
     (folder / "outline.md").write_text("\n\n", encoding="utf-8")  # cleared in an editor
     r = await demo_server.client.post(
-        f"/api/workspaces/{ws}/questions/{q['id']}/answer", json={"answer": q["options"][0], "option_index": 0}
+        f"/api/workspaces/{ws}/questions/{q['id']}/answer",
+        json={"answer": q["options"][0], "option_index": 0},
     )
     assert r.status_code == 409 and r.json()["error"]["details"]["reason"] == "no_outline", r.text
     assert [x["id"] for x in await demo_server.open_questions(ws)] == [q["id"]]  # not used up

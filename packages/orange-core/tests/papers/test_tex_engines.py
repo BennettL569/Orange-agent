@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 from orange_core.papers import TexEngineNotFound
-from orange_core.papers.engine import DEFAULT_DOCKER_IMAGE, build_argv, discover_engine, engine_report
+from orange_core.papers.engine import (
+    DEFAULT_DOCKER_IMAGE,
+    build_argv,
+    discover_engine,
+    docker_run_argv,
+    engine_report,
+)
 
 
 def _bin(folder: Path, *names: str, script: str = "#!/bin/sh\necho 'fake 1.0'\nexit 0\n") -> Path:
@@ -157,3 +163,29 @@ def test_report_without_any_engine(no_extra_dirs: None) -> None:
     report = engine_report(lambda name: None)
     assert [e["available"] for e in report["engines"]] == [False, False, False]  # type: ignore[attr-defined]
     assert report["auto"] == {"pdflatex": None, "xelatex": None} and report["usable"] == []
+
+
+def test_docker_run_argv_has_all_the_expected_sandbox_flags(tmp_path: Path) -> None:
+    from orange_core.papers.engine import TexEngine
+
+    engine = TexEngine(kind="docker", docker="/usr/bin/docker", image="texlive/texlive:TL2025-historic",
+                       image_digest="texlive/texlive@sha256:abc")  # fmt: skip
+    workdir = tmp_path / "build"
+    workdir.mkdir()
+    argv = docker_run_argv(engine, workdir, container="test-ctr")
+    assert argv[0] == "/usr/bin/docker" and argv[1] == "run"
+    assert "--network" in argv and "none" in argv[argv.index("--network") + 1]
+    assert "--read-only" in argv
+    idx = argv.index("--tmpfs")
+    assert argv[idx + 1] == "/tmp:rw,exec,nosuid,nodev,size=256m"
+    assert "--cap-drop" in argv and "ALL" in argv[argv.index("--cap-drop") + 1]
+    assert "--security-opt" in argv and "no-new-privileges" in argv[argv.index("--security-opt") + 1]
+    assert "--pids-limit" in argv and "512" in argv[argv.index("--pids-limit") + 1]
+    assert "--memory" in argv and "2g" in argv[argv.index("--memory") + 1]
+    assert "--user" in argv
+    assert "-v" in argv and f"{workdir}:/work" in argv[argv.index("-v") + 1]
+    assert "-w" in argv and "/work" in argv[argv.index("-w") + 1]
+    assert "-e" in argv and "TMPDIR=/tmp" in argv
+    envs = list(argv)
+    write_mounts = [i for i, a in enumerate(envs) if a == "-v"]
+    assert len(write_mounts) == 1, "only the build dir is mounted"

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from orange_core.config import VenueTarget
-from orange_core.events import Actor
+from orange_core.events import Actor, NewEvent
 from orange_core.explore import acceptance
 from orange_core.explore.acceptance import CRITERIA, contract_for, evaluate_receipt, requested_points
 from orange_core.explore.contracts import VerifyParams
@@ -16,6 +16,8 @@ from orange_core.explore.jobs import delegation_entry
 from orange_core.explore.pipelines import verify_pipeline
 from orange_core.explore.testing import AutoAnswerJobContext, make_demo_services
 from orange_core.jobs import JobKind, JobState
+from orange_core.papers import events as pevents
+from orange_core.papers.service import PaperService
 from orange_core.workspace import Workspace
 
 
@@ -174,3 +176,106 @@ def test_failed_job_cannot_pass_even_when_no_criterion_failed(workspace: Workspa
     receipt = evaluate_receipt(s, s.jobs.get(job.id))
     assert {c.status for c in receipt.criteria} <= {"passed", "not_applicable"}
     assert receipt.state == "failed" and not receipt.passed
+
+
+def _build_criterion(receipt: Any) -> Any:
+    return next(c for c in receipt.criteria if c.id == "build_attempted")
+
+
+def _paper_job(ws: Workspace) -> tuple[Any, str, Any]:
+    s = _services(ws)
+    pid = PaperService(ws).create(title="Test", keywords=["test"], authors=["Tester"], actor=Actor.user()).id
+    job = s.jobs.create("write", {"paper_id": pid}, actor=Actor.user())
+    s.jobs.set_state(job.id, JobState.RUNNING, actor=Actor.user())
+    s.jobs.set_state(job.id, JobState.COMPLETED, actor=Actor.user())
+    return s, pid, job
+
+
+def test_build_attempted_passed_when_this_job_recorded_a_build(workspace: Workspace) -> None:
+    s, pid, job = _paper_job(workspace)
+    s.workspace.commit(
+        NewEvent(
+            type=pevents.PAPER_BUILT,
+            actor=Actor.system("writing"),
+            subject=pid,
+            data={"ok": True, "stage": "built"},
+            idem=f"{job.id}:a0:b0:build",
+        )
+    )
+    c = _build_criterion(evaluate_receipt(s, s.jobs.get(job.id)))
+    assert c.status == "passed"
+    assert c.evidence["ok"] is True and c.evidence["stage"] == "built"
+
+
+def test_build_attempted_passed_when_this_job_recorded_a_failed_build(workspace: Workspace) -> None:
+    s, pid, job = _paper_job(workspace)
+    s.workspace.commit(
+        NewEvent(
+            type=pevents.PAPER_BUILT,
+            actor=Actor.system("writing"),
+            subject=pid,
+            data={"ok": False, "stage": "broken"},
+            idem=f"{job.id}:a0:b0:build",
+        )
+    )
+    receipt = evaluate_receipt(s, s.jobs.get(job.id))
+    c = _build_criterion(receipt)
+    assert c.status == "passed"
+    assert c.evidence["ok"] is False
+
+
+def test_build_attempted_failed_when_build_is_from_before_the_job(workspace: Workspace) -> None:
+    s, pid, job = _paper_job(workspace)
+    s.workspace.commit(
+        NewEvent(
+            type=pevents.PAPER_BUILT,
+            actor=Actor.system("writing"),
+            subject=pid,
+            data={"ok": True, "stage": "built"},
+        )
+    )
+    receipt = evaluate_receipt(s, s.jobs.get(job.id))
+    c = _build_criterion(receipt)
+    assert c.status == "failed", c
+    assert c.evidence["build"] is None
+
+
+def test_build_attempted_not_applicable_when_older_build_but_no_tex(workspace: Workspace) -> None:
+    s, pid, job = _paper_job(workspace)
+    # an older build (no idem, or idem not from this job) — does not count for this job
+    s.workspace.commit(
+        NewEvent(
+            type=pevents.PAPER_BUILT,
+            actor=Actor.system("writing"),
+            subject=pid,
+            data={"ok": True, "stage": "built"},
+        )
+    )
+    s.jobs.progress(job.id, {"phase": "done", "no_tex": True})
+    c = _build_criterion(evaluate_receipt(s, s.jobs.get(job.id)))
+    assert c.status == "not_applicable", c
+    assert c.evidence["reason"] == "no_tex"
+
+
+def test_build_attempted_failed_when_no_build_and_no_flag(workspace: Workspace) -> None:
+    s, _pid, job = _paper_job(workspace)
+    receipt = evaluate_receipt(s, s.jobs.get(job.id))
+    c = _build_criterion(receipt)
+    assert c.status == "failed", c
+
+
+def test_build_attempted_cancelled_job_turns_failed_into_not_applicable(workspace: Workspace) -> None:
+    """A cancelled job still turns a ``failed`` ``build_attempted`` into ``not_applicable``."""
+    s = _services(workspace)
+    pid = (
+        PaperService(workspace)
+        .create(title="Test", keywords=["test"], authors=["Tester"], actor=Actor.user())
+        .id
+    )
+    job = s.jobs.create("write", {"paper_id": pid}, actor=Actor.user())
+    s.jobs.set_state(job.id, JobState.CANCELLED, actor=Actor.user(), reason="user")
+    receipt = evaluate_receipt(s, s.jobs.get(job.id))
+    c = _build_criterion(receipt)
+    # evaluate_receipt turns failed criteria of cancelled jobs into not_applicable
+    assert c.status == "not_applicable", c
+    assert receipt.passed is True

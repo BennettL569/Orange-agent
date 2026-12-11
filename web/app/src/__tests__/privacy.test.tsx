@@ -185,6 +185,47 @@ describe('job contracts and assumptions', () => {
     expect(receipt.textContent).not.toContain('Not checked yet');
   });
 
+  it('shows a muted reason line under a not_applicable criterion with evidence.reason', async () => {
+    const backend = createMockBackend();
+    backend.state.jobs[0] = {
+      ...backend.state.jobs[0]!,
+      kind: 'write',
+      state: 'completed',
+      contract: {
+        version: 1,
+        acceptance_criteria: [
+          { id: 'outline_confirmed', description_key: 'jobs.criterion.outline_confirmed' },
+          { id: 'sections_written', description_key: 'jobs.criterion.sections_written' },
+          { id: 'build_attempted', description_key: 'jobs.criterion.build_attempted' },
+          { id: 'within_budget', description_key: 'jobs.criterion.within_budget' },
+        ],
+      },
+      receipt: {
+        contract_version: 1,
+        state: 'completed',
+        passed: true,
+        status: 'ok',
+        checked_at: '2026-12-11T00:00:00Z',
+        criteria: [
+          { id: 'outline_confirmed', status: 'passed', evidence: {} },
+          { id: 'sections_written', status: 'passed', evidence: {} },
+          { id: 'build_attempted', status: 'not_applicable', evidence: { build: null, reason: 'no_tex' } },
+          { id: 'within_budget', status: 'passed', evidence: {} },
+        ],
+      },
+    };
+    renderApp(wsPath('/explore/J0003'), { backend });
+    const receipt = await screen.findByTestId('job-receipt');
+    expect(within(receipt).getByText('All acceptance criteria met')).toBeTruthy();
+    expect(within(receipt).getByText('A build of the paper was attempted')).toBeTruthy();
+    expect(within(receipt).getByText('not applicable')).toBeTruthy();
+    expect(
+      within(receipt).getByText(
+        "No TeX installation was found, so no PDF was built (TeX is optional; install TeX Live and run `orange paper build`)",
+      ),
+    ).toBeTruthy();
+  });
+
   it('lists the assumptions of a point with their basis', async () => {
     renderApp(wsPath('/points/P0001'));
     const list = await screen.findByTestId('point-assumptions');

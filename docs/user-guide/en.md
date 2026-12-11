@@ -796,6 +796,8 @@ criterion against the workspace and keeps the result as the job's *acceptance ch
 not applicable (a cancelled job had no obligation to finish). A criterion that is not met does not
 change the job's state; it tells you what to look at. `orange explore status` and the web job page
 show both. A failed job cannot pass its acceptance check. Older jobs may show “No receipt recorded”.
+Without a TeX installation the writing job still completes, the acceptance check passes and marks
+"build attempted" as not applicable with the reason.
 `GET …/jobs?via=chat` lists only the jobs the chat agent started.
 
 **How many jobs run at once.** At most `jobs.max_running` jobs (app setting, default 4) run at the same

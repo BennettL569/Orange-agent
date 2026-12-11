@@ -34,5 +34,6 @@
   "jobs.via.api": "通过 API 启动",
   "jobs.queued": "排队中：等待空闲名额（本机最多同时运行 {limit} 个任务）",
   "jobs.queued_short": "排队中",
-  "jobs.receipt.missing": "未记录验收回执"
+  "jobs.receipt.missing": "未记录验收回执",
+  "jobs.receipt.reason.no_tex": "未找到 TeX 安装，因此没有生成 PDF（TeX 是可选组件；安装 TeX Live 后运行 `orange paper build`）"
 }

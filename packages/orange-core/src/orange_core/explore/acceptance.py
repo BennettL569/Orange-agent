@@ -12,6 +12,12 @@
 
 Statuses: ``passed`` | ``failed`` | ``not_applicable`` | ``error``. ``passed`` of the receipt is true
 when the job did not fail and no criterion failed or errored.
+
+``build_attempted``: a build recorded by *this* job (a ``paper.built`` event whose idempotency key
+starts with the job id, as write-job idems are ``<job_id>:a<attempt>:…``) → ``passed``, with evidence
+from its data; ``not_applicable`` when no such build exists and ``job.progress.no_tex`` is True (the
+receipt still passes — TeX is an optional component, plan D10); otherwise ``failed`` (a build from
+before the job does not count).
 """
 
 from __future__ import annotations
@@ -259,13 +265,26 @@ def _sections_written(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]
 
 
 def _build_attempted(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]:
-    papers, pid = _paper(s, job)
+    from orange_core.papers import events as pevents
+
+    _ps, pid = _paper(s, job)
     if not pid:
         return "not_applicable", {}
-    last = papers.get(pid).last_build
-    if last is None:
-        return "failed", {"paper_id": pid, "build": None}
-    return "passed", {"paper_id": pid, "stage": getattr(last, "stage", None), "ok": getattr(last, "ok", None)}
+    prefix = f"{job.id}:"
+    for event in s.workspace.events.effective_events():
+        if event.subject != pid:
+            continue
+        if event.type == pevents.PAPER_BUILT and (event.idem or "").startswith(prefix):
+            data = event.data or {}
+            return "passed", {
+                "paper_id": pid,
+                "stage": data.get("stage"),
+                "ok": data.get("ok"),
+            }
+    progress = getattr(job, "progress", None) or {}
+    if progress.get("no_tex") is True:
+        return "not_applicable", {"paper_id": pid, "build": None, "reason": "no_tex"}
+    return "failed", {"paper_id": pid, "build": None}
 
 
 def _review_round_recorded(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]:
@@ -335,7 +354,9 @@ def _venues_assessed(s: Any, job: Any) -> tuple[CriterionStatus, dict[str, Any]]
         if reason is not None:
             skipped[p.id] = reason
             continue
-        targets = resolve_targets(s.venues, named)[0] if named else default_targets(p, s.workspace.config, s.venues)
+        targets = (
+            resolve_targets(s.venues, named)[0] if named else default_targets(p, s.workspace.config, s.venues)
+        )
         fresh = [
             v.target_id
             for v in p.venue_fit

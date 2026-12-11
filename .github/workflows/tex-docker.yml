@@ -93,4 +93,12 @@ jobs:
       - name: Docker TeX tests (needs_docker_tex; a skip is a failure)
         env:
           ORANGE_REQUIRE_DOCKER_TEX: "1"
-        run: uv run --frozen pytest -m needs_docker_tex -q -rs
+        run: uv run --frozen pytest -m needs_docker_tex -q -rs --basetemp "$RUNNER_TEMP/pytest"
+
+      - name: Upload build outputs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tex-docker-build-outputs
+          path: "${{ runner.temp }}/pytest/**/build/**"
+          retention-days: 7

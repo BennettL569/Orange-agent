@@ -59,10 +59,14 @@ export function JobContractPanel({ job }: { job: Job }) {
       <ul className="mt-2 grid gap-1">
         {ids.map((id) => {
           const status = results.get(id);
+          const evidence = receipt?.criteria?.find((c) => c.id === id)?.evidence;
+          const reasonKey = typeof evidence?.reason === 'string' ? `jobs.receipt.reason.${evidence.reason}` : null;
+          const reasonLabel = reasonKey ? label(reasonKey) : null;
           return (
             <li key={id} className="flex flex-wrap items-baseline gap-2">
-              {status ? <Badge tone={STATUS_TONE[status]}>{label(`jobs.receipt.status.${status}`)}</Badge> : terminal ? null : <Badge>{t('web.explore.criterion_open')}</Badge>}
+              {status ? <Badge tone={STATUS_TONE[status as keyof typeof STATUS_TONE]}>{label(`jobs.receipt.status.${status}`)}</Badge> : terminal ? null : <Badge>{t('web.explore.criterion_open')}</Badge>}
               <span>{label(`jobs.criterion.${id}`)}</span>
+              {reasonLabel && reasonKey !== reasonLabel ? <span className="muted text-xs w-full">{reasonLabel}</span> : null}
             </li>
           );
         })}

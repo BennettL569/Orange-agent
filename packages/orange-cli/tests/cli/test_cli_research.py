@@ -353,6 +353,40 @@ def test_explore_status_shows_delegation_queue_and_receipt(server: FakeServer, l
     assert (
         t("jobs.receipt.passed", lang) in run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
     )
+    # a passed receipt with a not_applicable criterion that has a reason: a dim line
+    passed_with_reason = {
+        "state": "completed",
+        "passed": True,
+        "status": "ok",
+        "criteria": [
+            {"id": "outline_confirmed", "status": "passed", "evidence": {}},
+            {"id": "sections_written", "status": "passed", "evidence": {}},
+            {
+                "id": "build_attempted",
+                "status": "not_applicable",
+                "evidence": {"build": None, "reason": "no_tex"},
+            },
+            {"id": "within_budget", "status": "passed", "evidence": {}},
+        ],
+    }
+    server.json(
+        "GET",
+        server.wpath("/jobs/J0001"),
+        {
+            **JOB,
+            "state": "completed",
+            "kind": "write",
+            "receipt": passed_with_reason,
+            "delegation": {"via": "user"},
+        },
+    )
+    out = run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
+    assert t("jobs.receipt.passed", lang) in out
+    assert t("jobs.criterion.build_attempted", lang) in out
+    # the locale label was found (not the fallback key): check for distinctive content
+    assert "PDF" in out and "TeX" in out, f"reason text not visible in: {out}"
+    assert "no_tex" not in out  # the fallback key is never shown
+
     server.json("GET", server.wpath("/jobs/J0001"), {**JOB, "state": "failed"})
     assert (
         t("jobs.receipt.missing", lang) in run_cli(["explore", "status", "--job", "1", "--lang", lang]).output
@@ -965,7 +999,9 @@ def test_point_verify_queues_while_an_exploration_runs(server: FakeServer, lang:
 @pytest.mark.parametrize("lang", LOCALES)
 def test_point_select_confirms_direction(server: FakeServer, lang: str) -> None:
     server.json("GET", server.wpath("/points/P0007"), POINT)
-    server.json("GET", server.wpath("/venues"), {"profiles": [], "targets": [], "problems": []})  # no profile: as typed
+    server.json(
+        "GET", server.wpath("/venues"), {"profiles": [], "targets": [], "problems": []}
+    )  # no profile: as typed
     route = server.json("POST", server.wpath("/points/P0007/select"), {**POINT, "status": "selected"})
     result = run_cli(["point", "select", "P0007", "--venue", "neurips", "--lang", lang], input="y\n")
     assert result.exit_code == 0, result.output

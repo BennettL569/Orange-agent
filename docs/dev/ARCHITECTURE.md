@@ -320,6 +320,9 @@ Rules (DBOS determinism, plan §D5):
   point drafted, waiting for an answer, stopped at its own budget or already confirmed),
   `within_budget`; assess — `venues_assessed` (every target of every assessable point has a verdict
   recorded since the job started, unless the point's own budget ran out), `within_budget`.
+  `build_attempted` = a build recorded by this job (a `paper.built` event whose idempotency key
+  starts with the job id, ok or not); `not_applicable` when no TeX engine was found (the job's
+  progress `no_tex`), the receipt then still passes; a build from before the job does not count.
 * *Verification receipt.* A workflow, control route or recovery operation ending a job as
   `completed`, `cancelled` or `failed` evaluates its criteria (`evaluate_receipt`) and appends `job.receipt_recorded` with idempotency key
   `<job_id>:receipt` (recorded once; a replay or a second run of the bookkeeping writes nothing).

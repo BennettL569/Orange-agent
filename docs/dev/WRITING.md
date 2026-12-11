@@ -523,8 +523,10 @@ list), `openout_any=p` (no writes outside the build folder, no dot files; tested
 512 MiB — 1 GiB where the shell counts 1 KiB blocks —, 900 CPU seconds); a wall-clock timeout
 (10–1800 s, default 180) that kills the process group (and `docker kill`s a container); stdout /
 stderr go to `build/orange-build.{out,err}` and only their last 64 KiB are read back; logs are read up
-to 16 MiB. Docker: `--network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt
-no-new-privileges --pids-limit 512 --memory 2g`, the host uid / gid, only `build/` mounted.
+to 16 MiB. Docker: `--network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m`
+(biber's PAR::Packer unpacks shared libraries into /tmp; Docker tmpfs is noexec by default),
+`TMPDIR=/tmp`, `--cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g`,
+the host uid / gid, only `build/` mounted.
 
 **Finding: `openin_any` is a no-op since TeX Live 2026.** `texmf.cnf` of TL 2026: "as of 2026,
 openin_any no longer has any effect; the underlying kpse_in_name_ok and related functions always
@@ -1174,8 +1176,9 @@ the text the fixer was given, `write_section(expected_sha256=…)`; a line of th
 are saved with an AI-use entry `revised` (prompt `latex_fixer.fix`). Errors of the recorder check (`read_outside_build`, `write_outside_build`,
 `recorder_missing`, `recorder_invalid`, `special_refused`, `inputs_unverified`) are never handed to a
 model and end the loop. No TeX
-installation (`papers.tex_not_found`) ends the loop with `no_tex` (the report says so; the job still
-completes). Finally `lint_numbers` and `cite_check` are recorded and `gates()` lists what still blocks
+installation (`papers.tex_not_found`) ends the loop with `no_tex` (the report says so; the progress
+carries `no_tex: true`; the receipt passes and marks `build_attempted` as `not_applicable` with the
+reason; the job still completes). Finally `lint_numbers` and `cite_check` are recorded and `gates()` lists what still blocks
 "submittable" (typically the `\todo` markers); the paper's status follows from the service calls
 (`drafting` while writing, `built` after a successful build).
 
