@@ -215,6 +215,18 @@ def test_app_config_preserves_unknown_provider_keys(tmp_path):
     assert tomllib.loads(path.read_text())["providers"]["x"]["retention_days"] == 30
 
 
+def test_notifications_section_default_and_hand_written(tmp_path):
+    assert AppConfig().notifications.os is False
+    path = tmp_path / "config.toml"
+    path.write_text("[notifications]\nos = true\n", encoding="utf-8")
+    cfg = load_app_config(path)
+    assert cfg.notifications.os is True
+    # a hand-written section round-trips as a real setting now
+    save_app_config(cfg, path)
+    assert load_app_config(path).notifications.os is True
+    assert patch_config(cfg, {"notifications": {"os": False}}).notifications.os is False
+
+
 def test_patch_config_and_changed_keys():
     cfg = ProjectConfig()
     new = patch_config(cfg, {"budget": {"explore_window": 80}, "explore": {"explorers": ["gap"]}})

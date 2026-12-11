@@ -69,13 +69,13 @@ def test_external_config_edits_survive_server_writes(api: Any, state: Any, orang
     roles = {r["role"]: r for r in api.get("/api/models/routing").json()["roles"]}
     assert roles["explorer"]["app"] == "openai:gpt-4o-mini"
 
-    # routing writes start from the file
+    # routing writes start from the file (writer: a single-model role; the judge is a panel)
     _edit_on_disk(path, {"locale": {"ui_locale": "en"}})
-    put = api.put("/api/models/routing", {"scope": "app", "roles": {"judge": "openai:gpt-4o"}})
+    put = api.put("/api/models/routing", {"scope": "app", "roles": {"writer": "openai:gpt-4o"}})
     assert put.status_code == 200, put.text
     on_disk = load_app_config(path)
     assert on_disk.locale.ui_locale == "en"
-    assert on_disk.models.roles == {"explorer": "openai:gpt-4o-mini", "judge": "openai:gpt-4o"}
+    assert on_disk.models.roles == {"explorer": "openai:gpt-4o-mini", "writer": "openai:gpt-4o"}
 
     # provider writes too (the resolver works on the reloaded file)
     _edit_on_disk(path, {"server": {"port": 9200}})

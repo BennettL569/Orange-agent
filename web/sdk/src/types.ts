@@ -1339,6 +1339,34 @@ export interface BudgetSummary {
   by_point?: Record<string, number>;
 }
 
+/** Body of `POST /workspaces/{ws}/budget/raise` ("add budget and continue"). */
+export interface RaiseBudgetRequest {
+  /** Amount to add (> 0), in {@link currency}. */
+  amount: number;
+  /** The scope's currency; sent explicitly (defaults to the project currency on the server). */
+  currency?: 'CNY' | 'USD';
+  scope: 'project' | 'job' | 'point';
+  /** Job / point id for scope `job` / `point`. */
+  scope_id?: string;
+}
+
+/** `POST …/budget/raise`: the project budget summary, plus the raised scope's status and any resumed points. */
+export interface RaiseBudgetResponse extends BudgetSummary {
+  /** The raised scope's budget status (scope `job` / `point`). */
+  scope_status?: {
+    scope: string;
+    scope_id?: string | null;
+    currency: 'CNY' | 'USD';
+    limit: number | null;
+    spent: number;
+    remaining: number | null;
+    exhausted: boolean;
+    [key: string]: unknown;
+  };
+  /** Points that continued because their own budget raise left budget (scope `point`). */
+  resumed_points?: string[];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Project config (orange.toml) — subset the web UI reads and patches
 // ---------------------------------------------------------------------------------------------
@@ -1418,6 +1446,8 @@ export interface AppConfig {
   permissions?: PermissionsSettings;
   /** Background jobs: `max_running` jobs execute at the same time on this computer. */
   jobs?: { max_running: number };
+  /** Desktop notifications on this computer when a question is waiting (off by default; nothing leaves the computer). */
+  notifications?: { os: boolean };
   [section: string]: unknown;
 }
 
@@ -1623,6 +1653,17 @@ export interface UpdatesInfo {
 export type RoutingScope = 'app' | 'project';
 export type RoutingSource = 'task' | 'project' | 'app' | 'unset';
 
+/**
+ * A non-fatal routing note. `code` is a full message key (`models.pin.unpinned`,
+ * `models.warning.family_unknown`, `errors.models.panel_too_small`, …) and `details` holds its
+ * placeholders, so `tryT(code, details)` renders it.
+ */
+export interface RouteWarning {
+  code: string;
+  ref?: string | null;
+  details?: Record<string, unknown>;
+}
+
 export interface RoleRouting {
   /** Role id, e.g. `orchestrator`, `explorer`, `judge`. */
   role: string;
@@ -1633,6 +1674,16 @@ export interface RoleRouting {
   /** Per-scope values, when the server reports them. */
   app?: string | null;
   project?: string | null;
+  /** Panel roles (judge): the scope's own `[models.panels]` members (`null` = none at that scope). */
+  panel?: { app?: string[] | null; project?: string[] | null } | null;
+  /** The scope's own `[models.fallbacks]` entry (`null` = none at that scope / no workspace). */
+  fallbacks_at?: { app?: string[] | null; project?: string[] | null };
+  /** Where the effective fallbacks come from. */
+  fallback_source?: RoutingSource;
+  /** True when the plan was built from `[models.panels]` (the judge). */
+  from_panel?: boolean;
+  /** Routing notes (pinning, dropped fallbacks, an ignored single model, invalid panels). */
+  warnings?: RouteWarning[];
   /** What kind of model the role takes: `chat` (default), `embedding` (`embedder`), `reranking` (`reranker`), `none`. */
   kind?: string;
 }
@@ -1701,9 +1752,12 @@ export interface PutRoutingRequest {
   scope: RoutingScope;
   /** Required when scope = project. */
   workspace?: WorkspaceId;
-  /** role → model (`null` clears the role at this scope). */
+  /** role → model (`null` clears the role at this scope). A panel role (judge) takes no single model. */
   roles: Record<string, string | null>;
-  fallbacks?: Record<string, string[]>;
+  /** role → ordered fallbacks (`null` / `[]` clears them at this scope). A panel role has no fallbacks. */
+  fallbacks?: Record<string, string[] | null>;
+  /** panel name → members (`null` / `[]` clears the panel at this scope). Stored as given; validated for size / families. */
+  panels?: Record<string, string[] | null>;
 }
 
 export interface ModelInfo {

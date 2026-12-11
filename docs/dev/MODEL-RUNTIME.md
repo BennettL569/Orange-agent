@@ -123,6 +123,28 @@ replays them with no provider and enforces the LLM gates as for a real run.
   value); the exploration and writing start dialogs and the inline paper self-check form on the web
   board (`ModelOverridesField`).
 
+### Editing the routing (web Settings → Model routing, `orange model …`)
+
+* `GET /models/routing` reports, per role, the effective model and fallbacks, their source
+  (`fallback_source`), the scope's own values (`app` / `project`, `fallbacks_at: {app, project}`,
+  `panel: {app, project}` for panel roles), `from_panel`, and `warnings`. The web
+  (`pages/settings/RoutingSettings.tsx`) and the CLI (`orange model routing|set|panel|fallbacks`)
+  render the warnings as localized notes (`models.pin.resolved` informational, everything else a
+  warning; `models.pin.exact` is not shown). An alias warns *after* saving, never before.
+* Panel roles (judge) are edited as a panel, never as a single model: `orange model panel [NAME]
+  MODEL… [--clear] [--app]` and the web panel editor send `panels: {judge: [...]}`. The server
+  validates size and family diversity with `routing.check_panel` (422 `models.panel_too_small` /
+  `models.panel_single_family`) and stores the refs as given (stripped, de-duplicated in order);
+  pinning and the project privacy check happen at run time, and their warnings stay visible. A single
+  `roles.judge` value or a judge fallback list is refused (422 `models.panel_role`); an old
+  `roles.judge` value is reported as ignored (`models.warning.panel_role_model_ignored`) and can be
+  cleared. `resolve_all` always reports the panel for a panel role. A `panels` entry for an unknown
+  role is refused (422 `models.role_unknown`) and for a known non-panel role (422 `models.not_panel`);
+  clearing a panel (`null` / `[]`) stays allowed for any name.
+* Other roles have an editable ordered fallback list: `orange model fallbacks ROLE [MODEL…] [--clear]
+  [--app]` and the web fallback editor send `fallbacks: {role: [...]}`. A fallback equal to the primary
+  is accepted and dropped by the resolver.
+
 ## 6. Privacy modes, zero data retention and the approval reviewer
 
 * `[privacy] local_models_only` and `zdr_only` (project) are checked by `routing.privacy_violation` for

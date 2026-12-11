@@ -56,7 +56,7 @@ describe('explore panel', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const [req] = requestsTo(backend, 'POST', /\/jobs$/);
     expect(req?.body).toEqual({ kind: 'explore', params: { hours: 4, budget: 50, max_rounds: 10, depth: 'quick', prevent_sleep: false } });
-    expect(await screen.findByTestId('job-J0005')).toBeTruthy();
+    expect(await screen.findByTestId('job-J0006')).toBeTruthy();
   });
 
   it('renders the markdown report safely (no raw HTML)', async () => {
@@ -70,12 +70,14 @@ describe('explore panel', () => {
 });
 
 describe('explore panel: window, consent and errors', () => {
-  it('sends GPU-hour limit and sleep consent, and shows "already running" as itself', async () => {
+  it('has no GPU-hour field, shows the honest depth hint, sends sleep consent and shows "already running" as itself', async () => {
     const { user, backend } = renderApp(wsPath('/explore/J0003'));
     await screen.findByTestId('job-J0003');
     await user.click(screen.getByRole('button', { name: 'Start exploration' }));
     const dialog = await screen.findByRole('dialog', { name: 'Start an exploration window' });
-    await user.type(within(dialog).getByLabelText('GPU-hour limit'), '10');
+    // Orange cannot run experiments yet: no GPU-hour field, and the standard hint says so
+    expect(within(dialog).queryByLabelText(/GPU-hour limit/)).toBeNull();
+    expect(within(dialog).getByText(/cannot run experiments yet/)).toBeTruthy();
     await user.click(within(dialog).getByLabelText(/Keep this computer awake during the window/));
     await user.click(within(dialog).getByRole('button', { name: 'Start' }));
     const alert = await within(dialog).findByRole('alert');
@@ -83,7 +85,9 @@ describe('explore panel: window, consent and errors', () => {
     // "pause it" (a paused or interrupted exploration blocks a new one just the same)
     expect(alert.textContent).toBe(message('en', 'errors.job.already_running'));
     expect(alert.textContent).toMatch(/Resume it, or cancel it/);
-    expect(requestsTo(backend, 'POST', /\/jobs$/)[0]?.body).toMatchObject({ params: { gpu_hours: 10, prevent_sleep: true } });
+    const params = requestsTo(backend, 'POST', /\/jobs$/)[0]?.body as { params: Record<string, unknown> };
+    expect(params.params).toMatchObject({ prevent_sleep: true });
+    expect(params.params).not.toHaveProperty('gpu_hours');
   });
 
   it('shows the time used of the window and announces only round/phase changes', async () => {

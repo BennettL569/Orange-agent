@@ -488,9 +488,43 @@ def test_resolve_all_reports_a_configured_judge_panel(catalog: ModelCatalog) -> 
     p = project_cfg(panels={"judge": [KIMI, QWEN, CLAUDE]})
     judge = resolve_all(app=app_cfg(panels={"judge": PANEL}), project=p, catalog=catalog)["judge"]
     assert judge.primary.ref == KIMI and judge.source is RouteSource.PROJECT  # type: ignore[union-attr]
-    # a single model set for the judge role still takes precedence
+    # a single model set for the judge role is ignored: the panel always wins, with a warning
     judge = resolve_all(app=app_cfg(roles={"judge": QWEN}, panels={"judge": PANEL}), catalog=catalog)["judge"]
-    assert judge.primary.ref == QWEN and not judge.from_panel  # type: ignore[union-attr]
+    assert judge.primary.ref == DS and judge.from_panel  # type: ignore[union-attr]
+    ignored = [w for w in judge.warnings if w.code == "models.warning.panel_role_model_ignored"]
+    assert len(ignored) == 1 and ignored[0].ref == QWEN
+    assert ignored[0].details == {"role": "judge", "ref": QWEN}
+
+
+def test_resolve_all_panel_role_model_ignored_without_panel(catalog: ModelCatalog) -> None:
+    # a lone roles.judge value (no panel) leaves the role unset, but says why
+    judge = resolve_all(app=app_cfg(roles={"judge": QWEN}), catalog=catalog)["judge"]
+    assert judge.primary is None and judge.source is RouteSource.UNSET and not judge.from_panel
+    assert [w.code for w in judge.warnings] == ["models.warning.panel_role_model_ignored"]
+    # the project level value is reported too (most specific wins)
+    p = project_cfg(roles={"judge": KIMI})
+    judge = resolve_all(app=app_cfg(roles={"judge": QWEN}), project=p, catalog=catalog)["judge"]
+    assert judge.warnings[0].ref == KIMI
+
+
+def test_check_panel_validates_size_and_families(catalog: ModelCatalog) -> None:
+    from orange_core.models.routing import check_panel
+
+    plan = check_panel("judge", [DS, GLM, CLAUDE], app=app_cfg(), catalog=catalog)
+    assert [m.ref for m in plan.members] == [DS, GLM, CLAUDE]
+    with pytest.raises(PanelTooSmall):
+        check_panel("judge", [DS, GLM], app=app_cfg(), catalog=catalog)
+    with pytest.raises(PanelSingleFamily):
+        check_panel(
+            "judge",
+            [DS, "deepseek:deepseek-v4-flash", "dashscope:deepseek-v4-pro"],
+            app=app_cfg(),
+            catalog=catalog,
+        )
+    # duplicates are removed; an unknown-family member is allowed with a warning
+    plan = check_panel("judge", [DS, DS, GLM, "vllm:house"], app=app_cfg(), catalog=catalog)
+    assert [m.ref for m in plan.members] == [DS, GLM, "vllm:house"]
+    assert [w.code for w in plan.warnings] == ["models.warning.family_unknown"]
 
 
 def test_resolve_all_invalid_or_missing_judge_panel(catalog: ModelCatalog) -> None:
@@ -505,24 +539,24 @@ def test_resolve_all_invalid_or_missing_judge_panel(catalog: ModelCatalog) -> No
     assert [w.code for w in mono.warnings] == ["errors.models.panel_single_family"]
 
 
-def test_judge_unset_hint_points_to_the_panel_table(catalog: ModelCatalog) -> None:
+def test_judge_unset_hint_points_to_the_panel_command(catalog: ModelCatalog) -> None:
     from orange_core import i18n
 
     with pytest.raises(RoleUnset) as exc:
         resolve_role("judge", app=app_cfg(), catalog=catalog)
     err = exc.value
     assert err.details["how"] == "panel"
-    assert err.details["command"].startswith("[models.panels] judge = [")
-    assert err.details["command"].count('"provider:model"') == 3
+    assert err.details["command"].startswith("orange model panel judge ")
+    assert err.details["command"].count("<provider:model>") == 3
     assert "orange model set" not in err.message
     for locale in ("en", "zh-CN"):
         text = i18n.t(f"errors.{err.code}", locale, **err.details)
-        assert "[models.panels] judge" in text and "orange model set" not in text
+        assert "orange model panel judge" in text and "orange model set" not in text
     with pytest.raises(PanelUnset) as panel_exc:
         resolve_panel("judge", app=app_cfg(), catalog=catalog)
     assert panel_exc.value.details["command"] == err.details["command"]
     text = i18n.t("errors.models.panel_unset", "zh-CN", **panel_exc.value.details)
-    assert "[models.panels] judge" in text and "{" not in text
+    assert "orange model panel judge" in text and "{" not in text
 
 
 def test_novelty_critic_checked_against_explorer_perspectives(catalog: ModelCatalog) -> None:

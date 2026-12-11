@@ -1,6 +1,8 @@
 {
   "jobs.reminder.title": "Orange：有一个问题在等你回答",
   "jobs.reminder.body": "{id}：{summary}",
+  "jobs.question_notice.title": "Orange：有一个新问题在等你回答",
+  "jobs.question_notice.body": "{id}：{summary}{more, plural, =0 {} other {，另有 # 个}}（{blocking, select, blocking {阻塞} other {非阻塞}}）",
   "jobs.orphaned.reason": "Orange 重启时找不到这个工作空间的文件夹。等文件夹可以访问后再继续这个任务，或者放弃它。",
   "jobs.criterion.report_written": "已写出任务报告",
   "jobs.criterion.needs_input_asked": "每个等待输入的研究点都有一个未答问题",

@@ -199,7 +199,10 @@ class PointsSection(_Section):
     verify_mode: Literal["auto", "manual"] = "auto"
     """``auto``: queued points are verified automatically; ``manual``: only on explicit request."""
     verify_depth: Literal["quick", "standard", "deep"] = "standard"
-    """Default verification depth (literature + reasoning; ``deep`` adds more sources/judges)."""
+    """Default verification depth: ``quick`` = literature scan + reasoning verification by two
+    judge-panel families; ``standard`` = the same for now (no experiment runner; recorded as a
+    reasoning fallback); ``deep`` = a third family verifies the reasoning and every target gets a
+    venue assessment."""
     ask_policy: Literal["balanced", "strict"] = "balanced"
     """``balanced``: blocking rule decides what to ask; ``strict``: every gap becomes a question."""
 
@@ -763,6 +766,15 @@ class JobsSection(_Section):
     waiting for your answer, paused or orphaned does not count. Further jobs wait in the queue."""
 
 
+class NotificationsSection(_Section):
+    """``[notifications]`` — local desktop alerts for the inbox (plan §5.6)."""
+
+    os: bool = False
+    """Show a desktop notification on this computer when a question is waiting for your answer: when
+    it is asked and at the 12-hour reminders. It shows only the question id and the first line of the
+    question; nothing leaves the computer."""
+
+
 class AppConfig(_Section):
     """``~/.orange/config.toml`` — machine-wide defaults."""
 
@@ -794,6 +806,8 @@ class AppConfig(_Section):
     """What the chat agent may do without asking (mode, allow / ask / deny rules, approval reviewer)."""
     jobs: JobsSection = Field(default_factory=JobsSection)
     """Background jobs on this computer (how many may run at the same time)."""
+    notifications: NotificationsSection = Field(default_factory=NotificationsSection)
+    """Desktop notifications on this computer when a question is waiting (off by default)."""
 
 
 # ============================================================================================

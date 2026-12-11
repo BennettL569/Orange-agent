@@ -90,6 +90,7 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   getVenueFacts: (c) => c.getVenueFacts('Journal of Computational Physics', 'w1', 'en'),
   getBudget: (c) => c.getBudget('w1'),
   getBudgetReport: (c) => c.getBudgetReport('w1', { job: 'J0001', since: '2026-11-01' }),
+  raiseBudget: (c) => c.raiseBudget('w1', { amount: 10, currency: 'CNY', scope: 'job', scope_id: 'J0001' }),
   exportPack: (c) => c.exportPack('w1', { points: ['P0001'], zip: true }),
   listModels: (c) => c.listModels(),
   getRouting: (c) => c.getRouting('w1'),

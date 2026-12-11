@@ -18,8 +18,11 @@ Three levels, most specific first: **task** override → **project** (``orange.t
 * :func:`check_constraints` enforces family-diversity rules between roles (reviewer ≠ writer,
   novelty critic preferably ≠ explorer), against the other role **and every configured sub-role
   of it** (``explorer.gap`` / ``explorer.transfer`` …, ``writer.intro``).
-* Panel roles (judge) are configured with ``[models.panels]``; :func:`resolve_all` reports a
-  configured panel as the role's plan, and ``models.role_unset`` for them points to the panel table.
+* Panel roles (judge) are configured with ``[models.panels]`` only: :func:`resolve_all` always
+  reports the panel as the role's plan (a single ``roles.judge`` value is ignored with a
+  ``models.warning.panel_role_model_ignored`` note), and ``models.role_unset`` for them points to
+  the panel command. :func:`check_panel` validates a proposed member list (size, families) without
+  the project privacy check, for the settings API.
 * Task level (:data:`TaskModels`, the ``models`` parameter of every job, ``orange … --model
   ROLE=MODEL``): role → ``"provider:model"``, a panel role (judge) → a list of models.
   :func:`normalize_task_models` checks the shape (known chat roles, well-formed references; a panel
@@ -70,6 +73,7 @@ __all__ = [
     "TaskModels",
     "TaskModelsParam",
     "check_constraints",
+    "check_panel",
     "check_task_models",
     "is_panel_role",
     "normalize_task_models",
@@ -164,11 +168,11 @@ def set_command(role: str) -> str:
 
 
 def panel_config_hint(name: str) -> str:
-    """The ``config.toml`` line that configures panel ``name`` (shown in errors)."""
+    """The CLI command that configures panel ``name`` (shown in errors and unset hints)."""
     spec = ROLES.get(base_role(name))
     size = spec.panel_min_size if spec is not None and spec.needs_panel else DEFAULT_PANEL_MIN_SIZE
-    members = ", ".join(['"provider:model"'] * max(size, 1))
-    return f"[models.panels] {name} = [{members}]"
+    members = " ".join(["<provider:model>"] * max(size, 1))
+    return f"orange model panel {name} {members}"
 
 
 def _is_panel_role(role: str) -> bool:
@@ -180,7 +184,7 @@ def _unset_message(role: str) -> str:
     if _is_panel_role(role):
         return (
             f"no models are configured for panel role {role!r} (task, project or app level); "
-            f"configure its panel in config.toml: {panel_config_hint(role)}"
+            f"set its panel in Settings → Model routing or with: {panel_config_hint(role)}"
         )
     return (
         f"no model is configured for role {role!r} (task, project or app level); "
@@ -399,15 +403,31 @@ def resolve_all(
 ) -> dict[str, RoutePlan]:
     """Plans of every LLM role (``source="unset"`` where nothing is configured) for settings pages.
 
-    Panel roles (judge) without a single model report their validated ``[models.panels]`` entry:
-    ``primary`` = first member, ``fallbacks`` = the other members, ``from_panel=True``. Roles whose
-    configuration is invalid (bad reference, local-only violation, a panel that is too small or
-    single-family) are reported as unset with a warning instead of raising.
+    Panel roles (judge) always report their validated ``[models.panels]`` entry: ``primary`` = first
+    member, ``fallbacks`` = the other members, ``from_panel=True``. A single ``roles.<role>`` value
+    set for a panel role (app or project level) is ignored — no code path uses it — and reported as
+    a ``models.warning.panel_role_model_ignored`` warning. Roles whose configuration is invalid (bad
+    reference, local-only violation, a panel that is too small or single-family) are reported as
+    unset with a warning instead of raising.
     """
     cat = _catalog(catalog, app)
     plans: dict[str, RoutePlan] = {}
     for spec in ROLES.values():
         if not spec.uses_llm:
+            continue
+        if spec.needs_panel:
+            plan = _panel_route(spec.id, app=app, project=project, catalog=cat)
+            legacy = _lookup(_levels(app, project), "roles", spec.id)
+            if legacy is not None:
+                ref = str(legacy[2])
+                plan.warnings.append(
+                    RouteWarning(
+                        code="models.warning.panel_role_model_ignored",
+                        ref=ref,
+                        details={"role": spec.id, "ref": ref},
+                    )
+                )
+            plans[spec.id] = plan
             continue
         try:
             plan = resolve_role(spec.id, app=app, project=project, catalog=cat, required=False)
@@ -415,8 +435,6 @@ def resolve_all(
             plan = RoutePlan(
                 role=spec.id, warnings=[RouteWarning(code=f"errors.{exc.code}", details=exc.details)]
             )
-        if spec.needs_panel and plan.primary is None and not plan.warnings:
-            plan = _panel_route(spec.id, app=app, project=project, catalog=cat)
         plans[spec.id] = plan
     return plans
 
@@ -445,6 +463,18 @@ def _panel_route(
 # ============================================================================================
 # panels
 # ============================================================================================
+
+
+def check_panel(
+    name: str, members: Sequence[str | ModelRef], *, app: AppConfig, catalog: ModelCatalog
+) -> PanelPlan:
+    """Validate a proposed panel member list (size, families, references) for the settings API.
+
+    Exactly the checks of :func:`plan_panel` on a task override, but without the project privacy
+    check: the list is stored as given (pinning happens at run time, where privacy modes apply).
+    Raises :class:`InvalidModelRef`, :class:`PanelTooSmall` or :class:`PanelSingleFamily`.
+    """
+    return plan_panel(name, app=app, project=None, task_override=members, catalog=catalog)
 
 
 def plan_panel(

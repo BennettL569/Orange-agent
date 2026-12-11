@@ -7,6 +7,7 @@ import { JobStateBadge } from '../components/domain';
 import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
 import { DraftJobResult } from '../components/PointDrafts';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
+import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { useToast } from '../components/Toasts';
 import { Dialog, EmptyState, ErrorState, Field, Loading, Meter, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -159,12 +160,14 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const errorText = useErrorText();
   const [showReport, setShowReport] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [raiseBudget, setRaiseBudget] = useState(false);
   const config = useConfig(ws);
   const summary = useSummary(ws);
 
   useEffect(() => {
     setShowReport(false);
     setConfirmCancel(false);
+    setRaiseBudget(false);
   }, [jid]);
 
   if (job.isPending) return <Loading />;
@@ -176,6 +179,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   // Amounts of job.progress are in the job budget's currency (the project currency by default).
   const currency = p?.currency ?? config.data?.budget.currency ?? 'CNY';
   const problem = jobText.problem(j);
+  const budgetPaused = j.state === 'paused' && j.reason === 'budget';
   // Rounds only mean something for explorations and self-checks (scans, analyses, verifications and
   // writing jobs run once; a writing job's `round` counts compile fixes).
   const rounds = (j.kind === 'explore' || j.kind === 'review') && (p?.max_rounds ?? 0) > 0;
@@ -235,6 +239,14 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
               {problem}
             </p>
           )
+        )}
+        {budgetPaused && (
+          <div role="status" className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="job-budget-paused">
+            <span>{t('web.explore.budget_paused')}</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)}>
+              {t('web.explore.add_budget_continue')}
+            </button>
+          </div>
         )}
         {!p ? (
           <p className="muted text-sm">{t('web.explore.no_progress')}</p>
@@ -311,6 +323,11 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
                   tone={p.spent / p.budget > 0.9 ? 'danger' : p.spent / p.budget > 0.75 ? 'warning' : 'accent'}
                 />
               )}
+              {!finished && !budgetPaused && p.budget != null && (
+                <button type="button" className="btn btn-sm mt-2" onClick={() => setRaiseBudget(true)}>
+                  {t('web.explore.add_budget')}
+                </button>
+              )}
             </div>
 
             <div>
@@ -357,6 +374,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
       >
         <p className="text-sm">{t('web.explore.cancel_confirm.body')}</p>
       </Dialog>
+
+      <RaiseBudgetDialog ws={ws} open={raiseBudget} onClose={() => setRaiseBudget(false)} job={j} resume={budgetPaused} />
 
       {/* only jobs that wrote one (failed explorations, scans and analyses have none: a 404) */}
       {j.has_report && (
@@ -439,7 +458,6 @@ export function StartExploreDialog({
     budget: String(cfg?.budget.explore_window ?? 50),
     rounds: String(cfg?.explore?.max_rounds ?? 10),
     depth: (cfg?.points?.verify_depth ?? 'standard') as ExploreDepth,
-    gpuHours: '',
     preventSleep: false,
     models: '',
   };
@@ -464,7 +482,6 @@ export function StartExploreDialog({
           budget: Number(values.budget),
           max_rounds: Number(values.rounds),
           depth: values.depth,
-          ...(values.gpuHours.trim() !== '' ? { gpu_hours: Number(values.gpuHours) } : {}),
           prevent_sleep: values.preventSleep,
           ...(overrides.models ? { models: overrides.models } : {}),
         },
@@ -512,18 +529,6 @@ export function StartExploreDialog({
           </Field>
         </div>
         <p className="muted mb-3 text-xs">{t(`web.explore.depth_hint.${values.depth}`)}</p>
-        <Field label={t('web.explore.dialog.gpu_hours')} htmlFor="ex-gpu" hint={t('web.explore.dialog.gpu_hours_hint')}>
-          <input
-            id="ex-gpu"
-            type="number"
-            min={0}
-            step={0.5}
-            className="input"
-            value={values.gpuHours}
-            placeholder={t('web.explore.dialog.gpu_hours_none')}
-            onChange={(e) => update({ gpuHours: e.target.value })}
-          />
-        </Field>
         <label className="flex items-start gap-2 text-sm" htmlFor="ex-sleep">
           <input id="ex-sleep" type="checkbox" className="mt-0.5" checked={values.preventSleep} onChange={(e) => update({ preventSleep: e.target.checked })} />
           <span>

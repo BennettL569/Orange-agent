@@ -30,6 +30,7 @@ import { AssessVenuesDialog } from '../components/AssessVenuesDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { PointActions } from '../components/PointActions';
 import { CardEditButtons, DraftPanel } from '../components/PointDrafts';
+import { RaiseBudgetDialog } from '../components/RaiseBudgetDialog';
 import { RescoreDialog } from '../components/RescoreDialog';
 import { PACK_VERIFIED_STATUSES, PackResultView } from '../components/WritingPack';
 import { Badge, Dialog, EmptyState, ErrorState, isStaleConflict, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
@@ -55,6 +56,7 @@ export function PointDetailPage() {
   const base = `/w/${encodeURIComponent(ws)}`;
   usePageTitle(point.data ? `${point.data.id} ${point.data.title}` : pid, ws);
   const primaryTarget = usePrimaryTarget(ws, point.data);
+  const [raiseBudget, setRaiseBudget] = useState(false);
 
   if (point.isPending) return <Loading />;
   if (point.isError) return <ErrorState error={point.error} onRetry={() => void point.refetch()} />;
@@ -93,9 +95,12 @@ export function PointDetailPage() {
           </p>
         )}
         {p.flags.paused && p.flags.paused_reason === 'budget' && (
-          <p className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="paused-budget">
-            {t('web.point.paused_budget', { id: p.id })}
-          </p>
+          <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="paused-budget">
+            <span>{t('web.point.paused_budget', { id: p.id })}</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)}>
+              {t('web.point.add_budget_continue')}
+            </button>
+          </div>
         )}
         <PointActions ws={ws} point={p} size="md" onPurged={() => void navigate(`${base}/points`)} />
         <CardEditButtons ws={ws} point={p} />
@@ -118,6 +123,7 @@ export function PointDetailPage() {
           <History point={p} />
         </div>
       </div>
+      <RaiseBudgetDialog ws={ws} open={raiseBudget} onClose={() => setRaiseBudget(false)} pointId={p.id} />
     </article>
   );
 }
