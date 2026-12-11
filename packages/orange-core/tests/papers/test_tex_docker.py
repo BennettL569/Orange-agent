@@ -9,6 +9,7 @@ on the development machine: that workflow is where they run.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 import time
@@ -103,21 +104,21 @@ def test_every_tool_runs_in_the_build_sandbox() -> None:
 
     from orange_core.papers.engine import _docker
 
-    engine = _docker(subprocess.which, docker_image())
+    engine = _docker(shutil.which, docker_image())
     assert engine is not None, "Docker engine unexpectedly None"
-    tools = {
-        "latexmk": "-v",
-        "pdflatex": "--version",
-        "xelatex": "--version",
-        "xdvipdfmx": "--version",
-        "bibtex": "--version",
-        "biber": "--version",
-        "kpsewhich": "-var-value TEXMFVAR",
+    tools: dict[str, list[str]] = {
+        "latexmk": ["-v"],
+        "pdflatex": ["--version"],
+        "xelatex": ["--version"],
+        "xdvipdfmx": ["--version"],
+        "bibtex": ["--version"],
+        "biber": ["--version"],
+        "kpsewhich": ["-var-value", "TEXMFVAR"],
     }
     with tempfile.TemporaryDirectory() as td:
         workdir = Path(td)
-        for tool, flag in tools.items():
-            argv = [*docker_run_argv(engine, workdir, container=f"orange-probe-{tool}"), tool, flag]
+        for tool, flags in tools.items():
+            argv = [*docker_run_argv(engine, workdir, container=f"orange-probe-{tool}"), tool, *flags]
             try:
                 proc = subprocess.run(argv, capture_output=True, timeout=60, check=False)
             except (OSError, subprocess.SubprocessError) as exc:
