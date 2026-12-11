@@ -8,6 +8,35 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Hard-coded UI string checks, in CI and `scripts/check_all.sh`** (§5.13 "硬编码的字符串";
+  `docs/dev/CI.md` §1): `scripts/check_ui_strings.py` walks the CLI, server and core report code (Python
+  AST) and fails on literal user-facing text — `print` / `typer.echo` / Rich panels and tables,
+  `state.text` / `state.print`, server `message` / `detail` dicts without a `code` — that must come from
+  `content/locales/{en,zh-CN}` through `msg()` / `t()`; product names and code-like tokens are allowed,
+  and `# i18n: allow — <reason>` is the documented escape hatch. The catalog check
+  (`python -m orange_core.i18n.check --error-codes`) now also reports **untranslated keys**: a zh-CN
+  message identical to its English source that still contains a Latin word fails unless the key is in
+  `UNTRANSLATED_ALLOWED` (names that read the same in both languages), next to the existing key /
+  placeholder / ICU parity checks and the `errors.<code>` coverage of every `OrangeError`. In the web,
+  the ESLint rule `orange/no-hardcoded-ui-text` (error, with its own tests in `pnpm --dir web test`)
+  flags JSX text, string children and user-visible props (`title`, `placeholder`, `aria-label`, …) in
+  `app/src/**/*.tsx`; `<code>` / `<pre>` content and aria-hidden text are exempt. All three run in
+  `.github/workflows/ci.yml` (the `python` and `web` jobs) and in `scripts/check_all.sh`.
+- **The `en-XA` pseudo-locale and Playwright layout screenshots** (§5.13 "用伪语言构建后截图";
+  `docs/dev/CI.md` §2): `en-XA` is generated at run time from the English catalog
+  (`web/app/src/i18n/pseudo.ts`) — accented look-alike letters, ~38% longer (padded with `·`), wrapped
+  in `⟦ … ⟧`, with ICU arguments, plurals and selects untouched — so an unlocalized string stands out
+  and a long translation must still fit. It exists only with `VITE_ORANGE_PSEUDO=1`, is never a
+  saveable locale, and never ships: `scripts/build_web.sh`, `scripts/check_all.sh` and the CI `web` job
+  grep the build for `en-XA` (and the mock backend) and refuse it. `pnpm --dir web screens` drives
+  Playwright over 17 pages × `en-XA` + `zh-CN` × 1280×800 and 1024×768 against the in-browser mock
+  backend and **fails** on horizontal overflow, clipped buttons / headings / tabs (unless marked
+  `data-truncate-ok` for intentional user-data truncation) and raw catalog keys on screen; possibly
+  hard-coded text is report-only. Screenshots and an overflow report (`report.json`, `summary.txt`)
+  land in `web/app/screens/`. The new gating CI job `web-screens` runs them with chromium and a CJK
+  font and uploads the `web-screens` artifact (kept 14 days); locally they are opt-in via
+  `scripts/check_all.sh --screens` (`ORANGE_SCREENS_CHANNEL=chrome` uses the installed Chrome).
+
 - **Edit the judge panel and every role's fallbacks in the web and the CLI** (§5.7 "每个角色都可以配置后备模型",
   §5.9, §6 M1a node 2; `docs/dev/MODEL-RUNTIME.md`, `docs/dev/ARCHITECTURE.md` §7, user guides 4.2–4.3):
   Settings → Model routing is now editable, not a read-only view. The judge is a **panel editor**: add
@@ -1083,6 +1112,21 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **The retrieval language is derived from the workspace language** (§5.13 "检索语言";
+  `docs/dev/LITERATURE.md`, `docs/dev/EXPLORE-PIPELINE.md`): no new setting —
+  `orange_core.literature.language.retrieval_languages` derives it from the workspace language and the
+  enabled sources. Every built-in source indexes English, so queries to OpenAlex, Crossref, arXiv,
+  Europe PMC, OpenReview, dblp … go out in **English even in a zh-CN workspace**: the query-writing
+  model call is told to use the field's established English terms (not a word-by-word translation),
+  and the mechanical query builder drops CJK terms (keeping English terms embedded in Chinese text,
+  and falling back to all terms rather than searching nothing). A future Chinese-searched source adds
+  `zh-CN` only when the workspace works in Chinese. The privacy rule is unchanged (every sent term is
+  still a substring of the input); the job's settings step records `retrieval_language`, older runs
+  replay unchanged, and `search_literature` asks agents for English keywords.
+- **zh-CN terminology unified**: agent is now **智能体** and API key **API 密钥** everywhere — the web,
+  CLI and server messages share the one catalog tree (`content/locales/zh-CN/`); 代理 remains only in
+  its network-proxy and surrogate-model senses.
+
 - **Honest verification-depth hints; the GPU-hour field is removed** (§5.2, §5.5 after the 2026-11-28
   decision; `docs/dev/EXPLORE-PIPELINE.md` §3, user guide 7): the depth hints now say what the depths really
   do — quick = a wider literature scan, novelty re-check and reasoning verification by two judge-panel
@@ -1218,6 +1262,20 @@ All notable changes to Orange are listed here. The format follows
   (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
+
+- **Dialogs render through a portal**: `Dialog` mounts on `document.body` (`createPortal`), so an
+  ancestor's overflow, `contain: paint` or stacking context can no longer clip the overlay or put it
+  behind other content; the focus trap, Escape and focus return are unchanged.
+- **Chat errors are rendered by code**: a failed chat run looks up `errors.<code>` in the catalogs and
+  shows it in the UI language (the server's own message is only a fallback, then a generic "this run
+  failed"), instead of the server's raw text; conversation and budget refusals
+  (`chat.conversation_active`, `jobs.budget_exhausted`) go through the same localized error mapping.
+  en + zh-CN.
+- **Ranking-import warnings carry params**: each warning is now `{code, row, params}` (plus a
+  `message` for older clients), so the web renders `venues.import.<code>` with its params in the UI
+  language — a skipped row, a bad ISSN, a new CCF edition — with the server's message only as a
+  fallback; the server localizes that message for the workspace locale and the CLI prints it.
+  en + zh-CN.
 
 - **Paper operations respect a read-only workspace** (`docs/dev/WRITING.md`, user guides 16.4): regenerating
   paper values, building a paper and exporting a writing pack into the workspace are refused when the workspace
