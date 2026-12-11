@@ -6,8 +6,8 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 它会帮你澄清方向、扫描领域、长时间自动寻找研究点，用文献和多个模型的推理来验证每个点，再按你的目标期刊
 或期刊等级给出如实的分级结论。拿不准的地方，它会把问题放进收件箱问你，而不是自己猜。
 
-> **当前版本 v0.1.0：个人自用的早期版本。** 研究点引擎（规划 M1a 节点 1）已可用，实验、写作、审稿还没有做，
-> 见下方“当前状态”。
+> **当前版本 v0.1.0：个人自用的早期版本，尚未公开发布。** 研究点引擎（M1a 节点 1、2）与写作、引用、审稿（M1b）已可用。
+> Orange 不运行实验：你在自己的电脑或服务器上跑实验，再用 `orange run import` 导入结果。见下方“当前状态”。
 
 ## 目录
 
@@ -36,38 +36,66 @@ Orange 是一个在你自己电脑上运行的学术研究助手，面向 CS/AI�
 
 ## 当前状态（v0.1.0）
 
-已经完成：
+已完成 M0、M1a 节点 1 和 2，以及 M1b 的写作、引用与审稿。**Orange 不运行实验**——这是设计决定，不是缺口：
+你在自己的电脑或服务器上跑实验，用 `orange run import` 把结果导入证据账本，论文里的数字、图表都从账本引用。
+分步教程见[使用教程](docs/user-guide/zh-CN.md)。
 
-- **M0 技术验证**（自动化测试）：DBOS 崩溃恢复（P0-2）、运行时契约测试（P0-3）、Web 骨架（P1-6）、本地服务安全自测（P1-8）。
-- **M1a 节点 1：完整的 CLI 流程**
-  - 研究方向：设置 → 6 项澄清清单（领域、问题、方法、数据、指标、算力）→ 宽泛方向做领域扫描并选子方向，
-    具体方向逐项提问补全。
-  - 自动探索：按轮次推进。三个视角的探索者生成想法卡，经过去重、文献粗筛（新颖性评审）、评审团打分，
-    再用 UCB 选出 top-k 进入验证；有时间窗、预算、轮数和“连续无新点”止损；结束后生成探索报告。
-  - 快速验证：扩展文献检索、新颖性复核，再由至少两个模型家族做推理验证。
-  - 期刊评估：内置 15 个期刊等级画像（CCF A/B/C、SCI 一/二区等）和 3 个具体期刊/会议画像，按保存规则判断是否保留。
-  - 研究点管理：完整状态机，支持添加、验证、选定、归档、置顶，以及 `point.md` 双向同步。
-  - 提问收件箱、预算与费用账本。
-  - Model Registry：16 个服务商预设、models.dev 模型目录快照，三级路由（任务 / 项目 / 全局），评审团多样性规则。
-  - 演示模式（`ORANGE_RUNTIME=demo`）：不需要任何 API key，离线跑完整流程。
-- **部分节点 2 功能**：Web 看板（研究点看板、研究点详情、收件箱、探索面板、方向页、设置、对话）、完整的中英文界面、
-  期刊等级画像、探索报告。
-- 打包：Web 构建产物放在 wheel 里（用户不需要 Node），提供一行安装脚本，把 Orange 装进 `~/.orange/runtime` 下
-  它自己的运行环境，每个软件包都按 `uv.lock` 记录的 sha256 校验。`orange self check` / `update` / `backup`：
-  提醒有新版本（从不自动更新）、stable 和 beta 两个发布通道、更新前备份、更新后迁移工作空间。
-- 可选组件（`orange component install`）：本地嵌入和重排模型（Qwen3-0.6B）、MinerU PDF 解析、GROBID（PDF 标题）、
-  TeX Live 镜像，按需下载，版本和哈希锁定。本地模型和 MinerU 装好后离线运行；GROBID 在本机的 Docker 中运行，联网查询关闭。
+**研究方向与探索**
+- 方向澄清（6 项清单）、领域扫描选子方向；按轮次自动探索：想法卡去重、文献新颖性粗筛、评审团打分、UCB 选点验证，有时间 / 预算 / 轮数止损，结束生成探索报告。
+- 每次探索先复查选定研究点的新文献（撞车就标记过期）；作业记录验收标准与回执，全机并发作业数有上限。
 
-**尚未实现**（规划中，属于 M1b / M2）：
+**研究点与验证**
+- 添加研究点先起草卡片（可附论文、PDF，或从笔记批量导入想法），你确认后才验证；快速 / 标准 / 深入三档，标准档目前用推理验证并记录原因。
+- 完整状态机：选定后进入工作阶段、完成、归档、彻底删除；可重评分、复核分歧分数、`point.md` 双向同步；提问收件箱（可选系统通知）。
 
-- 实验执行：最小验证实验（MVE）运行器只有本地子进程的 `RunSpec` 骨架。标准 / 深入验证目前会退回推理验证，并记录原因。
-- 论文写作与 LaTeX 排版、Word 通道、引用核验流水线。
-- 审稿（方法审稿、引用审稿、多模型审稿团）。
-- Docker 和 SSH 远程 GPU 执行器。
-- Elo 锦标赛式的想法排序、Zotero 集成。
-- 知识库检索接入本地嵌入和重排模型（`embedder` / `reranker` 角色已可指定，知识库目前仍按关键词检索）。
-- 桌面壳、交互式对话终端（TUI）、原生 Windows（目前请用 WSL2）。
-- 公开发布的版本：目前还没有（请从源码目录或版本文件安装，见下文）。
+**期刊评估**
+- 15 个等级画像 + 3 个具体期刊 / 会议画像；选定后评审团模拟审稿做精细评估，每条结论附可审计的判断记录。
+- 导入你手里的分级名单（JCR、中科院、SJR、Scopus、CSSCI 等 CSV），按需下载 CCF / DOAJ 公开名单；画像数据带有效期与来源。
+
+**文献与参考文献库**
+- 检索 OpenAlex、Crossref、arXiv、dblp、OpenReview、Europe PMC；DOI 交叉核验、撤稿检查、各 API 限流状态可见。
+- 参考文献库：按标识符添加并核验、无法核验的条目手动确认、从研究点带入文献；获取开放获取全文（去除隐藏文字）供智能体检索。
+
+**知识库与 Skill**
+- 知识库分层（项目 / 用户 / 内置，另有文献全文层），自动索引改动文件；关键词检索之外，配嵌入 / 重排模型后可按语义检索。
+- Skill 分阶段提供给各智能体；内置 Skill 可覆盖、对比差异、跟随更新；`ORANGE.md` 与记忆笔记为每个智能体提供背景。
+
+**写作、引用与审稿**
+- 论文项目：大纲（你确认）→ 逐节写作 → 安全 LaTeX 编译（中英文模板）；账本数值 `\ov{}`、`lint-numbers`、引用闸门、AI 使用披露。
+- 投稿前自查：方法 + 引用两位审稿人读 PDF 可见文字，修改后再审；也可在本机审阅别人的稿件（默认只用本地模型，先去除隐藏文字）。
+
+**实验数据（导入）、图表与复现包**
+- `orange run import` 导入在别处算好的结果（溯源、指标、日志），标记 for_paper / void；数据集登记 + SHA-256 清单。
+- 从证据账本一键生成图 / 表（每个数字可溯源）；导出复现包（运行、配置、环境锁、代码快照、数据清单，不含数据文件）。
+- 计算服务器可登记并测试 SSH 连接（`orange compute`），但 Orange 不在其上启动作业。
+
+**模型、预算与隐私**
+- 16 个服务商预设、models.dev 目录快照、三级路由（任务 / 项目 / 全局）；评审团与备用模型可在网页 / CLI 编辑，单个作业可临时指定模型。
+- 预算账本与成本报告，超支暂停、追加后继续；数据流报告、仅本地 / 零数据保留模式、对话助手权限与审批；零遥测。
+- 演示模式（`ORANGE_RUNTIME=demo`）：不需要任何 API 密钥，离线跑完整流程。
+
+**工作空间、安装与更新**
+- 一个文件夹一个项目，事件日志为准；导出 / 导入换机、版本历史与回滚、缓存可移到本机、格式迁移先备份。
+- 安装脚本按 `uv.lock` 的 sha256 校验每个包；`orange self check / update / backup`（从不自动更新）；可选组件（本地嵌入 / 重排模型、MinerU、GROBID、TeX Live 镜像）按需下载、哈希锁定。
+
+**Web 界面**
+- 完整中英文界面、明暗主题；页面见下文「Web 界面」。
+
+**尚未实现**（部分属 M2）：
+
+- 运行实验（设计决定，见上）；Docker / SSH 实验执行器、Snakemake 流水线、MLflow。
+- Elo 锦标赛式想法排序；Word（.docx）通道；Zotero 同步与 CNKI 导入。
+- Electron 桌面壳、交互式对话终端（TUI）、原生 Windows（请用 WSL2）；插件 API、ACP。
+- 公开发布的版本：还没有（从源码目录或版本文件安装，见「安装」）。
+
+**已知未尽事项**：
+
+- TeX Live Docker 镜像尚未按 digest 固定。
+- NeurIPS 与 ICLR 的 OpenAlex 源 id 待确认。
+- 复现包在内存中构建，超大包需要足够内存。
+- 浏览器 PDF 预览里点数字暂不能跳转到 PDF 文字层。
+
+质量门槛：约 7,700 个自动化 Python 测试 + Web 测试；CI 覆盖 ubuntu 与 macOS；触及提示词 / 评分的 PR 都跑离线评测门槛；硬编码界面字符串检查与伪语言布局截图；真实模型评测仅在维护者配置了 API 密钥 secrets 时运行。
 
 ## 安装
 
@@ -190,31 +218,49 @@ orange venue target add neurips --priority secondary
 
 | 命令 | 作用 |
 |---|---|
-| `orange init [路径] [--name] [--locale en\|zh-CN] [--no-git]` | 创建工作空间 |
+| `orange init [路径] [--name] [--locale en\|zh-CN] [--no-git] [--download-ccf]` | 创建工作空间 |
 | `orange direction set [文本] [-f 文件] [-e]` / `show` / `scan` / `select 1,3` | 设置方向、查看清单和子方向、领域扫描、选择子方向 |
 | `orange explore start [--hours] [--budget] [--max-rounds] [--depth quick\|standard\|deep] [--follow]` | 开始一个自动探索窗口 |
-| `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [作业]` | 查看进度、控制探索、阅读报告 |
+| `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [作业]` / `orphaned` | 查看进度、控制探索、阅读报告、处理孤立作业 |
 | `orange point add "一句话想法" [--title --hypothesis --method --dataset --paper DOI\|arXiv\|标题\|PDF路径 --venue] [--yes] [--no-wait] [--no-draft]` | 添加研究点：Orange 起草卡片，你确认后才核验 |
 | `orange point confirm P0011,P0012` / `edit P0007 [--hypothesis …]` | 确认卡片草稿、修改卡片字段 |
 | `orange point import 笔记.md\|论文.pdf\|- [--venue] [--max N]` | 从笔记或 PDF 批量导入研究想法（去重后成为草稿） |
 | `orange point list [--status] [--origin agent\|user] [--all] [--sort]` / `show P0007` | 列出、查看研究点 |
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | 验证、选定、归档、恢复、置顶 |
+| `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | 选定后的工作阶段、完成、暂停、彻底删除已归档的点 |
+| `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | 按当前评分规则重评、复核分歧分数、按期刊精细评估 |
 | `orange point sync P0007` | 导入你对 `points/P0007-*/point.md` 的修改 |
 | `orange inbox [--all]` / `orange answer Q0003 [文本] [--option N]` | 查看并回答问题 |
 | `orange venue list [--kind tier\|venue] [--search]` / `show ID` | 期刊 / 等级画像 |
+| `orange venue import 名单.csv --system … --edition …` / `rank 查询` / `download ccf\|doaj` / `facts 查询` / `data` | 导入分级名单（留在本机）、离线查等级、按需下载公开名单、OpenAlex 信息 |
 | `orange venue target add ID [--priority primary\|secondary\|fallback]` / `remove ID` / `list` | 管理项目的目标期刊 |
-| `orange budget [--by role\|stage\|point\|model\|day]` / `budget raise 金额 [--job]` | 查看花费、追加预算 |
-| `orange provider list` / `add` / `key` / `test` | 模型服务商与 API key |
-| `orange model list [--provider]` / `set 角色 服务商:模型 [--app]` / `routing` | 模型目录与角色路由 |
-| `orange api list` / `add` / `test` | 文献等非模型 API（OpenAlex、Crossref、Unpaywall、Semantic Scholar） |
-| `orange config show [键] [--app]` / `set 键 值 [--app]` | 查看或修改项目设置（`orange.toml`）或全局设置（`~/.orange/config.toml`） |
-| `orange kb add 路径 [--scope project\|user]` / `list` | 知识库包 |
-| `orange skill add 路径 [--scope project\|user]` / `list` | Skill |
+| `orange ref list` / `show` / `add` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | 参考文献库：添加并核验、手动确认、撤稿复查、开放获取全文 |
+| `orange kb add 路径 [--scope project\|user]` / `list` / `status` / `refresh` | 知识库包与文件、索引状态、立即为改动文件建索引 |
+| `orange skill add 路径 [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | Skill：安装、覆盖内置 Skill、对比差异、确认脚本 |
+| `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | 论文项目：账本数值、数字检查、引用闸门、安全编译、状态管理 |
+| `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | 写作任务：大纲确认、逐节写作、推荐文献、进度与报告 |
+| `orange paper review` / `reviews` / `accept-review` / `review-external` / `pack` | 投稿前自查、审阅别人的稿件、导出写作包 |
+| `orange lint-numbers W1` | 同 `orange paper lint-numbers`：找出不是来自证据账本的数字 |
+| `orange run import 结果文件夹` / `list` / `show` / `mark` | 导入在别处算好的实验结果，查看并标记 for_paper / void |
+| `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | 数据集登记（来源、许可、版本）与 SHA-256 清单 |
+| `orange figure chart` / `register` / `list` / `show`；`orange table generate` / `list` / `show` | 从证据账本生成图表；记录在别处做的图的来源 |
+| `orange repro export (--paper W1 \| --run R1 …) [--out] [--zip] [--no-code]` | 导出复现包 |
+| `orange compute list` / `add` / `remove` / `test` / `default` | 登记计算服务器、测试 SSH 连接（不在其上启动作业） |
+| `orange budget [--by role\|stage\|point\|model\|day]` / `budget report` / `budget raise 金额 [--job]` | 查看花费、成本报告、追加预算 |
+| `orange provider list [--policy]` / `add` / `key` / `test` / `self-hosted` / `zdr` | 模型服务商与 API 密钥；自托管、零数据保留标记 |
+| `orange model list [--provider]` / `set 角色 服务商:模型 [--app]` / `panel` / `fallbacks` / `routing` | 模型目录、角色路由、评审团与备用模型 |
+| `orange api list` / `add` / `enable` / `disable` / `test` | 文献等非模型 API（OpenAlex、Crossref、Unpaywall、Semantic Scholar 等） |
+| `orange config show [键] [--app]` / `set 键 值 [--app]` / `reload` | 查看或修改项目 / 全局设置；重新读取手改的 `orange.toml` |
+| `orange chat list` / `show` / `rename` / `delete` | 与网页共享的对话会话 |
+| `orange privacy dataflow [--all]` / `crash-reports`；`orange permissions show` / `mode` / `reviewer` / `rule add\|remove` | 数据流报告、本地崩溃报告；对话助手权限 |
+| `orange component list` / `status` / `install` / `cancel` / `remove` | 可选组件：本地嵌入 / 重排模型、MinerU、GROBID、TeX Live 镜像 |
+| `orange history [-n N]` / `orange rollback 版本 [--yes]` | 版本历史与回滚（先保存当前状态） |
+| `orange export [-o 路径] [--include-git]` / `orange import 压缩包 [文件夹] [--new-id] [--no-git]` | 导出工作空间 zip（不含缓存、PDF 和实验代码）/ 从压缩包恢复 |
+| `orange cache show` / `move [--back]` | 查看 / 移动工作空间缓存（同步盘、外接盘时放本机） |
 | `orange web [--no-open]` | 打开 Web 看板（使用一次性登录链接） |
 | `orange server start` / `stop [--force]` / `status` | 管理本地服务 |
 | `orange doctor [--rebuild]` | 检查安装、工作空间和服务；`--rebuild` 从事件日志重建状态 |
-| `orange migrate [--dry-run]` | 检查并迁移工作空间格式版本 |
-| `orange export [-o 路径] [--include-git]` | 导出工作空间 zip（不含缓存、PDF 和实验代码） |
+| `orange migrate [--dry-run] [--all]` | 检查并迁移工作空间格式版本（先备份） |
 | `orange self check` / `update [--beta] [--version V] [--dry-run]` / `backup` | 查看有没有新版本 / 备份、安装新版本并迁移工作空间（先询问）/ 备份 `~/.orange` 和工作空间 |
 
 ## Web 界面
@@ -222,9 +268,9 @@ orange venue target add neurips --priority secondary
 `orange web` 会在需要时启动本地服务，然后用一次性登录码打开浏览器。登录码换成 HttpOnly cookie 后立即失效，
 token 不会出现在 URL 或日志里。`orange web --no-open` 只打印链接。
 
-页面：工作空间列表、概览、研究点看板、研究点详情（结论、评分、期刊适配、最接近的工作）、收件箱、方向页（清单与
-子方向）、探索面板（实时进度、暂停 / 继续 / 取消、报告）、设置（模型路由、服务商、API、预算、目标期刊）、
-对话（由 orchestrator 角色驱动）。界面语言可在中英文之间切换，数据通过 SSE 实时更新。
+页面：工作空间列表、概览、研究点（看板与详情）、论文（列表与每篇详情）、文献库、数据与图表、实验数据（运行列表与
+详情）、收件箱、探索面板、研究方向、对话、版本历史、设置。界面语言可在中英文之间切换，支持浅色 / 深色主题，
+数据通过 SSE 实时更新。
 
 ## 工作空间结构
 
@@ -240,9 +286,9 @@ my-research/
 ├─ references/        参考文献：pdf/、parsed/（默认不进 git）、notes/
 ├─ knowledge/         项目级知识库
 ├─ data/              raw/（只读）、processed/
-├─ experiments/       实验（M1b）
+├─ experiments/       导入的实验运行记录
 ├─ results/           figures/、tables/
-└─ papers/            论文（M1b）
+└─ papers/            论文项目与写作包
 ```
 
 全局目录 `~/.orange`（可以用 `ORANGE_HOME` 改到别处）里有：`config.toml`（全局设置，不含 key）、`durable.sqlite`

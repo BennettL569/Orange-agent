@@ -9,8 +9,9 @@ checks each point against the literature and the reasoning of several model fami
 honestly against your target venues or venue tiers. When something is unclear, it puts a question in
 your inbox instead of guessing.
 
-> **Version 0.1.0 is an early release for personal use.** The research-point engine works
-> (plan milestone M1a, node 1). Experiments, writing and review are not built yet; see "Status" below.
+> **Version 0.1.0 is an early build for personal use; no public release exists yet.** The research-point
+> engine (M1a nodes 1 and 2) and writing, citations and review (M1b) work. Orange does not run experiments:
+> you run them on your own computer or servers and import the results with `orange run import`. See "Status" below.
 
 ## Contents
 
@@ -44,51 +45,67 @@ your inbox instead of guessing.
 
 ## Status (v0.1.0)
 
-Built:
+M0, M1a nodes 1 and 2, and M1b's writing, citations and review are built. **Orange does not run
+experiments** — this is a decision, not a gap: you run them on your own computer or servers and import the
+results with `orange run import` into the evidence ledger that the paper's numbers and figures come from.
+The step-by-step tutorial is the [user guide](docs/user-guide/en.md).
 
-- **M0 technical validations** (automated tests): DBOS crash recovery (P0-2), runtime contract tests
-  (P0-3), web skeleton (P1-6), local-server security self-test (P1-8).
-- **M1a node 1, the complete CLI flow**
-  - Research direction: a 6-item checklist (domain, problem, method, data, metric, compute). A broad
-    direction gets a domain scan and you choose sub-directions; a detailed one gets one question per
-    missing item.
-  - Autonomous exploration in rounds. Explorers write idea cards from three perspectives. The cards
-    are deduplicated, screened for novelty against the literature and scored by a judge panel; a
-    UCB rule picks the top k for verification. Exploration stops at the time window, the budget, the
-    round limit or after idle rounds, and ends with a report.
-  - Quick verification: a wider literature search, a novelty re-check, and reasoning verification by
-    at least two model families.
-  - Venue assessment: 15 built-in tier profiles (CCF A/B/C, SCI Q1/Q2 …) and 3 venue profiles; a
-    save rule decides whether a point is kept.
-  - Research-point management: the full state machine, plus add, verify, select, archive, pin and
-    two-way sync of `point.md`.
-  - Question inbox, budget and cost ledger.
-  - Model registry: 16 provider presets, a models.dev catalog snapshot, three-level routing (task /
-    project / app) and diversity rules for the judge panel.
-  - Demo mode (`ORANGE_RUNTIME=demo`): runs the whole flow offline without any API key.
-- **Parts of node 2**: the web UI (point board, point detail, inbox, exploration panel, direction
-  page, settings, chat), complete English and Chinese interfaces, tier profiles, exploration reports.
-- Packaging: the built web UI is inside the wheel (users need no Node). A one-line installer puts
-  Orange into its own environment under `~/.orange/runtime`, every package checked against the sha256
-  in `uv.lock`. `orange self check` / `update` / `backup`: update reminders (never automatic), stable and
-  beta channels, a backup before each update and the workspace migration after it.
-- Optional components (`orange component install`): local embedding and reranking models (Qwen3 0.6B),
-  MinerU PDF parsing, GROBID (PDF titles), the TeX Live image; downloaded on request, version- and
-  hash-pinned. The local models and MinerU run offline once installed; GROBID runs in Docker on this
-  computer with its online lookups off.
+**Direction and exploration**
+- Direction clarification (a 6-item checklist), a domain scan to pick sub-directions; autonomous exploration in rounds: idea cards are deduplicated, screened for novelty against the literature, scored by a judge panel, and a UCB rule picks the top k for verification. Time, budget and round limits stop it, and it ends with an exploration report.
+- Each exploration first re-checks selected points against newly published work (a collision marks the point stale); jobs record acceptance criteria and a receipt, and a machine-wide limit caps concurrent jobs.
 
-**Not built yet** (planned for M1b / M2):
+**Research points and verification**
+- Adding a point drafts a card first (with papers, PDFs, or ideas imported from notes); it is verified only after you confirm it. Quick / standard / deep depths; standard verifies by reasoning for now and records that it did.
+- The full state machine: work stages after selection, completion, archive, permanent deletion; re-scoring under the current rubric, settling disputed scores, two-way `point.md` sync; a question inbox (optional system notifications).
 
-- Experiments: the minimal-verification-experiment (MVE) runner is only a local-subprocess
-  `RunSpec` skeleton. Standard and deep verification fall back to reasoning verification and record why.
-- Paper writing and LaTeX, the Word channel, the citation-checking pipeline.
-- Review (methods review, citation review, multi-model review panel).
-- Docker and SSH remote-GPU executors.
-- Elo tournament ranking of ideas, Zotero integration.
-- Knowledge-base search with the local embedding and reranking models (the `embedder` / `reranker`
-  roles can be routed; the knowledge base still searches by keywords).
-- Desktop shell, interactive terminal chat (TUI), native Windows (use WSL2).
-- A published release: none exists yet (install from a checkout or from release files, below).
+**Venue assessment**
+- 15 tier profiles + 3 venue profiles; after selection the judge panel acts as simulated reviewers for a fine assessment, and every verdict keeps an auditable judgment record.
+- Import the ranking lists you hold (JCR, CAS, SJR, Scopus, CSSCI … as CSV) and download the open CCF / DOAJ lists on request; profile data carries expiry dates and sources.
+
+**Literature and the reference library**
+- Search across OpenAlex, Crossref, arXiv, dblp, OpenReview and Europe PMC; DOI cross-checks, retraction checks, and per-API rate-limit status.
+- The reference library: add works by identifier with verification, confirm unverifiable entries by hand, bring in the works your points name; fetch open-access full texts (hidden text removed) that the agents can search.
+
+**Knowledge base and skills**
+- A layered knowledge base (project / user / built-in, plus a references full-text layer) that indexes changed files automatically; keyword search, plus semantic search once an embedding / reranking model is configured.
+- Skills reach the agents of each stage; built-in skills can be overridden, diffed and followed; `ORANGE.md` and memory notes brief every agent.
+
+**Writing, citations and review**
+- Paper projects: an outline you confirm, then one section at a time, then a safe LaTeX build (English and Chinese templates); ledger values `\ov{}`, `lint-numbers`, the citation gate, AI-use disclosure.
+- Pre-submission self-check: a methods and a citation reviewer read the visible text of the PDF, then revision and another round; you can also review someone else's manuscript on this computer (local models by default, hidden text stripped first).
+
+**Experiment data (import), figures and reproduction packages**
+- `orange run import` imports results computed elsewhere (provenance, metrics, logs); mark runs for_paper / void; dataset registry with a SHA-256 manifest.
+- Figures and tables generated from the evidence ledger in one step (every number traceable); reproduction-package export (runs, configs, environment locks, a code snapshot, the data manifest — never the data files).
+- Compute servers can be registered and their SSH connection tested (`orange compute`), but Orange does not start jobs on them.
+
+**Models, budget and privacy**
+- 16 provider presets, a models.dev catalog snapshot, three-level routing (task / project / app); the judge panel and fallbacks are editable in the web UI and CLI, and a single job can override models.
+- Budget ledger and cost report; overspending pauses a job, raising the budget continues it; a data-flow report, local-only / zero-data-retention modes, chat-agent permissions and approvals; zero telemetry.
+- Demo mode (`ORANGE_RUNTIME=demo`): runs the whole flow offline without any API key.
+
+**Workspace, install and updates**
+- One folder per project, the event log is the truth; export / import to move between computers, version history and rollback, the cache can move to this machine, migrations back up first.
+- The installer checks every package against the sha256 in `uv.lock`; `orange self check / update / backup` (never automatic); optional components (local embedding / reranking models, MinerU, GROBID, the TeX Live image) downloaded on request, hash-pinned.
+
+**Web UI**
+- Complete English and Chinese interfaces, light and dark themes; the pages are listed under "Web UI" below.
+
+**Not yet** (some planned for M2):
+
+- Running experiments (a decision, see above); Docker / SSH experiment executors, Snakemake pipelines, MLflow.
+- Elo tournament ranking of ideas; the Word (.docx) channel; Zotero sync and CNKI import.
+- The Electron desktop shell, interactive terminal chat (TUI), native Windows (use WSL2); the plugin API, ACP.
+- A public release: none exists yet (install from a source checkout or release files, see "Install").
+
+**Known open items**:
+
+- The TeX Live Docker image is not pinned to a digest yet.
+- The OpenAlex source ids of NeurIPS and ICLR await confirmation.
+- A reproduction package is built in memory, so very large ones need enough RAM.
+- In the browser PDF preview, clicking a number does not yet jump through the PDF text layer.
+
+Quality gates: about 7,700 automated Python tests plus the web tests; CI on ubuntu and macOS; offline eval gates on every PR that touches prompts or scoring; hard-coded UI string checks and pseudo-locale layout screenshots; real-model evals in CI run only when the owner has set the API-key secrets.
 
 ## Install
 
@@ -224,31 +241,49 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 
 | Command | Purpose |
 |---|---|
-| `orange init [PATH] [--name] [--locale en\|zh-CN] [--no-git]` | create a workspace |
+| `orange init [PATH] [--name] [--locale en\|zh-CN] [--no-git] [--download-ccf]` | create a workspace |
 | `orange direction set [TEXT] [-f FILE] [-e]` / `show` / `scan` / `select 1,3` | set the direction, see checklist and sub-directions, domain scan, choose sub-directions |
 | `orange explore start [--hours] [--budget] [--max-rounds] [--depth quick\|standard\|deep] [--follow]` | start an exploration window |
-| `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [JOB]` | progress, control, report |
+| `orange explore status [--job] [--follow]` / `pause` / `resume` / `cancel` / `report [JOB]` / `orphaned` | progress, control, report, handle orphaned jobs |
 | `orange point add "one-sentence idea" [--title --hypothesis --method --dataset --paper DOI\|arXiv\|title\|PDF-path --venue] [--yes] [--no-wait] [--no-draft]` | add a research point: Orange drafts the card, it is verified once you confirm it |
 | `orange point confirm P0011,P0012` / `edit P0007 [--hypothesis …]` | confirm card drafts, change card fields |
 | `orange point import notes.md\|paper.pdf\|- [--venue] [--max N]` | import the research ideas of notes or a PDF as drafts (duplicates left out) |
 | `orange point list [--status] [--origin agent\|user] [--all] [--sort]` / `show P0007` | list and show points |
 | `orange point verify P0007 …` / `select P0007 --venue …` / `archive` / `restore` / `pin` / `unpin` | verify, select, archive, restore, pin |
+| `orange point start P0007` / `stage` / `complete` / `pause` / `resume` / `purge` | work stages after selection, completion, pause, permanently delete an archived point |
+| `orange point rescore [P0007 …] [--budget] [--yes]` / `review-score P0007 C --note …` / `assess P0007 --venue …` | re-score under the current rubric, settle a disputed score, fine venue assessment |
 | `orange point sync P0007` | import your edits of `points/P0007-*/point.md` |
 | `orange inbox [--all]` / `orange answer Q0003 [TEXT] [--option N]` | see and answer questions |
 | `orange venue list [--kind tier\|venue] [--search]` / `show ID` | venue and tier profiles |
+| `orange venue import LIST.csv --system … --edition …` / `rank QUERY` / `download ccf\|doaj` / `facts QUERY` / `data` | import ranking lists (kept on this computer), offline rank lookup, open lists on request, OpenAlex facts |
 | `orange venue target add ID [--priority primary\|secondary\|fallback]` / `remove ID` / `list` | the project's target venues |
-| `orange budget [--by role\|stage\|point\|model\|day]` / `budget raise AMOUNT [--job]` | spending, add budget |
-| `orange provider list` / `add` / `key` / `test` | model providers and API keys |
-| `orange model list [--provider]` / `set ROLE PROVIDER:MODEL [--app]` / `routing` | model catalog and role routing |
-| `orange api list` / `add` / `test` | literature and other non-model APIs (OpenAlex, Crossref, Unpaywall, Semantic Scholar) |
-| `orange config show [KEY] [--app]` / `set KEY VALUE [--app]` | project settings (`orange.toml`) or app settings (`~/.orange/config.toml`) |
-| `orange kb add PATH [--scope project\|user]` / `list` | knowledge packs |
-| `orange skill add PATH [--scope project\|user]` / `list` | skills |
+| `orange ref list` / `show` / `add` / `from-point` / `confirm` / `remove` / `check-retractions` / `fetch` / `text` | the reference library: add with verification, confirm by hand, retraction re-checks, open-access full texts |
+| `orange kb add PATH [--scope project\|user]` / `list` / `status` / `refresh` | knowledge packs and files, index status, index changed files now |
+| `orange skill add PATH [--scope project\|user]` / `list` / `override` / `diff` / `keep` / `check` / `confirm` | skills: install, override built-ins, diff, confirm scripts |
+| `orange paper new` / `list` / `show` / `values` / `lint-numbers` / `cite-check` / `build` / `mark` | paper projects: ledger values, number check, citation gate, safe build, status |
+| `orange paper write` / `outline` / `refs` / `accept-ref` / `dismiss-ref` / `progress` / `report` | the writing job: outline confirmation, sections, proposed references, progress and report |
+| `orange paper review` / `reviews` / `accept-review` / `review-external` / `pack` | pre-submission self-check, review someone else's manuscript, export a writing package |
+| `orange lint-numbers W1` | same as `orange paper lint-numbers`: numbers not from the evidence ledger |
+| `orange run import RESULTS-FOLDER` / `list` / `show` / `mark` | import results computed elsewhere, show them, mark for_paper / void |
+| `orange data import` / `register` / `list` / `show` / `edit` / `rehash` / `remove` / `manifest` | dataset registry (source, licence, version) and the SHA-256 manifest |
+| `orange figure chart` / `register` / `list` / `show`; `orange table generate` / `list` / `show` | figures and tables from the evidence ledger; provenance of figures made elsewhere |
+| `orange repro export (--paper W1 \| --run R1 …) [--out] [--zip] [--no-code]` | export a reproduction package |
+| `orange compute list` / `add` / `remove` / `test` / `default` | register compute servers, test the SSH connection (no jobs are started on them) |
+| `orange budget [--by role\|stage\|point\|model\|day]` / `budget report` / `budget raise AMOUNT [--job]` | spending, cost report, add budget |
+| `orange provider list [--policy]` / `add` / `key` / `test` / `self-hosted` / `zdr` | model providers and API keys; self-hosted and zero-data-retention marks |
+| `orange model list [--provider]` / `set ROLE PROVIDER:MODEL [--app]` / `panel` / `fallbacks` / `routing` | model catalog, role routing, judge panel and fallbacks |
+| `orange api list` / `add` / `enable` / `disable` / `test` | literature and other non-model APIs (OpenAlex, Crossref, Unpaywall, Semantic Scholar …) |
+| `orange config show [KEY] [--app]` / `set KEY VALUE [--app]` / `reload` | project / app settings; take in a hand edit of `orange.toml` |
+| `orange chat list` / `show` / `rename` / `delete` | chat sessions shared with the web chat |
+| `orange privacy dataflow [--all]` / `crash-reports`; `orange permissions show` / `mode` / `reviewer` / `rule add\|remove` | data-flow report, local crash reports; chat-agent permissions |
+| `orange component list` / `status` / `install` / `cancel` / `remove` | optional components: local embedding / reranking models, MinerU, GROBID, the TeX Live image |
+| `orange history [-n N]` / `orange rollback VERSION [--yes]` | version history and rollback (the current state is saved first) |
+| `orange export [-o PATH] [--include-git]` / `orange import ARCHIVE [FOLDER] [--new-id] [--no-git]` | export the workspace as a zip (no caches, PDFs or experiment code) / restore it from the archive |
+| `orange cache show` / `move [--back]` | show / move the workspace cache (keep it on this machine for sync or external drives) |
 | `orange web [--no-open]` | open the web board (single-use login link) |
 | `orange server start` / `stop [--force]` / `status` | the local server |
 | `orange doctor [--rebuild]` | check installation, workspace and server; `--rebuild` rebuilds state from the event log |
-| `orange migrate [--dry-run]` | check and migrate the workspace format version |
-| `orange export [-o PATH] [--include-git]` | export the workspace as a zip (no caches, PDFs or experiment code) |
+| `orange migrate [--dry-run] [--all]` | check and migrate the workspace format version (backed up first) |
 | `orange self check` / `update [--beta] [--version V] [--dry-run]` / `backup` | look for a new version / back up, install it and migrate the workspaces (asks first) / back up `~/.orange` and the workspaces |
 
 ## Web UI
@@ -257,10 +292,10 @@ Global options: `-w/--workspace PATH|ID`, `--json` (machine-readable output), `-
 The code is exchanged for an HttpOnly cookie and then expires, so the token never appears in a URL
 or a log. `orange web --no-open` only prints the link.
 
-Pages: workspaces, overview, point board, point detail (conclusion, scores, venue fit, closest work),
-inbox, direction (checklist and sub-directions), exploration panel (live progress, pause / resume /
-cancel, report), settings (model routing, providers, APIs, budget, target venues) and chat (driven by
-the orchestrator role). The UI switches between English and Chinese, and SSE keeps it up to date.
+Pages: workspaces, overview, research points (board and detail), papers (list and a page per paper),
+references, data & figures, experiments (run list and run detail), inbox, the exploration panel,
+direction, chat, version history and settings. The UI switches between English and Chinese and between
+light and dark themes, and SSE keeps it up to date.
 
 ## Workspace layout
 
@@ -277,9 +312,9 @@ my-research/
 ├─ references/        pdf/, parsed/ (not in git by default), notes/
 ├─ knowledge/         project knowledge base
 ├─ data/              raw/ (read-only), processed/
-├─ experiments/       experiments (M1b)
+├─ experiments/       imported experiment runs
 ├─ results/           figures/, tables/
-└─ papers/            papers (M1b)
+└─ papers/            paper projects and writing packs
 ```
 
 The app folder `~/.orange` (override with `ORANGE_HOME`) holds `config.toml` (app settings, no keys),
