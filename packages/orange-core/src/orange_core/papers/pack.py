@@ -50,7 +50,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -785,35 +785,57 @@ class _Package(Protocol):
     def all_files(self) -> dict[str, bytes]: ...
 
 
-def _write_zip(fh: IO[bytes], files: Mapping[str, bytes], top: str) -> None:
+class _StreamPackage(Protocol):
+    """A package whose members are produced lazily: ``(path, chunks)`` in the order they are written,
+    each chunk iterator yielding the member's bytes (the reproduction package streams this way)."""
+
+    def iter_files(self) -> Iterator[tuple[str, Iterator[bytes]]]: ...
+
+
+def _write_zip(fh: IO[bytes], members: Iterable[tuple[str, Iterator[bytes]]], top: str) -> tuple[int, int]:
     """The package as a zip with one top folder, written straight into ``fh`` (no second copy of the
-    package in memory); fixed dates and modes, so the same files give the same bytes."""
+    package in memory); fixed dates and modes, so the same files give the same bytes. Returns the number
+    of members and the total uncompressed bytes."""
+    count = 0
+    total = 0
     with zipfile.ZipFile(fh, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for path, data in files.items():
+        for path, chunks in members:
             info = zipfile.ZipInfo(f"{top}/{path}", date_time=_ZIP_TIME)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
-            zf.writestr(info, data)
+            with zf.open(info, "w") as entry:
+                for chunk in chunks:
+                    entry.write(chunk)
+                    total += len(chunk)
+            count += 1
+    return count, total
 
 
 def write_pack(
-    pack: _Package, dest: Path, *, as_zip: bool, errors: PackErrors = WRITING_PACK_ERRORS
+    pack: _Package | _StreamPackage, dest: Path, *, as_zip: bool, errors: PackErrors = WRITING_PACK_ERRORS
 ) -> PackWriteResult:
-    """Write ``pack`` (anything with ``all_files()``) to ``dest`` (folder, or zip with one top folder
-    named after the destination).
+    """Write ``pack`` to ``dest`` (folder, or zip with one top folder named after the destination).
+    A pack with ``iter_files()`` is streamed member by member (bounded memory); anything else is written
+    from ``all_files()`` in memory.
 
     Never overwrites: the result appears under its final name only when complete."""
     if dest.exists() or dest.is_symlink():
         raise errors.exists(f"{dest} already exists", details={"path": str(dest)})
-    all_files = pack.all_files()
-    total = sum(len(b) for b in all_files.values())
+    stream = getattr(pack, "iter_files", None)
+    members: Iterable[tuple[str, Iterator[bytes]]]
+    if stream is not None:
+        members = stream()
+    else:
+        members = [(path, iter((data,))) for path, data in pack.all_files().items()]  # type: ignore[union-attr]
+    files = 0
+    total = 0
     try:
         if as_zip:
             top = dest.name[:-4] if dest.name.endswith(".zip") else dest.name
             fd, tmp = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent)
             try:
                 with os.fdopen(fd, "wb") as fh:
-                    _write_zip(fh, all_files, top)
+                    files, total = _write_zip(fh, members, top)
                     fh.flush()
                     os.fsync(fh.fileno())
                 os.chmod(tmp, 0o644)
@@ -824,10 +846,14 @@ def write_pack(
         else:
             tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", suffix=".tmp", dir=dest.parent))
             try:
-                for path, data in all_files.items():
+                for path, chunks in members:
                     target = tmp_dir / path
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
+                    with open(target, "wb") as fh:
+                        for chunk in chunks:
+                            fh.write(chunk)
+                            total += len(chunk)
+                    files += 1
                 os.chmod(tmp_dir, 0o755)
                 _rename_new(tmp_dir, dest, errors)
             except BaseException:
@@ -840,7 +866,7 @@ def write_pack(
             f"cannot write the package to {dest}: {exc.strerror or exc}",
             details={"path": str(dest), "reason": "no_space" if exc.errno == 28 else "write_failed"},
         ) from exc
-    return PackWriteResult(path=dest, zip=as_zip, files=len(all_files), bytes=total)
+    return PackWriteResult(path=dest, zip=as_zip, files=files, bytes=total)
 
 
 def _rename_new(src: Path, dest: Path, errors: PackErrors = WRITING_PACK_ERRORS) -> None:

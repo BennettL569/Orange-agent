@@ -24,13 +24,20 @@ results — never the data files, never third-party PDFs, never Orange's interna
 Scope: a paper → the runs behind the ``\\ov`` / ``\\ovn`` keys its body uses plus the runs named by the
 provenance of the figures and tables it includes; runs → those runs. A void run is never included.
 Every file is read without following links and must lie inside the workspace.
+
+Memory: the export (:func:`export_repro`) is a stream. Gathering keeps only each member's source (a path
+to copy, a generator for generated text, or a code snapshot written to a temporary tar file), its size
+and its SHA-256 — never its bytes. The manifest and ``CHECKSUMS.sha256`` are computed from those hashes,
+then every member is written one at a time through a bounded buffer, so peak memory does not grow with
+the package. :func:`build_repro` still materialises the whole package in memory for callers that need the
+in-memory view (a preview, tests), deriving each member's hash and size from the bytes it returns so its
+manifest and ``CHECKSUMS.sha256`` always agree with them; the export path does not use it for file contents.
 """
 
 from __future__ import annotations
 
 import errno
 import hashlib
-import io
 import json
 import logging
 import os
@@ -39,11 +46,14 @@ import shutil
 import stat
 import subprocess
 import tarfile
-from collections.abc import Iterable, Sequence
+import tempfile
+import time
+import weakref
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from orange_core import __version__
 from orange_core.clock import utcnow
@@ -109,6 +119,8 @@ MAX_CONFIG_BYTES = 20 * 1024 * 1024
 MAX_CODE_TAR_BYTES = 200 * 1024 * 1024
 MAX_FIGURE_BYTES = 100 * 1024 * 1024
 _GIT_TIMEOUT_S = 120
+#: Bounded buffer every member is streamed through (hashing and writing); peak memory is a few of these.
+_CHUNK = 1024 * 1024
 _READ_FLAGS = (
     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 )
@@ -116,11 +128,56 @@ _NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,64}")
 
 
+# ============================================================================================
+# members: a package is a sorted map of path → member; a member is a source plus its hash and size
+# ============================================================================================
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """A regular file inside ``root`` to copy (read without following a link, capped at ``max_bytes``)."""
+
+    path: Path
+    root: Path
+    max_bytes: int
+
+
+@dataclass(frozen=True)
+class _Temp:
+    """A file Orange produced (a code snapshot tar); streamed and removed when the package is done."""
+
+    path: Path
+
+
+@dataclass(frozen=True)
+class _Bytes:
+    """Small generated text (README, manifest, checksums, registries) kept in memory."""
+
+    data: bytes
+
+
+@dataclass(frozen=True)
+class _Generated:
+    """Generated text produced on demand (the run's ledger), so it is never held whole."""
+
+    factory: Callable[[], Iterator[bytes]]
+
+
+_Source = _Copy | _Temp | _Bytes | _Generated
+
+
+@dataclass(frozen=True)
+class _Member:
+    sha: str
+    size: int
+    source: _Source
+
+
 @dataclass
 class ReproPackage:
     name: str
     manifest: ReproManifest
-    files: dict[str, bytes]
+    files: Mapping[str, bytes]
     warnings: list[dict[str, str]] = field(default_factory=list)
 
     def manifest_bytes(self) -> bytes:
@@ -163,33 +220,172 @@ def _inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _read(path: Path, root: Path, max_bytes: int) -> tuple[bytes | None, str | None]:
-    """``(bytes, None)`` of a regular file inside ``root`` read without following a link, else
+def _open_regular(path: Path) -> tuple[IO[bytes] | None, str | None]:
+    """Open ``path`` without following a link (``O_NOFOLLOW`` where available) and verify it is a regular
+    file, or ``(None, reason)``: ``link``, ``not_a_file``, ``unreadable``. The caller closes the handle."""
+    try:
+        fd = os.open(path, _READ_FLAGS)
+    except OSError as exc:
+        return None, "link" if exc.errno == errno.ELOOP else "unreadable"
+    try:
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return None, "unreadable"
+    try:
+        regular = stat.S_ISREG(os.fstat(fh.fileno()).st_mode)
+    except OSError:
+        fh.close()
+        return None, "unreadable"
+    if not regular:
+        fh.close()
+        return None, "not_a_file"
+    return fh, None
+
+
+def _open_checked(path: Path, root: Path, max_bytes: int) -> tuple[IO[bytes] | None, str | None]:
+    """An open binary file handle of a regular file inside ``root``, read without following a link, or
     ``(None, reason)``: ``missing``, ``link``, ``outside_workspace``, ``not_a_file``, ``too_large``,
-    ``unreadable``."""
+    ``unreadable``. The caller closes the handle."""
     if path.is_symlink():
         return None, "link"
     if not path.exists():
         return None, "missing"
     if not _inside(path.parent, root) or not _inside(path, root):
         return None, "outside_workspace"
+    fh, reason = _open_regular(path)
+    if fh is None:
+        return None, reason
     try:
-        fd = os.open(path, _READ_FLAGS)
-    except OSError as exc:
-        return None, "link" if exc.errno == errno.ELOOP else "unreadable"
+        if os.fstat(fh.fileno()).st_size > max_bytes:
+            fh.close()
+            return None, "too_large"
+    except OSError:
+        fh.close()
+        return None, "unreadable"
+    return fh, None
+
+
+def _open_temp(path: Path) -> tuple[IO[bytes] | None, str | None]:
+    """A temporary file Orange produced, opened with the same no-follow, regular-file checks as
+    :func:`_open_checked` (it lives in the system temp dir, so no workspace or size check applies)."""
+    if path.is_symlink():
+        return None, "link"
+    if not path.exists():
+        return None, "missing"
+    return _open_regular(path)
+
+
+def _read(path: Path, root: Path, max_bytes: int) -> tuple[bytes | None, str | None]:
+    """``(bytes, None)`` of a regular file inside ``root`` read without following a link, else
+    ``(None, reason)`` (see :func:`_open_checked`). Reads the whole file; for small files only."""
+    fh, reason = _open_checked(path, root, max_bytes)
+    if fh is None:
+        return None, reason
     try:
-        with os.fdopen(fd, "rb") as fh:
-            st = os.fstat(fh.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                return None, "not_a_file"
-            if st.st_size > max_bytes:
-                return None, "too_large"
+        with fh:
             data = fh.read(max_bytes + 1)
     except OSError:
         return None, "unreadable"
     if len(data) > max_bytes:
         return None, "too_large"
     return data, None
+
+
+def _hash_copy(src: Path, root: Path, max_bytes: int) -> tuple[str | None, int, str | None]:
+    """``(sha256, size, None)`` of a checked file streamed through :data:`_CHUNK`, else
+    ``(None, 0, reason)``. Never holds the file whole."""
+    fh, reason = _open_checked(src, root, max_bytes)
+    if fh is None:
+        return None, 0, reason
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with fh:
+            while total <= max_bytes:
+                chunk = fh.read(min(_CHUNK, max_bytes + 1 - total))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                total += len(chunk)
+    except OSError:
+        return None, 0, "unreadable"
+    if total > max_bytes:
+        return None, 0, "too_large"
+    return digest.hexdigest(), total, None
+
+
+def _hash_stream(chunks: Iterable[bytes]) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    for chunk in chunks:
+        digest.update(chunk)
+        total += len(chunk)
+    return digest.hexdigest(), total
+
+
+def _temp_chunks(path: Path) -> Iterator[bytes]:
+    """Stream a temporary file Orange produced through the same checked open as every other read."""
+    fh, reason = _open_temp(path)
+    if fh is None:
+        raise ReproWriteFailed(
+            f"cannot read the temporary file {path} ({reason})",
+            details={"path": str(path), "reason": reason or "unreadable"},
+        )
+    with fh:
+        while True:
+            chunk = fh.read(_CHUNK)
+            if not chunk:
+                break
+            yield chunk
+
+
+def _hash_temp(path: Path) -> tuple[str, int]:
+    return _hash_stream(_temp_chunks(path))
+
+
+def _chunks(source: _Source) -> Iterator[bytes]:
+    """The member's bytes as a stream of bounded chunks (re-reads a copied file; never holds it whole)."""
+    if isinstance(source, _Bytes):
+        yield source.data
+    elif isinstance(source, _Generated):
+        yield from source.factory()
+    elif isinstance(source, _Temp):
+        yield from _temp_chunks(source.path)
+    else:
+        fh, reason = _open_checked(source.path, source.root, source.max_bytes)
+        if fh is None:
+            raise ReproWriteFailed(
+                f"cannot read {source.path} while writing the package ({reason})",
+                details={"path": str(source.path), "reason": reason or "unreadable"},
+            )
+        with fh:
+            remaining = source.max_bytes + 1
+            while remaining > 0:
+                chunk = fh.read(min(_CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+
+def _read_all(source: _Source) -> bytes:
+    return b"".join(_chunks(source))
+
+
+def _verified_chunks(member: _Member) -> Iterator[bytes]:
+    """Stream a member while re-hashing it; refuse a file that changed since it was gathered, so the
+    written package always matches its manifest and ``CHECKSUMS.sha256``."""
+    digest = hashlib.sha256()
+    total = 0
+    for chunk in _chunks(member.source):
+        digest.update(chunk)
+        total += len(chunk)
+        yield chunk
+    if digest.hexdigest() != member.sha or total != member.size:
+        raise ReproWriteFailed(
+            "a file changed while the package was written", details={"reason": "changed"}
+        )
 
 
 def _git_env() -> dict[str, str]:
@@ -246,15 +442,51 @@ def _commit_time(code: Path, commit: str) -> int | None:
     return 0
 
 
-def _tree_tar(code: Path, commit: str) -> tuple[str, bytes | None]:
-    """The commit's files as a tar, read from git's object database and written here.
+class _BlobReader:
+    """A bounded ``read`` view of ``git cat-file --batch`` stdout for one blob, so a blob of any size
+    streams into the tar without being held whole."""
+
+    def __init__(self, fh: IO[bytes], size: int, deadline: float) -> None:
+        self._fh = fh
+        self._left = size
+        self._deadline = deadline
+
+    def read(self, n: int = -1) -> bytes:
+        if self._left <= 0:
+            return b""
+        if time.monotonic() > self._deadline:
+            raise TimeoutError("git cat-file timed out")
+        want = self._left if n < 0 else min(n, self._left)
+        data = self._fh.read(want)
+        if not data:
+            raise ValueError("git cat-file ended before the blob was complete")
+        self._left -= len(data)
+        return data
+
+
+def _read_exactly(fh: IO[bytes], size: int, deadline: float) -> bytes:
+    out = bytearray()
+    while len(out) < size:
+        if time.monotonic() > deadline:
+            raise TimeoutError("git cat-file timed out")
+        chunk = fh.read(size - len(out))
+        if not chunk:
+            raise ValueError("git cat-file ended before the blob was complete")
+        out += chunk
+    return bytes(out)
+
+
+def _tree_tar(code: Path, commit: str) -> tuple[str, Path | None]:
+    """The commit's files as a tar written to a temporary file, streamed from git's object database.
 
     ``git archive`` is not used: it converts every file as a checkout would, which runs the smudge filter
     (``filter.<name>.smudge``) a ``.gitattributes`` names — a command from the repository's own config.
     ``git ls-tree`` and ``git cat-file --batch`` (without ``--filters``) never convert, so the files are
     exactly as stored in git (an LFS pointer stays a pointer; ``export-ignore`` / ``export-subst`` do not
     apply). Deterministic: entries sorted by path, mtime = the commit's committer time, uid / gid 0, no
-    user names, mode 0644 / 0755 from git, symlinks as links; submodules are left out."""
+    user names, mode 0644 / 0755 from git, symlinks as links; submodules are left out. Each blob is read
+    from the batch pipe straight into the tar through a bounded buffer (a blob shared by several paths is
+    re-read from the object database rather than buffered), so peak memory does not grow with the code."""
     mtime = _commit_time(code, commit)
     if mtime is None:
         return "failed", None
@@ -284,53 +516,75 @@ def _tree_tar(code: Path, commit: str) -> tuple[str, bytes | None]:
         if total > MAX_CODE_TAR_BYTES:  # before any blob is read
             return "too_large", None
         entries.append((path, mode, oid))
-    oids = list(dict.fromkeys(oid for _, _, oid in entries))
-    out = b""
-    blobs: dict[str, tuple[int, int]] = {}  # object id → (offset, size) in ``out`` (no copy per blob)
-    if oids:
-        batch = _git(code, "cat-file", "--batch", stdin=("\n".join(oids) + "\n").encode("ascii"))
-        if batch is None or batch.returncode != 0:
-            return "failed", None
-        out, pos = batch.stdout, 0
-        for _ in oids:
-            nl = out.find(b"\n", pos)
-            header = out[pos:nl].split() if nl >= 0 else []
-            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
-                return "failed", None
-            size = int(header[2])
-            start = nl + 1
-            if start + size > len(out):
-                return "failed", None
-            blobs[header[0].decode("ascii", "replace")] = (start, size)
-            pos = start + size + 1
-    buf = io.BytesIO()
+    entries.sort()
+    fd, tar_path = tempfile.mkstemp(prefix="orange-repro-code-", suffix=".tar")
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
-            for path, mode, oid in sorted(entries):
-                where = blobs.get(oid)
-                if where is None:
-                    return "failed", None
-                start, size = where
-                info = tarfile.TarInfo(path)
-                info.mtime = mtime
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                if mode == "120000":
-                    info.type = tarfile.SYMTYPE
-                    info.linkname = out[start : start + size].decode("utf-8", "surrogateescape")
-                    info.mode = 0o777
-                    tar.addfile(info)
-                else:
-                    info.mode = 0o755 if mode == "100755" else 0o644
-                    info.size = size
-                    tar.addfile(info, io.BytesIO(memoryview(out)[start : start + size]))
-    except (tarfile.TarError, UnicodeError, ValueError) as exc:  # a name tar cannot carry
+        with os.fdopen(fd, "wb") as out_fh:
+            with tarfile.open(fileobj=out_fh, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                if entries:
+                    exe = shutil.which("git")
+                    if exe is None:
+                        raise ValueError("git is not installed")
+                    proc = subprocess.Popen(
+                        [exe, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "cat-file", "--batch"],
+                        cwd=code,
+                        env=_git_env(),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                    )
+                    deadline = time.monotonic() + _GIT_TIMEOUT_S
+                    assert proc.stdin is not None and proc.stdout is not None
+                    for path, mode, oid in entries:
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("git cat-file timed out")
+                        proc.stdin.write((oid + "\n").encode("ascii"))
+                        proc.stdin.flush()
+                        header = proc.stdout.readline().split()
+                        if (
+                            len(header) != 3
+                            or header[0] != oid.encode("ascii")
+                            or header[1] != b"blob"
+                            or not header[2].isdigit()
+                        ):
+                            raise ValueError(f"unexpected cat-file reply for {oid}")
+                        size = int(header[2])
+                        info = tarfile.TarInfo(path)
+                        info.mtime = mtime
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = ""
+                        if mode == "120000":
+                            info.type = tarfile.SYMTYPE
+                            info.linkname = _read_exactly(proc.stdout, size, deadline).decode(
+                                "utf-8", "surrogateescape"
+                            )
+                            info.mode = 0o777
+                            tar.addfile(info)
+                        else:
+                            info.mode = 0o755 if mode == "100755" else 0o644
+                            info.size = size
+                            tar.addfile(info, _BlobReader(proc.stdout, size, deadline))
+                        if proc.stdout.read(1) != b"\n":
+                            raise ValueError("git cat-file blob was not newline-terminated")
+                    proc.stdin.close()
+                    if proc.wait(timeout=max(1.0, deadline - time.monotonic())) != 0:
+                        raise ValueError("git cat-file failed")
+        return "included", Path(tar_path)
+    except (tarfile.TarError, UnicodeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         log.warning("repro: cannot write the code snapshot of %s at %s: %s", code, commit[:12], exc)
+        Path(tar_path).unlink(missing_ok=True)
         return "failed", None
-    return "included", buf.getvalue()
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pipe in (proc.stdin, proc.stdout):
+                if pipe is not None:
+                    pipe.close()
 
 
-def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[str, bytes | None]:
+def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[str, Path | None]:
     if not commit:
         return "not_recorded", None
     if not include:
@@ -347,12 +601,12 @@ def _code_snapshot(code: Path, commit: str | None, *, include: bool) -> tuple[st
     return _tree_tar(code, commit)
 
 
-def _file_status(recorded: str | None, data: bytes | None) -> str:
+def _file_status(recorded: str | None, sha: str | None) -> str:
     if not recorded:
         return "not_recorded"
-    if data is None:
+    if sha is None:
         return "missing"
-    return "match" if _sha(data) == recorded.lower().removeprefix("sha256:") else "differs"
+    return "match" if sha == recorded.lower().removeprefix("sha256:") else "differs"
 
 
 class _Builder:
@@ -361,25 +615,37 @@ class _Builder:
         self.root = ws.paths.root.resolve()
         self.exp = ExperimentService(ws)
         self.include_code = include_code
-        self.files: dict[str, bytes] = {}
+        self.files: dict[str, _Member] = {}
+        self.temps: list[Path] = []
         self.excluded: list[ReproExcluded] = []
         self.warnings: list[dict[str, str]] = []
-        self._snapshots: dict[tuple[str, str], tuple[str, bytes | None]] = {}
+        self._snapshots: dict[tuple[str, str], tuple[str, _Member | None]] = {}
         """Code snapshot per (experiment, commit): several runs of one commit read git once."""
 
     def add(self, path: str, data: bytes) -> None:
-        self.files[path] = data
+        self.files[path] = _Member(_sha(data), len(data), _Bytes(data))
+
+    def add_generated(self, path: str, factory: Callable[[], Iterator[bytes]]) -> None:
+        sha, size = _hash_stream(factory())
+        self.files[path] = _Member(sha, size, _Generated(factory))
 
     def exclude(self, item: str, reason: str) -> None:
         if not any(ex.item == item and ex.reason == reason for ex in self.excluded):
             self.excluded.append(ReproExcluded(item=item, reason=reason))
 
-    def code_snapshot(self, eid: str, exp_dir: Path, commit: str | None) -> tuple[str, bytes | None]:
+    def code_snapshot(self, eid: str, exp_dir: Path, commit: str | None) -> tuple[str, _Member | None]:
         if not commit or not self.include_code:
-            return _code_snapshot(exp_dir / "code", commit, include=self.include_code)
+            status, _ = _code_snapshot(exp_dir / "code", commit, include=self.include_code)
+            return status, None
         key = (eid, commit.lower())
         if key not in self._snapshots:
-            self._snapshots[key] = _code_snapshot(exp_dir / "code", commit, include=True)
+            status, tar_path = _code_snapshot(exp_dir / "code", commit, include=True)
+            member = None
+            if tar_path is not None:
+                self.temps.append(tar_path)
+                sha, size = _hash_temp(tar_path)
+                member = _Member(sha, size, _Temp(tar_path))
+            self._snapshots[key] = (status, member)
         return self._snapshots[key]
 
     def copy(
@@ -390,15 +656,17 @@ class _Builder:
         max_bytes: int = MAX_SMALL_FILE_BYTES,
         quiet_missing: bool = True,
         root: Path | None = None,
-    ) -> bytes | None:
-        """Add ``src`` as ``dest``; ``root``: the folder it must stay in (the workspace by default)."""
-        data, reason = _read(src, root or self.root, max_bytes)
-        if data is None:
+    ) -> _Member | None:
+        """Add ``src`` as ``dest`` (streamed, hashed, not held); ``root``: the folder it must stay in."""
+        source = _Copy(src, root or self.root, max_bytes)
+        sha, size, reason = _hash_copy(src, root or self.root, max_bytes)
+        if sha is None:
             if not (quiet_missing and reason == "missing"):
                 self.exclude(dest, reason or "unreadable")
             return None
-        self.add(dest, data)
-        return data
+        member = _Member(sha, size, source)
+        self.files[dest] = member
+        return member
 
     # --- runs -------------------------------------------------------------------------------------
     def run(self, run: RunSummary) -> ReproRun:
@@ -413,22 +681,22 @@ class _Builder:
         recorded = {f.path: f.sha256 for f in (record.files if record else [])}
         if folder is not None:
             for name in RUN_FILES:
-                data = self.copy(folder / name, f"runs/{rid}/{name}", max_bytes=MAX_RUN_FILE_BYTES)
-                if data is None:
+                member = self.copy(folder / name, f"runs/{rid}/{name}", max_bytes=MAX_RUN_FILE_BYTES)
+                if member is None:
                     continue
                 copied.append(name)
-                if name in recorded and _sha(data) != recorded[name]:
+                if name in recorded and member.sha != recorded[name]:
                     changed.append(name)
         else:
             self.exclude(f"runs/{rid}", "outside_workspace")
-        entries = self.exp.ledger(run_id=rid)
-        self.add(
-            f"runs/{rid}/ledger.jsonl",
-            "".join(
-                json.dumps(e.model_dump(mode="json", exclude_none=True), sort_keys=True) + "\n"
-                for e in entries
-            ).encode("utf-8"),
-        )
+
+        def ledger_lines() -> Iterator[bytes]:
+            for e in self.exp.ledger(run_id=rid):
+                yield (json.dumps(e.model_dump(mode="json", exclude_none=True), sort_keys=True) + "\n").encode(
+                    "utf-8"
+                )
+
+        self.add_generated(f"runs/{rid}/ledger.jsonl", ledger_lines)
         artifacts = [
             ReproArtifact(path=f.path, bytes=f.bytes, sha256=f.sha256)
             for f in (record.files if record else [])
@@ -436,7 +704,7 @@ class _Builder:
         ]
         prov = record.provenance if record else None
         exp_dir = self._experiment_dir(run.experiment_id)
-        lock_data = None
+        lock_sha = None
         lock_rel = (prov.env_lock_path if prov else None) or ""
         if (
             exp_dir is not None
@@ -444,18 +712,18 @@ class _Builder:
             and ".." not in PurePosixPath(lock_rel).parts
             and not lock_rel.startswith("/")
         ):
-            lock_data, _ = _read(exp_dir / lock_rel, self.root, MAX_SMALL_FILE_BYTES)
-        contract_data = (
-            _read(exp_dir / "contract.yaml", self.root, MAX_SMALL_FILE_BYTES)[0] if exp_dir else None
+            lock_sha, _, _ = _hash_copy(exp_dir / lock_rel, self.root, MAX_SMALL_FILE_BYTES)
+        contract_sha = (
+            _hash_copy(exp_dir / "contract.yaml", self.root, MAX_SMALL_FILE_BYTES)[0] if exp_dir else None
         )
         commit = prov.git_commit if prov else None
-        snapshot, tar = (
+        snapshot, member = (
             self.code_snapshot(run.experiment_id, exp_dir, commit) if exp_dir else ("no_repo", None)
         )
         code_file = None
-        if tar is not None and commit:
+        if member is not None and commit:
             code_file = f"experiments/{run.experiment_id}/code-{commit[:12]}.tar"
-            self.add(code_file, tar)
+            self.files[code_file] = member
         elif snapshot in ("too_large", "missing_commit", "no_repo", "failed") and commit:
             self.exclude(f"experiments/{run.experiment_id}/code", snapshot)
         data_status = self.exp.data_manifest(rid, record)["status"]
@@ -469,8 +737,8 @@ class _Builder:
             command=record.command if record else None,
             seeds=prov.seeds if prov else None,
             data_manifest=data_status,
-            env_lock=_file_status(prov.env_lock_sha256 if prov else None, lock_data),  # type: ignore[arg-type]
-            contract=_file_status(prov.contract_sha256 if prov else None, contract_data),  # type: ignore[arg-type]
+            env_lock=_file_status(prov.env_lock_sha256 if prov else None, lock_sha),  # type: ignore[arg-type]
+            contract=_file_status(prov.contract_sha256 if prov else None, contract_sha),  # type: ignore[arg-type]
             code=ReproCode(
                 commit=commit, dirty=prov.git_dirty if prov else None, snapshot=snapshot, file=code_file
             ),  # type: ignore[arg-type]
@@ -513,10 +781,10 @@ class _Builder:
                     if count >= MAX_CONFIG_FILES or total >= MAX_CONFIG_BYTES:
                         self.exclude(f"{base}/{rel}", "too_many")
                         continue
-                    data = self.copy(path, f"{base}/{rel}", quiet_missing=False)
-                    if data is not None:
+                    member = self.copy(path, f"{base}/{rel}", quiet_missing=False)
+                    if member is not None:
                         count += 1
-                        total += len(data)
+                        total += member.size
 
     # --- data ---------------------------------------------------------------------------------
     def data(self) -> int:
@@ -572,11 +840,12 @@ def _paper_scope(
         dest = f"figures/{name}"
         if dest in builder.files:
             continue
-        data = builder.copy(image, dest, max_bytes=MAX_FIGURE_BYTES, quiet_missing=False)
+        member = builder.copy(image, dest, max_bytes=MAX_FIGURE_BYTES, quiet_missing=False)
         prov_file = provenance_path(image)
         prov: dict[str, Any] = {}
         if prov_file is not None:
-            raw = builder.copy(prov_file, f"figures/{prov_file.name}")
+            builder.copy(prov_file, f"figures/{prov_file.name}")
+            raw, _ = _read(prov_file, builder.root, MAX_SMALL_FILE_BYTES)
             try:
                 prov = json.loads(raw.decode("utf-8")) if raw else {}
             except ValueError:
@@ -623,7 +892,7 @@ def _paper_scope(
                 path=dest, source=source, generator=prov.get("generator") if isinstance(prov.get("generator"), str) else None,
                 tool=prov.get("tool") if isinstance(prov.get("tool"), str) else None, script=script,
                 script_included=script_included, runs=fig_runs, ledger_entries=fig_entries,
-                status="included" if data is not None else "missing",
+                status="included" if member is not None else "missing",
             )
         )  # fmt: skip
     tables: list[ReproTable] = []
@@ -634,8 +903,9 @@ def _paper_scope(
         builder.copy(folder / rel, f"tables/{name}")
         stem = name[:-4]
         results_tables = builder.ws.paths.results_tables
-        prov_raw = builder.copy(results_tables / f"{name}.provenance.json", f"tables/{name}.provenance.json")
+        builder.copy(results_tables / f"{name}.provenance.json", f"tables/{name}.provenance.json")
         builder.copy(results_tables / f"{stem}.csv", f"tables/{stem}.csv")
+        prov_raw, _ = _read(results_tables / f"{name}.provenance.json", builder.root, MAX_SMALL_FILE_BYTES)
         prov = {}
         try:
             prov = json.loads(prov_raw.decode("utf-8")) if prov_raw else {}
@@ -656,6 +926,106 @@ def _paper_scope(
     return paper, run_ids, values, figures, tables
 
 
+@dataclass
+class _Collection:
+    """Everything gathered for a package, with each member's source, hash and size — never its bytes."""
+
+    name: str
+    manifest: ReproManifest
+    members: dict[str, _Member]
+    warnings: list[dict[str, str]]
+    temps: list[Path]
+
+    def manifest_bytes(self) -> bytes:
+        return _json_bytes(self.manifest.model_dump(mode="json", exclude_none=True))
+
+    def final_members(self) -> dict[str, _Member]:
+        """The content members plus ``manifest.json`` and ``CHECKSUMS.sha256``, sorted by path (the same
+        order and bytes :meth:`ReproPackage.all_files` produces)."""
+        out = dict(sorted(self.members.items()))
+        manifest = self.manifest_bytes()
+        out[MANIFEST_FILE] = _Member(_sha(manifest), len(manifest), _Bytes(manifest))
+        checksums = "".join(f"{m.sha}  {p}\n" for p, m in sorted(out.items())).encode("utf-8")
+        out[CHECKSUMS_FILE] = _Member(_sha(checksums), len(checksums), _Bytes(checksums))
+        return dict(sorted(out.items()))
+
+
+def _collect(
+    ws: Workspace,
+    *,
+    paper: str | None,
+    runs: Sequence[str],
+    include_code: bool,
+    now: datetime,
+) -> _Collection:
+    builder = _Builder(ws, include_code=include_code)
+    try:
+        explicit = _normalize_runs(builder.exp, runs)
+        values: list[ReproValue] = []
+        figures: list[ReproFigure] = []
+        tables: list[ReproTable] = []
+        run_ids: list[str] = [r.id for r in explicit]
+        paper_obj = None
+        if paper:
+            paper_obj, paper_runs, values, figures, tables = _paper_scope(builder, paper)
+            run_ids += paper_runs
+        known = {r.id: r for r in builder.exp.list_runs()}
+        chosen: list[RunSummary] = []
+        for rid in dict.fromkeys(run_ids):
+            run = known.get(rid)
+            if run is None:
+                builder.exclude(f"runs/{rid}", "not_found")
+            elif not run.citable:
+                builder.exclude(f"runs/{rid}", "void")
+            else:
+                chosen.append(run)
+        chosen.sort(key=lambda r: r.id)
+        if not chosen:
+            raise ReproNothingToExport(
+                "nothing to export: no citable run is behind the paper or the selection",
+                details={"paper": paper_obj.id if paper_obj else "", "runs": len(list(runs))},
+            )
+        repro_runs = [builder.run(r) for r in chosen]
+        for eid in sorted({r.experiment_id for r in chosen}):
+            builder.experiment(eid)
+        datasets = builder.data()
+        language = ws.config.locale.agent_language
+        locale = normalize_locale(language)
+        manifest = ReproManifest(
+            orange_version=__version__,
+            created_at=now,
+            language=language,
+            scope=ReproScope(paper=paper_obj.id if paper_obj else None, runs=[r.id for r in explicit]),
+            runs=repro_runs,
+            values=values,
+            figures=figures,
+            tables=tables,
+            datasets=datasets,
+            paper_build=paper_obj.last_build.model_dump(mode="json", exclude_none=True)
+            if paper_obj and paper_obj.last_build
+            else None,
+            excluded=builder.excluded,
+        )
+        builder.add("README.md", _readme(manifest, locale).encode("utf-8"))
+        manifest.files = {p: m.sha for p, m in sorted(builder.files.items())}
+        warnings = _warnings(manifest)
+        name = default_repro_name(paper_obj.id if paper_obj else None, [r.id for r in chosen], now)
+        return _Collection(
+            name=name, manifest=manifest, members=builder.files, warnings=warnings, temps=builder.temps
+        )
+    except BaseException:
+        _cleanup_temps(builder.temps)
+        raise
+
+
+def _cleanup_temps(paths: Iterable[Path]) -> None:
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("repro: cannot remove the temporary snapshot %s", path)
+
+
 def build_repro(
     ws: Workspace,
     *,
@@ -664,60 +1034,23 @@ def build_repro(
     include_code: bool = True,
     now: datetime | None = None,
 ) -> ReproPackage:
-    """Gather the package in memory (reads state and files only; see the module docstring)."""
+    """Gather the package in memory (reads state and files only; see the module docstring). Each member is
+    read once here and its hash and size come from those bytes, so ``manifest.files``, ``CHECKSUMS.sha256``
+    and ``files`` always agree, even if a file changed while gathering. The export path streams instead;
+    this stays for callers that need the whole package as bytes (a preview, tests)."""
     now = now or utcnow()
-    builder = _Builder(ws, include_code=include_code)
-    explicit = _normalize_runs(builder.exp, runs)
-    values: list[ReproValue] = []
-    figures: list[ReproFigure] = []
-    tables: list[ReproTable] = []
-    run_ids: list[str] = [r.id for r in explicit]
-    paper_obj = None
-    if paper:
-        paper_obj, paper_runs, values, figures, tables = _paper_scope(builder, paper)
-        run_ids += paper_runs
-    known = {r.id: r for r in builder.exp.list_runs()}
-    chosen: list[RunSummary] = []
-    for rid in dict.fromkeys(run_ids):
-        run = known.get(rid)
-        if run is None:
-            builder.exclude(f"runs/{rid}", "not_found")
-        elif not run.citable:
-            builder.exclude(f"runs/{rid}", "void")
-        else:
-            chosen.append(run)
-    chosen.sort(key=lambda r: r.id)
-    if not chosen:
-        raise ReproNothingToExport(
-            "nothing to export: no citable run is behind the paper or the selection",
-            details={"paper": paper_obj.id if paper_obj else "", "runs": len(list(runs))},
-        )
-    repro_runs = [builder.run(r) for r in chosen]
-    for eid in sorted({r.experiment_id for r in chosen}):
-        builder.experiment(eid)
-    datasets = builder.data()
-    language = ws.config.locale.agent_language
-    locale = normalize_locale(language)
-    manifest = ReproManifest(
-        orange_version=__version__,
-        created_at=now,
-        language=language,
-        scope=ReproScope(paper=paper_obj.id if paper_obj else None, runs=[r.id for r in explicit]),
-        runs=repro_runs,
-        values=values,
-        figures=figures,
-        tables=tables,
-        datasets=datasets,
-        paper_build=paper_obj.last_build.model_dump(mode="json", exclude_none=True)
-        if paper_obj and paper_obj.last_build
-        else None,
-        excluded=builder.excluded,
-    )
-    builder.add("README.md", _readme(manifest, locale).encode("utf-8"))
-    manifest.files = {p: _sha(d) for p, d in sorted(builder.files.items())}
-    warnings = _warnings(manifest)
-    name = default_repro_name(paper_obj.id if paper_obj else None, [r.id for r in chosen], now)
-    return ReproPackage(name=name, manifest=manifest, files=builder.files, warnings=warnings)
+    col = _collect(ws, paper=paper, runs=runs, include_code=include_code, now=now)
+    try:
+        files: dict[str, bytes] = {}
+        members: dict[str, _Member] = {}
+        for path, member in col.members.items():
+            data = _read_all(member.source)
+            files[path] = data
+            members[path] = _Member(_sha(data), len(data), _Bytes(data))
+    finally:
+        _cleanup_temps(col.temps)
+    col.manifest.files = {p: m.sha for p, m in sorted(members.items())}
+    return ReproPackage(name=col.name, manifest=col.manifest, files=files, warnings=col.warnings)
 
 
 def _warnings(manifest: ReproManifest) -> list[dict[str, str]]:
@@ -792,6 +1125,38 @@ def _readme(manifest: ReproManifest, locale: str) -> str:
     return "\n".join(lines)
 
 
+class _LazyFiles(Mapping[str, bytes]):
+    """The in-memory view of a streamed package, materialised on demand (the export never holds it).
+    Membership, length and iteration work from the keys alone — they never read a member's content."""
+
+    def __init__(self, members: Mapping[str, _Member]) -> None:
+        self._members = members
+
+    def __getitem__(self, key: str) -> bytes:
+        return _read_all(self._members[key].source)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._members
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(sorted(self._members))
+
+    def __len__(self) -> int:
+        return len(self._members)
+
+
+class _StreamPack:
+    """Adapts a collection to the writing package's streaming writer: ``iter_files`` yields each member
+    (path, chunks) in sorted order, re-hashing as it goes so a changed file is refused."""
+
+    def __init__(self, col: _Collection) -> None:
+        self._col = col
+
+    def iter_files(self) -> Iterator[tuple[str, Iterator[bytes]]]:
+        for path, member in self._col.final_members().items():
+            yield path, _verified_chunks(member)
+
+
 def export_repro(
     ws: Workspace,
     *,
@@ -802,19 +1167,33 @@ def export_repro(
     include_code: bool = True,
     now: datetime | None = None,
 ) -> tuple[ReproPackage, PackWriteResult]:
-    """Build and write a package; the default destination is ``results/repro/`` (git-ignored)."""
-    pkg = build_repro(ws, paper=paper, runs=runs, include_code=include_code, now=now)
-    default_dir = repro_dir(ws)
-    if out is None or str(out) == "":
-        ws.ensure_writable()  # results/repro/ is inside the workspace: none in a read-only one
-        default_dir.mkdir(parents=True, exist_ok=True)
-        if not _inside(default_dir, ws.paths.root):
-            raise ReproDestinationInvalid(
-                "results/repro leaves the workspace", details={"path": "results/repro", "reason": "internal"}
-            )
-        _ensure_ignored(ws)
-    dest = resolve_destination(ws, out, pkg.name, as_zip=as_zip, default_dir=default_dir, errors=REPRO_ERRORS)
-    return pkg, write_pack(pkg, dest, as_zip=as_zip, errors=REPRO_ERRORS)
+    """Build and write a package as a stream; the default destination is ``results/repro/`` (git-ignored).
+
+    Peak memory is bounded by the streaming buffer, not the package size: members are gathered as sources
+    with their hashes, then written one at a time. The returned package's ``files`` is a lazy view."""
+    now = now or utcnow()
+    col = _collect(ws, paper=paper, runs=runs, include_code=include_code, now=now)
+    try:
+        default_dir = repro_dir(ws)
+        if out is None or str(out) == "":
+            ws.ensure_writable()  # results/repro/ is inside the workspace: none in a read-only one
+            default_dir.mkdir(parents=True, exist_ok=True)
+            if not _inside(default_dir, ws.paths.root):
+                raise ReproDestinationInvalid(
+                    "results/repro leaves the workspace",
+                    details={"path": "results/repro", "reason": "internal"},
+                )
+            _ensure_ignored(ws)
+        dest = resolve_destination(ws, out, col.name, as_zip=as_zip, default_dir=default_dir, errors=REPRO_ERRORS)
+        result = write_pack(_StreamPack(col), dest, as_zip=as_zip, errors=REPRO_ERRORS)
+    except BaseException:
+        _cleanup_temps(col.temps)
+        raise
+    pkg = ReproPackage(
+        name=col.name, manifest=col.manifest, files=_LazyFiles(col.members), warnings=col.warnings
+    )
+    weakref.finalize(pkg, _cleanup_temps, col.temps)
+    return pkg, result
 
 
 def _ensure_ignored(ws: Workspace) -> None:

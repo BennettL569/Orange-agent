@@ -595,12 +595,17 @@ another disk). The README gives each reason in the workspace's language (`repro.
 Warnings (`provenance_partial`, `data_manifest_differs`, `files_changed`, `code_<snapshot>`,
 `file_excluded`) are returned with the result and printed by the CLI.
 
-**Memory.** The package is assembled in memory (`ReproPackage.files`), bounded only by the per-file limits above
-(run files ≤ 50 MiB each, code ≤ 200 MiB per commit, figures ≤ 100 MiB); a zip is written straight into its
-temporary file, not built in a second buffer, and a commit shared by several runs is snapshotted once. A paper
-backed by many runs with large logs can still need several GB in the server process for one export (20 runs
-with 50 MiB logs: about 2 GB); streaming the files into the staging folder as they are gathered, keeping only
-paths and hashes in memory, is an open item.
+**Memory.** The export is a stream: gathering keeps only each member's source (a path to copy, a generator for
+generated text, a code snapshot written to a temporary tar file), its size and its SHA-256 — never its bytes.
+The manifest and `CHECKSUMS.sha256` are computed from those hashes, then every member is written one at a time
+through a bounded buffer (1 MiB), so peak memory does not grow with the package size; the per-file limits above
+still apply (run files ≤ 50 MiB each, code ≤ 200 MiB per commit, figures ≤ 100 MiB). A zip is written straight
+into its temporary file, not built in a second buffer; a commit shared by several runs is snapshotted once, and
+each blob streams from `git cat-file --batch` straight into the tar (a blob shared by several paths is re-read
+from the object database rather than buffered). A file that changes between gathering and writing is refused
+(`repro.write_failed`), so the written package always matches its checksums. `build_repro` still materialises
+the whole package in memory for callers that need the in-memory view (a preview, tests); the export path does
+not use it for file contents.
 
 ## 13. What an executor will add
 
