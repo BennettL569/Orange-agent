@@ -265,8 +265,8 @@ function DatasetTable({
   const tr = useT();
   const { t, label } = tr;
   return (
-    <div className="overflow-x-auto">
-      <table className="data-table min-w-[960px]">
+    <div className="orange-scrollbar overflow-x-auto">
+      <table className="data-table data-table-compact">
         <caption className="sr-only">{t('web.results.data.title')}</caption>
         <thead>
           <tr>
@@ -301,9 +301,9 @@ function DatasetTable({
                   {d.citation && <div className="muted text-xs">{t('web.results.data.citation', { citation: d.citation })}</div>}
                 </td>
                 <td>{label(`data.kind.${d.kind}`)}</td>
-                <td>{d.version || '—'}</td>
-                <td>{d.license_known ? d.license : <Badge tone="warning">{t('web.results.data.license_unknown')}</Badge>}</td>
-                <td className="max-w-[16rem] break-words">
+                <td className="whitespace-nowrap">{d.version || '—'}</td>
+                <td className="whitespace-nowrap">{d.license_known ? d.license : <Badge tone="warning">{t('web.results.data.license_unknown')}</Badge>}</td>
+                <td className="max-w-[13rem] text-xs break-all">
                   {href ? (
                     <a href={href} target="_blank" rel="noreferrer noopener">
                       {d.source}
@@ -312,16 +312,16 @@ function DatasetTable({
                     d.source || '—'
                   )}
                 </td>
-                <td>{tr.formatNumber(d.files)}</td>
-                <td>{formatBytes(tr, d.bytes)}</td>
-                <td className="font-mono text-xs" title={d.sha256}>
+                <td className="text-right whitespace-nowrap tabular-nums">{tr.formatNumber(d.files)}</td>
+                <td className="text-right whitespace-nowrap tabular-nums">{formatBytes(tr, d.bytes)}</td>
+                <td className="font-mono text-xs whitespace-nowrap" title={d.sha256}>
                   {shortSha(d.sha256)}
                 </td>
                 <td>
                   <Badge tone={STATUS_TONE[status]}>{label(`data.status.${status}`)}</Badge>
                 </td>
                 <td>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex min-w-[7rem] flex-wrap gap-1">
                     <button type="button" className="btn btn-sm" onClick={() => onEdit(d)} aria-label={t('web.results.data.edit_named', { id: d.id })}>
                       {t('web.results.data.edit')}
                     </button>

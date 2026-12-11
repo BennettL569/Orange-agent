@@ -94,11 +94,11 @@ export function ReviewsPanel({
             ))}
           </select>
         </div>
-        <label className="inline-flex items-center gap-2">
+        <label className="inline-flex items-center gap-2 py-1.5">
           <input type="checkbox" checked={revise} onChange={(e) => setRevise(e.target.checked)} />
           {t('web.paper.review.revise')}
         </label>
-        <button type="button" className="btn btn-primary btn-sm" disabled={blocked || jobActive || start.isPending || Boolean(invalid)} onClick={run} aria-busy={start.isPending}>
+        <button type="button" className="btn btn-primary" disabled={blocked || jobActive || start.isPending || Boolean(invalid)} onClick={run} aria-busy={start.isPending}>
           {t('web.paper.review.start')}
         </button>
       </div>

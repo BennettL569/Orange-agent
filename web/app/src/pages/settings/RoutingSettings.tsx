@@ -50,14 +50,14 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
       id="settings-routing"
       title={t('web.settings.routing.title')}
       actions={
-        <div className="inline-flex rounded-md border border-stone-300 p-0.5 text-sm dark:border-stone-700" role="radiogroup" aria-label={t('web.settings.routing.scope')}>
+        <div className="inline-flex rounded-md border border-stone-300 bg-white p-0.5 text-sm dark:border-stone-700 dark:bg-stone-950" role="radiogroup" aria-label={t('web.settings.routing.scope')}>
           {(['project', 'app'] as RoutingScope[]).map((s) => (
             <button
               key={s}
               type="button"
               role="radio"
               aria-checked={scope === s}
-              className={`rounded px-3 py-1 ${scope === s ? 'bg-stone-800 text-white dark:bg-stone-200 dark:text-stone-900' : ''}`}
+              className={`rounded px-3 py-1 transition-colors ${scope === s ? 'bg-stone-800 font-medium text-white dark:bg-stone-200 dark:text-stone-900' : 'hover:bg-stone-100 dark:hover:bg-stone-800'}`}
               onClick={() => setScope(s)}
             >
               {t(`web.settings.routing.scope_${s}`)}
@@ -77,8 +77,8 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
       ) : routing.isError ? (
         <ErrorState error={routing.error} onRetry={() => void routing.refetch()} />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
+        <div className="orange-scrollbar overflow-x-auto">
+          <table className="data-table min-w-[700px]">
             <thead>
               <tr>
                 <th scope="col">{t('web.settings.routing.role')}</th>
@@ -121,8 +121,8 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                         )}
                       </td>
                       <td className="text-xs">
-                        {r.model ? <span className="font-mono">{r.model}</span> : <span className="muted">—</span>}
-                        <div>
+                        {r.model ? <span className="font-mono break-all">{r.model}</span> : <span className="muted">—</span>}
+                        <div className="mt-1">
                           <Badge tone={r.source === 'unset' ? 'warning' : 'neutral'}>{label(`models.source.${r.source}`)}</Badge>
                         </div>
                       </td>

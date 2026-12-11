@@ -341,7 +341,7 @@ export default function ChatPage() {
                   if (m.role === 'user') {
                     return (
                       <li key={m.id} className="flex justify-end">
-                        <div className="max-w-[80%] rounded-lg bg-accent-50 px-3 py-2 text-sm whitespace-pre-wrap dark:bg-stone-800">{textOf(m.content)}</div>
+                        <div className="max-w-[80%] rounded-lg border border-accent-200/70 bg-accent-50 px-3 py-2 text-sm whitespace-pre-wrap dark:border-stone-700 dark:bg-stone-800">{textOf(m.content)}</div>
                       </li>
                     );
                   }

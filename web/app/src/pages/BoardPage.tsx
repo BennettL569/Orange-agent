@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
 import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
@@ -77,13 +77,13 @@ export function BoardPage() {
           <button type="button" className="btn" onClick={() => setImporting(true)}>
             {t('web.points.import.button')}
           </button>
-          <div className="inline-flex rounded-md border border-stone-300 p-0.5 dark:border-stone-700" role="group" aria-label={t('web.points.view')}>
+          <div className="inline-flex rounded-md border border-stone-300 bg-white p-0.5 dark:border-stone-700 dark:bg-stone-950" role="group" aria-label={t('web.points.view')}>
             {(['board', 'list'] as const).map((v) => (
               <button
                 key={v}
                 type="button"
                 aria-pressed={f.view === v}
-                className={`rounded px-3 py-1 text-sm ${f.view === v ? 'bg-stone-800 text-white dark:bg-stone-200 dark:text-stone-900' : ''}`}
+                className={`rounded px-3 py-1 text-sm transition-colors ${f.view === v ? 'bg-stone-800 font-medium text-white dark:bg-stone-200 dark:text-stone-900' : 'hover:bg-stone-100 dark:hover:bg-stone-800'}`}
                 onClick={() => set('view', v === 'board' ? null : v)}
               >
                 {t(`web.points.view_${v}`)}
@@ -194,34 +194,102 @@ function Kanban({ ws, points, showArchived, onlyStatus }: { ws: string; points: 
   const columns = BOARD_COLUMNS.filter((s) => (onlyStatus === 'all' ? showArchived || s !== 'archived' : s === onlyStatus));
   const byStatus = new Map<PointStatus, PointRow[]>();
   for (const p of points) byStatus.set(p.status, [...(byStatus.get(p.status) ?? []), p]);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [scrollCue, setScrollCue] = useState({ left: false, right: false, ratio: 1, offset: 0 });
+
+  const updateScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const { scrollLeft, clientWidth, scrollWidth } = el;
+    const left = scrollLeft > 4;
+    const right = scrollLeft + clientWidth < scrollWidth - 4;
+    const ratio = scrollWidth > 0 ? Math.min(1, clientWidth / scrollWidth) : 1;
+    const offset = scrollWidth > 0 ? scrollLeft / scrollWidth : 0;
+    setScrollCue((prev) =>
+      prev.left === left && prev.right === right && Math.abs(prev.ratio - ratio) < 0.005 && Math.abs(prev.offset - offset) < 0.005
+        ? prev
+        : { left, right, ratio, offset },
+    );
+  }, []);
+
+  useEffect(() => {
+    updateScroll();
+    const el = scrollerRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScroll) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', updateScroll);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScroll);
+    };
+  }, [updateScroll, columns.length, points.length]);
+
   return (
-    <div className="-mx-4 overflow-x-auto px-4 pb-4 [contain:paint]" tabIndex={0} role="region" aria-label={t('web.points.board_label')}>
-      <div className="flex gap-3">
-        {columns.map((status) => {
-          const items = byStatus.get(status) ?? [];
-          return (
-            <section
-              key={status}
-              aria-labelledby={`col-${status}`}
-              className="flex w-72 shrink-0 flex-col rounded-lg bg-stone-100/70 p-2 dark:bg-stone-900/60"
-              data-testid={`column-${status}`}
-            >
-              <h2 id={`col-${status}`} className="mb-2 flex items-center justify-between px-1 font-sans text-sm font-semibold">
-                <span>{label(`points.status.${status}`)}</span>
-                <span className="muted tabular-nums">{items.length}</span>
-              </h2>
-              <ul className="flex flex-col gap-2">
-                {items.length === 0 && <li className="muted px-1 py-3 text-center text-xs">{t('web.points.column_empty')}</li>}
-                {items.map((p) => (
-                  <li key={p.id}>
-                    <PointCard ws={ws} point={p} />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+    <div className="relative -mx-4 [contain:paint]">
+      <div
+        ref={scrollerRef}
+        onScroll={updateScroll}
+        className="orange-scrollbar overflow-x-auto px-4 pb-3"
+        tabIndex={0}
+        role="region"
+        aria-label={t('web.points.board_label')}
+      >
+        <div className="flex gap-3">
+          {columns.map((status) => {
+            const items = byStatus.get(status) ?? [];
+            return (
+              <section
+                key={status}
+                aria-labelledby={`col-${status}`}
+                className="flex w-72 shrink-0 flex-col rounded-lg border border-stone-200/80 bg-stone-100/75 p-2 dark:border-stone-800 dark:bg-stone-900/55"
+                data-testid={`column-${status}`}
+              >
+                <h2 id={`col-${status}`} className="mb-2 flex items-center justify-between px-1 font-sans text-sm font-semibold">
+                  <span>{label(`points.status.${status}`)}</span>
+                  <span className="muted tabular-nums">{items.length}</span>
+                </h2>
+                <ul className="flex flex-col gap-2">
+                  {items.length === 0 && <li className="muted px-1 py-3 text-center text-xs">{t('web.points.column_empty')}</li>}
+                  {items.map((p) => (
+                    <li key={p.id}>
+                      <PointCard ws={ws} point={p} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       </div>
+      {scrollCue.left && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 bottom-5 left-0 flex w-12 items-start bg-gradient-to-r from-paper via-paper/85 to-transparent pt-2.5 pl-2 dark:from-stone-950 dark:via-stone-950/85"
+        >
+          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-stone-300/90 bg-white/95 text-sm leading-none font-semibold text-stone-700 shadow-sm dark:border-stone-700 dark:bg-stone-900/95 dark:text-stone-200">
+            ‹
+          </span>
+        </div>
+      )}
+      {scrollCue.right && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-0 bottom-5 flex w-16 items-start justify-end bg-gradient-to-l from-paper via-paper/85 to-transparent pt-2.5 pr-2 dark:from-stone-950 dark:via-stone-950/85"
+        >
+          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-stone-300/90 bg-white/95 text-sm leading-none font-semibold text-stone-700 shadow-sm dark:border-stone-700 dark:bg-stone-900/95 dark:text-stone-200">
+            ›
+          </span>
+        </div>
+      )}
+      {scrollCue.ratio < 0.99 && (
+        <div aria-hidden="true" className="mx-4 mt-1 h-1.5 overflow-hidden rounded-full bg-stone-200/90 dark:bg-stone-800">
+          <div
+            className="h-full rounded-full bg-stone-400/90 dark:bg-stone-500"
+            style={{ width: `${Math.max(8, scrollCue.ratio * 100)}%`, marginLeft: `${scrollCue.offset * 100}%` }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -297,7 +365,7 @@ function PointTable({ ws, points }: { ws: string; points: PointRow[] }) {
   return (
     <>
       <PackSelectionBar ws={ws} points={chosen} onClear={() => setSelected(new Set())} />
-      <div className="card overflow-x-auto">
+      <div className="card orange-scrollbar overflow-x-auto">
         <table className="data-table min-w-[960px]">
           <caption className="sr-only">{t('web.points.title')}</caption>
           <thead>

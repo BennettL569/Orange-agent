@@ -8,6 +8,7 @@ import { useT } from '../i18n/useT';
 import { ConnectionIndicator, WorkspaceLive } from '../live/WorkspaceLive';
 import { useTheme, type ThemePreference } from '../theme';
 import { StorageBanner } from './StorageBanner';
+import { Badge } from './ui';
 import { UpdateBanner } from './UpdateBanner';
 
 export function LocaleSwitcher() {
@@ -82,7 +83,7 @@ function NavItem({ to, children, end }: { to: string; children: ReactNode; end?:
       to={to}
       end={end}
       className={({ isActive }) =>
-        `inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap no-underline hover:no-underline ${
+        `inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap no-underline transition-colors hover:no-underline ${
           isActive
             ? 'border-accent-500 font-semibold text-ink dark:text-stone-100'
             : 'border-transparent text-stone-600 hover:text-ink dark:text-stone-400 dark:hover:text-stone-100'
@@ -113,7 +114,7 @@ export function WorkspaceLayout() {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-3">
             <span className="font-serif text-base font-semibold">{summary.data?.name ?? ws}</span>
             {summary.data?.path && <span className="muted truncate font-mono text-xs" data-truncate-ok>{summary.data.path}</span>}
-            {summary.data?.read_only && <span className="badge border-amber-300 text-amber-800">{t('web.workspace.read_only')}</span>}
+            {summary.data?.read_only && <Badge tone="warning">{t('web.workspace.read_only')}</Badge>}
             <span className="ml-auto">
               <ConnectionIndicator />
             </span>

@@ -114,7 +114,7 @@ export function InboxPage() {
           ) : (
             <ul className="divide-y divide-stone-100 dark:divide-stone-800">
               {answeredList.map((q) => (
-                <li key={q.id} id={q.id} tabIndex={-1} className="py-3 text-sm" data-testid={`answered-${q.id}`}>
+                <li key={q.id} id={q.id} tabIndex={-1} className="py-3 text-sm first:pt-0 last:pb-0" data-testid={`answered-${q.id}`}>
                   <p className="font-medium">{q.text}</p>
                   <p className="mt-1">
                     <span className="muted">{t('web.inbox.your_answer')}</span> {q.answer}
@@ -175,7 +175,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
       id={q.id}
       tabIndex={-1}
       aria-labelledby={`${q.id}-text`}
-      className={`card scroll-mt-4 p-4 ${q.blocking ? 'border-l-4 border-l-amber-500' : ''}`}
+      className={`card scroll-mt-4 p-4 sm:p-5 ${q.blocking ? 'border-l-4 border-l-amber-500' : ''}`}
       data-testid={`question-${q.id}`}
     >
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -198,10 +198,10 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
             {q.options.map((opt, i) => (
               <label
                 key={`${i}-${opt}`}
-                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm ${
+                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
                   picked.includes(i)
-                    ? 'border-accent-500 bg-accent-50 dark:bg-stone-800'
-                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800'
+                    ? 'border-accent-500 bg-accent-50 dark:border-accent-500/80 dark:bg-accent-700/15'
+                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800/70'
                 }`}
               >
                 <input type="checkbox" className="mt-0.5" checked={picked.includes(i)} onChange={() => togglePick(i)} />
@@ -220,10 +220,10 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
             {q.options.map((opt, i) => (
               <label
                 key={`${i}-${opt}`}
-                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm ${
+                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
                   choice === i
-                    ? 'border-accent-500 bg-accent-50 dark:bg-stone-800'
-                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800'
+                    ? 'border-accent-500 bg-accent-50 dark:border-accent-500/80 dark:bg-accent-700/15'
+                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800/70'
                 }`}
               >
                 <input type="radio" name={`opt-${q.id}`} className="mt-0.5" checked={choice === i} onChange={() => setChoice(i)} />

@@ -78,7 +78,7 @@ export function RunsPage() {
       />
       <div className="grid grid-cols-1 gap-5">
         <Section title={t('web.runs.list_title')} id="runs-list">
-          <div className="mb-3 flex flex-wrap items-end gap-3 text-sm">
+          <div className="mb-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
             <FilterSelect label={t('web.runs.filter.experiment')} value={experiment} onChange={(v) => setFilter('experiment', v)} allLabel={t('web.runs.filter.all_experiments')}>
               {(experiments.data ?? []).map((e) => (
                 <option key={e.id} value={e.id}>{t('web.runs.filter.experiment_option', { id: e.id, title: e.title, count: e.runs })}</option>
@@ -132,9 +132,9 @@ export function RunsPage() {
 
 function FilterSelect({ label, value, onChange, allLabel, children }: { label: string; value: string; onChange: (v: string) => void; allLabel: string; children: React.ReactNode }) {
   return (
-    <label className="inline-flex flex-col gap-1">
+    <label className="flex min-w-0 flex-col gap-1">
       <span className="label">{label}</span>
-      <select className="input w-auto" value={value} onChange={(e) => onChange(e.target.value)}>
+      <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{allLabel}</option>
         {children}
       </select>
@@ -163,8 +163,8 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
     );
 
   return (
-    <div className="overflow-x-auto">
-      <table className="data-table min-w-[960px]">
+    <div className="orange-scrollbar overflow-x-auto">
+      <table className="data-table data-table-compact">
         <caption className="sr-only">{t('web.runs.title')}</caption>
         <thead>
           <tr>
@@ -237,21 +237,21 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
                     )}
                   </Badge>
                 </td>
-                <td className="muted text-xs whitespace-nowrap">{r.imported_at ? formatDate(r.imported_at) : '—'}</td>
-                <td className="whitespace-nowrap">
-                  <div className="flex gap-1">
+                <td className="muted text-xs">{r.imported_at ? formatDate(r.imported_at) : '—'}</td>
+                <td>
+                  <div className="flex flex-wrap gap-1">
                     {r.mark !== 'for_paper' && r.mark !== 'void' && (
-                      <button type="button" className="btn btn-sm" disabled={mark.isPending} onClick={() => act(r, { mark: 'for_paper' }, 'web.runs.marked_toast')} aria-label={t('web.runs.action.mark_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending} onClick={() => act(r, { mark: 'for_paper' }, 'web.runs.marked_toast')} aria-label={t('web.runs.action.mark_aria', { id: r.id })}>
                         {t('web.runs.action.mark_for_paper')}
                       </button>
                     )}
                     {r.mark === 'for_paper' && (
-                      <button type="button" className="btn btn-sm" disabled={mark.isPending} onClick={() => act(r, { mark: 'none' }, 'web.runs.unmarked_toast')} aria-label={t('web.runs.action.unmark_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending} onClick={() => act(r, { mark: 'none' }, 'web.runs.unmarked_toast')} aria-label={t('web.runs.action.unmark_aria', { id: r.id })}>
                         {t('web.runs.action.remove_mark')}
                       </button>
                     )}
                     {r.mark !== 'void' && (
-                      <button type="button" className="btn btn-sm btn-ghost" disabled={mark.isPending} onClick={() => onVoid(r)} aria-label={t('web.runs.action.void_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm btn-ghost whitespace-nowrap" disabled={mark.isPending} onClick={() => onVoid(r)} aria-label={t('web.runs.action.void_aria', { id: r.id })}>
                         {t('web.runs.action.void')}
                       </button>
                     )}
@@ -379,7 +379,7 @@ function LedgerSection({ ws, experiment, point, mark }: { ws: string; experiment
       ) : items.length === 0 ? (
         <EmptyState>{t('web.runs.ledger.empty')}</EmptyState>
       ) : (
-        <div className="mt-3 overflow-x-auto">
+        <div className="orange-scrollbar mt-3 overflow-x-auto">
           <table className="data-table min-w-[880px]">
             <thead>
               <tr>

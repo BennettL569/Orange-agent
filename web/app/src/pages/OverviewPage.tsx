@@ -39,7 +39,7 @@ export function OverviewPage() {
                   <Link
                     to={`${base}/points?status=${status}`}
                     // Zero counts: a neutral tone instead of opacity, which pushed the text below 3:1.
-                    className={`flex items-center justify-between rounded-md border px-3 py-2 no-underline hover:no-underline ${
+                    className={`flex items-center justify-between rounded-md border px-3 py-2 no-underline transition-colors hover:no-underline hover:brightness-[0.98] dark:hover:brightness-110 ${
                       n === 0 ? `${TONE_CLASSES.neutral} border-dashed` : TONE_CLASSES[STATUS_TONE[status]]
                     }`}
                   >
@@ -114,7 +114,7 @@ export function OverviewPage() {
             <ul className="grid gap-3">
               {s.running_jobs.map((job) => (
                 <li key={job.id}>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Link to={`${base}/explore/${encodeURIComponent(job.id)}`} className="font-medium">
                       {jobText.kind(job.kind)} · {job.id}
                     </Link>

@@ -218,23 +218,23 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
       ) : !v || v.values.length === 0 ? (
         <EmptyState>{t('web.paper.values.empty')}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[820px]">
+        <div className="orange-scrollbar overflow-x-auto">
+          <table className="data-table data-table-compact">
             <thead>
               <tr>
                 <th scope="col">{t('web.paper.values.col.key')}</th>
-                <th scope="col">{t('web.paper.values.col.printed')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.paper.values.col.printed')}</th>
                 <th scope="col">{t('web.paper.values.col.metric')}</th>
-                <th scope="col">{t('web.paper.values.col.run')}</th>
-                <th scope="col">{t('web.paper.values.col.experiment')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.paper.values.col.run')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.paper.values.col.experiment')}</th>
                 <th scope="col">{t('web.paper.values.col.used')}</th>
-                <th scope="col">{t('web.paper.values.col.source')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.paper.values.col.source')}</th>
               </tr>
             </thead>
             <tbody>
               {v.values.map((val) => (
                 <tr key={val.key} data-testid={`value-row-${val.key}`} className="cursor-pointer" onClick={() => setOpenKey(val.key)}>
-                  <td className="font-mono text-xs">
+                  <td className="font-mono text-xs break-all">
                     {val.key}
                     <button
                       type="button"
@@ -249,14 +249,14 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
                       ⧉
                     </button>
                   </td>
-                  <td className="font-mono text-xs">{val.text}</td>
+                  <td className="font-mono text-xs whitespace-nowrap">{val.text}</td>
                   <td className="text-xs">{val.name}{val.split ? ` · ${val.split}` : ''}{val.seed != null ? ` · ${val.seed}` : ''}</td>
-                  <td className="font-mono text-xs"><Link to={`${base}/runs/${encodeURIComponent(val.run)}`} onClick={(e) => e.stopPropagation()}>{val.run}</Link></td>
-                  <td className="font-mono text-xs">{val.experiment}</td>
-                  <td className="text-xs">
+                  <td className="font-mono text-xs whitespace-nowrap"><Link to={`${base}/runs/${encodeURIComponent(val.run)}`} onClick={(e) => e.stopPropagation()}>{val.run}</Link></td>
+                  <td className="font-mono text-xs whitespace-nowrap">{val.experiment}</td>
+                  <td className="text-xs whitespace-nowrap">
                     {v.keys_used === null ? '—' : usedSet.has(val.key) ? <Badge tone="success">{t('web.paper.values.used.yes')}</Badge> : <span className="muted">{t('web.paper.values.used.no')}</span>}
                   </td>
-                  <td>
+                  <td className="whitespace-nowrap">
                     <button type="button" className="btn btn-sm" onClick={(e) => { e.stopPropagation(); setOpenKey(val.key); }}>
                       {t('web.paper.values.source_button')}
                     </button>

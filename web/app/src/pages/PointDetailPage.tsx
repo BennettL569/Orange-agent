@@ -416,7 +416,7 @@ function RigorRow({ point, passed, known, total }: { point: ResearchPoint; passe
           const v = point.rigor[item];
           return (
             <li key={item} className="flex items-center gap-2">
-              <span aria-hidden="true" className={v === true ? 'text-emerald-600' : v === false ? 'text-red-600' : 'muted'}>
+              <span aria-hidden="true" className={v === true ? 'text-emerald-700 dark:text-emerald-400' : v === false ? 'text-red-700 dark:text-red-400' : 'muted'}>
                 {v === true ? '✓' : v === false ? '✗' : '○'}
               </span>
               <span>{label(`points.rigor.${item}`)}</span>
@@ -477,18 +477,18 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
       {assessing && <AssessVenuesDialog ws={ws} ids={[point.id]} onClose={() => setAssessing(false)} />}
       {point.venue_fit.length === 0 && <EmptyState>{t('web.point.no_venue_fit')}</EmptyState>}
       {showTable && (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
+        <div className="orange-scrollbar overflow-x-auto">
+          <table className="data-table data-table-compact">
             <thead>
               <tr>
                 <th scope="col">{t('web.point.venue.target')}</th>
-                <th scope="col">{t('web.point.venue.priority')}</th>
-                <th scope="col" className="text-right">
+                <th scope="col" className="whitespace-nowrap">{t('web.point.venue.priority')}</th>
+                <th scope="col" className="text-right whitespace-nowrap">
                   {t('web.point.venue.composite')}
                 </th>
-                <th scope="col">{t('web.point.venue.level')}</th>
-                <th scope="col">{t('web.point.venue.gaps')}</th>
-                <th scope="col">{t('web.point.venue.confidence')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.point.venue.level')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.point.venue.gaps')}</th>
+                <th scope="col" className="whitespace-nowrap">{t('web.point.venue.confidence')}</th>
               </tr>
             </thead>
             <tbody>
@@ -535,7 +535,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             <span className="muted">0</span>
                           ) : (
                             <details>
-                              <summary className="cursor-pointer">{t('web.point.venue.gap_count', { count: f.gaps.length })}</summary>
+                              <summary className="cursor-pointer whitespace-nowrap">{t('web.point.venue.gap_count', { count: f.gaps.length })}</summary>
                               {f.gaps.length > 0 && (
                                 <ul className="mt-1 list-disc pl-5 text-xs">
                                   {f.gaps.map((g) => (
@@ -562,7 +562,7 @@ function VenueMatrix({ ws, point, primaryTarget }: { ws: WorkspaceId; point: Res
                             </details>
                           )}
                         </td>
-                        <td>
+                        <td className="whitespace-nowrap">
                           <ConfidenceText confidence={f.confidence} />
                           {lowOnlyOf(f) && (
                             <span data-testid="venue-low-estimate">
@@ -679,11 +679,11 @@ function ClosestWork({ point }: { point: ResearchPoint }) {
       {point.closest_work.length === 0 ? (
         <EmptyState>{t('web.point.no_closest')}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
+        <div className="orange-scrollbar overflow-x-auto">
+          <table className="data-table data-table-compact min-w-[540px]">
             <thead>
               <tr>
-                <th scope="col">{t('web.point.closest.work')}</th>
+                <th scope="col" className="min-w-44">{t('web.point.closest.work')}</th>
                 {DIFFERENCE_AXES.map((axis) => (
                   <th key={axis} scope="col">
                     {t(`web.point.closest.diff.${axis}`)}
@@ -933,7 +933,7 @@ function History({ point }: { point: ResearchPoint }) {
       ) : (
         <ol className="relative ml-2 border-l border-stone-200 dark:border-stone-700">
           {items.map((h, i) => (
-            <li key={`${h.ts}-${i}`} className="mb-4 ml-4">
+            <li key={`${h.ts}-${i}`} className="mb-4 ml-4 last:mb-0">
               <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-white bg-accent-500 dark:border-stone-900" aria-hidden="true" />
               <time className="muted block text-xs" dateTime={h.ts}>
                 {formatDate(h.ts)}

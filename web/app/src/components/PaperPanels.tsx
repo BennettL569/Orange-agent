@@ -663,7 +663,7 @@ export function AiUsePanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail 
               {view.data.disclosure.needs_statement ? (
                 <p className={`rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.paper.ai.needs_statement')}</p>
               ) : view.data.disclosure.include ? (
-                <blockquote className="border-l-2 border-accent-300 pl-3 leading-relaxed break-words">{view.data.disclosure.text}</blockquote>
+                <blockquote className="border-l-2 border-accent-300 pl-3 leading-relaxed break-words dark:border-accent-700">{view.data.disclosure.text}</blockquote>
               ) : (
                 <p className="muted text-xs">{t('web.paper.ai.not_included')}</p>
               )}
@@ -689,11 +689,11 @@ export function AiUsePanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail 
             {view.data.items.length === 0 ? (
               <p className="muted text-xs">{t('web.paper.ai.empty')}</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="data-table text-xs">
+              <div className="orange-scrollbar overflow-x-auto">
+                <table className="data-table data-table-compact text-xs">
                   <thead>
                     <tr>
-                      <th scope="col">{t('web.paper.ai.col.date')}</th>
+                      <th scope="col" className="whitespace-nowrap">{t('web.paper.ai.col.date')}</th>
                       <th scope="col">{t('web.paper.ai.col.what')}</th>
                       <th scope="col">{t('web.paper.ai.col.model')}</th>
                       <th scope="col">{t('web.paper.ai.col.prompt')}</th>
@@ -702,13 +702,14 @@ export function AiUsePanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail 
                   <tbody>
                     {view.data.items.map((e) => (
                       <tr key={e.id}>
-                        <td className="whitespace-nowrap">{e.date}</td>
+                        <td className="whitespace-nowrap tabular-nums">{e.date}</td>
                         <td>
-                          {label([`web.paper.ai.action.${e.action}`])} · {label([`web.paper.ai.target.${e.target}`])} <span className="font-mono">{e.ref}</span>
-                          {e.script && <span className="muted block">{t('web.paper.ai.script', { script: e.script })}</span>}
+                          {label([`web.paper.ai.action.${e.action}`])} · {label([`web.paper.ai.target.${e.target}`])}{' '}
+                          <span className="font-mono break-all">{e.ref}</span>
+                          {e.script && <span className="muted block break-all">{t('web.paper.ai.script', { script: e.script })}</span>}
                         </td>
-                        <td className="font-mono">{e.model}</td>
-                        <td className="font-mono">{e.prompt_id ? `${e.prompt_id}${e.prompt_version ? ` v${e.prompt_version}` : ''}` : '—'}</td>
+                        <td className="font-mono break-all">{e.model}</td>
+                        <td className="font-mono break-all">{e.prompt_id ? `${e.prompt_id}${e.prompt_version ? ` v${e.prompt_version}` : ''}` : '—'}</td>
                       </tr>
                     ))}
                   </tbody>

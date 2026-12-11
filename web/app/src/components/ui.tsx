@@ -6,15 +6,15 @@ import { useT, type MessageValues } from '../i18n/useT';
 export type Tone = 'neutral' | 'info' | 'progress' | 'success' | 'warning' | 'danger' | 'accent' | 'violet' | 'teal';
 
 export const TONE_CLASSES: Record<Tone, string> = {
-  neutral: 'border-stone-300 bg-stone-50 text-stone-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-300',
-  info: 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-200',
-  progress: 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-200',
-  success: 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
-  warning: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200',
-  danger: 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200',
-  accent: 'border-accent-200 bg-accent-50 text-accent-700 dark:border-accent-700 dark:bg-stone-900 dark:text-accent-200',
-  violet: 'border-violet-300 bg-violet-50 text-violet-800 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-200',
-  teal: 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-200',
+  neutral: 'border-stone-300 bg-stone-50 text-stone-700 dark:border-stone-700 dark:bg-stone-800/70 dark:text-stone-200',
+  info: 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-700/70 dark:bg-sky-950/60 dark:text-sky-100',
+  progress: 'border-blue-300 bg-blue-50 text-blue-800 dark:border-blue-700/70 dark:bg-blue-950/60 dark:text-blue-100',
+  success: 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700/70 dark:bg-emerald-950/60 dark:text-emerald-100',
+  warning: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-100',
+  danger: 'border-red-300 bg-red-50 text-red-800 dark:border-red-700/70 dark:bg-red-950/60 dark:text-red-100',
+  accent: 'border-accent-200 bg-accent-50 text-accent-700 dark:border-accent-500/50 dark:bg-accent-700/20 dark:text-accent-100',
+  violet: 'border-violet-300 bg-violet-50 text-violet-800 dark:border-violet-700/70 dark:bg-violet-950/60 dark:text-violet-100',
+  teal: 'border-teal-300 bg-teal-50 text-teal-800 dark:border-teal-700/70 dark:bg-teal-950/60 dark:text-teal-100',
 };
 
 export function Badge({ tone = 'neutral', children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
@@ -53,8 +53,8 @@ export function Section({
   const autoId = useId();
   const headingId = `${id ?? autoId}-h`;
   return (
-    <section id={id} aria-labelledby={headingId} className={`card min-w-0 p-4 sm:p-5 ${className}`}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <section id={id} aria-labelledby={headingId} className={`card min-w-0 scroll-mt-5 p-4 sm:p-5 ${className}`}>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200/70 pb-2.5 dark:border-stone-800">
         <h2 id={headingId} className="text-lg">
           {title}
         </h2>
@@ -147,7 +147,11 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 }
 
 export function EmptyState({ children }: { children: ReactNode }) {
-  return <p className="muted rounded-md border border-dashed border-stone-300 px-4 py-6 text-center text-sm dark:border-stone-700">{children}</p>;
+  return (
+    <p className="muted rounded-md border border-dashed border-stone-300 bg-stone-50/50 px-4 py-6 text-center text-sm dark:border-stone-700 dark:bg-stone-950/30">
+      {children}
+    </p>
+  );
 }
 
 /** Horizontal meter; `value` and `max` in the same unit. */
@@ -285,13 +289,13 @@ export function Field({
         })
       : children;
   return (
-    <div className="mb-3">
+    <div className="mb-3 min-w-0">
       <label className="label" htmlFor={htmlFor}>
         {label}
       </label>
       {control}
       {hint && (
-        <p id={hintId} className="muted mt-1 text-xs">
+        <p id={hintId} className="muted mt-1 text-xs break-words">
           {hint}
         </p>
       )}

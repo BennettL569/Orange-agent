@@ -131,15 +131,17 @@ function FigureItem({ ws, figure: f, onRegister }: { ws: WorkspaceId; figure: Fi
   const isChart = f.chart !== null;
   const canRegister = !isChart && f.status !== 'generated';
   return (
-    <li className="rounded-md border border-stone-200 p-3 dark:border-stone-800" data-testid={`figure-${f.name}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-sm font-medium">{f.name}</span>
-        <Badge>{f.kind.toUpperCase()}</Badge>
-        <Badge tone={FIGURE_TONE[f.status]}>{t(`web.results.figure.status.${f.status}`)}</Badge>
-        {isChart && <Badge tone="teal">{t('web.results.figure.orange_chart')}</Badge>}
-        {f.provenance?.generator === 'author' && <Badge tone="violet">{t('web.results.figure.by_author')}</Badge>}
-        {f.script_changed && <Badge tone="warning">{t('web.results.figure.script_changed')}</Badge>}
-        <span className="ml-auto flex flex-wrap gap-1">
+    <li className="rounded-md border border-stone-200 p-3 dark:border-stone-700/80" data-testid={`figure-${f.name}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-sm font-medium">{f.name}</span>
+          <Badge>{f.kind.toUpperCase()}</Badge>
+          <Badge tone={FIGURE_TONE[f.status]}>{t(`web.results.figure.status.${f.status}`)}</Badge>
+          {isChart && <Badge tone="teal">{t('web.results.figure.orange_chart')}</Badge>}
+          {f.provenance?.generator === 'author' && <Badge tone="violet">{t('web.results.figure.by_author')}</Badge>}
+          {f.script_changed && <Badge tone="warning">{t('web.results.figure.script_changed')}</Badge>}
+        </div>
+        <span className="flex shrink-0 flex-wrap gap-1">
           {f.provenance && (
             <button type="button" className="btn btn-sm" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((v) => !v)}>
               {open ? t('web.results.figure.hide_provenance') : t('web.results.figure.show_provenance')}
@@ -162,7 +164,7 @@ function FigureItem({ ws, figure: f, onRegister }: { ws: WorkspaceId; figure: Fi
             src={client.figurePreviewUrl(ws, f.name)}
             alt={t('web.results.figure.preview_alt', { name: f.name })}
             loading="lazy"
-            className="max-h-56 max-w-full rounded border border-stone-200 bg-white dark:border-stone-700"
+            className="max-h-56 max-w-full rounded border border-stone-200 bg-white text-xs text-stone-700 dark:border-stone-700"
           />
         )}
         <div className="text-sm">
@@ -317,7 +319,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
   const splits = ambiguousSplits(create.error);
 
   return (
-    <details className="mb-4 rounded-md border border-stone-200 p-3 dark:border-stone-800" data-testid="chart-form">
+    <details className="mb-4 rounded-md border border-stone-200 p-3 dark:border-stone-700/80" data-testid="chart-form">
       <summary className="cursor-pointer text-sm font-medium">{t('web.results.chart.title')}</summary>
       <form onSubmit={submit} aria-label={t('web.results.chart.title')} className="mt-3">
         <p className="muted mb-3 text-xs">{t('web.results.chart.intro')}</p>

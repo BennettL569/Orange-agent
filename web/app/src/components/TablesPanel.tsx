@@ -49,7 +49,7 @@ function TableItem({ ws, table: tb }: { ws: WorkspaceId; table: TableInfo }) {
   const spec = tb.provenance?.spec;
   const metrics = Array.isArray(spec?.metrics) ? spec.metrics : [];
   return (
-    <li className="rounded-md border border-stone-200 p-3 dark:border-stone-800" data-testid={`table-${tb.name}`}>
+    <li className="rounded-md border border-stone-200 p-3 dark:border-stone-700/80" data-testid={`table-${tb.name}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-sm font-medium">{tb.name}</span>
         <Badge tone={TABLE_TONE[tb.status]}>{t(`web.results.table.status.${tb.status}`)}</Badge>
@@ -117,7 +117,7 @@ function TableForm({ ws }: { ws: WorkspaceId }) {
   };
 
   return (
-    <details className="mb-4 rounded-md border border-stone-200 p-3 dark:border-stone-800" data-testid="table-form">
+    <details className="mb-4 rounded-md border border-stone-200 p-3 dark:border-stone-700/80" data-testid="table-form">
       <summary className="cursor-pointer text-sm font-medium">{t('web.results.table.form_title')}</summary>
       <form onSubmit={submit} aria-label={t('web.results.table.form_title')} className="mt-3">
         <p className="muted mb-3 text-xs">{t('web.results.table.intro')}</p>

@@ -445,7 +445,7 @@ function Checklist({
             const ok = fails.length === 0;
             return (
               <li key={row.id} className="flex gap-2" data-testid={`gate-${row.id}`} data-ok={ok}>
-                <span aria-hidden="true" className={ok ? 'text-emerald-600' : 'text-red-600'}>
+                <span aria-hidden="true" className={ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
                   {ok ? '✓' : '✗'}
                 </span>
                 <div className="min-w-0">
@@ -524,7 +524,7 @@ function Timeline({ paper }: { paper: PaperDetail }) {
       ) : (
         <ol className="relative ml-2 max-h-[36rem] overflow-y-auto border-l border-stone-200 dark:border-stone-700" data-testid="paper-timeline">
           {items.map((h) => (
-            <li key={h.seq} className="mb-3 ml-4">
+            <li key={h.seq} className="mb-3 ml-4 last:mb-0">
               <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-white bg-accent-500 dark:border-stone-900" aria-hidden="true" />
               <time className="muted block text-xs" dateTime={h.ts}>
                 {formatDate(h.ts)}

@@ -43,12 +43,12 @@ export function ReferencesPage() {
   return (
     <>
       <PageHeader title={t('web.references.title')} subtitle={t('web.references.subtitle')} actions={<RetractionCheck ws={ws} />} />
-      <div className="grid gap-4">
-        <div className="card p-4 text-sm leading-relaxed" data-testid="references-intro">
+      <div className="grid gap-5">
+        <div className="card p-4 text-sm leading-relaxed sm:p-5" data-testid="references-intro">
           <p>{t('web.references.intro')}</p>
           <p className="muted mt-2 text-xs">{t('web.references.fulltext_note')}</p>
         </div>
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-5 lg:grid-cols-2">
           <AddReferenceForm ws={ws} />
           <FromPointsForm ws={ws} />
         </div>
@@ -57,8 +57,8 @@ export function ReferencesPage() {
           id="references-library"
           actions={
             <label className="inline-flex items-center gap-2 text-sm">
-              {t('web.references.filter')}
-              <select className="input py-1" value={status} onChange={(e) => setStatus(e.target.value as ReferenceStatusFilter)}>
+              <span className="whitespace-nowrap">{t('web.references.filter')}</span>
+              <select className="input w-auto py-1" value={status} onChange={(e) => setStatus(e.target.value as ReferenceStatusFilter)}>
                 {(['all', 'citable', 'unverified', 'retracted'] as const).map((s) => (
                   <option key={s} value={s}>
                     {t(`web.references.filter.${s}`)}

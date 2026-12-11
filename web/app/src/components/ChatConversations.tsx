@@ -61,7 +61,7 @@ export default function ChatConversations({
 
   return (
     <aside className="card min-w-0 p-3" aria-label={t('web.chat.conversations')} data-testid="chat-conversations">
-      <h2 className="mb-2 text-sm font-semibold">{t('web.chat.conversations')}</h2>
+      <h2 className="mb-2 font-sans text-sm font-semibold">{t('web.chat.conversations')}</h2>
       {list.isPending ? (
         <Loading />
       ) : list.isError ? (

@@ -73,7 +73,7 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
 
   return (
     <fieldset className="mb-5" data-testid="privacy-modes">
-      <legend className="mb-2 font-medium">{t('web.settings.privacy.modes')}</legend>
+      <legend className="mb-2 font-sans text-sm font-semibold">{t('web.settings.privacy.modes')}</legend>
       {(['local_models_only', 'zdr_only'] as const).map((mode) => (
         <label key={mode} className="mb-2 flex items-start gap-2 text-sm" htmlFor={`privacy-${mode}`}>
           <input
@@ -149,15 +149,15 @@ function DataFlowPanel({ ws }: { ws: WorkspaceId }) {
   const groups = GROUP_ORDER.map((g) => [g, shown.filter((e) => e.group === g)] as const).filter(([, rows]) => rows.length);
 
   return (
-    <div className="mb-5" data-testid="dataflow">
-      <h3 className="mb-1 font-medium">{t('web.settings.privacy.dataflow')}</h3>
+    <div className="mt-6 mb-5 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="dataflow">
+      <h3 className="mb-1 font-sans text-sm font-semibold">{t('web.settings.privacy.dataflow')}</h3>
       <p className="mb-1 text-sm text-emerald-700 dark:text-emerald-300">{t('web.settings.privacy.telemetry_none')}</p>
       <p className="muted mb-3 text-xs">
         {t('web.settings.privacy.external_search', { mode: label(`privacy.external_search.${report.external_search}`) })}
       </p>
       {groups.map(([group, rows]) => (
-        <div key={group} className="mb-3 overflow-x-auto">
-          <table className="data-table min-w-[720px]">
+        <div key={group} className="orange-scrollbar mb-4 overflow-x-auto last:mb-3">
+          <table className="data-table min-w-[700px]">
             <caption className="pb-1 text-left text-sm font-medium">{label(`privacy.group.${group}`)}</caption>
             <thead>
               <tr>
@@ -219,8 +219,8 @@ function CrashReports() {
   const [confirmClear, setConfirmClear] = useState(false);
 
   return (
-    <div data-testid="crash-reports">
-      <h3 className="mb-1 font-medium">{t('web.settings.privacy.crash.title')}</h3>
+    <div className="mt-6 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="crash-reports">
+      <h3 className="mb-1 font-sans text-sm font-semibold">{t('web.settings.privacy.crash.title')}</h3>
       {list.isPending ? (
         <Loading />
       ) : list.isError ? (

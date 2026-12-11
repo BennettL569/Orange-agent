@@ -56,8 +56,10 @@ export function ExplorePage() {
                   <NavLink
                     to={`${base}/${encodeURIComponent(j.id)}`}
                     className={() =>
-                      `block rounded-md px-2 py-2 text-sm no-underline hover:no-underline ${
-                        j.id === selected ? 'bg-accent-50 ring-1 ring-accent-200 dark:bg-stone-800 dark:ring-stone-700' : 'hover:bg-stone-50 dark:hover:bg-stone-800'
+                      `block rounded-md px-2 py-2 text-sm no-underline transition-colors hover:no-underline ${
+                        j.id === selected
+                          ? 'bg-accent-50 ring-1 ring-accent-200 dark:bg-accent-700/15 dark:ring-accent-500/50'
+                          : 'hover:bg-stone-50 dark:hover:bg-stone-800'
                       }`
                     }
                     aria-current={j.id === selected ? 'page' : undefined}
@@ -338,8 +340,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
               ) : (
                 <ul className="grid gap-2" data-testid="job-agents">
                   {p.agents.map((a, i) => (
-                    <li key={`${a.role}-${i}`} className="flex flex-wrap items-baseline gap-x-3 rounded-md bg-stone-50 px-3 py-2 text-sm dark:bg-stone-800/50">
-                      <span className="w-48 shrink-0 font-medium">{roleLabel(a.role)}</span>
+                    <li key={`${a.role}-${i}`} className="flex flex-wrap items-baseline gap-x-3 rounded-md border border-stone-200/60 bg-stone-50 px-3 py-2 text-sm dark:border-stone-800 dark:bg-stone-800/50">
+                      <span className="shrink-0 font-medium sm:w-48">{roleLabel(a.role)}</span>
                       <span className="muted">{jobText.activity(a)}</span>
                     </li>
                   ))}
@@ -396,7 +398,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
 
 function Stat({ label, value, testId }: { label: string; value: ReactNode; testId?: string }) {
   return (
-    <div className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-800">
+    <div className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-700/80">
       <dt className="muted text-xs">{label}</dt>
       <dd className="font-serif text-xl tabular-nums" data-testid={testId}>
         {value}

@@ -65,37 +65,104 @@ import { ResearchSettings } from './settings/ResearchSettings';
 import { RoutingSettings } from './settings/RoutingSettings';
 import { SkillsSettings } from './settings/SkillsSettings';
 
+const SETTINGS_SECTIONS = [
+  'language',
+  'venues',
+  'ranking',
+  'budget',
+  'research',
+  'routing',
+  'providers',
+  'apis',
+  'literature',
+  'compute',
+  'privacy',
+  'permissions',
+  'skills',
+  'updates',
+  'app',
+] as const;
+
+type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number];
+
+/** Tracks which settings section is nearest the top of the viewport for the sticky index. */
+function useActiveSettingsSection(): [SettingsSectionId, (id: SettingsSectionId) => void] {
+  const [active, setActive] = useState<SettingsSectionId>('language');
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const nodes = SETTINGS_SECTIONS.map((id) => document.getElementById(`settings-${id}`)).filter((el): el is HTMLElement => el !== null);
+    if (nodes.length === 0) return;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) visible.add(entry.target.id);
+          else visible.delete(entry.target.id);
+        }
+        const first = SETTINGS_SECTIONS.find((id) => visible.has(`settings-${id}`));
+        if (first) setActive(first);
+      },
+      { rootMargin: '-10% 0px -70% 0px' },
+    );
+    for (const node of nodes) observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return [active, setActive];
+}
+
 export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'research', 'routing', 'providers', 'apis', 'literature', 'compute', 'privacy', 'permissions', 'skills', 'updates', 'app'] as const;
+  const [active, setActive] = useActiveSettingsSection();
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
-      <nav aria-label={t('web.settings.sections')} className="mb-5 flex flex-wrap gap-2 text-sm">
-        {sections.map((s) => (
-          <a key={s} href={`#settings-${s}`} className="rounded-full border border-stone-300 px-3 py-1 no-underline hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800">
-            {t(`web.settings.${s}.title`)}
-          </a>
-        ))}
-      </nav>
-      <div className="grid grid-cols-1 gap-5">
-        <LanguageSettings ws={ws} />
-        <VenueTargetSettings ws={ws} />
-        <RankingListSettings ws={ws} />
-        <BudgetSettings ws={ws} />
-        <ResearchSettings ws={ws} />
-        <RoutingSettings ws={ws} />
-        <ProviderSettings />
-        <ApiSettings />
-        <LiteratureSettings ws={ws} />
-        <ComputeSettings ws={ws} />
-        <PrivacySettings ws={ws} />
-        <PermissionsSettings ws={ws} />
-        <SkillsSettings ws={ws} />
-        <UpdateSettings />
-        <AppSettings />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:items-start">
+        <nav
+          aria-label={t('web.settings.sections')}
+          className="card p-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto"
+        >
+          <p className="label mb-2 hidden px-2.5 lg:block">{t('web.settings.sections')}</p>
+          <ul className="flex flex-wrap gap-1.5 text-sm lg:flex-col lg:gap-0.5">
+            {SETTINGS_SECTIONS.map((s) => {
+              const current = active === s;
+              return (
+                <li key={s}>
+                  <a
+                    href={`#settings-${s}`}
+                    aria-current={current ? 'location' : undefined}
+                    onClick={() => setActive(s)}
+                    className={`inline-block rounded-full border px-3 py-1 no-underline transition-colors hover:no-underline lg:block lg:rounded-md lg:border-0 lg:border-l-2 lg:px-2.5 lg:py-1.5 ${
+                      current
+                        ? 'border-accent-300 bg-accent-50 font-medium text-accent-700 dark:border-accent-500/60 dark:bg-accent-700/20 dark:text-accent-100 lg:border-l-accent-500 dark:lg:border-l-accent-500'
+                        : 'border-stone-200 text-stone-700 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800 lg:border-l-transparent dark:lg:border-l-transparent'
+                    }`}
+                  >
+                    {t(`web.settings.${s}.title`)}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+        <div className="grid min-w-0 grid-cols-1 gap-6">
+          <LanguageSettings ws={ws} />
+          <VenueTargetSettings ws={ws} />
+          <RankingListSettings ws={ws} />
+          <BudgetSettings ws={ws} />
+          <ResearchSettings ws={ws} />
+          <RoutingSettings ws={ws} />
+          <ProviderSettings />
+          <ApiSettings />
+          <LiteratureSettings ws={ws} />
+          <ComputeSettings ws={ws} />
+          <PrivacySettings ws={ws} />
+          <PermissionsSettings ws={ws} />
+          <SkillsSettings ws={ws} />
+          <UpdateSettings />
+          <AppSettings />
+        </div>
       </div>
     </>
   );
@@ -313,7 +380,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
       {targets.length === 0 ? (
         <EmptyState>{t('web.settings.venues.empty')}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="orange-scrollbar overflow-x-auto">
           <table className="data-table min-w-[560px]" data-testid="venue-targets">
             <thead>
               <tr>
@@ -447,7 +514,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
             ))}
           </select>
         </Field>
-        <div className="mb-4">
+        <div className="mb-3">
           <button type="submit" className="btn btn-primary" disabled={!pick || patch.isPending}>
             {t('web.settings.venues.add')}
           </button>
@@ -666,7 +733,7 @@ function RankingListSettings({ ws }: { ws: WorkspaceId }) {
       ) : lists.data.items.length === 0 ? (
         <EmptyState>{t('web.settings.ranking.empty')}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="orange-scrollbar overflow-x-auto">
           <table className="data-table min-w-[640px]" data-testid="rank-lists">
             <thead>
               <tr>
@@ -808,10 +875,10 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
   };
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="mt-5" aria-label={t('web.settings.ranking.import.title')} data-testid="rank-import">
-      <h3 className="mb-1 text-sm font-semibold">{t('web.settings.ranking.import.title')}</h3>
+    <form onSubmit={(e) => void submit(e)} className="mt-6 border-t border-stone-200/80 pt-4 dark:border-stone-800" aria-label={t('web.settings.ranking.import.title')} data-testid="rank-import">
+      <h3 className="mb-1 font-sans text-sm font-semibold">{t('web.settings.ranking.import.title')}</h3>
       <p className="muted mb-3 text-xs">{t('web.settings.ranking.import.hint')}</p>
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="grid items-start gap-x-3 sm:grid-cols-2 xl:grid-cols-3">
         <Field label={t('web.settings.ranking.import.file')} htmlFor={fileId}>
           <input
             id={fileId}
@@ -833,19 +900,19 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
           </select>
         </Field>
         <Field label={t('web.settings.ranking.import.edition')} hint={t('web.settings.ranking.import.edition_hint')} htmlFor={editionId}>
-          <input id={editionId} className="input w-40" value={edition} onChange={(e) => setEdition(e.target.value)} />
+          <input id={editionId} className="input" value={edition} onChange={(e) => setEdition(e.target.value)} />
         </Field>
         <Field label={t('web.settings.ranking.import.tier')} hint={t('web.settings.ranking.import.tier_hint')} htmlFor={tierId}>
-          <input id={tierId} className="input w-32" value={tier} onChange={(e) => setTier(e.target.value)} />
+          <input id={tierId} className="input" value={tier} onChange={(e) => setTier(e.target.value)} />
         </Field>
         <Field label={t('web.settings.ranking.import.license')} htmlFor={licenseId}>
-          <input id={licenseId} className="input w-40" value={license} onChange={(e) => setLicense(e.target.value)} />
+          <input id={licenseId} className="input" value={license} onChange={(e) => setLicense(e.target.value)} />
         </Field>
-        <div className="mb-4">
-          <button type="submit" className="btn btn-primary" disabled={!file || importList.isPending}>
-            {t('web.settings.ranking.import.submit')}
-          </button>
-        </div>
+      </div>
+      <div className="mb-2">
+        <button type="submit" className="btn btn-primary" disabled={!file || importList.isPending}>
+          {t('web.settings.ranking.import.submit')}
+        </button>
       </div>
       <p className="muted text-xs">{t('web.settings.ranking.import.licence_note')}</p>
       {(problem || importList.isError) && (
@@ -872,8 +939,8 @@ function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<
   ] as const;
   const running = download.isPending ? download.variables : null;
   return (
-    <div className="mt-5" data-testid="rank-downloads">
-      <h3 className="mb-2 text-sm font-semibold">{t('web.settings.ranking.download.title')}</h3>
+    <div className="mt-6 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="rank-downloads">
+      <h3 className="mb-2 font-sans text-sm font-semibold">{t('web.settings.ranking.download.title')}</h3>
       <div className="grid gap-3 sm:grid-cols-2">
         {sources.map((s) => {
           const named = hosts?.[s.id] ?? [];
@@ -1017,8 +1084,8 @@ function CostBaseline({ ws }: { ws: WorkspaceId }) {
   const tone = target.status === 'pass' ? 'success' : target.status === 'fail' ? 'danger' : 'neutral';
   const groups = ['per_point', 'per_point_all_in', 'per_verification'] as const;
   return (
-    <div className="mt-6 border-t border-stone-200 pt-4 dark:border-stone-700" data-testid="cost-baseline">
-      <h3 className="mb-1 text-sm font-semibold">{t('web.settings.budget.baseline.title')}</h3>
+    <div className="mt-6 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="cost-baseline">
+      <h3 className="mb-2 font-sans text-sm font-semibold">{t('web.settings.budget.baseline.title')}</h3>
       <p className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES[tone]}`} data-testid="cost-target">
         {t(`web.settings.budget.baseline.target_${target.status}`, {
           p50: money(target.p50),
@@ -1026,30 +1093,30 @@ function CostBaseline({ ws }: { ws: WorkspaceId }) {
           count: target.verifications,
         })}
       </p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm tabular-nums">
+      <div className="orange-scrollbar overflow-x-auto">
+        <table className="data-table tabular-nums">
           <caption className="sr-only">{t('web.settings.budget.baseline.title')}</caption>
           <thead>
-            <tr className="muted text-left text-xs">
-              <th scope="col" className="py-1 pr-3 font-normal">{t('web.settings.budget.baseline.col.per')}</th>
-              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.count')}</th>
-              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.cost', { q: 'P50' })}</th>
-              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.cost', { q: 'P90' })}</th>
-              <th scope="col" className="py-1 pr-3 text-right font-normal">{t('web.settings.budget.baseline.col.tokens', { q: 'P50' })}</th>
-              <th scope="col" className="py-1 text-right font-normal">{t('web.settings.budget.baseline.col.literature', { q: 'P50' })}</th>
+            <tr>
+              <th scope="col">{t('web.settings.budget.baseline.col.per')}</th>
+              <th scope="col" className="text-right">{t('web.settings.budget.baseline.col.count')}</th>
+              <th scope="col" className="text-right">{t('web.settings.budget.baseline.col.cost', { q: 'P50' })}</th>
+              <th scope="col" className="text-right">{t('web.settings.budget.baseline.col.cost', { q: 'P90' })}</th>
+              <th scope="col" className="text-right">{t('web.settings.budget.baseline.col.tokens', { q: 'P50' })}</th>
+              <th scope="col" className="text-right">{t('web.settings.budget.baseline.col.literature', { q: 'P50' })}</th>
             </tr>
           </thead>
           <tbody>
             {groups.map((g) => {
               const m = r[g];
               return (
-                <tr key={g} className="border-t border-stone-100 dark:border-stone-800">
-                  <th scope="row" className="py-1 pr-3 text-left font-normal">{t(`web.settings.budget.baseline.group.${g}`)}</th>
-                  <td className="py-1 pr-3 text-right">{m.units}</td>
-                  <td className="py-1 pr-3 text-right">{money(m.cost.p50)}</td>
-                  <td className="py-1 pr-3 text-right">{money(m.cost.p90)}</td>
-                  <td className="py-1 pr-3 text-right">{count(m.tokens.p50)}</td>
-                  <td className="py-1 text-right">{count(m.literature.p50)}</td>
+                <tr key={g}>
+                  <th scope="row" className="font-normal">{t(`web.settings.budget.baseline.group.${g}`)}</th>
+                  <td className="text-right">{m.units}</td>
+                  <td className="text-right">{money(m.cost.p50)}</td>
+                  <td className="text-right">{money(m.cost.p90)}</td>
+                  <td className="text-right">{count(m.tokens.p50)}</td>
+                  <td className="text-right">{count(m.literature.p50)}</td>
                 </tr>
               );
             })}
@@ -1124,8 +1191,8 @@ function ProviderSettings() {
       ) : providers.data.length === 0 ? (
         <EmptyState>{t('web.settings.providers.empty')}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
+        <div className="orange-scrollbar overflow-x-auto">
+          <table className="data-table min-w-[700px]">
             <thead>
               <tr>
                 <th scope="col">{t('web.settings.providers.name')}</th>
@@ -1529,8 +1596,8 @@ function ApiSettings() {
           const items = rows.filter((a) => (a.role ?? 'other') === group);
           if (items.length === 0) return null;
           return (
-            <div key={group} className="mb-3" data-testid={`api-group-${group}`}>
-              <h3 className="text-sm font-semibold">{t(`web.settings.apis.group.${group}`)}</h3>
+            <div key={group} className="mb-4 last:mb-0" data-testid={`api-group-${group}`}>
+              <h3 className="mb-1 font-sans text-sm font-semibold">{t(`web.settings.apis.group.${group}`)}</h3>
               <ul className="divide-y divide-stone-100 dark:divide-stone-800">
                 {items.map((a) => (
                   <li key={a.id} className="py-3" data-testid={`api-${a.id}`}>
@@ -1648,7 +1715,7 @@ function ApiRow({ api }: { api: ApiInfo }) {
         <span className="ml-auto flex items-center gap-2">
           <TestResult result={result} />
           {isLiterature && (
-            <label className="flex items-center gap-1 text-sm">
+            <label className="flex items-center gap-1 text-sm whitespace-nowrap">
               <input
                 type="checkbox"
                 checked={api.enabled}
@@ -1683,7 +1750,7 @@ function ApiRow({ api }: { api: ApiInfo }) {
       {api.rate_limit && <ApiStatusLine api={api} status={api.rate_limit} />}
       {api.terms && <p className="mt-1 max-w-prose text-xs text-amber-800 dark:text-amber-200">{label([`literature.api_status.${api.kind}_terms`, 'web.settings.apis.terms_fallback'])}</p>}
       {editing && (
-        <form onSubmit={submit} className="mt-3 grid gap-x-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" autoComplete="off">
+        <form onSubmit={submit} className="mt-3 grid gap-x-3 sm:grid-cols-[1fr_1fr_auto] sm:items-start" autoComplete="off">
           {takesKey && (
             <Field label={t('web.settings.apis.key')} htmlFor={`api-key-${api.id}`} hint={t('web.settings.providers.api_key_hint')}>
               <input id={`api-key-${api.id}`} type="password" autoComplete="new-password" className="input font-mono" value={key} onChange={(e) => setKey(e.target.value)} />
@@ -1694,7 +1761,7 @@ function ApiRow({ api }: { api: ApiInfo }) {
               <input id={`api-mail-${api.id}`} type="email" className="input" value={mailto} onChange={(e) => setMailto(e.target.value)} />
             </Field>
           )}
-          <div className="mb-3">
+          <div className="mb-3 sm:mt-[1.375rem]">
             <button type="submit" className="btn btn-primary" disabled={save.isPending}>
               {t('common.save')}
             </button>
@@ -1772,17 +1839,17 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
             ))}
           </select>
         </Field>
-        <div className="grid gap-2 text-sm">
-          <label className="flex items-start gap-2">
-            <input type="checkbox" className="mt-1" checked={lit.doi_cross_check} disabled={patch.isPending} onChange={(e) => save({ doi_cross_check: e.target.checked })} />
-            <span>
+        <div className="grid min-w-0 grid-cols-1 gap-2 text-sm">
+          <label className="flex min-w-0 items-start gap-2">
+            <input type="checkbox" className="mt-1 shrink-0" checked={lit.doi_cross_check} disabled={patch.isPending} onChange={(e) => save({ doi_cross_check: e.target.checked })} />
+            <span className="min-w-0 break-words">
               {t('web.settings.literature.doi_cross_check')}
               <span className="muted block text-xs">{t('web.settings.literature.doi_cross_check_hint')}</span>
             </span>
           </label>
-          <label className="flex items-start gap-2">
-            <input type="checkbox" className="mt-1" checked={lit.dblp_keyword_search} disabled={patch.isPending} onChange={(e) => save({ dblp_keyword_search: e.target.checked })} />
-            <span>
+          <label className="flex min-w-0 items-start gap-2">
+            <input type="checkbox" className="mt-1 shrink-0" checked={lit.dblp_keyword_search} disabled={patch.isPending} onChange={(e) => save({ dblp_keyword_search: e.target.checked })} />
+            <span className="min-w-0 break-words">
               {t('web.settings.literature.dblp_keyword_search')}
               <span className="muted block text-xs">{t('web.settings.literature.dblp_keyword_search_hint')}</span>
             </span>
@@ -1882,7 +1949,7 @@ function ComputeSettings({ ws }: { ws: WorkspaceId }) {
       ) : backends.isError ? (
         <ErrorState error={backends.error} onRetry={() => void backends.refetch()} />
       ) : (
-        <div className="overflow-x-auto">
+        <div className="orange-scrollbar overflow-x-auto">
           <table className="data-table min-w-[640px]">
             <thead>
               <tr>

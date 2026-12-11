@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router';
 import { isApiError, type RunDetail, type RunRecord } from '@orange/sdk';
 import { useMarkRun, useRun, useRunCurves } from '../api/runsHooks';
 import { CurvesOverlay } from '../components/RunCurves';
-import { Badge, EmptyState, ErrorState, Loading, Section, useErrorText } from '../components/ui';
+import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useToast } from '../components/Toasts';
 import { useT } from '../i18n/useT';
 import { costText, durationParts, durationSeconds, hardwareSummary, seedsLabel } from '../lib/runs';
@@ -96,7 +96,7 @@ export function RunDetailPage() {
         {(r.ledger ?? []).length === 0 ? (
           <EmptyState>{t('web.run.ledger.empty')}</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="orange-scrollbar overflow-x-auto">
             <table className="data-table min-w-[720px]">
               <thead>
                 <tr>
@@ -226,7 +226,7 @@ function RunHeader({ ws, run }: { ws: string; run: RunDetail }) {
         )}
       </div>
       {voidReason !== null && (
-        <div className={`rounded-md border px-3 py-2 text-sm ${'border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950'}`}>
+        <div className={`rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`}>
           <p className="mb-2">{t('web.runs.void.body')}</p>
           <textarea className="input" value={voidReason} onChange={(e) => setVoidReason(e.target.value)} rows={2} maxLength={2000} aria-label={t('web.runs.void.reason')} />
           {voidError && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">{voidError}</p>}

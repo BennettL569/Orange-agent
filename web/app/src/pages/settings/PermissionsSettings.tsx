@@ -10,7 +10,7 @@ import {
 } from '@orange/sdk';
 import { usePatchAppConfig, usePatchConfig, usePermissions } from '../../api/hooks';
 import { useToast } from '../../components/Toasts';
-import { Badge, ErrorState, Field, Loading, Section, useErrorText } from '../../components/ui';
+import { Badge, ErrorState, Field, Loading, Section, TONE_CLASSES, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
 
 type Scope = 'project' | 'app';
@@ -100,7 +100,7 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
         </div>
       )}
       {data.problems.length > 0 && (
-        <p role="alert" className="mb-3 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">
+        <p role="alert" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
           {t('web.settings.permissions.problems', { tools: data.problems.join(', ') })}
         </p>
       )}
@@ -154,8 +154,8 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
         onSave={(rules) => save({ rules })}
       />
 
-      <h3 className="mb-1 mt-4 font-medium">{t('web.settings.permissions.tools', { mode: t(`web.settings.permissions.mode.${effective.mode}`) })}</h3>
-      <div className="overflow-x-auto">
+      <h3 className="mt-6 mb-2 border-t border-stone-200/80 pt-4 font-sans text-sm font-semibold dark:border-stone-800">{t('web.settings.permissions.tools', { mode: t(`web.settings.permissions.mode.${effective.mode}`) })}</h3>
+      <div className="orange-scrollbar overflow-x-auto">
         <table className="data-table min-w-[560px]" data-testid="permission-tools">
           <thead>
             <tr>
@@ -213,8 +213,8 @@ function RulesEditor({
   };
 
   return (
-    <div data-testid="permission-rules">
-      <h3 className="mb-1 font-medium">{t('web.settings.permissions.rules')}</h3>
+    <div className="mt-5 border-t border-stone-200/80 pt-4 dark:border-stone-800" data-testid="permission-rules">
+      <h3 className="mb-1 font-sans text-sm font-semibold">{t('web.settings.permissions.rules')}</h3>
       <p className="muted mb-2 text-xs">{t('web.settings.permissions.rules_hint')}</p>
       {rules.length === 0 && inherited.length === 0 ? (
         <p className="muted mb-2 text-sm">{t('web.settings.permissions.no_rules')}</p>
@@ -242,7 +242,7 @@ function RulesEditor({
           ))}
         </ul>
       )}
-      <form onSubmit={add} className="grid items-end gap-x-3 sm:grid-cols-4">
+      <form onSubmit={add} className="grid items-start gap-x-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
         <Field label={t('web.settings.permissions.col.tool')} htmlFor={toolId}>
           <select id={toolId} className="input" value={form.tool} onChange={(e) => setForm({ ...form, tool: e.target.value })}>
             <option value="*">{t('web.settings.permissions.all_tools')}</option>
@@ -270,7 +270,7 @@ function RulesEditor({
             ))}
           </select>
         </Field>
-        <button type="submit" className="btn btn-primary mb-4" disabled={busy}>
+        <button type="submit" className="btn btn-primary mb-3 sm:mt-[1.375rem]" disabled={busy}>
           {t('web.settings.permissions.add_rule')}
         </button>
       </form>

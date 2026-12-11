@@ -156,7 +156,7 @@ export function DirectionPage() {
           >
             {entries.map((e) => (
               <li key={e.item} className="flex items-start gap-2 text-sm" data-testid={`check-${e.item}`}>
-                <span aria-hidden="true" className={`mt-0.5 ${e.present ? 'text-emerald-600' : 'text-amber-600'}`}>
+                <span aria-hidden="true" className={`mt-0.5 ${e.present ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
                   {e.present ? '✓' : '○'}
                 </span>
                 <div className="min-w-0">
@@ -230,8 +230,10 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
           {subs.map((sub) => (
             <li key={sub.id}>
               <label
-                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm ${
-                  current.includes(sub.id) ? 'border-accent-500 bg-accent-50 dark:bg-stone-800' : 'border-stone-200 dark:border-stone-700'
+                className={`flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2 text-sm transition-colors ${
+                  current.includes(sub.id)
+                    ? 'border-accent-500 bg-accent-50 dark:border-accent-500/80 dark:bg-accent-700/15'
+                    : 'border-stone-200 hover:bg-stone-50 dark:border-stone-700 dark:hover:bg-stone-800/70'
                 }`}
                 data-testid={`sub-${sub.id}`}
               >

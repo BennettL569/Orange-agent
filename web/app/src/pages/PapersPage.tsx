@@ -62,8 +62,8 @@ function PaperTable({ ws, papers }: { ws: string; papers: Paper[] }) {
   const venueName = useVenueName(ws);
   const base = `/w/${encodeURIComponent(ws)}`;
   return (
-    <div className="card overflow-x-auto">
-      <table className="data-table min-w-[880px]">
+    <div className="card orange-scrollbar overflow-x-auto">
+      <table className="data-table min-w-[800px]">
         <caption className="sr-only">{t('web.papers.title')}</caption>
         <thead>
           <tr>

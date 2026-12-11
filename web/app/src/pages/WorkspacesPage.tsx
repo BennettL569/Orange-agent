@@ -30,7 +30,7 @@ export function WorkspacesPage() {
           ) : (
             <ul className="divide-y divide-stone-100 dark:divide-stone-800">
               {workspaces.data.map((w) => (
-                <li key={w.id} className="flex flex-wrap items-center gap-3 py-3">
+                <li key={w.id} className="flex flex-wrap items-center gap-3 py-3 first:pt-0 last:pb-0">
                   <div className="min-w-0 flex-1">
                     {w.missing ? (
                       <span className="font-medium">{w.name}</span>
