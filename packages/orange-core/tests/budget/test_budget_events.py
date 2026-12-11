@@ -110,7 +110,12 @@ def test_limit_set_and_raised(workspace: Workspace) -> None:
         (EVENT_RAISED, {"scope": "job", "id": "J1", "amount": 1, "currency": "EUR"}),
     ],
 )
-def test_reducers_tolerate_malformed_events(workspace: Workspace, event_type: str, data: dict) -> None:
+def test_reducers_tolerate_malformed_events(
+    workspace: Workspace, event_type: str, data: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The point of this test is malformed payloads the reducers must tolerate, so opt out of strict
+    # payload validation (which would reject them at append before a reducer ever runs).
+    monkeypatch.delenv("ORANGE_STRICT_EVENT_PAYLOADS", raising=False)
     # the fixture workspace runs with strict reducers: any reducer exception would fail here
     workspace.commit(NewEvent(type=event_type, actor=Actor.system(), data=data))
     st: BudgetState = workspace.state.budget

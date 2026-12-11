@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.confirmed.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceConfirmedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.confirmed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.confirmed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.confirmed``.",
+      "properties": {
+        "citekey": {
+          "title": "Citekey",
+          "type": "string"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "citekey"
+      ],
+      "title": "ReferenceConfirmedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

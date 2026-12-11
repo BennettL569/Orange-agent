@@ -7,6 +7,8 @@ import type {
   ChartRequest,
   Dataset,
   DatasetKind,
+  EventDataByType,
+  EventType,
   FigureInfo,
   ImportDatasetRequest,
   OrangeEvent,
@@ -32,7 +34,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const META = ['name', 'source', 'license', 'version', 'description', 'citation'] as const;
 const UNKNOWN_LICENSES = new Set(['', 'unknown', 'n/a', 'none', '?']);
 
-type Emit = (type: string, subject: string | null, data?: Record<string, unknown>, actor?: OrangeEvent['actor']) => OrangeEvent;
+type Emit = <T extends EventType>(type: T, subject: string | null, data: EventDataByType[T], actor?: OrangeEvent['actor']) => OrangeEvent;
 
 export interface ResultsMockDeps {
   emit: Emit;
@@ -154,7 +156,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
       ds.original_name = base;
       state.datasets.push(ds);
       rewriteManifest();
-      deps.emit('dataset.created', ds.id, { path: ds.path, kind, imported: true }, USER);
+      deps.emit('dataset.created', ds.id, { display_id: ds.id, slug: ds.slug, name: ds.name, kind, path: ds.path, files: ds.files, bytes: ds.bytes, sha256: ds.sha256, imported: true }, USER);
       const warnings = path.includes('links') ? ['symlink_skipped:latest'] : [];
       return json({ dataset: ds, warnings }, 201);
     }
@@ -170,7 +172,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
       const ds = newDataset(path, kind, b, false);
       state.datasets.push(ds);
       rewriteManifest();
-      deps.emit('dataset.created', ds.id, { path: ds.path, kind, imported: false }, USER);
+      deps.emit('dataset.created', ds.id, { display_id: ds.id, slug: ds.slug, name: ds.name, kind, path: ds.path, files: ds.files, bytes: ds.bytes, sha256: ds.sha256, imported: false }, USER);
       return json({ dataset: ds, warnings: [] }, 201);
     }
     if ((m = sub.match(/^\/datasets\/([^/:]+)$/))) {
@@ -183,7 +185,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
           return error(409, 'conflict', 'The dataset changed since it was read.', { expected: b.revision, actual: ds.revision });
         }
         if (b.name !== undefined && !b.name.trim()) return error(422, 'data.invalid', 'name is required', { field: 'name' });
-        const changed: string[] = [];
+        const changed: (typeof META)[number][] = [];
         for (const f of META) {
           const v = b[f];
           if (typeof v === 'string' && v.trim() !== ds[f]) {
@@ -195,7 +197,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
           ds.license_known = !UNKNOWN_LICENSES.has(ds.license.toLowerCase());
           ds.revision += 1;
           ds.updated_at = now();
-          deps.emit('dataset.updated', ds.id, { fields: changed }, USER);
+          deps.emit('dataset.updated', ds.id, { changed: Object.fromEntries(changed.map((f) => [f, ds[f]])) }, USER);
         }
         return json(ds);
       }
@@ -212,6 +214,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
       const changed = ds.status !== 'ok' && ds.status !== 'unchecked';
       if (ds.status === 'unchecked') ds.status = 'ok'; // read now: same fingerprint
       if (changed) {
+        const previous = ds.sha256;
         ds.files = ds.files_now ?? ds.files;
         ds.bytes = ds.bytes_now ?? ds.bytes;
         ds.sha256 = fakeSha(`${ds.path}${ds.revision}`);
@@ -219,7 +222,7 @@ export function createResultsMock(deps: ResultsMockDeps) {
         ds.revision += 1;
         ds.updated_at = now();
         rewriteManifest();
-        deps.emit('dataset.rehashed', ds.id, { files: ds.files, bytes: ds.bytes }, USER);
+        deps.emit('dataset.rehashed', ds.id, { sha256: ds.sha256, files: ds.files, bytes: ds.bytes, previous }, USER);
       }
       return json({ dataset: ds, changed });
     }

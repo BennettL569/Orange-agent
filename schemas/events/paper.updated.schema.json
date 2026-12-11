@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.updated.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperUpdatedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.updated",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.updated"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.updated`` (``paper.toml`` was edited).",
+      "properties": {
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``empirical`` / ``survey`` / ``theory`` / ``position``.",
+          "title": "Type"
+        },
+        "paper_language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper Language"
+        },
+        "venue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Template"
+        },
+        "points": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Points",
+          "type": "array"
+        },
+        "experiments": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Experiments",
+          "type": "array"
+        },
+        "runs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "authors": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Number of authors (a count).",
+          "title": "Authors"
+        },
+        "changed": {
+          "description": "Metadata keys whose value changed.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed",
+          "type": "array"
+        },
+        "toml_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Toml Sha256"
+        }
+      },
+      "title": "PaperUpdatedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/run.imported.schema.json",
+  "$comment": "Generated from orange_core.experiments.event_payloads.RunImportedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event run.imported",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "run.imported"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``run.imported``.",
+      "properties": {
+        "display_id": {
+          "description": "Run id (``R0003``).",
+          "title": "Display Id",
+          "type": "string"
+        },
+        "experiment_id": {
+          "default": "",
+          "title": "Experiment Id",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "dir": {
+          "default": "",
+          "title": "Dir",
+          "type": "string"
+        },
+        "import_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Import Id"
+        },
+        "status": {
+          "default": "unknown",
+          "description": "``succeeded`` / ``failed`` / ``cancelled`` / ``unknown``.",
+          "title": "Status",
+          "type": "string"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ended At"
+        },
+        "backend": {
+          "$ref": "#/$defs/RunBackendData"
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``complete`` / ``partial``.",
+          "title": "Provenance"
+        },
+        "missing_provenance": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Provenance",
+          "type": "array"
+        },
+        "seeds": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Seeds",
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "object"
+        },
+        "metrics": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Metrics",
+          "type": "object"
+        },
+        "ledger_count": {
+          "default": 0,
+          "title": "Ledger Count",
+          "type": "integer"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Sha256"
+        },
+        "imported_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Imported At"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "display_id"
+      ],
+      "title": "RunImportedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "RunBackendData": {
+      "additionalProperties": true,
+      "description": "The compute backend a run was imported from (any subset of the fields).",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kind"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        }
+      },
+      "title": "RunBackendData",
+      "type": "object"
+    }
+  }
+}

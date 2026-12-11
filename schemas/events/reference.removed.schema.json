@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.removed.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceRemovedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.removed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.removed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.removed``.",
+      "properties": {
+        "citekey": {
+          "title": "Citekey",
+          "type": "string"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        }
+      },
+      "required": [
+        "citekey"
+      ],
+      "title": "ReferenceRemovedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/kb.pack_added.schema.json",
+  "$comment": "Generated from orange_core.kb.event_payloads.KbPackAddedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event kb.pack_added",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "kb.pack_added"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``kb.pack_added``.",
+      "properties": {
+        "pack_id": {
+          "title": "Pack Id",
+          "type": "string"
+        },
+        "layer": {
+          "description": "``user`` / ``project``.",
+          "title": "Layer",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "description": "Pack folder relative to the layer root.",
+          "title": "Path",
+          "type": "string"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Sha256"
+        },
+        "license": {
+          "default": "",
+          "title": "License",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "title": "Source",
+          "type": "string"
+        },
+        "replaced": {
+          "default": false,
+          "description": "True when an existing pack was upgraded.",
+          "title": "Replaced",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pack_id",
+        "layer"
+      ],
+      "title": "KbPackAddedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

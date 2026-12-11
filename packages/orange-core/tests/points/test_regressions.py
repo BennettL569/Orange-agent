@@ -369,7 +369,17 @@ def test_readonly_notice_names_real_commands(svc: PointService, locale: str) -> 
         assert f"orange point {p.id}" not in notice
     catalog = json.loads((Path(locales_root()) / locale / "points.json").read_text(encoding="utf-8"))
     commands = re.findall(r"orange point (\w+)", " ".join(catalog.values()))
-    assert set(commands) <= {"add", "list", "show", "verify", "select", "archive", "restore", "sync", "confirm"}
+    assert set(commands) <= {
+        "add",
+        "list",
+        "show",
+        "verify",
+        "select",
+        "archive",
+        "restore",
+        "sync",
+        "confirm",
+    }
 
 
 # --- 10. reasoning verification needs its upgrade experiment (§1.2, §5.3) ------------------------
@@ -636,7 +646,12 @@ def test_non_boolean_rigor_and_flags_are_refused(svc: PointService, workspace: W
     assert workspace.events.last_seq == seq
 
 
-def test_reducers_skip_non_boolean_values(svc: PointService, workspace: Workspace) -> None:
+def test_reducers_skip_non_boolean_values(
+    svc: PointService, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The point of this test is non-boolean rigor / flag values the reducers must skip, so opt out of
+    # strict payload validation (which would reject them at append).
+    monkeypatch.delenv("ORANGE_STRICT_EVENT_PAYLOADS", raising=False)
     p = svc.create_candidate(title="t", scores=GOOD)
     emit(
         workspace,

@@ -19,6 +19,13 @@ def ev(type_: str = "point.created", idem: str | None = None, **data) -> NewEven
     return NewEvent(type=type_, actor=Actor.user("cli"), subject=data.get("display_id"), data=data, idem=idem)
 
 
+@pytest.fixture(autouse=True)
+def _no_strict_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests exercise the store's mechanics (seq, locks, batches, repair) with synthetic minimal
+    # payloads, not the payload contract — that is covered by tests/foundation/test_event_payloads.py.
+    monkeypatch.delenv("ORANGE_STRICT_EVENT_PAYLOADS", raising=False)
+
+
 @pytest.fixture
 def store(tmp_path) -> EventStore:
     return EventStore(tmp_path / "events")

@@ -13,6 +13,8 @@ import {
   type DataFlowReport,
   type EventSourceFactory,
   type EventSourceLike,
+  type EventDataByType,
+  type EventType,
   type FetchLike,
   type HistoryStatus,
   type Job,
@@ -349,7 +351,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     };
   };
 
-  const emit = (type: string, subject: string | null, data: Record<string, unknown> = {}, actor: OrangeEvent['actor'] = { kind: 'system', id: 'mock' }): OrangeEvent => {
+  const emit = <T extends EventType>(type: T, subject: string | null, data: EventDataByType[T], actor: OrangeEvent['actor'] = { kind: 'system', id: 'mock' }): OrangeEvent => {
     seq += 1;
     const event: OrangeEvent = { v: 1, seq, id: `evt_mock_${seq}`, ts: now(), type, actor, subject, data };
     for (const s of sources) if (s.url.includes(`/workspaces/${encodeURIComponent(fx.WS_ID)}/events`)) s.dispatch(event);
@@ -577,12 +579,20 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       created_at: now(),
     };
     state.jobs.unshift(job);
-    emit('job.created', job.id, { kind });
+    emit('job.created', job.id, { display_id: job.id, kind });
     return job;
   };
 
   // -- paper projects (docs/dev/WRITING.md) -------------------------------------------------------
-  const paperHistory = (p: MockPaper, type: string, data: Record<string, unknown>, actor: OrangeEvent['actor'] = WEB_USER) => {
+  type PaperSuffix =
+    | 'created'
+    | 'status_changed'
+    | 'outline_confirmed'
+    | 'built'
+    | 'reference_dismissed'
+    | 'reference_accepted'
+    | 'review_accepted';
+  const paperHistory = <S extends PaperSuffix>(p: MockPaper, type: S, data: EventDataByType[`paper.${S}`], actor: OrangeEvent['actor'] = WEB_USER) => {
     const event = emit(`paper.${type}`, p.detail.id, data, actor);
     p.detail.revision += 1;
     p.detail.updated_at = event.ts;
@@ -868,7 +878,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         reviews: [],
       };
       state.papers.push(paper);
-      paperHistory(paper, 'created', { venue, type: paper.detail.type });
+      paperHistory(paper, 'created', { display_id: paper.detail.id, title: paper.detail.title, venue, type: paper.detail.type });
       return json(paper.detail, 201);
     }
     if (!(m = sub.match(/^\/papers\/([^/:]+)(\/.*)?$/))) return null;
@@ -892,7 +902,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         setPaperStatus(p, 'submittable', action);
       } else if (action === 'confirm_outline') {
         if (!p.outline.trim() || p.outline === p.scaffold) return invalid(action, 'no_outline');
-        paperHistory(p, 'outline_confirmed', {});
+        paperHistory(p, 'outline_confirmed', { sha256: fakeSha(p.outline) });
         setPaperStatus(p, 'outline_confirmed', action);
       } else if (action === 'reopen') setPaperStatus(p, 'revising', action, b.reason);
       else if (action === 'cancel' || action === 'archive') setPaperStatus(p, action === 'cancel' ? 'cancelled' : 'archived', action, b.reason);
@@ -955,14 +965,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         const option = b.action === 'confirm' ? 0 : 1;
         const text = b.note ? `${q.options[option]} — ${b.note}` : q.options[option]!;
         Object.assign(q, { status: 'answered', answer: text, option_index: option, answered_at: now() });
-        emit('question.answered', q.id, {}, WEB_USER);
+        emit('question.answered', q.id, { answer: text, answered_by: 'user', job_ids: q.job_id ? [q.job_id] : [], blocking: q.blocking }, WEB_USER);
         p.questionId = null;
       } else if (b.action === 'revise' || !['draft', 'outline_pending'].includes(p.detail.status)) {
         return error(409, 'papers.outline_not_pending', 'no outline waits for confirmation (start a writing job to revise it)', { paper: p.detail.id, status: p.detail.status });
       }
       if (b.action === 'confirm') {
         if (!q && (!p.outline.trim() || p.outline === p.scaffold)) return invalid('confirm_outline', 'no_outline');
-        paperHistory(p, 'outline_confirmed', {});
+        paperHistory(p, 'outline_confirmed', { sha256: fakeSha(p.outline) });
         setPaperStatus(p, 'outline_confirmed', 'confirm_outline');
       }
       return json({ ...outlineView(p), answered_question: q?.id ?? null });
@@ -1028,7 +1038,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         if (p.detail.review_waived) return error(409, 'papers.review_nothing_to_accept', 'the self-check is already waived', { paper: p.detail.id });
         p.detail.review_waived = { reason: b.reason, at: now() };
         p.gates = p.gates.filter((g) => g.gate !== 'review_missing');
-        paperHistory(p, 'review_accepted', { round: 0, reason: b.reason, items: 0 });
+        paperHistory(p, 'review_accepted', { round: 0, reason: b.reason, items: [] });
       } else {
         const open = last.open_blockers.filter((x) => !last.accepted.includes(x));
         const outdated = p.gates.some((g) => g.gate === 'review_outdated');
@@ -1039,7 +1049,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         const chosen = b.items ?? open;
         p.detail.last_review = { ...last, accepted: [...last.accepted, ...chosen], accepted_reason: b.reason };
         p.gates = p.gates.filter((g) => g.gate !== 'review_blockers' && (b.items ? true : g.gate !== 'review_outdated'));
-        paperHistory(p, 'review_accepted', { round: last.round, reason: b.reason, items: chosen.length });
+        paperHistory(p, 'review_accepted', { round: last.round, reason: b.reason, items: chosen });
       }
       return json({ ...p.detail, gates: p.gates });
     }
@@ -1215,7 +1225,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         r.model = r.project ?? r.app ?? null;
         r.source = r.project ? 'project' : r.app ? 'app' : 'unset';
       }
-      emit('config.changed', null, { keys: ['models.roles'] });
+      emit('config.changed', null, { changed: ['models.roles'], source: 'api' });
       return json(state.routing);
     }
     if (path === '/providers' && method === 'GET') return json({ items: state.providers });
@@ -1378,7 +1388,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         system === 'jcr'
           ? [{ code: 'jcr_year_warning', row: null, message: 'JCR editions are often labelled by data year.' }]
           : [];
-      if (b.workspace) emit('venue.imported', null, { system, edition, count });
+      if (b.workspace) emit('venue.imported', null, { system, edition, count, total: count, retrieved_at: now(), path: `venues/imports/${key}.jsonl` });
       return json({ results: [{ system, edition, count, total: count, replaced: 0, skipped: 0, warnings }], items: state.rankLists }, 201);
     }
     if ((m = path.match(/^\/venues\/imports\/([^/]+)$/)) && method === 'DELETE') {
@@ -1414,7 +1424,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         custom: false,
       };
       state.rankLists = [...state.rankLists.filter((l) => l.key !== list.key), list];
-      emit('venue.imported', null, { system, edition, count });
+      emit('venue.imported', null, { system, edition, count, total: count, retrieved_at: list.retrieved_at ?? now(), path: `venues/imports/${list.key}.jsonl` });
       const report =
         which === 'ccf'
           ? {
@@ -1587,7 +1597,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       state.history.items.unshift(afterEntry);
       const toSeq = Math.max(1, seq - 10);
       state.history.last_rollback = { to_commit: entry.commit, to_seq: toSeq, before_commit: beforeCommit, ts };
-      emit('workspace.rolled_back', w.id, { to_commit: entry.commit, to_seq: toSeq, before_commit: beforeCommit }, WEB_USER);
+      emit('workspace.rolled_back', w.id, { to_commit: entry.commit, to_seq: toSeq, before_commit: beforeCommit, effective: [[1, toSeq]] }, WEB_USER);
       const changed = state.history.changedFiles;
       const changedTotal = state.history.changedTotal ?? changed.length;
       return json({
@@ -1624,7 +1634,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       if (state.config.budget) {
         state.budget = { ...state.budget, currency: state.config.budget.currency, limit: state.config.budget.project_limit };
       }
-      emit('config.changed', null, { keys: Object.keys(body as object) });
+      emit('config.changed', null, { changed: Object.keys(body as object), source: 'api' });
       return json(state.config);
     }
     if (sub === '/direction' && method === 'GET') return json(state.direction);
@@ -1635,7 +1645,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       }
       const changed = b.text !== state.direction.text;
       state.direction = { ...state.direction, text: b.text, revision: state.direction.revision + 1, updated_at: now() };
-      emit('direction.set', null, {});
+      emit('direction.set', null, { chars: b.text.length, text_sha256: fakeSha(b.text) });
       // Contract (g): a changed text starts an analyze job; the checklist arrives with direction.analyzed.
       if (changed) {
         pendingAnalyses.push(newJob('analyze', {}).id);
@@ -1655,7 +1665,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         revision: state.direction.revision + 1,
         updated_at: now(),
       };
-      emit('direction.subdirections_selected', null, { selected: b.selected }, WEB_USER);
+      emit('direction.subdirections_selected', null, { selected: b.selected, source: 'user' }, WEB_USER);
       return json(state.direction);
     }
     {
@@ -1867,7 +1877,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         job.params = { point_ids: [p.id] };
         Object.assign(job, { state: 'completed' });
       }
-      emit('point.created', p.id, {}, WEB_USER);
+      emit('point.created', p.id, { display_id: p.id, point: { origin: p.origin, status: p.status, title: p.title, slug: p.slug } }, WEB_USER);
       return json({ ...detail(p), ...(job ? { draft_job: job.id } : {}) }, 201);
     }
     if ((m = sub.match(/^\/points\/([^/]+)\/confirm$/)) && method === 'POST') {
@@ -1901,7 +1911,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       const refused = cardPatchErrors(b.patch ?? {});
       if (refused.length) return error(422, 'validation_failed', 'invalid point patch', { errors: refused });
       Object.assign(p, b.patch ?? {}, { revision: p.revision + 1, updated_at: now() });
-      emit('point.updated', p.id, { fields: Object.keys(b.patch ?? {}) }, WEB_USER);
+      emit('point.updated', p.id, { patch: b.patch ?? {} }, WEB_USER);
       return json(detail(p));
     }
     if (sub === '/points:import' && method === 'POST') {
@@ -1931,7 +1941,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         [dim]: { ...score, value, needs_human_review: false, human_review: { value, previous_value: score.value, note: b.note.trim(), actor: WEB_USER, ts: now() } },
       };
       touch(p);
-      emit('point.score_reviewed', p.id, { dimension: dim, value, previous_value: score.value }, WEB_USER);
+      emit('point.score_reviewed', p.id, { dimension: dim, value, previous_value: score.value, note: b.note.trim() }, WEB_USER);
       return json(detail(p));
     }
     if (sub === '/points:assess' && method === 'POST') {
@@ -2040,7 +2050,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           p.revision += 1;
         }
       }
-      emit('question.answered', q.id, { point_id: q.point_id ?? null }, { kind: 'user', id: 'web' });
+      emit('question.answered', q.id, { answer: b.answer, answered_by: 'user', job_ids: q.job_id ? [q.job_id] : [], blocking: q.blocking, point_id: q.point_id ?? null }, { kind: 'user', id: 'web' });
       return json(q);
     }
 
@@ -2155,7 +2165,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
           emit('job.progress', j.id, { progress: p, state: j.state });
           if (tick % 3 === 0) {
             state.budget = { ...state.budget, spent: Math.round((state.budget.spent + 0.5) * 100) / 100 };
-            emit('budget.charged', j.id, { cost_usd: 0.07, role: 'explorer', job_id: j.id, point_id: null });
+            emit('budget.charged', j.id, { cost_usd: 0.07, role: 'explorer', model: 'mock:explorer', job_id: j.id, point_id: null });
           }
         }
       }, 3000)

@@ -12,7 +12,7 @@ describe('direction editor', () => {
 
     // Someone else (CLI / agent) saves revision 4; the SSE event refetches the direction.
     backend.state.direction = { ...backend.state.direction, text: 'Changed by the CLI.', revision: 4 };
-    backend.emit('direction.set', null, {}, { kind: 'user', id: 'cli' });
+    backend.emit('direction.set', null, { chars: 'Changed by the CLI.'.length }, { kind: 'user', id: 'cli' });
     expect(await screen.findByTestId('direction-changed')).toBeTruthy();
     expect((editor as HTMLTextAreaElement).value).toMatch(/Also consider composites\.$/); // the draft is kept
 

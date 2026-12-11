@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.reference_accepted.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperReferenceAcceptedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.reference_accepted",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.reference_accepted"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.reference_accepted``.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "1-based index into the proposal's candidates.",
+          "title": "Candidate"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "citekey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citekey"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ],
+      "title": "PaperReferenceAcceptedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

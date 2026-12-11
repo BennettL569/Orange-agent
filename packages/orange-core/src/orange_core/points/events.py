@@ -669,6 +669,10 @@ _REDUCERS = {
 
 register_slice(SLICE_NAME, initial=PointsState, reducers=_REDUCERS, entity_rows=_entity_rows)
 
+from orange_core.points.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()
+
 
 def simulate(
     state: PointsState, new_events: Iterable[NewEvent], *, ts: datetime, first_seq: int = 1

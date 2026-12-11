@@ -47,6 +47,7 @@ is incremented so projections know to replay.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -63,10 +64,11 @@ from pydantic import ValidationError
 from orange_core.clock import utcnow
 from orange_core.errors import OrangeError, ReadOnlyWorkspace
 from orange_core.events.envelope import ENVELOPE_VERSION, Event, NewEvent
+from orange_core.events.payloads import check_payload, strict_payloads_enabled
 from orange_core.events.rollback import ROLLED_BACK, effective_predicate, idem_survives_rollback
 from orange_core.ids import new_event_id
 
-__all__ = ["BATCH_END_KEY", "EventLogCorrupted", "EventLogLocked", "EventStore"]
+__all__ = ["BATCH_END_KEY", "EventLogCorrupted", "EventLogLocked", "EventStore", "probe_event_log_version"]
 
 log = logging.getLogger(__name__)
 
@@ -186,6 +188,56 @@ def _write_all(fd: int, payload: bytes) -> None:
         view = view[written:]
 
 
+def _newer_event_version(line: bytes) -> int | None:
+    """The integer ``v`` of a line that is a JSON object written by a newer Orange, else ``None``."""
+    try:
+        obj = json.loads(line)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(obj, dict):
+        v = obj.get("v")
+        if isinstance(v, int) and not isinstance(v, bool) and v > ENVELOPE_VERSION:
+            return v
+    return None
+
+
+def probe_event_log_version(events_dir: Path) -> int:
+    """Cheap probe of the event log's format version: the integer ``v`` of the last complete non-empty
+    line of the newest month file (reads only the last ~64 KiB, never the whole log). Returns
+    :data:`ENVELOPE_VERSION` on any problem (missing dir / file, unreadable or torn tail)."""
+    try:
+        names = sorted(n for n in os.listdir(events_dir) if _MONTH_FILE_RE.match(n))
+        if not names:
+            return ENVELOPE_VERSION
+        with open(events_dir / names[-1], "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - 65536)
+            fh.seek(start)
+            chunk = fh.read()
+    except OSError:
+        return ENVELOPE_VERSION
+    if start > 0:  # the first segment may be a partial line: drop it
+        nl = chunk.find(b"\n")
+        chunk = chunk[nl + 1 :] if nl >= 0 else b""
+    if not chunk.endswith(b"\n"):  # a torn final line is not complete: drop it
+        nl = chunk.rfind(b"\n")
+        chunk = chunk[: nl + 1] if nl >= 0 else b""
+    for line in reversed(chunk.split(b"\n")):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            return ENVELOPE_VERSION
+        if isinstance(obj, dict):
+            v = obj.get("v")
+            if isinstance(v, int) and not isinstance(v, bool):
+                return v
+        return ENVELOPE_VERSION
+    return ENVELOPE_VERSION
+
+
 class EventStore:
     """The authoritative event log of one workspace (``.orange/events``).
 
@@ -215,6 +267,7 @@ class EventStore:
         self._tail_name: str | None = None
         self._tail_offset = 0
         self._last_seq = 0
+        self._max_event_version = ENVELOPE_VERSION
         # every event written with an idem key, per key in seq order: (seq, type, line)
         self._idem: dict[str, list[tuple[int, str, bytes]]] = {}
         self._file_first_seq: dict[str, int] = {}
@@ -225,9 +278,13 @@ class EventStore:
     # --- locking ------------------------------------------------------------------------------
     def _check_writable(self) -> None:
         if self.read_only:
+            details: dict[str, object] = {"path": str(self.root)}
+            if self._max_event_version > ENVELOPE_VERSION:
+                details["event_version"] = self._max_event_version
+                details["supported_event_version"] = ENVELOPE_VERSION
             raise ReadOnlyWorkspace(
                 "this event log belongs to a workspace written by a newer Orange; it is read-only",
-                details={"path": str(self.root)},
+                details=details,
             )
 
     @contextmanager
@@ -257,6 +314,16 @@ class EventStore:
         try:
             return Event.from_json(line)
         except (ValidationError, ValueError) as exc:
+            newer = _newer_event_version(line)
+            if newer is not None:
+                raise ReadOnlyWorkspace(
+                    "this workspace needs a newer Orange (its event log cannot be read by this version)",
+                    details={
+                        "event_version": newer,
+                        "supported_event_version": ENVELOPE_VERSION,
+                        "path": str(self.root / name),
+                    },
+                ) from exc
             raise EventLogCorrupted(
                 f"malformed event in {name} at byte {offset}",
                 details={"file": str(self.root / name), "offset": offset, "error": str(exc)[:500]},
@@ -321,8 +388,10 @@ class EventStore:
                 pending_end = batch_end
         return out, consumed, bool(pending)
 
-    def _index(self, seq: int, event_type: str, idem: str | None, line: bytes, name: str) -> None:
+    def _index(self, seq: int, event_type: str, idem: str | None, line: bytes, name: str, v: int) -> None:
         self._last_seq = seq
+        if v > self._max_event_version:
+            self._max_event_version = v
         if idem is not None:
             self._idem.setdefault(idem, []).append((seq, event_type, line))
         if event_type == ROLLED_BACK:
@@ -395,7 +464,7 @@ class EventStore:
                         start + consumed,
                     )
                 for event, line in items:
-                    self._index(event.seq, event.type, event.idem, line, name)
+                    self._index(event.seq, event.type, event.idem, line, name, event.v)
                     new.append(event)
                 self._tail_name = name
                 self._tail_offset = start + consumed
@@ -407,6 +476,28 @@ class EventStore:
         self.refresh()
         with self._mutex:
             return self._last_seq
+
+    @property
+    def max_event_version(self) -> int:
+        """Highest envelope ``v`` indexed (``ENVELOPE_VERSION`` for an empty or current log). A value
+        greater than :data:`ENVELOPE_VERSION` means a newer Orange wrote this log: it is read-only.
+        Refreshes first; callers that have just refreshed use :attr:`indexed_event_version` instead."""
+        self.refresh()
+        with self._mutex:
+            return self._max_event_version
+
+    @property
+    def indexed_event_version(self) -> int:
+        """Highest envelope ``v`` indexed so far, as of the last refresh (no scan, no lock)."""
+        with self._mutex:
+            return self._max_event_version
+
+    def note_newer_version(self, version: int) -> None:
+        """Record that a newer envelope ``v`` was seen (e.g. an unparseable newer line that was never
+        indexed), so the store's own read-only refusals carry the version."""
+        with self._mutex:
+            if version > self._max_event_version:
+                self._max_event_version = version
 
     def get_by_idem(self, idem: str) -> Event | None:
         """The event written with ``idem`` that counts (newest in effect, module docstring), or ``None``."""
@@ -497,8 +588,20 @@ class EventStore:
         batch: Sequence[NewEvent] = list(events)
         if not batch:
             return []
+        if strict_payloads_enabled():
+            for new in batch:
+                check_payload(new.type, new.data)
         with self._held():
             self._refresh_index()
+            if self._max_event_version > ENVELOPE_VERSION:
+                raise ReadOnlyWorkspace(
+                    "this event log was written by a newer Orange; upgrade Orange to modify it",
+                    details={
+                        "event_version": self._max_event_version,
+                        "supported_event_version": ENVELOPE_VERSION,
+                        "path": str(self.root),
+                    },
+                )
             with self._mutex:
                 self._repair_tail()
                 plan: list[int | bytes] = []  # per input: index into ``fresh`` or a previously written line
@@ -580,7 +683,7 @@ class EventStore:
                     "event log %s: completed %d event(s) whose final newline was missing", path, len(items)
                 )
                 for event, line in items:
-                    self._index(event.seq, event.type, event.idem, line, name)
+                    self._index(event.seq, event.type, event.idem, line, name, event.v)
                 self._tail_offset = size + 1
                 return
         if fragment.strip():
@@ -623,4 +726,5 @@ class EventStore:
         self._tail_name = name
         self._tail_offset = start + len(payload)
         for seq, event_type, idem, line in items:
-            self._index(seq, event_type, idem, line, name)
+            # lines written by this process are always at the current envelope version
+            self._index(seq, event_type, idem, line, name, ENVELOPE_VERSION)

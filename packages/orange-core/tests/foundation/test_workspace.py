@@ -24,7 +24,11 @@ from orange_core.workspace import (
 
 
 def point_created(pid: str, **data) -> NewEvent:
-    return NewEvent(type="point.created", actor=Actor.user(), subject=pid, data={"display_id": pid, **data})
+    # a minimal valid PointCreatedData payload (the card merged with the test's extra keys)
+    card = {"origin": "agent", "status": "candidate", "title": "T", **data}
+    return NewEvent(
+        type="point.created", actor=Actor.user(), subject=pid, data={"display_id": pid, "point": card}
+    )
 
 
 # --- init -------------------------------------------------------------------------------------
@@ -49,7 +53,13 @@ def test_init_creates_layout_files_and_event(tmp_path, orange_home):
     assert "for the agents" in orange_md and "My project" in orange_md and "中文说明" in orange_md
     assert "ORANGE.md" in (root / "AGENTS.md").read_text()
     gitignore = (root / ".gitignore").read_text().splitlines()
-    for line in (".orange-cache/", "references/pdf/", "references/parsed/", "experiments/*/code/", "papers/packs/"):
+    for line in (
+        ".orange-cache/",
+        "references/pdf/",
+        "references/parsed/",
+        "experiments/*/code/",
+        "papers/packs/",
+    ):
         assert line in gitignore
     assert not (root / ".git").exists()
     events = ws.events.read_all()
@@ -647,7 +657,13 @@ def test_newer_schema_announced_by_config_changed_flips_to_read_only(workspace):
 
     _bump_schema(workspace)
     EventStore(workspace.paths.events_dir).append(  # the newer Orange records its change
-        [NewEvent(type="config.changed", actor=Actor.system(), data={"changed": ["schema_version"]})]
+        [
+            NewEvent(
+                type="config.changed",
+                actor=Actor.system(),
+                data={"changed": ["schema_version"], "source": "api"},
+            )
+        ]
     )
     workspace.refresh()
     assert workspace.read_only

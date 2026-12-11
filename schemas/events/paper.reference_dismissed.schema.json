@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.reference_dismissed.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperReferenceDismissedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.reference_dismissed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.reference_dismissed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.reference_dismissed``.",
+      "properties": {
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposal_id"
+      ],
+      "title": "PaperReferenceDismissedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -520,3 +520,7 @@ def _report_rows(state: ReportsState) -> Iterator[EntityRow]:
 register_slice(
     "report", initial=ReportsState, reducers={REPORT_GENERATED: _on_report}, entity_rows=_report_rows
 )
+
+from orange_core.explore.event_payloads import register_payloads as _register_payloads  # noqa: E402
+
+_register_payloads()

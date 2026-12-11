@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.subdirections_selected.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionSubdirectionsSelectedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.subdirections_selected",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.subdirections_selected"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.subdirections_selected``.",
+      "properties": {
+        "selected": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected",
+          "type": "array"
+        },
+        "question_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question Id"
+        },
+        "source": {
+          "enum": [
+            "user",
+            "answer"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The raw answer text, only when ``source`` is ``answer``.",
+          "title": "Answer"
+        }
+      },
+      "required": [
+        "selected",
+        "source"
+      ],
+      "title": "DirectionSubdirectionsSelectedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

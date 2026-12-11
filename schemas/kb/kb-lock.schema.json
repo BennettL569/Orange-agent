@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/kb/kb-lock.schema.json",
+  "$comment": "Generated from orange_core.kb.lock.KbLock by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "LockedEmbedder": {
+      "properties": {
+        "model_id": {
+          "title": "Model Id",
+          "type": "string"
+        },
+        "dimensions": {
+          "title": "Dimensions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_id",
+        "dimensions"
+      ],
+      "title": "LockedEmbedder",
+      "type": "object"
+    },
+    "LockedIndex": {
+      "additionalProperties": true,
+      "properties": {
+        "chunker": {
+          "title": "Chunker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "chunker"
+      ],
+      "title": "LockedIndex",
+      "type": "object"
+    },
+    "LockedPack": {
+      "properties": {
+        "layer": {
+          "title": "Layer",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content Sha256"
+        },
+        "license": {
+          "default": "",
+          "title": "License",
+          "type": "string"
+        },
+        "source": {
+          "default": "",
+          "title": "Source",
+          "type": "string"
+        },
+        "embedding_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Model"
+        }
+      },
+      "required": [
+        "layer",
+        "id",
+        "version",
+        "path",
+        "content_sha256"
+      ],
+      "title": "LockedPack",
+      "type": "object"
+    },
+    "LockedSkill": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "layer": {
+          "title": "Layer",
+          "type": "string"
+        },
+        "content_sha256": {
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "skill_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Version"
+        },
+        "builtin_orange_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Builtin Orange Version"
+        },
+        "builtin_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Builtin Sha256"
+        }
+      },
+      "required": [
+        "name",
+        "layer",
+        "content_sha256"
+      ],
+      "title": "LockedSkill",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "embedder": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LockedEmbedder"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "index": {
+      "$ref": "#/$defs/LockedIndex"
+    },
+    "packs": {
+      "items": {
+        "$ref": "#/$defs/LockedPack"
+      },
+      "title": "Packs",
+      "type": "array"
+    },
+    "skills": {
+      "items": {
+        "$ref": "#/$defs/LockedSkill"
+      },
+      "title": "Skills",
+      "type": "array"
+    }
+  },
+  "required": [
+    "index"
+  ],
+  "title": "Orange .orange/kb.lock.json (knowledge pack lock)",
+  "type": "object"
+}

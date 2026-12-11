@@ -162,7 +162,9 @@ def test_confirm_a_draft(manual: PointService, workspace: Workspace) -> None:
     with pytest.raises(FieldNotEditable):
         manual.confirm(p.id, patch={"status": "verified"})
     assert manual.get(p.id).status is PointStatus.DRAFT  # refusals write nothing
-    done = manual.confirm(p.id, patch={"hypothesis": "It helps by 2 points."}, expected_revision=p.revision, idem="c1")
+    done = manual.confirm(
+        p.id, patch={"hypothesis": "It helps by 2 points."}, expected_revision=p.revision, idem="c1"
+    )
     assert done.status is PointStatus.UNVERIFIED and done.hypothesis == "It helps by 2 points."
     assert [h.action for h in done.history] == ["create", "confirm"]
     assert manual.confirm(p.id, idem="c1").revision == done.revision  # replayed
@@ -176,7 +178,10 @@ def test_confirm_in_auto_mode_queues(svc: PointService) -> None:
     p = svc.add_user_point("An idea", draft=True)
     done = svc.confirm(p.id)
     assert done.status is PointStatus.QUEUED
-    assert [(h.action, h.reason) for h in done.history][1:] == [("confirm", None), ("request_verify", "verify_mode_auto")]
+    assert [(h.action, h.reason) for h in done.history][1:] == [
+        ("confirm", None),
+        ("request_verify", "verify_mode_auto"),
+    ]
 
 
 def test_user_inputs_of_older_events_still_validate() -> None:
@@ -322,7 +327,17 @@ def test_start_verify_guards(manual: PointService, workspace: Workspace) -> None
             type="question.created",
             actor=Actor.agent("clarifier"),
             subject="Q0001",
-            data={"display_id": "Q0001", "blocking": True, "point_id": p.id, "category": "metric"},
+            data={
+                "display_id": "Q0001",
+                "blocking": True,
+                "point_id": p.id,
+                "category": "metric",
+                "text": "Which metric?",
+                "why": "",
+                "options": [],
+                "asked_by": "clarifier",
+                "ask_policy": "balanced",
+            },
         )
     )
     with pytest.raises(InvalidTransition) as info:
@@ -330,7 +345,12 @@ def test_start_verify_guards(manual: PointService, workspace: Workspace) -> None
     assert info.value.reason == "needs_input"
     assert manual.verification_queue() == []
     workspace.commit(
-        NewEvent(type="question.answered", actor=Actor.user(), subject="Q0001", data={"answer": "F1"})
+        NewEvent(
+            type="question.answered",
+            actor=Actor.user(),
+            subject="Q0001",
+            data={"answer": "F1", "answered_by": "user", "job_ids": [], "blocking": True},
+        )
     )
     manual.pause(p.id, "budget")
     with pytest.raises(InvalidTransition) as info:
@@ -711,7 +731,7 @@ def test_summary_best_target_and_cost(manual: PointService, workspace: Workspace
             type="budget.charged",
             actor=Actor.system("budget"),
             subject=None,
-            data={"cost_usd": 0.42, "point_id": p.id},
+            data={"cost_usd": 0.42, "point_id": p.id, "role": "explorer", "model": "test:model"},
         )
     )
     s = manual.summary(manual.get(p.id))
@@ -766,7 +786,17 @@ def test_scheduling_priority(manual: PointService, workspace: Workspace) -> None
             type="question.created",
             actor=Actor.agent("x"),
             subject="Q0001",
-            data={"blocking": True, "point_id": blocked.id},
+            data={
+                "display_id": "Q0001",
+                "blocking": True,
+                "point_id": blocked.id,
+                "text": "Blocked?",
+                "why": "",
+                "options": [],
+                "category": "other",
+                "asked_by": "x",
+                "ask_policy": "balanced",
+            },
         )
     )
     assert [p.id for p in manual.verification_queue()] == [user.id, agent_hi.id, agent_lo.id]

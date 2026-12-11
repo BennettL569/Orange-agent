@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.review_accepted.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperReviewAcceptedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.review_accepted",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.review_accepted"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.review_accepted`` (``round`` 0 = a waiver with no self-check).",
+      "properties": {
+        "round": {
+          "title": "Round",
+          "type": "integer"
+        },
+        "items": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "sources_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sources Sha256"
+        }
+      },
+      "required": [
+        "round",
+        "reason"
+      ],
+      "title": "PaperReviewAcceptedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

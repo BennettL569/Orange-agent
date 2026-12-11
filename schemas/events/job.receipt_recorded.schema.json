@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/job.receipt_recorded.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.JobReceiptRecordedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event job.receipt_recorded",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.receipt_recorded"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``job.receipt_recorded`` (the receipt itself).",
+      "properties": {
+        "contract_version": {
+          "default": 1,
+          "title": "Contract Version",
+          "type": "integer"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        },
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/ReceiptCriterionData"
+          },
+          "title": "Criteria",
+          "type": "array"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "checked_at": {
+          "title": "Checked At",
+          "type": "string"
+        },
+        "status": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "passed",
+        "checked_at"
+      ],
+      "title": "JobReceiptRecordedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "ReceiptCriterionData": {
+      "additionalProperties": true,
+      "description": "One checked criterion of a job's verification receipt.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "not_applicable",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "evidence": {
+          "additionalProperties": true,
+          "title": "Evidence",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "title": "ReceiptCriterionData",
+      "type": "object"
+    }
+  }
+}

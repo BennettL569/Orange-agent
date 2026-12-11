@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/kb/kbpack.schema.json",
+  "$comment": "Generated from orange_core.kb.model.KnowledgePack by scripts/export_schemas.py (schema_version 1). Do not edit by hand.",
+  "$defs": {
+    "BilingualText": {
+      "additionalProperties": true,
+      "description": "A short text in English and Chinese (either may be empty).",
+      "properties": {
+        "en": {
+          "default": "",
+          "title": "En",
+          "type": "string"
+        },
+        "zh": {
+          "default": "",
+          "title": "Zh",
+          "type": "string"
+        }
+      },
+      "title": "BilingualText",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``kbpack.toml`` manifest. Unknown keys are kept (forward compatibility, plan §5.19).",
+  "properties": {
+    "schema_version": {
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "description": {
+      "$ref": "#/$defs/BilingualText"
+    },
+    "license": {
+      "default": "",
+      "title": "License",
+      "type": "string"
+    },
+    "source": {
+      "default": "",
+      "title": "Source",
+      "type": "string"
+    },
+    "embedding_model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Embedding Model"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version"
+  ],
+  "title": "Orange kbpack.toml (knowledge pack manifest)",
+  "type": "object"
+}

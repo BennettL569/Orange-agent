@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.clarified.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionClarifiedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.clarified",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.clarified"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.clarified``.",
+      "properties": {
+        "item": {
+          "description": "Checklist item or ``note:<question id>``.",
+          "title": "Item",
+          "type": "string"
+        },
+        "question_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question Id"
+        },
+        "answer": {
+          "default": "",
+          "title": "Answer",
+          "type": "string"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The question text (only the sync variant carries it).",
+          "title": "Question"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "DirectionClarifiedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

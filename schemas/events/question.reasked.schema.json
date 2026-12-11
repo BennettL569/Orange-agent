@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/question.reasked.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.QuestionReaskedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event question.reasked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "question.reasked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``question.reasked`` (the same open question asked again).",
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The job joining, or ``None`` for a job-less direct asker.",
+          "title": "Job Id"
+        },
+        "asked_by": {
+          "title": "Asked By",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "blocking": {
+          "title": "Blocking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "asked_by",
+        "blocking"
+      ],
+      "title": "QuestionReaskedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

@@ -19,6 +19,7 @@
   "server.doctor.tex_tectonic": "Tectonic",
   "server.doctor.matlab": "MATLAB",
   "server.doctor.schema": "Workspace format version",
+  "server.doctor.events": "Event log format version",
   "server.doctor.state_mirror": "State cache",
   "server.doctor.orphaned_jobs": "Orphaned jobs",
   "server.doctor.storage": "Workspace location",

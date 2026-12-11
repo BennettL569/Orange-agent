@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/job.workflow_attached.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.JobWorkflowAttachedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event job.workflow_attached",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.workflow_attached"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``job.workflow_attached``.",
+      "properties": {
+        "workflow_id": {
+          "title": "Workflow Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id"
+      ],
+      "title": "JobWorkflowAttachedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

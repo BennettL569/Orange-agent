@@ -1,0 +1,692 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/point.venue_assessed.schema.json",
+  "$comment": "Generated from orange_core.points.event_payloads.PointVenueAssessedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event point.venue_assessed",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "point.venue_assessed"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``point.venue_assessed``.",
+      "properties": {
+        "conclusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardConclusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Card conclusion after the change (``null`` clears it); attached by ``PointService._commit``."
+        },
+        "verdicts": {
+          "description": "Venue verdicts, merged by target (latest wins).",
+          "items": {
+            "$ref": "#/$defs/VenueVerdict"
+          },
+          "title": "Verdicts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "verdicts"
+      ],
+      "title": "PointVenueAssessedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "CardConclusion": {
+      "description": "The one-line card conclusion of plan §5.3.1: verdict + reason + suggested next step.\n\n``reason_key`` / ``next_step_key`` are i18n keys (``points.reason.*`` / ``points.next_step.*``)\nformatted with ``args``; ``note`` is optional free text from an agent.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/Conclusion"
+        },
+        "reason_key": {
+          "title": "Reason Key",
+          "type": "string"
+        },
+        "next_step_key": {
+          "title": "Next Step Key",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "required": [
+        "value",
+        "reason_key",
+        "next_step_key"
+      ],
+      "title": "CardConclusion",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "One-line card conclusion (plan §5.3.1).",
+      "enum": [
+        "recommend",
+        "doable_with_gaps",
+        "not_recommended",
+        "not_assessed"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    },
+    "Confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Confidence",
+      "type": "string"
+    },
+    "JudgmentRecord": {
+      "description": "How a verdict was reached (plan §5.4 item 3 \"判断记录\", §5.3 provenance): the scope check, every\njudge, the deterministic caps and threshold gaps, the prompt versions, and the ranks and evaluation\nbasis the judges saw. Texts are clipped so events stay small; nothing here is a probability.",
+      "properties": {
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerdictScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "judges": {
+          "items": {
+            "$ref": "#/$defs/VerdictJudge"
+          },
+          "title": "Judges",
+          "type": "array"
+        },
+        "caps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Caps",
+          "type": "array"
+        },
+        "threshold_gaps": {
+          "items": {
+            "$ref": "#/$defs/VerdictGap"
+          },
+          "title": "Threshold Gaps",
+          "type": "array"
+        },
+        "composite": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Composite"
+        },
+        "prompt_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Prompt Refs",
+          "type": "array"
+        },
+        "review_skipped": {
+          "default": false,
+          "title": "Review Skipped",
+          "type": "boolean"
+        },
+        "ranks": {
+          "items": {
+            "$ref": "#/$defs/VerdictRank"
+          },
+          "title": "Ranks",
+          "type": "array"
+        },
+        "systems": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Systems",
+          "type": "array"
+        }
+      },
+      "title": "JudgmentRecord",
+      "type": "object"
+    },
+    "VenueVerdict": {
+      "description": "Result of assessing one research point against one target (plan §5.4). Never a probability.",
+      "properties": {
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "profile_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Version"
+        },
+        "level": {
+          "$ref": "#/$defs/VerdictLevel"
+        },
+        "gaps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Gaps",
+          "type": "array"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "default": "low"
+        },
+        "disagreement": {
+          "default": 0.0,
+          "title": "Disagreement",
+          "type": "number"
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "scope_match": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope Match"
+        },
+        "judges": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Judges",
+          "type": "array"
+        },
+        "assessed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assessed At"
+        },
+        "rubric_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rubric Version"
+        },
+        "stale_fields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Stale Fields",
+          "type": "array"
+        },
+        "low_confidence_only": {
+          "default": false,
+          "title": "Low Confidence Only",
+          "type": "boolean"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/VerdictNote"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JudgmentRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "target_id",
+        "level"
+      ],
+      "title": "VenueVerdict",
+      "type": "object"
+    },
+    "VerdictCriterion": {
+      "description": "One judge's 0–5 rating against one review criterion of the target.",
+      "properties": {
+        "criterion_id": {
+          "title": "Criterion Id",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "integer"
+        },
+        "comment": {
+          "default": "",
+          "title": "Comment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion_id",
+        "score"
+      ],
+      "title": "VerdictCriterion",
+      "type": "object"
+    },
+    "VerdictGap": {
+      "description": "A deterministic threshold gap (``major`` caps the level at below, ``minor`` at borderline).",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "dimension": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dimension"
+        },
+        "required": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Required"
+        },
+        "actual": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual"
+        },
+        "severity": {
+          "default": "minor",
+          "enum": [
+            "minor",
+            "major"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "VerdictGap",
+      "type": "object"
+    },
+    "VerdictJudge": {
+      "description": "One simulated reviewer of a venue assessment: model, reworded stance, prompt version, its level\nand reasons (or the error that made it drop out).",
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "stance": {
+          "default": 0,
+          "title": "Stance",
+          "type": "integer"
+        },
+        "prompt_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Ref"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerdictLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "strengths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Strengths",
+          "type": "array"
+        },
+        "weaknesses": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Weaknesses",
+          "type": "array"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        },
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/VerdictCriterion"
+          },
+          "title": "Criteria",
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "trace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trace Id"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "VerdictJudge",
+      "type": "object"
+    },
+    "VerdictLevel": {
+      "enum": [
+        "meets",
+        "borderline",
+        "below",
+        "out_of_scope"
+      ],
+      "title": "VerdictLevel",
+      "type": "string"
+    },
+    "VerdictNote": {
+      "description": "A non-blocking finding of the format / policy check kept with a verdict (plan §5.4 item 2.4),\ne.g. ``ai_policy_stale``, ``profile_stale``, ``ai_disclosure_required``, ``venue_warning``.\n``message`` is in the assessment's language; ``params`` let a client word it in another one\n(``venues.feasibility.<code>``).",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "severity": {
+          "default": "info",
+          "enum": [
+            "blocking",
+            "warning",
+            "info"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "VerdictNote",
+      "type": "object"
+    },
+    "VerdictRank": {
+      "description": "A rank of the target shown to the judges: from the profile or from a list the user imported.",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "tier": {
+          "title": "Tier",
+          "type": "string"
+        },
+        "edition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Edition"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "origin": {
+          "default": "profile",
+          "enum": [
+            "profile",
+            "import"
+          ],
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "system",
+        "tier"
+      ],
+      "title": "VerdictRank",
+      "type": "object"
+    },
+    "VerdictScope": {
+      "description": "The scope check of a venue assessment (``fit`` is an ordinal 0–5 rating, not a probability).",
+      "properties": {
+        "fit": {
+          "title": "Fit",
+          "type": "integer"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        },
+        "matched_topics": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Matched Topics",
+          "type": "array"
+        },
+        "concerns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Concerns",
+          "type": "array"
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "similarity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Similarity"
+        },
+        "similarity_works": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Similarity Works"
+        },
+        "similarity_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Similarity Model"
+        },
+        "similarity_window": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Similarity Window"
+        }
+      },
+      "required": [
+        "fit",
+        "verdict"
+      ],
+      "title": "VerdictScope",
+      "type": "object"
+    }
+  }
+}

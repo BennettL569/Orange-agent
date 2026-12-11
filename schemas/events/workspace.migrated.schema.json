@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/workspace.migrated.schema.json",
+  "$comment": "Generated from orange_core.events.foundation_payloads.WorkspaceMigratedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event workspace.migrated",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "workspace.migrated"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``workspace.migrated`` (written by ``orange migrate``).",
+      "properties": {
+        "from": {
+          "description": "Format version before the migration.",
+          "title": "From",
+          "type": "integer"
+        },
+        "to": {
+          "description": "Format version after the migration.",
+          "title": "To",
+          "type": "integer"
+        },
+        "steps": {
+          "description": "Descriptions of the steps run, in order.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "orange_version": {
+          "description": "Orange version that migrated the workspace.",
+          "title": "Orange Version",
+          "type": "string"
+        },
+        "backup": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "File name of the backup archive made before the migration.",
+          "title": "Backup"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "steps",
+        "orange_version"
+      ],
+      "title": "WorkspaceMigratedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

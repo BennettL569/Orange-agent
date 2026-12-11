@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/envelope.schema.json",
+  "$comment": "Generated from orange_core.events.envelope.Event by scripts/export_schemas.py. v is the event log's format version (ENVELOPE_VERSION=1) — the event log's schema_version in the sense of plan §5.19. Do not edit by hand.",
+  "$defs": {
+    "EventEnvelopeActor": {
+      "description": "Who caused an event: ``user`` (via ``cli``/``web``), an ``agent`` role, or ``system``.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "user",
+            "agent",
+            "system"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Actor",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "A persisted event. Unknown envelope fields written by newer versions are kept (``extra=\"allow\"``).",
+  "properties": {
+    "v": {
+      "title": "V",
+      "type": "integer"
+    },
+    "seq": {
+      "minimum": 1,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    },
+    "actor": {
+      "$ref": "#/$defs/EventEnvelopeActor"
+    },
+    "subject": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subject"
+    },
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    },
+    "idem": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Idem"
+    }
+  },
+  "required": [
+    "v",
+    "seq",
+    "id",
+    "ts",
+    "type",
+    "actor",
+    "data"
+  ],
+  "title": "Orange event envelope",
+  "type": "object"
+}

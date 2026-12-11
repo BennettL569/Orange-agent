@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/budget.raised.schema.json",
+  "$comment": "Generated from orange_core.budget.events.RaisedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event budget.raised",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "budget.raised"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``budget.raised``.",
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/BudgetScope"
+        },
+        "id": {
+          "default": "",
+          "title": "Id",
+          "type": "string"
+        },
+        "amount": {
+          "exclusiveMinimum": 0,
+          "title": "Amount",
+          "type": "number"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "enum": [
+                "CNY",
+                "USD"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``None`` = the configured ``[budget] currency`` (the brief's ``{scope, id, amount}`` shape).",
+          "title": "Currency"
+        }
+      },
+      "required": [
+        "scope",
+        "amount"
+      ],
+      "title": "RaisedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "BudgetScope": {
+      "enum": [
+        "project",
+        "job",
+        "point"
+      ],
+      "title": "BudgetScope",
+      "type": "string"
+    }
+  }
+}

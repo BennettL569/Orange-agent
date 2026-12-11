@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.set.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionSetData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.set",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.set"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.set``.",
+      "properties": {
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SHA-256 of the direction text (``None`` when blank).",
+          "title": "Text Sha256"
+        },
+        "chars": {
+          "title": "Chars",
+          "type": "integer"
+        },
+        "previous_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Sha256"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "const": "hand_edit",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only set when the text was edited by hand outside the API.",
+          "title": "Source"
+        }
+      },
+      "required": [
+        "chars"
+      ],
+      "title": "DirectionSetData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

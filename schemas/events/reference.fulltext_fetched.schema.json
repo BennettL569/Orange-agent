@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.fulltext_fetched.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceFulltextFetchedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.fulltext_fetched",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.fulltext_fetched"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.fulltext_fetched``.",
+      "properties": {
+        "citekey": {
+          "title": "Citekey",
+          "type": "string"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "``arxiv_source`` / ``arxiv_pdf`` / ``oa_pdf``.",
+          "title": "Origin"
+        },
+        "chars": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chars"
+        },
+        "pages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pages"
+        },
+        "hidden_removed": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Hidden Removed",
+          "type": "object"
+        }
+      },
+      "required": [
+        "citekey"
+      ],
+      "title": "ReferenceFulltextFetchedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

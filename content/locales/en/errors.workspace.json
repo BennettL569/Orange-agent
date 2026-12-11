@@ -14,6 +14,7 @@
   "errors.import.corrupt.reason.size_mismatch": "an entry whose size does not match",
   "errors.import.unsupported_format": "This archive was made by a newer Orange (archive format {format}). Update Orange to import it.",
   "errors.import.newer_version": "The workspace in this archive was written by a newer Orange (format {schema_version}; this version supports {supported}). Update Orange to import it.",
+  "errors.import.newer_events": "The event log in this archive was written by a newer Orange (event format {event_version}; this version supports {supported_event_version}). Update Orange to import it.",
   "errors.import.unsafe_member": "The archive was refused: the entry {member} is not allowed ({reason}).",
   "errors.import.unsafe_member.reason.nul": "a NUL character in the name",
   "errors.import.unsafe_member.reason.backslash": "a backslash in the name",

@@ -269,12 +269,27 @@ def test_subscribe_views_keeps_files_current(svc: PointService, workspace: Works
                 type="question.created",
                 actor=Actor.agent("x"),
                 subject="Q0001",
-                data={"blocking": True, "point_id": p.id},
+                data={
+                    "display_id": "Q0001",
+                    "blocking": True,
+                    "point_id": p.id,
+                    "text": "Input?",
+                    "why": "",
+                    "options": [],
+                    "category": "other",
+                    "asked_by": "x",
+                    "ask_policy": "balanced",
+                },
             )
         )
         assert "Needs your input" in path.read_text(encoding="utf-8")
         workspace.commit(
-            NewEvent(type="question.answered", actor=Actor.user(), subject="Q0001", data={"answer": "a"})
+            NewEvent(
+                type="question.answered",
+                actor=Actor.user(),
+                subject="Q0001",
+                data={"answer": "a", "answered_by": "user", "job_ids": [], "blocking": True},
+            )
         )
         assert "Needs your input" not in path.read_text(encoding="utf-8")
         svc.archive(p.id)

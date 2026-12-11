@@ -664,6 +664,18 @@ def _local_checks(state: AppState) -> list[dict[str, Any]]:
             checks.append(_check("schema", "ok", msg("cli.doctor.msg.schema_ok", version=version)))
     except OrangeError as exc:
         checks.append(_check("schema", "fail", localized_error(exc.code, exc.message, exc.details)))
+    from orange_core.events.envelope import ENVELOPE_VERSION
+    from orange_core.events.store import probe_event_log_version
+
+    event_version = probe_event_log_version(handle.root / ".orange" / "events")
+    if event_version > ENVELOPE_VERSION:
+        checks.append(
+            _check(
+                "events",
+                "warn",
+                msg("cli.doctor.msg.events_newer", version=event_version, supported=ENVELOPE_VERSION),
+            )
+        )
     warnings = detect_storage_warnings(handle.root)
     for code in warnings:
         checks.append(_check("storage", "warn", label(f"workspace.{code}", code)))

@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/question.reminded.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.QuestionRemindedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event question.reminded",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "question.reminded"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``question.reminded``.",
+      "properties": {
+        "reminded_at": {
+          "description": "Canonical timestamp of the reminder.",
+          "title": "Reminded At",
+          "type": "string"
+        },
+        "reminder_count": {
+          "title": "Reminder Count",
+          "type": "integer"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "job_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Job Ids",
+          "type": "array"
+        },
+        "blocking": {
+          "title": "Blocking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reminded_at",
+        "reminder_count",
+        "job_ids",
+        "blocking"
+      ],
+      "title": "QuestionRemindedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

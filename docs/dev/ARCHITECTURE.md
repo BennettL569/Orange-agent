@@ -206,6 +206,37 @@ Workspace infrastructure (details in `docs/dev/WORKSPACE.md`):
   free again (`append` writes a new event, `get_by_idem` returns the newest event with the key that is in
   effect), so an action repeated on something the rollback reopened takes effect; `budget.*` ledger events
   keep their keys (`events.rollback.IDEM_SURVIVES_ROLLBACK_PREFIXES`).
+* **Payload models (the source of truth).** Every event type's `data` is described by a Pydantic model
+  registered in `orange_core.events.payloads` (`register_payload` / `payload_model` /
+  `registered_payloads` / `check_payload`): foundation in `events/foundation_payloads.py`, each domain in
+  `<domain>/event_payloads.py` (the budget models live in `budget/events.py`), registered when
+  `load_all_slices()` imports the domain's `events.py`. The models use `extra="allow"` (a newer Orange
+  may add fields; reducers ignore unknown keys) and `use_attribute_docstrings=True`. `check_payload`
+  validates the **JSON form** of `data` (`pydantic_core.to_jsonable_python` then `model_validate`); a
+  mismatch raises `EventPayloadError` (a developer `ValueError`, not an `OrangeError`, no locale entry).
+  `scripts/export_schemas.py` exports these models as `schemas/events/<type>.schema.json` (each
+  `allOf` the envelope) and generates `web/sdk/src/events.generated.ts` from those schema files;
+  `--check` fails when model, schema or TS drift apart (`schemas/events/README.md`). Nobody hand-edits
+  the JSON or the TS.
+* **Strict test mode.** `ORANGE_STRICT_EVENT_PAYLOADS=1` (also `true`/`yes`) makes `EventStore.append`
+  run `check_payload` on every event before writing. The autouse `_orange_isolation` fixture sets it
+  (next to `ORANGE_STRICT_REDUCERS`), so the suite checks that the models accept what the code really
+  writes — except for tests that opt out explicitly with `monkeypatch.delenv` (store-mechanics and
+  reducer-robustness tests whose synthetic or deliberately malformed payloads are the point;
+  `grep ORANGE_STRICT_EVENT_PAYLOADS` lists them). It is off by default: production behaviour and
+  performance do not change.
+* **A newer event log opens read-only (plan §5.19).** The envelope `v` is the event log's format version
+  (`ENVELOPE_VERSION`) — its `schema_version` in the sense of §5.19. `EventStore` tracks the highest `v`
+  it indexed (`max_event_version`); `append` refuses to write when it exceeds `ENVELOPE_VERSION`
+  (`ReadOnlyWorkspace`, `details.event_version` / `supported_event_version`), and a line that fails to
+  parse but carries a newer integer `v` raises `ReadOnlyWorkspace` instead of `events.corrupted`.
+  `open_workspace` probes the tail (`probe_event_log_version`, last ~64 KiB only) before building the
+  workspace and opens read-only when it is newer; a newer event elsewhere in the log is caught after the
+  replay, and one appended later by another process switches the workspace on `refresh` / `transaction`.
+  `Workspace.read_only_reason` records `schema` (newer `orange.toml`) or `events` (newer log);
+  `orange doctor` reports `doctor.schema_newer` / `doctor.events_newer`. `orange import` refuses an
+  archive whose log is newer (`import.newer_events`), `orange migrate` refuses such a workspace, and
+  `write_kb_lock` never downgrades a newer lock. See `migrations/README.md`.
 * Slice owners: `workspace.*`, `config.*` → foundation; `point.*` → points; `question.*`,
   `assumption.*`, `approval.*` (audit only, no projected state) → questions; `budget.*` → budget; `direction.*`, `job.*`, `memory.*`,
   `report.*` → explore; `venue.*` → venues; `kb.*` → kb; `experiment.*`, `run.*` → experiments;
@@ -364,6 +395,15 @@ Auth: `Authorization: Bearer <token>` (CLI, token in `server.json`) or HttpOnly 
 cookie obtained by the web via `POST /api/auth/session {code}` with a one-time code printed by
 `orange web`. Mutating requests also require header `X-Orange-Client: cli|web`. Host and Origin
 checks per §5.17. Errors: `{"error": {"code": str, "message": str, "details": {}}}`.
+
+The SSE event payloads are typed for the web SDK: `schemas/events/*.schema.json` (exported from the
+core payload models, §4) generate `web/sdk/src/events.generated.ts` — `EventEnvelope`, one payload type
+per event, `EventDataByType`, `EventType`, `EVENT_TYPES` and `TypedOrangeEvent`. The SDK's
+`KNOWN_EVENT_TYPES` is the generated `EVENT_TYPES`, and `contract.ts` (`EventContract`) checks the
+generated envelope and `job.progress` payload against the hand-written `OrangeEvent` /
+`JobProgressEventData`, so a server shape change fails the web typecheck. SSE frames and on-disk lines
+are `model_dump(mode="json", exclude_none=True)`: `subject` / `idem` may be absent, and `null` values
+inside `data` survive (the payload schemas accept both).
 
 | Method & path | Purpose |
 |---|---|

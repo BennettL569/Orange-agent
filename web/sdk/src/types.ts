@@ -10,6 +10,7 @@
  * Enum values are stable English keys (plan §5.13); labels come from `content/locales`.
  */
 import type { components } from './generated';
+import { EVENT_TYPES } from './events.generated';
 
 // ---------------------------------------------------------------------------------------------
 // Shared primitives
@@ -2683,114 +2684,25 @@ export interface OrangeEvent<D = Record<string, unknown>> {
   /** `<aggregate>.<past_tense_verb>`, e.g. `point.created`, `job.progress`. */
   type: string;
   actor: EventActor;
-  /** Entity id: `P0007`, `Q0003`, `J0001`, … */
-  subject: string | null;
+  /** Entity id: `P0007`, `Q0003`, `J0001`, … (omitted on the wire when null). */
+  subject?: string | null;
   data: D;
   idem?: string | null;
 }
 
 /** `data` of `job.progress` (either `{progress, state?}` or a bare progress object). */
-export type JobProgressEventData = { progress: Partial<JobProgress>; state?: JobState } | Partial<JobProgress>;
+export type JobProgressEventData =
+  | { progress: Partial<JobProgress>; state?: JobState | null }
+  | Partial<JobProgress>;
 
 /**
  * Event types the SSE client subscribes to (named `event:` frames need explicit listeners; an
- * unnamed/default frame is also handled). Exactly the core registries — events/foundation.py,
- * points/events.py, questions/events.py, budget/events.py, explore/events.py, venues/events.py,
- * kb/events.py, experiments/events.py, papers/events.py, datasets/events.py — checked by app/src/__tests__/eventTypes.test.ts. Anything new is still caught by
- * the seq-gap detection in sse.ts, which triggers a full refetch.
+ * unnamed/default frame is also handled). Generated from the core payload models via
+ * `schemas/events/*.schema.json` (`events.generated.ts`), so it is exactly the core registries —
+ * events/foundation.py and each domain's events.py — checked by app/src/__tests__/eventTypes.test.ts.
+ * Anything new is still caught by the seq-gap detection in sse.ts, which triggers a full refetch.
  */
-export const KNOWN_EVENT_TYPES = [
-  // foundation
-  'workspace.initialized',
-  'config.changed',
-  'workspace.imported',
-  'workspace.migrated',
-  'workspace.rolled_back',
-  // points
-  'point.created',
-  'point.updated',
-  'point.transitioned',
-  'point.scored',
-  'point.venue_assessed',
-  'point.flagged',
-  'point.pinned',
-  'point.unpinned',
-  'point.archived',
-  'point.restored',
-  'point.purged',
-  'point.concluded',
-  'point.aged',
-  'point.score_reviewed',
-  'point.literature_checked',
-  // questions, assumptions and approval reviews
-  'question.created',
-  'question.reasked',
-  'question.answered',
-  'question.cancelled',
-  'question.released',
-  'question.reminded',
-  'assumption.recorded',
-  'approval.reviewed',
-  // budget
-  'budget.charged',
-  'budget.limit_set',
-  'budget.raised',
-  'budget.literature_used',
-  // explore: direction, jobs, findings memory, reports
-  'direction.set',
-  'direction.analyzed',
-  'direction.scanned',
-  'direction.subdirections_selected',
-  'direction.clarified',
-  'direction.question_reasked',
-  'job.created',
-  'job.state_changed',
-  'job.progress',
-  'job.control_requested',
-  'job.workflow_attached',
-  'job.receipt_recorded',
-  'memory.finding_added',
-  'report.generated',
-  // venues
-  'venue.imported',
-  'venue.targets_changed',
-  // knowledge base
-  'kb.pack_added',
-  'kb.files_added',
-  'kb.indexed',
-  // experiments and runs
-  'experiment.created',
-  'run.imported',
-  'run.marked',
-  // papers (docs/dev/WRITING.md)
-  'paper.created',
-  'paper.updated',
-  'paper.outline_proposed',
-  'paper.outline_confirmed',
-  'paper.section_written',
-  'paper.built',
-  'paper.linted',
-  'paper.cite_checked',
-  'paper.review_started',
-  'paper.reviewed',
-  'paper.ai_use_recorded',
-  'paper.status_changed',
-  'paper.references_proposed',
-  'paper.reference_accepted',
-  'paper.reference_dismissed',
-  'paper.review_accepted',
-  // reference library (docs/dev/REFERENCES.md)
-  'reference.added',
-  'reference.confirmed',
-  'reference.removed',
-  'reference.retractions_checked',
-  'reference.fulltext_fetched',
-  // datasets (docs/dev/COMPUTE.md §11)
-  'dataset.created',
-  'dataset.updated',
-  'dataset.rehashed',
-  'dataset.removed',
-] as const;
+export const KNOWN_EVENT_TYPES = EVENT_TYPES;
 
 /** `GET /jobs/orphaned` entry: a job whose workspace folder was unreachable at recovery. */
 export interface OrphanedJob {

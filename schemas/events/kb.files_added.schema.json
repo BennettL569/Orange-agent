@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/kb.files_added.schema.json",
+  "$comment": "Generated from orange_core.kb.event_payloads.KbFilesAddedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event kb.files_added",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "kb.files_added"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``kb.files_added``.",
+      "properties": {
+        "layer": {
+          "title": "Layer",
+          "type": "string"
+        },
+        "files": {
+          "description": "Relative paths added.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "layer",
+        "count"
+      ],
+      "title": "KbFilesAddedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

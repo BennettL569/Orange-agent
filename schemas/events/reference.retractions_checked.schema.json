@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/reference.retractions_checked.schema.json",
+  "$comment": "Generated from orange_core.references.event_payloads.ReferenceRetractionsCheckedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event reference.retractions_checked",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "reference.retractions_checked"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``reference.retractions_checked``.",
+      "properties": {
+        "checked": {
+          "default": 0,
+          "title": "Checked",
+          "type": "integer"
+        },
+        "newly_retracted": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Newly Retracted",
+          "type": "array"
+        },
+        "unretracted": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unretracted",
+          "type": "array"
+        },
+        "unknown": {
+          "default": 0,
+          "title": "Unknown",
+          "type": "integer"
+        },
+        "errors": {
+          "default": 0,
+          "title": "Errors",
+          "type": "integer"
+        }
+      },
+      "title": "ReferenceRetractionsCheckedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

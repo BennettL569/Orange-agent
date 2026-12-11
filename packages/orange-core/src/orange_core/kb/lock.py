@@ -110,12 +110,31 @@ def read_kb_lock(path: Path) -> KbLock | None:
 
 
 def write_kb_lock(path: Path, lock: KbLock) -> bool:
-    """Write the lock if its canonical text changed; returns whether the file was written."""
+    """Write the lock if its canonical text changed; returns whether the file was written.
+
+    Never overwrites (downgrades) an existing lock whose ``schema_version`` is newer than
+    :data:`LOCK_SCHEMA_VERSION`: the file is kept, a warning logged and ``False`` returned."""
     text = render_kb_lock(lock)
     try:
-        if path.read_text(encoding="utf-8") == text:
-            return False
+        existing = path.read_text(encoding="utf-8")
     except (FileNotFoundError, UnicodeDecodeError):
-        pass
+        existing = None
+    if existing is not None:
+        try:
+            raw = json.loads(existing)
+        except ValueError:
+            raw = None
+        if isinstance(raw, dict):
+            version = raw.get("schema_version")
+            if isinstance(version, int) and not isinstance(version, bool) and version > LOCK_SCHEMA_VERSION:
+                log.warning(
+                    "not overwriting %s: its schema_version %s is newer than this Orange supports (%s)",
+                    path,
+                    version,
+                    LOCK_SCHEMA_VERSION,
+                )
+                return False
+        if existing == text:
+            return False
     atomic_write_text(path, text)
     return True

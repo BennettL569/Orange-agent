@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/direction.scanned.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.DirectionScannedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event direction.scanned",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "direction.scanned"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``direction.scanned``.",
+      "properties": {
+        "text_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Sha256"
+        },
+        "subdirections": {
+          "items": {
+            "$ref": "#/$defs/SubDirectionData"
+          },
+          "title": "Subdirections",
+          "type": "array"
+        },
+        "question_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question Id"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "queries": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Queries",
+          "type": "array"
+        },
+        "works": {
+          "default": 0,
+          "description": "Number of works retrieved (a count).",
+          "title": "Works",
+          "type": "integer"
+        },
+        "dropped_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dropped Keys",
+          "type": "array"
+        }
+      },
+      "title": "DirectionScannedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "SubDirectionData": {
+      "additionalProperties": true,
+      "description": "One proposed sub-direction of a domain scan.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "heat": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Heat"
+        },
+        "competition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Competition"
+        },
+        "compute_need": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compute Need"
+        },
+        "venue_match": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Venue Match"
+        },
+        "key_works": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Key Works",
+          "type": "array"
+        },
+        "datasets": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Datasets",
+          "type": "array"
+        },
+        "open_problems": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Open Problems",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "SubDirectionData",
+      "type": "object"
+    }
+  }
+}

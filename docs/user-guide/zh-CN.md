@@ -1005,7 +1005,8 @@ orange config set --app locale.ui_locale zh-CN
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
-也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。下载镜像（`mirrors.*`）是全局设置，见
+也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。它的 JSON Schema 是 Orange 仓库里的
+`schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。下载镜像（`mirrors.*`）是全局设置，见
 [1.1 国内网络：使用镜像](#11-国内网络使用镜像)。更新设置（`updates.*`：发布通道、自动检查、提醒）也是全局设置，见
 16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
 上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的
@@ -1857,6 +1858,11 @@ orange migrate --all         # 这台电脑上登记的所有工作空间
 `orange migrate` 会先写一份备份（缓存 `backups/` 文件夹里的导出归档，不含登记的数据集，见 16.5），然后在副本上运行迁移，确认研究状态仍然可以读取，
 之后才替换改动的文件，`orange.toml` 最后替换。事件日志不会被改写，迁移只能在末尾追加。某一步失败时，工作空间保持原样，
 提示信息会给出备份的位置。`--all` 遇到找不到的文件夹（例如硬盘没有连接）会报告出来，然后继续处理其他工作空间。
+
+由**更新版本**的 Orange 写入的工作空间会以只读方式打开：不仅是 `orange.toml` 的 `schema_version` 更新时，事件日志由更新版本的
+Orange 写入（信封 `v` 更新）时也是如此。升级 Orange 之前你可以读取但不能修改它；`orange doctor` 会说明原因（事件日志对应
+`doctor.events_newer`，`orange.toml` 对应 `doctor.schema_newer`）。`orange import` 会拒绝事件日志更新的归档，`orange migrate`
+也会拒绝这样的工作空间——请改为升级 Orange。
 
 ### 16.5 更新 Orange
 

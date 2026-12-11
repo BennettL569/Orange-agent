@@ -45,6 +45,7 @@
   "errors.doctor.matlab_found": "MATLAB was found.",
   "errors.doctor.matlab_missing": "MATLAB was not found on the PATH (optional).",
   "errors.doctor.schema_newer": "This workspace was written by a newer Orange (format {schema_version}; this version supports {supported}). It is read-only until you upgrade Orange.",
+  "errors.doctor.events_newer": "This workspace's event log was written by a newer Orange (event format {event_version}; this version supports {supported_event_version}). The workspace is read-only until you upgrade Orange.",
   "errors.doctor.state_mirror_unreadable": "The state cache cannot be read ({error}).",
   "errors.doctor.state_mirror_ahead": "The state cache is ahead of the event log. Stop the server and run “orange doctor --rebuild”.",
   "errors.doctor.state_mirror_missing": "The state cache file is missing. It will be rebuilt.",

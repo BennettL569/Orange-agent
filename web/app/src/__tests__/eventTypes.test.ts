@@ -2,6 +2,10 @@
  * The SSE allow-list must equal the event types core registers: frames are named
  * (`event: <type>`) and EventSource silently drops names without a listener, while listening for
  * types that never occur hides a stale contract.
+ *
+ * `KNOWN_EVENT_TYPES` is now the generated `EVENT_TYPES` (sdk/src/events.generated.ts, exported from
+ * schemas/events/*.schema.json, which come from the core payload models). This test still scrapes the
+ * core constants directly, so it cross-checks the generated list against the source of truth.
  */
 import fs from 'node:fs';
 import path from 'node:path';

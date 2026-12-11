@@ -41,6 +41,13 @@ def emit(
     ws.commit(NewEvent(type=type_, actor=actor, subject=subject, data=data or {}))
 
 
+@pytest.fixture(autouse=True)
+def _no_strict_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These are reducer / projection tests driven by synthetic minimal payloads (including deliberately
+    # malformed ones); the payload contract is covered by tests/foundation/test_event_payloads.py.
+    monkeypatch.delenv("ORANGE_STRICT_EVENT_PAYLOADS", raising=False)
+
+
 def test_slice_is_registered_and_listed() -> None:
     assert "points" in registered_slices()
     assert "orange_core.points.events" in SLICE_MODULES

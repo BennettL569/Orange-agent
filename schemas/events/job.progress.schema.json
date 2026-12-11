@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/job.progress.schema.json",
+  "$comment": "Generated from orange_core.explore.event_payloads.JobProgressData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event job.progress",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.progress"
+    },
+    "data": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JobProgressEnvelope"
+        },
+        {
+          "$ref": "#/$defs/JobProgressSnapshot"
+        }
+      ],
+      "description": "``data`` of ``job.progress``: either ``{progress, state?}`` or a bare progress object (legacy).",
+      "title": "JobProgressData"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "AgentActivityData": {
+      "additionalProperties": true,
+      "description": "One entry of ``progress.agents``.",
+      "properties": {
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "activity": {
+          "default": "",
+          "title": "Activity",
+          "type": "string"
+        },
+        "activity_key": {
+          "default": "",
+          "title": "Activity Key",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "object"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "AgentActivityData",
+      "type": "object"
+    },
+    "DraftDuplicateData": {
+      "additionalProperties": true,
+      "description": "A duplicate found while importing points (draft job progress).",
+      "properties": {
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "duplicate_of": {
+          "default": "",
+          "title": "Duplicate Of",
+          "type": "string"
+        },
+        "similarity": {
+          "default": 0.0,
+          "title": "Similarity",
+          "type": "number"
+        }
+      },
+      "title": "DraftDuplicateData",
+      "type": "object"
+    },
+    "JobProgressEnvelope": {
+      "additionalProperties": true,
+      "description": "``data`` of ``job.progress``: the progress object plus the job's state at write time.",
+      "properties": {
+        "progress": {
+          "$ref": "#/$defs/JobProgressSnapshot"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "progress"
+      ],
+      "title": "JobProgressEnvelope",
+      "type": "object"
+    },
+    "JobProgressSnapshot": {
+      "additionalProperties": true,
+      "description": "The progress object of a job (the ``progress`` of ``job.progress``, or a bare legacy payload).",
+      "properties": {
+        "round": {
+          "default": 0,
+          "title": "Round",
+          "type": "integer"
+        },
+        "max_rounds": {
+          "default": 0,
+          "title": "Max Rounds",
+          "type": "integer"
+        },
+        "phase": {
+          "default": "",
+          "title": "Phase",
+          "type": "string"
+        },
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/AgentActivityData"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "points_added": {
+          "default": 0,
+          "title": "Points Added",
+          "type": "integer"
+        },
+        "points_dropped": {
+          "default": 0,
+          "title": "Points Dropped",
+          "type": "integer"
+        },
+        "rounds_completed": {
+          "default": 0,
+          "title": "Rounds Completed",
+          "type": "integer"
+        },
+        "idle_rounds": {
+          "default": 0,
+          "title": "Idle Rounds",
+          "type": "integer"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        },
+        "spent": {
+          "default": 0.0,
+          "title": "Spent",
+          "type": "number"
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "enum": [
+                "CNY",
+                "USD"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currency"
+        },
+        "open_questions": {
+          "default": 0,
+          "title": "Open Questions",
+          "type": "integer"
+        },
+        "created": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Draft job: point ids an import created.",
+          "title": "Created"
+        },
+        "duplicates": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DraftDuplicateData"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duplicates"
+        },
+        "outcomes": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcomes"
+        },
+        "truncated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Truncated"
+        },
+        "hidden_text_removed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hidden Text Removed"
+        },
+        "paper_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper Id"
+        },
+        "sections_total": {
+          "default": 0,
+          "title": "Sections Total",
+          "type": "integer"
+        },
+        "sections_done": {
+          "default": 0,
+          "title": "Sections Done",
+          "type": "integer"
+        },
+        "review_round": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Review Round"
+        },
+        "open_blockers": {
+          "default": 0,
+          "title": "Open Blockers",
+          "type": "integer"
+        }
+      },
+      "title": "JobProgressSnapshot",
+      "type": "object"
+    },
+    "JobState": {
+      "enum": [
+        "pending",
+        "running",
+        "waiting_input",
+        "paused",
+        "completed",
+        "failed",
+        "cancelled",
+        "orphaned"
+      ],
+      "title": "JobState",
+      "type": "string"
+    }
+  }
+}

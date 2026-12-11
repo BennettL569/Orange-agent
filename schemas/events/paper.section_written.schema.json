@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/paper.section_written.schema.json",
+  "$comment": "Generated from orange_core.papers.event_payloads.PaperSectionWrittenData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event paper.section_written",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "paper.section_written"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``paper.section_written``.",
+      "properties": {
+        "section": {
+          "title": "Section",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "needed_references": {
+          "items": {
+            "$ref": "#/$defs/ReferenceNeedData"
+          },
+          "title": "Needed References",
+          "type": "array"
+        }
+      },
+      "required": [
+        "section",
+        "sha256"
+      ],
+      "title": "PaperSectionWrittenData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ],
+  "$defs": {
+    "ReferenceNeedData": {
+      "additionalProperties": true,
+      "description": "A work a section asked for (keyword description).",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "title": "ReferenceNeedData",
+      "type": "object"
+    }
+  }
+}

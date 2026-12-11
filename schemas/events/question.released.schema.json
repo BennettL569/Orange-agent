@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orange.local/schemas/events/question.released.schema.json",
+  "$comment": "Generated from orange_core.questions.event_payloads.QuestionReleasedData by scripts/export_schemas.py (envelope v1). Do not edit by hand.",
+  "title": "Orange event question.released",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "question.released"
+    },
+    "data": {
+      "additionalProperties": true,
+      "description": "``data`` of ``question.released`` (a cancelled job stops waiting; the question stays open).",
+      "properties": {
+        "job_id": {
+          "description": "The released job.",
+          "title": "Job Id",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "released_by": {
+          "title": "Released By",
+          "type": "string"
+        },
+        "point_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Point Id"
+        },
+        "job_ids": {
+          "description": "The remaining waiting jobs.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Job Ids",
+          "type": "array"
+        },
+        "blocking": {
+          "title": "Blocking",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "job_id",
+        "released_by",
+        "job_ids",
+        "blocking"
+      ],
+      "title": "QuestionReleasedData",
+      "type": "object"
+    }
+  },
+  "required": [
+    "type",
+    "data"
+  ]
+}

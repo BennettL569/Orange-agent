@@ -518,6 +518,33 @@ def test_doctor_falls_back_to_general_server_checks(orange_home: Path, ws: Path)
     assert ids["workspace_server"] == "fail" and ids["keyring"] == "ok" and data["ok"] is False
 
 
+def test_doctor_warns_about_a_newer_event_log(server: FakeServer, ws: Path) -> None:
+    from orange_core.clock import utcnow
+    from orange_core.events.envelope import ENVELOPE_VERSION
+
+    events = ws / ".orange" / "events"
+    events.mkdir(parents=True, exist_ok=True)
+    path = events / "2026-12.jsonl"
+    newer = json.dumps(
+        {
+            "v": ENVELOPE_VERSION + 1,
+            "seq": 99,
+            "id": "evt_newer",
+            "ts": utcnow().isoformat(),
+            "type": "point.pinned",
+            "actor": {"kind": "system", "id": "test"},
+            "data": {},
+        }
+    )
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(newer + "\n")
+    server.json("GET", "/doctor", {"checks": []})
+    data = json.loads(run_cli(["--json", "doctor"]).stdout)
+    check = next(c for c in data["checks"] if c["id"] == "events")
+    assert check["status"] == "warn"
+    assert str(ENVELOPE_VERSION + 1) in check["message"]
+
+
 def test_doctor_rebuild_requires_stopped_server(
     orange_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -697,7 +724,9 @@ def test_doctor_shows_the_mirrors_in_effect(server: FakeServer, orange_home: Pat
 
     cn = PRESETS["cn"]
     _install_record(orange_home, mirror="cn", pypi_mirror=cn.pypi_index, python_mirror=cn.python_downloads)
-    (orange_home / "config.toml").write_text('[mirrors]\nhf_endpoint = "https://hf.example"\n', encoding="utf-8")
+    (orange_home / "config.toml").write_text(
+        '[mirrors]\nhf_endpoint = "https://hf.example"\n', encoding="utf-8"
+    )
     result = run_cli(["doctor", "--lang", lang])
     assert result.exit_code == 0, result.output
     out = result.output
@@ -736,7 +765,9 @@ def test_init_mentions_the_ccf_download_but_never_downloads_by_itself(
     tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("orange_cli.state.ensure_server", lambda *a, **k: pytest.fail("init must not contact a server"))
+    monkeypatch.setattr(
+        "orange_cli.state.ensure_server", lambda *a, **k: pytest.fail("init must not contact a server")
+    )
     for lang in LOCALES:
         result = run_cli(["init", f"ws-{lang}", "--no-git", "--lang", lang])
         assert result.exit_code == 0, result.output
@@ -764,7 +795,9 @@ def test_init_download_ccf_opt_in(
         hosts = "www.ccf.org.cn, api.openalex.org, ccfddl.com"
         assert " ".join(t("cli.venue.download.hosts", lang, hosts=hosts).split()) in out
         ccf = t("venues.system.ccf", lang)
-        assert " ".join(t("cli.venue.download.done", lang, count=640, system=ccf, edition="7th").split()) in out
+        assert (
+            " ".join(t("cli.venue.download.done", lang, count=640, system=ccf, edition="7th").split()) in out
+        )
         assert t("cli.init.ccf_hint", lang) not in out
 
         fake.error("POST", "/venues/downloads/ccf", "venues.download_failed", 502, "network down")
@@ -776,4 +809,6 @@ def test_init_download_ccf_opt_in(
         result = run_cli(["init", "ws3", "--no-git", "--download-ccf", "--lang", lang])
         assert result.exit_code == 0
         error = t("errors.venues.download_failed", lang)
-        assert " ".join(t("cli.init.ccf_failed", lang, error=error).split()) in " ".join(result.output.split())
+        assert " ".join(t("cli.init.ccf_failed", lang, error=error).split()) in " ".join(
+            result.output.split()
+        )
