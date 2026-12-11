@@ -1112,6 +1112,13 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **A visual polish pass over the web app**, in English and Chinese, light and dark: the venue-fit,
+  ledger-number and other wide tables fit their cards (the last column is no longer cut off) or scroll
+  inside them; Settings has a sticky section index on wide screens that follows where you are; the
+  research-points board shows where it scrolls (edge fades, a position bar); badges and banners are
+  calmer in dark mode and muted text has more contrast; short Chinese table headers stay on one line.
+  Nothing a button does changed.
+
 - **The retrieval language is derived from the workspace language** (§5.13 "检索语言";
   `docs/dev/LITERATURE.md`, `docs/dev/EXPLORE-PIPELINE.md`): no new setting —
   `orange_core.literature.language.retrieval_languages` derives it from the workspace language and the
