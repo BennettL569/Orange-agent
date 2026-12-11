@@ -58,6 +58,10 @@ async def runs_of(ws: str, jid: str) -> list[tuple[str, str]]:
     return sorted((w.workflow_id.rsplit(":", 1)[1], str(w.status)) for w in found)
 
 
+async def _runs_are(ws: str, jid: str, expected: list[tuple[str, str]]) -> bool:
+    return await runs_of(ws, jid) == expected
+
+
 async def wait_until(predicate: Any, limit_s: float = 15.0, what: str = "condition") -> None:
     deadline = time.monotonic() + limit_s
     while time.monotonic() < deadline:
@@ -168,7 +172,10 @@ async def test_pause_honoured_at_a_wait_survives_a_restart(server_factory: Any) 
         assert final["reason"] == "user"
         steps = [s["function_name"] for s in await DBOS.list_workflow_steps_async(f"{ws}:{jid}:1")]
         assert steps == ["gate", "ask", "answer:Q0001:1:check:0", "explore:paused", "explore:report:paused"]
-        assert await runs_of(ws, jid) == [("1", "SUCCESS")]
+        # the job's own "completed" event lands before DBOS records the workflow's SUCCESS
+        await wait_until(
+            lambda: _runs_are(ws, jid, [("1", "SUCCESS")]), what="the recorded run to finish in DBOS"
+        )
 
 
 # --- 2. orphaned jobs through the normal job routes ------------------------------------------------
@@ -210,7 +217,10 @@ async def test_orphaned_waiting_job_is_shown_and_resumed_through_the_job_routes(
         await answer(server, ws, q["id"])
         done = await server.wait_state(ws, jid, "completed")
         assert done["workflow_id"] == f"{ws}:{jid}:1"  # the recorded run continued
-        assert await runs_of(ws, jid) == [("1", "SUCCESS")]
+        # the job's own "completed" event lands before DBOS records the workflow's SUCCESS
+        await wait_until(
+            lambda: _runs_are(ws, jid, [("1", "SUCCESS")]), what="the recorded run to finish in DBOS"
+        )
 
 
 async def test_orphaned_running_job_can_be_cancelled_through_the_job_routes(server_factory: Any) -> None:
