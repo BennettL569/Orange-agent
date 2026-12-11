@@ -1263,6 +1263,11 @@ All notable changes to Orange are listed here. The format follows
 
 ### Fixed
 
+- **Exporting a workspace with its history no longer fails when git cleans up meanwhile**: git's
+  background maintenance creates and removes lock and temporary files inside `.git` while
+  `orange export --include-git` walks it; lock files in `.git` are now left out, and a file that is gone
+  by the time it would be written is skipped instead of failing the export.
+
 - **Dialogs render through a portal**: `Dialog` mounts on `document.body` (`createPortal`), so an
   ancestor's overflow, `contain: paint` or stacking context can no longer clip the overlay or put it
   behind other content; the focus trap, Escape and focus return are unchanged.

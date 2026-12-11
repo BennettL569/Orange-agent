@@ -267,7 +267,9 @@ def is_excluded(
         return True
     name = parts[-1]
     if not is_dir and (
-        name in _SKIP_NAMES or name == ".lock" or (parts[0] == ".orange" and name.endswith(".lock"))
+        name in _SKIP_NAMES
+        or name == ".lock"
+        or ((parts[0] == ".orange" or ".git" in parts) and name.endswith(".lock"))
     ):
         return True
     if not is_dir and _is_export_archive(name):
@@ -349,9 +351,15 @@ def export_workspace(
                         continue
                     if not full.is_file():
                         continue
-                    zf.write(full, f"{top}/{rel.as_posix()}")
+                    try:
+                        size = full.stat().st_size
+                        zf.write(full, f"{top}/{rel.as_posix()}")
+                    except FileNotFoundError:
+                        # removed while the export ran (a temporary file of git's background
+                        # maintenance or of another tool): it is not part of the workspace
+                        continue
                     result.files += 1
-                    result.bytes += full.stat().st_size
+                    result.bytes += size
             info = {
                 "format": EXPORT_FORMAT,
                 "exported_at": utcnow().replace(microsecond=0).isoformat(),

@@ -173,6 +173,30 @@ def test_git_history_is_kept_with_a_safe_configuration(tmp_path, orange_home):
     assert dropped.git_history == "dropped" and not (dropped.path / ".git").exists()
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_export_skips_git_lock_files_and_files_removed_while_it_runs(tmp_path, orange_home, monkeypatch):
+    """git's background maintenance creates and removes lock and temporary files in ``.git`` while an
+    export with history walks it: a lock file is left out, a file gone before it is written is skipped."""
+    ws = init_workspace(tmp_path / "src" / "project", name="Busy repository", git=True)
+    ws.close()
+    git_dir = ws.root / ".git"
+    (git_dir / "objects" / "maintenance.lock").write_text("")
+    (git_dir / "objects" / "tmp_gone").write_bytes(b"x")
+    real_write = zipfile.ZipFile.write
+
+    def write(self, filename, arcname=None, *args, **kwargs):
+        if Path(filename).name == "tmp_gone":
+            raise FileNotFoundError(2, "No such file or directory", str(filename))
+        return real_write(self, filename, arcname, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write)
+    archive = tmp_path / "busy.orange.zip"
+    export_workspace(ws.root, archive, include_git=True, manifest={"workspace_id": ws.id, "name": ws.name})
+    names = zipfile.ZipFile(archive).namelist()
+    assert not any(n.endswith("maintenance.lock") or n.endswith("tmp_gone") for n in names)
+    assert any("/.git/HEAD" in n for n in names)
+
+
 def test_nested_repositories_and_git_files_are_not_restored(tmp_path, orange_home):
     nested = _zip(tmp_path / "n.orange.zip", {**_ok_entries(), "proj/data/lib/.git/config": b"[core]\n"})
     with pytest.raises(ArchiveUnsafeMember) as info:
@@ -196,6 +220,12 @@ def _seed_repository(tmp_path: Path) -> Path:
             "user.name=x",
             "-c",
             "user.email=x@y",
+            # no background maintenance: it creates and removes objects/maintenance.lock while the
+            # test reads the repository (seen on macOS CI)
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
             "commit",
             "-q",
             "--allow-empty",
