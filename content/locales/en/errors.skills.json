@@ -6,5 +6,7 @@
   "errors.skills.not_builtin_copy": "This skill was not copied from a built-in skill, so there is nothing to compare.",
   "errors.skills.unsafe_source": "Skill folders must not contain symbolic links.",
   "errors.skills.no_workspace": "Open a workspace to use project skills.",
-  "errors.skills.too_large": "The skill folder is too large."
+  "errors.skills.too_large": "The skill folder is too large.",
+  "errors.skills.builtin_removed": "The built-in skill this copy came from no longer ships, so there is nothing to keep up with.",
+  "errors.skills.changed": "The skill's files changed since you looked at them. Review them again before confirming."
 }

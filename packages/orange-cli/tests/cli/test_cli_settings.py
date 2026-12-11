@@ -867,6 +867,7 @@ def test_skill_add_and_list(server: FakeServer, tmp_path: Path, lang: str) -> No
     server.json(
         "GET", "/skills", {"items": [{"name": "lit-review", "layer": "builtin", "description": "Reviews"}]}
     )
+    server.json("GET", "/skills/overrides", {"items": []})
     result = run_cli(["skill", "list", "--lang", lang])
     assert "Reviews" in result.output and t("cli.layer.builtin", lang) in result.output
 
@@ -1019,6 +1020,7 @@ def test_settings_tables_print_server_text_verbatim(server: FakeServer) -> None:
     """Regression: skill descriptions, model names, provider labels … were parsed as Rich markup
     (`[bold]` vanished, `[/INST]` crashed, `[link=…]` forged a hyperlink)."""
     server.json("GET", "/skills", {"items": [{"name": "[s]kill", "layer": "project", "description": TRAP}]})
+    server.json("GET", "/skills/overrides", {"items": []})
     server.json("GET", "/kb", {"items": [{"id": "kb[1]", "name": TRAP, "layer": "user"}]})
     server.json("GET", "/models", {"items": [{"id": "x:[y]", "name": TRAP, "family": "[f]"}]})
     server.json("GET", "/providers", {"items": [{"id": "p", "label": TRAP, "kind": "[k]"}]})

@@ -2223,6 +2223,130 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills/overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Overrides
+         * @description The builtin copies whose builtin changed or was removed (hashes only, no diff text).
+         */
+        get: operations["list_overrides_api_skills_overrides_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Override Skill
+         * @description Copy builtin ``name`` into a writable layer, where it shadows the builtin.
+         */
+        post: operations["override_skill_api_skills__name__override_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Skill Diff
+         * @description The copy→builtin diff and the builtin-as-copied→builtin diff (untrusted text).
+         */
+        get: operations["skill_diff_api_skills__name__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Skill
+         * @description Keep my copy: re-point its source at the builtin shipped now (the copy's files stay).
+         */
+        post: operations["keep_skill_api_skills__name__keep_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/scripts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Scripts
+         * @description The skill's script files, its strict tree hash and whether consent already covers them.
+         */
+        get: operations["list_scripts_api_skills__name__scripts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{name}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Skill Scripts
+         * @description Record script consent (bound to ``expected_sha256`` when given); nothing is executed.
+         */
+        post: operations["confirm_skill_scripts_api_skills__name__confirm_post"];
+        /**
+         * Revoke Skill Scripts
+         * @description Withdraw the script confirmation; ``{revoked: bool}``.
+         */
+        delete: operations["revoke_skill_scripts_api_skills__name__confirm_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/doctor": {
         parameters: {
             query?: never;
@@ -2622,6 +2746,57 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Conversations
+         * @description The workspace's conversations, newest first.
+         */
+        get: operations["list_conversations_api_workspaces__ws__conversations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/conversations/{cid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Conversation
+         * @description One conversation as the web client holds it (messages, pending questions, approvals).
+         */
+        get: operations["get_conversation_api_workspaces__ws__conversations__cid__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Conversation
+         * @description Delete the conversation and its attached files; refused while it is still answering.
+         *
+         *     The thread is reserved under the manager lock for the whole delete (so a new run of it is refused
+         *     with ``chat.conversation_deleting`` meanwhile) and released in a ``finally``.
+         */
+        delete: operations["delete_conversation_api_workspaces__ws__conversations__cid__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename Conversation
+         * @description Set the conversation's title.
+         */
+        patch: operations["rename_conversation_api_workspaces__ws__conversations__cid__patch"];
         trace?: never;
     };
 }
@@ -3030,6 +3205,18 @@ export interface components {
             /** Revision */
             revision?: number | null;
         };
+        /** ConfirmScriptsRequest */
+        ConfirmScriptsRequest: {
+            /** Scope */
+            scope?: ("user" | "project") | null;
+            /** Workspace */
+            workspace?: string | null;
+            /**
+             * Expected Sha256
+             * @description The strict tree hash the user reviewed (GET …/scripts)
+             */
+            expected_sha256?: string | null;
+        };
         /** CreatePaperRequest */
         CreatePaperRequest: {
             /** Title */
@@ -3294,6 +3481,13 @@ export interface components {
              */
             accept_license?: boolean;
         };
+        /** KeepSkillRequest */
+        KeepSkillRequest: {
+            /** Scope */
+            scope?: ("user" | "project") | null;
+            /** Workspace */
+            workspace?: string | null;
+        };
         /** MarkPaperRequest */
         MarkPaperRequest: {
             /** Action */
@@ -3365,6 +3559,26 @@ export interface components {
              * @description SHA-256 of the text the edit was based on
              */
             sha256: string;
+        };
+        /** OverrideSkillRequest */
+        OverrideSkillRequest: {
+            /**
+             * Scope
+             * @default project
+             * @enum {string}
+             */
+            scope?: "user" | "project";
+            /**
+             * Workspace
+             * @description Workspace id (required for scope=project)
+             */
+            workspace?: string | null;
+            /**
+             * Overwrite
+             * @description Replace an existing copy (follow a builtin update)
+             * @default false
+             */
+            overwrite?: boolean;
         };
         /** PackRequest */
         PackRequest: {
@@ -3604,6 +3818,14 @@ export interface components {
              * @default false
              */
             overwrite?: boolean;
+        };
+        /** RenameConversationRequest */
+        RenameConversationRequest: {
+            /**
+             * Title
+             * @description New title (1..200 characters after stripping whitespace)
+             */
+            title: string;
         };
         /** ReproRequest */
         ReproRequest: {
@@ -8943,6 +9165,259 @@ export interface operations {
             };
         };
     };
+    list_overrides_api_skills_overrides_get: {
+        parameters: {
+            query?: {
+                /** @description Also check this workspace's project layer */
+                workspace?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    override_skill_api_skills__name__override_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OverrideSkillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    skill_diff_api_skills__name__diff_get: {
+        parameters: {
+            query?: {
+                scope?: ("user" | "project") | null;
+                workspace?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    keep_skill_api_skills__name__keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeepSkillRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_scripts_api_skills__name__scripts_get: {
+        parameters: {
+            query?: {
+                scope?: ("user" | "project") | null;
+                workspace?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_skill_scripts_api_skills__name__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmScriptsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_skill_scripts_api_skills__name__confirm_delete: {
+        parameters: {
+            query?: {
+                scope?: ("user" | "project") | null;
+                workspace?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     doctor_api_doctor_get: {
         parameters: {
             query?: {
@@ -9650,6 +10125,148 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conversations_api_workspaces__ws__conversations_get: {
+        parameters: {
+            query?: {
+                /** @description Most conversations to list */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_conversation_api_workspaces__ws__conversations__cid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_conversation_api_workspaces__ws__conversations__cid__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_conversation_api_workspaces__ws__conversations__cid__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

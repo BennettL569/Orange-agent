@@ -25,9 +25,10 @@ refreshes it first) but nothing writes into it through `/kb`: only `orange ref f
 
 The session layer (`orange_core.kb.session`) is never committed, never in `kb.lock.json` and records no
 `kb.*` events. It takes Markdown, text and PDF files (at most 10 MB each, 20 files, 50 MB per
-conversation). It is dropped when the web starts a new conversation (`DELETE …/attachments`) or after a
-day without use (`sweep_sessions`, run by the watcher). No route deletes a conversation today, so there
-is no other trigger.
+conversation). It is removed when the conversation is deleted (`DELETE …/conversations/{cid}` drops the
+session via `drop_session`) or after a day without use (`sweep_sessions`, run by the watcher). Starting a
+new conversation keeps the attachments — the old conversation can be reopened — except for a draft that
+never got a message, whose files the web drops (`DELETE …/attachments`).
 
 ## 2. Wiring (`orange_server/knowledge.py`)
 
@@ -200,3 +201,42 @@ language it names. The skills used and the briefing's sources and hash are put o
 (`{"briefing": {"sources", "sha256"}, "skills": [{"name", "layer", "content_sha256", "mode"}]}`, only
 when something was added), so the event log shows which briefing and skill versions shaped each card
 and section.
+
+## 6. Managing skills: overrides, update diffs and script consent
+
+`orange_core.skills.manage` is the write side of the skill layers (plan §5.8, §5.17 item 9), exposed
+over REST (`orange_server/routes/skills.py`), the CLI (`orange skill …`) and the web Settings → Skills
+section. Builtins (L0) are integrity-checked and never written; a user edits a builtin by copying it
+into a writable layer (L2 user / L3 project), where the copy shadows it.
+
+* **Override.** `override_builtin(name, scope, workspace, overwrite=…)` copies the builtin and records
+  its source in the sidecar (`.orange-skill.json`): the Orange version, the builtin's tree hash and a
+  snapshot of its files (`files` / `base_files`), so a later update can be diffed against the version
+  that was copied. `POST /skills/{name}/override` (201; 409 `skills.exists` without `overwrite`).
+* **Update diff.** `builtin_update_diff` returns two unified diffs: `diff` (the copy, including local
+  edits, → the builtin shipped now) and `upstream_diff` (the builtin as copied → the builtin now).
+  `builtin_override_status(workspace)` lists every builtin copy with hashes only — `builtin_changed`,
+  `builtin_removed`, `locally_modified`, `active` — enough to flag the copies that need review after an
+  upgrade without producing diff text. Unreadable / invalid sidecars are skipped with a log line.
+* **Keep my copy.** `keep_override` re-points the copy's sidecar `source` at the builtin shipped now
+  (version, tree hash, snapshot) without touching the copy's files; afterwards `builtin_changed=False`
+  and `upstream_diff` is empty, and `locally_modified` says whether the copy differs from the current
+  builtin. A removed builtin raises `SkillBuiltinRemoved` (409 `skills.builtin_removed`); a read-only
+  workspace raises `ReadOnlyWorkspace`. `POST /skills/{name}/keep`.
+* **Script consent.** Orange never runs skill scripts automatically. `skill_scripts` lists the script
+  files (`scan_skill_files` collects `script_files`, sorted and capped at 200), the folder's strict tree
+  hash and whether consent already covers it. `confirm_scripts(name, scope, workspace,
+  expected_sha256=…)` records consent in the user's own store (`~/.orange/skill-consents.json`, never
+  the skill folder); with `expected_sha256` a folder that changed since the user looked is refused with
+  `SkillChanged` (409 `skills.changed`). `revoke_scripts` withdraws it. `GET …/scripts`,
+  `POST …/confirm`, `DELETE …/confirm`.
+* **After an upgrade.** `orange migrate` (run by `orange self update` with the new version) lists the
+  overridden builtins whose builtin changed or was removed (user layer plus every registered
+  workspace), prints the review commands and adds `skill_overrides` to `--json` (skipped on
+  `--dry-run`); the check never fails the command. `orange doctor` reports the same as a
+  `skill_overrides` check (`warn` with the names, machine-level for the user layer and per workspace for
+  the project layer). `orange skill check` is the override-status table; `orange skill list` marks the
+  copies whose builtin changed.
+
+Diff text is untrusted: the CLI prints it with `+` / `-` lines coloured (markup disabled, the signs
+kept) and the web renders it as monospace text, never as HTML.

@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from orange_core.errors import OrangeError
+from orange_core.errors import ConflictError, OrangeError
 from orange_core.privacy.crash import record_crash
 from orange_core.secrets import redact
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -31,6 +31,8 @@ __all__ = [
     "AuthRequired",
     "BearerRequired",
     "ClientHeaderMissing",
+    "ConversationActive",
+    "ConversationDeleting",
     "FeatureUnavailable",
     "HostNotAllowed",
     "InternalErrorMiddleware",
@@ -99,6 +101,18 @@ class FeatureUnavailable(OrangeError):
 class ServerAlreadyRunning(OrangeError):
     code = "server.already_running"
     http_status = 409
+
+
+class ConversationActive(ConflictError):
+    """A chat run of this conversation is still in progress; it cannot be deleted yet."""
+
+    code = "chat.conversation_active"
+
+
+class ConversationDeleting(ConflictError):
+    """This conversation is being deleted; a new chat run of it cannot start."""
+
+    code = "chat.conversation_deleting"
 
 
 def _clean(value: Any, depth: int = 0) -> Any:

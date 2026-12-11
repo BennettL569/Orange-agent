@@ -51,6 +51,7 @@ import {
 import * as fx from './fixtures';
 import { PAPER_ACTIONS, createMockPapers, fakeSha, outlineView, roundSummaries, scaffoldOutline, type MockPaper } from './paperFixtures';
 import { MOCK_FULLTEXTS, createMockReferences, entry as referenceEntry, referenceCounts } from './referenceFixtures';
+import { createChatSkillsMock } from './chatSkillsMock';
 import { createResultsMock } from './resultsMock';
 
 export class MockEventSource implements EventSourceLike {
@@ -376,6 +377,13 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     runs: () => state.runs,
     paperIds: () => state.papers.map((p) => p.detail.id),
     wsId: fx.WS_ID,
+  });
+
+  /** Chat conversations (the scripted chat's history) and skills (overrides, diffs, script consent). */
+  const chatSkills = createChatSkillsMock({
+    wsId: fx.WS_ID,
+    jobs: () => state.jobs,
+    dropAttachments: (threadId) => state.attachments.delete(threadId),
   });
 
   const nextId = (prefix: string, existing: { id: string }[]) => {
@@ -1079,6 +1087,7 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     const runId = body.runId ?? 'run';
     const msgs = body.messages ?? [];
     const last = msgs[msgs.length - 1];
+    chatSkills.beginRun(threadId);
     const events: Record<string, unknown>[] = [{ type: 'RUN_STARTED', threadId, runId }];
     let interrupt: Record<string, unknown> | null = null;
     const text = (id: string, content: string) => {
@@ -1108,6 +1117,24 @@ export function createMockBackend(options: MockBackendOptions = {}) {
         toolCallId: tc,
         responseSchema: { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] },
       };
+    } else if (/\bexplore\b/i.test(lastText)) {
+      // start_exploration: the result names a running job, so the chat shows a job card
+      const m1 = `m-${runId}-1`;
+      text(m1, 'Starting an exploration round for this direction.');
+      const tc = `call-explore-${runId}`;
+      const jobId = chatSkills.runningExploreId();
+      const params = { hours: 8, budget: 50, max_rounds: 10, depth: 'standard' };
+      events.push({ type: 'TOOL_CALL_START', toolCallId: tc, toolCallName: 'start_exploration', parentMessageId: m1 });
+      events.push({ type: 'TOOL_CALL_ARGS', toolCallId: tc, delta: JSON.stringify(params) });
+      events.push({ type: 'TOOL_CALL_END', toolCallId: tc });
+      events.push({
+        type: 'TOOL_CALL_RESULT',
+        messageId: `m-${runId}-r`,
+        toolCallId: tc,
+        content: JSON.stringify({ started: true, job_id: jobId, params, effective: params }),
+        role: 'tool',
+      });
+      text(`m-${runId}-2`, 'The exploration is running. Follow its rounds and agents in the exploration panel.');
     } else {
       const m1 = `m-${runId}-1`;
       text(m1, 'Let me look at the current research points first.');
@@ -1134,16 +1161,14 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       events.push({ type: 'TOOL_CALL_END', toolCallId: ask });
       pending.push(ask);
     }
-    events.push({
-      type: 'RUN_FINISHED',
-      threadId,
-      runId,
-      outcome: interrupt
-        ? { type: 'interrupt', interrupts: [interrupt] }
-        : pending.length
-          ? { type: 'success', pendingToolCallIds: pending }
-          : { type: 'success' },
-    });
+    const outcome = interrupt
+      ? { type: 'interrupt', interrupts: [interrupt] }
+      : pending.length
+        ? { type: 'success', pendingToolCallIds: pending }
+        : { type: 'success' };
+    events.push({ type: 'RUN_FINISHED', threadId, runId, outcome });
+    chatSkills.recordRun(threadId, msgs as never, events, outcome as never);
+    chatSkills.endRun(threadId);
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -1518,12 +1543,20 @@ export function createMockBackend(options: MockBackendOptions = {}) {
       return json({ items, attributions: [] });
     }
 
+    {
+      const res = chatSkills.handleApp(method, path, query, body);
+      if (res) return res;
+    }
     if (!path.startsWith(ws)) {
       if (path.startsWith('/workspaces/')) return error(404, 'workspace.not_found', 'No Orange workspace was found there.');
       return error(404, 'not_found', `No mock route for ${method} ${path}`);
     }
     const sub = path.slice(ws.length);
 
+    {
+      const res = chatSkills.handle(method, sub, query, body);
+      if (res) return res;
+    }
     if (sub === '' && method === 'GET') return json(summary());
     if (sub === '/cache' && method === 'GET') {
       const w = state.workspaces[0]!;
@@ -2280,6 +2313,8 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     state,
     /** State of the "Data & figures" mock (datasets, manifest, figures, tables). */
     results: results.state,
+    /** State of the chat-conversation and skills mock. */
+    chatSkills: chatSkills.state,
     requests,
     fetch,
     eventSource,

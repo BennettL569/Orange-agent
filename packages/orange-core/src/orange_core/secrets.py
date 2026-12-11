@@ -46,7 +46,9 @@ __all__ = [
     "default_backend",
     "env_var_name",
     "install_log_redaction",
+    "is_sensitive_key",
     "redact",
+    "redact_json_value",
     "register_secret_value",
 ]
 
@@ -190,6 +192,42 @@ def redact(text: str) -> str:
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
+
+
+#: The key names the ``key = value`` pattern masks (plus the authorization headers), as a whole-key
+#: test: a JSON object field with one of these names holds a secret whatever its value's type.
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:x[-_])?api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token"
+    r"|client[-_]?secret|secret[-_]?key|secret|password|passwd|passphrase|token"
+    r"|(?:proxy[-_])?authorization",
+    re.IGNORECASE,
+)
+
+
+def is_sensitive_key(name: str) -> bool:
+    """Whether ``name`` is a secret-bearing key (``api_key``, ``password``, ``token``, ``authorization``…,
+    case-insensitive with ``-``/``_`` variants) — the same names :func:`redact` masks in ``key=value``."""
+    return _SENSITIVE_KEY_RE.fullmatch(name.strip()) is not None
+
+
+def redact_json_value(value: Any) -> Any:
+    """Structurally redact a parsed JSON value, keeping its shape (and so re-serializing to valid JSON).
+
+    A dict field whose key :func:`is_sensitive_key` has its whole value replaced by the mask (whatever
+    its type — string, number, bool, list or dict); other fields recurse, and every string value (and
+    key) passes through :func:`redact`. Non-string scalars are left as they are.
+    """
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            name = str(key)
+            out[redact(name)] = _MASK if is_sensitive_key(name) else redact_json_value(item)
+        return out
+    if isinstance(value, list):
+        return [redact_json_value(item) for item in value]
+    return value
 
 
 class RedactingFilter(logging.Filter):

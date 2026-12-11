@@ -44,5 +44,7 @@
   "server.doctor.msg.orphaned_jobs_ok": "没有孤儿作业。",
   "server.doctor.msg.storage_ok": "工作空间位于本地磁盘。",
   "server.doctor.components": "可选组件",
-  "server.doctor.msg.components_ok": "已安装或正在安装的组件：{names}。"
+  "server.doctor.msg.components_ok": "已安装或正在安装的组件：{names}。",
+  "server.doctor.skill_overrides": "复制的内置 Skill",
+  "server.doctor.msg.skill_overrides_ok": "你复制的内置 Skill 与当前 Orange 版本一致。"
 }

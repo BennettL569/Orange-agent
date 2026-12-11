@@ -146,6 +146,91 @@ def _show_report(state: AppState, report: dict[str, Any]) -> None:
         state.text(msg("cli.migrate.backup", path=report["backup"]), style="dim")
 
 
+def _collect_skill_overrides(roots: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Overridden builtins whose builtin changed or was removed (plan §5.8), after an upgrade.
+
+    Checks the user layer once plus each workspace's project layer. Errors reading a workspace's
+    skills are reported (returned), never raised: the check must not fail the migration.
+    """
+    from orange_core.skills import SkillScope, builtin_override_status
+
+    skills: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    def row(s: Any, workspace: Path | None) -> dict[str, Any]:
+        return {
+            "name": s.name,
+            "scope": s.scope.value,
+            "builtin_name": s.builtin_name,
+            "builtin_changed": s.builtin_changed,
+            "builtin_removed": s.builtin_removed,
+            "locally_modified": s.locally_modified,
+            "recorded_orange_version": s.recorded_orange_version,
+            "workspace": str(workspace) if workspace is not None else None,
+        }
+
+    try:
+        for s in builtin_override_status(None):
+            if s.builtin_changed or s.builtin_removed:
+                skills.append(row(s, None))
+    except Exception as exc:  # a broken user library must not fail the migration
+        errors.append({"workspace": None, "error": type(exc).__name__})
+    for root in roots:
+        try:
+            for s in builtin_override_status(root):
+                if s.scope is SkillScope.PROJECT and (s.builtin_changed or s.builtin_removed):
+                    skills.append(row(s, root))
+        except Exception as exc:
+            errors.append({"workspace": str(root), "error": type(exc).__name__})
+    return skills, errors
+
+
+def _show_skill_overrides(
+    state: AppState, skills: list[dict[str, Any]], errors: list[dict[str, Any]]
+) -> None:
+    for err in errors:
+        state.text(
+            msg("cli.migrate.skill_check_error", path=err["workspace"] or "~/.orange", error=err["error"]),
+            style="yellow",
+        )
+    # "Needs review" = the builtin changed and still ships; a removed builtin cannot be followed, so it
+    # is listed separately with a note and no override / keep suggestion.
+    changed = [s for s in skills if s["builtin_changed"] and not s["builtin_removed"]]
+    removed = [s for s in skills if s["builtin_removed"]]
+    if changed:
+        state.text(msg("cli.migrate.skill_overrides", count=len(changed)), style="yellow")
+        state.text(msg("cli.migrate.skill_review_hint"), style="dim")
+        for s in changed:
+            status = msg("cli.migrate.skill_changed")
+            if s["locally_modified"]:
+                status += "; " + msg("cli.migrate.skill_locally_modified")
+            scope_flag = " --scope user" if s["scope"] == "user" else ""
+            layer = label(f"cli.layer.{s['scope']}", s["scope"])
+            state.text(msg("cli.migrate.skill_override_item", name=s["name"], scope=layer, status=status))
+            state.text(
+                "  " + msg("cli.migrate.skill_cmd_diff", name=s["name"], scope=scope_flag), style="dim"
+            )
+            state.text(
+                "  " + msg("cli.migrate.skill_cmd_override", name=s["name"], scope=scope_flag), style="dim"
+            )
+            state.text(
+                "  " + msg("cli.migrate.skill_cmd_keep", name=s["name"], scope=scope_flag), style="dim"
+            )
+    if removed:
+        state.text(msg("cli.migrate.skill_removed_heading", count=len(removed)), style="dim")
+        for s in removed:
+            layer = label(f"cli.layer.{s['scope']}", s["scope"])
+            state.text(
+                msg(
+                    "cli.migrate.skill_override_item",
+                    name=s["name"],
+                    scope=layer,
+                    status=msg("cli.migrate.skill_removed"),
+                )
+            )
+            state.text("  " + msg("cli.skill.removed_note"), style="dim")
+
+
 @cli_command
 def migrate_cmd(
     ctx: typer.Context,
@@ -156,16 +241,28 @@ def migrate_cmd(
     if not all_workspaces:
         handle = state.require_workspace()
         report = _migrate_one(handle.root, dry_run=dry_run)
-        state.result(report, lambda: _show_report(state, report))
+        skills, errors = ([], []) if dry_run else _collect_skill_overrides([handle.root])
+        payload = (
+            dict(report)
+            if dry_run
+            else {**report, "skill_overrides": skills, "skill_override_errors": errors}
+        )
+
+        def show_one() -> None:
+            _show_report(state, report)
+            _show_skill_overrides(state, skills, errors)
+
+        state.result(payload, show_one)
         if report["status"] == "newer":
             raise typer.Exit(1)
         return
 
     from orange_core.workspace import list_registered_workspaces
 
+    entries = list_registered_workspaces()
     items: list[dict[str, Any]] = []
     failed = False
-    for entry in list_registered_workspaces():
+    for entry in entries:
         item: dict[str, Any] = {"workspace_id": entry.id, "name": entry.name, "path": entry.path}
         if not entry.exists:  # e.g. on a drive that is not connected: reported, not a failure
             item["status"] = "missing"
@@ -178,6 +275,9 @@ def migrate_cmd(
                 item["status"] = "error"
                 item["error"] = {"code": exc.code, "message": exc.message, "details": exc.details}
         items.append(item)
+
+    roots = [Path(e.path) for e in entries if e.exists]
+    skills, errors = ([], []) if dry_run else _collect_skill_overrides(roots)
 
     def show() -> None:
         if not items:
@@ -195,8 +295,13 @@ def migrate_cmd(
             name = item.get("name") or Path(item["path"]).name
             style = {"error": "bold red", "newer": "yellow", "missing": "dim"}.get(status)
             state.text(msg("cli.migrate.all_item", name=name, path=item["path"], status=text), style=style)
+        _show_skill_overrides(state, skills, errors)
 
-    state.result({"workspaces": items}, show)
+    all_payload: dict[str, Any] = {"workspaces": items}
+    if not dry_run:
+        all_payload["skill_overrides"] = skills
+        all_payload["skill_override_errors"] = errors
+    state.result(all_payload, show)
     if failed:
         raise typer.Exit(1)
 

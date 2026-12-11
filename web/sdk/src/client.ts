@@ -46,6 +46,18 @@ import type {
   BudgetSummary,
   ChatAttachment,
   ChatAttachmentsResponse,
+  ConversationSummary,
+  ConversationView,
+  RenameConversationRequest,
+  SkillInfo,
+  SkillsResponse,
+  SkillScope,
+  BuiltinOverrideStatus,
+  BuiltinUpdateDiff,
+  SkillScripts,
+  OverrideSkillRequest,
+  KeepSkillRequest,
+  ConfirmScriptsRequest,
   CacheInfo,
   CacheLocationKind,
   CacheMoveResult,
@@ -739,6 +751,44 @@ export function createClient(options: ClientOptions = {}) {
     /** End the conversation's knowledge: every attached file and its index are deleted. */
     dropChatAttachments: (id: WorkspaceId, thread: string) =>
       request<void>('DELETE', `${ws(id)}/chat/${seg(thread)}/attachments`),
+
+    // -- chat conversations (the server-held history; reopen after a reload) -------------------
+    /** The workspace's conversations, newest first. */
+    listConversations: async (id: WorkspaceId, limit = 50) =>
+      unwrapList(await request<ListResponse<ConversationSummary>>('GET', `${ws(id)}/conversations`, { query: { limit } })),
+    /** One conversation as the client holds it: messages, pending questions and approval interrupts. */
+    getConversation: (id: WorkspaceId, cid: string) =>
+      request<ConversationView>('GET', `${ws(id)}/conversations/${seg(cid)}`),
+    renameConversation: (id: WorkspaceId, cid: string, body: RenameConversationRequest) =>
+      request<ConversationSummary>('PATCH', `${ws(id)}/conversations/${seg(cid)}`, { body }),
+    /** Delete the conversation and its attached files; refused (409) while it is still answering. */
+    deleteConversation: (id: WorkspaceId, cid: string) =>
+      request<void>('DELETE', `${ws(id)}/conversations/${seg(cid)}`),
+
+    // -- skills (layers, builtin overrides, update diffs, script consent) ----------------------
+    /** Effective skills (nearest layer wins); with `workspace` the project layer is included. */
+    listSkills: (workspace?: WorkspaceId) => request<SkillsResponse>('GET', '/skills', { query: { workspace } }),
+    /** The builtin copies whose builtin changed or was removed (hashes only). */
+    listSkillOverrides: async (workspace?: WorkspaceId) =>
+      unwrapList(await request<ListResponse<BuiltinOverrideStatus>>('GET', '/skills/overrides', { query: { workspace } })),
+    /** Copy builtin `name` into a writable layer, where it shadows the builtin. */
+    overrideSkill: (name: string, body: OverrideSkillRequest) =>
+      request<SkillInfo>('POST', `/skills/${seg(name)}/override`, { body }),
+    /** The copy→builtin diff and the builtin-as-copied→builtin diff (untrusted text). */
+    skillDiff: (name: string, scope?: SkillScope, workspace?: WorkspaceId) =>
+      request<BuiltinUpdateDiff>('GET', `/skills/${seg(name)}/diff`, { query: { scope, workspace } }),
+    /** Keep my copy: re-point its source at the builtin shipped now (the copy's files stay). */
+    keepSkill: (name: string, body: KeepSkillRequest) =>
+      request<BuiltinUpdateDiff>('POST', `/skills/${seg(name)}/keep`, { body }),
+    /** The skill's script files, strict tree hash and consent status. */
+    skillScripts: (name: string, scope?: SkillScope, workspace?: WorkspaceId) =>
+      request<SkillScripts>('GET', `/skills/${seg(name)}/scripts`, { query: { scope, workspace } }),
+    /** Record script consent (bound to `expected_sha256`); nothing is executed. */
+    confirmSkillScripts: (name: string, body: ConfirmScriptsRequest) =>
+      request<SkillInfo>('POST', `/skills/${seg(name)}/confirm`, { body }),
+    /** Withdraw the script confirmation (`{revoked}`). */
+    revokeSkillScripts: (name: string, scope?: SkillScope, workspace?: WorkspaceId) =>
+      request<{ revoked: boolean }>('DELETE', `/skills/${seg(name)}/confirm`, { query: { scope, workspace } }),
 
     // -- URLs for non-JSON transports (SSE: see sse.ts) ----------------------------------------
     /** AG-UI endpoint for `@ag-ui/client` `HttpAgent`. */

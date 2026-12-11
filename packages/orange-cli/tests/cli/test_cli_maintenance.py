@@ -226,6 +226,78 @@ def test_migrate_all(v1_ws: Path, tmp_path: Path) -> None:
     assert read_toml(v1_ws / "orange.toml")["schema_version"] == 2
 
 
+def test_migrate_reports_changed_builtin_overrides(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an upgrade, migrate lists the copied builtins whose builtin changed (plan §5.8)."""
+    from orange_core import resources
+    from orange_core.skills import override_builtin
+
+    content = tmp_path / "content"
+    (content / "skills").mkdir(parents=True)
+    (content / "locales").symlink_to(resources.locales_root(), target_is_directory=True)
+    builtin = content / "skills" / "review"
+    builtin.mkdir()
+    skill_md = builtin / "SKILL.md"
+    skill_md.write_text("---\nname: review\ndescription: builtin review\n---\nBody.\n", encoding="utf-8")
+    monkeypatch.setenv(resources.ENV_CONTENT_ROOT, str(content))
+    resources.clear_cache()
+    try:
+        override_builtin("review", "user")
+        skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nUpstream change.\n", encoding="utf-8")
+        ws = make_workspace(tmp_path / "ws")
+        monkeypatch.chdir(ws)
+
+        result = run_cli(["migrate"])
+        assert result.exit_code == 0, result.output
+        assert t("cli.migrate.skill_overrides", "en", count=1) in result.output
+        assert "orange skill diff review --scope user" in result.output
+        assert "orange skill keep review --scope user" in result.output
+
+        data = json.loads(run_cli(["--json", "migrate"]).stdout)
+        assert any(s["name"] == "review" and s["builtin_changed"] for s in data["skill_overrides"])
+
+        dry = json.loads(run_cli(["--json", "migrate", "--dry-run"]).stdout)
+        assert "skill_overrides" not in dry  # the key is omitted entirely on a dry run
+    finally:
+        resources.clear_cache()
+
+
+def test_migrate_lists_removed_builtin_separately(
+    tmp_path: Path, orange_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed builtin is an informational note, not a "needs review" warning, and gets no override."""
+    import shutil
+
+    from orange_core import resources
+    from orange_core.skills import override_builtin
+
+    content = tmp_path / "content"
+    (content / "skills").mkdir(parents=True)
+    (content / "locales").symlink_to(resources.locales_root(), target_is_directory=True)
+    builtin = content / "skills" / "gone"
+    builtin.mkdir()
+    (builtin / "SKILL.md").write_text("---\nname: gone\ndescription: builtin gone\n---\nBody.\n", encoding="utf-8")
+    monkeypatch.setenv(resources.ENV_CONTENT_ROOT, str(content))
+    resources.clear_cache()
+    try:
+        override_builtin("gone", "user")
+        shutil.rmtree(builtin)  # the builtin no longer ships
+        ws = make_workspace(tmp_path / "ws")
+        monkeypatch.chdir(ws)
+
+        result = run_cli(["migrate"])
+        assert result.exit_code == 0, result.output
+        assert t("cli.migrate.skill_removed_heading", "en", count=1) in result.output
+        assert t("cli.skill.removed_note", "en") in result.output
+        assert "orange skill override gone --overwrite" not in result.output
+        assert t("cli.layer.user", "en") in result.output  # localized layer label
+        # a removed copy alone is not "needs review"
+        assert t("cli.migrate.skill_overrides", "en", count=1) not in result.output
+    finally:
+        resources.clear_cache()
+
+
 # ============================================================================================
 # cache / history / rollback (through the server)
 # ============================================================================================

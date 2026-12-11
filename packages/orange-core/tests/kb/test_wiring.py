@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -475,6 +476,33 @@ def test_session_attachments_are_limited(workspace: Workspace) -> None:
     assert len(list_attachments(workspace, "s1")) == MAX_SESSION_FILES
     with pytest.raises(NotFoundError):
         remove_attachment(workspace, "s1", "missing.md")
+
+
+def test_drop_session_refuses_a_symlinked_kb_parent(workspace: Workspace, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (outside / "s1").mkdir(parents=True)
+    target = outside / "s1" / "file.md"
+    target.write_text("outside content", encoding="utf-8")
+    sessions = workspace.paths.sessions
+    sessions.mkdir(parents=True, exist_ok=True)
+    kb_dir = sessions / "kb"
+    if kb_dir.is_dir() and not kb_dir.is_symlink():
+        shutil.rmtree(kb_dir)
+    kb_dir.symlink_to(outside, target_is_directory=True)
+    assert drop_session(workspace, "s1") is False  # refuses, deletes nothing
+    assert target.exists()
+
+
+def test_drop_session_refuses_a_symlinked_session_root(workspace: Workspace, tmp_path: Path) -> None:
+    outside = tmp_path / "outside-root"
+    outside.mkdir()
+    target = outside / "file.md"
+    target.write_text("outside content", encoding="utf-8")
+    kb_dir = workspace.paths.sessions / "kb"
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    (kb_dir / "s2").symlink_to(outside, target_is_directory=True)
+    assert drop_session(workspace, "s2") is False
+    assert target.exists()
 
 
 def test_idle_sessions_are_swept(workspace: Workspace) -> None:

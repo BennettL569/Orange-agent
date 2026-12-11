@@ -1,3 +1,4 @@
+import { Link, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, type Job } from '@orange/sdk';
 import { useAppConfig } from '../api/hooks';
 import { useT } from '../i18n/useT';
@@ -5,14 +6,30 @@ import { Badge, TONE_CLASSES } from './ui';
 
 const STATUS_TONE = { passed: 'success', failed: 'danger', not_applicable: 'neutral', error: 'warning' } as const;
 
-/** Who started the job (delegation ledger, plan D1′): you, the chat agent, automatic verification, an answer, the API. */
+/** Who started the job (delegation ledger, plan D1′): you, the chat agent, automatic verification, an answer, the API.
+ * A job the chat agent started links back to its conversation. */
 export function StartedBy({ job }: { job: Job }) {
   const { t, label } = useT();
+  const { ws } = useParams();
   const via = job.delegation?.via;
   if (!via) return null;
+  const text = label(`jobs.via.${via}`, { question: job.delegation?.question_id ?? '' });
+  const conversationId = job.delegation?.conversation_id;
+  if (via === 'chat' && conversationId && ws) {
+    return (
+      <Link
+        to={`/w/${encodeURIComponent(ws)}/chat/${encodeURIComponent(conversationId)}`}
+        className="muted text-xs font-normal"
+        data-testid="job-started-by"
+        title={t('web.explore.started_by')}
+      >
+        {text}
+      </Link>
+    );
+  }
   return (
     <span className="muted text-xs font-normal" data-testid="job-started-by" title={t('web.explore.started_by')}>
-      {label(`jobs.via.${via}`, { question: job.delegation?.question_id ?? '' })}
+      {text}
     </span>
   );
 }

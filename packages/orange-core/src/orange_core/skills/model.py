@@ -38,6 +38,7 @@ __all__ = [
     "SIDECAR_FILE",
     "SKILL_FILE",
     "SKILL_LAYERS_NEAREST_FIRST",
+    "BuiltinOverrideStatus",
     "BuiltinUpdateDiff",
     "ParsedSkill",
     "ShadowedSkill",
@@ -46,6 +47,7 @@ __all__ = [
     "SkillLayer",
     "SkillOrigin",
     "SkillScope",
+    "SkillScripts",
     "SkillSidecar",
     "SkillSource",
     "SkipReason",
@@ -272,3 +274,45 @@ class BuiltinUpdateDiff(BaseModel):
     """Unified diff: the copy in ``scope`` → the current builtin (empty if identical)."""
     upstream_diff: str | None = None
     """Unified diff: the builtin as copied → the current builtin (``None`` without a snapshot)."""
+
+
+class BuiltinOverrideStatus(BaseModel):
+    """One copy of a builtin skill in a writable layer, and whether the builtin moved on (plan §5.8).
+
+    Hashes only (no diff text): enough to list the copies that need review after an Orange upgrade.
+    """
+
+    name: str
+    scope: SkillScope
+    path: Path
+    builtin_name: str
+    recorded_orange_version: str | None = None
+    """Orange version the copy was made from (``None`` for a hand-written sidecar without one)."""
+    current_orange_version: str
+    builtin_changed: bool
+    """The builtin shipped now differs from the version that was copied."""
+    builtin_removed: bool = False
+    """The builtin no longer ships (there is nothing to follow)."""
+    locally_modified: bool
+    """The copy differs from the builtin it records (local edits)."""
+    active: bool = True
+    """This copy is the effective skill of its name (a nearer layer does not shadow it)."""
+
+
+class SkillScripts(BaseModel):
+    """The script files of a skill, for informed consent (plan §5.17 item 9).
+
+    Orange never runs skill scripts automatically; a confirmation covers exactly these files, bound
+    to :attr:`files_sha256` (the folder's strict tree hash).
+    """
+
+    name: str
+    layer: SkillLayer
+    path: Path
+    script_files: list[str] = Field(default_factory=list)
+    """Skill-relative paths of the script files, sorted and capped (``integrity.MAX_SCRIPT_FILES``)."""
+    has_symlinks: bool = False
+    files_sha256: str
+    """The folder's :func:`~orange_core.skills.integrity.strict_tree_hash` (hidden files included)."""
+    scripts_confirmed: bool = False
+    """The user's consent matches the current files."""

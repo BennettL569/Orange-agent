@@ -14,7 +14,7 @@
   "web.chat.ask_title": "agent 想问你",
   "web.chat.attach": "附加文件",
   "web.chat.attach_busy": "正在附加…",
-  "web.chat.attach_hint": "Markdown、纯文本或 PDF，每个不超过 10 MB。只有本次对话的智能体会检索它们；开始新对话时会被删除。",
+  "web.chat.attach_hint": "Markdown、纯文本或 PDF，每个不超过 10 MB。只有本次对话的智能体会检索它们；删除对话时或一天未使用后会被删除。",
   "web.chat.attach_remove": "移除 {name}",
   "web.chat.attach_too_large": "{name} 超过 {max} MB，未附加。",
   "web.chat.attach_type": "{name} 未附加：只能附加 Markdown、纯文本和 PDF 文件。",

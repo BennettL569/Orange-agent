@@ -1496,6 +1496,76 @@ class OrangeClient:
     ) -> dict[str, Any]:
         return self._post("/skills", _drop_none({"path": str(path), "scope": scope, "workspace": workspace}))
 
+    def list_skill_overrides(self, workspace: str | None = None) -> list[dict[str, Any]]:
+        """``GET /skills/overrides``: the builtin copies whose builtin changed or was removed."""
+        return unwrap_items(self._get("/skills/overrides", workspace=workspace))
+
+    def override_skill(
+        self, name: str, scope: str = "project", *, workspace: str | None = None, overwrite: bool = False
+    ) -> dict[str, Any]:
+        """``POST /skills/{name}/override``: copy a builtin into a writable layer."""
+        body = _drop_none({"scope": scope, "workspace": workspace, "overwrite": overwrite})
+        return self._post(f"/skills/{_seg(name)}/override", body)
+
+    def skill_diff(
+        self, name: str, scope: str | None = None, *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        """``GET /skills/{name}/diff``: copy→builtin and builtin-as-copied→builtin diffs."""
+        return self._get(f"/skills/{_seg(name)}/diff", scope=scope, workspace=workspace)
+
+    def keep_skill(
+        self, name: str, scope: str | None = None, *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /skills/{name}/keep``: keep my copy (re-point its source at the builtin now)."""
+        return self._post(f"/skills/{_seg(name)}/keep", _drop_none({"scope": scope, "workspace": workspace}))
+
+    def skill_scripts(
+        self, name: str, scope: str | None = None, *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        """``GET /skills/{name}/scripts``: the script files, strict hash and consent status."""
+        return self._get(f"/skills/{_seg(name)}/scripts", scope=scope, workspace=workspace)
+
+    def confirm_skill_scripts(
+        self,
+        name: str,
+        scope: str | None = None,
+        *,
+        workspace: str | None = None,
+        expected_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /skills/{name}/confirm``: record script consent (bound to ``expected_sha256``)."""
+        body = _drop_none({"scope": scope, "workspace": workspace, "expected_sha256": expected_sha256})
+        return self._post(f"/skills/{_seg(name)}/confirm", body)
+
+    def revoke_skill_scripts(
+        self, name: str, scope: str | None = None, *, workspace: str | None = None
+    ) -> dict[str, Any]:
+        """``DELETE /skills/{name}/confirm``: withdraw the script consent (``{revoked}``)."""
+        return self.request(
+            "DELETE", f"/skills/{_seg(name)}/confirm", params={"scope": scope, "workspace": workspace}
+        )
+
+    # --- chat conversations (the shared sessions; orange chat …) -------------------------------
+    def list_conversations(self, ws: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        """``GET /workspaces/{ws}/conversations``: the conversations, newest first."""
+        return unwrap_items(self._get(f"/workspaces/{_seg(ws)}/conversations", limit=limit))
+
+    def get_conversation(self, ws: str, conversation_id: str) -> dict[str, Any]:
+        """``GET /workspaces/{ws}/conversations/{cid}``: messages, pending questions and approvals."""
+        return self._get(f"/workspaces/{_seg(ws)}/conversations/{_seg(conversation_id)}")
+
+    def rename_conversation(self, ws: str, conversation_id: str, title: str) -> dict[str, Any]:
+        """``PATCH /workspaces/{ws}/conversations/{cid}``: set the title."""
+        return self.request(
+            "PATCH",
+            f"/workspaces/{_seg(ws)}/conversations/{_seg(conversation_id)}",
+            json_body={"title": title},
+        )
+
+    def delete_conversation(self, ws: str, conversation_id: str) -> None:
+        """``DELETE /workspaces/{ws}/conversations/{cid}``: delete it and its attached files."""
+        self.request("DELETE", f"/workspaces/{_seg(ws)}/conversations/{_seg(conversation_id)}")
+
     # --- events (SSE) --------------------------------------------------------------------------
     @contextmanager
     def _stream(

@@ -12,7 +12,8 @@ from rich.table import Table
 from rich.text import Text
 
 from orange_cli import render
-from orange_cli.commands.common import is_interactive, normalize_id, read_secret
+from orange_cli.commands.common import confirm, is_interactive, normalize_id, read_secret
+from orange_cli.sdk import OrangeApiError
 from orange_cli.state import (
     AppState,
     CliError,
@@ -969,13 +970,44 @@ def skill_add(
     state.result(result, show)
 
 
+def _skill_workspace(state: AppState) -> str | None:
+    """The current workspace's server id when there is one (for the project layer), else ``None``."""
+    return state.open_on_server() if state.workspace(required=False) is not None else None
+
+
+def _builtin_flag(item: dict[str, Any]) -> str:
+    if item.get("builtin_removed"):
+        return msg("cli.skill.builtin_removed")
+    if item.get("builtin_changed"):
+        return msg("cli.skill.builtin_changed")
+    return ""
+
+
 @skill_app.command("list", cls=LocalizedCommand)
 @cli_command
 def skill_list(ctx: typer.Context) -> None:
     state = get_state(ctx)
     client = state.client()
-    workspace = state.open_on_server() if state.workspace(required=False) is not None else None
+    workspace = _skill_workspace(state)
     items = [i for i in client.list_skills(workspace) if isinstance(i, dict)]
+    changed = {
+        o.get("name"): o
+        for o in client.list_skill_overrides(workspace)
+        if isinstance(o, dict) and (o.get("builtin_changed") or o.get("builtin_removed"))
+    }
+    # the JSON carries the same builtin flags the table shows
+    enriched = [
+        {
+            **item,
+            "builtin_changed": bool(
+                changed.get(item.get("name") or item.get("id"), {}).get("builtin_changed")
+            ),
+            "builtin_removed": bool(
+                changed.get(item.get("name") or item.get("id"), {}).get("builtin_removed")
+            ),
+        }
+        for item in items
+    ]
 
     def show() -> None:
         if not items:
@@ -986,19 +1018,224 @@ def skill_list(ctx: typer.Context) -> None:
             (msg("cli.col.layer"), {}),
             (msg("cli.skill.col.description"), {"overflow": "fold", "ratio": 3}),
             (msg("cli.skill.col.scripts"), {"justify": "center"}),
+            (msg("cli.skill.col.builtin"), {}),
         )
         for item in items:
+            name = item.get("name") or item.get("id")
+            flag = _builtin_flag(changed.get(name, {}))
             table.add_row(
-                render.cell(item.get("name") or item.get("id")),
+                render.cell(name),
                 render.cell(_layer_label(item.get("layer"))),
                 render.cell(item.get("description")),
                 Text("!", style="yellow")
                 if item.get("requires_confirmation") or item.get("has_scripts")
                 else Text(""),
+                Text(flag, style="yellow") if flag else Text(""),
+            )
+        state.print(table)
+
+    state.result({"items": enriched}, show)
+
+
+@skill_app.command("override", cls=LocalizedCommand)
+@cli_command
+def skill_override(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument()],
+    scope: Annotated[Scope, typer.Option("--scope")] = Scope.project,
+    overwrite: Annotated[bool, typer.Option("--overwrite")] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _scope_workspace(state, scope)
+    if overwrite:
+        # Replacing a copy loses its files: ask first. Only `skills.not_found` means "no copy yet";
+        # `skills.not_builtin_copy` is an independently written skill that will be replaced (ask too);
+        # any other error propagates. A builtin copy always asks (the hash ignores hidden files, so
+        # "unmodified" is not a safe signal).
+        try:
+            diff = client.skill_diff(name, scope.value, workspace=workspace)
+        except OrangeApiError as exc:
+            if exc.code == "skills.not_found":
+                diff = None  # no copy yet
+            elif exc.code == "skills.not_builtin_copy":
+                confirm(
+                    state,
+                    msg("cli.skill.override_not_builtin_confirm", name=name),
+                    yes=yes,
+                    aborted_key="cli.skill.override_aborted",
+                )
+                diff = None
+            else:
+                raise
+        if isinstance(diff, dict):
+            confirm(
+                state,
+                msg("cli.skill.override_confirm", name=name),
+                yes=yes,
+                aborted_key="cli.skill.override_aborted",
+            )
+    result = client.override_skill(name, scope.value, workspace=workspace, overwrite=overwrite)
+
+    def show() -> None:
+        state.text(msg("cli.skill.overridden", name=name, scope=_layer_label(scope.value)), style="green")
+        if isinstance(result, dict) and result.get("requires_confirmation"):
+            state.text(msg("cli.skill.scripts_note"), style="yellow")
+
+    state.result(result, show)
+
+
+def _print_diff(state: AppState, text: str) -> None:
+    """Print unified diff text with ``+`` / ``-`` lines coloured (markup disabled; the signs stay).
+
+    File headers (``--- `` / ``+++ ``) and hunk markers (``@@``) are not coloured as removed / added.
+    """
+    for line in text.splitlines():
+        if line.startswith(("--- ", "+++ ", "@@")):
+            state.text(line)
+        elif line.startswith("+"):
+            state.text(line, style="green")
+        elif line.startswith("-"):
+            state.text(line, style="red")
+        else:
+            state.text(line)
+
+
+@skill_app.command("diff", cls=LocalizedCommand)
+@cli_command
+def skill_diff_cmd(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument()],
+    scope: Annotated[Scope | None, typer.Option("--scope")] = None,
+    upstream: Annotated[bool, typer.Option("--upstream")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _skill_workspace(state)
+    diff = client.skill_diff(name, scope.value if scope else None, workspace=workspace)
+
+    def show() -> None:
+        flags = ", ".join(
+            label
+            for key, label in (
+                ("builtin_changed", msg("cli.skill.builtin_changed")),
+                ("builtin_removed", msg("cli.skill.builtin_removed")),
+                ("locally_modified", msg("cli.skill.locally_modified")),
+            )
+            if diff.get(key)
+        ) or msg("cli.skill.diff_unchanged")
+        state.text(
+            msg(
+                "cli.skill.diff_header",
+                name=name,
+                recorded=diff.get("recorded_orange_version") or "?",
+                current=diff.get("current_orange_version") or "?",
+                flags=flags,
+            )
+        )
+        text = diff.get("upstream_diff" if upstream else "diff") or ""
+        if not text:
+            state.text(msg("cli.skill.diff_empty"), style="dim")
+            return
+        _print_diff(state, text)
+
+    state.result(diff, show)
+
+
+@skill_app.command("keep", cls=LocalizedCommand)
+@cli_command
+def skill_keep(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument()],
+    scope: Annotated[Scope | None, typer.Option("--scope")] = None,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _skill_workspace(state)
+    diff = client.keep_skill(name, scope.value if scope else None, workspace=workspace)
+    state.result(diff, lambda: state.text(msg("cli.skill.kept", name=name), style="green"))
+
+
+@skill_app.command("check", cls=LocalizedCommand)
+@cli_command
+def skill_check(ctx: typer.Context) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _skill_workspace(state)
+    items = [i for i in client.list_skill_overrides(workspace) if isinstance(i, dict)]
+
+    def show() -> None:
+        if not items:
+            state.text(msg("cli.skill.check_none"), style="green")
+            return
+        table = _table(
+            (msg("cli.col.name"), {}),
+            (msg("cli.col.layer"), {}),
+            (msg("cli.skill.col.copied_from"), {}),
+            (msg("cli.skill.col.builtin"), {}),
+            (msg("cli.skill.col.modified"), {"justify": "center"}),
+            (msg("cli.skill.col.next"), {"overflow": "fold", "ratio": 2}),
+        )
+        for item in items:
+            flag = _builtin_flag(item)
+            if item.get("builtin_removed"):
+                nxt = msg("cli.skill.next_removed")
+            elif item.get("builtin_changed"):
+                nxt = msg("cli.skill.next_changed")
+            else:
+                nxt = msg("cli.skill.next_current")
+            table.add_row(
+                render.cell(item.get("name")),
+                render.cell(_layer_label(item.get("scope"))),
+                render.cell(item.get("recorded_orange_version") or "?"),
+                Text(flag, style="yellow") if flag else Text(""),
+                _yes_no(item.get("locally_modified")),
+                render.cell(nxt),
             )
         state.print(table)
 
     state.result({"items": items}, show)
+
+
+@skill_app.command("confirm", cls=LocalizedCommand)
+@cli_command
+def skill_confirm(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument()],
+    scope: Annotated[Scope | None, typer.Option("--scope")] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
+    revoke: Annotated[bool, typer.Option("--revoke")] = False,
+) -> None:
+    state = get_state(ctx)
+    client = state.client()
+    workspace = _skill_workspace(state)
+    scope_value = scope.value if scope else None
+    if revoke:
+        result = client.revoke_skill_scripts(name, scope_value, workspace=workspace)
+        key = "cli.skill.revoked" if result.get("revoked") else "cli.skill.revoke_none"
+        state.result(result, lambda: state.text(msg(key, name=name)))
+        return
+    listing = client.skill_scripts(name, scope_value, workspace=workspace)
+    if not state.json_output:
+        state.text(msg("cli.skill.scripts_title", name=name), style="bold")
+        files = listing.get("script_files") or []
+        for path in files:
+            state.text(f"  {path}")
+        if not files:
+            state.text(msg("cli.skill.no_scripts"), style="dim")
+        state.text(msg("cli.skill.never_runs"), style="yellow")
+        state.text(msg("cli.skill.covers_current"), style="dim")
+    confirm(
+        state,
+        msg("cli.skill.confirm_prompt", name=name),
+        yes=yes,
+        aborted_key="cli.skill.confirm_aborted",
+    )
+    result = client.confirm_skill_scripts(
+        name, scope_value, workspace=workspace, expected_sha256=listing.get("files_sha256")
+    )
+    state.result(result, lambda: state.text(msg("cli.skill.confirmed", name=name), style="green"))
 
 
 # ============================================================================================
