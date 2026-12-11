@@ -500,6 +500,44 @@ class PaperService:
             paper_files.write_text(folder, folder / VALUES_JSON, render_values_json(paper.id, result), paper=paper.id)
         return result
 
+    def values_view(self, paper_id: str) -> dict[str, Any]:
+        """The paper's ledger values, read-only (the web's "Numbers from the ledger" panel): the same
+        shape as :meth:`values` plus ``keys_used`` (the sorted ``\\ov`` / ``\\ovn`` keys the body uses)
+        and ``unknown_keys`` (used but no value of this paper — the build stops at them). Writes
+        nothing and appends no event: ``paper.toml`` is read without syncing, the body is scanned
+        without recording. When the body cannot be read (a linked section, a broken template), the
+        values are still returned with ``keys_used: null``, ``unknown_keys: null`` and
+        ``keys_error: {code, message, details}``. An invalid ``paper.toml`` raises as for the POST."""
+        from orange_core.papers.build import body_files
+
+        toml = self.read_toml(paper_id, sync=False)
+        paper = self.get(paper_id)
+        result = self._collect(toml)
+        out: dict[str, Any] = {
+            "paper": paper.id,
+            "file": f"{paper.dir}/{VALUES_FILE}",
+            "values": [v.as_json() for v in result.values],
+            "runs": result.runs,
+            "excluded": result.excluded,
+            "unused_formats": result.unused_formats,
+            "keys_used": None,
+            "unknown_keys": None,
+        }
+        try:
+            folder = self.paper_dir(paper)
+            present, _missing = body_files(folder, toml)
+            for rel in present:  # a linked body file is refused like the section view refuses it
+                paper_files.check_file(folder, folder / rel, paper=paper.id)
+            report = lint_files(self._body(paper, toml), values=result.by_key())
+        except OrangeError as exc:
+            out["keys_error"] = {"code": exc.code, "message": exc.message, "details": exc.details}
+            return out
+        keys = sorted(report.keys_used)
+        known = result.by_key()
+        out["keys_used"] = keys
+        out["unknown_keys"] = [k for k in keys if k not in known]
+        return out
+
     # --- body files ----------------------------------------------------------------------------
     def _body(self, paper: Paper, toml: PaperToml) -> list[tuple[str, str]]:
         """``(workspace-relative file, text)`` of every body file (sections and what they input)."""

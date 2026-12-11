@@ -46,7 +46,7 @@ from orange_core.papers.review_schemas import CitationReviewDraft, MethodsReview
 from orange_core.papers.reviewing import REVIEW_ROLES, reviewer_vars, settle_round, write_round_files
 from orange_core.runtime_api import RuntimeFailure
 
-__all__ = ["EXTERNAL_DIR", "external_review_models", "manuscript_language", "review_external"]
+__all__ = ["EXTERNAL_DIR", "check_external_models", "external_review_models", "manuscript_language", "review_external"]
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +69,22 @@ def external_review_models(s: ExploreServices) -> list[dict[str, Any]]:
             locality = "this_machine" if s.demo else provider_locality(ref.provider, s.app_config.providers, presets)
             out.append({"role": role, "model": ref.ref, "primary": k == 0, "locality": locality})
     return out
+
+
+def check_external_models(models: list[dict[str, Any]], confirm_remote: bool, language: str) -> None:
+    """Refuse (:class:`~orange_core.papers.errors.ExternalReviewRemote`) when a primary reviewer model
+    is remote and the user did not confirm remote models for this run. Used by :func:`review_external`
+    and by the server's upload route, which checks before the manuscript touches the disk."""
+    remote = [m for m in models if m["locality"] == "remote"]
+    if any(m["primary"] for m in remote) and not confirm_remote:
+        raise ExternalReviewRemote(
+            "reviewing someone else's manuscript needs local models, or your confirmation for this run",
+            details={
+                "models": ", ".join(m["model"] for m in remote if m["primary"]),
+                "roles": [{"role": m["role"], "model": m["model"], "locality": m["locality"]} for m in remote],
+                "warning": t("papers.review.external.warning", language),
+            },
+        )
 
 
 def manuscript_language(lines: list[str], fallback: str = "en") -> str:
@@ -168,16 +184,8 @@ async def review_external(
     from orange_core.papers.visible import extract_visible_text
 
     models = external_review_models(s)
+    check_external_models(models, confirm_remote, s.agent_language)
     remote = [m for m in models if m["locality"] == "remote"]
-    if any(m["primary"] for m in remote) and not confirm_remote:
-        raise ExternalReviewRemote(
-            "reviewing someone else's manuscript needs local models, or your confirmation for this run",
-            details={
-                "models": ", ".join(m["model"] for m in remote if m["primary"]),
-                "roles": [{"role": m["role"], "model": m["model"], "locality": m["locality"]} for m in remote],
-                "warning": t("papers.review.external.warning", s.agent_language),
-            },
-        )
     allowed = {m["model"] for m in models if confirm_remote or m["locality"] != "remote"}
     review_id = new_id("xrev")
     roots = _workspace_roots(s)
@@ -238,4 +246,5 @@ async def review_external(
         "remote_confirmed": bool(confirm_remote and remote),
         "language": language,
         "warning": t("papers.review.external.warning", s.agent_language),
+        "items": [item.model_dump(mode="json") for item in rnd.items],
     }

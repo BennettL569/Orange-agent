@@ -1875,6 +1875,13 @@ export interface ComputeCheckReport {
 
 export type RunMark = 'none' | 'for_paper' | 'void';
 
+/** What a run cost (recorded in `run.json` when known; a run on your own server has none). */
+export interface RunCost {
+  amount?: number | null;
+  currency?: string | null;
+  gpu_hours?: number | null;
+}
+
 export interface RunSummary {
   id: string;
   experiment_id: string;
@@ -1893,6 +1900,8 @@ export interface RunSummary {
   seeds: Record<string, number>;
   labels: Record<string, string>;
   metrics: Record<string, number>;
+  /** Cost recorded at import; runs imported before it was projected have none (their run.json still does). */
+  cost?: RunCost | null;
   ledger_count: number;
   /** Fingerprint of the imported files (a second import of the same files is refused unless allowed). */
   content_sha256?: string | null;
@@ -1908,6 +1917,185 @@ export interface RunListQuery {
   experiment?: string;
   point?: string;
   mark?: RunMark;
+}
+
+/** One experiment (`GET …/experiments`); `runs` is the count the route adds. */
+export interface Experiment {
+  id: string;
+  slug: string;
+  title: string;
+  point_id?: string | null;
+  dir: string;
+  created_at?: string | null;
+  run_ids: string[];
+  revision: number;
+  updated_seq: number;
+  runs: number;
+}
+
+/** `POST …/runs/{rid}/mark`; a stale `revision` → 409 `conflict`, un-voiding → 409 `run.void_final`. */
+export interface MarkRunRequest {
+  mark: RunMark;
+  reason?: string | null;
+  revision?: number | null;
+}
+
+/** `POST …/runs:import`: a folder of results computed elsewhere (may take long: no client timeout). */
+export interface ImportRunRequest {
+  path: string;
+  experiment?: string | null;
+  title?: string | null;
+  point?: string | null;
+  backend?: string | null;
+  labels?: Record<string, string>;
+  mark?: 'for_paper' | 'none' | null;
+  mark_reason?: string | null;
+  allow_duplicate?: boolean;
+}
+
+export interface ImportRunResult {
+  run: RunSummary;
+  experiment: Experiment;
+  experiment_created: boolean;
+  ledger_entries: number;
+  /** Codes (`compute.provenance.field.*` for missing fields, `duplicate_of:<run>`, …). */
+  warnings: string[];
+}
+
+/** Where a ledger value comes from (the copy inside the run directory). */
+export interface LedgerSource {
+  file: string;
+  sha256: string;
+  line?: number | null;
+  key?: string | null;
+}
+
+/** One line of `results/ledger.jsonl` (append-only). */
+export interface LedgerEntry {
+  schema_version: number;
+  id: string;
+  run_id: string;
+  experiment_id: string;
+  point_id?: string | null;
+  import_id?: string | null;
+  name: string;
+  value: number;
+  unit?: string | null;
+  split?: string | null;
+  seed?: number | null;
+  step?: number | null;
+  origin: 'import' | 'analysis';
+  source: LedgerSource;
+  imported_at: string;
+}
+
+/** A ledger entry plus its run's citability and mark (`GET …/ledger`). */
+export interface LedgerItem extends LedgerEntry {
+  citable: boolean;
+  mark: RunMark | null;
+}
+
+export interface LedgerQuery {
+  experiment?: string;
+  point?: string;
+  run?: string;
+  metric?: string;
+  citable?: boolean;
+  mark?: RunMark;
+  limit?: number;
+  offset?: number;
+}
+
+export interface LedgerResponse {
+  items: LedgerItem[];
+  total: number;
+}
+
+/** One metric curve of a run (`(name, split, seed)`); `points` are `[x, y]` pairs. */
+export interface CurveSeries {
+  name: string;
+  split?: string | null;
+  seed?: number | null;
+  unit?: string | null;
+  /** `step`: every point logged one (sorted by step); `index`: 1-based position. */
+  x: 'step' | 'index';
+  points: [number, number][];
+  /** Points logged (before downsampling). */
+  count: number;
+  downsampled: boolean;
+}
+
+/** `GET …/runs/{rid}/curves`: the run's own metrics.jsonl, read only. */
+export interface RunCurves {
+  run: string;
+  source: { file: string; sha256: string } | null;
+  /** Metric names in first-seen order. */
+  metrics: string[];
+  series: CurveSeries[];
+  truncated: boolean;
+  skipped: number;
+  lines: number;
+}
+
+/** The machine a run executed on (`run.json` provenance.hardware). */
+export interface RunHardware {
+  hostname?: string | null;
+  os?: string | null;
+  arch?: string | null;
+  cpu?: string | null;
+  cpus?: number | null;
+  memory_gb?: number | null;
+  gpus?: GpuInfo[];
+  driver?: string | null;
+  cuda?: string | null;
+  python?: string | null;
+}
+
+/** Hashes and facts that make a run reproducible (`run.json` provenance); `null`/absent = not recorded. */
+export interface RunProvenance {
+  contract_sha256?: string | null;
+  git_commit?: string | null;
+  git_dirty?: boolean | null;
+  git_dirty_sha256?: string | null;
+  config_sha256?: string | null;
+  env_lock_sha256?: string | null;
+  env_lock_path?: string | null;
+  data_manifest_sha256?: string | null;
+  seeds?: Record<string, number> | null;
+  hardware?: RunHardware | null;
+  trace_id?: string | null;
+}
+
+/** A file stored in the run directory. */
+export interface RunFileEntry {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+/** The run's `run.json` record (the fields the run page shows; unknown keys kept). */
+export interface RunRecord {
+  schema_version?: number;
+  run_id: string;
+  experiment_id: string;
+  point_id?: string | null;
+  origin?: 'import' | 'executor';
+  status?: string;
+  spec?: { argv?: string[]; [key: string]: unknown } | null;
+  command?: string[] | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  exit_code?: number | null;
+  cost?: RunCost | null;
+  provenance?: RunProvenance;
+  backend?: { id?: string | null; kind?: string | null; host?: string | null };
+  metrics_summary?: Record<string, number>;
+  labels?: Record<string, string>;
+  notes?: string | null;
+  files?: RunFileEntry[];
+  provenance_status?: 'complete' | 'partial';
+  missing_provenance?: string[];
+  [key: string]: unknown;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3086,10 +3274,102 @@ export interface RunDataManifest {
   status: 'match' | 'differs' | 'not_recorded' | 'no_manifest';
 }
 
-/** `GET …/runs/{rid}`: the run summary plus its record and the data check. */
+/** `GET …/runs/{rid}`: the run summary plus its record, ledger entries and the data check. */
 export interface RunDetail extends RunSummary {
+  record?: RunRecord | null;
+  ledger: LedgerEntry[];
   data_manifest?: RunDataManifest;
-  [key: string]: unknown;
+}
+
+/** One ledger number a paper may print (`orange-values.tex`); `key` is the `\ov{key}` macro. */
+export interface PaperValue {
+  key: string;
+  /** The ledger value (before scale). */
+  value: number;
+  /** Printed number (TeX). */
+  number: string;
+  /** Printed unit (TeX; empty for none). */
+  unit: string;
+  /** Plain-text rendering (`0.81`, `31.5 BLEU`). */
+  text: string;
+  run: string;
+  experiment: string;
+  point?: string | null;
+  entry: string;
+  name: string;
+  split?: string | null;
+  seed?: number | null;
+  step?: number | null;
+  ledger_unit?: string | null;
+  source: { file: string; line?: number | null };
+}
+
+/** `GET …/papers/{pid}/values`: the paper's ledger values, read-only, with the keys the body uses. */
+export interface PaperValuesView {
+  paper: string;
+  file: string;
+  values: PaperValue[];
+  runs: string[];
+  excluded: { run: string; reason: 'void' | 'not_marked' | 'not_found' | string }[];
+  unused_formats: string[];
+  /** Sorted `\ov`/`\ovn` keys the body uses; `null` when the body cannot be read (`keys_error`). */
+  keys_used: string[] | null;
+  /** Used but no value of this paper (the build stops at them); `null` with `keys_error`. */
+  unknown_keys: string[] | null;
+  keys_error?: { code: string; message?: string; details?: Record<string, unknown> } | null;
+}
+
+/** A reviewer model of an external review, with where it runs. */
+export interface ExternalReviewModel {
+  role: string;
+  model: string;
+  primary: boolean;
+  locality: 'this_machine' | 'own_server' | 'remote';
+}
+
+/** `GET …/papers:review-external`: the preflight of an external review (no manuscript involved). */
+export interface ExternalReviewPlan {
+  models: ExternalReviewModel[];
+  /** Some primary reviewer model is remote: the user must confirm for this one run. */
+  needs_confirmation: boolean;
+  /** Only fallback models are remote (dropped unless confirmed). */
+  remote_fallbacks: boolean;
+  warning: string;
+  default_dir: string;
+}
+
+/** `POST …/papers:review-external`: a path on this machine or an upload (exactly one). */
+export interface ExternalReviewRequest {
+  path?: string | null;
+  name?: string | null;
+  content_base64?: string | null;
+  out?: string | null;
+  confirm_remote?: boolean;
+}
+
+/** The result of an external review (results only in a local folder; nothing in the workspace). */
+export interface ExternalReviewResult {
+  id: string;
+  kind: string;
+  dir: string;
+  file: string;
+  pages: number;
+  blockers: number;
+  majors: number;
+  minors: number;
+  dropped: number;
+  hidden_text: {
+    pieces?: Record<string, number>;
+    characters?: Record<string, number>;
+    undecodable?: { font: string; glyphs: number; reason?: string }[];
+    [key: string]: unknown;
+  };
+  reviewers: Record<string, unknown>;
+  models: ExternalReviewModel[];
+  remote_confirmed: boolean;
+  language: string;
+  warning: string;
+  items: ReviewItem[];
 }
 
 /** Provenance check of a figure (the build refuses all but `ok`). */

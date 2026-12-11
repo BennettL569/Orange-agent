@@ -1190,6 +1190,9 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   status, a preview and the plotted values, **Chart from the ledger** and **Record provenance…** for
   figures made elsewhere; the tables of `results/tables/` with their LaTeX source and **Table from the
   ledger** (14.4); reproduction packages of a paper or of chosen runs, with a download link (14.5);
+- **Experiments**: the imported runs — list and filter (experiment, research point, mark, status), compare
+  metrics and overlay curves, mark for paper / void, import results, the experiments and the evidence
+  ledger; each run has its own page with provenance, metrics, curves, ledger entries and files (14.2);
 - inbox and direction page;
 - exploration panel: start, pause, resume, cancel, report; a budget-paused job offers **Add budget
   and continue**, and an active job with a budget an **Add budget** button (10);
@@ -1608,7 +1611,25 @@ def write_run_json(seed: int, started: float, exit_code: int = 0) -> None:
   limits size (10 000 files, 4 GB). Unreadable files stop the import with their name; a full disk
   stops it cleanly. Artifacts (checkpoints and other large files) are kept out of the project's git
   history; `run.json` records the size and SHA-256 of every file.
-- The web shows the runs of a research point on its page (read-only).
+- **In the web: the Experiments page** (`Experiments` in the navigation). It lists the runs with their
+  status, mark, main metrics, seeds, duration, cost and provenance (complete / partial, the missing
+  fields in the badge's tooltip). Filter by experiment, research point, mark and status — the filters
+  stay in the URL, so other pages can link to them. Tick 2–8 runs to **compare** their metrics in a table
+  and **overlay their curves** (choose a metric and, when there are several, a split; one line per run
+  and per seed; optional log y; a run without that curve is listed as "no curve logged"). Mark a run
+  **for paper**, **remove** its mark, or **void** it (a reason is required; voiding is final — no paper
+  can ever cite the run, and figures or tables showing it become invalid). **Import results…** imports a
+  folder on the computer where Orange runs (a new or existing experiment, a research point, where it ran,
+  labels, "mark for paper"); if the files were already imported it offers to open the existing run or
+  import a second copy anyway. After a successful import the new run opens; if the import had warnings
+  (a skipped link, a renamed file, partial provenance …) they are listed first, with a button to open the
+  new run. The page also lists the **experiments** and the **evidence ledger**
+  (every imported value, oldest first, with its source file:line and whether it is citable). Each run
+  links to its **run page**: facts (started / ended / duration, exit code, cost, where it ran, seeds,
+  labels, notes, command), **provenance** (each field with its value — commit and hashes shortened, the
+  full value in the tooltip and a copy button — or "missing"; hardware; the data-manifest check),
+  **metrics**, **curves**, **ledger entries** and **files**. A research point's page still shows its runs
+  read-only, now linking to the run page and to Experiments filtered by the point.
 - `orange run show` has a **Data** line: whether the run's `data_manifest_sha256` is the SHA-256 of the
   project's current `data/MANIFEST.sha256` (14.3) — "same data", "data changed since the run", "not recorded
   by the run". An import whose `run.json` records another manifest says so.
@@ -2093,6 +2114,19 @@ project folder) is refused before the manuscript is read, because the workspace'
 the manuscript's text to its history. The results folder also tells git to ignore it. Treat the items as
 notes for your own judgment, not as your review — and check the venue's rules before using any AI tool.
 
+**From the web.** On the **Papers** page, **Review someone else's manuscript** opens the same review. The
+publishers' warning is shown first and cannot be dismissed; check the venue's rules. The dialog lists the
+reviewer models and where each runs (this computer / your own server / remote service). If a primary
+reviewer model is remote, you must tick **Use these remote models for this one review** to start (nothing
+is remembered); if only fallback models are remote, a note says they are not used unless you allow them.
+Give the manuscript as a **PDF picked in the browser** (at most 10 MB) or an **absolute path** on this
+computer. An uploaded PDF goes only to the Orange server on this computer, is kept in a temporary folder
+outside your projects and **deleted after the review** (also if it fails). An optional results folder
+(absolute, new or empty) is under **Advanced**; by default the results go to `~/.orange/reviews/external/`.
+While the review runs the dialog stays open ("this can take several minutes; keep this page open"); the
+result shows the counts, the hidden-text report, the language, the models used, the results folder and the
+items. Only local models are safe by default — the confirmation is for this one run.
+
 ### 15.5 In the web UI: from research points to a PDF
 
 Everything in 15.1–15.3 also works in the browser (`orange web`), on the same files: the CLI and the web
@@ -2103,9 +2137,11 @@ page show the same paper, and the page updates itself while a job runs.
    click **Start a paper**. The dialog asks for the title (the point's title by default), the paper type,
    the language, the target venue (the project's primary target by default) and the authors. Authors are
    people: Orange and AI models are refused. Their names stay in `paper.toml` on this computer and are
-   only printed in the PDF. With **Start the writing job now** ticked (the default), Orange creates the
-   paper and starts the writing job (15.2), then opens the paper's page. **Papers** in the navigation
-   lists all papers with their status, last build and self-check.
+   only printed in the PDF. The collapsed **Experiments and runs this paper uses** part lets you tick
+   experiments and citable runs: the for-paper runs of the chosen points and experiments are used, an
+   unmarked run only when ticked here, a void run never. With **Start the writing job now** ticked (the
+   default), Orange creates the paper and starts the writing job (15.2), then opens the paper's page.
+   **Papers** in the navigation lists all papers with their status, last build and self-check.
 2. **Confirm the outline.** The **Outline** box shows `outline.md`. A new paper's file is only a
    template (headings and placeholders): the box says **Not proposed yet** and offers nothing to confirm.
    Let the writing job propose an outline, or write your own with **Edit the text**. While the writing
@@ -2128,44 +2164,57 @@ page show the same paper, and the page updates itself while a job runs.
    and links back to the paper. While a job of the paper runs, **Cancel paper** and **Archive** are
    disabled: cancelling the paper would not stop the job, so pause or cancel the job on its page first.
 4. **Read the sections.** **Sections** shows each `sections/<name>.tex` as LaTeX, read-only, and which
-   ones Orange wrote. Edit the files with your own editor; Orange checks them at every build.
+   ones Orange wrote. Every `\ov{key}` / `\ovn{key}` number is clickable: it opens the number's source —
+   the ledger entry, the run and the run's provenance — with a link to the run page (the same view as the
+   **Numbers from the ledger** panel below). A key that is no value of this paper says the build stops at
+   it. Edit the files with your own editor; Orange checks them at every build.
 5. **Build.** **Build PDF** runs the safe build (15.1) and waits for it (up to three minutes by default).
    The box shows the last build: success and page count, or the stage where it stopped (preparation,
    source safety check, citation gate, figure provenance, LaTeX), with each error and warning at its file
    and line, and **Show TeX log** for the end of `build/main.log` (not while a build is running: the log
-   of an unfinished build is not shown). **Download PDF** appears after a successful build.
-6. **Numbers and citations.** **Check numbers** lists every number of the body that is not a ledger value
+   of an unfinished build is not shown). **Download PDF** appears after a successful build, next to
+   **Preview PDF** (the browser's own PDF viewer, in the page) and **Open in a new tab**. If your browser
+   downloads the file instead of showing it, use **Download PDF**.
+6. **Numbers from the ledger.** This panel lists every number the paper may print: its key (with a copy
+   button for `\ov{key}`), the printed text, the metric · split · seed, the run (a link to the run page),
+   the experiment, and whether the text uses it. **Source** (or clicking the row) opens the ledger entry
+   and the run's provenance. Runs linked to the paper but excluded are listed with their reason — void,
+   not marked for paper, or listed but missing; a not-marked run can be **Mark for paper** right there.
+   Keys used in the text that are no value of the paper are listed as "the build stops at these keys".
+   **Write orange-values.tex** regenerates `orange-values.tex` and `values.json`.
+7. **Numbers and citations.** **Check numbers** lists every number of the body that is not a ledger value
    (`file:line:column`, with a suggested key when one prints that number) and the numbers you typed by hand
    (`\orangeraw`). **Check citations** runs the citation gate: unknown, unverified or retracted works and
    typed `\cite` commands are errors, works whose retraction status is unknown are warnings, and every open
    `\todo` is listed.
-7. **Proposed references.** When a section asked for works it could not cite, the writing job searched the
+8. **Proposed references.** When a section asked for works it could not cite, the writing job searched the
    literature APIs (keywords only, by default) and verified what it found. **Accept** adds a candidate to
    the project library; **Dismiss** drops the proposal. Nothing is cited until you accept it, and only a
    later run of the writing job cites it (tick the sections that should cite it).
-8. **AI use and disclosure.** The box shows the statement the next build prints, where it goes for the
+9. **AI use and disclosure.** The box shows the statement the next build prints, where it goes for the
    target venue, and the AI-use ledger: every outline, section and revision a model wrote, with model,
    prompt version and date. If the venue requires a statement and Orange recorded nothing, write your own
    in `paper.toml` (`[disclosure] statement`): Orange never claims that no tool was used.
-9. **Self-check.** **Start self-check** runs the pre-submission self-check of 15.3 (rounds: as in
-   `paper.toml`, or 1–3; revise between rounds or not); it is offered once sections are written (not
-   right after the outline is confirmed). Every round is labelled **Pre-submission
-   self-check**: it is not the venue's review. Open a round to read its items by severity: the issue, the
-   quote (marked when it is not in the paper), the evidence, what to change, whether Orange lowered it, and
-   what the revision did about it; then, per section, what the revision did — revised, unchanged, or not
-   revised (for example a revision that Orange found unsafe and discarded) — with the reviser's notes for
-   you and the items left to you. Only the latest round counts: older rounds are marked as superseded.
-   Open blockers of the latest round can be accepted with a reason. If the paper changed after that round,
-   accepting the blockers does not make the round count for the current text: that is a separate step,
-   **Accept the round for the current text**, with its own reason (for example after fixing a typo), or
-   run the self-check again. Before any round you can waive the self-check with a reason. Every reason
-   stays with the paper.
-10. **Ready to submit?** The checklist shows each gate with ✓ or ✗ and why it fails: authors, numbers
+10. **Self-check.** **Start self-check** runs the pre-submission self-check of 15.3 (rounds: as in
+    `paper.toml`, or 1–3; revise between rounds or not); it is offered once sections are written (not
+    right after the outline is confirmed). Every round is labelled **Pre-submission self-check**: it is
+    not the venue's review. Open a round to read its items by severity: the issue, the quote (marked when
+    it is not in the paper), the evidence, what to change, whether Orange lowered it, and what the
+    revision did about it; then, per section, what the revision did — revised, unchanged, or not revised
+    (for example a revision that Orange found unsafe and discarded) — with the reviser's notes for you and
+    the items left to you. Only the latest round counts: older rounds are marked as superseded. Open
+    blockers of the latest round can be accepted with a reason: each is listed with a tick box (all ticked
+    by default) and the start of its issue text; only the ticked ones are accepted, and at least one must
+    be ticked. If the paper changed after that round, accepting the blockers does not make the round count
+    for the current text: that is a separate step, **Accept the round for the current text**, with its own
+    reason (for example after fixing a typo), or run the self-check again. Before any round you can waive
+    the self-check with a reason. Every reason stays with the paper.
+11. **Ready to submit?** The checklist shows each gate with ✓ or ✗ and why it fails: authors, numbers
     from the ledger, citations (and open `\todo`), safe sources, the AI-use statement, a current build
     without `[?]` or `??`, and a self-check of the current text without open blockers. **Mark ready to
     submit** works only when every gate passes. If you change the sources afterwards, the next build moves
     the paper back to "revising" and the checklist shows what fails now.
-11. **Timeline.** Every step of the paper — created, outline, sections, builds, checks, self-check
+12. **Timeline.** Every step of the paper — created, outline, sections, builds, checks, self-check
     rounds, acceptances, status changes — with who did it and when, and the reason of a status change
     (Orange's own reasons in words, for example that the sources changed after the paper was marked
     ready to submit).
@@ -2173,8 +2222,10 @@ page show the same paper, and the page updates itself while a job runs.
 If `paper.toml` is not valid, the top of the page says so, with each place in the file that is wrong; the
 checklist is not shown as passed and the writing job cannot be started until the file is fixed.
 
-The page does not edit `paper.toml` or the sections (use your editor), does not export LaTeX sources, and
-does not review someone else's manuscript (`orange paper review-external`, 15.4).
+The page does not edit `paper.toml` or the sections (use your editor) and does not export LaTeX sources.
+Reviewing someone else's manuscript is on the **Papers** page (15.4). Clicking numbers inside the PDF
+itself is not built (it needs a PDF text layer); the click-through is from the LaTeX source and the
+**Numbers from the ledger** panel.
 
 ### 15.6 The reference library
 

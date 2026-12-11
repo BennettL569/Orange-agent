@@ -1818,12 +1818,37 @@ own (the server refuses what is not allowed, and the page shows the refusal with
 
 * **Papers** (`/w/<ws>/papers`, `PapersPage.tsx`): every paper with status, type, language, target,
   points, last build and self-check (open blockers of the latest round), archived ones on request.
+* **Review someone else's manuscript** (`ExternalReviewDialog.tsx`, a button on the Papers page; plan
+  §5.12): the publishers' warning is always shown first as a `role="note"` box (the web string plus the
+  server's `warning` from the preflight `GET …/papers:review-external`) and cannot be dismissed. The
+  reviewer models come from the preflight (`getExternalReviewPlan`): role → model → where it runs
+  (this computer / your own server / remote service). When `needs_confirmation`, an unticked checkbox
+  **"Use these remote models for this one review"** naming them is required to start (nothing is
+  remembered); when only fallbacks are remote, a note says they are not used without confirmation (and an
+  optional box allows them). The manuscript is a PDF picked in the browser (client-side ≤ 10 MiB and
+  `.pdf`, read with `FileReader` to base64; it goes only to the Orange server on this computer, is kept in
+  a temporary folder outside the projects and deleted after the review) **or** an absolute path on this
+  computer; an optional results folder (absolute, default shown from `default_dir`) under an "Advanced"
+  disclosure. Start → a busy state ("Reviewing on this computer… this can take several minutes; keep this
+  page open"); while pending the dialog cannot be closed (close disabled, Escape ignored). The result
+  shows the kind label `papers.review.kind.external_review_aid`, the counts, the hidden-text report, the
+  language, the models used and whether remote models were confirmed, the results folder, and the items
+  (`ItemView` reused from `PaperReviews.tsx`). A 409 `papers.external_review_remote` shows the models from
+  `details` and the confirm box; other errors through `useErrorText`. It is a **mutation** (not a query,
+  `gcTime: 0`) so nothing of the manuscript or its review stays in the query cache after the dialog
+  closes, and it is never stored in localStorage.
+* **Experiments and runs** live on the Experiments page (`/w/<ws>/runs`) and the run page
+  (`/w/<ws>/runs/<ID>`); see `docs/dev/COMPUTE.md` §10. The paper page links each value's run to the run
+  page, and the point page's Runs box links to Experiments filtered by the point.
 * **Start a paper** (`NewPaperDialog.tsx`) from the ticked points of the board's list view, from a point
   page (box "Papers", which also lists the papers of the point) or from the Papers page: title, type,
   language (default `locale.paper_language`), target (default the primary target), authors (people only;
   the server refuses AI authors), keywords → `POST …/papers`, then — unless unticked — `POST …/write`.
-  The paper exists even when the writing job is refused (e.g. `papers.ai_text_prohibited`); the page
-  opens and says why.
+  An optional collapsed part **"Experiments and runs this paper uses"** ticks experiments
+  (`listExperiments`, none preselected) and citable runs (`RunPicker`); the for-paper runs of the chosen
+  points and experiments are used, an unmarked run only when ticked here, a void run never. `experiments`
+  and `runs` are sent only when non-empty. The paper exists even when the writing job is refused (e.g.
+  `papers.ai_text_prohibited`); the page opens and says why.
 * **Paper page** (`/w/<ws>/papers/<ID>`, `PaperDetailPage.tsx`, `PaperPanels.tsx`, `PaperReviews.tsx`):
   header with status, type, language, target, points, the user actions the paper allows now
   (`actions`; cancel / archive ask for an optional reason and send the paper's `revision`; while a job of
@@ -1842,9 +1867,30 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   well); while a job of the paper is running and no question is open (it is drafting the outline) the box
   says so and offers neither confirmation nor editing (a paused job makes no call: then both are offered); a
   linked `outline.md` is shown as `errors.papers.file_link`. **Sections** (read-only LaTeX; a file that is
-  a link — `link` of the list — is marked "A link: not read" with what to do, and is not opened); **Build** (last
+  a link — `link` of the list — is marked "A link: not read" with what to do, and is not opened). Every
+  `\ov{key}` / `\ovn{key}` in a section is an inline button (React text nodes only, never HTML; the block
+  keeps its line structure, monospace look and accessibility label); its `title` is the printed value and
+  run, and clicking opens the same source view as the values panel — a key that is no value of the paper
+  says "the build stops at this key", and an excluded run says why. The values query is fetched once per
+  paper page (shared query key). **Build** (last
   build from `last_build` with its issues at file and line, "Build PDF", the TeX log — not served while a
-  build runs —, the PDF link); **Numbers and citations** (lint-numbers and the citation gate on request,
+  build runs —, the PDF link). When a PDF exists, **Preview PDF** toggles a same-origin `<iframe>` of
+  `paperPdfUrl(ws, pid, {inline: true, v: last_build.pdf_sha256 ?? build time})` (mounted only after the
+  click, `h-[75vh] w-full`, localized `title`, **no** `sandbox` attribute — it would block the browser's
+  own PDF viewer), with **Open in a new tab** (`target="_blank" rel="noopener noreferrer"`) next to the
+  download link and a hint to use Download PDF if the browser downloads instead of showing it;
+  **Numbers from the ledger** (`PaperValues.tsx`, the read-only `GET …/values`): every value with its key
+  (a copy button for `\ov{key}`), printed text, metric · split · seed, run (link to the run page),
+  experiment and "used in the text" (from `keys_used`; when it is `null`, `keys_error` is shown through
+  `useErrorText`); a row's **Source** opens the ledger entry (id, raw value, unit, step, source file:line)
+  and the run's provenance (status, mark, complete/partial with missing fields, git commit + dirty, config
+  / env-lock / contract hashes, data-manifest check, seeds, hardware, where it ran, started/ended) with a
+  link to the run page; **excluded runs** with their reason (`void` / `not_marked` / `not_found`), a
+  `not_marked` one offering **Mark for paper** (`markRun` with the revision from `getRun`, then the values
+  refetch); `unknown_keys` listed as "the build stops at these keys"; `unused_formats` as a note; **Write
+  orange-values.tex** (the POST) with a toast; an empty state when the paper has no values. The panel's
+  key is under the paper's group (`qk.paperPart(ws, pid, 'values')`) so `paper.*` events refresh it, and
+  `run.*` events refresh it too (the marks decide which values print); **Numbers and citations** (lint-numbers and the citation gate on request,
   every finding with `file:line:column`); **Self-check** (labelled
   `papers.review.kind.<kind>` — the pre-submission self-check — on the box and on every round; start a
   job with rounds and revision, offered only in the statuses `check_reviewable` accepts
@@ -1853,10 +1899,11 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   `papers.review.check.<code>` + `.fix`, lowered items, quotes not found, evidence, the revision's answer
   per item, and per section what the revision did — `papers.review.md.section_status.<status>`, e.g. an
   unsafe revision discarded —, the reviser's notes and the items left to the authors; only the latest
-  round can have open blockers, older ones are "superseded"; accepting sends the open blockers as
-  `items`, so it never also accepts an older round for the current text — that is a separate, explicit
-  step offered when no blocker is open and `review_outdated` fails —, or waive before any round, always
-  with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into seven rows, each failing gate
+   round can have open blockers, older ones are "superseded"; accepting lists each open blocker with a
+  tick box (all ticked by default, its id and the first ~160 characters of its issue text from the latest
+  round) and sends the ticked ids as `items` — at least one must be ticked — so it never also accepts an
+  older round for the current text (that is a separate, explicit step offered when no blocker is open and
+  `review_outdated` fails), or waive before any round, always with a reason); **Ready to submit?** (the gates of part 1 §8 grouped into seven rows, each failing gate
   as `papers.gate.<gate>`; "Mark ready to submit" only when none fails); **Proposed references** (accept a
   candidate / dismiss; "Add the works this paper's points name" → `POST …/references:from-points` and a
   link to the **References** page, `docs/dev/REFERENCES.md`); the citation check shows the retraction
@@ -1884,8 +1931,11 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   mark) and the datasets' `runs_data_differs`.
   Strings `web.results.*` (`content/locales/<locale>/web.results.json`); tests
   `web/app/src/__tests__/results.test.tsx` against `mocks/resultsMock.ts` + `mocks/resultsFixtures.ts`.
-* Strings: `web.paper.*`, `web.papers.*` (en + zh-CN); domain messages are the shared `papers.*` keys
-  (`web/I18N_KEYS_USED.md`).
+* Strings: `web.paper.*`, `web.papers.*` (en + zh-CN), the paper additions in
+  `content/locales/<locale>/web.paper.json` (`web.paper.values.*`, `web.paper.external.*`,
+  `web.paper.preview.*`, the new `web.paper.review.*` keys); the Experiments / run / chart strings in
+  `web.runs.json` (`web.runs.*`, `web.run.*`, `web.chart.*`, `web.nav.runs`). Domain messages are the
+  shared `papers.*`, `compute.*`, `data.*` keys (`web/I18N_KEYS_USED.md`).
 * Tests: `web/app/src/__tests__/papers.test.tsx` (list, start from the list view and the point page, AI
   author refused, the writing job refused after the paper was created, outline confirm / edit / change
   request, the scaffold not confirmable, the outline box while the job drafts it, a stale save, sections,
@@ -1904,9 +1954,23 @@ own (the server refuses what is not allowed, and the page shows the refusal with
   (the scaffold is not confirmed) and `test_writing_job.py` (an edit saved during the outliner call is
   kept and the outliner starts again from it).
 
+**PDF preview decision (D4).** The built PDF is previewed with the **browser's own PDF viewer** in a
+same-origin `<iframe>` (`GET …/papers/{pid}/pdf?inline=true`), not `pdfjs-dist`: Firefox's viewer *is*
+PDF.js, and Chrome / Safari have their own, so no dependency is added. The inline response sets
+`Content-Disposition: inline`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`,
+`Content-Security-Policy: frame-ancestors 'self'` and `Cache-Control: no-store`, and deliberately **no**
+`sandbox` directive and no `default-src` / `object-src` / `plugin-types` (Chrome refuses to render a PDF
+in a sandboxed document or under `object-src 'none'`). This is safe: the bytes are Orange's own build of
+the sanitized sources (the SHA-256-checked bytes of `pdf_bytes`), served as `application/pdf` with
+`nosniff` — no HTML is served — and framable only by the same origin. The middleware only adds headers
+that are not already present, so these win over its `X-Frame-Options: DENY`. The app's HTML CSP is
+unchanged (its `frame-src` falls back to `default-src 'self'`, so a same-origin frame is already allowed;
+`object-src 'none'` does not apply to iframes). **CodeMirror is not needed in M1**: sections are
+read-only by design and the outline is a textarea.
+
 Not built: editing `paper.toml` or section files in the browser (use an editor; the files are the
-user's), choosing single blockers to accept in the web (the page accepts all open ones of the latest
-round; the CLI has `--item`), the values view (`POST …/values`), the review of someone else's manuscript
-in the web (`orange paper review-external`), and a restore point taken before a writing job replaces
-section files (the dialog warns; the git snapshots of §2 are taken after a job ends and on status
-changes, so a hand edit made since the last snapshot is only in the file the job rewrites from).
+user's), a restore point taken before a writing job replaces section files (the dialog warns; the git
+snapshots of §2 are taken after a job ends and on status changes, so a hand edit made since the last
+snapshot is only in the file the job rewrites from), and clicking numbers **inside the PDF itself** —
+that needs a PDF.js text layer (i.e. a dependency); the click-through is from the LaTeX source and the
+values panel instead.

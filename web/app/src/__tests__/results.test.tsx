@@ -270,7 +270,7 @@ describe('Data & figures: reproduction packages', () => {
     await user.click(within(section).getByRole('button', { name: 'Export package' }));
     const result = await within(section).findByTestId('repro-result');
     expect(result.textContent).toContain('Written to results/repro/repro-W0001-20261204-120000.zip.');
-    expect(result.textContent).toContain('1 run, 2 ledger values, 1 figure, 1 table, 2 datasets');
+    expect(result.textContent).toContain('2 runs, 3 ledger values, 1 figure, 1 table, 2 datasets');
     expect(within(result).getByRole('link', { name: 'Download' }).getAttribute('href')).toMatch(/\/repro\/repro-W0001-20261204-120000\.zip$/);
     expect(within(result).getByRole('list', { name: 'Warnings' }).textContent).toContain('Run R0002 recorded a data manifest that differs');
     const [req] = requestsTo(backend, 'POST', /\/repro$/);

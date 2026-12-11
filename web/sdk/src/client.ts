@@ -79,18 +79,27 @@ import type {
   DatasetsResponse,
   Direction,
   ErrorEnvelope,
+  Experiment,
+  ExternalReviewPlan,
+  ExternalReviewRequest,
+  ExternalReviewResult,
   FigureInfo,
   ImportDatasetRequest,
   ImportRankListRequest,
+  ImportRunRequest,
+  ImportRunResult,
   HistoryList,
   HistoryListQuery,
   Job,
   JobControl,
   JobKind,
   JobVia,
+  LedgerQuery,
+  LedgerResponse,
   LintReport,
   ListResponse,
   MarkPaperRequest,
+  MarkRunRequest,
   ModelInfo,
   ModelRouting,
   OpenWorkspaceRequest,
@@ -104,6 +113,7 @@ import type {
   PaperGate,
   PaperSection,
   PaperSectionSource,
+  PaperValuesView,
   ExploreDepth,
   PointAction,
   PointActionRequest,
@@ -136,6 +146,7 @@ import type {
   ReviewRoundsResponse,
   RollbackPreview,
   RollbackResult,
+  RunCurves,
   RunDetail,
   RunListQuery,
   RunSummary,
@@ -160,7 +171,15 @@ import type {
   WritePaperRequest,
 } from './types';
 import type { JsonResponse } from './contract';
-import { normalizePoint, toPointRow, type PointRow } from './normalize';
+import {
+  normalizeLedgerResponse,
+  normalizePaperValuesView,
+  normalizePoint,
+  normalizeRunCurves,
+  normalizeRunDetail,
+  toPointRow,
+  type PointRow,
+} from './normalize';
 
 /** Raw point bodies as the schema declares them (loose objects; normalize.ts makes them safe). */
 type RawPoint = JsonResponse<'/api/workspaces/{ws}/points/{pid}', 'get'>;
@@ -632,8 +651,29 @@ export function createClient(options: ClientOptions = {}) {
     /** Accept the open blockers of the latest round (all, or `items`), or waive the self-check before any round. */
     acceptPaperReview: (id: WorkspaceId, pid: string, body: AcceptReviewRequest) =>
       request<PaperDetail & { gates: PaperGate[] }>('POST', `${ws(id)}/papers/${seg(pid)}/review/accept`, { body }),
-    /** URL of the PDF of the last successful build (same-origin link). */
-    paperPdfUrl: (id: WorkspaceId, pid: string) => buildUrl(baseUrl, `${ws(id)}/papers/${seg(pid)}/pdf`),
+    /** URL of the PDF of the last successful build (same-origin link). `inline` serves it for the
+     * browser's own PDF viewer (a same-origin iframe); `v` busts the cache after a rebuild. */
+    paperPdfUrl: (id: WorkspaceId, pid: string, opts?: { inline?: boolean; v?: string }) =>
+      buildUrl(baseUrl, `${ws(id)}/papers/${seg(pid)}/pdf`, {
+        inline: opts?.inline ? 'true' : undefined,
+        v: opts?.v,
+      }),
+    /** The paper's ledger values, read-only (nothing written, no event), with the keys the body uses. */
+    getPaperValues: async (id: WorkspaceId, pid: string): Promise<PaperValuesView> =>
+      normalizePaperValuesView(await request<PaperValuesView>('GET', `${ws(id)}/papers/${seg(pid)}/values`)),
+    /** Regenerate `orange-values.tex` / `values.json` (the POST; writes when they changed). */
+    writePaperValues: (id: WorkspaceId, pid: string) =>
+      request<Omit<PaperValuesView, 'keys_used' | 'unknown_keys' | 'keys_error'>>(
+        'POST',
+        `${ws(id)}/papers/${seg(pid)}/values`,
+        { body: {} },
+      ),
+    /** Preflight of an external review: reviewer models, whether remote needs confirmation, the warning. */
+    getExternalReviewPlan: (id: WorkspaceId) =>
+      request<ExternalReviewPlan>('GET', `${ws(id)}/papers:review-external`),
+    /** Review someone else's manuscript (a path or an upload); runs for minutes: no client timeout. */
+    reviewExternal: (id: WorkspaceId, body: ExternalReviewRequest) =>
+      request<ExternalReviewResult>('POST', `${ws(id)}/papers:review-external`, { body }),
 
     // -- models, providers, APIs ---------------------------------------------------------------
     listModels: async () => unwrapList(await request<ListResponse<ModelInfo>>('GET', '/models')),
@@ -686,8 +726,41 @@ export function createClient(options: ClientOptions = {}) {
           query: { experiment: query.experiment, point: query.point, mark: query.mark },
         }),
       ),
-    /** One run with its record and `data_manifest` (the run's data against `data/MANIFEST.sha256`). */
-    getRun: (id: WorkspaceId, rid: string) => request<RunDetail>('GET', `${ws(id)}/runs/${seg(rid)}`),
+    /** One run with its record, ledger entries and `data_manifest` (the run's data against `data/MANIFEST.sha256`). */
+    getRun: async (id: WorkspaceId, rid: string): Promise<RunDetail> =>
+      normalizeRunDetail(await request<RunDetail>('GET', `${ws(id)}/runs/${seg(rid)}`)),
+    /** Experiments of the workspace (id, title, point, run count). */
+    listExperiments: async (id: WorkspaceId) =>
+      unwrapList(await request<ListResponse<Experiment>>('GET', `${ws(id)}/experiments`)),
+    /** Mark a run for_paper / void / none (void needs a reason and is final); a stale `revision` → 409 `conflict`. */
+    markRun: (id: WorkspaceId, rid: string, body: MarkRunRequest) =>
+      request<RunSummary>('POST', `${ws(id)}/runs/${seg(rid)}/mark`, { body }),
+    /** Import a folder of results computed elsewhere (may take long: no client timeout). */
+    importRun: (id: WorkspaceId, body: ImportRunRequest) =>
+      request<ImportRunResult>('POST', `${ws(id)}/runs:import`, { body }),
+    /** Metric curves of a run's own metrics.jsonl (read-only); `metrics` filters (default all). */
+    getRunCurves: async (id: WorkspaceId, rid: string, metrics?: string[]): Promise<RunCurves> =>
+      normalizeRunCurves(
+        await request<RunCurves>('GET', `${ws(id)}/runs/${seg(rid)}/curves`, {
+          query: metrics && metrics.length > 0 ? { metric: metrics } : undefined,
+        }),
+      ),
+    /** The workspace's evidence ledger, oldest first, with filters and pagination. */
+    listLedger: async (id: WorkspaceId, query: LedgerQuery = {}): Promise<LedgerResponse> =>
+      normalizeLedgerResponse(
+        await request<LedgerResponse>('GET', `${ws(id)}/ledger`, {
+          query: {
+            experiment: query.experiment,
+            point: query.point,
+            run: query.run,
+            metric: query.metric,
+            citable: query.citable,
+            mark: query.mark,
+            limit: query.limit,
+            offset: query.offset,
+          },
+        }),
+      ),
 
     // -- datasets (orange data …, docs/dev/COMPUTE.md §11) ----------------------------------------
     /** Registered datasets with their file status, the manifest status and the runs that recorded other data. */

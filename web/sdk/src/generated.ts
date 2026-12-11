@@ -703,6 +703,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspaces/{ws}/runs/{rid}/curves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Curves
+         * @description Metric curves of the run's own ``metrics.jsonl`` (read-only; see the module docstring).
+         */
+        get: operations["run_curves_api_workspaces__ws__runs__rid__curves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspaces/{ws}/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Ledger
+         * @description The workspace's evidence ledger, oldest first (see the module docstring).
+         */
+        get: operations["list_ledger_api_workspaces__ws__ledger_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspaces/{ws}/runs:import": {
         parameters: {
             query?: never;
@@ -1108,7 +1148,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Paper Values View
+         * @description The paper's ledger values, read-only: nothing is written and no event is appended (the web's
+         *     "Numbers from the ledger" panel; see the module docstring).
+         */
+        get: operations["paper_values_view_api_workspaces__ws__papers__pid__values_get"];
         put?: never;
         /** Paper Values */
         post: operations["paper_values_api_workspaces__ws__papers__pid__values_post"];
@@ -1217,6 +1262,17 @@ export interface paths {
          * Paper Pdf
          * @description The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response
          *     would open the file again, after a build may have replaced it).
+         *
+         *     ``inline=true`` serves the same bytes for the web's preview: ``Content-Disposition: inline``,
+         *     ``X-Frame-Options: SAMEORIGIN`` and ``Content-Security-Policy: frame-ancestors 'self'`` (the
+         *     middleware only adds headers that are not present, so these win over its ``DENY``). This is safe:
+         *     the bytes are Orange's own build of the sanitized sources, served as ``application/pdf`` with
+         *     ``nosniff`` — no HTML is served, and the document can only be framed by the same origin. There is
+         *     deliberately no ``sandbox`` directive and no ``default-src`` / ``object-src`` on this response:
+         *     Chrome refuses to render a PDF in a sandboxed document or under ``object-src 'none'``. The app's
+         *     HTML CSP is unchanged (its ``frame-src`` falls back to ``default-src 'self'``, so a same-origin
+         *     frame is already allowed; ``object-src 'none'`` does not apply to iframes). Other query parameters
+         *     (the web's cache-busting ``v``) are ignored. Without ``inline`` the response is a download as before.
          */
         get: operations["paper_pdf_api_workspaces__ws__papers__pid__pdf_get"];
         put?: never;
@@ -1402,11 +1458,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * External Review Plan
+         * @description Preflight of an external review (no manuscript involved): the reviewer models with where they
+         *     run, whether a remote primary needs the user's confirmation, the publishers' warning and the
+         *     default results folder (see the module docstring).
+         */
+        get: operations["external_review_plan_api_workspaces__ws__papers_review_external_get"];
         put?: never;
         /**
          * Review External Manuscript
-         * @description Review someone else's manuscript on this machine (see the module docstring).
+         * @description Review someone else's manuscript on this machine (see the module docstring). The manuscript is
+         *     a path on this machine or an upload (``name`` + ``content_base64``, exactly one of the two). An
+         *     upload is validated and decoded, the reviewer models are checked (a remote primary without
+         *     confirmation is refused before anything is written), then the bytes go to a private temporary
+         *     folder outside every workspace and are deleted after the review — also on failure.
          */
         post: operations["review_external_manuscript_api_workspaces__ws__papers_review_external_post"];
         delete?: never;
@@ -3271,9 +3337,19 @@ export interface components {
         ExternalReviewRequest: {
             /**
              * Path
-             * @description Absolute path of the manuscript PDF on this machine
+             * @description Absolute path of the manuscript PDF on this machine (or an upload)
              */
-            path: string;
+            path?: string | null;
+            /**
+             * Name
+             * @description File name (with content_base64)
+             */
+            name?: string | null;
+            /**
+             * Content Base64
+             * @description The manuscript PDF uploaded from the browser (≤ 10 MiB)
+             */
+            content_base64?: string | null;
             /**
              * Out
              * @description Absolute results folder (new or empty)
@@ -5619,6 +5695,93 @@ export interface operations {
             };
         };
     };
+    run_curves_api_workspaces__ws__runs__rid__curves_get: {
+        parameters: {
+            query?: {
+                /** @description Only these metrics (repeatable); default every metric */
+                metric?: string[] | null;
+            };
+            header?: never;
+            path: {
+                rid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_ledger_api_workspaces__ws__ledger_get: {
+        parameters: {
+            query?: {
+                /** @description Only entries of this experiment (E0001) */
+                experiment?: string | null;
+                /** @description Only entries of this research point (P0007) */
+                point?: string | null;
+                /** @description Only entries of this run (R0003) */
+                run?: string | null;
+                /** @description Exact metric name */
+                metric?: string | null;
+                /** @description Only entries of citable / void runs */
+                citable?: boolean | null;
+                /** @description Only entries of runs with this mark */
+                mark?: ("for_paper" | "void" | "none") | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     import_run_api_workspaces__ws__runs_import_post: {
         parameters: {
             query?: never;
@@ -6620,6 +6783,41 @@ export interface operations {
             };
         };
     };
+    paper_values_view_api_workspaces__ws__papers__pid__values_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pid: string;
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     paper_values_api_workspaces__ws__papers__pid__values_post: {
         parameters: {
             query?: never;
@@ -6844,7 +7042,10 @@ export interface operations {
     };
     paper_pdf_api_workspaces__ws__papers__pid__pdf_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Serve for the browser's own PDF viewer (same-origin iframe) */
+                inline?: boolean;
+            };
             header?: never;
             path: {
                 pid: string;
@@ -7181,6 +7382,40 @@ export interface operations {
                 "application/json": components["schemas"]["AcceptReviewRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    external_review_plan_api_workspaces__ws__papers_review_external_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workspace id (registry UUID) */
+                ws: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

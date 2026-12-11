@@ -16,6 +16,7 @@ import { useJobs, useMarkPaper, usePaper, usePaperGates, useStartPaperWriting } 
 import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
+import { ValuesPanel } from '../components/PaperValues';
 import { ReviewsPanel } from '../components/PaperReviews';
 import { PaperReproPanel } from '../components/ReproPanel';
 import { useToast } from '../components/Toasts';
@@ -72,6 +73,7 @@ export function PaperDetailPage() {
           <SectionsPanel ws={ws} paper={p} />
           <BuildPanel ws={ws} paper={p} canBuild={!CLOSED.has(p.status) && !jobActive} />
           <ChecksPanel ws={ws} paper={p} />
+          <ValuesPanel ws={ws} paper={p} />
           <ReviewsPanel ws={ws} paper={p} jobActive={jobActive} gates={gates.data} />
         </div>
         <div className="grid min-w-0 grid-cols-1 content-start gap-5 lg:col-span-2">

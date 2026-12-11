@@ -6,8 +6,8 @@ Event types owned here (``subject`` is the display id)::
     run.imported        subject=R0003  data={display_id, experiment_id, point_id, dir, import_id,
                                              status, exit_code, started_at, ended_at,
                                              backend: {id, kind, host}, provenance, missing_provenance,
-                                             seeds, labels, metrics, ledger_count, content_sha256,
-                                             imported_at}
+                                             seeds, labels, metrics, cost?: {amount?, currency?, gpu_hours?},
+                                             ledger_count, content_sha256, imported_at}
     run.marked          subject=R0003  data={mark: none|for_paper|void, previous, reason,
                                              experiment_id, point_id}
 
@@ -30,6 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from orange_core.clock import parse_ts
+from orange_core.compute.record import RunCost
 from orange_core.events import EntityRow, Event, register_slice
 from orange_core.experiments.model import RUN_PREFIX, Experiment, RunMark, RunSummary
 from orange_core.ids import DISPLAY_ID_RE
@@ -77,6 +78,16 @@ def _ts(value: Any) -> datetime | None:
 
 def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _cost(value: Any) -> RunCost | None:
+    """The run's cost, or ``None``: a missing key, a non-dict or invalid values never drop the run."""
+    if not isinstance(value, dict) or not value:
+        return None
+    try:
+        return RunCost.model_validate(value)
+    except ValueError:
+        return None
 
 
 def _metrics(value: Any) -> dict[str, float]:
@@ -138,6 +149,7 @@ def _on_run_imported(state: ExperimentsState, event: Event) -> None:
             seeds={k: v for k, v in seeds.items() if isinstance(k, str) and _int(v) is not None},
             labels={k: v for k, v in labels.items() if isinstance(k, str) and isinstance(v, str)},
             metrics=_metrics(data.get("metrics")),
+            cost=_cost(data.get("cost")),
             ledger_count=_int(data.get("ledger_count")) or 0,
             content_sha256=_str(data.get("content_sha256")),
             imported_at=_ts(data.get("imported_at")) or event.ts,

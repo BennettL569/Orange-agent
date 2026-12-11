@@ -131,6 +131,11 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   revokeSkillScripts: (c) => c.revokeSkillScripts('my-runner', 'user', 'w1'),
   listRuns: (c) => c.listRuns('w1', { point: 'P0001' }),
   getRun: (c) => c.getRun('w1', 'R0001'),
+  listExperiments: (c) => c.listExperiments('w1'),
+  markRun: (c) => c.markRun('w1', 'R0001', { mark: 'for_paper', revision: 1 }),
+  importRun: (c) => c.importRun('w1', { path: '/data/run-1', title: 'Sweep' }),
+  getRunCurves: (c) => c.getRunCurves('w1', 'R0001', ['acc']),
+  listLedger: (c) => c.listLedger('w1', { metric: 'acc', limit: 200 }),
   listDatasets: (c) => c.listDatasets('w1'),
   getDataset: (c) => c.getDataset('w1', 'D0001'),
   importDataset: (c) => c.importDataset('w1', { path: '/data/mnist', name: 'MNIST', kind: 'raw', license: 'CC-BY-SA-3.0' }),
@@ -181,6 +186,10 @@ const CALLS: Record<string, (c: OrangeClient) => Promise<unknown>> = {
   listPaperReviews: (c) => c.listPaperReviews('w1', 'W0001'),
   getPaperReview: (c) => c.getPaperReview('w1', 'W0001', 'latest'),
   acceptPaperReview: (c) => c.acceptPaperReview('w1', 'W0001', { reason: 'checked' }),
+  getPaperValues: (c) => c.getPaperValues('w1', 'W0001'),
+  writePaperValues: (c) => c.writePaperValues('w1', 'W0001'),
+  getExternalReviewPlan: (c) => c.getExternalReviewPlan('w1'),
+  reviewExternal: (c) => c.reviewExternal('w1', { path: '/tmp/manuscript.pdf' }),
 };
 
 describe('client endpoints vs openapi.json', () => {

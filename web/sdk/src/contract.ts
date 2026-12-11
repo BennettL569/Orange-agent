@@ -35,8 +35,11 @@ import type {
   ConfirmScriptsRequest,
   ConfigPatch,
   CreatePaperRequest,
+  ExternalReviewRequest,
   ImportDatasetRequest,
+  ImportRunRequest,
   MarkPaperRequest,
+  MarkRunRequest,
   OpenWorkspaceRequest,
   OutlineActionRequest,
   PackRequest,
@@ -144,6 +147,9 @@ export type RequestBodyContract = [
   Assignable<OverrideSkillRequest, Schemas['OverrideSkillRequest']>,
   Assignable<KeepSkillRequest, Schemas['KeepSkillRequest']>,
   Assignable<ConfirmScriptsRequest, Schemas['ConfirmScriptsRequest']>,
+  Assignable<MarkRunRequest, Schemas['MarkRunRequest']>,
+  Assignable<ImportRunRequest, Schemas['ImportRunRequest']>,
+  Assignable<ExternalReviewRequest, Schemas['ExternalReviewRequest']>,
   // The same bodies looked up through the operations the client calls.
   Assignable<PutDirectionRequest, JsonRequest<'/api/workspaces/{ws}/direction', 'put'>>,
   Assignable<AnswerRequest, JsonRequest<'/api/workspaces/{ws}/questions/{qid}/answer', 'post'>>,
@@ -165,6 +171,9 @@ export type RequestBodyContract = [
   Assignable<RegisterFigureRequest, JsonRequest<'/api/workspaces/{ws}/figures/{name}/provenance', 'post'>>,
   Assignable<TableRequest, JsonRequest<'/api/workspaces/{ws}/tables', 'post'>>,
   Assignable<ReproRequest, JsonRequest<'/api/workspaces/{ws}/repro', 'post'>>,
+  Assignable<MarkRunRequest, JsonRequest<'/api/workspaces/{ws}/runs/{rid}/mark', 'post'>>,
+  Assignable<ImportRunRequest, JsonRequest<'/api/workspaces/{ws}/runs:import', 'post'>>,
+  Assignable<ExternalReviewRequest, JsonRequest<'/api/workspaces/{ws}/papers:review-external', 'post'>>,
 ];
 
 /**

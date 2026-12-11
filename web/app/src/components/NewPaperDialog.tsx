@@ -1,8 +1,10 @@
 import { useId, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import type { PaperAuthorInput, PaperType, WorkspaceId } from '@orange/sdk';
-import { useConfig, useCreatePaper, useStartPaperWriting, useVenues } from '../api/hooks';
+import { useConfig, useCreatePaper, useRuns, useStartPaperWriting, useVenues } from '../api/hooks';
+import { useExperiments } from '../api/runsHooks';
 import { useT } from '../i18n/useT';
+import { RunPicker, citableRuns } from './RunPicker';
 import { useToast } from './Toasts';
 import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 import { useVenueName } from './venueNames';
@@ -51,6 +53,10 @@ export function NewPaperDialog({
   const [authors, setAuthors] = useState<PaperAuthorInput[]>([{ name: '', affiliation: '' }]);
   const [keywords, setKeywords] = useState('');
   const [startWriting, setStartWriting] = useState(true);
+  const [pickedExperiments, setPickedExperiments] = useState<string[]>([]);
+  const [pickedRuns, setPickedRuns] = useState<string[]>([]);
+  const experiments = useExperiments(ws);
+  const runs = useRuns(ws);
   const ids = { title: useId(), type: useId(), language: useId(), venue: useId(), keywords: useId(), authors: useId() };
   const chosenLanguage = language ?? defaultLanguage(config.data?.locale.paper_language);
   const chosenVenue = venue ?? primary;
@@ -76,6 +82,8 @@ export function NewPaperDialog({
           .split(/[,，;；\n]+/)
           .map((k) => k.trim())
           .filter(Boolean),
+        ...(pickedExperiments.length > 0 ? { experiments: pickedExperiments } : {}),
+        ...(pickedRuns.length > 0 ? { runs: pickedRuns } : {}),
       },
       {
         onSuccess: (paper) => {
@@ -208,6 +216,38 @@ export function NewPaperDialog({
         <Field label={t('web.paper.new.keywords')} htmlFor={ids.keywords} hint={t('web.paper.new.keywords_hint')}>
           <input id={ids.keywords} className="input" value={keywords} onChange={(e) => setKeywords(e.target.value)} />
         </Field>
+        <details className="mb-3 rounded-md border border-stone-200 p-3 dark:border-stone-700">
+          <summary className="cursor-pointer text-sm font-medium">{t('web.paper.new.data_title')}</summary>
+          <p className="muted mt-2 text-xs">{t('web.paper.new.data_hint')}</p>
+          <fieldset className="mt-2">
+            <legend className="label">{t('web.paper.new.experiments')}</legend>
+            {(experiments.data ?? []).length === 0 ? (
+              <p className="muted text-xs">{t('web.runs.experiments.empty')}</p>
+            ) : (
+              <ul className="grid max-h-40 gap-1 overflow-y-auto text-sm">
+                {(experiments.data ?? []).map((e) => (
+                  <li key={e.id}>
+                    <label className="inline-flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={pickedExperiments.includes(e.id)}
+                        onChange={(ev) => setPickedExperiments((prev) => (ev.target.checked ? [...prev, e.id] : prev.filter((x) => x !== e.id)))}
+                      />
+                      <span className="font-mono text-xs">{e.id}</span>
+                      <span className="muted text-xs">{e.title}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </fieldset>
+          <RunPicker
+            legend={t('web.paper.new.runs')}
+            runs={citableRuns(runs.data)}
+            value={pickedRuns}
+            onChange={setPickedRuns}
+          />
+        </details>
         <label className="inline-flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={startWriting} onChange={(e) => setStartWriting(e.target.checked)} />
           <span>

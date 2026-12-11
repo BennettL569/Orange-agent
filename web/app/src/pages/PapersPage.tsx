@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import type { Paper } from '@orange/sdk';
 import { usePapers } from '../api/hooks';
 import { PaperStatusBadge } from '../components/domain';
+import { ExternalReviewDialog } from '../components/ExternalReviewDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
 import { Badge, EmptyState, ErrorState, Loading, PageHeader } from '../components/ui';
 import { useVenueName } from '../components/venueNames';
@@ -15,6 +16,7 @@ export function PapersPage() {
   const { t } = useT();
   const [all, setAll] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [external, setExternal] = useState(false);
   const papers = usePapers(ws, all);
   usePageTitle(t('web.papers.title'), ws);
   const items = [...(papers.data ?? [])].sort((a, b) => b.id.localeCompare(a.id));
@@ -30,6 +32,9 @@ export function PapersPage() {
               <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
               {t('web.papers.show_archived')}
             </label>
+            <button type="button" className="btn" onClick={() => setExternal(true)}>
+              {t('web.paper.external.button')}
+            </button>
             <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
               {t('web.papers.new')}
             </button>
@@ -47,6 +52,7 @@ export function PapersPage() {
       )}
       <p className="muted mt-4 text-xs">{t('web.papers.how')}</p>
       {creating && <NewPaperDialog ws={ws} points={[]} onClose={() => setCreating(false)} />}
+      {external && <ExternalReviewDialog ws={ws} onClose={() => setExternal(false)} />}
     </>
   );
 }

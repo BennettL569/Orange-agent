@@ -2368,6 +2368,269 @@
         }
       }
     },
+    "/api/workspaces/{ws}/runs/{rid}/curves": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Run Curves",
+        "description": "Metric curves of the run's own ``metrics.jsonl`` (read-only; see the module docstring).",
+        "operationId": "run_curves_api_workspaces__ws__runs__rid__curves_get",
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "maxItems": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only these metrics (repeatable); default every metric",
+              "title": "Metric"
+            },
+            "description": "Only these metrics (repeatable); default every metric"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Run Curves Api Workspaces  Ws  Runs  Rid  Curves Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{ws}/ledger": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "List Ledger",
+        "description": "The workspace's evidence ledger, oldest first (see the module docstring).",
+        "operationId": "list_ledger_api_workspaces__ws__ledger_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "experiment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of this experiment (E0001)",
+              "title": "Experiment"
+            },
+            "description": "Only entries of this experiment (E0001)"
+          },
+          {
+            "name": "point",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of this research point (P0007)",
+              "title": "Point"
+            },
+            "description": "Only entries of this research point (P0007)"
+          },
+          {
+            "name": "run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of this run (R0003)",
+              "title": "Run"
+            },
+            "description": "Only entries of this run (R0003)"
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact metric name",
+              "title": "Metric"
+            },
+            "description": "Exact metric name"
+          },
+          {
+            "name": "citable",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of citable / void runs",
+              "title": "Citable"
+            },
+            "description": "Only entries of citable / void runs"
+          },
+          {
+            "name": "mark",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "for_paper",
+                    "void",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of runs with this mark",
+              "title": "Mark"
+            },
+            "description": "Only entries of runs with this mark"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Ledger Api Workspaces  Ws  Ledger Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspaces/{ws}/runs:import": {
       "post": {
         "tags": [
@@ -3912,6 +4175,60 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "Paper Values View",
+        "description": "The paper's ledger values, read-only: nothing is written and no event is appended (the web's\n\"Numbers from the ledger\" panel; see the module docstring).",
+        "operationId": "paper_values_view_api_workspaces__ws__papers__pid__values_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Paper Values View Api Workspaces  Ws  Papers  Pid  Values Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/workspaces/{ws}/papers/{pid}/lint-numbers": {
@@ -4240,7 +4557,7 @@
           "papers"
         ],
         "summary": "Paper Pdf",
-        "description": "The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response\nwould open the file again, after a build may have replaced it).",
+        "description": "The PDF of the last successful build: the very bytes whose SHA-256 was checked (a file response\nwould open the file again, after a build may have replaced it).\n\n``inline=true`` serves the same bytes for the web's preview: ``Content-Disposition: inline``,\n``X-Frame-Options: SAMEORIGIN`` and ``Content-Security-Policy: frame-ancestors 'self'`` (the\nmiddleware only adds headers that are not present, so these win over its ``DENY``). This is safe:\nthe bytes are Orange's own build of the sanitized sources, served as ``application/pdf`` with\n``nosniff`` — no HTML is served, and the document can only be framed by the same origin. There is\ndeliberately no ``sandbox`` directive and no ``default-src`` / ``object-src`` on this response:\nChrome refuses to render a PDF in a sandboxed document or under ``object-src 'none'``. The app's\nHTML CSP is unchanged (its ``frame-src`` falls back to ``default-src 'self'``, so a same-origin\nframe is already allowed; ``object-src 'none'`` does not apply to iframes). Other query parameters\n(the web's cache-busting ``v``) are ignored. Without ``inline`` the response is a download as before.",
         "operationId": "paper_pdf_api_workspaces__ws__papers__pid__pdf_get",
         "parameters": [
           {
@@ -4262,6 +4579,18 @@
               "title": "Ws"
             },
             "description": "Workspace id (registry UUID)"
+          },
+          {
+            "name": "inline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Serve for the browser's own PDF viewer (same-origin iframe)",
+              "default": false,
+              "title": "Inline"
+            },
+            "description": "Serve for the browser's own PDF viewer (same-origin iframe)"
           }
         ],
         "responses": {
@@ -4849,12 +5178,57 @@
       }
     },
     "/api/workspaces/{ws}/papers:review-external": {
+      "get": {
+        "tags": [
+          "papers"
+        ],
+        "summary": "External Review Plan",
+        "description": "Preflight of an external review (no manuscript involved): the reviewer models with where they\nrun, whether a remote primary needs the user's confirmation, the publishers' warning and the\ndefault results folder (see the module docstring).",
+        "operationId": "external_review_plan_api_workspaces__ws__papers_review_external_get",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Workspace id (registry UUID)",
+              "title": "Ws"
+            },
+            "description": "Workspace id (registry UUID)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response External Review Plan Api Workspaces  Ws  Papers Review External Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "papers"
         ],
         "summary": "Review External Manuscript",
-        "description": "Review someone else's manuscript on this machine (see the module docstring).",
+        "description": "Review someone else's manuscript on this machine (see the module docstring). The manuscript is\na path on this machine or an upload (``name`` + ``content_base64``, exactly one of the two). An\nupload is validated and decoded, the reviewer models are checked (a remote primary without\nconfirmation is refused before anything is written), then the bytes go to a private temporary\nfolder outside every workspace and are deleted after the review — also on failure.",
         "operationId": "review_external_manuscript_api_workspaces__ws__papers_review_external_post",
         "parameters": [
           {
@@ -10980,11 +11354,44 @@
       "ExternalReviewRequest": {
         "properties": {
           "path": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Path",
-            "description": "Absolute path of the manuscript PDF on this machine"
+            "description": "Absolute path of the manuscript PDF on this machine (or an upload)"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "File name (with content_base64)"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 14680064
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64",
+            "description": "The manuscript PDF uploaded from the browser (≤ 10 MiB)"
           },
           "out": {
             "anyOf": [
@@ -11008,9 +11415,6 @@
           }
         },
         "type": "object",
-        "required": [
-          "path"
-        ],
         "title": "ExternalReviewRequest"
       },
       "FetchFulltextRequest": {

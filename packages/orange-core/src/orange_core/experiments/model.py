@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orange_core.compute.record import RunCost
+
 __all__ = [
     "EXPERIMENT_PREFIX",
     "LEDGER_VERSION",
@@ -78,6 +80,9 @@ class RunSummary(BaseModel):
     seeds: dict[str, int] = Field(default_factory=dict)
     labels: dict[str, str] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
+    cost: RunCost | None = None
+    """Cost recorded in ``run.json`` at import (runs imported before it was projected: ``None``;
+    their ``run.json`` still has it)."""
     ledger_count: int = 0
     content_sha256: str | None = None
     """Fingerprint of the imported files (duplicate imports are refused unless allowed)."""

@@ -34,6 +34,13 @@ import {
   type VenueLevel,
   type VerdictNote,
   type EvidenceType,
+  type CurveSeries,
+  type LedgerItem,
+  type LedgerResponse,
+  type PaperValue,
+  type PaperValuesView,
+  type RunCurves,
+  type RunDetail,
 } from './types';
 
 type Raw = Record<string, unknown>;
@@ -468,4 +475,88 @@ function normalizeRecord(raw: unknown): JudgmentRecord | null {
 export function stripOptionNumber(option: string): string {
   const stripped = option.replace(/^\s*(?:\(\d{1,3}\)\s*|\d{1,3}[.)．:：]\s+|\d{1,3}、\s*)/, '');
   return stripped.trim() === '' ? option.trim() : stripped.trim();
+}
+
+// -- runs, curves, ledger and paper values (lists may be missing on older servers) ----------------
+
+/** `GET …/runs/{rid}`: keep the summary fields, ensure `ledger` is a list. */
+export function normalizeRunDetail(input: unknown): RunDetail {
+  const raw: Raw = isObj(input) ? input : {};
+  return { ...(raw as unknown as RunDetail), ledger: arr(raw.ledger) as RunDetail['ledger'] };
+}
+
+function normalizeCurveSeries(s: Raw): CurveSeries {
+  return {
+    name: str(s.name),
+    split: strOrNull(s.split),
+    seed: num(s.seed),
+    unit: strOrNull(s.unit),
+    x: s.x === 'step' ? 'step' : 'index',
+    points: arr(s.points)
+      .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && num(p[0]) !== null && num(p[1]) !== null)
+      .map((p) => [p[0], p[1]]),
+    count: num(s.count) ?? 0,
+    downsampled: bool(s.downsampled),
+  };
+}
+
+/** `GET …/runs/{rid}/curves`: ensure the metric and series lists are present. */
+export function normalizeRunCurves(input: unknown): RunCurves {
+  const raw: Raw = isObj(input) ? input : {};
+  const source = isObj(raw.source) ? { file: str(raw.source.file), sha256: str(raw.source.sha256) } : null;
+  return {
+    run: str(raw.run),
+    source,
+    metrics: strings(raw.metrics),
+    series: arr(raw.series).filter(isObj).map(normalizeCurveSeries),
+    truncated: bool(raw.truncated),
+    skipped: num(raw.skipped) ?? 0,
+    lines: num(raw.lines) ?? 0,
+  };
+}
+
+/** `GET …/ledger`: ensure the items list and total are present. */
+export function normalizeLedgerResponse(input: unknown): LedgerResponse {
+  const raw: Raw = isObj(input) ? input : {};
+  return { items: arr(raw.items) as LedgerItem[], total: num(raw.total) ?? arr(raw.items).length };
+}
+
+function normalizePaperValue(v: Raw): PaperValue {
+  const source = isObj(v.source) ? v.source : {};
+  return {
+    key: str(v.key),
+    value: num(v.value) ?? 0,
+    number: str(v.number),
+    unit: str(v.unit),
+    text: str(v.text),
+    run: str(v.run),
+    experiment: str(v.experiment),
+    point: strOrNull(v.point),
+    entry: str(v.entry),
+    name: str(v.name),
+    split: strOrNull(v.split),
+    seed: num(v.seed),
+    step: num(v.step),
+    ledger_unit: strOrNull(v.ledger_unit),
+    source: { file: str(source.file), line: num(source.line) },
+  };
+}
+
+/** `GET …/papers/{pid}/values`: ensure the lists are present; `keys_used`/`unknown_keys` stay null on error. */
+export function normalizePaperValuesView(input: unknown): PaperValuesView {
+  const raw: Raw = isObj(input) ? input : {};
+  const keysError = isObj(raw.keys_error)
+    ? { code: str(raw.keys_error.code), message: strOrNull(raw.keys_error.message) ?? undefined, details: isObj(raw.keys_error.details) ? raw.keys_error.details : undefined }
+    : null;
+  return {
+    paper: str(raw.paper),
+    file: str(raw.file),
+    values: arr(raw.values).filter(isObj).map(normalizePaperValue),
+    runs: strings(raw.runs),
+    excluded: arr(raw.excluded).filter(isObj).map((e) => ({ run: str(e.run), reason: str(e.reason) })),
+    unused_formats: strings(raw.unused_formats),
+    keys_used: Array.isArray(raw.keys_used) ? strings(raw.keys_used) : null,
+    unknown_keys: Array.isArray(raw.unknown_keys) ? strings(raw.unknown_keys) : null,
+    ...(keysError ? { keys_error: keysError } : {}),
+  };
 }

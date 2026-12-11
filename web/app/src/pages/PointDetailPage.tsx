@@ -892,7 +892,7 @@ function Runs({ ws, pointId }: { ws: WorkspaceId; pointId: string }) {
             return (
               <li key={r.id} className="rounded-md border border-stone-200 px-3 py-2 dark:border-stone-700" data-testid={`run-${r.id}`}>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className={`font-mono ${r.citable ? '' : 'line-through'}`}>{r.id}</span>
+                  <Link to={`/w/${encodeURIComponent(ws)}/runs/${encodeURIComponent(r.id)}`} className={`font-mono ${r.citable ? '' : 'line-through'}`}>{r.id}</Link>
                   <span className="muted font-mono text-xs">{r.experiment_id}</span>
                   <Badge tone={r.status === 'succeeded' ? 'success' : r.status === 'failed' ? 'danger' : 'neutral'}>{label(`compute.run_status.${r.status}`)}</Badge>
                   {r.mark === 'for_paper' && <Badge tone="accent">{label('compute.mark.for_paper')}</Badge>}
@@ -913,7 +913,11 @@ function Runs({ ws, pointId }: { ws: WorkspaceId; pointId: string }) {
           })}
         </ul>
       )}
-      <p className="muted mt-3 text-xs">{t('web.point.runs.import_hint', { id: pointId })}</p>
+      <p className="muted mt-3 text-xs">
+        <Link to={`/w/${encodeURIComponent(ws)}/runs?point=${encodeURIComponent(pointId)}`}>{t('web.runs.open_in_experiments')}</Link>
+        {' — '}
+        {t('web.runs.marked_there')}
+      </p>
     </Section>
   );
 }

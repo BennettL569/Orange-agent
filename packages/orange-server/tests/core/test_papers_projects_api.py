@@ -178,3 +178,64 @@ def test_build_and_download(api: Any, ws_id: str, ow: Any) -> None:
         and pdf.headers["content-type"] == "application/pdf"
         and pdf.content.startswith(b"%PDF")
     )
+
+
+def _fake_built_pdf(api: Any, ws_id: str, ow: Any) -> tuple[dict[str, Any], bytes]:
+    """A paper with a built PDF without TeX: write ``build/main.pdf`` and record the build event with
+    its SHA-256 (as the recorder does), so ``pdf_bytes`` serves exactly these bytes."""
+    import hashlib
+
+    from orange_core.events import Actor, NewEvent
+
+    paper = _create(api, ws_id)
+    data = b"%PDF-1.4\n% fake built bytes for the preview test\n%%EOF\n"
+    build = Path(ow.workspace.root) / paper["dir"] / "build"
+    build.mkdir(exist_ok=True)
+    (build / "main.pdf").write_bytes(data)
+    ow.workspace.commit(
+        NewEvent(
+            type="paper.built",
+            actor=Actor.user(),
+            subject=paper["id"],
+            data={"ok": True, "stage": "compile", "pdf_sha256": hashlib.sha256(data).hexdigest(), "pages": 1},
+        )
+    )
+    return paper, data
+
+
+def test_pdf_attachment_and_inline(api: Any, ws_id: str, ow: Any, client: Any) -> None:
+    from orange_server.security import CONTENT_SECURITY_POLICY
+
+    paper, data = _fake_built_pdf(api, ws_id, ow)
+    url = f"/api/workspaces/{ws_id}/papers/{paper['id']}/pdf"
+    # default: a download, framed by nobody (the middleware's DENY)
+    attach = api.get(url)
+    assert attach.status_code == 200 and attach.content == data
+    assert attach.headers["content-type"] == "application/pdf"
+    assert attach.headers["content-disposition"] == f'attachment; filename="{paper["id"]}.pdf"'
+    assert attach.headers["x-frame-options"] == "DENY"
+    assert "content-security-policy" not in attach.headers
+    # inline: the browser's own viewer in a same-origin iframe; other query params (v) are ignored
+    inline = api.get(url, params={"inline": "true", "v": "abc123"})
+    assert inline.status_code == 200 and inline.content == data
+    assert inline.headers["content-type"] == "application/pdf"
+    assert inline.headers["content-disposition"] == f'inline; filename="{paper["id"]}.pdf"'
+    assert inline.headers["x-content-type-options"] == "nosniff"
+    assert inline.headers["x-frame-options"] == "SAMEORIGIN"
+    assert inline.headers["content-security-policy"] == "frame-ancestors 'self'"
+    assert inline.headers["cache-control"] == "no-store"
+    csp = inline.headers["content-security-policy"]
+    assert (
+        "sandbox" not in csp
+        and "default-src" not in csp
+        and "object-src" not in csp
+        and "plugin-types" not in csp
+    )
+    # inline=false is the download again
+    assert api.get(url, params={"inline": "false"}).headers["content-disposition"].startswith("attachment")
+    # the app's HTML CSP is byte-identical (the preview did not weaken it)
+    page = client.get("/")
+    assert page.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
+    assert (
+        "frame-ancestors 'none'" in CONTENT_SECURITY_POLICY and "object-src 'none'" in CONTENT_SECURITY_POLICY
+    )
