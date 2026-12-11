@@ -1,13 +1,14 @@
 # Weekly full eval (plan §5.14 "另外每周跑一次全量评测"): every gold set under the REAL runtime with the
 # live literature APIs: `uv run python evals/run.py all --runtime real`. This is the run that measures
-# prompts and model defaults. The PR regression gate (ci.yml eval-gate) uses the demo runtime, which
-# never compares LLM-judged metrics.
+# prompts and model defaults. The offline demo PR gate (ci.yml eval-gate) never compares LLM-judged
+# metrics; the real-model PR gate is evals-pr.yml (small sample on prompt / skill / scoring / model PRs).
 #
 #   * Models: the repository variable ORANGE_EVALS_CONFIG_TOML (the run's ~/.orange/config.toml: providers,
 #     routing, judge panel; no keys). Keys: repository secrets ORANGE_SECRET_<PROVIDER ID>, listed below.
 #     Missing configuration or a missing key for a routed provider skips the run (green, with a notice).
-#   * Monthly eval budget guard: what earlier runs this month spent (their ledger.json) plus an estimate for
-#     this run must fit ORANGE_EVALS_MONTHLY_BUDGET_CNY, otherwise the run is skipped. It fails closed.
+#   * Monthly eval budget guard: ONE budget shared with nightly.yml (real-model-smoke) and evals-pr.yml;
+#     the guard counts all three workflows' runs this month (their ledger.json) plus an estimate for this
+#     run, and must fit ORANGE_EVALS_MONTHLY_BUDGET_CNY, otherwise the run is skipped. It fails closed.
 #   * Baseline: the summary.json of the newest full run on the default branch (--baseline, tolerance
 #     ORANGE_EVALS_TOLERANCE). A dispatch on another branch compares that branch with it.
 #   * Archive: summary.json + ledger.json (artifact evals-weekly-summary, 90 days). The run is red only when

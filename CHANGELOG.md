@@ -8,6 +8,18 @@ All notable changes to Orange are listed here. The format follows
 
 ### Added
 
+- **Real-model evals in CI, blind review and the venue-tier runner** (plan §5.14; `docs/dev/CI.md`, `evals/README.md`):
+  the nightly real-model smoke (`.github/scripts/nightly_smoke.py`) drives `orange` end to end with the cheapest
+  models that meet the judge-panel rule, records the real cost even when a step fails, and runs under the monthly
+  budget guard shared with the weekly evals. The new `evals-pr.yml` runs the evals on pull requests that touch the
+  gated paths with real models, compares them with the base branch (separate Orange state per run, tolerance 0.15,
+  provisional) and can be made a required check with `ORANGE_EVALS_PR_GATE_REQUIRED=true`; it never uses
+  `pull_request_target`, and changes to `evals/human/` do not start it. `evals/blind_review.py` prepares and scores
+  a blind review of Orange's top points (precision@5 over the fixed top group; incomplete ratings give "unknown"
+  instead of a verdict). `evals/run.py venue-tier` measures venue-tier prediction (baseline-only result); it skips
+  with a stated reason until the gold set is built with `evals/build_venue_tier.py` (no gold data is shipped).
+  Owner setup: `ORANGE_SECRET_*` secrets, the config variables and, optionally, branch protection.
+
 - **`orange self check`, `orange self update` and `orange self backup`** (§5.16 "更新", §7;
   `packaging/README.md` §8, user guides 16.5): Orange now updates itself on request, never in the
   background. `orange self check` reads the release list (GitHub's releases of the repository, or

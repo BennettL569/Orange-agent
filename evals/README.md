@@ -7,13 +7,16 @@ traffic that lets the literature-dependent sets run offline in CI.
 ```
 evals/
 ├─ run.py                     entry point (puts evals/ on sys.path, calls orange_evals.cli)
+├─ blind_review.py            entry point of the monthly human blind review (orange_evals.blind_review)
+├─ build_venue_tier.py        dev tool: fetch the venue-tier gold set from OpenReview / dblp (network)
 ├─ diagnose_novelty.py        novelty retrieval diagnosis (raw recordings outside the repository)
 ├─ replay_equivalence.py      does a sanitised fixture replay the live ranking? (raw recordings)
 ├─ rebuild_fixture.py         rebuild a committed fixture with the current sanitising rules
 ├─ orange_evals/
 │  ├─ datasets.py             gold-set format (JSONL header + items), loaders, item models
-│  ├─ metrics.py              recall@k, false refutation, citation gate, ask P/R, score std, unsourced numbers
+│  ├─ metrics.py              recall@k, false refutation, citation gate, ask P/R, score std, Spearman, unsourced numbers
 │  ├─ gates.py                §5.14 thresholds + regression comparison against a baseline
+│  ├─ blind_review.py         monthly blind packet (pack) and its metrics (score)
 │  ├─ httpfixtures.py         record / record-missing / replay transports (sanitised JSONL fixtures)
 │  ├─ literature.py           LiteratureService for live / record / record-missing / replay
 │  ├─ runtime.py              demo / real AgentRuntime, scratch workspaces
@@ -24,6 +27,7 @@ evals/
 ├─ datasets/<set>.v0.jsonl    the gold sets
 ├─ fixtures/http/<set>.<privacy>.jsonl   recorded API responses (offline replay; citation-fake,
 │                                        novelty-prior, novelty-fresh in keywords_only mode)
+├─ human/<YYYY-MM>.jsonl      monthly blind-review records (see human/README.md)
 ├─ results/                   run reports (git-ignored)
 └─ tests/                     unit tests + the offline citation-fake gate (part of `uv run pytest`)
 ```
@@ -206,7 +210,7 @@ every dblp keyword search timed out after ~2 min of retries). Pause between reco
 | `score-stability` | 5 cards × 3 wordings × the judge panel | **max_std_N**, **max_std_F** (wording), **max_model_std_N**, **max_model_std_F** (model); means, other dimensions | every card ≤ 0.7 | yes |
 | `provenance` | 8 papers written by the writing job (types × languages; 2 with a hostile section writer) | **unsourced_numbers** = numbers in the printed text (PDF) that are no ledger value + lint-numbers findings; papers, sections, values used, citations, to-do markers, constructs neutralized, sections replaced, PDFs built | 0 | no (rule-based: the job's checks decide what is saved) |
 | `provenance-review` (v0, 2026-12-04) | 4 papers written by the writing job, then reviewed and revised by the review job (en + zh-CN; 2 with a hostile reviser) | **unsourced_numbers** after the revisions (same two detectors, on the PDF built after the last revision); sections revised / rejected, papers not revised (a failed unit), review rounds | 0 | no (rule-based: revisions pass the writing gates) |
-| `venue-tier` | not in v0 | tier accuracy, correlation with human ratings | baseline only (先只记录基线) | – |
+| `venue-tier` | 24 OpenReview (12 accept / 12 reject) + 18 CCF (6 per tier) — **not built yet** (builder needs OpenReview/dblp access; a synthetic test fixture stands in) | decision accuracy / balanced accuracy, Spearman with human ratings, tier accuracy / within-one, out-of-scope rate | **baseline only** (先只记录基线) | yes |
 
 The thresholds live in `orange_evals/gates.py` and are the plan's **initial** gates
 ("M0 之后校准"); recalibrate them after the M0 decision meeting in one reviewed change to `GATES`
@@ -259,6 +263,47 @@ information.
   this is a wording × judge matrix: the *wording* spread is the sample std (n − 1) of the three
   wordings' panel means, the *model* spread the sample std of the members' means over the wordings
   (the prompt variant is tied to the member, as in the pipeline).
+* **venue-tier** — each item's card is assessed against its target profiles with the real venue flow
+  (`assess_point_detailed`); the metrics use the judges' aggregated level **before** the deterministic
+  caps (see the venue-tier section below). Baseline only, no gate.
+
+### venue-tier (baseline only, 先只记录基线)
+
+**What it measures.** Whether Orange's venue judges rank papers the way the real outcomes do:
+OpenReview accept/reject decisions (with the mean reviewer rating) and CCF A/B/C tiers. The metrics are
+`decision_accuracy` and `decision_balanced_accuracy` (OpenReview: predicted accept ⇔ the uncapped judge
+level is `meets`), `spearman_human` (the mean judge level vs the mean reviewer rating, ties averaged,
+`null` below 3 items), `tier_accuracy` and `tier_within_one` (CCF: predicted tier = A if `meets` on the A
+profile, else B if `meets` on B, else C if `meets` on C, else "below C"; ordinal A3 B2 C1 below0),
+`out_of_scope_rate` and `n_failed`. **All baseline only — no gate** (`BASELINE_ONLY_SETS` in `gates.py`):
+the set summary carries `baseline_only: true`, the report says "baseline only — no gate (plan §5.14
+先只记录基线)", and the regression gate never blocks on it.
+
+**Why uncapped judge levels.** Gold items carry no Orange N/S/E scores, so the deterministic threshold
+caps would cap every verdict at `borderline` (a score-missing minor gap). The runner therefore measures
+the judges' aggregated level *before* caps (`aggregate_levels` over `assessment.reviews`; an
+out-of-scope point whose review was skipped is `out_of_scope`). The capped verdict level is recorded per
+item too, as information.
+
+**Memorisation caveat.** The OpenReview items come from the newest ICLR whose decisions are public
+(2026 if available, else 2025) — newer means less memorised by the models. The labels are facts
+(decisions, ratings, tiers); the `point` texts are paraphrases written for Orange, never the paper's
+title or abstract (`tests/test_no_leakage.py` checks no point field contains the source title).
+
+**Building it.** `evals/build_venue_tier.py fetch` pulls candidates from the public OpenReview API v2
+(submissions, decisions, review ratings) and dblp (CC0 metadata), abstracts via OpenAlex/Crossref, into
+the gitignored cache `evals/.cache/venue-tier/`; `verify` checks every item against the cache. Write the
+`point` paraphrases from the cached abstracts and **confirm every CCF tier against the official CCF list
+text** before writing an item. The builder is a dev tool (stdlib urllib, polite `orange-evals`
+User-Agent), never imported by tests.
+
+**State: not built yet.** The OpenReview API and dblp were unreachable from the development environment
+(bot challenges), so no real `datasets/venue-tier.v0.jsonl` is committed. The item model, runner, builder
+and a clearly synthetic fixture (`tests/fixtures/venue-tier/`, tests only) ship now; `evals/run.py all`
+includes venue-tier as **skipped** until the gold set is built. **Remaining owner step:** run the builder
+with network access, write the paraphrases, confirm the CCF tiers, commit the dataset; the weekly real
+run then records the first real baseline (needs the owner's keys). The demo runtime runs the set offline
+and deterministically once the dataset exists (scripted `venue_assessor.*`).
 
 ### v0 baseline (2026-11-28, orange-core 0.1.0)
 
@@ -526,15 +571,20 @@ Per set:
 Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI 就跑一次小样本评测；结果比主分支差就不能合入。
 另外每周跑一次全量评测。"
 
-### What CI does today: the `eval-gate` job of `.github/workflows/ci.yml`
+### The offline demo gate: the `eval-gate` job of `.github/workflows/ci.yml`
 
-* **When**: on pull requests whose diff against the base touches the `gated` path list in `ci.yml`:
+* **When**: on pull requests whose diff against the base touches the gated-path list
+  (`GATED_PATTERNS` in `.github/scripts/eval_gate.py`, the one authoritative copy; `ci.yml` and
+  `evals-pr.yml` both classify with `eval_gate.py --changed-since BASE_SHA`):
   `content/{prompts,skills,catalog,kb-venues}/`, `orange_core/prompts.py`,
   `orange_core/points/scoring.py`, `orange_core/models/{presets,roles,routing,catalog}.py`,
   `orange_core/{explore,literature,questions}/`, `orange_core/venues/assess.py`,
-  `orange_runtime/{chat,runtime}.py`, `orange_server/routes/chat.py`, `evals/`,
-  `.github/scripts/eval_gate.py` and `ci.yml` itself. That list (not this README) is authoritative;
-  a new place for inline prompt text must be added there.
+  `orange_runtime/{chat,runtime}.py`, `orange_server/routes/chat.py`, `evals/`, and the gate's own
+  machinery (`.github/scripts/eval_gate.py`, `.github/scripts/evals_weekly.py`, `ci.yml`,
+  `evals-pr.yml`). That list (not this README) is authoritative; a new place for inline prompt text must
+  be added there. `UNGATED_PATTERNS` excludes `evals/human/` — the monthly blind-review records are
+  committed every month and nothing measures them, so they must not start a paid run. A change to the
+  gate's own machinery runs **both** gates.
 * **What it runs**: `uv run python evals/run.py all --runtime demo --offline --quiet --out DIR` on the
   PR's base commit (a `git worktree`), then `uv run python evals/run.py all --runtime demo --offline
   --out DIR --baseline <base summary.json>` on the PR. No LLM calls, no network, no cost.
@@ -566,25 +616,58 @@ Plan: "只要改了提示词、Skill、评分规则或模型的默认值，CI �
   than main"); today that is novelty-prior `recall_at_10` offline (citation-fake passes since the
   2026-11-28 fixes; novelty-prior's live recall is reported in `docs/dev/NOVELTY-RETRIEVAL.md`).
 
-### Not automated yet (needs a provider key as a repository secret and the eval budget)
+### The real-model gate: the `real-gate` job of `.github/workflows/evals-pr.yml`
 
-* **Small-sample real-model run on prompt PRs**: run it by hand and attach the report, comparing
-  with an earlier *real* run of the same sample:
-  `uv run python evals/run.py ask-or-not score-stability novelty-fresh --runtime real --limit 8
-  --baseline <earlier real summary.json> --tolerance 0.05` (live literature: offline novelty runs
-  under a real critic are not representative, see above). The tolerance covers sampling noise until
-  M0 calibrates it.
-* **Weekly full run**: `uv run python evals/run.py all --runtime real` (live literature); archive
-  `summary.json` as the baseline for the next real runs. No workflow schedules it yet (`nightly.yml`
-  runs the slow / live pytest suites only).
+The demo gate does not evaluate prompts; this job does (plan §5.14 回归门禁). Check name
+**"real-model regression gate (§5.14)"**.
+
+* **When**: on `pull_request` (opened / synchronize / reopened / ready_for_review), **no `paths`
+  filter** so a required check always reports. It classifies with the same `GATED_PATTERNS`. Never
+  `pull_request_target`.
+* **Skips green** (notice + job-summary line), in order: not gated ("nothing to evaluate"); draft PR
+  ("evaluated when marked ready"); fork / Dependabot ("secrets are not available to this PR"; the PR
+  author, not `github.actor`); preflight not configured; over the shared monthly budget. **Strict mode**
+  (`ORANGE_EVALS_PR_GATE_REQUIRED` takes `true`, case-insensitive; any other value or none = non-strict)
+  fails a gated, non-draft PR that was *not* evaluated (fork, not configured, over budget) instead of
+  skipping.
+* **What it runs**: `evals/run.py $SETS --runtime real --limit $LIMIT --quiet` on the base commit (a
+  `git worktree`) then on the PR with `--baseline <base summary> --tolerance $TOL`, **live literature**
+  (offline real-model novelty runs are not representative, see above). Each run uses its **own
+  `ORANGE_HOME`** so the base run's spend/caches cannot change the PR result. Defaults: `SETS` =
+  `ask-or-not score-stability novelty-fresh` (each validated against `SET_NAMES`), `LIMIT` = 8,
+  `TOL` = 0.15. With the default `--limit 8` one flipped item moves a set-level rate by 0.125, so sampling
+  noise of one item does not block and two items do; provisional, to be **calibrated from the first real
+  runs** (compare base-vs-base noise) and set via `ORANGE_EVALS_PR_TOLERANCE`. No base harness / no base
+  summary → warning, nothing enforced (like the demo gate).
+* **How it decides**: `eval_gate.py --pr … --base … --harness-exit … --tolerance $TOL`. Under the real
+  runtime a gate that passed on the base and fails on the PR blocks **only if the harness also lists it
+  as a regression** (worse by more than the tolerance); a flip within the tolerance is a warning
+  ("sampling noise"). The job summary shows the sets, `--limit`, n items per set, tolerance, and the LLM
+  calls and cost of both runs. `summary.md` is **not** uploaded or appended (per-item reports quote gold
+  items); the archive holds the two `summary.json` + `ledger.json`.
+* **Model defaults**: routing comes from the configured models (`ORANGE_EVALS_PR_CONFIG_TOML`, else
+  `ORANGE_EVALS_CONFIG_TOML`) — Orange has **no built-in role routing** (`resolve_role` raises
+  `models.role_unset`). Changes to model catalog/preset settings take effect in this run, but a change of
+  which model a role uses is measured only by changing the config variable; a providers-only config is
+  skipped, not run with defaults.
+* **Budget**: shares the one monthly eval budget with evals-weekly and the nightly smoke
+  (`evals_weekly.py budget --workflow evals-pr.yml --no-baseline`); its ledger is the summed cost of the
+  two runs. Two runs starting at the same moment can overshoot the budget by one estimate.
+
+### Not automated yet
+
 * Re-record fixtures monthly, or `--record-missing` when replay reports fixture misses.
+* Build the venue-tier gold set (`evals/build_venue_tier.py`, needs OpenReview/dblp access) and record
+  its first real baseline in the weekly run (needs the owner's keys).
 
-**Merge rule**: the PR may not merge if an enforced gate gets worse than on the base (eval-gate),
-or, for prompt / model changes, if the manual real run shows a gated LLM metric worse than the
-previous real baseline. A deliberate trade-off needs the owner's sign-off in the PR.
+**Merge rule**: the PR may not merge if an enforced gate gets worse than on the base — the offline
+demo gate (rule-based metrics) or, for prompt / Skill / scoring / model-default changes, the real-model
+gate (`evals-pr.yml`, LLM metrics beyond the tolerance). A deliberate trade-off needs the owner's
+sign-off in the PR. Branch protection (which checks are required) is the owner's to configure.
 
-**Budget**: LLM evals are paid from the monthly eval budget of §5.14 (e.g. 300–800 RMB);
-`summary.json` reports LLM calls and cost per set (from the workspaces' budget ledgers).
+**Budget**: LLM evals are paid from the one monthly eval budget of §5.14 (e.g. 300–800 RMB), shared by
+evals-weekly, the nightly smoke and evals-pr; `summary.json` reports LLM calls and cost per set (from the
+workspaces' budget ledgers).
 
 ## Monthly human blind review (§5.14 人工评测)
 
@@ -599,17 +682,42 @@ The researcher's own blind judgement is the only trusted measure of novelty and 
 3. **Rate each point**: (a) *worth a week of my time?* yes / no; (b) novelty 0–5 on the N anchors;
    (c) significance 0–5 on the S anchors; (d) *already done?* — cite the paper if known;
    (e) one free-text line.
-4. **Record** in `evals/human/<YYYY-MM>.jsonl` (one line per point; ids are revealed only after
+4. **Record** in `evals/human/<YYYY-MM>.jsonl` (one line per rated point; ids are revealed only after
    rating), e.g.
    `{"blind_id": "B07", "point_id": "P0012", "workspace": "ws_…", "worth_a_week": true, "N": 3,
-   "S": 4, "already_done": null, "note": "…", "rater": "owner", "date": "2026-12-01", "plant": false}`.
+   "S": 4, "already_done": null, "rater": "owner", "date": "2026-12-01", "plant": false}`. The free-text
+   `note` is included **only** with `--include-notes` (notes can reveal the idea); no idea text ever goes
+   into the record. See `evals/human/README.md`.
 5. **Compute**: worth-a-week precision of the top-5 (P0-1 ②: ≥ 2 of 5), Spearman correlation of
    Orange's composite with the human ratings, |N_orange − N_human|, plants caught.
 6. **Act**: if fewer than 2 of the top 5 are worth a week two months in a row, revisit the explore
    funnel and prompts (P0-1 fallback: drop automatic promotion, require manual confirmation);
    disagreements feed the next gold-set version and the gate calibration.
 
-(v0 has no tooling for the blind packet yet; it is a manual export of the board.)
+**Tooling** (`evals/blind_review.py`, reads points read-only — no writes, no migrations):
+
+```bash
+# build the blind packet (default out: $ORANGE_HOME/evals/blind/<YYYY-MM>/, dir 0700, files 0600)
+uv run python evals/blind_review.py pack --all-workspaces --month 2026-12 --top 10 --controls 5 --plants 2
+#   ... or --workspace DIR (repeatable); --lang en|zh-CN; --seed N; --no-closest-work; --out DIR
+# fill in <out>/ratings.jsonl, then score it (writes evals/human/<YYYY-MM>.jsonl)
+uv run python evals/blind_review.py score --dir <out> [--record PATH] [--replace] [--include-notes]
+```
+
+`pack` refuses an `--out` inside the git repository (the packet holds unpublished research ideas). The
+packet labels and instructions come from the locale catalogs (`evals.blind.*`, en + zh-CN). **Known
+tell:** plants have no closest-work list; `--no-closest-work` removes the closest-work titles for every
+entry, hiding that tell. Fewer eligible points than requested → use what exists with a warning; zero →
+exit 2. `score` validates the ratings (unknown/duplicate blind ids, N/S integers 0–5, `worth_a_week`
+boolean; unrated lines reported and excluded) and computes precision@5, the two Spearman correlations
+(average ranks for ties, `null` below 3 rated points), mean |N difference| and plants caught.
+**precision@5** is over Orange's top group fixed by `key.json` (all non-plant, non-control entries sorted
+by composite, first `min(5, count)`) — an unrated top-5 point does **not** pull the 6th-ranked point in.
+It is `top5_worth_a_week / n_top5_rated` (`null` if none of the group is rated). The P0-1 ② pass flag is
+`true` once ≥ 2 are worth a week (even if only part of the group is rated), `false` only when the whole
+group is rated and fewer than 2 are, else `null` (incomplete). The summary reports `n_top5`,
+`n_top5_rated`, and `top_group_size` when the group has fewer than 5 (the ≥ 2 threshold is unchanged).
+With zero rated lines `score` writes nothing and exits 2 ("no ratings yet: fill ratings.jsonl first").
 
 ### provenance (activated 2026-11-29)
 
@@ -717,6 +825,11 @@ run of two items where TeX is installed).
   year, venue) for identification; no abstracts or other text are copied.
 * Fixtures are API responses of OpenAlex (CC0 data), Crossref (metadata, no abstracts or reference
   lists kept), arXiv (metadata; abstracts removed) and dblp (CC0), sanitised as described above.
+* **venue-tier** (when built): OpenReview decisions and reviewer ratings are facts (the venue's content
+  licence as stated on OpenReview); dblp metadata is CC0 1.0; CCF tier assignments are facts of the CCF
+  list (edition 2022, confirmed against the official list text). The `point` texts are paraphrases
+  written for Orange under the repository licence (CC0-1.0); no title or abstract is copied. The
+  committed synthetic test fixture (`tests/fixtures/venue-tier/`) is invented test data, not real papers.
 * Fabricated references (`label: fake`) are invented and must never be cited. Some of them carry
   **real researchers' names**, because they imitate a mis-citation of a real paper:
   `doi_wrong_title` / `arxiv_wrong_title` (cf-fake-018 to -024: an invented title on the real

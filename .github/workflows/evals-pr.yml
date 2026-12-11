@@ -1,0 +1,344 @@
+# Real-model regression gate on prompt / Skill / scoring / model-default PRs (plan §5.14 回归门禁):
+# "只要改了提示词、Skill、评分规则或模型的默认值，CI 就跑一次小样本评测；结果比主分支差就不能合入。"
+# The offline demo gate (ci.yml eval-gate) stays as it is; THIS job measures the LLM-judged metrics with
+# real models on a small sample, on the PR and its base commit, and blocks only what got worse.
+#
+#   * Trigger: pull_request (opened / synchronize / reopened / ready_for_review), NO paths filter so a
+#     required check always reports. Never pull_request_target. The gated-path list is authoritative in
+#     .github/scripts/eval_gate.py (GATED_PATTERNS); a PR that touches none of it skips green.
+#   * Skips green (notice + job-summary line): not gated; draft PR; fork / Dependabot (no secrets);
+#     preflight not configured; over the shared monthly budget. Strict mode
+#     (ORANGE_EVALS_PR_GATE_REQUIRED == 'true') fails a gated non-draft PR that was not evaluated.
+#   * Models: ORANGE_EVALS_PR_CONFIG_TOML (else ORANGE_EVALS_CONFIG_TOML), preflight --profile pr. Keys:
+#     the same ORANGE_SECRET_* repository secrets as evals-weekly.yml, only in the two eval steps' env.
+#   * Run: base commit (git worktree) then PR, `evals/run.py $SETS --runtime real --limit $LIMIT`, live
+#     literature (offline real-model runs are not representative). eval_gate.py decides with --tolerance.
+#   * Archive: the two summary.json + ledger.json (evals-pr-summary, 90 days). summary.md is NOT uploaded
+#     or appended: per-item reports quote gold items.
+#
+# Secrets reach only the two eval steps (preflight sees "is it set" booleans); the token is read-only
+# (contents + actions: read) and checkouts do not persist credentials. Setup and policy: docs/dev/CI.md §2, §5.
+name: evals-pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evals-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false # never cancel a paid run; a newer one waits
+
+env:
+  UV_VERSION: "0.13.9" # keep in sync with ci.yml
+  FORCE_COLOR: "1"
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  real-gate:
+    name: real-model regression gate (§5.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # budget guard: list the paid workflows' earlier runs, download their ledger artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Did this PR touch gated content?
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/scripts/eval_gate.py --changed-since "$BASE_SHA"
+
+      # Decision order: not gated -> draft -> fork/Dependabot. Each skip ends the job green (the later
+      # steps are conditioned on evaluate == 'true'). Strict mode fails a gated non-draft PR not evaluated.
+      - name: Decide whether to evaluate
+        id: decide
+        env:
+          GATED: ${{ steps.changes.outputs.gated }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          STRICT: ${{ vars.ORANGE_EVALS_PR_GATE_REQUIRED }}
+        run: |
+          strict="${STRICT,,}"  # ORANGE_EVALS_PR_GATE_REQUIRED takes 'true' (case-insensitive); anything else = non-strict
+          skip() {  # reason, notice text
+            echo "evaluate=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Real-model regression gate::$2"
+            echo "Real-model regression gate (§5.14): $2" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          if [[ "$GATED" != "true" ]]; then
+            skip not-gated "nothing to evaluate (no prompt / skill / scoring / model-default change)"
+          fi
+          if [[ "$DRAFT" == "true" ]]; then
+            skip draft "evaluated when marked ready for review"
+          fi
+          # the PR author (not github.actor, which changes when a human re-runs the job)
+          if [[ "$HEAD_REPO" != "$REPO" || "$PR_AUTHOR" == "dependabot[bot]" ]]; then
+            if [[ "$strict" == "true" ]]; then
+              echo "::error title=Real-model regression gate::secrets are not available to this PR (fork/Dependabot); strict mode requires the gate"
+              echo "Real-model regression gate (§5.14): **not evaluated** — secrets are not available to this PR (fork/Dependabot); strict mode (ORANGE_EVALS_PR_GATE_REQUIRED) requires it." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            skip fork "secrets are not available to this PR (fork/Dependabot)"
+          fi
+          echo "evaluate=true" >> "$GITHUB_OUTPUT"
+
+      # Same HAS_/value secret list as evals-weekly.yml and nightly.yml (evals_weekly.py --self-test checks
+      # they match content/catalog/providers.yaml). Config: PR variable, else the weekly one.
+      - name: Model configuration and provider keys
+        id: preflight
+        if: steps.decide.outputs.evaluate == 'true'
+        env:
+          CONFIG_TOML: ${{ vars.ORANGE_EVALS_PR_CONFIG_TOML }}
+          FALLBACK_CONFIG_TOML: ${{ vars.ORANGE_EVALS_CONFIG_TOML }}
+          STRICT: ${{ vars.ORANGE_EVALS_PR_GATE_REQUIRED }}
+          HAS_ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI != '' }}
+          HAS_ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC != '' }}
+          HAS_ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE != '' }}
+          HAS_ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK != '' }}
+          HAS_ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT != '' }}
+          HAS_ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE != '' }}
+          HAS_ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI != '' }}
+          HAS_ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX != '' }}
+          HAS_ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE != '' }}
+          HAS_ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW != '' }}
+          HAS_ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER != '' }}
+          HAS_ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI != '' }}
+          HAS_ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL != '' }}
+        run: |
+          strict="${STRICT,,}"  # case-insensitive; anything but 'true' = non-strict
+          home="$RUNNER_TEMP/orange-home"
+          mkdir -p "$home"
+          config="$CONFIG_TOML"
+          if [[ -z "$config" ]]; then config="$FALLBACK_CONFIG_TOML"; fi
+          if [[ -n "$config" ]]; then printf '%s\n' "$config" > "$home/config.toml"; fi
+          python3 .github/scripts/evals_weekly.py preflight --config "$home/config.toml" --profile pr
+          configured="$(grep '^configured=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)"
+          if [[ "$configured" != "true" ]]; then
+            if [[ "$strict" == "true" ]]; then
+              echo "::error title=Real-model regression gate::not configured; strict mode requires the gate"
+              echo "Real-model regression gate (§5.14): **not evaluated** — not configured; strict mode (ORANGE_EVALS_PR_GATE_REQUIRED) requires it." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Real-model regression gate (§5.14): not evaluated — not configured (see the preflight summary)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Separate ORANGE_HOME per run so the base run's spend / caches / workspaces cannot change the
+          # PR run's result. The preflight's orange-home is only for the configuration check.
+          for run_home in orange-home-base orange-home-pr; do
+            mkdir -p "$RUNNER_TEMP/$run_home"
+            cp "$home/config.toml" "$RUNNER_TEMP/$run_home/config.toml"
+          done
+          # Orange has no built-in role routing (resolve_role raises models.role_unset): routing comes
+          # from the configured models, so this gate measures prompt / skill / scoring changes and any
+          # catalog/preset setting change, but a change of which model a role uses is measured only by
+          # changing the config variable.
+          echo "Real-model regression gate (§5.14): role routing comes from the configured models (Orange has no built-in routing); catalog/preset setting changes take effect in this run, but a change of which model a role uses is measured only by changing the config variable." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Monthly eval budget guard
+        id: budget
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MONTHLY_BUDGET_CNY: ${{ vars.ORANGE_EVALS_MONTHLY_BUDGET_CNY }}
+          RUN_ESTIMATE_CNY: ${{ vars.ORANGE_EVALS_PR_RUN_ESTIMATE_CNY }}
+          USD_TO_CNY: ${{ vars.ORANGE_EVALS_USD_TO_CNY }}
+          STRICT: ${{ vars.ORANGE_EVALS_PR_GATE_REQUIRED }}
+        run: |
+          strict="${STRICT,,}"  # case-insensitive; anything but 'true' = non-strict
+          python3 .github/scripts/evals_weekly.py budget --workflow evals-pr.yml --no-baseline
+          allowed="$(grep '^allowed=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)"
+          if [[ "$allowed" != "true" && "$strict" == "true" ]]; then
+            echo "::error title=Real-model regression gate::over the monthly eval budget; strict mode requires the gate"
+            echo "Real-model regression gate (§5.14): **not evaluated** — over the monthly eval budget; strict mode (ORANGE_EVALS_PR_GATE_REQUIRED) requires it." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: steps.budget.outputs.run == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        if: steps.budget.outputs.run == 'true'
+        run: uv sync --all-packages --frozen
+
+      - name: Validate the eval settings (sets against SET_NAMES, limit, tolerance)
+        if: steps.budget.outputs.run == 'true'
+        env:
+          SETS: ${{ vars.ORANGE_EVALS_PR_SETS }}
+          LIMIT: ${{ vars.ORANGE_EVALS_PR_LIMIT }}
+          TOL: ${{ vars.ORANGE_EVALS_PR_TOLERANCE }}
+        run: |
+          uv run --frozen python - "${SETS:-ask-or-not score-stability novelty-fresh}" "${LIMIT:-8}" "${TOL:-0.15}" <<'PY'
+          import sys
+          sys.path.insert(0, "evals")
+          from orange_evals.datasets import SET_NAMES
+          sets = sys.argv[1].split()
+          bad = [s for s in sets if s not in SET_NAMES]
+          if bad:
+              print(f"::error title=evals-pr::unknown eval set(s) {bad}; choose from {', '.join(SET_NAMES)}")
+              sys.exit(1)
+          if int(sys.argv[2]) < 1:
+              print("::error title=evals-pr::ORANGE_EVALS_PR_LIMIT must be >= 1"); sys.exit(1)
+          if float(sys.argv[3]) < 0:
+              print("::error title=evals-pr::ORANGE_EVALS_PR_TOLERANCE must be >= 0"); sys.exit(1)
+          PY
+
+      # From here on the run may spend money: if it leaves no ledger, the next guard charges the estimate.
+      - name: Mark the paid run as started (budget ledger)
+        if: steps.budget.outputs.run == 'true'
+        env:
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evals-pr-started"
+          printf '{"run_id": "%s", "started": "%s", "estimate_usd": "%s"}\n' \
+            "$GITHUB_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ESTIMATE_USD" \
+            > "$RUNNER_TEMP/evals-pr-started/started.json"
+
+      - name: Upload the started marker
+        if: steps.budget.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-pr-started
+          path: ${{ runner.temp }}/evals-pr-started/started.json
+          if-no-files-found: error
+          retention-days: 90
+
+      # Base run: the base commit's code under the same configured models. No base harness / no summary
+      # just means nothing is enforced (like ci.yml). continue-on-error: a base failure never blocks.
+      - name: Base evals (real runtime, live literature)
+        id: base
+        if: steps.budget.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SETS: ${{ vars.ORANGE_EVALS_PR_SETS }}
+          LIMIT: ${{ vars.ORANGE_EVALS_PR_LIMIT }}
+          ORANGE_HOME: ${{ runner.temp }}/orange-home-base
+          ORANGE_SECRETS_BACKEND: memory
+          ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI }}
+          ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC }}
+          ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE }}
+          ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK }}
+          ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT }}
+          ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE }}
+          ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI }}
+          ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX }}
+          ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE }}
+          ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW }}
+          ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER }}
+          ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI }}
+          ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL }}
+        run: |
+          read -ra sets <<< "${SETS:-ask-or-not score-stability novelty-fresh}"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          if [[ ! -f "$RUNNER_TEMP/base/evals/run.py" ]]; then
+            echo "::notice title=Real-model regression gate::base commit has no eval harness; nothing to compare with"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/base"
+          uv sync --all-packages --frozen
+          rc=0
+          uv run --frozen python evals/run.py "${sets[@]}" --runtime real --limit "${LIMIT:-8}" --quiet \
+            --out "$RUNNER_TEMP/evals-base" || rc=$?
+          echo "base evals/run.py exit code: $rc"
+          summary="$(find "$RUNNER_TEMP/evals-base" -name summary.json -print -quit 2>/dev/null || true)"
+          if [[ -n "$summary" ]]; then
+            echo "summary=$summary" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Real-model regression gate::base run produced no summary.json; nothing to compare with"
+          fi
+
+      - name: PR evals (real runtime, live literature; fail only when worse than the base)
+        id: pr
+        if: steps.budget.outputs.run == 'true'
+        env:
+          SETS: ${{ vars.ORANGE_EVALS_PR_SETS }}
+          LIMIT: ${{ vars.ORANGE_EVALS_PR_LIMIT }}
+          TOL: ${{ vars.ORANGE_EVALS_PR_TOLERANCE }}
+          BASE_SUMMARY: ${{ steps.base.outputs.summary }}
+          ORANGE_HOME: ${{ runner.temp }}/orange-home-pr
+          ORANGE_SECRETS_BACKEND: memory
+          ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI }}
+          ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC }}
+          ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE }}
+          ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK }}
+          ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT }}
+          ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE }}
+          ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI }}
+          ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX }}
+          ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE }}
+          ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW }}
+          ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER }}
+          ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI }}
+          ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL }}
+        run: |
+          read -ra sets <<< "${SETS:-ask-or-not score-stability novelty-fresh}"
+          args=("${sets[@]}" --runtime real --limit "${LIMIT:-8}" --quiet --out "$RUNNER_TEMP/evals-pr")
+          if [[ -n "$BASE_SUMMARY" ]]; then args+=(--baseline "$BASE_SUMMARY" --tolerance "${TOL:-0.15}"); fi
+          # evals/run.py exits 1 for any failing gate, including ones the base fails too; the decision is
+          # eval_gate.py's. Never abort before it runs. --quiet: no per-gate ::error annotations (they would
+          # mislead for gates the base fails too) and no per-item progress in the public log; summary.md is
+          # NOT appended (it quotes gold items).
+          rc=0
+          uv run --frozen python evals/run.py "${args[@]}" || rc=$?
+          echo "exit=$rc" >> "$GITHUB_OUTPUT"
+          summary="$(find "$RUNNER_TEMP/evals-pr" -name summary.json -print -quit 2>/dev/null || true)"
+          if [[ -n "$summary" ]]; then echo "summary=$summary" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Regression decision (blocks only what got worse than the base)
+        if: always() && steps.budget.outputs.run == 'true' && steps.pr.outcome != 'skipped'
+        env:
+          PR_SUMMARY: ${{ steps.pr.outputs.summary }}
+          BASE_SUMMARY: ${{ steps.base.outputs.summary }}
+          PR_EXIT: ${{ steps.pr.outputs.exit }}
+          TOL: ${{ vars.ORANGE_EVALS_PR_TOLERANCE }}
+        run: |
+          python3 .github/scripts/eval_gate.py --pr "$PR_SUMMARY" --base "$BASE_SUMMARY" \
+            --harness-exit "${PR_EXIT:-0}" --tolerance "${TOL:-0.15}"
+
+      # The ledger charges the summed cost of the two runs (or the estimate when unknown). The two
+      # summary.json are copied next to it for the archive; summary.md is never uploaded.
+      - name: Ledger
+        if: always() && steps.budget.outputs.run == 'true' && steps.pr.outcome != 'skipped'
+        env:
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+          BASE_SUMMARY: ${{ steps.base.outputs.summary }}
+          PR_SUMMARY: ${{ steps.pr.outputs.summary }}
+        run: |
+          archive="$RUNNER_TEMP/evals-pr-archive"
+          mkdir -p "$archive"
+          args=(ledger --workflow evals-pr.yml --archive "$archive" --estimate-usd "$ESTIMATE_USD")
+          if [[ -n "$BASE_SUMMARY" && -f "$BASE_SUMMARY" ]]; then
+            cp "$BASE_SUMMARY" "$archive/base-summary.json"; args+=(--summary "$BASE_SUMMARY")
+          fi
+          if [[ -n "$PR_SUMMARY" && -f "$PR_SUMMARY" ]]; then
+            cp "$PR_SUMMARY" "$archive/pr-summary.json"; args+=(--summary "$PR_SUMMARY")
+          fi
+          python3 .github/scripts/evals_weekly.py "${args[@]}"
+
+      - name: Archive the two summary.json and the ledger
+        if: always() && steps.budget.outputs.run == 'true' && steps.pr.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-pr-summary
+          path: ${{ runner.temp }}/evals-pr-archive/
+          if-no-files-found: error
+          retention-days: 90

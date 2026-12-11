@@ -26,8 +26,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from orange_evals.datasets import SET_NAMES, DatasetError, load_set
-from orange_evals.gates import LITERATURE_SETS, compare_to_baseline
+from orange_evals.datasets import SET_NAMES, DatasetError, dataset_path, load_set
+from orange_evals.gates import BASELINE_ONLY_SETS, LITERATURE_SETS, compare_to_baseline
 from orange_evals.report import new_run_dir, set_summary, write_report
 from orange_evals.runners.base import RunContext, SetResult
 from orange_evals.runtime import RuntimeUnavailable
@@ -43,6 +43,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         provenance,
         provenance_review,
         score_stability,
+        venue_tier,
     )
 
     return {
@@ -53,6 +54,7 @@ def _runners() -> dict[str, Callable[[Any, RunContext], Awaitable[SetResult]]]:
         "score-stability": score_stability.run,
         "provenance": provenance.run,
         "provenance-review": provenance_review.run,
+        "venue-tier": venue_tier.run,
     }
 
 
@@ -68,6 +70,15 @@ async def run_sets(names: Sequence[str], ctx: RunContext, *, version: str = "v0"
         try:
             ds = load_set(name, version)
         except DatasetError as exc:
+            if name in BASELINE_ONLY_SETS and not dataset_path(name, version).is_file():
+                reason = (
+                    f"gold set not built yet ({dataset_path(name, version).name}); build it with "
+                    "evals/build_venue_tier.py fetch + verify (needs OpenReview and dblp access), "
+                    "then write the point paraphrases from the cached abstracts"
+                )
+                results.append(SetResult(set=name, status="skipped", reason=reason, runtime=ctx.runtime))
+                ctx.log(f"   skipped: {reason}")
+                continue
             results.append(SetResult(set=name, status="error", reason=str(exc), runtime=ctx.runtime))
             ctx.log(f"   error: {exc}")
             continue

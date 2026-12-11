@@ -1,0 +1,19 @@
+{
+  "evals.blind.packet_title": "Monthly blind review — research points",
+  "evals.blind.intro": "Rate each point below on its own merits. The points are shuffled and blinded: Orange's scores, conclusions, venue verdicts, origin, models and costs are hidden. Some entries are published ideas inserted as attention checks.",
+  "evals.blind.field.title": "Title",
+  "evals.blind.field.problem": "Problem",
+  "evals.blind.field.hypothesis": "Hypothesis",
+  "evals.blind.field.method": "Method",
+  "evals.blind.field.datasets": "Datasets",
+  "evals.blind.field.mve": "Minimal verification experiment",
+  "evals.blind.field.closest_work": "Closest work",
+  "evals.blind.field.none": "(none)",
+  "evals.blind.rate.title": "How to rate each point",
+  "evals.blind.rate.worth_a_week": "Worth a week of your time? (yes / no)",
+  "evals.blind.rate.novelty": "Novelty N, 0–5, on these anchors:",
+  "evals.blind.rate.significance": "Significance S, 0–5, on these anchors:",
+  "evals.blind.rate.already_done": "Already done? Cite the paper if you know it.",
+  "evals.blind.rate.note": "One free-text line (optional).",
+  "evals.blind.rate.fill": "Fill ratings.jsonl: one line per blind id."
+}
