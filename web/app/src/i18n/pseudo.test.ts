@@ -61,6 +61,15 @@ describe('pseudoLocalize', () => {
     expect(out.length).toBeGreaterThan(msg.length);
   });
 
+  it('cuts long padding into word-sized runs so it wraps like text', () => {
+    const msg =
+      'Off by default: the endpoint times out on multi-term searches. Exact titles and keys are always looked up.';
+    const out = pseudoLocalize(msg);
+    expect(out.length).toBeGreaterThan(msg.length);
+    expect(out).not.toMatch(/·{9}/);
+    expect(out).toMatch(/·+ ·+/);
+  });
+
   it('every English message pseudo-localizes and still parses', () => {
     const en = catalogs[SOURCE_LOCALE] ?? {};
     const keys = Object.keys(en);

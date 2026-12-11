@@ -24,6 +24,9 @@ const ACCENTS: Record<string, string> = {
 const EXPANSION = 1.38;
 /** Safe filler (no ICU meaning, no ASCII letter) used to pad the text to the target length. */
 const FILLER = '·';
+/** The padding is cut into runs of at most this many fillers, separated by spaces, so it wraps like
+ *  words: a long message's padding as one unbreakable run is wider than any real translation. */
+const FILLER_RUN = 8;
 
 function accentize(text: string): string {
   let out = '';
@@ -37,7 +40,16 @@ function pseudoLiteral(text: string): string {
   const accented = accentize(text);
   const target = Math.ceil(text.length * EXPANSION);
   let padded = accented;
-  while (padded.length < target) padded += FILLER;
+  let run = 0;
+  while (padded.length < target) {
+    if (run === FILLER_RUN && padded.length + 1 < target) {
+      padded += ' ';
+      run = 0;
+    } else {
+      padded += FILLER;
+      run += 1;
+    }
+  }
   return `⟦${padded}⟧`;
 }
 
