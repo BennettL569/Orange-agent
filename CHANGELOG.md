@@ -1112,6 +1112,12 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- Reproduction packages are now exported as a stream instead of being assembled in memory: large
+  run logs, code snapshots and figures are written one at a time, so memory use no longer grows
+  with the package size. The output is byte-for-byte the same as before (zip and folder), and the
+  never-overwrite, atomic-finish and cleanup guarantees are unchanged; a file that changes during
+  an export is refused rather than producing a package whose checksums no longer match.
+
 - **The TeX Live Docker image is pinned by digest**: `orange component install texlive` and the Docker
   paper build now use `texlive/texlive:TL2025-historic@sha256:3d914d7a…` (the 2026-12-01 build, which the
   Docker TeX CI passed with and which met the 7-day rule), instead of a tag that Docker Hub rebuilds now
@@ -1283,6 +1289,14 @@ All notable changes to Orange are listed here. The format follows
   (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
+
+- The stage badge on the Skills settings page now shows the stage name in your language (for
+  example "Stage: Verification" / "阶段：验证") instead of the raw code; a stage Orange does not
+  know still shows its code.
+- Listing past conversations no longer reads the full message history of every untitled
+  conversation: the shown title is derived once and remembered, so the conversation list stays
+  fast as your chats grow. Existing conversations keep exactly the titles they showed before,
+  including after renaming or clearing a title.
 
 - **A reproduction package is no longer written into a read-only workspace**: exporting to the default
   `results/repro/` is refused there, as the writing package already was; exporting to a folder outside
