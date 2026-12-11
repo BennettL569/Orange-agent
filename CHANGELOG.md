@@ -1112,6 +1112,14 @@ All notable changes to Orange are listed here. The format follows
 
 ### Changed
 
+- **The web explains read-only workspaces instead of letting every click fail**: a banner at the top of
+  each workspace page says why the workspace is read-only (its project file or its event log was written
+  by a newer Orange) and what to do — run `orange self update`, or open the workspace with the newer
+  Orange — and every control that would change the workspace is disabled with that reason as its
+  tooltip. Reading, filtering, downloads and machine-wide settings (providers, API keys, app defaults)
+  keep working. The workspace summary and list return `read_only_reason` (`schema`, `events` or null).
+  en + zh-CN.
+
 - **A visual polish pass over the web app**, in English and Chinese, light and dark: the venue-fit,
   ledger-number and other wide tables fit their cards (the last column is no longer cut off) or scroll
   inside them; Settings has a sticky section index on wide screens that follows where you are; the
@@ -1269,6 +1277,10 @@ All notable changes to Orange are listed here. The format follows
   (0.1.0: 1/6) — six non-blind cards, so still no basis for a gate decision. No code changed.
 
 ### Fixed
+
+- **A reproduction package is no longer written into a read-only workspace**: exporting to the default
+  `results/repro/` is refused there, as the writing package already was; exporting to a folder outside
+  the workspace still works.
 
 - **Exporting a workspace with its history no longer fails when git cleans up meanwhile**: git's
   background maintenance creates and removes lock and temporary files inside `.git` while
