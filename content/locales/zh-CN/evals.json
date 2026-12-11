@@ -1,0 +1,19 @@
+{
+  "evals.blind.packet_title": "每月盲评 —— 研究点",
+  "evals.blind.intro": "请仅凭每个研究点本身的价值评分。这些研究点已打乱并盲化：Orange 的评分、结论、投稿目标判定、来源（智能体/用户）、模型与成本均已隐藏。其中混入了若干已发表的想法作为注意力检查。",
+  "evals.blind.field.title": "标题",
+  "evals.blind.field.problem": "问题",
+  "evals.blind.field.hypothesis": "假设",
+  "evals.blind.field.method": "方法",
+  "evals.blind.field.datasets": "数据集",
+  "evals.blind.field.mve": "最小验证实验",
+  "evals.blind.field.closest_work": "最接近的工作",
+  "evals.blind.field.none": "（无）",
+  "evals.blind.rate.title": "如何为每个研究点评分",
+  "evals.blind.rate.worth_a_week": "值得你投入一周时间吗？（是/否）",
+  "evals.blind.rate.novelty": "新颖性 N，0–5，按以下锚点：",
+  "evals.blind.rate.significance": "重要性 S，0–5，按以下锚点：",
+  "evals.blind.rate.already_done": "是否已被做过？若知道请引用该论文。",
+  "evals.blind.rate.note": "一句自由文本（可选）。",
+  "evals.blind.rate.fill": "填写 ratings.jsonl：每个盲评编号一行。"
+}

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from orange_evals.datasets import EVALS_DIR
-from orange_evals.gates import LITERATURE_SETS
+from orange_evals.gates import BASELINE_ONLY_SETS, LITERATURE_SETS
 from orange_evals.runners.base import SetResult
 
 __all__ = ["DEMO_NOTE", "REPLAY_NOTE", "RESULTS_DIR", "new_run_dir", "set_summary", "write_report"]
@@ -52,6 +52,7 @@ def set_summary(r: SetResult, *, literature_mode: str, privacy: str, limit: int 
         "status": r.status,
         "reason": r.reason,
         "runtime": r.runtime,
+        "baseline_only": r.set in BASELINE_ONLY_SETS,
         "literature_mode": literature_mode if uses_literature else None,
         "privacy": privacy if uses_literature else None,
         "limit": limit,
@@ -130,6 +131,8 @@ def render_markdown(summary: dict[str, Any], results: Sequence[SetResult]) -> st
             lines.append(f"- {what}: {nc['reason']}{detail}")
     for r in results:
         lines += ["", f"## {r.set}", ""]
+        if r.set in BASELINE_ONLY_SETS:
+            lines += ["> baseline only — no gate (plan §5.14 先只记录基线)", ""]
         if r.status == "skipped":
             lines.append(f"skipped: {r.reason}")
             continue

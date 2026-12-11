@@ -11,7 +11,9 @@
 #   eval-gate   PRs that touch prompts / skills / scoring / model defaults: offline eval suite (demo runtime)
 #               on the PR and its base; fails only when the PR is worse than the base (§5.14). It checks the
 #               rule-based gates and the harness; LLM-judged metrics are not compared, so it does not
-#               evaluate prompts (that is evals-weekly.yml, real models)
+#               evaluate prompts (that is evals-pr.yml, real models on the PR, and evals-weekly.yml)
+#   (evals-pr.yml: the real-model regression gate on the same gated PRs — small sample, real models, live
+#               literature; blocks only what got worse than the base. nightly.yml: the real-model smoke flow)
 #
 # Supply chain (§5.16): every action is pinned by full commit SHA (tag in the trailing comment), and
 # all pinned releases are older than the uv.lock `exclude-newer` cutoff. Dependabot proposes action
@@ -98,6 +100,7 @@ jobs:
           uv run --frozen python scripts/check_licenses.py --self-test
           uv run --frozen python .github/scripts/eval_gate.py --self-test
           uv run --frozen python .github/scripts/evals_weekly.py --self-test
+          uv run --frozen python .github/scripts/nightly_smoke.py --self-test
           uv run --frozen python .github/scripts/install_report.py --self-test
 
       # Also judges the locked packages that are not installed on this OS (Windows-only, Python-3.11-only)
@@ -430,24 +433,11 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Prompt text lives in content/prompts and inline in Python (explore/services.py, venues/assess.py,
-          # orange_runtime chat/runtime, the server's orchestrator instructions); explore/, literature/
-          # and questions/ are what the gold sets measure.
-          core='packages/orange-core/src/orange_core'
-          gated="^(content/(prompts|skills|catalog|kb-venues)/"
-          gated+="|${core}/(prompts\.py|points/scoring\.py|models/(presets|roles|routing|catalog)\.py)"
-          gated+="|${core}/(explore|literature|questions)/|${core}/venues/assess\.py"
-          gated+="|packages/orange-runtime/src/orange_runtime/(chat|runtime)\.py"
-          gated+="|packages/orange-server/src/orange_server/routes/chat\.py"
-          gated+="|evals/|\.github/scripts/eval_gate\.py|\.github/workflows/ci\.yml)"
-          files="$(git diff --name-only "$BASE_SHA"...HEAD | grep -E "$gated" || true)"
-          if [[ -n "$files" ]]; then
-            echo "gated=true" >> "$GITHUB_OUTPUT"
-            { echo "### Regression gate: gated files changed"; echo; echo '```'; echo "$files"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "gated=false" >> "$GITHUB_OUTPUT"
-            echo "Regression gate: no prompt / skill / scoring / model-default change; nothing to evaluate." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # The authoritative gated-path list lives in .github/scripts/eval_gate.py (GATED_PATTERNS);
+          # evals-pr.yml classifies with the same list. Prompt text lives in content/prompts and inline
+          # in Python (explore/, venues/assess.py, orange_runtime chat/runtime, the server's orchestrator
+          # instructions); explore/, literature/ and questions/ are what the gold sets measure.
+          python3 .github/scripts/eval_gate.py --changed-since "$BASE_SHA"
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: steps.changes.outputs.gated == 'true'

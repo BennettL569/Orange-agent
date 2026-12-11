@@ -38,6 +38,9 @@ __all__ = [
     "ProvenanceReviewItem",
     "SetHeader",
     "StabilityItem",
+    "VenueTierItem",
+    "VenueTierPoint",
+    "VenueTierSource",
     "dataset_path",
     "dump_dataset",
     "item_model",
@@ -233,6 +236,82 @@ class StabilityItem(_Item):
     paraphrases: list[IdeaCard] = Field(min_length=3, max_length=3)
 
 
+class VenueTierPoint(_Model):
+    """The research-point card written for Orange (a paraphrase, never the paper's title/abstract)."""
+
+    title: str = Field(min_length=3, max_length=200)
+    problem: str = Field(min_length=3)
+    hypothesis: str = Field(min_length=3)
+    method: str = Field(min_length=3)
+    claimed_increment: str = ""
+
+
+class VenueTierSource(_Model):
+    """Bibliographic facts for identification and human review; never shown to the system under test."""
+
+    key: str = Field(pattern=r"^(openreview:[A-Za-z0-9_-]+|doi:10\.\S+)$")
+    title: str
+    year: int = Field(ge=1900, le=2100)
+    venue: str
+    url: str
+
+
+class VenueTierItem(_Item):
+    """``venue-tier`` (plan §5.14, baseline only): a published paper rewritten as a point card, labelled
+    with its real outcome — an OpenReview accept/reject decision (with the mean reviewer rating) or a
+    CCF tier. The runner measures the venue judges against these labels; no gate (先只记录基线)."""
+
+    kind: Literal["openreview", "ccf"]
+    lang: Literal["en", "zh-CN"] = "en"
+    point: VenueTierPoint
+    source: VenueTierSource
+    license: str
+    """Per item: where the facts come from and their licence."""
+    targets: list[str] = Field(min_length=1)
+    """Profile ids the point is assessed against (openreview: iclr; ccf: the three tier profiles)."""
+    # OpenReview labels
+    decision: Literal["accept", "reject"] | None = None
+    presentation: Literal["oral", "spotlight", "poster"] | None = None
+    human_rating: float | None = None
+    rating_scale: list[float] | None = None
+    """[min, max] of the reviewer rating scale."""
+    n_reviews: int | None = Field(default=None, ge=1)
+    # CCF labels
+    ccf_tier: Literal["A", "B", "C"] | None = None
+    ccf_edition: str | None = None
+    dblp_venue: str | None = None
+
+    @model_validator(mode="after")
+    def _labels_match_kind(self) -> VenueTierItem:
+        if self.presentation is not None and (self.kind != "openreview" or self.decision != "accept"):
+            raise ValueError("presentation is only for an accepted OpenReview item")
+        if self.kind == "openreview":
+            if (
+                self.decision is None
+                or self.human_rating is None
+                or self.rating_scale is None
+                or self.n_reviews is None
+            ):
+                raise ValueError("openreview item needs decision, human_rating, rating_scale and n_reviews")
+            if any(v is not None for v in (self.ccf_tier, self.ccf_edition, self.dblp_venue)):
+                raise ValueError("openreview item must not carry CCF labels")
+            if self.targets != ["iclr"]:
+                raise ValueError("openreview item targets must be ['iclr']")
+            lo, hi = self.rating_scale
+            if not lo <= self.human_rating <= hi:
+                raise ValueError(f"human_rating {self.human_rating} outside rating_scale {self.rating_scale}")
+        else:
+            if self.ccf_tier is None or self.ccf_edition is None or self.dblp_venue is None:
+                raise ValueError("ccf item needs ccf_tier, ccf_edition and dblp_venue")
+            if any(
+                v is not None for v in (self.decision, self.human_rating, self.rating_scale, self.n_reviews)
+            ):
+                raise ValueError("ccf item must not carry OpenReview labels")
+            if self.targets != ["ccf-a-ai-ml-conf", "ccf-b-ai-ml-conf", "ccf-c-ai-ml-conf"]:
+                raise ValueError("ccf item targets must be the three CCF AI/ML tier profiles")
+        return self
+
+
 _ITEM_MODELS: dict[str, type[_Item]] = {
     "citation-fake": CitationItem,
     "novelty-prior": NoveltyPriorItem,
@@ -241,6 +320,7 @@ _ITEM_MODELS: dict[str, type[_Item]] = {
     "score-stability": StabilityItem,
     "provenance": ProvenanceItem,
     "provenance-review": ProvenanceReviewItem,
+    "venue-tier": VenueTierItem,
 }
 SET_NAMES: tuple[str, ...] = tuple(_ITEM_MODELS)
 

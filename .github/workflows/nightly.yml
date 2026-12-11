@@ -1,6 +1,12 @@
 # Nightly: the slow tests that CI skips (plan §5.14): DBOS crash recovery (P0-2), multi-process event
 # store, server lifecycle with real subprocesses. Manual runs can also run the live tests, which hit the
 # real literature APIs (no LLM keys; never on a schedule). Policy: docs/dev/CI.md.
+#
+# The real-model-smoke job (plan §5.14 测试分层 item 4) drives one cheap end-to-end flow with a real
+# model: init → set a direction → verify one research point. It reuses evals_weekly.py's preflight
+# (--profile smoke) and the shared monthly budget guard (--workflow nightly.yml --no-baseline), and
+# writes its own ledger artifact (nightly-smoke-summary). Missing ORANGE_SMOKE_CONFIG_TOML or keys
+# skips it green with a notice. Secrets reach only the smoke step; the token is read-only.
 name: nightly
 
 on:
@@ -10,6 +16,10 @@ on:
     inputs:
       live:
         description: "Also run the live tests (ORANGE_LIVE_TESTS=1: real OpenAlex / Crossref / arXiv calls)"
+        type: boolean
+        default: false
+      smoke_dry_run:
+        description: "Smoke: only check the configuration, keys and budget; do not run the flow"
         type: boolean
         default: false
 
@@ -60,3 +70,141 @@ jobs:
         env:
           ORANGE_LIVE_TESTS: "1"
         run: uv run --frozen pytest -m live -v
+
+  # Plan §5.14 测试分层 item 4: one cheap real-model end-to-end flow (init → direction → verify one
+  # point). Independent of slow-tests. Reuses evals_weekly.py preflight (--profile smoke) and the shared
+  # monthly budget guard; writes its own ledger (nightly-smoke-summary). Skips green when unconfigured.
+  real-model-smoke:
+    name: real-model smoke (§5.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # budget guard: list the paid workflows' earlier runs, download their ledger artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Helper self-tests
+        run: |
+          python3 .github/scripts/evals_weekly.py --self-test
+          python3 .github/scripts/nightly_smoke.py --self-test
+
+      # One HAS_/value pair per cloud provider preset of content/catalog/providers.yaml (same list as
+      # evals-weekly.yml and evals-pr.yml). evals_weekly.py --self-test checks they match.
+      - name: Model configuration and provider keys
+        id: preflight
+        env:
+          CONFIG_TOML: ${{ vars.ORANGE_SMOKE_CONFIG_TOML }}
+          HAS_ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI != '' }}
+          HAS_ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC != '' }}
+          HAS_ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE != '' }}
+          HAS_ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK != '' }}
+          HAS_ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT != '' }}
+          HAS_ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE != '' }}
+          HAS_ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI != '' }}
+          HAS_ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX != '' }}
+          HAS_ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE != '' }}
+          HAS_ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW != '' }}
+          HAS_ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER != '' }}
+          HAS_ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI != '' }}
+          HAS_ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL != '' }}
+        run: |
+          home="$RUNNER_TEMP/orange-home"
+          mkdir -p "$home"
+          if [[ -n "$CONFIG_TOML" ]]; then
+            printf '%s\n' "$CONFIG_TOML" > "$home/config.toml"
+          fi
+          python3 .github/scripts/evals_weekly.py preflight --config "$home/config.toml" --profile smoke
+
+      - name: Monthly eval budget guard
+        id: budget
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MONTHLY_BUDGET_CNY: ${{ vars.ORANGE_EVALS_MONTHLY_BUDGET_CNY }}
+          RUN_ESTIMATE_CNY: ${{ vars.ORANGE_SMOKE_RUN_ESTIMATE_CNY }}
+          USD_TO_CNY: ${{ vars.ORANGE_EVALS_USD_TO_CNY }}
+          DRY_RUN: ${{ inputs.smoke_dry_run }}
+        run: |
+          args=(budget --workflow nightly.yml --no-baseline)
+          if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); fi
+          python3 .github/scripts/evals_weekly.py "${args[@]}"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: steps.budget.outputs.run == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the hash-locked uv.lock (frozen)
+        if: steps.budget.outputs.run == 'true'
+        run: uv sync --all-packages --frozen
+
+      # From here on the run may spend money: if it leaves no ledger, the next guard charges the estimate.
+      - name: Mark the paid run as started (budget ledger)
+        if: steps.budget.outputs.run == 'true'
+        env:
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/nightly-smoke-started"
+          printf '{"run_id": "%s", "started": "%s", "estimate_usd": "%s"}\n' \
+            "$GITHUB_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ESTIMATE_USD" \
+            > "$RUNNER_TEMP/nightly-smoke-started/started.json"
+
+      - name: Upload the started marker
+        if: steps.budget.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-smoke-started
+          path: ${{ runner.temp }}/nightly-smoke-started/started.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Smoke flow (real runtime, live literature)
+        id: smoke
+        if: steps.budget.outputs.run == 'true'
+        env:
+          ORANGE_HOME: ${{ runner.temp }}/orange-home
+          ORANGE_SECRETS_BACKEND: memory # keys come only from the ORANGE_SECRET_* overrides below
+          ORANGE_SECRET_OPENAI: ${{ secrets.ORANGE_SECRET_OPENAI }}
+          ORANGE_SECRET_ANTHROPIC: ${{ secrets.ORANGE_SECRET_ANTHROPIC }}
+          ORANGE_SECRET_GOOGLE: ${{ secrets.ORANGE_SECRET_GOOGLE }}
+          ORANGE_SECRET_DEEPSEEK: ${{ secrets.ORANGE_SECRET_DEEPSEEK }}
+          ORANGE_SECRET_MOONSHOT: ${{ secrets.ORANGE_SECRET_MOONSHOT }}
+          ORANGE_SECRET_DASHSCOPE: ${{ secrets.ORANGE_SECRET_DASHSCOPE }}
+          ORANGE_SECRET_ZAI: ${{ secrets.ORANGE_SECRET_ZAI }}
+          ORANGE_SECRET_MINIMAX: ${{ secrets.ORANGE_SECRET_MINIMAX }}
+          ORANGE_SECRET_VOLCENGINE: ${{ secrets.ORANGE_SECRET_VOLCENGINE }}
+          ORANGE_SECRET_SILICONFLOW: ${{ secrets.ORANGE_SECRET_SILICONFLOW }}
+          ORANGE_SECRET_OPENROUTER: ${{ secrets.ORANGE_SECRET_OPENROUTER }}
+          ORANGE_SECRET_XAI: ${{ secrets.ORANGE_SECRET_XAI }}
+          ORANGE_SECRET_MISTRAL: ${{ secrets.ORANGE_SECRET_MISTRAL }}
+        run: |
+          python3 .github/scripts/nightly_smoke.py run --runtime real --out "$RUNNER_TEMP/nightly-smoke"
+
+      # The ledger charges what the flow spent (smoke.json cost_usd), or the estimate when unknown.
+      - name: Ledger
+        if: always() && steps.budget.outputs.run == 'true' && steps.smoke.outcome != 'skipped'
+        env:
+          ESTIMATE_USD: ${{ steps.budget.outputs.estimate_usd }}
+        run: |
+          archive="$RUNNER_TEMP/nightly-smoke"
+          args=(ledger --workflow nightly.yml --archive "$archive" --estimate-usd "$ESTIMATE_USD")
+          if [[ -f "$archive/smoke.json" ]]; then
+            cost="$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1])).get("cost_usd"); print(c if c is not None else "")' "$archive/smoke.json")"
+            if [[ -n "$cost" ]]; then args+=(--cost-usd "$cost"); fi
+          fi
+          python3 .github/scripts/evals_weekly.py "${args[@]}"
+
+      - name: Archive smoke.json and the ledger
+        if: always() && steps.budget.outputs.run == 'true' && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-smoke-summary
+          path: ${{ runner.temp }}/nightly-smoke/
+          if-no-files-found: error
+          retention-days: 90

@@ -21,6 +21,9 @@ web/**/dist/
 .orange-cache/
 **/.orange-cache/
 
+# venue-tier gold-set builder cache (fetched OpenReview / dblp / abstract data; never committed)
+evals/.cache/
+
 # OS / editors
 .DS_Store
 .idea/

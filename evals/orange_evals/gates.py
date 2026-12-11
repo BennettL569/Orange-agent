@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 __all__ = [
+    "BASELINE_ONLY_SETS",
     "GATES",
     "LITERATURE_SETS",
     "Gate",
@@ -28,6 +29,10 @@ Op = Literal[">=", "<="]
 
 #: Sets that query the literature APIs (their results depend on the literature mode and privacy).
 LITERATURE_SETS = frozenset({"citation-fake", "novelty-prior", "novelty-fresh"})
+
+#: Sets the plan says to record as a baseline only ("先只记录基线"): no Gate, never blocking. Their
+#: summary entry carries ``baseline_only: true`` and the report says so.
+BASELINE_ONLY_SETS = frozenset({"venue-tier"})
 
 
 @dataclass(frozen=True)
@@ -81,7 +86,8 @@ GATES: tuple[Gate, ...] = (
         needs_llm=False,
     ),
 )
-#: venue-tier is "先只记录基线" (baseline only) in the plan: no gate, not in gold set v0.
+#: venue-tier is "先只记录基线" (baseline only) in the plan: no Gate (see BASELINE_ONLY_SETS); its
+#: metrics are recorded and shown, never enforced and never a regression.
 
 
 @dataclass(frozen=True)

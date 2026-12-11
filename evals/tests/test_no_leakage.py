@@ -9,6 +9,7 @@ identical, and no canary may appear in any request."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,3 +111,24 @@ def test_the_runners_pass_only_the_card_to_the_pipeline_lookup(monkeypatch: pyte
     flat = repr(seen).casefold()
     assert item.source_title.casefold() not in flat
     assert all(i.split(":", 1)[1].casefold() not in flat for i in item.source_ids)
+
+
+def test_venue_tier_point_never_contains_the_source_title() -> None:
+    """The venue-tier ``point`` is a paraphrase written for Orange: no point field may contain the
+    source paper's title (the gold label never reaches the system under test)."""
+    from orange_evals.datasets import dataset_path, load_dataset
+
+    path = dataset_path("venue-tier")
+    if not path.is_file():
+        path = Path(__file__).parent / "fixtures" / "venue-tier" / "venue-tier.v0.jsonl"
+    ds = load_dataset(path, "venue-tier")
+    for it in ds:
+        title = it.source.title.casefold()
+        for text in (
+            it.point.title,
+            it.point.problem,
+            it.point.hypothesis,
+            it.point.method,
+            it.point.claimed_increment,
+        ):
+            assert title not in text.casefold(), it.id

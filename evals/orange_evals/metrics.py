@@ -29,6 +29,7 @@ __all__ = [
     "provenance_metrics",
     "recall_at_k",
     "sample_std",
+    "spearman",
     "stability_metrics",
 ]
 
@@ -194,6 +195,40 @@ def sample_std(values: Sequence[float]) -> float | None:
         return None
     mean = sum(values) / len(values)
     return math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1))
+
+
+def _average_ranks(values: Sequence[float]) -> list[float]:
+    """1-based ranks, ties sharing their average rank (the Spearman convention)."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        avg = (i + j + 2) / 2.0  # mean of the 1-based ranks i+1 .. j+1
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def spearman(xs: Sequence[float], ys: Sequence[float]) -> float | None:
+    """Spearman rank correlation (Pearson of the average ranks; ties averaged). ``None`` for n < 3 or
+    when either side has no variance (a constant series has no rank correlation)."""
+    if len(xs) != len(ys):
+        raise ValueError("spearman: inputs must have the same length")
+    n = len(xs)
+    if n < 3:
+        return None
+    rx, ry = _average_ranks(xs), _average_ranks(ys)
+    mx, my = sum(rx) / n, sum(ry) / n
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry, strict=True))
+    vx = sum((a - mx) ** 2 for a in rx)
+    vy = sum((b - my) ** 2 for b in ry)
+    if vx == 0 or vy == 0:
+        return None
+    return cov / math.sqrt(vx * vy)
 
 
 def stability_metrics(
