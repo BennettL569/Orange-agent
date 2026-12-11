@@ -25,6 +25,17 @@
   :class:`~orange_runtime.conversations.SqliteConversationStore`) the adapter loads and saves the
   conversation (``threadId`` = conversation id, ``conversation_scope`` default ``"local"``); each
   turn may use at most ``max_requests_per_turn`` model requests on top of the stored usage.
+* **redacted tool traffic**: every outgoing event is masked in :meth:`OrangeAGUIEventStream.transform_stream`
+  (the single funnel all protocol events leave through). A ``TOOL_CALL_RESULT``'s ``content`` passes
+  through :func:`redact_tool_text`; a ``RUN_FINISHED`` approval interrupt's ``message`` and ``metadata``
+  are redacted too (its ``id`` / ``toolCallId`` / ``reason`` / ``responseSchema`` stay, resumption needs
+  them). Tool-call argument *deltas* (``TOOL_CALL_ARGS``) are buffered per ``toolCallId`` and flushed as
+  ONE redacted ``TOOL_CALL_ARGS`` just before that call's ``TOOL_CALL_END`` — redacting a partial chunk
+  is unreliable (a secret can span two deltas), so the joined arguments are redacted as a whole. A
+  stream that ends or errors with buffered args drops them. (pydantic-ai does not emit
+  ``TOOL_CALL_CHUNK``; any such delta is buffered defensively.) The model still sees the full,
+  unredacted args and results: the server-held history is saved from the agent run, never from the
+  client's copy, so masking the wire copy cannot corrupt the conversation.
 """
 
 from __future__ import annotations
@@ -32,10 +43,19 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any
 
-from ag_ui.core import BaseEvent, RunErrorEvent
+from ag_ui.core import (
+    BaseEvent,
+    RunErrorEvent,
+    RunFinishedEvent,
+    ToolCallArgsEvent,
+    ToolCallChunkEvent,
+    ToolCallEndEvent,
+    ToolCallResultEvent,
+)
 from ag_ui.core import CustomEvent as AGUICustomEvent
 from orange_core.errors import OrangeError
 from orange_core.i18n import error_message
@@ -46,7 +66,7 @@ from orange_core.runtime_api import (
     OutputValidationFailed,
     RuntimeFailure,
 )
-from orange_core.secrets import redact
+from orange_core.secrets import redact, redact_json_value
 from pydantic import ValidationError
 from pydantic_ai import (
     Agent,
@@ -61,7 +81,7 @@ from pydantic_ai import (
     UserError,
 )
 from pydantic_ai.conversation_store import ConversationStore
-from pydantic_ai.ui import DEFAULT_ALLOWED_CONTENT_TYPES
+from pydantic_ai.ui import DEFAULT_ALLOWED_CONTENT_TYPES, NativeEvent, OnCancelFunc, OnCompleteFunc
 from pydantic_ai.ui.ag_ui import AGUIAdapter, AGUIEventStream
 from pydantic_ai_harness.ask_user import (
     DECLINED,
@@ -85,6 +105,7 @@ __all__ = [
     "OrangeAGUIEventStream",
     "dispatch_agui",
     "public_error",
+    "redact_tool_text",
     "validate_ask_user_answer",
 ]
 
@@ -123,11 +144,81 @@ def public_error(error: BaseException, *, locale: str | None = None) -> tuple[st
     return INTERNAL_ERROR_CODE, error_message(INTERNAL_ERROR_CODE, locale)
 
 
+def redact_tool_text(text: str) -> str:
+    """:func:`orange_core.secrets.redact` for a tool result / argument string, keeping valid JSON valid.
+
+    JSON is always redacted structurally (:func:`orange_core.secrets.redact_json_value`) and
+    re-serialized: a sensitive key's whole value is masked whatever its type (a numeric ``password``
+    too), and every other string passes through :func:`redact`. Text that is not JSON is redacted as
+    plain text. The output is valid JSON whenever the input was.
+    """
+    if not text:
+        return text
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return redact(text)  # not JSON: plain-text redaction
+    return json.dumps(redact_json_value(parsed), ensure_ascii=False)
+
+
 @dataclass
 class OrangeAGUIEventStream(AGUIEventStream[Any, Any]):
-    """AG-UI stream with redacted errors and AskUser forwarding (see the module docstring)."""
+    """AG-UI stream with redacted errors, tool traffic and approvals (see the module docstring)."""
 
     orange_locale: str | None = field(default=None, kw_only=True)
+
+    async def transform_stream(
+        self,
+        stream: AsyncIterator[NativeEvent],
+        on_complete: OnCompleteFunc[Any] | None = None,
+        on_cancel: OnCancelFunc[Any] | None = None,
+    ) -> AsyncIterator[BaseEvent]:
+        """Mask secrets on every outgoing event, buffering tool-call argument deltas (module docstring).
+
+        ``transform_stream`` is the single funnel all protocol events leave through — ``handle_event``
+        results, ``RUN_FINISHED`` from ``after_stream`` and the error path — so masking here covers tool
+        results, approval interrupts and arguments alike. Argument deltas are held per ``toolCallId``
+        and flushed as ONE redacted ``TOOL_CALL_ARGS`` just before that call's ``TOOL_CALL_END``; a
+        stream that ends or errors with buffered args drops them. The agent's own history is unaffected:
+        it is saved from the run, not from these wire events.
+        """
+        args_buffer: dict[str, list[str]] = {}
+        events = super().transform_stream(stream, on_complete=on_complete, on_cancel=on_cancel)
+        async with aclosing(events):
+            async for event in events:
+                if isinstance(event, ToolCallArgsEvent):
+                    args_buffer.setdefault(event.tool_call_id, []).append(event.delta)
+                    continue  # hold the delta; flush it redacted before END
+                if isinstance(event, ToolCallChunkEvent):
+                    # pydantic-ai does not emit TOOL_CALL_CHUNK; defensively buffer any delta it carries.
+                    if event.delta:
+                        args_buffer.setdefault(event.tool_call_id or "", []).append(event.delta)
+                    event.delta = None
+                    yield self._mask_outgoing(event)
+                    continue
+                if isinstance(event, ToolCallEndEvent):
+                    buffered = args_buffer.pop(event.tool_call_id, [])
+                    if buffered:
+                        yield ToolCallArgsEvent(
+                            tool_call_id=event.tool_call_id,
+                            delta=redact_tool_text("".join(buffered)),
+                            timestamp=self._get_timestamp(),
+                        )
+                    yield self._mask_outgoing(event)
+                    continue
+                yield self._mask_outgoing(event)
+
+    def _mask_outgoing(self, event: BaseEvent) -> BaseEvent:
+        """Redact a tool result's content and a ``RUN_FINISHED`` approval's message / metadata."""
+        if isinstance(event, ToolCallResultEvent) and isinstance(event.content, str):
+            event.content = redact_tool_text(event.content)
+        elif isinstance(event, RunFinishedEvent):
+            for interrupt in getattr(event.outcome, "interrupts", None) or []:
+                if isinstance(interrupt.message, str):
+                    interrupt.message = redact(interrupt.message)
+                if interrupt.metadata is not None:
+                    interrupt.metadata = redact_json_value(interrupt.metadata)
+        return event
 
     async def on_error(self, error: Exception) -> AsyncIterator[BaseEvent]:
         self._error = True  # as the base class: no RUN_FINISHED after RUN_ERROR

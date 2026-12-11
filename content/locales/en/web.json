@@ -14,7 +14,7 @@
   "web.chat.ask_title": "The agent asks",
   "web.chat.attach": "Attach files",
   "web.chat.attach_busy": "Attaching…",
-  "web.chat.attach_hint": "Markdown, text or PDF, up to 10 MB each. Only this conversation's agent searches them; they are removed when you start a new conversation.",
+  "web.chat.attach_hint": "Markdown, text or PDF, up to 10 MB each. Only this conversation's agent searches them; they are removed when you delete the conversation or after a day without use.",
   "web.chat.attach_remove": "Remove {name}",
   "web.chat.attach_too_large": "{name} is larger than {max} MB and was not attached.",
   "web.chat.attach_type": "{name} was not attached: only Markdown, text and PDF files can be attached.",

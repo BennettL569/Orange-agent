@@ -2828,6 +2828,167 @@ export interface AttachChatFileRequest {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Chat conversations: the server-held history, reopened after a reload (plan §6 M1, §5.1)
+// ---------------------------------------------------------------------------------------------
+
+/** One conversation in `GET /workspaces/{ws}/conversations` (newest first). */
+export interface ConversationSummary {
+  id: string;
+  title: string | null;
+  updated_at: Timestamp;
+  /** Model requests accumulated across the conversation. */
+  requests: number;
+  /** A question or approval is waiting for the user. */
+  pending: boolean;
+}
+
+/** An AG-UI message as the web client holds it (`@ag-ui/client` `Message`); kept loose here. */
+export interface ConversationMessage {
+  id: string;
+  role: string;
+  content?: unknown;
+  toolCalls?: { id: string; type: string; function: { name: string; arguments: string } }[];
+  toolCallId?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+/** A pending tool approval, as the live `RUN_FINISHED` interrupt (resume with `int-<toolCallId>`). */
+export interface ConversationInterrupt {
+  id: string;
+  reason: string;
+  message?: string;
+  toolCallId?: string;
+  responseSchema?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+/** `GET /workspaces/{ws}/conversations/{cid}`: ready to continue the same thread. */
+export interface ConversationView {
+  id: string;
+  title: string | null;
+  updated_at: Timestamp;
+  messages: ConversationMessage[];
+  pending_tool_call_ids: string[];
+  interrupts: ConversationInterrupt[];
+}
+
+/** `PATCH /workspaces/{ws}/conversations/{cid}`. */
+export interface RenameConversationRequest {
+  title: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Skills: layers, builtin overrides, update diffs and script consent (plan §5.8, §5.17 item 9)
+// ---------------------------------------------------------------------------------------------
+
+export type SkillLayer = 'builtin' | 'user' | 'project';
+export type SkillScope = 'user' | 'project';
+
+/** Where an installed skill came from (summary of its sidecar's source). */
+export interface SkillOrigin {
+  kind: 'builtin' | 'path';
+  path?: string | null;
+  builtin_name?: string | null;
+  orange_version?: string | null;
+  skill_version?: string | null;
+  content_sha256?: string | null;
+}
+
+/** One discovered skill (`GET /skills`). */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  layer: SkillLayer;
+  path: string;
+  has_scripts: boolean;
+  requires_confirmation: boolean;
+  scripts_confirmed: boolean;
+  confirmed_at?: string | null;
+  when_to_use?: string | null;
+  stage?: string | null;
+  min_version?: string | null;
+  skill_version?: string | null;
+  compatible?: boolean;
+  content_sha256?: string;
+  origin?: SkillOrigin | null;
+  warnings: string[];
+  warnings_localized?: string[];
+  active?: boolean;
+  shadowed_by?: SkillLayer | null;
+}
+
+/** `GET /skills`: effective skills grouped by layer, plus the invalid ones. */
+export interface SkillsResponse {
+  items: SkillInfo[];
+  by_layer?: Record<string, string[]>;
+  skipped?: { layer: string; path: string; reason: string; message: string }[];
+}
+
+/** One builtin copy and whether the builtin moved on (`GET /skills/overrides`). */
+export interface BuiltinOverrideStatus {
+  name: string;
+  scope: SkillScope;
+  path: string;
+  builtin_name: string;
+  recorded_orange_version: string | null;
+  current_orange_version: string;
+  builtin_changed: boolean;
+  builtin_removed: boolean;
+  locally_modified: boolean;
+  active: boolean;
+}
+
+/** `GET /skills/{name}/diff`: copy→builtin and builtin-as-copied→builtin (untrusted text). */
+export interface BuiltinUpdateDiff {
+  name: string;
+  scope: SkillScope;
+  copy_path: string;
+  builtin_path: string | null;
+  recorded_orange_version: string | null;
+  current_orange_version: string;
+  recorded_sha256: string | null;
+  builtin_sha256: string | null;
+  copy_sha256: string;
+  builtin_changed: boolean;
+  builtin_removed: boolean;
+  locally_modified: boolean;
+  diff: string;
+  upstream_diff: string | null;
+}
+
+/** `GET /skills/{name}/scripts`: the script files a confirmation covers. */
+export interface SkillScripts {
+  name: string;
+  layer: SkillLayer;
+  path: string;
+  script_files: string[];
+  has_symlinks: boolean;
+  files_sha256: string;
+  scripts_confirmed: boolean;
+}
+
+/** `POST /skills/{name}/override`. */
+export interface OverrideSkillRequest {
+  scope: SkillScope;
+  workspace?: string;
+  overwrite?: boolean;
+}
+
+/** `POST /skills/{name}/keep`. */
+export interface KeepSkillRequest {
+  scope?: SkillScope;
+  workspace?: string;
+}
+
+/** `POST /skills/{name}/confirm`. */
+export interface ConfirmScriptsRequest {
+  scope?: SkillScope;
+  workspace?: string;
+  expected_sha256?: string;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Datasets, figures and tables from the ledger, reproduction packages (plan §5.10, §5.11;
 // docs/dev/COMPUTE.md §11–12, docs/dev/WRITING.md §7)
 // ---------------------------------------------------------------------------------------------

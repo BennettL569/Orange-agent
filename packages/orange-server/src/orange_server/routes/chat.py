@@ -25,7 +25,11 @@
   conversation (the session layer L4, keyed by ``threadId``: ``routes/kb.py`` attachment routes); when
   files are attached, one paragraph of the instructions names them.
 * History is server-held in ``<workspace>/.orange-cache/sessions/conversations.sqlite``
-  (``threadId`` = conversation id).
+  (``threadId`` = conversation id). Past conversations can be listed, reopened, renamed and deleted
+  through ``routes/conversations.py`` (``/workspaces/{ws}/conversations``); reopening loads the stored
+  messages so a reload continues the same thread. A conversation's attached files are dropped when the
+  conversation is deleted, or after a day without use (``orange_core.kb.session``) - starting a new
+  conversation no longer deletes them, because the old one can be reopened.
 * A run is registered with the workspace manager from the start of the request until its response is over
   (also when the client goes away or the run fails), so moving the cache or rolling back is refused
   meanwhile (``workspace.chat_active``, :meth:`~orange_server.workspaces.WorkspaceManager.begin_chat`).
@@ -86,7 +90,7 @@ async def chat(request: Request, state: StateDep, ws: str) -> Response:
     if getattr(state.settings, "runtime_mode", "real") == "demo":
         return await demo_stream(request, locale)
     conversation_id, user_request = await _run_input(request)
-    end = state.workspaces.begin_chat(ow)
+    end = state.workspaces.begin_chat(ow, conversation_id)
     try:
         agent = await run_in_threadpool(_build_agent, state, ow, conversation_id, user_request)
         from orange_runtime.agui import dispatch_agui

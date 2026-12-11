@@ -5,6 +5,8 @@ from __future__ import annotations
 from orange_core.errors import ConflictError, NotFoundError, OrangeError, PermissionDenied, ValidationFailed
 
 __all__ = [
+    "SkillBuiltinRemoved",
+    "SkillChanged",
     "SkillError",
     "SkillExists",
     "SkillInvalid",
@@ -59,3 +61,15 @@ class SkillTooLarge(ValidationFailed):
     """The skill folder exceeds the size / file-count limit."""
 
     code = "skills.too_large"
+
+
+class SkillBuiltinRemoved(ConflictError):
+    """The builtin a copy was made from no longer ships, so there is nothing to keep up with."""
+
+    code = "skills.builtin_removed"
+
+
+class SkillChanged(ConflictError):
+    """The skill's files changed since the user looked at them (``expected_sha256`` no longer matches)."""
+
+    code = "skills.changed"

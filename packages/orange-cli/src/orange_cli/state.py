@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -52,6 +53,20 @@ EXIT_INTERRUPTED = 130
 
 ENV_LOCALE = "ORANGE_LOCALE"
 _SECRET_KEYS = frozenset({"api_key", "token", "password", "secret", "passphrase", "key_value"})
+
+#: Control characters (C0 except tab/newline, DEL, C1) and bidi overrides/isolates: untrusted text
+#: (a skill diff, a chat transcript) must not be able to move the cursor or rewrite the terminal.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def _escape_controls(value: str) -> str:
+    """Replace terminal control / bidi characters with a visible escape (``\\x1b``, ``\\u202e``…)."""
+
+    def repl(match: re.Match[str]) -> str:
+        code = ord(match.group(0))
+        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+    return _CONTROL_RE.sub(repl, value)
 
 
 class CliError(Exception):
@@ -257,13 +272,15 @@ class AppState:
             self.console.print(*objects, **kwargs)
 
     def text(self, value: str, *, style: str | None = None) -> None:
-        """Print plain text without markup interpretation."""
+        """Print plain text without markup interpretation (terminal control characters escaped)."""
         if not self.json_output:
-            self.console.print(value, style=style, markup=False, highlight=False, soft_wrap=True)
+            self.console.print(
+                _escape_controls(value), style=style, markup=False, highlight=False, soft_wrap=True
+            )
 
     def note(self, value: str, *, style: str = "dim") -> None:
         """Progress / hint messages go to stderr so ``--json`` stdout stays parseable."""
-        self.err.print(value, style=style, markup=False, highlight=False, soft_wrap=True)
+        self.err.print(_escape_controls(value), style=style, markup=False, highlight=False, soft_wrap=True)
 
     def emit_json(self, value: Any) -> None:
         sys.stdout.write(

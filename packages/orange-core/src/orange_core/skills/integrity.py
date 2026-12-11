@@ -23,7 +23,7 @@ import json
 import logging
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from orange_core.kb.files import atomic_write_text, sha256_file
@@ -31,6 +31,7 @@ from orange_core.skills.model import BUILTIN_MANIFEST_FILE, SIDECAR_FILE, SKILL_
 
 __all__ = [
     "HASH_ALGORITHM",
+    "MAX_SCRIPT_FILES",
     "SCRIPT_SUFFIXES",
     "SkillFileScan",
     "builtin_skill_hashes",
@@ -89,6 +90,10 @@ def strict_tree_hash(skill_dir: Path) -> str:
 # --- script detection -------------------------------------------------------------------------
 
 
+#: Most script paths :func:`scan_skill_files` lists (a skill with more is still flagged ``has_scripts``).
+MAX_SCRIPT_FILES = 200
+
+
 @dataclass
 class SkillFileScan:
     """Result of :func:`scan_skill_files`."""
@@ -100,6 +105,9 @@ class SkillFileScan:
     """A symbolic link anywhere below the skill folder (it could point at anything)."""
     unreadable: bool = False
     """Some entry could not be listed or read."""
+    script_files: list[str] = field(default_factory=list)
+    """Skill-relative paths of the script files found, sorted and capped at :data:`MAX_SCRIPT_FILES`
+    (for informed consent: the user sees exactly which files a confirmation covers)."""
 
 
 def is_script_file(rel: str, path: Path) -> tuple[bool, bool]:
@@ -149,6 +157,9 @@ def scan_skill_files(skill_dir: Path) -> SkillFileScan:
             is_script, unreadable = is_script_file(rel, Path(entry.path))
             scan.has_scripts = scan.has_scripts or is_script
             scan.unreadable = scan.unreadable or unreadable
+            if is_script:
+                scan.script_files.append(rel)
+    scan.script_files = sorted(scan.script_files)[:MAX_SCRIPT_FILES]
     return scan
 
 

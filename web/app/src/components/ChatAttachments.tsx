@@ -2,7 +2,9 @@
  * Files attached to one chat conversation — the session knowledge layer (plan §5.8 L4,
  * docs/dev/KNOWLEDGE.md). The conversation's agent searches them with `search_knowledge` /
  * `grep_knowledge` together with the project's knowledge base; they are not part of the project and
- * are dropped when the user starts a new conversation (ChatPage) or after a day without use.
+ * are removed when the conversation is deleted or after a day without use. Starting a new
+ * conversation keeps them (the old one can be reopened); only a draft that never got a message drops
+ * its attachments.
  *
  * Files are sent as base64 JSON (`POST …/chat/{thread}/attachments`); type and size are checked here
  * first so a wrong file never travels.

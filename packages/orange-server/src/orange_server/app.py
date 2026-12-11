@@ -44,7 +44,11 @@ log = logging.getLogger(__name__)
 API_PREFIX = "/api"
 MAX_BODY_BYTES = 16 * 1024 * 1024
 
-_JOBS_ROUTERS = ("orange_server.routes.jobs", "orange_server.routes.chat")
+_JOBS_ROUTERS = (
+    "orange_server.routes.jobs",
+    "orange_server.routes.chat",
+    "orange_server.routes.conversations",
+)
 _JOBS_RUNNER = "orange_server.jobs.runner"
 _RUNTIME_SELECT = "orange_server.jobs.runtime_select"
 

@@ -12,6 +12,11 @@ import type {
   CacheLocationKind,
   CheckRetractionsRequest,
   ConfigPatch,
+  ConfirmScriptsRequest,
+  KeepSkillRequest,
+  OverrideSkillRequest,
+  RenameConversationRequest,
+  SkillScope,
   CreatePaperRequest,
   ImportRankListRequest,
   ExploreDepth,
@@ -1130,6 +1135,122 @@ export const useFetchFulltext = (ws: WorkspaceId) => {
   const settled = useReferencesSettled(ws);
   return useMutation({
     mutationFn: (v: { citekey: string; body?: FetchFulltextRequest }) => client.fetchFulltext(ws, v.citekey, v.body ?? {}),
+    onSettled: settled,
+  });
+};
+
+// -- chat conversations (the server-held history; plan §6 M1) ----------------------------------
+
+/** The workspace's conversations, newest first. */
+export const useConversations = (ws: WorkspaceId, limit = 50) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.conversations(ws),
+    queryFn: () => client.listConversations(ws, limit),
+    enabled: Boolean(ws),
+  });
+};
+
+/** One conversation to reopen; `enabled` false for a fresh draft (nothing stored yet). */
+export const useRenameConversation = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { cid: string; body: RenameConversationRequest }) => client.renameConversation(ws, v.cid, v.body),
+    onSettled: () => void qc.invalidateQueries({ queryKey: qk.conversations(ws) }),
+  });
+};
+
+export const useDeleteConversation = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (cid: string) => client.deleteConversation(ws, cid),
+    onSettled: (_data, _error, cid) => {
+      void qc.invalidateQueries({ queryKey: qk.conversations(ws) });
+      qc.removeQueries({ queryKey: qk.conversation(ws, cid) });
+    },
+  });
+};
+
+// -- skills (layers, builtin overrides, update diffs, script consent; plan §5.8) ----------------
+
+/** Effective skills; with `ws` the project layer is included. */
+export const useSkills = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.skills(ws), queryFn: () => client.listSkills(ws) });
+};
+
+/** The builtin copies whose builtin changed or was removed. */
+export const useSkillOverrides = (ws?: WorkspaceId) => {
+  const client = useClient();
+  return useQuery({ queryKey: qk.skillOverrides(ws), queryFn: () => client.listSkillOverrides(ws) });
+};
+
+/** The two diffs of one builtin copy (opened on demand in a dialog). */
+export const useSkillDiff = (ws: WorkspaceId | undefined, name: string | null, scope?: SkillScope) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.skillDiff(ws, name ?? '', scope),
+    queryFn: () => client.skillDiff(name!, scope, ws),
+    enabled: Boolean(name),
+    retry: false,
+  });
+};
+
+/** The script files of one skill (opened on demand in the review dialog). */
+export const useSkillScripts = (ws: WorkspaceId | undefined, name: string | null, scope?: SkillScope) => {
+  const client = useClient();
+  return useQuery({
+    queryKey: qk.skillScripts(ws, name ?? '', scope),
+    queryFn: () => client.skillScripts(name!, scope, ws),
+    enabled: Boolean(name),
+    retry: false,
+  });
+};
+
+const useSkillsSettled = (ws?: WorkspaceId) => {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: qk.skills(ws) });
+    void qc.invalidateQueries({ queryKey: qk.skillOverrides(ws) });
+    // an override / keep changes the diffs too
+    void qc.invalidateQueries({ queryKey: ['skills', ws ?? 'app', 'diff'] });
+  };
+};
+
+export const useOverrideSkill = (ws?: WorkspaceId) => {
+  const client = useClient();
+  const settled = useSkillsSettled(ws);
+  return useMutation({
+    mutationFn: (v: { name: string; body: OverrideSkillRequest }) => client.overrideSkill(v.name, v.body),
+    onSettled: settled,
+  });
+};
+
+export const useKeepSkill = (ws?: WorkspaceId) => {
+  const client = useClient();
+  const settled = useSkillsSettled(ws);
+  return useMutation({
+    mutationFn: (v: { name: string; body: KeepSkillRequest }) => client.keepSkill(v.name, v.body),
+    onSettled: settled,
+  });
+};
+
+export const useConfirmSkillScripts = (ws?: WorkspaceId) => {
+  const client = useClient();
+  const settled = useSkillsSettled(ws);
+  return useMutation({
+    mutationFn: (v: { name: string; body: ConfirmScriptsRequest }) => client.confirmSkillScripts(v.name, v.body),
+    onSettled: settled,
+  });
+};
+
+export const useRevokeSkillScripts = (ws?: WorkspaceId) => {
+  const client = useClient();
+  const settled = useSkillsSettled(ws);
+  return useMutation({
+    mutationFn: (v: { name: string; scope?: SkillScope }) => client.revokeSkillScripts(v.name, v.scope, ws),
     onSettled: settled,
   });
 };

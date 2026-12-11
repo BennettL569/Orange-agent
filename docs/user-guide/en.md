@@ -1153,10 +1153,17 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   running takes them itself); the ▾ next to a point's **Verify** button picks the depth for that point;
 - settings: model routing, providers and keys, literature APIs, budget, target venues, updates (12, 16.5);
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
-  before actions with side effects. It reads the project's `ORANGE.md` (13). With **Attach files** you
-  give it Markdown, text or PDF files (up to 10 MB each) for this conversation only: its agent
-  searches them with the knowledge base, and they are deleted when you start a new conversation (or
-  after a day without use);
+  before actions with side effects. It reads the project's `ORANGE.md` (13). Past conversations are
+  kept: the **Conversations** list beside the chat (a toggle on narrow screens) reopens one — its
+  messages, open questions and approvals come back — and you can rename or delete it there. Each tool
+  call expands to show its arguments and result (keys and tokens are masked); when the agent starts an
+  exploration, a card under the call shows its phase, round, working agents and spend, with a link to
+  the exploration panel. With **Attach files** you give it Markdown, text or PDF files (up to 10 MB
+  each) for this conversation only: its agent searches them with the knowledge base, and they are
+  removed when you delete the conversation or after a day without use. Starting a new conversation
+  keeps them (you can reopen the old one); only a draft that never got a message drops its files.
+  From the terminal, `orange chat list / show / rename / delete` reads the same sessions (answering a
+  question or approval is done in the web chat);
 - settings → model routing lists for the `embedder` and `reranker` roles only embedding and reranking
   models; **Other model…** takes the name of a model your own server serves (4.5);
 - **Version history**: the versions Orange saved, newest first, and **Roll back to this version** (16.3).
@@ -1317,7 +1324,12 @@ orange kb list
 orange kb status                        # the index, the embedding and reranking models, the last indexing
 orange kb refresh                       # index changes now (--rebuild: from scratch; --wait: wait for it)
 orange skill add ./my-skill             # a folder with SKILL.md
-orange skill list                       # by layer: built-in, user, project
+orange skill list                       # by layer: built-in, user, project (marks copied built-ins that changed)
+orange skill override novelty-check --scope user   # copy a built-in so you can edit it (--overwrite follows an update)
+orange skill diff novelty-check         # copy → built-in now (--upstream: what changed in the built-in since you copied it)
+orange skill keep novelty-check         # keep your copy after reviewing an update
+orange skill check                      # the copied built-ins that need review after an upgrade
+orange skill confirm my-runner          # confirm a skill's scripts (--revoke withdraws it; --yes skips the prompt)
 ```
 
 - The files in the project's `knowledge/` folder (and in `~/.orange/knowledge` for all projects) are
@@ -1376,6 +1388,23 @@ orange skill list                       # by layer: built-in, user, project
   constraints and the venue, write kept ideas as research-point cards for the novelty check and the
   judges, and never change a point's scores. Ask in the chat ("brainstorm directions with the
   creative-research-thinking skill") or let the agents pick them up.
+- **Editing a built-in skill**: copy it first — `orange skill override <name> --scope user` (your skills)
+  or `--scope project` (this project), or **Copy to my skills** / **Copy to this project** in web
+  Settings → Skills. Your copy then replaces the built-in, and Orange records the version you copied
+  from. When a later Orange version changes that built-in, Orange shows you the differences: `orange
+  skill diff <name>` (and `--upstream` for what changed in the built-in since you copied it), or **Show
+  changes** in the web. You then either follow the update (`orange skill override <name> --overwrite`,
+  or **Take the new built-in version** — Orange always asks first, and warns that your edits will be
+  lost if you made any) or keep your copy (`orange skill keep <name>`, or **Keep my copy**). `orange
+  skill check` and the Settings banner list the copies that need review; `orange migrate` (run by
+  `orange self update`) and `orange doctor` report them too. A built-in that no longer ships with
+  Orange cannot be followed; your copy stays in use — delete its folder if you no longer need it.
+- **Skills with scripts** need your confirmation before they are ever run, and Orange never runs them
+  automatically. `orange skill confirm <name>` (or **Review scripts** in the web) lists the script
+  files and asks you to confirm exactly those files; the confirmation is bound to their checksum, so
+  any later change needs a new one. `--revoke` (or **Withdraw confirmation**) withdraws it. The consent
+  is stored in your Orange home, never in the skill folder (a cloned project cannot confirm its own
+  scripts).
 
 PDFs set in **Chinese, Japanese or Korean fonts without a Unicode map** — such as the Fandol fonts that
 ctex uses on Linux — are read through Adobe's character tables, as PDF readers do, so the knowledge base

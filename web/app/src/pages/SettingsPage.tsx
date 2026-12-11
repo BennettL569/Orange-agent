@@ -66,12 +66,13 @@ import { OneTimeSecret } from '../lib/secret';
 import { usePageTitle } from '../lib/usePageTitle';
 import { PermissionsSettings } from './settings/PermissionsSettings';
 import { PrivacySettings } from './settings/PrivacySettings';
+import { SkillsSettings } from './settings/SkillsSettings';
 
 export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'literature', 'compute', 'privacy', 'permissions', 'updates', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'literature', 'compute', 'privacy', 'permissions', 'skills', 'updates', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -94,6 +95,7 @@ export function SettingsPage() {
         <ComputeSettings ws={ws} />
         <PrivacySettings ws={ws} />
         <PermissionsSettings ws={ws} />
+        <SkillsSettings ws={ws} />
         <UpdateSettings />
         <AppSettings />
       </div>

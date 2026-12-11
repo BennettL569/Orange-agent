@@ -9,13 +9,21 @@ from typing import Any
 import pytest
 from orange_core.errors import BudgetExceeded
 from orange_core.runtime_api import CallAttribution, ModelRef, ModelUnavailable, ToolContext, ToolSpec
-from orange_runtime.agui import ASK_USER_EVENT, dispatch_agui, public_error, validate_ask_user_answer
+from orange_core.secrets import is_sensitive_key
+from orange_runtime.agui import (
+    ASK_USER_EVENT,
+    dispatch_agui,
+    public_error,
+    redact_tool_text,
+    validate_ask_user_answer,
+)
 from orange_runtime.chat import build_chat_agent, load_skill_catalog
 from orange_runtime.conversations import SqliteConversationStore
 from orange_runtime.errors import InvalidAnswer
 from orange_runtime.testing import CallTools, FakeResolver, Turn, call_tool, function_model, text
 from pydantic_ai import ModelHTTPError, UsageLimitExceeded, UserError
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai_harness.ask_user import DECLINED, AskUserRequest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -455,3 +463,82 @@ def test_http_level_rejections() -> None:
     client = client_for(chat_agent(lambda t: text("x")))
     assert client.post("/chat", content=b"{}", headers={"content-type": "text/plain"}).status_code == 415
     assert client.post("/chat", json={"threadId": "t"}).status_code == 422
+
+
+# --- structural redaction (F1) ------------------------------------------------------------------------
+
+
+def test_is_sensitive_key() -> None:
+    for name in ("api_key", "apikey", "API-KEY", "x_api_key", "password", "passwd", "token",
+                 "access_token", "refresh-token", "client_secret", "secret_key", "secret",
+                 "passphrase", "authorization", "proxy-authorization", "id_token", "auth_token"):
+        assert is_sensitive_key(name), name
+    for name in ("query", "text", "title", "monkey", "tokenizer", "secretary"):
+        assert not is_sensitive_key(name), name
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"password": 123456}',  # numeric secret
+        '{"token": true}',  # boolean secret
+        '{"api_key": {"nested": "sk-proj-abcdefghijklmnop", "n": 7}}',  # nested dict under a sensitive key
+        '{"api_key": ["sk-proj-abcdefghijklmnop", 1, false]}',  # list under a sensitive key
+        '{"note": "he said \\"sk-proj-abcdefghijklmnop\\" ok"}',  # escaped quotes around a secret
+        '{"data": {"password": 999, "ok": true}}',  # nested sensitive key
+    ],
+)
+def test_redact_tool_text_masks_structurally_and_stays_json(raw: str) -> None:
+    out = redact_tool_text(raw)
+    parsed = json.loads(out)  # output is valid JSON whenever the input was
+    assert "123456" not in out and "sk-proj-abcdefghijklmnop" not in out
+    assert isinstance(parsed, dict)
+
+
+def test_redact_tool_text_sensitive_value_any_type() -> None:
+    assert json.loads(redact_tool_text('{"password": 123456}'))["password"] == "[REDACTED]"
+    assert json.loads(redact_tool_text('{"token": true}'))["token"] == "[REDACTED]"
+    assert json.loads(redact_tool_text('{"api_key": {"a": 1}}'))["api_key"] == "[REDACTED]"
+    # a non-sensitive numeric value survives
+    assert json.loads(redact_tool_text('{"count": 123456}'))["count"] == 123456
+
+
+def test_redact_tool_text_non_json() -> None:
+    assert redact_tool_text("key=sk-proj-abcdefghijklmnop") == "key=sk-[REDACTED]"
+    assert redact_tool_text("plain text") == "plain text"
+    assert redact_tool_text("") == ""
+
+
+# --- argument buffering (F2) --------------------------------------------------------------------------
+
+
+def test_tool_args_buffered_and_redacted_before_end() -> None:
+    secret = "sk-proj-abcdefghijklmnop"
+
+    async def stream_fn(messages: list[Any], info: Any) -> Any:
+        last = messages[-1]
+        if any(isinstance(p, ToolReturnPart) for p in getattr(last, "parts", [])):
+            yield "done"
+            return
+        # the secret is split across two argument deltas
+        yield {0: DeltaToolCall(name="note", json_args='{"text": "sk-proj-', tool_call_id="c1")}
+        yield {0: DeltaToolCall(json_args='abcdefghijklmnop"}', tool_call_id="c1")}
+
+    agent = build_chat_agent(
+        model_ref=ModelRef(provider="test", model="chat-model"),
+        resolver=FakeResolver(),
+        tools=TOOLS,
+        skill_dirs=[],
+        instructions="You are Orange.",
+        model_factory=lambda ref, p: FunctionModel(stream_function=stream_fn, model_name=ref.model),
+    )
+    response = client_for(agent).post("/chat", json=body(user("hi")))
+    assert response.status_code == 200
+    assert secret not in response.text  # absent from the WHOLE serialized SSE body
+    evs = events(response)
+    args = [e for e in evs if e["type"] == "TOOL_CALL_ARGS"]
+    assert len(args) == 1  # exactly one ARGS event
+    json.loads(args[0]["delta"])  # the joined args are valid JSON
+    kinds = types(evs)
+    assert kinds.index("TOOL_CALL_ARGS") < kinds.index("TOOL_CALL_END")  # ARGS precedes END
+    assert kinds.count("TOOL_CALL_END") == 1

@@ -14,11 +14,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from orange_core.errors import ConflictError, NotFoundError, ValidationFailed
 from orange_core.runtime_api import RuntimeFailure
 from pydantic_ai import ModelAPIError, ModelHTTPError
 
 __all__ = [
     "TRANSIENT_HTTP_STATUS",
+    "ConversationConflictError",
+    "ConversationNotFound",
+    "ConversationTitleInvalid",
     "InvalidAnswer",
     "UsageLimitReached",
     "api_error_summary",
@@ -40,6 +44,24 @@ class InvalidAnswer(RuntimeFailure):
 
     code = "runtime.invalid_answer"
     http_status = 422
+
+
+class ConversationNotFound(NotFoundError):
+    """No conversation with this id is stored under the requested scope."""
+
+    code = "chat.conversation_not_found"
+
+
+class ConversationConflictError(ConflictError):
+    """A turn was saved while the conversation was being renamed or deleted; retries were exhausted."""
+
+    code = "chat.conversation_conflict"
+
+
+class ConversationTitleInvalid(ValidationFailed):
+    """A conversation title must be 1..200 characters after stripping whitespace."""
+
+    code = "chat.title_invalid"
 
 
 def is_transient_api_error(exc: BaseException) -> bool:

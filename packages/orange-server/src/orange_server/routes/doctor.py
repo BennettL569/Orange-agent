@@ -17,9 +17,11 @@ entries of the home-level registry ``~/.orange/jobs_orphaned.json`` - workspace 
 the ``orphaned`` jobs of the open workspaces; ``details.orphans`` lists them, ``details.ids`` names
 them in the message), the TeX engine a paper build would use (``tex``: a warning when none can build; ``tex_biber``,
 ``tex_tectonic``), informational MATLAB detection, optional components (installed ones;
-a warning for a failed or outdated installation). Workspace checks run for
+a warning for a failed or outdated installation), overridden builtin skills (``skill_overrides``:
+a warning when a copied builtin changed or was removed in this Orange version). Workspace checks run for
 ``?workspace=<id>`` or for every workspace the server has open: schema version, state mirror vs.
-event log, project knowledge index, orphaned jobs (of that workspace), storage location.
+event log, project knowledge index, overridden builtin skills (project layer), orphaned jobs (of that
+workspace), storage location.
 """
 
 from __future__ import annotations
@@ -354,6 +356,7 @@ def machine_checks(
     reserved = _reserved_provider_check(state, locale)
     if reserved is not None:
         out.append(reserved)
+    out.append(_skill_overrides_check(None, locale))
     return out
 
 
@@ -460,6 +463,58 @@ def _components_check(state: AppState, locale: str) -> dict[str, Any]:
     return _check("components", "ok", locale, key="components_ok", names=names, components=rows)
 
 
+def _skill_overrides_check(
+    workspace: Any, locale: str, *, project_only: bool = False, **base: Any
+) -> dict[str, Any]:
+    """Overridden builtins whose builtin changed or was removed (plan §5.8): a warning naming them.
+
+    ``workspace=None`` checks the user layer; with a workspace, ``project_only`` keeps just its
+    project copies (the user layer is the machine-level check). Reading skills never fails the check.
+    """
+    from orange_core.skills import SkillScope, builtin_override_status
+
+    try:
+        statuses = builtin_override_status(workspace)
+    except Exception as exc:
+        log.warning("cannot read the builtin skill overrides", exc_info=True)
+        return _check(
+            "skill_overrides",
+            "warn",
+            locale,
+            code="doctor.skill_overrides_unreadable",
+            error=_error_name(exc),
+            **base,
+        )
+    scoped = [s for s in statuses if not project_only or s.scope is SkillScope.PROJECT]
+    # "Needs review" means the builtin changed and still ships; a removed builtin cannot be followed
+    # (the copy stays in use), so it is only an informational note, not a permanent warning.
+    changed = [s for s in scoped if s.builtin_changed and not s.builtin_removed]
+    removed = [s for s in scoped if s.builtin_removed]
+    if changed:
+        names = ", ".join(s.name for s in changed)
+        return _check(
+            "skill_overrides",
+            "warn",
+            locale,
+            code="doctor.skill_overrides_changed",
+            names=names,
+            count=len(changed),
+            **base,
+        )
+    if removed:
+        names = ", ".join(s.name for s in removed)
+        return _check(
+            "skill_overrides",
+            "info",
+            locale,
+            code="doctor.skill_overrides_removed",
+            names=names,
+            count=len(removed),
+            **base,
+        )
+    return _check("skill_overrides", "ok", locale, key="skill_overrides_ok", **base)
+
+
 # --- workspaces -------------------------------------------------------------------------------
 def _state_mirror_check(ow: OpenWorkspace, locale: str, base: dict[str, Any]) -> dict[str, Any]:
     ws = ow.workspace
@@ -542,6 +597,7 @@ def workspace_checks(
         out.append(_check("schema", "ok", locale, key="schema_ok", **versions, **base))
     out.append(_state_mirror_check(ow, locale, base))
     out.append(_index_check(_workspace_kb(ow), [KbLayer.PROJECT], locale, **base))
+    out.append(_skill_overrides_check(ow.workspace, locale, project_only=True, **base))
     out.append(_orphaned_jobs_check(ow, locale, base, orphans))
     warnings = list(ws.storage_warnings)
     if warnings:

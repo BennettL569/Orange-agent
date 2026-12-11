@@ -70,7 +70,8 @@ export const routes: RouteObject[] = [
           { path: 'history', element: <HistoryPage /> },
           { path: 'settings', element: <SettingsPage /> },
           {
-            path: 'chat',
+            // one route object: /chat → /chat/<id> keeps the page mounted (a draft becomes a saved thread)
+            path: 'chat/:thread?',
             element: (
               <Suspense fallback={<Loading />}>
                 <ChatPage />

@@ -1,0 +1,7 @@
+{
+  "errors.chat.conversation_not_found": "This conversation was not found. It may have been deleted.",
+  "errors.chat.conversation_conflict": "The conversation changed while you were editing it. Reload it and try again.",
+  "errors.chat.title_invalid": "The conversation title must be 1 to 200 characters.",
+  "errors.chat.conversation_active": "This conversation is still answering. Wait for it to finish before deleting it.",
+  "errors.chat.conversation_deleting": "This conversation is being deleted."
+}

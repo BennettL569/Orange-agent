@@ -8,9 +8,11 @@ Layout (workspace cache, never committed, never in ``kb.lock.json``, no ``kb.*``
         index/      their LanceDB index
         .last_used  touched on every use; :func:`sweep_sessions` drops idle sessions
 
-A session ends when the user starts a new conversation (the client deletes its attachments) or after
-:data:`SESSION_IDLE_SECONDS` without use. Attached PDFs go through the same visible-text extraction as
-every other PDF (:func:`orange_core.kb.ingest.read_pdf`).
+A session's attachments are removed when the conversation is deleted (the client drops them) or after
+:data:`SESSION_IDLE_SECONDS` without use. Starting a new conversation keeps them — the old conversation
+can be reopened — except for a draft that never got a message, whose attachments the client drops.
+Attached PDFs go through the same visible-text extraction as every other PDF
+(:func:`orange_core.kb.ingest.read_pdf`).
 """
 
 from __future__ import annotations
@@ -212,8 +214,19 @@ def remove_attachment(workspace: Workspace, session_id: str, name: str) -> None:
 
 
 def drop_session(workspace: Workspace, session_id: str) -> bool:
-    """Delete a session's files and index; ``True`` if there was anything."""
+    """Delete a session's files and index; ``True`` if there was anything.
+
+    Refuses (logs a warning, deletes nothing, returns ``False``) when the session root or its
+    ``sessions/kb`` parent is a symbolic link, or the root resolves outside the workspace's sessions
+    folder: a link planted in the cache must not make a delete escape the workspace.
+    """
     root = session_root(workspace, session_id)
+    if root.is_symlink() or root.parent.is_symlink():
+        log.warning("refusing to drop session %s: a symbolic link is in its path", session_id)
+        return False
+    if not root.resolve().is_relative_to(workspace.paths.sessions.resolve()):
+        log.warning("refusing to drop session %s: it resolves outside the sessions folder", session_id)
+        return False
     if not root.exists():
         return False
     shutil.rmtree(root, ignore_errors=True)

@@ -109,7 +109,7 @@ describe('chat (AG-UI): pending questions and approvals', () => {
 });
 
 describe('chat attachments (the conversation knowledge layer)', () => {
-  it('attaches files to the conversation, removes one, and drops them with a new conversation', async () => {
+  it('attaches files to the conversation and removes one', async () => {
     const { user, backend } = renderApp(wsPath('/chat'));
     const picker = await screen.findByLabelText('Attach files');
     await user.upload(picker, [
@@ -136,9 +136,21 @@ describe('chat attachments (the conversation knowledge layer)', () => {
     const thread = (requestsTo(backend, 'POST', /\/chat$/)[0]!.body as { threadId: string }).threadId;
     expect(posts[0]!.path).toContain(`/chat/${thread}/attachments`);
 
+    // "New conversation" keeps a saved conversation's attachments: it can be reopened
+    await user.click(screen.getByRole('button', { name: 'New conversation' }));
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Attached files' })).toBeNull());
+    expect(requestsTo(backend, 'DELETE', new RegExp(`/chat/${thread}/attachments$`))).toHaveLength(0);
+  });
+
+  it('drops the attachments of a draft that never got a message', async () => {
+    const { user, backend } = renderApp(wsPath('/chat'));
+    const picker = await screen.findByLabelText('Attach files');
+    await user.upload(picker, [new File(['# Notes'], 'notes.md', { type: 'text/markdown' })]);
+    await screen.findByRole('list', { name: 'Attached files' });
+    const posts = requestsTo(backend, 'POST', /\/chat\/[^/]+\/attachments$/);
+    const thread = posts[0]!.path.match(/\/chat\/([^/]+)\/attachments$/)![1]!;
     await user.click(screen.getByRole('button', { name: 'New conversation' }));
     await waitFor(() => expect(requestsTo(backend, 'DELETE', new RegExp(`/chat/${thread}/attachments$`))).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'Attached files' })).toBeNull());
   });
 
   it('refuses other file types before sending them', async () => {

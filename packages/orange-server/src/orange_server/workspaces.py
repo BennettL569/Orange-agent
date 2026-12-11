@@ -47,6 +47,7 @@ from __future__ import annotations
 import importlib
 import logging
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,7 +76,7 @@ from orange_core.workspace import (
     register_workspace,
 )
 
-from orange_server.errors import FeatureUnavailable
+from orange_server.errors import ConversationActive, ConversationDeleting, FeatureUnavailable
 
 if TYPE_CHECKING:
     from orange_server.state import AppState
@@ -253,6 +254,12 @@ class OpenWorkspace:
         self._config_watch_lock = threading.Lock()
         self.active_chats = 0
         """Chat runs in progress (:meth:`WorkspaceManager.begin_chat`; changed under the manager's lock)."""
+        self.active_chat_threads: Counter[str] = Counter()
+        """Chat runs in progress per AG-UI ``threadId`` (same lock as ``active_chats``); a conversation
+        with a run registered here cannot be deleted (``chat.conversation_active``)."""
+        self.deleting_threads: set[str] = set()
+        """Conversations whose delete is in progress (same lock); a new chat run of one is refused
+        (``chat.conversation_deleting``) until the delete releases it."""
 
     def __repr__(self) -> str:
         return f"<OpenWorkspace {self.id} {self.workspace.root}>"
@@ -673,16 +680,25 @@ class WorkspaceManager:
         with self._lock:
             return ws_id in self._maintenance
 
-    def begin_chat(self, ow: OpenWorkspace) -> Callable[[], None]:
+    def begin_chat(self, ow: OpenWorkspace, thread: str | None = None) -> Callable[[], None]:
         """Register a chat run on ``ow``; returns the function that ends it (call it once the run's response
         is over; extra calls do nothing). While a run is registered, :meth:`maintenance` is refused with
         ``workspace.chat_active``: the run writes its conversation (and the budget markers of its model calls)
-        into the cache folder it found when it started. Raises ``workspace.busy`` during maintenance or when
-        ``ow`` was closed for one meanwhile."""
+        into the cache folder it found when it started. ``thread`` (the AG-UI ``threadId``) also counts the
+        run per conversation, so deleting that conversation is refused while it answers
+        (``chat.conversation_active``), and a run of a conversation being deleted is refused
+        (``chat.conversation_deleting``). Raises ``workspace.busy`` during maintenance or when ``ow``
+        was closed for one meanwhile."""
         with self._lock:
             if ow.id in self._maintenance or self._open.get(ow.id) is not ow:
                 raise self._busy(ow.id)
+            if thread is not None and thread in ow.deleting_threads:
+                raise ConversationDeleting(
+                    "this conversation is being deleted", details={"conversation_id": thread}
+                )
             ow.active_chats += 1
+            if thread is not None:
+                ow.active_chat_threads[thread] += 1
         done = threading.Event()
 
         def end() -> None:
@@ -690,8 +706,36 @@ class WorkspaceManager:
                 if not done.is_set():
                     done.set()
                     ow.active_chats -= 1
+                    if thread is not None:
+                        ow.active_chat_threads[thread] -= 1
+                        if ow.active_chat_threads[thread] <= 0:
+                            del ow.active_chat_threads[thread]
 
         return end
+
+    def begin_conversation_delete(self, ow: OpenWorkspace, thread: str) -> Callable[[], None]:
+        """Reserve ``thread`` for deletion; returns the function that releases it (idempotent).
+
+        Under the same lock as :meth:`begin_chat`: refused with ``chat.conversation_active`` (409) while
+        a chat run of the thread is registered, otherwise the thread is marked deleting so a new run of
+        it is refused (``chat.conversation_deleting``) until the release. The delete route reserves,
+        deletes the store record and drops the attachments, then releases in a ``finally``.
+        """
+        with self._lock:
+            if ow.active_chat_threads.get(thread, 0) > 0:
+                raise ConversationActive(
+                    "this conversation is still answering", details={"conversation_id": thread}
+                )
+            ow.deleting_threads.add(thread)
+        done = threading.Event()
+
+        def release() -> None:
+            with self._lock:
+                if not done.is_set():
+                    done.set()
+                    ow.deleting_threads.discard(thread)
+
+        return release
 
     def maintenance(self, ws_id: str, operation: Callable[[Path], Any]) -> Any:
         """Run ``operation(root)`` with the workspace closed in this process (see the module docstring)

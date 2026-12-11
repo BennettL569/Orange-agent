@@ -60,4 +60,14 @@ export const qk = {
   crashReports: () => ['crash-reports'] as const,
   crashReport: (id: string) => ['crash-reports', id] as const,
   permissions: (ws?: WorkspaceId) => ['permissions', ws ?? 'app'] as const,
+  /** Chat conversations (the server-held history); refreshed after every run, rename and delete. */
+  conversations: (ws: WorkspaceId) => ['ws', ws, 'conversations'] as const,
+  conversation: (ws: WorkspaceId, cid: string) => ['ws', ws, 'conversations', 'detail', cid] as const,
+  /** Skills: effective list, builtin overrides, and per-skill diff / scripts (app- or workspace-scoped). */
+  skills: (ws?: WorkspaceId) => ['skills', ws ?? 'app'] as const,
+  skillOverrides: (ws?: WorkspaceId) => ['skills', ws ?? 'app', 'overrides'] as const,
+  skillDiff: (ws: WorkspaceId | undefined, name: string, scope?: string) =>
+    ['skills', ws ?? 'app', 'diff', name, scope ?? 'auto'] as const,
+  skillScripts: (ws: WorkspaceId | undefined, name: string, scope?: string) =>
+    ['skills', ws ?? 'app', 'scripts', name, scope ?? 'auto'] as const,
 };

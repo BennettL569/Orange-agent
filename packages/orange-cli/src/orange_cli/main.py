@@ -29,6 +29,7 @@ from orange_core.i18n import SUPPORTED_LOCALES, normalize_locale, set_locale, t
 
 from orange_cli import __version__
 from orange_cli.commands import (
+    chat,
     components,
     compute,
     maintenance,
@@ -237,6 +238,7 @@ research.point_app.command("import", cls=LocalizedCommand)(point_drafts.point_im
 app.add_typer(research.point_app, name="point")
 app.command("inbox", cls=LocalizedCommand)(research.inbox_cmd)
 app.command("answer", cls=LocalizedCommand)(research.answer_cmd)
+app.add_typer(chat.chat_app, name="chat")
 app.add_typer(venues.venue_app, name="venue")
 app.add_typer(papers.paper_app, name="paper")
 app.add_typer(references.ref_app, name="ref")

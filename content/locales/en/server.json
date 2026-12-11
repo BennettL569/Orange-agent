@@ -43,5 +43,7 @@
   "server.doctor.msg.orphaned_jobs_ok": "No orphaned jobs.",
   "server.doctor.msg.storage_ok": "The workspace is on a local disk.",
   "server.doctor.components": "Optional components",
-  "server.doctor.msg.components_ok": "Local components in use or being installed: {names}."
+  "server.doctor.msg.components_ok": "Local components in use or being installed: {names}.",
+  "server.doctor.skill_overrides": "Copied built-in skills",
+  "server.doctor.msg.skill_overrides_ok": "The built-in skills you copied are up to date with this version of Orange."
 }

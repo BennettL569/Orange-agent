@@ -7,17 +7,30 @@
  * Tool approvals (`requires_approval=True` → RUN_FINISHED outcome `interrupt`) are answered with
  * `resume[]` entries `{approved}` (notes §6.2).
  *
+ * The route is `chat/:thread?`: the conversation id is the URL's `thread`, or a fresh draft id when
+ * there is none. The first message of a draft replaces the URL with `/chat/<id>`, so a reload reopens
+ * the conversation from the server-held history (`GET …/conversations/<id>`), restoring its messages,
+ * open AskUser cards and approval interrupts. The conversation list (ChatConversations) sits beside
+ * the chat on wide screens and behind a toggle on narrow ones. Tool calls render as expandable rows
+ * (ChatToolCall); a result naming a `job_id` gets a live job card (ChatJobCard).
+ *
  * Files attached to a conversation (ChatAttachments) belong to its `threadId`: the server searches
- * them for this conversation only, and "New conversation" deletes them with the old thread.
+ * them for this conversation only. They are removed when the conversation is deleted or after a day
+ * without use — "New conversation" no longer deletes them (the old conversation can be reopened); it
+ * still drops the attachments of a draft that never got a message.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
 import { buildResumeArray, HttpAgent, randomUUID, type Message, type RunAgentParameters } from '@ag-ui/client';
-import { CLIENT_HEADER, CLIENT_ID } from '@orange/sdk';
+import { CLIENT_HEADER, CLIENT_ID, isApiError } from '@orange/sdk';
+import { qk } from '../api/keys';
 import { authStore } from '../auth/authStore';
 import ChatAttachments from '../components/ChatAttachments';
+import ChatConversations from '../components/ChatConversations';
+import ChatToolCall, { type ToolCallState, type ToolCallView } from '../components/ChatToolCall';
 import Markdown from '../components/Markdown';
-import { Badge, PageHeader, TONE_CLASSES } from '../components/ui';
+import { ErrorState, Loading, PageHeader, TONE_CLASSES } from '../components/ui';
 import { useT } from '../i18n/useT';
 import { usePageTitle } from '../lib/usePageTitle';
 import { useServices } from '../services';
@@ -40,12 +53,6 @@ interface AskQuestion {
   multi_select?: boolean;
 }
 
-interface ToolCallView {
-  id: string;
-  name: string;
-  args: string;
-}
-
 function parseAskArgs(args: string): AskQuestion[] {
   try {
     const parsed = JSON.parse(args) as { questions?: AskQuestion[] };
@@ -66,11 +73,17 @@ function textOf(content: unknown): string {
 }
 
 export default function ChatPage() {
-  const { ws = '' } = useParams();
+  const { ws = '', thread } = useParams();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
   const { client, chatFetch } = useServices();
   const { t } = useT();
   usePageTitle(t('web.chat.title'), ws);
-  const [threadId, setThreadId] = useState(() => randomUUID());
+  const base = `/w/${encodeURIComponent(ws)}`;
+  // The conversation id is the URL's thread, or a fresh draft id when there is none.
+  const [draftId, setDraftId] = useState(() => randomUUID());
+  const threadId = thread ?? draftId;
+  const isDraft = !thread;
   const agent = useMemo(
     () =>
       new HttpAgent({
@@ -92,46 +105,123 @@ export default function ChatPage() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  // The conversation currently held in memory, keyed by workspace AND thread (switching workspace
+  // with the same thread id reloads); a different key in the URL is (re)loaded.
+  const currentKey = `${ws}\n${threadId}`;
+  // A fresh draft has nothing to load: it is ready immediately (the textarea is not disabled).
+  const [loadedKey, setLoadedKey] = useState<string | null>(isDraft ? currentKey : null);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [showList, setShowList] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+  // The agent a run captured; callbacks of a stale run (after switching conversation) are ignored.
+  const agentRef = useRef(agent);
+  agentRef.current = agent;
+  // A draft reset in flight: the URL thread lags the reset by a render, so the load effect must not
+  // re-load the old thread meanwhile.
+  const pendingDraft = useRef<string | null>(null);
+  const ready = loadedKey === currentKey && !loading && !loadError;
 
   useEffect(() => () => agent.abortRun(), [agent]);
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages, pending]);
 
-  const run = useCallback(async (params: RunAgentParameters = {}) => {
-    setRunning(true);
-    setError(null);
+  // Reopen a conversation that is not the one already in memory (a reload, or opening another thread).
+  useEffect(() => {
+    if (pendingDraft.current !== null) {
+      if (isDraft) {
+        pendingDraft.current = null;
+        setLoadedKey(currentKey);
+      }
+      return; // a draft reset is in flight: never re-load the old thread
+    }
+    if (currentKey === loadedKey) return;
+    let live = true;
+    agent.abortRun();
+    setMessages([]);
     setPending([]);
     setInterrupts([]);
-    try {
-      await agent.runAgent(
-        params,
-        {
-          onMessagesChanged: ({ messages: m }) => setMessages([...m]),
+    setError(null);
+    setLoadError(null);
+    if (isDraft) {
+      setLoadedKey(currentKey); // a fresh draft starts empty; nothing is stored yet
+      return;
+    }
+    setLoading(true);
+    client
+      .getConversation(ws, threadId)
+      .then((view) => {
+        if (!live) return;
+        agent.setMessages(view.messages as Message[]);
+        setMessages([...agent.messages]);
+        setPending(view.pending_tool_call_ids);
+        setInterrupts(view.interrupts as Interrupt[]);
+        setLoadedKey(currentKey);
+      })
+      .catch((err: unknown) => {
+        if (!live) return;
+        if (isApiError(err) && err.status === 404) {
+          setLoadedKey(currentKey); // a first turn that failed is not saved: an empty conversation
+        } else {
+          setLoadError(err);
+        }
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [currentKey, isDraft, loadedKey, reloadToken, agent, client, ws, threadId]);
+
+  const run = useCallback(
+    async (params: RunAgentParameters = {}) => {
+      const runAgent = agent;
+      const stale = () => agentRef.current !== runAgent;
+      setRunning(true);
+      setError(null);
+      setPending([]);
+      setInterrupts([]);
+      try {
+        await runAgent.runAgent(params, {
+          onMessagesChanged: ({ messages: m }) => {
+            if (!stale()) setMessages([...m]);
+          },
           onRunFinishedEvent: (finished) => {
+            if (stale()) return;
             if (finished.outcome === 'success') setPending(finished.pendingToolCallIds ?? []);
             else if (finished.outcome === 'interrupt') setInterrupts(finished.interrupts ?? []);
           },
-          onRunErrorEvent: ({ event }) => setError(event.message || t('web.chat.error')),
-        },
-      );
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setError(err instanceof Error && err.message ? err.message : t('web.chat.error'));
+          onRunErrorEvent: ({ event }) => {
+            if (!stale()) setError(event.message || t('web.chat.error'));
+          },
+        });
+      } catch (err) {
+        if (stale()) return;
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          setError(err instanceof Error && err.message ? err.message : t('web.chat.error'));
+        }
+      } finally {
+        if (!stale()) {
+          setMessages([...runAgent.messages]);
+          setRunning(false);
+          void qc.invalidateQueries({ queryKey: qk.conversations(ws) });
+        }
       }
-    } finally {
-      setMessages([...agent.messages]);
-      setRunning(false);
-    }
-  }, [agent, t]);
+    },
+    [agent, t, qc, ws],
+  );
 
   const send = (e?: FormEvent) => {
     e?.preventDefault();
     const text = input.trim();
     // An open AskUser question or approval must be answered first: a new user message would leave
-    // a tool call without a result in the history (providers reject that).
-    if (!text || running || askCards.length > 0 || interrupts.length > 0) return;
+    // a tool call without a result in the history (providers reject that). Sending is also disabled
+    // while the conversation loads, failed to load, or is not the one in memory.
+    if (!text || running || !ready || askCards.length > 0 || interrupts.length > 0) return;
+    if (isDraft) navigate(`${base}/chat/${encodeURIComponent(threadId)}`, { replace: true });
     agent.addMessage({ id: randomUUID(), role: 'user', content: text });
     setMessages([...agent.messages]);
     setInput('');
@@ -156,6 +246,31 @@ export default function ChatPage() {
     void run({ resume: buildResumeArray(interrupts, responses) });
   };
 
+  /** Reset to a fresh draft and go to /chat. Attachments are dropped only for a never-sent draft
+   * (`dropAttachments`); a saved conversation keeps them, and a deleted one's were already dropped. */
+  const startDraft = useCallback(
+    ({ dropAttachments }: { dropAttachments: boolean }) => {
+      agent.abortRun();
+      if (dropAttachments && isDraft && messages.length === 0) {
+        void client.dropChatAttachments(ws, threadId).catch(() => undefined);
+      }
+      const id = randomUUID();
+      pendingDraft.current = id;
+      setMessages([]);
+      setPending([]);
+      setInterrupts([]);
+      setError(null);
+      setLoadError(null);
+      setLoading(false);
+      setDraftId(id);
+      setLoadedKey(`${ws}\n${id}`);
+      navigate(`${base}/chat`, { replace: true });
+    },
+    [agent, client, ws, threadId, isDraft, messages.length, base, navigate],
+  );
+
+  const newConversation = () => startDraft({ dropAttachments: true });
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -163,7 +278,15 @@ export default function ChatPage() {
     }
   };
 
-  const toolResults = new Set(messages.filter((m) => m.role === 'tool').map((m) => (m as { toolCallId: string }).toolCallId));
+  const toolResults = new Map<string, { content: string; error?: string }>();
+  for (const m of messages) {
+    if (m.role === 'tool') {
+      toolResults.set((m as { toolCallId: string }).toolCallId, {
+        content: textOf(m.content),
+        error: (m as { error?: string }).error,
+      });
+    }
+  }
   const calls = new Map<string, ToolCallView>();
   for (const m of messages) {
     if (m.role === 'assistant') for (const c of m.toolCalls ?? []) calls.set(c.id, { id: c.id, name: c.function.name, args: c.function.arguments });
@@ -171,118 +294,139 @@ export default function ChatPage() {
   const askCards = pending.map((id) => calls.get(id)).filter((c): c is ToolCallView => !!c && c.name === ASK_USER_TOOL && !toolResults.has(c.id));
 
   return (
-    <div className="flex h-[calc(100vh-11rem)] min-h-[28rem] flex-col">
-      <PageHeader
-        title={t('web.chat.title')}
-        subtitle={t('web.chat.subtitle')}
-        actions={
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => {
-              agent.abortRun();
-              // the old conversation's attached files go with it (best effort: unused ones expire anyway)
-              void client.dropChatAttachments(ws, threadId).catch(() => undefined);
-              setMessages([]);
-              setPending([]);
-              setInterrupts([]);
-              setError(null);
-              setThreadId(randomUUID());
-            }}
-          >
-            {t('web.chat.new')}
-          </button>
-        }
-      />
-      <div className="card flex-1 overflow-y-auto p-4" role="log" aria-live="polite" aria-label={t('web.chat.log')}>
-        {messages.length === 0 && <p className="muted py-10 text-center text-sm">{t('web.chat.empty')}</p>}
-        <ol className="grid gap-4">
-          {messages.map((m) => {
-            if (m.role === 'user') {
-              return (
-                <li key={m.id} className="flex justify-end">
-                  <div className="max-w-[80%] rounded-lg bg-accent-50 px-3 py-2 text-sm whitespace-pre-wrap dark:bg-stone-800">{textOf(m.content)}</div>
-                </li>
-              );
-            }
-            if (m.role === 'assistant') {
-              const text = textOf(m.content);
-              const toolCalls = m.toolCalls ?? [];
-              if (!text && toolCalls.length === 0) return null;
-              return (
-                <li key={m.id} className="grid gap-2">
-                  {text && <Markdown>{text}</Markdown>}
-                  {toolCalls.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {toolCalls.map((c) => {
-                        const done = toolResults.has(c.id);
-                        const waiting = pending.includes(c.id) || interrupts.some((i) => i.toolCallId === c.id);
-                        const state = done ? 'done' : waiting ? 'waiting' : running ? 'running' : 'no_result';
-                        const icon = { done: '✓', waiting: '?', running: '…', no_result: '–' }[state];
-                        const tone = ({ done: 'success', waiting: 'warning', running: 'progress', no_result: 'neutral' } as const)[state];
-                        return (
-                          <Badge key={c.id} tone={tone}>
-                            <span aria-hidden="true">{icon}</span>
-                            <span className="font-mono">{c.function.name}</span>
-                            <span className="sr-only">{t(`web.chat.tool_${state}`)}</span>
-                          </Badge>
-                        );
-                      })}
-                    </div>
-                  )}
-                </li>
-              );
-            }
-            return null;
-          })}
-        </ol>
-        {askCards.map((c) => (
-          <AskUserCard key={c.id} args={c.args} disabled={running} onSubmit={(a) => answer(c.id, a)} />
-        ))}
-        {interrupts.length > 0 && (
-          <ApprovalCard interrupts={interrupts} calls={calls} disabled={running} onSubmit={resolveInterrupts} />
-        )}
-        {running && (
-          <p className="muted mt-3 text-sm" role="status">
-            {t('web.chat.thinking')}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
-            {error}
-          </p>
-        )}
-        <div ref={endRef} />
+    <div className="flex h-[calc(100vh-11rem)] min-h-[28rem] flex-col gap-4 lg:flex-row">
+      <div
+        id="chat-conversations-panel"
+        className={`${showList ? 'block' : 'hidden'} max-h-64 w-full shrink-0 overflow-y-auto lg:block lg:max-h-none lg:w-64`}
+      >
+        <ChatConversations ws={ws} currentId={threadId} onDeletedCurrent={() => startDraft({ dropAttachments: false })} />
       </div>
-      <form onSubmit={send} className="mt-3 flex items-end gap-2">
-        <label htmlFor="chat-input" className="sr-only">
-          {t('web.chat.input')}
-        </label>
-        <textarea
-          id="chat-input"
-          className="input min-h-12 flex-1 resize-y"
-          rows={2}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={t('web.chat.placeholder')}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <PageHeader
+          title={t('web.chat.title')}
+          subtitle={t('web.chat.subtitle')}
+          actions={
+            <>
+              <button
+                type="button"
+                className="btn btn-sm lg:hidden"
+                aria-expanded={showList}
+                aria-controls="chat-conversations-panel"
+                onClick={() => setShowList((v) => !v)}
+              >
+                {t('web.chat.conversations')}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={newConversation}>
+                {t('web.chat.new')}
+              </button>
+            </>
+          }
         />
-        {running ? (
-          <button type="button" className="btn" onClick={() => agent.abortRun()}>
-            {t('web.chat.stop')}
-          </button>
-        ) : (
-          <button type="submit" className="btn btn-primary" disabled={!input.trim() || askCards.length > 0 || interrupts.length > 0}>
-            {t('web.chat.send')}
-          </button>
+        <div className="card flex-1 overflow-y-auto p-4" role="log" aria-live="polite" aria-label={t('web.chat.log')}>
+          {loading ? (
+            <Loading />
+          ) : loadError ? (
+            <ErrorState
+              error={loadError}
+              onRetry={() => {
+                setLoadError(null);
+                setReloadToken((n) => n + 1);
+              }}
+            />
+          ) : (
+            <>
+              {messages.length === 0 && <p className="muted py-10 text-center text-sm">{t('web.chat.empty')}</p>}
+              <ol className="grid gap-4">
+                {messages.map((m) => {
+                  if (m.role === 'user') {
+                    return (
+                      <li key={m.id} className="flex justify-end">
+                        <div className="max-w-[80%] rounded-lg bg-accent-50 px-3 py-2 text-sm whitespace-pre-wrap dark:bg-stone-800">{textOf(m.content)}</div>
+                      </li>
+                    );
+                  }
+                  if (m.role === 'assistant') {
+                    const text = textOf(m.content);
+                    const toolCalls = m.toolCalls ?? [];
+                    if (!text && toolCalls.length === 0) return null;
+                    return (
+                      <li key={m.id} className="grid gap-2">
+                        {text && <Markdown>{text}</Markdown>}
+                        {toolCalls.length > 0 && (
+                          <div className="grid gap-1.5">
+                            {toolCalls.map((c) => {
+                              const result = toolResults.get(c.id);
+                              const waiting = pending.includes(c.id) || interrupts.some((i) => i.toolCallId === c.id);
+                              const state: ToolCallState = result?.error
+                                ? 'failed'
+                                : result
+                                  ? 'done'
+                                  : waiting
+                                    ? 'waiting'
+                                    : running
+                                      ? 'running'
+                                      : 'no_result';
+                              return <ChatToolCall key={c.id} call={{ id: c.id, name: c.function.name, args: c.function.arguments }} result={result} state={state} ws={ws} />;
+                            })}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  }
+                  return null;
+                })}
+              </ol>
+              {askCards.map((c) => (
+                <AskUserCard key={c.id} args={c.args} disabled={running} onSubmit={(a) => answer(c.id, a)} />
+              ))}
+              {interrupts.length > 0 && (
+                <ApprovalCard interrupts={interrupts} calls={calls} disabled={running} onSubmit={resolveInterrupts} />
+              )}
+              {running && (
+                <p className="muted mt-3 text-sm" role="status">
+                  {t('web.chat.thinking')}
+                </p>
+              )}
+              {error && (
+                <p role="alert" className={`mt-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.danger}`}>
+                  {error}
+                </p>
+              )}
+              <div ref={endRef} />
+            </>
+          )}
+        </div>
+        <form onSubmit={send} className="mt-3 flex items-end gap-2">
+          <label htmlFor="chat-input" className="sr-only">
+            {t('web.chat.input')}
+          </label>
+          <textarea
+            id="chat-input"
+            className="input min-h-12 flex-1 resize-y"
+            rows={2}
+            value={input}
+            disabled={!ready}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder={t('web.chat.placeholder')}
+          />
+          {running ? (
+            <button type="button" className="btn" onClick={() => agent.abortRun()}>
+              {t('web.chat.stop')}
+            </button>
+          ) : (
+            <button type="submit" className="btn btn-primary" disabled={!ready || !input.trim() || askCards.length > 0 || interrupts.length > 0}>
+              {t('web.chat.send')}
+            </button>
+          )}
+        </form>
+        <ChatAttachments ws={ws} threadId={threadId} disabled={running} />
+        {(askCards.length > 0 || interrupts.length > 0) && (
+          <p className="muted mt-1 text-xs" data-testid="chat-answer-first">
+            {t('web.chat.answer_first')}
+          </p>
         )}
-      </form>
-      <ChatAttachments ws={ws} threadId={threadId} disabled={running} />
-      {(askCards.length > 0 || interrupts.length > 0) && (
-        <p className="muted mt-1 text-xs" data-testid="chat-answer-first">
-          {t('web.chat.answer_first')}
-        </p>
-      )}
+      </div>
     </div>
   );
 }

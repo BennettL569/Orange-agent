@@ -956,8 +956,14 @@ Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、
 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节），
 以及“版本历史”页（Orange 自动保存的版本，最新的在前，可以“回滚到此版本”，见 16.3 节）。
 
+过去的对话会保留：对话页旁的**对话列表**（窄屏时是一个折叠按钮）可以重新打开某段对话——它的消息、待答问题和待批准操作
+都会恢复——你也可以在那里重命名或删除它。每个工具调用都可以展开，查看它的参数和结果（密钥和令牌已做掩码处理）；当智能体
+启动探索时，调用下方会有一张卡片，显示它的阶段、轮次、正在工作的智能体和花费，并附一个通往探索面板的链接。在终端里，
+`orange chat list / show / rename / delete` 读取的是同一批会话（回答问题或批准操作要在网页聊天里完成）。
+
 在对话页用**附加文件**可以把 Markdown、纯文本或 PDF 文件（每个不超过 10 MB）只交给这一次对话：它的智能体会连同知识库
-一起检索这些文件；开始新对话时（或一天没有使用后）它们会被删除。
+一起检索这些文件；删除对话时（或一天没有使用后）它们会被删除。开始新对话会保留它们（你可以重新打开旧对话）；只有一个
+从未发过消息的草稿会丢弃它的附件。
 
 如果工作空间位于同步盘（iCloud、Dropbox、OneDrive、Google Drive、坚果云）、网络共享盘或外接硬盘上，每个页面顶部
 都会显示一条提醒。提醒里的“把 Orange 的缓存放到本机”按钮和 `orange cache move` 的作用相同（见 16.2 节）。
@@ -1095,7 +1101,12 @@ orange kb list
 orange kb status                        # 索引、嵌入模型和重排模型、最近一次建索引的情况
 orange kb refresh                       # 立即为改动建索引（--rebuild：从头重建；--wait：等它完成）
 orange skill add ./my-skill             # 一个含 SKILL.md 的文件夹
-orange skill list                       # 按层级列出：内置、用户、项目
+orange skill list                       # 按层级列出：内置、用户、项目（标记已变化的内置副本）
+orange skill override novelty-check --scope user   # 复制一个内置 Skill 以便修改（--overwrite 跟进更新）
+orange skill diff novelty-check         # 副本 → 当前内置（--upstream：自你复制以来内置发生的变化）
+orange skill keep novelty-check         # 查看更新后保留你的副本
+orange skill check                      # 升级后需要查看的内置副本
+orange skill confirm my-runner          # 确认 Skill 的脚本（--revoke 撤销；--yes 跳过询问）
 ```
 
 - 项目 `knowledge/` 文件夹里的文件（以及对所有项目生效的 `~/.orange/knowledge`）会**自动建立索引**：服务运行时，
@@ -1136,6 +1147,18 @@ orange skill list                       # 按层级列出：内置、用户、�
   每个 Skill 文件夹里附有许可证）。Orange 在上面加了自己的规则：只引用文献检索真实返回的论文，绝不编造数字，目标、约束和目标期刊
   会议由你决定，保留下来的想法写成研究点卡片交给新颖性检查和评审团，从不改变研究点的评分。可以在对话里直接要求（“用
   creative-research-thinking 这个 Skill 帮我想想方向”），也可以让智能体自己选用。
+- **修改内置 Skill**：先复制它——`orange skill override <name> --scope user`（你的 Skill）或 `--scope project`
+  （本项目），也可以在网页“设置 → Skill”里点**复制到我的 Skill** / **复制到本项目**。复制后你的副本会取代内置 Skill，
+  Orange 会记下你复制时的版本。当之后的 Orange 版本修改了这个内置 Skill，Orange 会把差异展示给你：`orange skill diff
+  <name>`（加 `--upstream` 看自你复制以来内置发生的变化），或网页里的**查看变化**。然后你要么跟进更新
+  （`orange skill override <name> --overwrite`，或**采用新的内置版本**——Orange 总会先询问，如果你改过副本，还会
+  提醒那些修改将丢失），要么保留你的副本（`orange skill keep <name>`，或**保留我的副本**）。`orange skill check` 和设置页
+  的横幅会列出需要查看的副本；`orange migrate`（由 `orange self update` 运行）和 `orange doctor` 也会报告它们。已不再
+  随 Orange 提供的内置 Skill 无法跟进；你的副本仍会继续使用——如果不再需要，删除它的文件夹即可。
+- **含脚本的 Skill** 在运行前需要你的确认，而且 Orange 绝不会自动运行它们。`orange skill confirm <name>`（或网页里的
+  **查看脚本**）会列出脚本文件，请你确认的正是这些文件；确认与它们的校验和绑定，所以之后任何改动都需要重新确认。
+  `--revoke`（或**撤销确认**）可以撤销。确认记录保存在你的 Orange 主目录里，绝不放在 Skill 文件夹中（克隆来的项目
+  无法自行确认自己的脚本）。
 
 用**没有 Unicode 对应表的中日韩字体**排版的 PDF（比如 ctex 在 Linux 上默认使用的 Fandol 字体）会像 PDF 阅读器那样，
 借助 Adobe 的字符集对应表读出来，所以知识库索引的是真实的文字。Orange 仍然读不出的字形（字体完全没有给出 Unicode）在索引里
