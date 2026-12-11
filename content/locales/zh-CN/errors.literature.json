@@ -2,7 +2,7 @@
   "errors.literature.error": "文献服务请求失败。",
   "errors.literature.source_unavailable": "无法连接文献服务，请稍后再试。",
   "errors.literature.rate_limited": "文献服务正在限流，请稍后再试。",
-  "errors.literature.credits_exhausted": "今天的 OpenAlex 额度已用完，将在北京时间 8:00（UTC 0:00）重置；添加免费 API 密钥 可获得更多额度。",
+  "errors.literature.credits_exhausted": "今天的 OpenAlex 额度已用完，将在北京时间 8:00（UTC 0:00）重置；添加免费 API 密钥可获得更多额度。",
   "errors.literature.auth_failed": "文献服务拒绝了 API 密钥，请在“设置 → API”中检查。",
   "errors.literature.blocked": "文献服务拒绝了这次请求。",
   "errors.literature.offline_miss": "本地缓存中没有这条结果，离线状态下无法获取。",

@@ -578,7 +578,7 @@
   "web.settings.research.privacy_pointer": "只用本地模型／只用零数据保留服务商：见“隐私”。",
   "web.settings.saved": "设置已保存。",
   "web.settings.sections": "设置分区",
-  "web.settings.subtitle": "语言、模型、预算、研究、隐私、Skill、更新等设置。API 密钥 只保存在系统钥匙串里，不会留在浏览器中。",
+  "web.settings.subtitle": "语言、模型、预算、研究、隐私、Skill、更新等设置。API 密钥只保存在系统钥匙串里，不会留在浏览器中。",
   "web.settings.test.aria": "测试与 {name} 的连接",
   "web.settings.test.button": "测试连接",
   "web.settings.test.failed": "连接失败：{message}",

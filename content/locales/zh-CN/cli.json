@@ -657,7 +657,7 @@
   "cli.provider.key_prompt": "API 密钥（输入内容不会显示；留空则跳过）",
   "cli.provider.added": "已添加 Provider {id}。",
   "cli.provider.key_hint": "请用“orange provider key {id}”保存它的 API 密钥。",
-  "cli.provider.key_saved": "{id} 的 API 密钥 已保存到系统钥匙串。",
+  "cli.provider.key_saved": "{id} 的 API 密钥已保存到系统钥匙串。",
   "cli.test.ok": "{id}：连接正常（{latency} 毫秒）。",
   "cli.test.failed": "{id}：连接失败——{message}",
   "cli.api.none": "还没有配置任何 API。",

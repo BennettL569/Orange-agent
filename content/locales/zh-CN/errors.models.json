@@ -2,7 +2,7 @@
   "errors.models.catalog_invalid": "模型目录或 Provider 预设文件已损坏（{path}）。",
   "errors.models.routing_error": "无法为这项任务选择模型。",
   "errors.models.role_unset": "角色“{role}”还没有设置模型。{how, select, panel {请在“设置 → 模型路由”中为它设置评审团，或使用命令：{command}} other {请用以下命令设置：{command}}}",
-  "errors.models.role_unknown": "“{role}”不是已知的 智能体角色。",
+  "errors.models.role_unknown": "“{role}”不是已知的智能体角色。",
   "errors.models.role_no_llm": "角色“{role}”不使用语言模型。",
   "errors.models.invalid_ref": "“{value}”（角色 {role}，{level, select, task {本次任务的设置} project {项目设置} app {应用设置} other {{level} 级设置}}）不是有效的模型引用，请使用 provider:model 格式。",
   "errors.models.panel_unset": "评审团“{panel}”还没有设置模型。请在“设置 → 模型路由”中添加至少 {min_size} 个模型，且来自至少 {min_families} 个模型家族，或使用命令：{command}",
