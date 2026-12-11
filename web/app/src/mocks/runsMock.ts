@@ -5,6 +5,8 @@
  * shared runs so the "Data & figures" mock and the Experiments page agree, and emits `run.*` events.
  */
 import type {
+  EventDataByType,
+  EventType,
   Experiment,
   ExternalReviewPlan,
   ExternalReviewResult,
@@ -29,7 +31,7 @@ const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 const clone = <T,>(v: T): T => structuredClone(v);
 const fakeSha = (seed: string) => [...seed.padEnd(8, 'x')].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(64, '0').slice(0, 64);
 
-type Emit = (type: string, subject: string | null, data?: Record<string, unknown>, actor?: OrangeEvent['actor']) => OrangeEvent;
+type Emit = <T extends EventType>(type: T, subject: string | null, data: EventDataByType[T], actor?: OrangeEvent['actor']) => OrangeEvent;
 
 export interface RunsMockDeps {
   emit: Emit;

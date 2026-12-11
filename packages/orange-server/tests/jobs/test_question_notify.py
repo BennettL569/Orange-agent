@@ -69,13 +69,31 @@ def test_two_questions_in_one_batch_send_one_call_with_the_count(workspace: Any)
                 type=QUESTION_CREATED,
                 actor=Actor.user(),
                 subject=qid1,
-                data={"display_id": qid1, "text": "First question?"},
+                data={
+                    "display_id": qid1,
+                    "text": "First question?",
+                    "why": "",
+                    "options": [],
+                    "category": "dataset",
+                    "blocking": False,
+                    "asked_by": "user",
+                    "ask_policy": "balanced",
+                },
             ),
             NewEvent(
                 type=QUESTION_CREATED,
                 actor=Actor.user(),
                 subject=qid2,
-                data={"display_id": qid2, "text": "Second question?"},
+                data={
+                    "display_id": qid2,
+                    "text": "Second question?",
+                    "why": "",
+                    "options": [],
+                    "category": "dataset",
+                    "blocking": False,
+                    "asked_by": "user",
+                    "ask_policy": "balanced",
+                },
             ),
         ]
     )
@@ -196,7 +214,16 @@ def _commit_questions(workspace: Any, specs: list[tuple[str, bool]]) -> list[str
                 type=QUESTION_CREATED,
                 actor=Actor.user(),
                 subject=qid,
-                data={"display_id": qid, "text": text, "category": "dataset", "blocking": blocking},
+                data={
+                    "display_id": qid,
+                    "text": text,
+                    "why": "",
+                    "options": [],
+                    "category": "dataset",
+                    "blocking": blocking,
+                    "asked_by": "user",
+                    "ask_policy": "balanced",
+                },
             )
             for qid, (text, blocking) in zip(qids, specs, strict=True)
         ]
