@@ -468,6 +468,20 @@
       "title": "ModelsSection",
       "type": "object"
     },
+    "NotificationsSection": {
+      "additionalProperties": true,
+      "description": "``[notifications]`` — local desktop alerts for the inbox (plan §5.6).",
+      "properties": {
+        "os": {
+          "default": false,
+          "description": "Show a desktop notification on this computer when a question is waiting for your answer: when\nit is asked and at the 12-hour reminders. It shows only the question id and the first line of the\nquestion; nothing leaves the computer.",
+          "title": "Os",
+          "type": "boolean"
+        }
+      },
+      "title": "NotificationsSection",
+      "type": "object"
+    },
     "PermissionRule": {
       "additionalProperties": true,
       "description": "One allow / ask / deny rule (``[[permissions.rules]]``; ``docs/dev/PRIVACY.md`` \"Permissions\").\n\nOnly the shape is checked here; the server rejects rules naming a tool or group that does not\nexist, and a policy holding such a rule denies every tool with side effects (fail closed).",
@@ -851,6 +865,10 @@
     "jobs": {
       "$ref": "#/$defs/JobsSection",
       "description": "Background jobs on this computer (how many may run at the same time)."
+    },
+    "notifications": {
+      "$ref": "#/$defs/NotificationsSection",
+      "description": "Desktop notifications on this computer when a question is waiting (off by default)."
     }
   },
   "title": "Orange ~/.orange/config.toml (app defaults)",

@@ -426,7 +426,7 @@
         },
         "verify_depth": {
           "default": "standard",
-          "description": "Default verification depth (literature + reasoning; ``deep`` adds more sources/judges).",
+          "description": "Default verification depth: ``quick`` = literature scan + reasoning verification by two\njudge-panel families; ``standard`` = the same for now (no experiment runner; recorded as a\nreasoning fallback); ``deep`` = a third family verifies the reasoning and every target gets a\nvenue assessment.",
           "enum": [
             "quick",
             "standard",
