@@ -11,7 +11,8 @@ Lifecycle (:func:`jobs_lifespan`, entered by ``create_app``'s lifespan when jobs
    to questions of its waiting jobs are delivered again (an answer committed just before a crash may
    never have been sent; delivery is idempotent per workflow), and orphaned jobs of the workspace
    are told to look at their folder again;
-4. hourly inbox reminders (:mod:`.reminders`);
+4. hourly inbox reminders (:mod:`.reminders`) and a desktop notification when a question is created
+   (:mod:`.question_notify`, both gated by the ``reminders`` flag and ``[notifications] os``);
 5. on exit: cancel the live executions (they stay ``PENDING`` and are recovered next time), stop
    keep-awake helpers, ``DBOS.destroy()``.
 
@@ -123,8 +124,14 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
     app_state.on_answer = host.deliver_answer
     hooks = getattr(app_state.workspaces, "on_open", None)
 
+    from orange_server.jobs.question_notify import QuestionNotifier
+
+    notifier = QuestionNotifier(app_state) if reminders else None
+
     def on_open(ows: Any) -> None:
         host.watch_workspace(ows.workspace)
+        if notifier is not None:
+            notifier.watch(ows)
         _workspace_opened(host, ows)
 
     manager = app_state.workspaces
@@ -134,6 +141,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
 
     def on_close(ows: Any) -> None:
         host.unwatch_workspace(ows.workspace)
+        if notifier is not None:
+            notifier.unwatch(ows)
 
     if isinstance(hooks, list):
         hooks.append(on_open)
@@ -149,11 +158,15 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         _unhook(hooks, on_open)
         _unhook(close_hooks, on_close)
         _no_host_jobs(manager)
+        if notifier is not None:
+            notifier.stop()
         uninstall_host(host)
         app_state.on_answer = _noop_answer
         raise
     for ows in _opened(app_state):
         _workspace_opened(host, ows)
+        if notifier is not None:
+            notifier.watch(ows)
     _spawn(host, reconcile_jobs(host), "reconcile")
     if reminders:
         from orange_server.jobs.reminders import reminder_loop
@@ -171,6 +184,8 @@ async def jobs_lifespan(app_state: Any, *, reminders: bool = True) -> AsyncItera
         _unhook(close_hooks, on_close)
         _no_host_jobs(manager)
         host.unwatch_all()
+        if notifier is not None:
+            notifier.stop()
         app_state.on_answer = _noop_answer
         try:
             dbos_setup.shutdown()

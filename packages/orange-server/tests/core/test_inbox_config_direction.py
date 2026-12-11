@@ -143,6 +143,19 @@ def test_patch_config_errors(api: Any, ws_id: str, ow: Any, err: Any) -> None:
     err(api.patch(f"/api/workspaces/{ws_id}/config", ["not", "an", "object"]), 422, "validation_failed")
 
 
+def test_app_notifications_setting_is_patchable(api: Any, state: Any) -> None:
+    from orange_core.config import load_app_config
+
+    assert api.get("/api/config").json()["notifications"] == {"os": False}
+    ok = api.patch("/api/config", {"notifications": {"os": True}})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["notifications"]["os"] is True
+    assert load_app_config().notifications.os is True
+    assert state.app_config.notifications.os is True
+    # an unknown key under notifications is still refused
+    assert api.patch("/api/config", {"notifications": {"sms": True}}).status_code == 422
+
+
 def test_hand_edit_is_taken_in_before_a_patch(api: Any, ws_id: str, ow: Any) -> None:
     toml = ow.workspace.root / "orange.toml"
     toml.write_text(

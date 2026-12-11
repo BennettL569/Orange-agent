@@ -10,15 +10,12 @@ import {
   type ComputeBackend,
   type ComputeCheckReport,
   type ConnectionTestResult,
-  type ModelInfo,
   type ProjectConfig,
   type ProviderInfo,
   type ProviderKind,
   type RankDownloadResponse,
   type RankImportResponse,
   type RankList,
-  type RoleRouting,
-  type RoutingScope,
   type TargetPriority,
   type UpdateChannel,
   type VenueProfile,
@@ -36,15 +33,12 @@ import {
   useConfig,
   useDownloadRankList,
   useImportRankList,
-  useModels,
   usePatchAppConfig,
   usePatchConfig,
   useProviders,
-  usePutRouting,
   useRankLists,
   useRemoveComputeBackend,
   useRemoveRankList,
-  useRouting,
   useSaveApi,
   useSaveComputeBackend,
   useSetProviderKey,
@@ -66,12 +60,14 @@ import { OneTimeSecret } from '../lib/secret';
 import { usePageTitle } from '../lib/usePageTitle';
 import { PermissionsSettings } from './settings/PermissionsSettings';
 import { PrivacySettings } from './settings/PrivacySettings';
+import { ResearchSettings } from './settings/ResearchSettings';
+import { RoutingSettings } from './settings/RoutingSettings';
 
 export function SettingsPage() {
   const { ws = '' } = useParams();
   const { t } = useT();
   usePageTitle(t('web.settings.title'), ws);
-  const sections = ['language', 'venues', 'ranking', 'budget', 'routing', 'providers', 'apis', 'literature', 'compute', 'privacy', 'permissions', 'updates', 'app'] as const;
+  const sections = ['language', 'venues', 'ranking', 'budget', 'research', 'routing', 'providers', 'apis', 'literature', 'compute', 'privacy', 'permissions', 'updates', 'app'] as const;
   return (
     <>
       <PageHeader title={t('web.settings.title')} subtitle={t('web.settings.subtitle')} />
@@ -87,6 +83,7 @@ export function SettingsPage() {
         <VenueTargetSettings ws={ws} />
         <RankingListSettings ws={ws} />
         <BudgetSettings ws={ws} />
+        <ResearchSettings ws={ws} />
         <RoutingSettings ws={ws} />
         <ProviderSettings />
         <ApiSettings />
@@ -1059,240 +1056,6 @@ function CostBaseline({ ws }: { ws: WorkspaceId }) {
         </p>
       ))}
       <p className="muted mt-2 text-xs">{t('web.settings.budget.baseline.hint')}</p>
-    </div>
-  );
-}
-
-// -- model routing ----------------------------------------------------------------------------------
-
-function RoutingSettings({ ws }: { ws: WorkspaceId }) {
-  const { t, label, roleLabel } = useT();
-  const [scope, setScope] = useState<RoutingScope>('project');
-  const routing = useRouting(ws);
-  const models = useModels();
-  const put = usePutRouting(ws);
-  const toast = useToast();
-  const errorText = useErrorText();
-
-  const valueAt = (r: RoleRouting): string => {
-    const scoped = scope === 'app' ? r.app : r.project;
-    if (scoped !== undefined) return scoped ?? '';
-    return r.source === scope ? (r.model ?? '') : '';
-  };
-
-  const change = (role: string, model: string) =>
-    put.mutate(
-      { scope, workspace: scope === 'project' ? ws : undefined, roles: { [role]: model || null } },
-      {
-        onSuccess: () => toast.push({ kind: 'success', message: t('web.settings.routing.saved', { role: roleLabel(role) }) }),
-        onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
-      },
-    );
-
-  return (
-    <Section
-      id="settings-routing"
-      title={t('web.settings.routing.title')}
-      actions={
-        <div className="inline-flex rounded-md border border-stone-300 p-0.5 text-sm dark:border-stone-700" role="radiogroup" aria-label={t('web.settings.routing.scope')}>
-          {(['project', 'app'] as RoutingScope[]).map((s) => (
-            <button
-              key={s}
-              type="button"
-              role="radio"
-              aria-checked={scope === s}
-              className={`rounded px-3 py-1 ${scope === s ? 'bg-stone-800 text-white dark:bg-stone-200 dark:text-stone-900' : ''}`}
-              onClick={() => setScope(s)}
-            >
-              {t(`web.settings.routing.scope_${s}`)}
-            </button>
-          ))}
-        </div>
-      }
-    >
-      <p className="muted mb-3 text-sm">{t(`web.settings.routing.scope_${scope}_hint`)}</p>
-      {routing.data?.demo && (
-        <p role="note" className={`mb-3 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.info}`} data-testid="routing-demo">
-          {t('web.settings.routing.demo_notice')}
-        </p>
-      )}
-      {routing.isPending ? (
-        <Loading />
-      ) : routing.isError ? (
-        <ErrorState error={routing.error} onRetry={() => void routing.refetch()} />
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="data-table min-w-[720px]">
-            <thead>
-              <tr>
-                <th scope="col">{t('web.settings.routing.role')}</th>
-                <th scope="col">{t('web.settings.routing.model_at', { scope: t(`web.settings.routing.scope_${scope}`) })}</th>
-                <th scope="col">{t('web.settings.routing.effective')}</th>
-                <th scope="col">{t('web.settings.routing.fallbacks')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {routing.data.roles.map((r) => (
-                <tr key={r.role}>
-                  <th scope="row" className="font-medium">
-                    {roleLabel(r.role)}
-                    <div className="muted font-mono text-xs font-normal">{r.role}</div>
-                    {(r.kind === 'embedding' || r.kind === 'reranking') && (
-                      <p className="muted mt-1 max-w-xs text-xs font-normal" data-testid={`route-hint-${r.role}`}>
-                        {t(`web.settings.routing.kind_${r.kind}`)}
-                      </p>
-                    )}
-                  </th>
-                  <td>
-                    <ModelSelect
-                      id={`route-${r.role}`}
-                      label={t('web.settings.routing.select_aria', { role: roleLabel(r.role) })}
-                      value={valueAt(r)}
-                      models={modelsForKind(models.data ?? [], r.kind)}
-                      providers={[...routing.data.providers.filter((p) => p.enabled).map((p) => p.id), LOCAL_PROVIDER]}
-                      disabled={put.isPending}
-                      onChange={(m) => change(r.role, m)}
-                      inheritLabel={scope === 'project' ? t('web.settings.routing.inherit_app') : t('web.settings.routing.unset')}
-                      otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
-                    />
-                  </td>
-                  <td className="text-xs">
-                    {r.model ? <span className="font-mono">{r.model}</span> : <span className="muted">—</span>}
-                    <div>
-                      <Badge tone={r.source === 'unset' ? 'warning' : 'neutral'}>{label(`models.source.${r.source}`)}</Badge>
-                    </div>
-                  </td>
-                  <td className="font-mono text-xs">{r.fallbacks.length ? r.fallbacks.join(', ') : <span className="muted">—</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-/** Catalog model types that are not chat models (the server refuses them for chat roles: `models.kind_mismatch`). */
-const NON_CHAT_TYPES = new Set(['embedding', 'reranking']);
-
-/** The models a role of this kind can use: embedding / reranking roles their own type, every other role the rest. */
-function modelsForKind(models: ModelInfo[], kind: string | undefined): ModelInfo[] {
-  if (kind === 'embedding' || kind === 'reranking') return models.filter((m) => m.type === kind);
-  return models.filter((m) => !NON_CHAT_TYPES.has(m.type ?? ''));
-}
-
-/** The provider id Orange reserves for its own local models (optional components): always available, never in `/providers`. */
-const LOCAL_PROVIDER = 'local';
-
-/** `<select>` value of the "Other model…" entry (never a model id: those always contain `:`). */
-const OTHER_MODEL = '__other__';
-/** `provider:model` with both parts present. */
-const MODEL_REF = /^[^:\s]+:\S.*$/;
-
-function ModelSelect({
-  id,
-  label,
-  value,
-  models,
-  providers,
-  disabled,
-  onChange,
-  inheritLabel,
-  otherFor,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  models: ModelInfo[];
-  providers: string[];
-  disabled?: boolean;
-  onChange: (model: string) => void;
-  inheritLabel: string;
-  /** Role label: offer "Other model…" for a name the catalog does not list (a local server's model). */
-  otherFor?: string;
-}) {
-  const { t } = useT();
-  const [other, setOther] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const errorId = useId();
-  const groups = new Map<string, ModelInfo[]>();
-  for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
-  const known = models.some((m) => m.id === value);
-
-  const pick = (next: string) => {
-    if (next === OTHER_MODEL) {
-      setOther(value && !known ? value : '');
-      setInvalid(false);
-      return;
-    }
-    setOther(null);
-    onChange(next);
-  };
-  const submitOther = (e: FormEvent) => {
-    e.preventDefault();
-    const name = (other ?? '').trim();
-    if (!MODEL_REF.test(name)) {
-      setInvalid(true);
-      return;
-    }
-    setOther(null);
-    onChange(name);
-  };
-
-  return (
-    <div className="flex flex-col gap-1.5">
-      <select
-        id={id}
-        aria-label={label}
-        className="input font-mono text-xs"
-        value={other !== null ? OTHER_MODEL : value}
-        disabled={disabled}
-        onChange={(e) => pick(e.target.value)}
-      >
-        <option value="">{inheritLabel}</option>
-        {value && !known && <option value={value}>{value}</option>}
-        {[...groups.entries()].map(([provider, list]) => (
-          <optgroup key={provider} label={providers.includes(provider) ? provider : `${provider} ✕`}>
-            {list.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.installed === false ? `${m.id} (${t('web.settings.routing.not_installed')})` : m.id}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-        {otherFor !== undefined && <option value={OTHER_MODEL}>{t('web.settings.routing.other')}</option>}
-      </select>
-      {otherFor !== undefined && other !== null && (
-        <form className="flex flex-wrap items-center gap-1.5" onSubmit={submitOther} data-testid={`${id}-other`}>
-          <input
-            className="input min-w-0 flex-1 font-mono text-xs"
-            aria-label={t('web.settings.routing.other_aria', { role: otherFor })}
-            aria-invalid={invalid || undefined}
-            aria-describedby={invalid ? errorId : undefined}
-            placeholder="provider:model"
-            spellCheck={false}
-            autoComplete="off"
-            value={other}
-            disabled={disabled}
-            onChange={(e) => {
-              setOther(e.target.value);
-              setInvalid(false);
-            }}
-          />
-          <button type="submit" className="btn btn-sm btn-primary" disabled={disabled}>
-            {t('web.settings.routing.other_use')}
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => setOther(null)}>
-            {t('web.settings.routing.other_cancel')}
-          </button>
-          {invalid && (
-            <p id={errorId} role="alert" className="w-full text-xs text-red-700 dark:text-red-300">
-              {t('web.settings.routing.other_invalid')}
-            </p>
-          )}
-        </form>
-      )}
     </div>
   );
 }
@@ -2442,6 +2205,7 @@ type AppForm = {
   agent_language: string;
   paper_language: string;
   crash_reports: boolean;
+  notifications_os: boolean;
   port: string;
 };
 
@@ -2451,6 +2215,7 @@ function appForm(cfg: AppConfig): AppForm {
     agent_language: cfg.locale?.agent_language ?? 'en',
     paper_language: cfg.locale?.paper_language ?? 'en',
     crash_reports: cfg.telemetry?.crash_reports === true,
+    notifications_os: cfg.notifications?.os === true,
     port: String(cfg.server?.port ?? 0),
   };
 }
@@ -2487,6 +2252,7 @@ function AppSettings() {
       {
         locale: { ui_locale: form.ui_locale, agent_language: form.agent_language, paper_language: form.paper_language },
         telemetry: { crash_reports: form.crash_reports },
+        notifications: { os: form.notifications_os },
         server: { port: Number(form.port) || 0 },
       },
       {
@@ -2544,6 +2310,19 @@ function AppSettings() {
               <span>
                 {t('web.settings.app.crash_reports')}
                 <span className="muted block text-xs">{t('web.settings.app.crash_reports_hint')}</span>
+              </span>
+            </label>
+            <label className="mt-3 flex items-start gap-2 text-sm" htmlFor="app-notifications">
+              <input
+                id="app-notifications"
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.notifications_os}
+                onChange={(e) => setForm({ ...form, notifications_os: e.target.checked })}
+              />
+              <span>
+                {t('web.settings.app.notifications_os')}
+                <span className="muted block text-xs">{t('web.settings.app.notifications_os_hint')}</span>
               </span>
             </label>
           </div>

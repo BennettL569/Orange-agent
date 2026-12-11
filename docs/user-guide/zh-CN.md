@@ -307,6 +307,9 @@ orange provider test deepseek
 - 预设自带 API 地址；国内 / 国际区域用 `--region cn|intl` 切换，自建网关用 `--base-url`，没有预设的服务用
   `--kind openai-compatible --base-url …`。
 - 本地模型：`orange provider add ollama --preset ollama`（不需要 key）。
+- 数据政策：表格里有一列**训练用途**（厂商是否可能用你的提示词训练，本地运行时显示“本机运行”）。
+  `orange provider list --policy` 会为每个服务商多显示一行：数据保留声明、核查来源和日期。本地运行时显示
+  “在你自己的机器上运行”的说明；不再指向本机的服务商不显示政策。网页端“设置 → 模型服务商”显示同样的内容。
 - 限流：对同一服务商的所有调用共用一个上限，服务器上的所有项目、所有作业（包括 Web 对话）都算在内。默认最多同时
   8 个调用；没有空位的调用会排队等待（等待时间计入它的超时）。如果服务商返回 HTTP 429（请求过多），可以调低并发，
   或者加一个每分钟上限：
@@ -346,6 +349,18 @@ orange model set --app venue_assessor      dashscope:qwen-max
 路由分三级：任务级 > 项目级（`orange model set` 不加 `--app`，写进 `orange.toml`）> 全局（`--app`，写进
 `~/.orange/config.toml`）。
 
+每个角色可以有一组按顺序排列的**备用模型**，主模型不可用时依次尝试：
+
+```sh
+orange model fallbacks explorer deepseek:deepseek-v4-pro moonshot:kimi-k3   # 项目级
+orange model fallbacks explorer --app deepseek:deepseek-v4-pro              # 全局默认
+orange model fallbacks explorer --clear                                     # 清除
+```
+
+网页端“设置 → 模型路由”里，每个角色的“备用模型”列有**编辑备用模型**按钮：添加、排序、移除模型，然后**保存**
+（或**清除**）。与主模型相同的备用模型会被跳过。在项目级清除后，改用全局默认的备用模型。评审团没有自己的
+备用模型（它的成员就是评审团本身）。
+
 任务级只对一个作业生效。所有启动作业的命令都可以加 `--model 角色=服务商:模型`（简写 `-m`，可重复）：
 `orange explore start`、`orange point verify`、`orange direction scan`、`orange paper write` 和
 `orange paper review`。judge 评审团的多个模型用英文逗号分隔：
@@ -373,12 +388,24 @@ orange paper review 1 -m reviewer=moonshot:kimi-k3
 输出打分：
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange model panel judge deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max
+orange model panel --app deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max   # NAME 默认为 judge
+orange model panel judge --clear                          # 清除这个作用范围的评审团
 orange model routing
 ```
 
+评审团是一组模型，不是单个模型：`orange model set judge …` 会被拒绝。网页端“设置 → 模型路由”里，评审团一行
+有**评审团编辑器**：添加模型（重复的会被忽略）、移除模型，并实时显示校验结果（“N 个模型，来自 F 个家族 —
+至少需要来自 2 个家族的 3 个模型”）；**保存评审团**保存这组模型，**清除**移除它（项目级清除后改用全局默认的
+评审团）。以前为评审团设置的单个模型会显示为“被忽略”，并提供**移除**按钮。也可以直接在配置文件里设置：
+
+```sh
+orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+```
+
 `orange model routing` 列出每个角色实际使用的模型和设置来源；评审团一行会显示第一个成员，其余成员显示在
-“备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错。
+“备选”列。配置无效（成员太少、家族不够、模型 id 写错）时这里会报错；命令行和网页端还会在每个角色下方显示
+路由提示（例如某个别名没有对应的确切快照）。
 
 ### 4.4 你自己的模型服务器（实验室或云上的机器）
 
@@ -644,7 +671,6 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--budget` | 本次窗口的费用上限（项目货币） | `budget.explore_window` = 50 |
 | `--max-rounds` | 最多轮数（≤ 50） | `explore.max_rounds` = 10 |
 | `--depth` | 验证深度 `quick` / `standard` / `deep` | `points.verify_depth` = standard |
-| `--gpu-hours` | 验证实验的 GPU 时长上限 | — |
 | `--prevent-sleep` | 探索期间不让电脑休眠 | 关 |
 | `--follow` | 启动后实时观看 | 关 |
 
@@ -656,8 +682,8 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 
 - `quick`：扩展文献检索、新颖性复核，再由 2 个家族的模型做推理验证。所有家族都通过才算“已验证（推理）”，
   意见分歧则为“不确定”。期刊评估按目标优先级逐个进行，任一目标满足保存规则就停止。
-- `standard`：在 quick 基础上本该加一个最小验证实验（MVE）。v0.1 还没有实验执行器，所以会退回推理验证，
-  并记录原因 `mve_fallback_reasoning`。
+- `standard`：目前和 quick 相同。Orange 还不能运行实验，所以和 quick 一样用推理验证，并记录原因
+  `mve_fallback_reasoning`。
 - `deep`：推理验证用 3 个家族；**每个**目标都做期刊评估，并加入额外的评审模型。
 
 控制探索：
@@ -877,6 +903,11 @@ orange answer Q0003 --option 1 "补充说明……"     # 选项加备注
 是否阻塞由代码规则决定（设置项 `points.ask_policy`：`balanced` 或 `strict`）。方向级问题（例如研究范围）会阻塞
 整个探索；研究点级问题只阻塞那个点。
 
+**桌面通知。** 执行 `orange config set --app notifications.os true`（或网页端“设置 → 应用默认设置”里的开关）后，
+有问题创建时 Orange 会显示系统通知，未回答的问题每 12 小时再提醒一次。通知只显示问题编号和第一行内容，仅在本机
+显示（macOS，或装有 `notify-send` 的 Linux），任何信息都不会离开这台电脑。每个工作空间每分钟最多一条创建通知；
+其余的仍由收件箱和定时提醒告知。
+
 **用假设代替提问。** 只有在补全你添加的研究点卡片（`explorer.complete_card`）时，Orange 才能针对措辞、顺序或易于撤销的默认参数记录假设并继续工作。
 每条假设都需要可以核对的依据：它拿到的某篇论文、你以前的某次回答、某个项目设置，或者你写的笔记。依据无法核对、类别不允许假设
 （假设本身、指标、数据集、目标期刊会议、预算、伦理），或者 `points.ask_policy` 为 `strict` 时，它会改为向你提问。
@@ -894,9 +925,12 @@ orange explore resume
 ```
 
 所有模型调用都会记账（`budget.currency` 默认人民币，美元价格按 `budget.usd_to_cny` 换算）。价格未知的模型
-记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。
+记为“未知”，不会算成 0。预算用完时作业会暂停（原因：预算），追加后可以继续。网页端作业页面上，因预算暂停的作业
+会显示**追加预算并继续**：选择给这个作业还是给项目追加预算，输入金额，Orange 会追加并继续作业（如果另一个范围的
+预算仍用完，对话框会保持打开，让你继续追加那一个）。进行中的作业若有预算，则有**追加预算**按钮。
 每个点的单次验证还有自己的上限 `budget.per_point_verify`（默认 10）。某个点用完时只暂停这个点（看板上显示 ‖，
-详情页写明原因），作业继续处理其他点。`orange budget raise 金额 --point P0012` 会解除暂停，下一次验证会重新处理它
+详情页写明原因），作业继续处理其他点。研究点页面的**追加预算并继续**（或
+`orange budget raise 金额 --point P0012`）会解除暂停，下一次验证会重新处理它
 （`orange point verify P0012` 可以立刻开始一次）。直接修改 `budget.per_point_verify`（在 `orange.toml` 或网页设置里）
 不会解除暂停：它是所有点的默认上限，而且评审打分时会参考它，所以已有验证结果的点会被标记为需要重新检查。
 
@@ -950,9 +984,10 @@ Web 和 CLI 看到的是同一份数据，并通过 SSE 实时更新：概览、
 可以导入、登记、编辑、重新计算哈希、取消登记；`data/MANIFEST.sha256` 的状态以及记录了其他数据的运行，见 14.3 节；
 `results/figures/` 中各图的来源状态、预览和绘制的数值，“根据账本画图”，以及为外部制作的图“记录来源…”；
 `results/tables/` 中的表及其 LaTeX 源码和“根据账本生成表”，见 14.4 节；论文或选定运行的复现包及下载链接，见 14.5 节）、
-收件箱、方向页、探索面板（启动、暂停、继续、取消、报告）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
-有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由、服务商与 key、文献 API、
-预算、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
+收件箱、方向页、探索面板（启动、暂停、继续、取消、报告；因预算暂停的作业可“追加预算并继续”，进行中有预算的作业
+可“追加预算”，见第 10 节）、批量验证（在看板列表里勾选多个点，选好验证深度后放进同一个作业；
+有探索在运行时由它来验证；单个点的**验证**按钮旁的 ▾ 可以选择深度）、设置（模型路由——评审团和各角色的备用模型，
+附路由提示、服务商与 key、文献 API、预算、验证与提问、目标期刊、更新（第 12 节、16.5 节）；`embedder` 和 `reranker` 两个角色只列出嵌入模型和重排模型，用“其他模型…”可以填写你自己服务器上的
 模型，见 4.5 节）、对话页（由 `orchestrator`
 角色驱动，可以调用 Orange 的工具；有副作用的操作会先请你确认；它会读项目的 `ORANGE.md`，见第 13 节），
 以及“版本历史”页（Orange 自动保存的版本，最新的在前，可以“回滚到此版本”，见 16.3 节）。
@@ -1000,13 +1035,15 @@ orange config set --app locale.ui_locale zh-CN
 | `permissions.mode`, `permissions.approvals_reviewer` | 本项目中对话助手无需询问就能做什么（12.2） |
 | `jobs.max_running`（全局） | 这台电脑上同时运行的作业数（默认 4，见第 7 节） |
 | `telemetry.crash_reports`（全局） | `true` 时在本机记录崩溃报告，绝不发送（12.1） |
+| `notifications.os`（全局） | `true` 时有问题等待回答时显示桌面通知，并在 12 小时提醒时再次显示；只显示编号和第一行，仅在本机（第 9 节） |
 | `executors.default` | 本项目实验使用的计算服务器（`local` 或服务器 id，见第 14 节） |
 | `models.panels.judge` | 评审团（JSON 列表） |
 | `kb.watch` | `true`（默认）/ `false`：知识文件改动后是否自动建索引（第 13 节） |
 | `kb.embedding_dimensions`, `kb.request_dimensions` | 嵌入模型的向量维度，以及是否要求模型按这个维度输出（4.5） |
 
 也可以直接编辑 `orange.toml`，它本身就是项目设置的权威来源。它的 JSON Schema 是 Orange 仓库里的
-`schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。下载镜像（`mirrors.*`）是全局设置，见
+`schemas/config/orange-toml.schema.json`，支持 TOML schema 的编辑器可以据此校验。网页的设置页有**验证与提问**一栏，可以设置
+`points.verify_mode`、`verify_depth` 和 `ask_policy`（附如实的深度说明，并指向隐私模式）。下载镜像（`mirrors.*`）是全局设置，见
 [1.1 国内网络：使用镜像](#11-国内网络使用镜像)。更新设置（`updates.*`：发布通道、自动检查、提醒）也是全局设置，见
 16.5。网页的设置页在 **更新** 一栏里提供这些设置：已安装的版本、发布通道、“自动检查新版本”（默认关闭）、提醒、
 上次检查的结果，以及 **立即检查** 按钮（演示模式下不可用）。已知有新版本时，它会给出版本说明的链接和要在终端里运行的

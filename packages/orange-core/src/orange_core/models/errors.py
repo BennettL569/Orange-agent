@@ -21,6 +21,8 @@ __all__ = [
     "InvalidProviderId",
     "LocalOnlyViolation",
     "ModelKindMismatch",
+    "NotAPanel",
+    "PanelRole",
     "PanelSingleFamily",
     "PanelTooSmall",
     "PanelUnset",
@@ -88,6 +90,20 @@ class ModelKindMismatch(RoutingError):
     ``model_type``, ``expected``)."""
 
     code = "models.kind_mismatch"
+
+
+class PanelRole(ValidationFailed):
+    """A single model or a fallback list was given for a panel role (judge): it is configured with
+    ``[models.panels]`` only (``details``: ``role``)."""
+
+    code = "models.panel_role"
+
+
+class NotAPanel(ValidationFailed):
+    """A panel was given for a role that is not a panel role (only the judge is a panel;
+    ``details``: ``role``)."""
+
+    code = "models.not_panel"
 
 
 class PanelUnset(RoutingError):

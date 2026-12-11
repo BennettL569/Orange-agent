@@ -1,6 +1,8 @@
 {
   "jobs.reminder.title": "Orange: a question is waiting for you",
   "jobs.reminder.body": "{id}: {summary}",
+  "jobs.question_notice.title": "Orange: a new question is waiting for you",
+  "jobs.question_notice.body": "{id}: {summary}{more, plural, =0 {} other { — and # more}} ({blocking, select, blocking {blocking} other {non-blocking}})",
   "jobs.orphaned.reason": "The workspace folder could not be reached when Orange restarted. Resume the job once the folder is available again, or abandon it.",
   "jobs.criterion.report_written": "The job's report was written",
   "jobs.criterion.needs_input_asked": "Every point that waits for input has an open question",

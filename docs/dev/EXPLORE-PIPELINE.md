@@ -134,8 +134,9 @@ findings memory), so they cover every attempt; the final `job.progress` carries 
   (`judge/reasoning_verify`): `{passes, literature_chain, argument, counterexamples_considered[],
   failure_modes[], upgrade_experiment}`. All families pass ⇒ reasoning-verified
   (`evidence_type=reasoning`, `validation.upgrade_experiment` recorded); split ⇒ `inconclusive`.
-* **standard**: quick + MVE experiment when the point is experiment-verifiable within the MVE caps
-  (M1b; in v0.1 falls back to reasoning and records why).
+* **standard**: the same as quick for now. There is no experiment runner (the MVE runner was dropped
+  in the 2026-11-28 decision), so standard verifies by reasoning exactly like quick and records the
+  reason `mve_fallback_reasoning`. It does not run seeds or ablations.
 * **deep**: standard + a third family for reasoning verification (the verifiers are the first
   distinct families of the judge panel: 2 for quick/standard, 3 for deep) and venue fit for every
   target with the panel's models as extra assessors.

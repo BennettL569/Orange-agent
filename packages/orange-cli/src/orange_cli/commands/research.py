@@ -462,7 +462,7 @@ def explore_start(
     budget: Annotated[float | None, typer.Option("--budget", min=0)] = None,
     max_rounds: Annotated[int | None, typer.Option("--max-rounds", min=1, max=50)] = None,
     depth: Annotated[Depth | None, typer.Option("--depth")] = None,
-    gpu_hours: Annotated[float | None, typer.Option("--gpu-hours", min=0)] = None,
+    gpu_hours: Annotated[float | None, typer.Option("--gpu-hours", min=0, hidden=True)] = None,
     prevent_sleep: Annotated[bool, typer.Option("--prevent-sleep")] = False,
     follow: Annotated[bool, typer.Option("--follow")] = False,
     model: Annotated[list[str] | None, typer.Option("--model", "-m")] = None,

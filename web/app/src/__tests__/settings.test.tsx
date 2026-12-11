@@ -304,6 +304,7 @@ describe('app defaults (GET/PATCH /config)', () => {
     expect(req?.body).toEqual({
       locale: { ui_locale: 'en', agent_language: 'zh-CN', paper_language: 'en' },
       telemetry: { crash_reports: true },
+      notifications: { os: false },
       server: { port: 0 },
     });
     expect(backend.state.appConfig.locale.agent_language).toBe('zh-CN');
@@ -319,6 +320,44 @@ describe('language', () => {
     await user.selectOptions(within(section).getByRole('combobox', { name: 'Interface language' }), 'zh-CN');
     expect(await screen.findByText('设置已保存。')).toBeTruthy();
     expect(requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/)[0]?.body).toEqual({ locale: { ui_locale: 'zh-CN' } });
+  });
+});
+
+describe('research options (PATCH …/config {points})', () => {
+  it('loads the project values and saves a change', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'Verification and questions' });
+    expect((await within(section).findByRole('radio', { name: /Automatic/ }) as HTMLInputElement).checked).toBe(true);
+    expect((within(section).getByLabelText('Default verification depth') as HTMLSelectElement).value).toBe('standard');
+    expect((within(section).getByRole('radio', { name: /Balanced/ }) as HTMLInputElement).checked).toBe(true);
+    // the honest depth hint is shown under the select
+    expect(within(section).getByTestId('research-depth-hint').textContent).toMatch(/cannot run experiments yet/);
+    const save = within(section).getByRole('button', { name: 'Save' });
+    expect((save as HTMLButtonElement).disabled).toBe(true); // unchanged
+
+    await user.click(within(section).getByRole('radio', { name: /Manual/ }));
+    await user.selectOptions(within(section).getByLabelText('Default verification depth'), 'deep');
+    await user.click(within(section).getByRole('radio', { name: /Strict/ }));
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    await user.click(save);
+    expect(await screen.findByText('Settings saved.')).toBeTruthy();
+    const reqs = requestsTo(backend, 'PATCH', /\/workspaces\/.*\/config$/);
+    expect(reqs.at(-1)?.body).toEqual({ points: { verify_mode: 'manual', verify_depth: 'deep', ask_policy: 'strict' } });
+  });
+});
+
+describe('app defaults: desktop notifications', () => {
+  it('sends the notifications toggle through the app config endpoint', async () => {
+    const { user, backend } = renderApp(wsPath('/settings'));
+    const section = await screen.findByRole('region', { name: 'App defaults' });
+    const toggle = await within(section).findByRole('checkbox', { name: /Desktop notifications when a question is waiting/ });
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    await user.click(toggle);
+    await user.click(within(section).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('App defaults saved.')).toBeTruthy();
+    const [req] = requestsTo(backend, 'PATCH', /^\/config$/);
+    expect(req?.body).toMatchObject({ notifications: { os: true } });
+    expect(backend.state.appConfig.notifications?.os).toBe(true);
   });
 });
 

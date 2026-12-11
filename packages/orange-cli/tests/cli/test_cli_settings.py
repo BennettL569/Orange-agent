@@ -158,6 +158,237 @@ def test_model_routing(server: FakeServer, lang: str) -> None:
     assert "openai:gpt-5.1" in out
 
 
+PANEL = ["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen4-max"]
+
+
+def _panel_routing(members: list[str], source: str = "project") -> dict[str, Any]:
+    return {
+        "roles": [
+            {
+                "role": "judge",
+                "model": members[0] if members else None,
+                "source": source if members else "unset",
+                "fallbacks": members[1:],
+                "from_panel": bool(members),
+                "panel": {"app": None, "project": members if source == "project" else None},
+                "warnings": [],
+            }
+        ],
+        "providers": [],
+    }
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_panel_project_scope(server: FakeServer, lang: str) -> None:
+    route = server.json("PUT", "/models/routing", _panel_routing(PANEL))
+    result = run_cli(["model", "panel", "judge", *PANEL, "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "scope": "project",
+        "workspace": server.ws,
+        "roles": {},
+        "panels": {"judge": PANEL},
+    }
+    assert (
+        t(
+            "cli.model.panel_done",
+            lang,
+            role=t("models.role.judge.name", lang),
+            scope=t("cli.scope.project", lang),
+        )
+        in result.output
+    )
+    assert PANEL[0] in result.output and PANEL[2] in result.output
+
+
+def test_model_panel_without_name_defaults_to_judge(bare_server: FakeServer) -> None:
+    route = bare_server.json("PUT", "/models/routing", _panel_routing(PANEL, source="app"))
+    result = run_cli(["model", "panel", *PANEL])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"scope": "app", "roles": {}, "panels": {"judge": PANEL}}
+    assert t("cli.model.app_scope_note", "en") in result.output
+
+
+def test_model_panel_clear(server: FakeServer) -> None:
+    route = server.json("PUT", "/models/routing", _panel_routing([]))
+    result = run_cli(["model", "panel", "judge", "--clear"])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {"scope": "project", "workspace": server.ws, "roles": {}, "panels": {"judge": None}}
+    assert (
+        t(
+            "cli.model.panel_cleared",
+            "en",
+            role=t("models.role.judge.name", "en"),
+            scope=t("cli.scope.project", "en"),
+        )
+        in result.output
+    )
+
+
+def test_model_panel_clear_with_models_is_usage_error(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "panel", "judge", PANEL[0], "--clear"])
+    assert result.exit_code == 2
+    assert t("errors.cli.model.panel_clear_with_models", "en") in result.output
+
+
+def test_model_panel_nothing_is_usage_error(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "panel", "judge"])
+    assert result.exit_code == 2
+    assert t("errors.cli.model.panel_nothing", "en") in result.output
+
+
+def test_model_panel_rejects_bad_reference(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "panel", "judge", "gpt-5", PANEL[1], PANEL[2]])
+    assert result.exit_code == 1
+    assert t("errors.cli.model.bad_ref", "en", model="gpt-5") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_panel_non_panel_role_renders_server_error(bare_server: FakeServer, lang: str) -> None:
+    bare_server.error("PUT", "/models/routing", "models.not_panel", 422, "writer is not a panel", role="writer")
+    result = run_cli(["model", "panel", "writer", "a:b", "c:d", "e:f", "--lang", lang])
+    assert result.exit_code == 1
+    assert t("errors.models.not_panel", lang, role="writer") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_fallbacks_set_and_clear(server: FakeServer, lang: str) -> None:
+    route = server.json("PUT", "/models/routing", {"roles": [], "providers": []})
+    result = run_cli(["model", "fallbacks", "explorer", PANEL[0], PANEL[1], "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(route) == {
+        "scope": "project",
+        "workspace": server.ws,
+        "roles": {},
+        "fallbacks": {"explorer": [PANEL[0], PANEL[1]]},
+    }
+    assert (
+        t(
+            "cli.model.fallbacks_done",
+            lang,
+            role=t("models.role.explorer.name", lang),
+            models=f"{PANEL[0]}, {PANEL[1]}",
+            scope=t("cli.scope.project", lang),
+        )
+        in result.output
+    )
+
+    cleared = server.json("PUT", "/models/routing", {"roles": [], "providers": []})
+    result = run_cli(["model", "fallbacks", "explorer", "--clear", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    assert body(cleared) == {
+        "scope": "project",
+        "workspace": server.ws,
+        "roles": {},
+        "fallbacks": {"explorer": None},
+    }
+    assert (
+        t(
+            "cli.model.fallbacks_cleared",
+            lang,
+            role=t("models.role.explorer.name", lang),
+            scope=t("cli.scope.project", lang),
+        )
+        in result.output
+    )
+
+
+def test_model_fallbacks_nothing_is_usage_error(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "fallbacks", "explorer"])
+    assert result.exit_code == 2
+    assert t("errors.cli.model.fallbacks_nothing", "en") in result.output
+
+
+def test_model_fallbacks_clear_with_models_is_usage_error(bare_server: FakeServer) -> None:
+    result = run_cli(["model", "fallbacks", "explorer", PANEL[0], "--clear"])
+    assert result.exit_code == 2
+    assert t("errors.cli.model.fallbacks_clear_with_models", "en") in result.output
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_model_routing_prints_warnings(server: FakeServer, lang: str) -> None:
+    server.json(
+        "GET",
+        "/models/routing",
+        {
+            "roles": [
+                {
+                    "role": "explorer",
+                    "model": "deepseek:deepseek-v3.2",
+                    "source": "project",
+                    "fallbacks": [],
+                    "warnings": [
+                        {"code": "models.pin.exact", "ref": "deepseek:deepseek-v3.2", "details": {}},
+                        {
+                            "code": "models.pin.unpinned",
+                            "ref": "deepseek:deepseek-v3.2",
+                            "details": {"requested": "deepseek:deepseek-v3.2"},
+                        },
+                    ],
+                },
+                {
+                    "role": "judge",
+                    "model": None,
+                    "source": "unset",
+                    "fallbacks": [],
+                    "warnings": [
+                        {
+                            "code": "errors.models.panel_too_small",
+                            "details": {"panel": "judge", "size": 2, "min_size": 3},
+                        }
+                    ],
+                },
+            ],
+            "providers": [],
+        },
+    )
+    result = run_cli(["model", "routing", "--lang", lang])
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert t("models.pin.unpinned", lang, requested="deepseek:deepseek-v3.2") in out
+    assert t("errors.models.panel_too_small", lang, panel="judge", size=2, min_size=3) in out
+    # models.pin.exact is not rendered as a note of its own
+    assert f"{t('models.role.explorer.name', lang)}: {t('models.pin.exact', lang)}" not in out
+
+
+def test_model_set_prints_warnings_for_the_role(bare_server: FakeServer) -> None:
+    bare_server.json(
+        "PUT",
+        "/models/routing",
+        {
+            "roles": [
+                {
+                    "role": "explorer",
+                    "model": "deepseek:deepseek-v3.2",
+                    "source": "app",
+                    "fallbacks": [],
+                    "warnings": [
+                        {
+                            "code": "models.pin.resolved",
+                            "details": {
+                                "requested": "deepseek:deepseek-v3.2",
+                                "resolved": "deepseek:deepseek-v3.2-20251201",
+                            },
+                        }
+                    ],
+                }
+            ],
+            "providers": [],
+        },
+    )
+    result = run_cli(["model", "set", "explorer", "deepseek:deepseek-v3.2"])
+    assert result.exit_code == 0, result.output
+    assert (
+        t(
+            "models.pin.resolved",
+            "en",
+            requested="deepseek:deepseek-v3.2",
+            resolved="deepseek:deepseek-v3.2-20251201",
+        )
+        in result.output
+    )
+
+
 # ============================================================================================
 # providers & APIs (keys are sent once and never printed)
 # ============================================================================================
@@ -198,8 +429,112 @@ def test_provider_list(bare_server: FakeServer, lang: str) -> None:
     assert t("models.status.key_present", lang) in out and t("models.status.key_missing", lang) in out
 
 
+POLICY_PROVIDERS = [
+    {
+        "id": "vendor-checked",
+        "label": "Vendor Checked",
+        "kind": "openai-compatible",
+        "region": "intl",
+        "key_present": True,
+        "enabled": True,
+        "configured": True,
+        "data_policy": {
+            "basis": "vendor_policy",
+            "training_use": "no",
+            "retention": "30 days",
+            "source_url": "https://vendor.example/policy",
+            "checked_at": "2026-11-01",
+        },
+    },
+    {
+        "id": "vendor-unchecked",
+        "label": "Vendor Unchecked",
+        "kind": "openai-compatible",
+        "region": "intl",
+        "key_present": True,
+        "enabled": True,
+        "configured": True,
+        "data_policy": {
+            "basis": "vendor_policy",
+            "training_use": "opt_out",
+            "source_url": "https://vendor.example/terms",
+            "checked_at": None,
+        },
+    },
+    {
+        "id": "local-run",
+        "label": "Local Run",
+        "kind": "local",
+        "region": None,
+        "key_present": False,
+        "enabled": True,
+        "configured": True,
+        "local": True,
+        "locality": "this_machine",
+        "data_policy": {"basis": "local_inference", "training_use": "no"},
+    },
+    {
+        "id": "local-gone",
+        "label": "Local Gone",
+        "kind": "local",
+        "region": None,
+        "key_present": False,
+        "enabled": True,
+        "configured": True,
+        "local": False,
+        "locality": "remote",
+        "data_policy": {"basis": "local_inference", "training_use": "no"},
+    },
+    {
+        "id": "no-policy",
+        "label": "No Policy",
+        "kind": "openai-compatible",
+        "region": "intl",
+        "key_present": True,
+        "enabled": True,
+        "configured": True,
+        "data_policy": None,
+    },
+]
+
+
 @pytest.mark.parametrize("lang", LOCALES)
-def test_provider_add_with_key_from_stdin(bare_server: FakeServer, lang: str) -> None:
+def test_provider_list_training_column(bare_server: FakeServer, lang: str) -> None:
+    bare_server.json("GET", "/providers", {"items": POLICY_PROVIDERS})
+    result = run_cli(["provider", "list", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    out = result.output
+    assert t("cli.provider.col.training", lang) in out
+    assert t("models.training_use.no", lang) in out
+    assert t("models.training_use.opt_out", lang) in out
+    assert t("models.data_policy.local_short", lang) in out  # the still-local runtime
+    # no --policy: the long statement and the source lines are not printed
+    assert t("models.data_policy.local_inference", lang) not in out
+    assert (
+        t("models.data_policy.checked", lang, date="2026-11-01", source="https://vendor.example/policy")
+        not in out
+    )
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_provider_list_policy_lines(bare_server: FakeServer, lang: str) -> None:
+    bare_server.json("GET", "/providers", {"items": POLICY_PROVIDERS})
+    result = run_cli(["provider", "list", "--policy", "--lang", lang], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    out = result.output
+    # vendor policy: training use; retention stated; checked date + source
+    assert t("models.data_policy.retention_stated", lang) in out
+    assert (
+        t("models.data_policy.checked", lang, date="2026-11-01", source="https://vendor.example/policy")
+        in out
+    )
+    # unchecked vendor: no retention, "not checked yet" with its source
+    assert t("models.data_policy.unchecked", lang, source="https://vendor.example/terms") in out
+    # local runtime: the long statement, never a "checked" line for it
+    assert t("models.data_policy.local_inference", lang) in out
+    # a provider that is no longer local has no policy line; nor does one without a policy
+    assert "local-gone:" not in out and "no-policy:" not in out
+
     route = bare_server.json("POST", "/providers", {**PROVIDERS[0], "id": "ds"})
     result = run_cli(
         ["provider", "add", "ds", "--preset", "deepseek", "--region", "cn", "--key-stdin", "--lang", lang],

@@ -7,7 +7,10 @@ workspace: ``QuestionService.due_reminders(now)`` -> optional desktop notificati
 
 A notification only says that a question is waiting and gives its id plus a one-line summary of the
 question (:func:`orange_server.jobs.notify.summarize`); it never contains answers, workspace paths or
-other content. Notifications are off unless ``[notifications] os = true`` in the app config.
+other content. Notifications are off unless ``[notifications] os = true`` in the app config
+(:class:`~orange_core.config.NotificationsSection`). The creation-time announcement is separate
+(:mod:`orange_server.jobs.question_notify`); this loop is unchanged by it and still re-announces
+every unanswered question every 12 hours.
 """
 
 from __future__ import annotations

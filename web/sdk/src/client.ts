@@ -104,6 +104,8 @@ import type {
   PutRoutingRequest,
   Question,
   QuestionStatus,
+  RaiseBudgetRequest,
+  RaiseBudgetResponse,
   RankDownloadResponse,
   RankImportResponse,
   RankList,
@@ -508,6 +510,9 @@ export function createClient(options: ClientOptions = {}) {
     /** Cost baseline: P50 / P90 per point, verification and stage, and the verification target check. */
     getBudgetReport: (id: WorkspaceId, query: BudgetReportQuery = {}) =>
       request<BudgetReport>('GET', `${ws(id)}/budget/report`, { query: { job: query.job, since: query.since } }),
+    /** "Add budget and continue": raise the project / one job's / one point's limit (a point raise resumes it). */
+    raiseBudget: (id: WorkspaceId, body: RaiseBudgetRequest) =>
+      request<RaiseBudgetResponse>('POST', `${ws(id)}/budget/raise`, { body }),
 
     // -- writing packages (orange paper pack) --------------------------------------------------
     /** Export a writing package; without `out` it goes to the workspace's `papers/packs/`. */

@@ -161,6 +161,41 @@ def _render_routing(state: AppState, routing: dict[str, Any]) -> None:
     state.print(table)
 
 
+def _warning_values(details: Any) -> dict[str, Any]:
+    """ICU values from a routing warning's ``details`` (primitives; lists joined)."""
+    out: dict[str, Any] = {}
+    if isinstance(details, dict):
+        for k, v in details.items():
+            if isinstance(v, (str, int, float, bool)):
+                out[k] = v
+            elif isinstance(v, list):
+                out[k] = ", ".join(str(x) for x in v if isinstance(x, (str, int, float)))
+    return out
+
+
+def _print_routing_warnings(
+    state: AppState, routing: dict[str, Any], *, only_role: str | None = None
+) -> None:
+    """Per-role routing notes (``models.pin.*`` / ``models.warning.*`` / ``errors.models.*``), localized.
+
+    ``models.pin.exact`` is not a note worth showing; ``models.pin.resolved`` is informational (dim),
+    everything else a warning (yellow)."""
+    for r in _routing_rows(routing):
+        role = r.get("role")
+        if only_role is not None and role != only_role:
+            continue
+        warnings = r.get("warnings") if isinstance(r.get("warnings"), list) else []
+        for w in warnings:
+            if not isinstance(w, dict):
+                continue
+            code = w.get("code")
+            if not isinstance(code, str) or code == "models.pin.exact":
+                continue
+            text = label(code, code, **_warning_values(w.get("details")))
+            style = "dim" if code == "models.pin.resolved" else "yellow"
+            state.text(f"{render.role_label(role)}: {text}", style=style)
+
+
 @model_app.command("set", cls=LocalizedCommand)
 @cli_command
 def model_set(
@@ -194,6 +229,123 @@ def model_set(
         )
         if scope == "app" and handle is None and not app_scope:
             state.text(msg("cli.model.app_scope_note"), style="dim")
+        _print_routing_warnings(state, routing, only_role=role)
+
+    state.result(routing, show)
+
+
+def _model_scope(state: AppState, app_scope: bool) -> tuple[str, str | None, Any]:
+    """``(scope, workspace, handle)`` exactly as ``model set``: project inside a workspace, else app."""
+    handle = state.workspace(required=False)
+    scope = "app" if app_scope or handle is None else "project"
+    workspace = state.open_on_server() if scope == "project" else None
+    return scope, workspace, handle
+
+
+def _check_refs(role: str, models: list[str]) -> None:
+    from orange_core.runtime_api import ModelRef
+
+    for model in models:
+        try:
+            ModelRef.parse(model)
+        except ValueError as exc:
+            raise CliError("cli.model.bad_ref", str(exc), details={"model": model}) from exc
+
+
+@model_app.command("panel", cls=LocalizedCommand)
+@cli_command
+def model_panel(
+    ctx: typer.Context,
+    name: Annotated[str | None, typer.Argument(metavar="[NAME]")] = None,
+    models: Annotated[list[str] | None, typer.Argument(metavar="MODEL...")] = None,
+    clear: Annotated[bool, typer.Option("--clear")] = False,
+    app_scope: Annotated[bool, typer.Option("--app")] = False,
+) -> None:
+    state = get_state(ctx)
+    members = list(models or [])
+    panel = name or "judge"
+    if name is not None and ":" in name:  # first argument is a model: NAME defaults to judge
+        members.insert(0, name)
+        panel = "judge"
+    if clear and members:
+        raise CliError("cli.model.panel_clear_with_models", "give models or --clear, not both", exit_code=2)
+    if not clear and not members:
+        raise CliError("cli.model.panel_nothing", "give panel models or --clear", exit_code=2)
+    _check_refs(panel, members)
+    scope, workspace, handle = _model_scope(state, app_scope)
+    routing = state.client().put_routing(
+        scope, {}, workspace=workspace, panels={panel: None if clear else members}
+    )
+
+    def show() -> None:
+        key = "cli.model.panel_cleared" if clear else "cli.model.panel_done"
+        state.text(msg(key, role=render.role_label(panel), scope=msg(f"cli.scope.{scope}")), style="green")
+        if scope == "app" and handle is None and not app_scope:
+            state.text(msg("cli.model.app_scope_note"), style="dim")
+        row = next((r for r in _routing_rows(routing) if r.get("role") == panel), None)
+        if row is not None:
+            effective = ([row["model"]] if row.get("model") else []) + (
+                row.get("fallbacks") if isinstance(row.get("fallbacks"), list) else []
+            )
+            state.text(
+                msg(
+                    "cli.model.panel_row",
+                    members=", ".join(map(str, effective)) or "—",
+                    source=label(f"models.source.{row.get('source')}", render.s(row.get("source"))),
+                ),
+                style="dim",
+            )
+        _print_routing_warnings(state, routing, only_role=panel)
+
+    state.result(routing, show)
+
+
+@model_app.command("fallbacks", cls=LocalizedCommand)
+@cli_command
+def model_fallbacks(
+    ctx: typer.Context,
+    role: Annotated[str, typer.Argument()],
+    models: Annotated[list[str] | None, typer.Argument(metavar="MODEL...")] = None,
+    clear: Annotated[bool, typer.Option("--clear")] = False,
+    app_scope: Annotated[bool, typer.Option("--app")] = False,
+) -> None:
+    state = get_state(ctx)
+    members = list(models or [])
+    if clear and members:
+        raise CliError(
+            "cli.model.fallbacks_clear_with_models", "give models or --clear, not both", exit_code=2
+        )
+    if not clear and not members:
+        raise CliError("cli.model.fallbacks_nothing", "give fallback models or --clear", exit_code=2)
+    _check_refs(role, members)
+    scope, workspace, handle = _model_scope(state, app_scope)
+    routing = state.client().put_routing(
+        scope, {}, workspace=workspace, fallbacks={role: None if clear else members}
+    )
+
+    def show() -> None:
+        if clear:
+            state.text(
+                msg(
+                    "cli.model.fallbacks_cleared",
+                    role=render.role_label(role),
+                    scope=msg(f"cli.scope.{scope}"),
+                ),
+                style="green",
+            )
+        else:
+            state.text(
+                msg(
+                    "cli.model.fallbacks_done",
+                    role=render.role_label(role),
+                    models=", ".join(members),
+                    scope=msg(f"cli.scope.{scope}"),
+                ),
+                style="green",
+            )
+        if scope == "app" and handle is None and not app_scope:
+            state.text(msg("cli.model.app_scope_note"), style="dim")
+        _print_routing_warnings(state, routing, only_role=role)
 
     state.result(routing, show)
 
@@ -205,7 +357,12 @@ def model_routing(ctx: typer.Context) -> None:
     client = state.client()
     workspace = state.open_on_server() if state.workspace(required=False) is not None else None
     routing = client.get_routing(workspace)
-    state.result(routing, lambda: _render_routing(state, routing))
+
+    def show() -> None:
+        _render_routing(state, routing)
+        _print_routing_warnings(state, routing)
+
+    state.result(routing, show)
 
 
 # ============================================================================================
@@ -236,15 +393,54 @@ def _zdr(p: dict[str, Any]) -> Text:
     return Text(msg("cli.provider.zdr.no"), style="dim")
 
 
-def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
+def _training(p: dict[str, Any]) -> Text:
+    """Training-use column: the vendor's statement, a short local note, or ``—`` without a policy.
+
+    A ``local_inference`` policy counts only while the provider is still local; once it points
+    elsewhere it is treated as no policy (the web's ``ProviderDataPolicyNote`` rule)."""
+    policy = p.get("data_policy")
+    if not isinstance(policy, dict):
+        return Text("—", style="dim")
+    if policy.get("basis") == "local_inference":
+        if p.get("local"):
+            return Text(msg("models.data_policy.local_short"), style="green")
+        return Text("—", style="dim")
+    return render.cell(
+        label(f"models.training_use.{policy.get('training_use')}", render.s(policy.get("training_use")))
+    )
+
+
+def _policy_line(p: dict[str, Any]) -> str | None:
+    """One ``--policy`` line: training use, retention, and the source check (or the local statement)."""
+    policy = p.get("data_policy")
+    if not isinstance(policy, dict):
+        return None
+    if policy.get("basis") == "local_inference":
+        if not p.get("local"):
+            return None  # no longer local: no policy to state
+        return msg("models.data_policy.local_inference")
+    parts = [label(f"models.training_use.{policy.get('training_use')}", render.s(policy.get("training_use")))]
+    if policy.get("retention"):
+        parts.append(msg("models.data_policy.retention_stated"))
+    source = policy.get("source_url")
+    if source:
+        if policy.get("checked_at"):
+            parts.append(msg("models.data_policy.checked", date=policy["checked_at"], source=source))
+        else:
+            parts.append(msg("models.data_policy.unchecked", source=source))
+    return "; ".join(parts)
+
+
+def _render_providers(state: AppState, items: list[dict[str, Any]], *, policy: bool = False) -> None:
     table = _table(
-        (msg("cli.col.id"), {}),
-        (msg("cli.col.name"), {}),
-        (msg("cli.provider.col.kind"), {}),
-        (msg("cli.provider.col.region"), {}),
-        (msg("cli.provider.col.key"), {}),
-        (msg("cli.provider.col.zdr"), {"justify": "center"}),
-        (msg("cli.provider.col.enabled"), {"justify": "center"}),
+        (msg("cli.col.id"), {"overflow": "fold"}),
+        (msg("cli.col.name"), {"overflow": "fold"}),
+        (msg("cli.provider.col.kind"), {"no_wrap": True}),
+        (msg("cli.provider.col.region"), {"no_wrap": True}),
+        (msg("cli.provider.col.training"), {"no_wrap": True}),
+        (msg("cli.provider.col.key"), {"no_wrap": True}),
+        (msg("cli.provider.col.zdr"), {"justify": "center", "no_wrap": True}),
+        (msg("cli.provider.col.enabled"), {"justify": "center", "no_wrap": True}),
     )
     for p in items:
         key = (
@@ -260,6 +456,7 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
             ),
             render.cell(label(f"models.kind.{p.get('kind')}", render.s(p.get("kind")))),
             _where(p),
+            _training(p),
             key,
             _zdr(p),
             _yes_no(p.get("enabled", True)),
@@ -270,17 +467,27 @@ def _render_providers(state: AppState, items: list[dict[str, Any]]) -> None:
         if isinstance(issue, str) and issue:
             note = label(f"models.self_hosted_issue.{issue}", issue)
             state.text(f"{render.s(p.get('id'))}: {note}", style="yellow")
+    if policy:
+        for p in items:
+            line = _policy_line(p)
+            if line:
+                state.text(f"{render.s(p.get('id'))}: {line}", style="dim")
 
 
 @provider_app.command("list", cls=LocalizedCommand)
 @cli_command
-def provider_list(ctx: typer.Context) -> None:
+def provider_list(
+    ctx: typer.Context,
+    policy: Annotated[bool, typer.Option("--policy")] = False,
+) -> None:
     state = get_state(ctx)
     items = [p for p in state.client().list_providers() if isinstance(p, dict)]
     state.result(
         {"items": items},
         lambda: (
-            _render_providers(state, items) if items else state.text(msg("cli.provider.none"), style="yellow")
+            _render_providers(state, items, policy=policy)
+            if items
+            else state.text(msg("cli.provider.none"), style="yellow")
         ),
     )
 

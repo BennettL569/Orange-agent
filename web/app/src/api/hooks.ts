@@ -30,6 +30,7 @@ import type {
   PointPatch,
   PutRoutingRequest,
   QuestionStatus,
+  RaiseBudgetRequest,
   ReferenceStatusFilter,
   ResearchPoint,
   ReviewPaperRequest,
@@ -175,6 +176,21 @@ export const useBudget = (ws: WorkspaceId) => {
 export const useBudgetReport = (ws: WorkspaceId) => {
   const client = useClient();
   return useQuery({ queryKey: qk.budgetReport(ws), queryFn: () => client.getBudgetReport(ws) });
+};
+
+/** "Add budget and continue" (`POST …/budget/raise`): refreshes the budget, jobs and points it may resume. */
+export const useRaiseBudget = (ws: WorkspaceId) => {
+  const client = useClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RaiseBudgetRequest) => client.raiseBudget(ws, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: qk.budget(ws) });
+      void qc.invalidateQueries({ queryKey: qk.jobs(ws) });
+      void qc.invalidateQueries({ queryKey: qk.points(ws) });
+      void qc.invalidateQueries({ queryKey: qk.summary(ws) });
+    },
+  });
 };
 
 /** Export a writing package to the workspace's `papers/packs/` (`orange paper pack`). */

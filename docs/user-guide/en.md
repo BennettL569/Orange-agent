@@ -349,6 +349,11 @@ orange provider test deepseek
   international endpoints, and `--base-url` points to your own gateway. For a service without a
   preset, use `--kind openai-compatible --base-url …`.
 - Local models: `orange provider add ollama --preset ollama` (no key).
+- Data policy: the table has a **Training use** column (whether the vendor may train on your prompts,
+  or "Runs locally" for a local runtime). `orange provider list --policy` adds one line per provider
+  with the retention statement and the source it was checked against (and its date). A local runtime
+  shows the "runs on your own machine" statement instead; a provider that no longer points at this
+  computer shows no policy. The web Settings → Model providers shows the same.
 - Rate limits: all calls to one provider share one limit, across every project and job the server
   runs, the web chat included. By default at most 8 calls run at the same time; a call that finds
   no free slot waits (the wait counts against its timeout). If a provider answers with HTTP 429
@@ -390,6 +395,19 @@ orange model set --app venue_assessor      dashscope:qwen-max
 Routing has three levels: task > project (`orange model set` without `--app`, written to
 `orange.toml`) > app (`--app`, written to `~/.orange/config.toml`).
 
+Each role can have an ordered list of **fallback models**, tried when the main model is unavailable:
+
+```sh
+orange model fallbacks explorer deepseek:deepseek-v4-pro moonshot:kimi-k3   # project scope
+orange model fallbacks explorer --app deepseek:deepseek-v4-pro              # app default
+orange model fallbacks explorer --clear                                     # remove them
+```
+
+In the web Settings → Model routing, each role's **Fallbacks** column has an **Edit fallbacks** button:
+add, reorder and remove models, then **Save** (or **Clear**). A fallback equal to the main model is
+skipped. At project scope, clearing the fallbacks makes the app's apply. The judge panel has no
+fallbacks of its own (its members are the panel).
+
 The task level is for one job only. Every command that starts a job takes `--model ROLE=PROVIDER:MODEL`
 (short `-m`, repeatable): `orange explore start`, `orange point verify`, `orange direction scan`,
 `orange paper write` and `orange paper review`. The judge panel takes its models separated by commas:
@@ -422,13 +440,27 @@ The panel scores idea cards and verifies reasoning. It needs at least 3 members 
 model families, so that no vendor's models grade their own output:
 
 ```sh
-orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
+orange model panel judge deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max
+orange model panel --app deepseek:deepseek-v4-pro moonshot:kimi-k3 dashscope:qwen-max   # NAME defaults to judge
+orange model panel judge --clear                          # remove the panel at this scope
 orange model routing
+```
+
+The judge is a panel, not a single model: `orange model set judge …` is refused. In the web
+Settings → Model routing, the judge row has a **panel editor**: add models (duplicates are ignored),
+remove them, and watch the live check ("N models from F families — needs at least 3 models from at
+least 2 families"); **Save panel** stores the list, **Clear** removes it (at project scope the app
+panel then applies). An old single-model value for the judge is shown as ignored, with a **Remove**
+button. You can also set the panel in the config file directly:
+
+```sh
+orange config set --app models.panels.judge '["deepseek:deepseek-v4-pro", "moonshot:kimi-k3", "dashscope:qwen-max"]'
 ```
 
 `orange model routing` lists the model each role actually uses and where the setting comes from.
 The judge row shows the first member, with the others in the "Fallbacks" column. An invalid setup
-(too few members or families, a wrong model id) is reported here.
+(too few members or families, a wrong model id) is reported here, and both the CLI and the web show
+the routing notes (for example an alias that has no exact snapshot) under each role.
 
 ### 4.4 Your own model server (lab or cloud machine)
 
@@ -738,7 +770,6 @@ orange explore start --hours 2 --budget 30 --max-rounds 10 --depth quick --follo
 | `--budget` | money limit of the window (project currency) | `budget.explore_window` = 50 |
 | `--max-rounds` | maximum rounds (≤ 50) | `explore.max_rounds` = 10 |
 | `--depth` | verification depth `quick` / `standard` / `deep` | `points.verify_depth` = standard |
-| `--gpu-hours` | GPU-hour limit for verification experiments | — |
 | `--prevent-sleep` | keep the computer awake during the window | off |
 | `--follow` | watch the progress after starting | off |
 
@@ -762,8 +793,8 @@ Verification depth:
   model families. If all families pass, the point is "verified (reasoning)"; if they disagree, it is
   "inconclusive". Venue assessment goes through the targets by priority and stops as soon as one
   target satisfies the save rule.
-- `standard`: quick plus a minimal verification experiment (MVE). v0.1 has no experiment runner yet,
-  so it falls back to reasoning verification and records the reason `mve_fallback_reasoning`.
+- `standard`: the same as quick for now. Orange cannot run experiments yet, so it verifies by
+  reasoning like quick and records the reason `mve_fallback_reasoning`.
 - `deep`: reasoning verification by three families; venue assessment for **every** target, with
   extra judge models.
 
@@ -1049,6 +1080,12 @@ A code rule decides whether a question blocks; the setting `points.ask_policy` i
 `strict`. Direction-level questions (such as the research scope) block the exploration. A point-level
 question blocks only that point.
 
+**Desktop notifications.** With `orange config set --app notifications.os true` (or the web
+Settings → App defaults toggle), Orange shows a system notification when a question is created and
+re-announces an unanswered one every 12 hours. It shows only the question id and its first line, on
+this computer only (macOS, or Linux with `notify-send`); nothing leaves the computer. At most one
+creation notification per workspace per minute; the inbox and the reminders still announce the rest.
+
 **Assumptions instead of questions.** Only when Orange fills in the card of a point you added (`explorer.complete_card`) can
 it record an assumption about wording, ordering or a cheap-to-reverse default. It needs a basis it can
 check: a paper it was given, one of your earlier answers, a project setting, or a note of yours. When
@@ -1071,10 +1108,14 @@ orange explore resume
 
 Every model call is recorded in the cost ledger. `budget.currency` is CNY by default; USD prices are
 converted with `budget.usd_to_cny`. A model without a known price is recorded as unknown, never as 0.
-When the money runs out the job pauses (reason: budget); add budget and resume it.
-Each verification of a point also has its own limit, `budget.per_point_verify` (default 10). When
+When the money runs out the job pauses (reason: budget); add budget and resume it. In the web job
+page a budget-paused job shows **Add budget and continue**: pick the job's or the project's budget,
+enter an amount, and Orange raises it and resumes the job (if the other budget is still used up, the
+dialog stays open so you can raise that one too). An active job with a budget has an **Add budget**
+button. Each verification of a point also has its own limit, `budget.per_point_verify` (default 10). When
 a point reaches it, only that point pauses (the board shows ‖ and the point page says why); the
-job goes on with the others. `orange budget raise <amount> --point P0012` lifts the pause, and the
+job goes on with the others. The point page's **Add budget and continue** (or
+`orange budget raise <amount> --point P0012`) lifts the pause, and the
 next verification takes the point again (`orange point verify P0012` starts one at once). Changing
 `budget.per_point_verify` itself (in `orange.toml` or the web Settings) does not lift a pause: it is
 the default for every point, and since the judges score against it, points with a verification
@@ -1150,10 +1191,12 @@ The web UI and the CLI share the same data, and SSE keeps the page up to date. P
   figures made elsewhere; the tables of `results/tables/` with their LaTeX source and **Table from the
   ledger** (14.4); reproduction packages of a paper or of chosen runs, with a download link (14.5);
 - inbox and direction page;
-- exploration panel: start, pause, resume, cancel, report;
+- exploration panel: start, pause, resume, cancel, report; a budget-paused job offers **Add budget
+  and continue**, and an active job with a budget an **Add budget** button (10);
 - on the board, tick points and **Verify** them in one job at the depth you choose (an exploration that is
   running takes them itself); the ▾ next to a point's **Verify** button picks the depth for that point;
-- settings: model routing, providers and keys, literature APIs, budget, target venues, updates (12, 16.5);
+- settings: model routing (the judge panel and per-role fallbacks, with routing notes), providers and
+  keys, literature APIs, budget, verification and questions, target venues, updates (12, 16.5);
 - chat, driven by the `orchestrator` role. It can use Orange's tools and asks for your approval
   before actions with side effects. It reads the project's `ORANGE.md` (13). With **Attach files** you
   give it Markdown, text or PDF files (up to 10 MB each) for this conversation only: its agent
@@ -1205,6 +1248,7 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 | `permissions.mode`, `permissions.approvals_reviewer` | what the chat agent may do without asking, in this project (12.2) |
 | `jobs.max_running` (app) | jobs that run at the same time on this computer (default 4, see 7) |
 | `telemetry.crash_reports` (app) | `true` records crash reports on this computer; they are never sent (12.1) |
+| `notifications.os` (app) | `true` shows a desktop notification when a question is waiting and at the 12-hour reminders; only the id and first line, on this computer only (9) |
 | `executors.default` | compute server for this project's experiments (`local` or a server id, see 14) |
 | `models.panels.judge` | the judge panel (JSON list) |
 | `kb.watch` | `true` (default) / `false`: index changed knowledge files automatically (13) |
@@ -1212,7 +1256,9 @@ A value can be a number, `true`/`false`, `null` (back to the default), a JSON li
 
 You can also edit `orange.toml` directly; it is the authoritative project configuration. Its JSON Schema
 is `schemas/config/orange-toml.schema.json` in the Orange repository, so editors with TOML schema support
-can validate it. Download
+can validate it. The web
+Settings page has a **Verification and questions** section for `points.verify_mode`, `verify_depth`
+and `ask_policy` (with the honest depth hint and a pointer to the privacy modes). Download
 mirrors (`mirrors.*`) are app settings; see [1.1 Mirrors](#11-mirrors-mainland-china). Update settings
 (`updates.*`: channel, automatic checks, reminders) are app settings too; see 16.5. The web Settings page
 has them under **Updates**: the installed version, the release channel, "Check for new versions

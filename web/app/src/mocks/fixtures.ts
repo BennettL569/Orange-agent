@@ -598,6 +598,18 @@ export const jobs: Job[] = [
     has_report: true,
     created_at: '2026-11-25T20:00:00Z',
   },
+  {
+    // Paused because its budget ran out (plan §5.9): "add budget and continue" on the job page.
+    id: 'J0005',
+    kind: 'verify',
+    state: 'paused',
+    reason: 'budget',
+    params: { ids: 'P0001', depth: 'standard' },
+    progress: { round: 1, max_rounds: 1, phase: 'paused', agents: [], points_added: 0, points_dropped: 0, spent: 20, budget: 20, currency: 'CNY', open_questions: 0 },
+    has_report: false,
+    created_at: '2026-11-26T10:00:00Z',
+    updated_at: '2026-11-26T12:00:00Z',
+  },
 ];
 
 export const reports: Record<string, string> = {
@@ -829,6 +841,7 @@ export const appConfig: AppConfig = {
   apis: {},
   server: { port: 0 },
   telemetry: { crash_reports: false },
+  notifications: { os: false },
   updates: { channel: 'stable', auto_check: false, remind: true, feed_url: null },
 };
 
@@ -876,17 +889,17 @@ export const models: ModelInfo[] = [
 
 export const routing: ModelRouting = {
   roles: [
-    { role: 'orchestrator', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-reasoner-v3.2'], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
-    { role: 'direction_clarifier', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
-    { role: 'explorer', model: 'deepseek:deepseek-v3.2', source: 'project', fallbacks: ['qwen:qwen3-max-2025-09-23'], app: 'anthropic:claude-haiku-4-5-20251001', project: 'deepseek:deepseek-v3.2' },
-    { role: 'literature_scout', model: 'deepseek:deepseek-v3.2', source: 'app', fallbacks: [], app: 'deepseek:deepseek-v3.2', project: null },
-    { role: 'novelty_critic', model: 'deepseek:deepseek-reasoner-v3.2', source: 'project', fallbacks: [], app: null, project: 'deepseek:deepseek-reasoner-v3.2' },
-    { role: 'judge', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-v3.2', 'qwen:qwen3-max-2025-09-23'], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
-    { role: 'venue_assessor', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
-    { role: 'experiment_designer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
-    { role: 'reviewer', model: null, source: 'unset', fallbacks: [], app: null, project: null },
-    { role: 'embedder', model: 'ollama:bge-m3', source: 'app', fallbacks: [], app: 'ollama:bge-m3', project: null, kind: 'embedding' },
-    { role: 'reranker', model: null, source: 'unset', fallbacks: [], app: null, project: null, kind: 'reranking' },
+    { role: 'orchestrator', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-reasoner-v3.2'], fallback_source: 'app', fallbacks_at: { app: ['deepseek:deepseek-reasoner-v3.2'], project: null }, app: 'anthropic:claude-sonnet-4-5-20250929', project: null, warnings: [{ code: 'models.pin.exact', ref: 'anthropic:claude-sonnet-4-5-20250929', details: {} }] },
+    { role: 'direction_clarifier', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'explorer', model: 'deepseek:deepseek-v3.2', source: 'project', fallbacks: ['qwen:qwen3-max-2025-09-23'], fallback_source: 'project', fallbacks_at: { app: null, project: ['qwen:qwen3-max-2025-09-23'] }, app: 'anthropic:claude-haiku-4-5-20251001', project: 'deepseek:deepseek-v3.2', warnings: [{ code: 'models.pin.unpinned', ref: 'deepseek:deepseek-v3.2', details: { requested: 'deepseek:deepseek-v3.2' } }] },
+    { role: 'literature_scout', model: 'deepseek:deepseek-v3.2', source: 'app', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: 'deepseek:deepseek-v3.2', project: null },
+    { role: 'novelty_critic', model: 'deepseek:deepseek-reasoner-v3.2', source: 'project', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: null, project: 'deepseek:deepseek-reasoner-v3.2' },
+    { role: 'judge', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: ['deepseek:deepseek-v3.2', 'qwen:qwen3-max-2025-09-23'], fallback_source: 'app', fallbacks_at: { app: null, project: null }, from_panel: true, panel: { app: ['anthropic:claude-sonnet-4-5-20250929', 'deepseek:deepseek-v3.2', 'qwen:qwen3-max-2025-09-23'], project: null }, app: null, project: null },
+    { role: 'venue_assessor', model: 'anthropic:claude-sonnet-4-5-20250929', source: 'app', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: 'anthropic:claude-sonnet-4-5-20250929', project: null },
+    { role: 'experiment_designer', model: null, source: 'unset', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: null, project: null },
+    { role: 'reviewer', model: null, source: 'unset', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: null, project: null },
+    { role: 'embedder', model: 'ollama:bge-m3', source: 'app', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: 'ollama:bge-m3', project: null, kind: 'embedding' },
+    { role: 'reranker', model: null, source: 'unset', fallbacks: [], fallback_source: 'unset', fallbacks_at: { app: null, project: null }, app: null, project: null, kind: 'reranking' },
   ],
   providers,
 };

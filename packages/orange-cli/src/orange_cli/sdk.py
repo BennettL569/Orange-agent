@@ -977,9 +977,12 @@ class OrangeClient:
         roles: dict[str, str | None],
         *,
         workspace: str | None = None,
-        fallbacks: dict[str, list[str]] | None = None,
+        fallbacks: dict[str, list[str] | None] | None = None,
+        panels: dict[str, list[str] | None] | None = None,
     ) -> dict[str, Any]:
-        body = _drop_none({"scope": scope, "workspace": workspace, "roles": roles, "fallbacks": fallbacks})
+        body = _drop_none(
+            {"scope": scope, "workspace": workspace, "roles": roles, "fallbacks": fallbacks, "panels": panels}
+        )
         return self.request("PUT", "/models/routing", json_body=body)
 
     def list_providers(self) -> list[dict[str, Any]]:

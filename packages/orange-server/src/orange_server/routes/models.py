@@ -3,10 +3,18 @@
 Routing has three levels (task → project → app). ``PUT /models/routing`` writes one level:
 ``{scope: "app"}`` updates ``~/.orange/config.toml``, ``{scope: "project", workspace}`` updates the
 workspace's ``orange.toml``; ``roles: {role: "provider:model" | null}`` (``null`` clears the role at
-that level), optional ``fallbacks`` / ``panels`` likewise. A model the catalog knows must fit the role's
+that level), optional ``fallbacks`` / ``panels`` likewise. Panel roles (judge) take only a panel:
+a non-empty ``roles`` / ``fallbacks`` value for them is refused (422 ``models.panel_role``), and a
+``panels`` list is validated for size and family diversity (422 ``models.panel_too_small`` /
+``models.panel_single_family``) and stored as the user gave it (stripped, de-duplicated in order;
+pinning happens at run time). A ``panels`` entry for an unknown role is refused (422
+``models.role_unknown``) and for a known non-panel role (422 ``models.not_panel``); clearing a panel
+(``null`` / ``[]``) stays allowed for any name. For other roles, a model the catalog knows must fit the role's
 kind (422 ``models.kind_mismatch``): the ``embedder`` role takes an embedding model, the ``reranker`` role
 a reranking model, chat roles and panels neither; Orange's own local models (``local:…``, optional
 components) are checked the same way. Models the catalog does not know (a local server's) are accepted.
+``GET`` reports per role the effective route, its warnings, and the scope's own values: ``app`` /
+``project`` (roles), ``panel`` (panel roles), ``fallbacks_at`` (the scope's own fallback list).
 """
 
 from __future__ import annotations
@@ -15,11 +23,12 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query
 from orange_core.components import LOCAL_PROVIDER_ID, local_model, local_model_entries
-from orange_core.config import ModelsSection
+from orange_core.config import AppConfig, ModelsSection
 from orange_core.errors import ValidationFailed
 from orange_core.models import ROLES, ModelCatalog, RoleUnknown, resolve_all
-from orange_core.models.errors import InvalidModelRef, ModelKindMismatch
+from orange_core.models.errors import InvalidModelRef, ModelKindMismatch, NotAPanel, PanelRole
 from orange_core.models.roles import is_known_role
+from orange_core.models.routing import check_panel, is_panel_role
 from orange_core.runtime_api import ModelRef
 from pydantic import BaseModel, Field
 
@@ -148,6 +157,10 @@ def routing_json(state: AppState, ow: OpenWorkspace | None) -> dict[str, Any]:
                 "model": plan.primary.ref if plan.primary else None,
                 "source": plan.source.value,
                 "fallbacks": [m.ref for m in plan.fallbacks],
+                "fallbacks_at": {
+                    "app": app.models.fallbacks.get(role_id),
+                    "project": project.models.fallbacks.get(role_id) if project is not None else None,
+                },
                 "fallback_source": plan.fallback_source.value,
                 "from_panel": plan.from_panel,
                 "app": app.models.roles.get(role_id),
@@ -243,14 +256,18 @@ def _role_kind(role: str) -> str:
 
 
 def _apply(
-    section: ModelsSection, body: PutRoutingRequest, catalog: ModelCatalog | None = None
+    section: ModelsSection, body: PutRoutingRequest, catalog: ModelCatalog | None, app: AppConfig
 ) -> ModelsSection:
     roles = dict(section.roles)
     for role, ref in body.roles.items():
         if not is_known_role(role):
             raise RoleUnknown(f"unknown role {role!r}", details={"role": role, "known": list(ROLES)})
-        if ref is None or ref == "":
+        if ref is None or ref.strip() == "":
             roles.pop(role, None)
+        elif is_panel_role(role):
+            raise PanelRole(
+                f"role {role!r} is a panel; set its panel instead of a single model", details={"role": role}
+            )
         else:
             roles[role] = _check_kind(catalog, role, _role_kind(role), _check_ref(role, ref.strip()))
     fallbacks = dict(section.fallbacks)
@@ -259,6 +276,8 @@ def _apply(
             raise RoleUnknown(f"unknown role {role!r}", details={"role": role, "known": list(ROLES)})
         if not refs:
             fallbacks.pop(role, None)
+        elif is_panel_role(role):
+            raise PanelRole(f"role {role!r} is a panel; it has no fallbacks", details={"role": role})
         else:
             fallbacks[role] = [
                 _check_kind(catalog, role, _role_kind(role), _check_ref(role, r.strip())) for r in refs
@@ -266,9 +285,19 @@ def _apply(
     panels = dict(section.panels)
     for name, refs in (body.panels or {}).items():
         if not refs:
-            panels.pop(name, None)
+            panels.pop(name, None)  # clearing stays allowed for any name (remove old entries)
         else:
-            panels[name] = [_check_kind(catalog, name, "chat", _check_ref(name, r.strip())) for r in refs]
+            if not is_known_role(name):
+                raise RoleUnknown(f"unknown role {name!r}", details={"role": name, "known": list(ROLES)})
+            if not is_panel_role(name):
+                raise NotAPanel(f"role {name!r} is not a panel role", details={"role": name})
+            # store the refs as the user gave them (stripped, de-duplicated in order); pinning and
+            # the project privacy check happen at run time, and their warnings stay visible
+            members = list(
+                dict.fromkeys(_check_kind(catalog, name, "chat", _check_ref(name, r.strip())) for r in refs)
+            )
+            check_panel(name, members, app=app, catalog=catalog or ModelCatalog.load(app_config=app))
+            panels[name] = members
     try:
         return ModelsSection.model_validate(
             {**section.model_dump(mode="python"), "roles": roles, "fallbacks": fallbacks, "panels": panels}
@@ -285,7 +314,9 @@ def put_routing(
     if body.scope == "app":
         # read-modify-write of config.toml as it is on disk (providers / apis use the same lock)
         state.edit_app_config(
-            lambda current: current.model_copy(update={"models": _apply(current.models, body, catalog)})
+            lambda current: current.model_copy(
+                update={"models": _apply(current.models, body, catalog, current)}
+            )
         )
         ow = state.workspaces.get(body.workspace) if body.workspace else None
         return routing_json(state, ow)
@@ -294,6 +325,6 @@ def put_routing(
     ow = state.workspaces.get(body.workspace)
     ws = ow.workspace
     with ws.transaction():
-        new_models = _apply(ws.config.models, body, catalog)
+        new_models = _apply(ws.config.models, body, catalog, state.app_config)
         ws.save_config(ws.config.model_copy(update={"models": new_models}), actor=actor)
     return routing_json(state, ow)

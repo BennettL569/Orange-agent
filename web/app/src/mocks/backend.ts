@@ -37,6 +37,7 @@ import {
   type RankList,
   type ReferenceEntry,
   type RetractionReport,
+  type RoleRouting,
   type ImportRankListRequest,
   type ResearchPoint,
   type ScoreDimension,
@@ -222,6 +223,17 @@ export function cardPatchErrors(patch: Record<string, unknown>): { loc: string; 
 
 const DECISION_RANK: Record<PermissionAction, number> = { allow: 0, ask: 1, deny: 2 };
 const KNOWN_TOOL_TARGETS = new Set(['*', ...fx.permissionTools.map((t) => t.name), ...fx.permissionTools.map((t) => `group:${t.group}`)]);
+
+/** Agent roles (orange_core.models.roles ROLES); only the judge is configured as a panel. */
+const KNOWN_ROLES = new Set([
+  'orchestrator', 'direction_clarifier', 'approval_reviewer', 'explorer', 'literature_scout', 'novelty_critic',
+  'judge', 'venue_assessor', 'experiment_designer', 'experiment_engineer', 'run_monitor', 'data_analyst',
+  'writer', 'typesetter', 'citation_verifier', 'reviewer', 'outliner', 'section_writer', 'latex_fixer',
+  'methods_reviewer', 'citation_reviewer', 'embedder', 'reranker',
+]);
+const PANEL_ROLES = new Set(['judge']);
+const PANEL_MIN_SIZE = 3;
+const PANEL_MIN_FAMILIES = 2;
 
 /** GET /permissions, simplified from orange_capabilities.permissions (deny > ask > allow; unknown targets deny side effects). */
 function permissionsReport(state: MockState, ws: string | null): PermissionsReport {
@@ -1217,13 +1229,64 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     if (path === '/models' && method === 'GET') return json({ items: state.models });
     if (path === '/models/routing' && method === 'GET') return json(state.routing);
     if (path === '/models/routing' && method === 'PUT') {
-      const b = body as { scope: 'app' | 'project'; roles: Record<string, string | null> };
+      const b = body as {
+        scope: 'app' | 'project';
+        roles: Record<string, string | null>;
+        fallbacks?: Record<string, string[] | null>;
+        panels?: Record<string, string[] | null>;
+      };
       for (const [role, model] of Object.entries(b.roles)) {
         const r = state.routing.roles.find((x) => x.role === role);
         if (!r) continue;
+        if (r.panel != null && model) return error(422, 'models.panel_role', `${role} is a panel; it has no single model`, { role });
         r[b.scope] = model;
         r.model = r.project ?? r.app ?? null;
         r.source = r.project ? 'project' : r.app ? 'app' : 'unset';
+      }
+      for (const [role, refs] of Object.entries(b.fallbacks ?? {})) {
+        const r = state.routing.roles.find((x) => x.role === role);
+        if (!r) continue;
+        if (r.panel != null && refs && refs.length) return error(422, 'models.panel_role', `${role} is a panel; it has no fallbacks`, { role });
+        r.fallbacks_at = r.fallbacks_at ?? { app: null, project: null };
+        r.fallbacks_at[b.scope] = refs && refs.length ? refs : null;
+        const stored = r.fallbacks_at.project ?? r.fallbacks_at.app ?? [];
+        r.fallbacks = stored.filter((m) => m !== r.model); // the resolver drops the one equal to the primary
+        r.fallback_source = r.fallbacks_at.project ? 'project' : r.fallbacks_at.app ? 'app' : 'unset';
+      }
+      const applyPanel = (r: RoleRouting) => {
+        const effective = r.panel?.project ?? r.panel?.app ?? [];
+        r.from_panel = effective.length > 0;
+        r.model = effective[0] ?? null;
+        r.fallbacks = effective.slice(1);
+        r.source = r.panel?.project ? 'project' : r.panel?.app ? 'app' : 'unset';
+        r.fallback_source = r.source;
+      };
+      for (const [name, refs] of Object.entries(b.panels ?? {})) {
+        const r = state.routing.roles.find((x) => x.role === name);
+        if (!refs || refs.length === 0) {
+          // clearing stays allowed for any name (remove old entries)
+          if (r) {
+            r.panel = r.panel ?? { app: null, project: null };
+            r.panel[b.scope] = null;
+            applyPanel(r);
+          }
+          continue;
+        }
+        if (!KNOWN_ROLES.has(name)) return error(422, 'models.role_unknown', `unknown role ${name}`, { role: name, known: [...KNOWN_ROLES] });
+        if (!PANEL_ROLES.has(name)) return error(422, 'models.not_panel', `${name} is not a panel role`, { role: name });
+        const members = [...new Set(refs.map((x) => x.trim()).filter((x) => x.length > 0))];
+        const familyOf = (m: string) => state.models.find((x) => x.id === m)?.family;
+        const families = new Set(members.map(familyOf).filter((f): f is string => Boolean(f)));
+        if (members.length < PANEL_MIN_SIZE) {
+          return error(422, 'models.panel_too_small', `panel ${name} has ${members.length} distinct models`, { panel: name, size: members.length, min_size: PANEL_MIN_SIZE, members });
+        }
+        if (families.size < PANEL_MIN_FAMILIES) {
+          return error(422, 'models.panel_single_family', `panel ${name} uses ${families.size} known families`, { panel: name, families: [...families].sort(), family_count: families.size, min_families: PANEL_MIN_FAMILIES, unknown: members.filter((m) => !familyOf(m)) });
+        }
+        if (!r) continue;
+        r.panel = r.panel ?? { app: null, project: null };
+        r.panel[b.scope] = members;
+        applyPanel(r);
       }
       emit('config.changed', null, { changed: ['models.roles'], source: 'api' });
       return json(state.routing);
@@ -1722,6 +1785,37 @@ export function createMockBackend(options: MockBackendOptions = {}) {
     }
     if (sub === '/budget' && method === 'GET') return json(state.budget);
     if (sub === '/budget/report' && method === 'GET') return json(state.budgetReport);
+    if (sub === '/budget/raise' && method === 'POST') {
+      const b = body as { amount: number; currency?: 'CNY' | 'USD'; scope: 'project' | 'job' | 'point'; scope_id?: string };
+      if (b.scope === 'project') {
+        if (state.budget.limit == null) return error(409, 'budget.no_limit', 'the project budget has no limit', { scope: 'project', scope_id: '' });
+        state.budget = { ...state.budget, limit: state.budget.limit + b.amount };
+        return json(state.budget);
+      }
+      if (b.scope === 'job') {
+        const j = state.jobs.find((x) => x.id === b.scope_id);
+        if (!j) return error(404, 'job.not_found', 'Job not found.');
+        if (['completed', 'failed', 'cancelled'].includes(j.state)) return error(409, 'budget.job_finished', `job ${j.id} has ended`, { job_id: j.id, state: j.state });
+        if (!j.progress || j.progress.budget == null) return error(409, 'budget.no_limit', 'the job budget has no limit', { scope: 'job', scope_id: j.id });
+        const newBudget = j.progress.budget + b.amount;
+        const spent = j.progress.spent;
+        j.progress = { ...j.progress, budget: newBudget };
+        const cur = j.progress.currency ?? state.budget.currency;
+        return json({
+          ...state.budget,
+          scope_status: { scope: 'job', scope_id: j.id, currency: cur, limit: newBudget, spent, remaining: newBudget - spent, exhausted: spent >= newBudget },
+        });
+      }
+      const p = state.points.find((x) => x.id === b.scope_id);
+      const resumed: string[] = [];
+      if (p && p.flags.paused && p.flags.paused_reason === 'budget') {
+        p.flags = { ...p.flags, paused: false, paused_reason: null };
+        p.revision += 1;
+        resumed.push(p.id);
+        emit('point.flagged', p.id, { flag: 'paused', value: false }, WEB_USER);
+      }
+      return json({ ...state.budget, resumed_points: resumed });
+    }
     if (sub.startsWith('/references')) {
       const res = handleReferences(method, sub, query, body);
       if (res) return res;
@@ -2088,6 +2182,17 @@ export function createMockBackend(options: MockBackendOptions = {}) {
             ? RESUMABLE_JOB_STATES.includes(j.state)
             : ACTIVE_JOB_STATES.includes(j.state);
       if (!allowed) return error(409, 'job.invalid_transition', `job ${j.id} is ${j.state}`, { job_id: j.id, state: j.state, control });
+      if (control === 'resume' && j.reason === 'budget') {
+        const jobExhausted = j.progress?.budget != null && j.progress.spent >= j.progress.budget;
+        const projectExhausted = state.budget.limit != null && state.budget.spent >= state.budget.limit;
+        if (jobExhausted || projectExhausted) {
+          const scope = jobExhausted ? 'job' : 'project';
+          const spent = jobExhausted ? j.progress!.spent : state.budget.spent;
+          const limit = jobExhausted ? j.progress!.budget! : state.budget.limit!;
+          const currency = (jobExhausted ? j.progress!.currency : null) ?? state.budget.currency;
+          return error(409, 'jobs.budget_exhausted', 'the budget is still used up', { scope, spent, limit, currency });
+        }
+      }
       const from = j.state;
       const next = { pause: 'paused', resume: 'running', cancel: 'cancelled' } as const;
       j.state = next[control];

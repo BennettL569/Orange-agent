@@ -81,6 +81,13 @@ request bodies, environment, user or host names or paths. Orange has no endpoint
 user may attach one to a bug report themselves (`orange privacy crash-reports list|show|clear`,
 `GET/DELETE /api/crash-reports`, web Settings → Privacy).
 
+**Desktop notifications (`[notifications] os`, off by default).** When on, the server shows a local
+desktop notification when a question is created and at the 12-hour reminders
+(`orange_server/jobs/question_notify.py`, `.reminders.py`, `.notify.py`). It stays on this computer
+(macOS `osascript`, Linux `notify-send`; nothing on other systems) and shows only the question id and
+the first line of the question, truncated — never answers, paths, prompts or other workspace content.
+The text is passed as `argv`, never interpolated into a script. Nothing is sent anywhere.
+
 ## 5. Permissions of the chat agent
 
 `[permissions]` (app config) and its project override (`orange_capabilities/permissions.py`, a
