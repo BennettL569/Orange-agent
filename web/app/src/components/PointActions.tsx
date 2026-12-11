@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { ExploreDepth, PointAction, PointActionRequest, PointRow, PointStage, WorkspaceId } from '@orange/sdk';
 import { useDirection, usePointAction, useVenues } from '../api/hooks';
 import { qk } from '../api/keys';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { allowedActions, blockedReason, isBackwardStage, WORK_STAGES } from '../lib/points';
 import { useToast } from './Toasts';
@@ -43,6 +44,7 @@ export function PointActions({
   const toast = useToast();
   const errorText = useErrorText();
   const mutation = usePointAction(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [conflict, setConflict] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState<PointAction | null>(null);
@@ -54,6 +56,7 @@ export function PointActions({
   };
 
   const run = (action: PointAction, extra?: Omit<PointActionRequest, 'revision'>, depth?: ExploreDepth) => {
+    if (readOnly) return;
     setConflict(false);
     setFailure(null);
     setPending(action);
@@ -93,7 +96,8 @@ export function PointActions({
               key={action}
               type="button"
               className={`${btn} ${action === 'verify' || action === 'select' || action === 'start_work' ? 'btn-primary' : ''} ${action === 'archive' || action === 'purge' ? 'btn-danger' : ''}`}
-              disabled={mutation.isPending}
+              disabled={mutation.isPending || readOnly}
+              title={readOnly ? hint : undefined}
               aria-busy={pending === action}
               aria-label={t(`web.points.action_aria.${action}`, { id: point.id, title: point.title })}
               onClick={() => (DIALOG_ACTIONS.has(action) ? setDialog(action) : run(action))}
@@ -106,7 +110,7 @@ export function PointActions({
           return (
             <span key={action} className="inline-flex items-stretch gap-0.5">
               {button}
-              <VerifyDepthMenu pointId={point.id} size={size} disabled={mutation.isPending} onPick={(depth) => run('verify', undefined, depth)} />
+              <VerifyDepthMenu pointId={point.id} size={size} disabled={mutation.isPending || readOnly} title={readOnly ? hint : undefined} onPick={(depth) => run('verify', undefined, depth)} />
             </span>
           );
         })}
@@ -405,11 +409,13 @@ export function VerifyDepthMenu({
   pointId,
   size,
   disabled,
+  title,
   onPick,
 }: {
   pointId: string;
   size: 'sm' | 'md';
   disabled: boolean;
+  title?: string;
   onPick: (depth: ExploreDepth) => void;
 }) {
   const { t } = useT();
@@ -455,6 +461,7 @@ export function VerifyDepthMenu({
         aria-controls={open ? menuId : undefined}
         aria-label={t('web.points.verify_depth.menu', { id: pointId })}
         disabled={disabled}
+        title={title}
         onClick={() => setOpen((o) => !o)}
       >
         <span aria-hidden="true">▾</span>

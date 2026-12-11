@@ -3,6 +3,7 @@ import { usePageTitle } from '../lib/usePageTitle';
 import { Link, NavLink, useNavigate, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, RESUMABLE_JOB_STATES, type ExploreDepth, type Job, type JobControl, type WorkspaceId } from '@orange/sdk';
 import { useConfig, useJob, useJobControl, useJobs, useReport, useStartJob, useSummary } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge } from '../components/domain';
 import { JobContractPanel, JobQueuedNotice, StartedBy } from '../components/JobContract';
 import { DraftJobResult } from '../components/PointDrafts';
@@ -20,6 +21,7 @@ export function ExplorePage() {
   const { t, formatDate } = useT();
   const jobText = useJobText();
   const jobs = useJobs(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const navigate = useNavigate();
   const [dialog, setDialog] = useState(false);
   const base = `/w/${encodeURIComponent(ws)}/explore`;
@@ -35,7 +37,7 @@ export function ExplorePage() {
         title={t('web.explore.title')}
         subtitle={t('web.explore.subtitle')}
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => setDialog(true)}>
+          <button type="button" className="btn btn-primary" onClick={() => setDialog(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.explore.start')}
           </button>
         }
@@ -158,6 +160,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   const jobText = useJobText();
   const job = useJob(ws, jid);
   const control = useJobControl(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [showReport, setShowReport] = useState(false);
@@ -191,7 +194,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
   // `progress.open_questions` is a snapshot taken when the job last reported; the summary is live.
   const openQuestions = summary.data?.open_questions ?? p?.open_questions ?? 0;
 
-  const run = (c: JobControl) =>
+  const run = (c: JobControl) => {
+    if (readOnly) return;
     control.mutate(
       { jid: j.id, control: c },
       {
@@ -199,6 +203,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   // A finished job has no current phase: its last progress may still say "Verifying" (a cancel
   // stops it mid-round). The phase it failed in is worth showing.
   const phaseText = finished && j.state !== 'failed' ? label([`jobs.state.${j.state}`, `web.jobs.state.${j.state}`]) : jobText.phase(p?.phase);
@@ -221,7 +226,8 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
                   key={c}
                   type="button"
                   className={`btn btn-sm ${c === 'cancel' ? 'btn-danger ml-2' : c === 'resume' && j.state === 'orphaned' ? 'btn-primary' : ''}`}
-                  disabled={control.isPending}
+                  disabled={control.isPending || readOnly}
+                  title={readOnly ? hint : undefined}
                   onClick={() => (c === 'cancel' ? setConfirmCancel(true) : run(c))}
                 >
                   {t(`web.explore.control.${c}`)}
@@ -245,7 +251,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
         {budgetPaused && (
           <div role="status" className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="job-budget-paused">
             <span>{t('web.explore.budget_paused')}</span>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.explore.add_budget_continue')}
             </button>
           </div>
@@ -326,7 +332,7 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
                 />
               )}
               {!finished && !budgetPaused && p.budget != null && (
-                <button type="button" className="btn btn-sm mt-2" onClick={() => setRaiseBudget(true)}>
+                <button type="button" className="btn btn-sm mt-2" onClick={() => setRaiseBudget(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
                   {t('web.explore.add_budget')}
                 </button>
               )}
@@ -364,11 +370,11 @@ export function JobView({ ws, jid }: { ws: WorkspaceId; jid: string }) {
               {t('web.explore.cancel_confirm.keep')}
             </button>
             {CONTROLS.pause(j) && (
-              <button type="button" className="btn" disabled={control.isPending} onClick={() => run('pause')}>
+              <button type="button" className="btn" disabled={control.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => run('pause')}>
                 {t('web.explore.cancel_confirm.pause_instead')}
               </button>
             )}
-            <button type="button" className="btn btn-danger" disabled={control.isPending} onClick={() => run('cancel')}>
+            <button type="button" className="btn btn-danger" disabled={control.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => run('cancel')}>
               {t('web.explore.cancel_confirm.confirm')}
             </button>
           </>
@@ -453,6 +459,7 @@ export function StartExploreDialog({
   const { t } = useT();
   const config = useConfig(ws);
   const start = useStartJob(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const cfg = config.data;
   const defaults = {
@@ -475,7 +482,7 @@ export function StartExploreDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (overrides.invalid) return;
+    if (readOnly || overrides.invalid) return;
     start.mutate(
       {
         kind: 'explore',
@@ -502,7 +509,7 @@ export function StartExploreDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || Boolean(overrides.invalid)}>
+          <button type="submit" form="start-explore" className="btn btn-primary" disabled={start.isPending || Boolean(overrides.invalid) || readOnly} title={readOnly ? hint : undefined}>
             {t('web.explore.dialog.submit')}
           </button>
         </>

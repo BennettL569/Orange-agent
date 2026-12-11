@@ -13,6 +13,7 @@ import {
   type WorkspaceId,
 } from '@orange/sdk';
 import { useExportPack, usePapers, usePoint, useReviewScore, useRuns, useVenues } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import {
   ConclusionLine,
   ConfidenceText,
@@ -56,6 +57,7 @@ export function PointDetailPage() {
   const base = `/w/${encodeURIComponent(ws)}`;
   usePageTitle(point.data ? `${point.data.id} ${point.data.title}` : pid, ws);
   const primaryTarget = usePrimaryTarget(ws, point.data);
+  const { readOnly, hint } = useReadOnly(ws);
   const [raiseBudget, setRaiseBudget] = useState(false);
 
   if (point.isPending) return <Loading />;
@@ -97,7 +99,7 @@ export function PointDetailPage() {
         {p.flags.paused && p.flags.paused_reason === 'budget' && (
           <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm ${TONE_CLASSES.warning}`} data-testid="paused-budget">
             <span>{t('web.point.paused_budget', { id: p.id })}</span>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)}>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setRaiseBudget(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.point.add_budget_continue')}
             </button>
           </div>
@@ -204,6 +206,7 @@ function Overview({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
 function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: ResearchPoint; primaryTarget: string | null }) {
   const { t, formatScore } = useT();
   const venueName = useVenueName(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const rigor = rigorSummary(p.rigor);
   const [rescoring, setRescoring] = useState(false);
   const [reviewing, setReviewing] = useState<ScoreDimension | null>(null);
@@ -246,7 +249,7 @@ function Scores({ ws, point: p, primaryTarget }: { ws: WorkspaceId; point: Resea
       <ul className="grid gap-1" aria-label={t('web.point.section.scores')} aria-describedby={`legend-${p.id}`}>
         {SCORE_DIMENSIONS.map((d) => (
           <li key={d}>
-            <DimensionRow dim={d} score={p.scores[d]} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} />
+            <DimensionRow dim={d} score={p.scores[d]} onReview={p.legacy_scores ? undefined : () => setReviewing(d)} reviewDisabled={readOnly} reviewTitle={readOnly ? hint : undefined} />
           </li>
         ))}
         <li>
@@ -301,7 +304,7 @@ function Chevron() {
   );
 }
 
-function DimensionRow({ dim, score, onReview }: { dim: ScoreDimension; score: DimensionScore | undefined; onReview?: () => void }) {
+function DimensionRow({ dim, score, onReview, reviewDisabled, reviewTitle }: { dim: ScoreDimension; score: DimensionScore | undefined; onReview?: () => void; reviewDisabled?: boolean; reviewTitle?: string }) {
   const { t, label, formatNumber, formatDate } = useT();
   const review = score?.human_review ?? null;
   const name = label(`points.dimension.${dim}`);
@@ -348,7 +351,7 @@ function DimensionRow({ dim, score, onReview }: { dim: ScoreDimension; score: Di
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="warning">{t('web.point.needs_review')}</Badge>
             {onReview && (
-              <button type="button" className="btn btn-sm" onClick={onReview} data-testid={`review-open-${dim}`}>
+              <button type="button" className="btn btn-sm" onClick={onReview} disabled={reviewDisabled} title={reviewTitle} data-testid={`review-open-${dim}`}>
                 {t('web.point.review.button')}
               </button>
             )}
@@ -802,10 +805,12 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
   const { t } = useT();
   const errorText = useErrorText();
   const exportPack = useExportPack(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [result, setResult] = useState<PackResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const verified = PACK_VERIFIED_STATUSES.has(p.status);
   const run = () => {
+    if (readOnly) return;
     setFailure(null);
     exportPack.mutate(
       { points: [p.id], zip: true },
@@ -820,7 +825,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
           {t('web.point.pack.unverified')}
         </p>
       )}
-      <button type="button" className="btn btn-sm mt-3" onClick={run} disabled={exportPack.isPending} aria-busy={exportPack.isPending}>
+      <button type="button" className="btn btn-sm mt-3" onClick={run} disabled={exportPack.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={exportPack.isPending}>
         {t('web.point.pack.export')}
       </button>
       {failure && (
@@ -841,6 +846,7 @@ function WritingPack({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
 function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }) {
   const { t } = useT();
   const papers = usePapers(ws, true);
+  const { readOnly, hint } = useReadOnly(ws);
   const [creating, setCreating] = useState(false);
   const mine = (papers.data ?? []).filter((x) => x.points.includes(p.id));
   const base = `/w/${encodeURIComponent(ws)}`;
@@ -862,7 +868,7 @@ function PointPapers({ ws, point: p }: { ws: WorkspaceId; point: ResearchPoint }
       {!PACK_VERIFIED_STATUSES.has(p.status) && (
         <p className={`mt-2 rounded-md border px-3 py-2 text-xs ${TONE_CLASSES.warning}`}>{t('web.point.papers.unverified')}</p>
       )}
-      <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setCreating(true)}>
+      <button type="button" className="btn btn-sm btn-primary mt-3" onClick={() => setCreating(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
         {t('web.point.papers.start')}
       </button>
       {creating && <NewPaperDialog ws={ws} points={[p.id]} defaultTitle={p.title} onClose={() => setCreating(false)} />}
@@ -992,6 +998,7 @@ function ScoreReviewDialog({ ws, point, dim, onClose }: { ws: WorkspaceId; point
   const { t, label, tryT, formatNumber } = useT();
   const errorText = useErrorText();
   const review = useReviewScore(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const score = point.scores[dim];
   const mean = score?.value ?? 0;
   const [keep, setKeep] = useState(true);
@@ -1006,7 +1013,7 @@ function ScoreReviewDialog({ ws, point, dim, onClose }: { ws: WorkspaceId; point
   const anchors = [0, 1, 2, 3, 4, 5].map((n) => tryT(`points.anchor.${dim}.${n}`)).filter((x): x is string => Boolean(x));
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!valid) return;
+    if (readOnly || !valid) return;
     setFailure(null);
     review.mutate(
       { point, dimension: dim, note: note.trim(), ...(keep ? {} : { value: parsed }) },
@@ -1026,7 +1033,7 @@ function ScoreReviewDialog({ ws, point, dim, onClose }: { ws: WorkspaceId; point
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form={formId} className="btn btn-primary" disabled={!valid || review.isPending} aria-busy={review.isPending}>
+          <button type="submit" form={formId} className="btn btn-primary" disabled={!valid || review.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={review.isPending}>
             {t('web.point.review.submit')}
           </button>
         </>

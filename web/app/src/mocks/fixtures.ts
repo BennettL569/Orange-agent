@@ -42,6 +42,7 @@ export const workspaces: WorkspaceRef[] = [
     cache_location: 'workspace',
     schema_version: 1,
     read_only: false,
+    read_only_reason: null,
     last_opened_at: '2026-11-27T08:10:00Z',
   },
   {

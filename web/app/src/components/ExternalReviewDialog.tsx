@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import { isApiError, type ExternalReviewResult, type WorkspaceId } from '@orange/sdk';
 import { useExternalReviewPlan, useReviewExternal } from '../api/runsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { readAsBase64 } from '../lib/files';
 import { ItemView } from './PaperReviews';
@@ -18,6 +19,7 @@ export function ExternalReviewDialog({ ws, onClose }: { ws: WorkspaceId; onClose
   const { t, label } = useT();
   const plan = useExternalReviewPlan(ws);
   const review = useReviewExternal(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export function ExternalReviewDialog({ ws, onClose }: { ws: WorkspaceId; onClose
 
   const canStart =
     !busy &&
+    !readOnly &&
     plan.isSuccess &&
     (file !== null || path.trim().length > 0) &&
     (!needsConfirm || confirmRemote) &&
@@ -88,7 +91,7 @@ export function ExternalReviewDialog({ ws, onClose }: { ws: WorkspaceId; onClose
             {t(result ? 'web.paper.external.close' : 'common.cancel')}
           </button>
           {!result && (
-            <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!canStart} aria-busy={busy}>
+            <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!canStart} title={readOnly ? hint : undefined} aria-busy={busy}>
               {t('web.paper.external.start')}
             </button>
           )}

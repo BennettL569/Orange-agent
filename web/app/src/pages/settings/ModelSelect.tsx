@@ -26,6 +26,7 @@ export function ModelSelect({
   models,
   providers,
   disabled,
+  title,
   onChange,
   inheritLabel,
   otherFor,
@@ -36,6 +37,7 @@ export function ModelSelect({
   models: ModelInfo[];
   providers: string[];
   disabled?: boolean;
+  title?: string;
   onChange: (model: string) => void;
   inheritLabel: string;
   /** Role label: offer "Other model…" for a name the catalog does not list (a local server's model). */
@@ -77,6 +79,7 @@ export function ModelSelect({
         className="input font-mono text-xs"
         value={other !== null ? OTHER_MODEL : value}
         disabled={disabled}
+        title={title}
         onChange={(e) => pick(e.target.value)}
       >
         <option value="">{inheritLabel}</option>

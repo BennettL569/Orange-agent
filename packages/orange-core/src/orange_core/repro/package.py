@@ -806,6 +806,7 @@ def export_repro(
     pkg = build_repro(ws, paper=paper, runs=runs, include_code=include_code, now=now)
     default_dir = repro_dir(ws)
     if out is None or str(out) == "":
+        ws.ensure_writable()  # results/repro/ is inside the workspace: none in a read-only one
         default_dir.mkdir(parents=True, exist_ok=True)
         if not _inside(default_dir, ws.paths.root):
             raise ReproDestinationInvalid(

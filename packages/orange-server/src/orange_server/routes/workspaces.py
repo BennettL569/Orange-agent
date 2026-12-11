@@ -56,6 +56,7 @@ def workspace_ref(ow: OpenWorkspace) -> dict[str, Any]:
         "missing": False,
         "open": True,
         "read_only": ws.read_only,
+        "read_only_reason": ws.read_only_reason,
         "schema_version": cfg.schema_version,
         "storage_warnings": list(ws.storage_warnings),
         "cache_location": "home" if ws.paths.cache_relocated else "workspace",

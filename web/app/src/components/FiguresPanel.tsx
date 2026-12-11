@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from 'react';
 import { isApiError, type ChartKind, type FigureInfo, type FigureStatus, type RunSummary, type WorkspaceId } from '@orange/sdk';
 import { useRuns } from '../api/hooks';
 import { useCreateChart, useFigure, useFigures, useRegisterFigure } from '../api/resultsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { formatBytes, shortSha } from '../lib/bytes';
 import { useClient } from '../services';
@@ -125,6 +126,7 @@ function FigureItem({ ws, figure: f, onRegister }: { ws: WorkspaceId; figure: Fi
   const tr = useT();
   const { t } = tr;
   const client = useClient();
+  const { readOnly, hint } = useReadOnly(ws);
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const problem = figureProblemText(tr, f);
@@ -148,7 +150,7 @@ function FigureItem({ ws, figure: f, onRegister }: { ws: WorkspaceId; figure: Fi
             </button>
           )}
           {canRegister && (
-            <button type="button" className="btn btn-sm" onClick={onRegister} aria-label={t('web.results.figure.register_named', { name: f.name })}>
+            <button type="button" className="btn btn-sm" onClick={onRegister} disabled={readOnly} title={readOnly ? hint : undefined} aria-label={t('web.results.figure.register_named', { name: f.name })}>
               {f.provenance ? t('web.results.figure.register_again') : t('web.results.figure.register')}
             </button>
           )}
@@ -283,6 +285,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
   const errorText = useErrorText();
   const runsQuery = useRuns(ws);
   const create = useCreateChart(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const runs = citableRuns(runsQuery.data);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<ChartKind>('bar');
@@ -297,9 +300,10 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
   const names = metricNames(runs, picked);
   const nameOk = RESULT_NAME_RE.test(name);
   const lineNeedsLabel = kind === 'line' && !x.startsWith('label:');
-  const canSubmit = nameOk && metrics.length > 0 && metrics.length <= MAX_CHART_METRICS && !lineNeedsLabel && !create.isPending;
+  const canSubmit = !readOnly && nameOk && metrics.length > 0 && metrics.length <= MAX_CHART_METRICS && !lineNeedsLabel && !create.isPending;
 
   const send = (chosenSplit: string) => {
+    if (readOnly) return;
     create.mutate({
       name,
       kind,
@@ -363,7 +367,7 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
         </label>
         {lineNeedsLabel && <p className="muted mb-2 text-xs">{t('web.results.chart.line_needs_label')}</p>}
         <div>
-          <button type="submit" className="btn btn-primary" disabled={!canSubmit} aria-busy={create.isPending}>
+          <button type="submit" className="btn btn-primary" disabled={!canSubmit} title={readOnly ? hint : undefined} aria-busy={create.isPending}>
             {t('web.results.chart.submit')}
           </button>
         </div>
@@ -378,6 +382,8 @@ function ChartForm({ ws }: { ws: WorkspaceId }) {
                     key={s}
                     type="button"
                     className="btn btn-sm"
+                    disabled={readOnly}
+                    title={readOnly ? hint : undefined}
                     onClick={() => {
                       setSplit(s);
                       send(s);
@@ -419,6 +425,7 @@ function RegisterFigureDialog({ ws, figure, onClose }: { ws: WorkspaceId; figure
   const errorText = useErrorText();
   const runsQuery = useRuns(ws);
   const register = useRegisterFigure(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const runs: RunSummary[] = citableRuns(runsQuery.data);
   const [generator, setGenerator] = useState<'code' | 'author'>('code');
   const [script, setScript] = useState('');
@@ -426,7 +433,7 @@ function RegisterFigureDialog({ ws, figure, onClose }: { ws: WorkspaceId; figure
   const [entries, setEntries] = useState('');
   const [note, setNote] = useState('');
   const overwrite = figure.provenance !== null;
-  const canSubmit = generator === 'author' || (script.trim() !== '' && (picked.length > 0 || splitNames(entries).length > 0));
+  const canSubmit = !readOnly && (generator === 'author' || (script.trim() !== '' && (picked.length > 0 || splitNames(entries).length > 0)));
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -481,7 +488,7 @@ function RegisterFigureDialog({ ws, figure, onClose }: { ws: WorkspaceId; figure
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!canSubmit || register.isPending} aria-busy={register.isPending}>
+          <button type="submit" className="btn btn-primary" disabled={!canSubmit || register.isPending} title={readOnly ? hint : undefined} aria-busy={register.isPending}>
             {t('web.results.register.submit')}
           </button>
         </div>

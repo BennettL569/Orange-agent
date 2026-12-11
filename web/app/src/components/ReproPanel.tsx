@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from 'react';
 import type { ReproResult, ReproWarning, WorkspaceId } from '@orange/sdk';
 import { usePapers, useRuns } from '../api/hooks';
 import { useExportRepro } from '../api/resultsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { formatBytes } from '../lib/bytes';
 import { useClient } from '../services';
@@ -91,6 +92,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
   const papers = usePapers(ws);
   const runsQuery = useRuns(ws);
   const exportRepro = useExportRepro(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const runs = citableRuns(runsQuery.data);
   const [scope, setScope] = useState<'paper' | 'runs'>('paper');
   const [paper, setPaper] = useState('');
@@ -99,7 +101,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
   const [code, setCode] = useState(true);
   const paperList = papers.data ?? [];
   const chosenPaper = paper || paperList[0]?.id || '';
-  const canSubmit = (scope === 'paper' ? chosenPaper !== '' : picked.length > 0) && !exportRepro.isPending;
+  const canSubmit = (scope === 'paper' ? chosenPaper !== '' : picked.length > 0) && !exportRepro.isPending && !readOnly;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -137,7 +139,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
           <RunPicker legend={t('web.results.repro.runs_legend')} runs={runs} value={picked} onChange={setPicked} max={200} />
         )}
         <ReproOptions zip={zip} setZip={setZip} code={code} setCode={setCode} />
-        <button type="submit" className="btn btn-primary" disabled={!canSubmit} aria-busy={exportRepro.isPending}>
+        <button type="submit" className="btn btn-primary" disabled={!canSubmit} aria-busy={exportRepro.isPending} title={readOnly ? hint : undefined}>
           {t('web.results.repro.export')}
         </button>
       </form>
@@ -155,6 +157,7 @@ export function ReproPanel({ ws }: { ws: WorkspaceId }) {
 export function PaperReproPanel({ ws, paperId }: { ws: WorkspaceId; paperId: string }) {
   const { t } = useT();
   const exportRepro = useExportRepro(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [zip, setZip] = useState(true);
   const [code, setCode] = useState(true);
   return (
@@ -164,7 +167,8 @@ export function PaperReproPanel({ ws, paperId }: { ws: WorkspaceId; paperId: str
       <button
         type="button"
         className="btn"
-        disabled={exportRepro.isPending}
+        disabled={exportRepro.isPending || readOnly}
+        title={readOnly ? hint : undefined}
         aria-busy={exportRepro.isPending}
         onClick={() => exportRepro.mutate({ paper: paperId, zip, include_code: code })}
       >

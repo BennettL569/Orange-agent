@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import type { Job, WorkspaceId } from '@orange/sdk';
 import { useBudget, useJobControl, useRaiseBudget } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useToast } from './Toasts';
 import { Dialog, Field, TONE_CLASSES, useErrorText } from './ui';
 import { useT } from '../i18n/useT';
@@ -33,6 +34,7 @@ export function RaiseBudgetDialog({
   const budget = useBudget(ws);
   const raise = useRaiseBudget(ws);
   const control = useJobControl(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const amountId = useId();
@@ -67,6 +69,7 @@ export function RaiseBudgetDialog({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const value = Number(amount);
     if (!(value > 0)) return;
     if (!pointId && scopes.length === 0) return; // nothing to raise (the button is disabled too)
@@ -118,7 +121,7 @@ export function RaiseBudgetDialog({
           <button type="button" className="btn" onClick={onClose} disabled={pending}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="raise-budget" className="btn btn-primary" disabled={pending || !(Number(amount) > 0) || (!pointId && scopes.length === 0)}>
+          <button type="submit" form="raise-budget" className="btn btn-primary" disabled={readOnly || pending || !(Number(amount) > 0) || (!pointId && scopes.length === 0)} title={readOnly ? hint : undefined}>
             {t(resume ? 'web.budget.raise_and_continue' : 'web.budget.raise')}
           </button>
         </>

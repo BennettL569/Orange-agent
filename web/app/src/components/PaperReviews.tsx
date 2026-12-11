@@ -12,6 +12,7 @@ import {
   type WorkspaceId,
 } from '@orange/sdk';
 import { useAcceptPaperReview, usePaperReview, usePaperReviews, useStartPaperReview } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { checkItemText, useSectionLabel } from '../lib/paperText';
 import { ModelOverridesField, parseModelOverrides } from './ModelOverridesField';
@@ -51,6 +52,7 @@ export function ReviewsPanel({
   const { t, label } = useT();
   const reviews = usePaperReviews(ws, paper.id);
   const start = useStartPaperReview(ws, paper.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [rounds, setRounds] = useState('');
@@ -60,7 +62,8 @@ export function ReviewsPanel({
   const ids = { rounds: useId(), models: useId() };
   // the server decides (409 papers.invalid_transition): only these statuses can be reviewed
   const blocked = !REVIEWABLE_PAPER_STATUSES.includes(paper.status);
-  const run = () =>
+  const run = () => {
+    if (readOnly) return;
     start.mutate(
       { rounds: rounds ? Number(rounds) : null, revise, ...(models && { models }) },
       {
@@ -68,6 +71,7 @@ export function ReviewsPanel({
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   return (
     <Section
       title={
@@ -98,7 +102,7 @@ export function ReviewsPanel({
           <input type="checkbox" checked={revise} onChange={(e) => setRevise(e.target.checked)} />
           {t('web.paper.review.revise')}
         </label>
-        <button type="button" className="btn btn-primary" disabled={blocked || jobActive || start.isPending || Boolean(invalid)} onClick={run} aria-busy={start.isPending}>
+        <button type="button" className="btn btn-primary" disabled={blocked || jobActive || start.isPending || Boolean(invalid) || readOnly} title={readOnly ? hint : undefined} onClick={run} aria-busy={start.isPending}>
           {t('web.paper.review.start')}
         </button>
       </div>
@@ -357,6 +361,7 @@ function AcceptForm({
 }) {
   const { t } = useT();
   const accept = useAcceptPaperReview(ws, paper.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [reason, setReason] = useState('');
@@ -383,7 +388,7 @@ function AcceptForm({
       else next.add(itemId);
       return next;
     });
-  const canSubmit = reason.trim() && (open.length === 0 || chosen.length > 0);
+  const canSubmit = !readOnly && reason.trim() && (open.length === 0 || chosen.length > 0);
   return (
     <form
       className="mt-4 rounded-md border border-dashed border-stone-300 p-3 dark:border-stone-700"
@@ -440,7 +445,7 @@ function AcceptForm({
         {t('web.paper.review.reason')}
       </label>
       <textarea id={id} className="input min-h-16" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000} required />
-      <button type="submit" className="btn btn-sm mt-2" disabled={!canSubmit || accept.isPending}>
+      <button type="submit" className="btn btn-sm mt-2" disabled={!canSubmit || accept.isPending} title={readOnly ? hint : undefined}>
         {mode === 'accept' ? (open.length > 0 ? t('web.paper.review.accept') : t('web.paper.review.accept_round')) : t('web.paper.review.waive')}
       </button>
     </form>

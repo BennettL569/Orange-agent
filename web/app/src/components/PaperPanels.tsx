@@ -17,6 +17,7 @@ import {
   useSavePaperOutline,
 } from '../api/hooks';
 import { usePaperValues } from '../api/runsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { citeText, issueText, lintText, useSectionLabel, where } from '../lib/paperText';
 import { LatexWithValues } from './PaperValues';
@@ -56,6 +57,7 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
   const outline = usePaperOutline(ws, paper.id);
   const action = usePaperOutlineAction(ws, paper.id);
   const save = useSavePaperOutline(ws, paper.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [note, setNote] = useState('');
@@ -77,7 +79,8 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
   const scaffold = Boolean(o.scaffold) && !empty;
   // the job is drafting (or about to draft) the outline: nothing waits for the user yet
   const outlining = pending && jobRunning && !o.question_id;
-  const run = (body: { action: 'confirm' | 'revise'; note?: string }) =>
+  const run = (body: { action: 'confirm' | 'revise'; note?: string }) => {
+    if (readOnly) return;
     action.mutate(body, {
       onSuccess: () => {
         setAsking(false);
@@ -86,8 +89,9 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
       },
       onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
     });
+  };
   const saveDraft = () => {
-    if (!draft) return;
+    if (!draft || readOnly) return;
     save.mutate(
       { markdown: draft.text, sha256: draft.sha256 },
       {
@@ -148,7 +152,7 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
             {t('web.paper.outline.edit_hint')}
           </p>
           <div className="mt-2 flex gap-2">
-            <button type="button" className="btn btn-primary btn-sm" onClick={saveDraft} disabled={save.isPending || outlining} aria-busy={save.isPending}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={saveDraft} disabled={save.isPending || outlining || readOnly} title={readOnly ? hint : undefined} aria-busy={save.isPending}>
               {t('web.paper.outline.save')}
             </button>
             <button type="button" className="btn btn-sm" onClick={() => setDraft(null)}>
@@ -168,16 +172,16 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
       {pending && !draft && !outlining && (
         <div className="mt-3 flex flex-wrap gap-2">
           {!empty && !scaffold && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => run({ action: 'confirm' })} disabled={action.isPending}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => run({ action: 'confirm' })} disabled={action.isPending || readOnly} title={readOnly ? hint : undefined}>
               {t('web.paper.outline.confirm')}
             </button>
           )}
           {o.question_id && (
-            <button type="button" className="btn btn-sm" aria-expanded={asking} onClick={() => setAsking((v) => !v)}>
+            <button type="button" className="btn btn-sm" aria-expanded={asking} onClick={() => setAsking((v) => !v)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.paper.outline.ask_changes')}
             </button>
           )}
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDraft({ text: o.markdown, sha256: o.sha256 })}>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDraft({ text: o.markdown, sha256: o.sha256 })} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.paper.outline.edit')}
           </button>
         </div>
@@ -194,7 +198,7 @@ export function OutlinePanel({ ws, paper, jobRunning }: { ws: WorkspaceId; paper
             {t('web.paper.outline.changes_label')}
           </label>
           <textarea id={ids.note} className="input min-h-20" value={note} onChange={(e) => setNote(e.target.value)} maxLength={4000} required />
-          <button type="submit" className="btn btn-sm mt-2" disabled={!note.trim() || action.isPending}>
+          <button type="submit" className="btn btn-sm mt-2" disabled={!note.trim() || action.isPending || readOnly} title={readOnly ? hint : undefined}>
             {t('web.paper.outline.send_changes')}
           </button>
         </form>
@@ -301,6 +305,7 @@ export function BuildPanel({ ws, paper, canBuild }: { ws: WorkspaceId; paper: Pa
   const { t, label, formatDate, formatNumber } = useT();
   const client = useClient();
   const build = useBuildPaper(ws, paper.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const [showLog, setShowLog] = useState(false);
   const [showPdf, setShowPdf] = useState(false);
@@ -330,7 +335,7 @@ export function BuildPanel({ ws, paper, canBuild }: { ws: WorkspaceId; paper: Pa
               </a>
             </>
           )}
-          <button type="button" className="btn btn-primary btn-sm" disabled={!canBuild || build.isPending} aria-busy={build.isPending} onClick={() => build.mutate()}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!canBuild || build.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={build.isPending} onClick={() => build.mutate()}>
             {build.isPending ? t('web.paper.build.building') : t('web.paper.build.run')}
           </button>
         </div>
@@ -549,8 +554,10 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
   const sectionLabel = useSectionLabel();
   const accepted = paper.reference_proposals.filter((p) => p.status === 'accepted');
   const fromPoints = useReferencesFromPoints(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const base = `/w/${encodeURIComponent(ws)}`;
-  const run = (rid: string, accept: boolean, candidate?: number) =>
+  const run = (rid: string, accept: boolean, candidate?: number) => {
+    if (readOnly) return;
     decide.mutate(
       { rid, accept, candidate },
       {
@@ -562,6 +569,7 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   return (
     <Section title={t('web.paper.refs.title')} id="paper-refs">
       <p className="mb-3 text-xs leading-relaxed">{t('web.paper.refs.intro')}</p>
@@ -571,7 +579,8 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
             <button
               type="button"
               className="btn btn-sm"
-              disabled={fromPoints.isPending}
+              disabled={fromPoints.isPending || readOnly}
+              title={readOnly ? hint : undefined}
               aria-busy={fromPoints.isPending}
               onClick={() => fromPoints.mutate(paper.points.slice(0, 20))}
             >
@@ -603,7 +612,7 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-xs">{p.id}</span>
                 {p.section && <Badge>{sectionLabel(p.section)}</Badge>}
-                <button type="button" className="btn btn-sm btn-ghost ml-auto" disabled={decide.isPending} onClick={() => run(p.id, false)}>
+                <button type="button" className="btn btn-sm btn-ghost ml-auto" disabled={decide.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => run(p.id, false)}>
                   {t('web.paper.refs.dismiss')}
                 </button>
               </div>
@@ -622,7 +631,8 @@ export function ReferencesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDe
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={decide.isPending}
+                        disabled={decide.isPending || readOnly}
+                        title={readOnly ? hint : undefined}
                         onClick={() => run(p.id, true, i + 1)}
                         aria-label={t('web.paper.refs.accept_aria', { id: p.id, n: i + 1 })}
                       >

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import type { ModelInfo, ModelRouting, PutRoutingRequest, RoleRouting, RouteWarning, RoutingScope, WorkspaceId } from '@orange/sdk';
 import { useModels, usePutRouting, useRouting } from '../../api/hooks';
+import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { Badge, ErrorState, Loading, Section, TONE_CLASSES, detailValues, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
@@ -18,8 +19,11 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
   const routing = useRouting(ws);
   const models = useModels();
   const put = usePutRouting(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
+  // project routing is written to orange.toml (refused read-only); app routing to ~/.orange/config.toml
+  const writeBlocked = readOnly && scope === 'project';
 
   const valueAt = (r: RoleRouting): string => {
     const scoped = scope === 'app' ? r.app : r.project;
@@ -35,11 +39,13 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
       toast.push({ kind: 'warning', message: tryT(unpinned.code, detailValues(unpinned.details)) ?? unpinned.code });
     }
   };
-  const save = (body: PutRoutingRequest, role: string) =>
+  const save = (body: PutRoutingRequest, role: string) => {
+    if (body.scope === 'project' && readOnly) return;
     put.mutate(body, {
       onSuccess: (next) => afterSave(next, role),
       onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
     });
+  };
   const change = (role: string, model: string) =>
     save({ scope, workspace: scope === 'project' ? ws : undefined, roles: { [role]: model || null } }, role);
 
@@ -105,7 +111,7 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                       </th>
                       <td>
                         {isPanel ? (
-                          <PanelEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} />
+                          <PanelEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} blocked={writeBlocked} hint={hint} />
                         ) : (
                           <ModelSelect
                             id={`route-${r.role}`}
@@ -113,7 +119,8 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                             value={valueAt(r)}
                             models={modelsForKind(models.data ?? [], r.kind)}
                             providers={providers}
-                            disabled={put.isPending}
+                            disabled={put.isPending || writeBlocked}
+                            title={writeBlocked ? hint : undefined}
                             onChange={(m) => change(r.role, m)}
                             inheritLabel={scope === 'project' ? t('web.settings.routing.inherit_app') : t('web.settings.routing.unset')}
                             otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
@@ -130,7 +137,7 @@ export function RoutingSettings({ ws }: { ws: WorkspaceId }) {
                         {isPanel ? (
                           r.fallbacks.length ? r.fallbacks.join(', ') : <span className="muted">—</span>
                         ) : (
-                          <FallbackEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} />
+                          <FallbackEditor r={r} scope={scope} ws={ws} models={models.data ?? []} providers={providers} save={save} pending={put.isPending} blocked={writeBlocked} hint={hint} />
                         )}
                       </td>
                     </tr>
@@ -181,10 +188,13 @@ type EditorProps = {
   providers: string[];
   save: (body: PutRoutingRequest, role: string) => void;
   pending: boolean;
+  /** Project-scope writes refused (read-only workspace): Save / Clear disabled with the hint. */
+  blocked?: boolean;
+  hint?: string;
 };
 
 /** The judge panel editor: an ordered member list, a live size / family check, Save and Clear. */
-function PanelEditor({ r, scope, ws, models, providers, save, pending }: EditorProps) {
+function PanelEditor({ r, scope, ws, models, providers, save, pending, blocked, hint }: EditorProps) {
   const { t, roleLabel } = useT();
   const stored = r.panel?.[scope] ?? [];
   const storedKey = JSON.stringify(stored);
@@ -252,7 +262,8 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending }: EditorP
           type="button"
           className="btn btn-sm btn-primary"
           aria-label={t('web.settings.routing.panel_save_aria', { role: roleLabel(r.role) })}
-          disabled={!valid || unchanged || pending}
+          disabled={!valid || unchanged || pending || blocked}
+          title={blocked ? hint : undefined}
           onClick={() => save(panelBody({ [r.role]: members }), r.role)}
         >
           {t('web.settings.routing.panel_save')}
@@ -261,7 +272,8 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending }: EditorP
           type="button"
           className="btn btn-sm"
           aria-label={t('web.settings.routing.panel_clear_aria', { role: roleLabel(r.role) })}
-          disabled={pending || stored.length === 0}
+          disabled={pending || stored.length === 0 || blocked}
+          title={blocked ? hint : undefined}
           onClick={() => save(panelBody({ [r.role]: null }), r.role)}
         >
           {t('web.settings.routing.panel_clear')}
@@ -275,7 +287,8 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending }: EditorP
             type="button"
             className="btn btn-sm"
             aria-label={t('web.settings.routing.panel_legacy_remove_aria', { role: roleLabel(r.role) })}
-            disabled={pending}
+            disabled={pending || blocked}
+            title={blocked ? hint : undefined}
             onClick={() => save({ scope, workspace: scope === 'project' ? ws : undefined, roles: { [r.role]: null } }, r.role)}
           >
             {t('web.settings.routing.panel_legacy_remove')}
@@ -287,7 +300,7 @@ function PanelEditor({ r, scope, ws, models, providers, save, pending }: EditorP
 }
 
 /** The editable fallback list of a non-panel role: the effective list, then an inline editor on demand. */
-function FallbackEditor({ r, scope, ws, models, providers, save, pending }: EditorProps) {
+function FallbackEditor({ r, scope, ws, models, providers, save, pending, blocked, hint }: EditorProps) {
   const { t, roleLabel } = useT();
   const [open, setOpen] = useState(false);
   const stored = r.fallbacks_at?.[scope] ?? [];
@@ -362,10 +375,10 @@ function FallbackEditor({ r, scope, ws, models, providers, save, pending }: Edit
             otherFor={r.kind === 'embedding' || r.kind === 'reranking' ? roleLabel(r.role) : undefined}
           />
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn btn-sm btn-primary" aria-label={t('web.settings.routing.fallback_save_aria', { role: roleLabel(r.role) })} disabled={unchanged || pending} onClick={() => save(fallbackBody({ [r.role]: list }), r.role)}>
+            <button type="button" className="btn btn-sm btn-primary" aria-label={t('web.settings.routing.fallback_save_aria', { role: roleLabel(r.role) })} disabled={unchanged || pending || blocked} title={blocked ? hint : undefined} onClick={() => save(fallbackBody({ [r.role]: list }), r.role)}>
               {t('web.settings.routing.fallback_save')}
             </button>
-            <button type="button" className="btn btn-sm" aria-label={t('web.settings.routing.fallback_clear_aria', { role: roleLabel(r.role) })} disabled={pending || stored.length === 0} onClick={() => save(fallbackBody({ [r.role]: null }), r.role)}>
+            <button type="button" className="btn btn-sm" aria-label={t('web.settings.routing.fallback_clear_aria', { role: roleLabel(r.role) })} disabled={pending || stored.length === 0 || blocked} title={blocked ? hint : undefined} onClick={() => save(fallbackBody({ [r.role]: null }), r.role)}>
               {t('web.settings.routing.fallback_clear')}
             </button>
           </div>

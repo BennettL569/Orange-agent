@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CrashReport, DataFlowEntry, DataFlowModel, DataFlowReport, FlowGroup, FlowStatus, WorkspaceId } from '@orange/sdk';
 import { useClearCrashReports, useConfig, useCrashReport, useCrashReports, useDataFlow, usePatchConfig } from '../../api/hooks';
+import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Loading, Section, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
@@ -48,6 +49,7 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
   const config = useConfig(ws);
   const flow = useDataFlow(ws);
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [confirm, setConfirm] = useState<{ mode: Mode; roles: string[] } | null>(null);
@@ -56,7 +58,8 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
   if (config.isError) return <ErrorState error={config.error} onRetry={() => void config.refetch()} />;
   const privacy = config.data.privacy ?? { local_models_only: false, zdr_only: false };
 
-  const save = (mode: Mode, on: boolean) =>
+  const save = (mode: Mode, on: boolean) => {
+    if (readOnly) return;
     patch.mutate(
       { privacy: { [mode]: on } },
       {
@@ -64,7 +67,9 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   const toggle = (mode: Mode, on: boolean) => {
+    if (readOnly) return;
     if (!on) return save(mode, false);
     const roles = rolesRefusedBy(flow.data, mode);
     if (roles.length) setConfirm({ mode, roles });
@@ -81,7 +86,8 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
             type="checkbox"
             className="mt-0.5"
             checked={privacy[mode] === true}
-            disabled={patch.isPending}
+            disabled={patch.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             onChange={(e) => toggle(mode, e.target.checked)}
           />
           <span>
@@ -102,6 +108,8 @@ function PrivacyModes({ ws }: { ws: WorkspaceId }) {
             <button
               type="button"
               className="btn btn-primary"
+              disabled={readOnly}
+              title={readOnly ? hint : undefined}
               onClick={() => {
                 if (confirm) save(confirm.mode, true);
                 setConfirm(null);

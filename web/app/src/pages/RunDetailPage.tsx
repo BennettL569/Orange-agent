@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { isApiError, type RunDetail, type RunRecord } from '@orange/sdk';
 import { useMarkRun, useRun, useRunCurves } from '../api/runsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { CurvesOverlay } from '../components/RunCurves';
 import { Badge, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useToast } from '../components/Toasts';
@@ -164,12 +165,14 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 function RunHeader({ ws, run }: { ws: string; run: RunDetail }) {
   const { t, label } = useT();
   const mark = useMarkRun(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [voidReason, setVoidReason] = useState<string | null>(null);
   const [voidError, setVoidError] = useState<string | null>(null);
   const base = `/w/${encodeURIComponent(ws)}`;
-  const act = (m: 'for_paper' | 'none') =>
+  const act = (m: 'for_paper' | 'none') => {
+    if (readOnly) return;
     mark.mutate(
       { rid: run.id, body: { mark: m, revision: run.revision } },
       {
@@ -180,9 +183,10 @@ function RunHeader({ ws, run }: { ws: string; run: RunDetail }) {
         },
       },
     );
+  };
   // voiding keeps the typed reason on error; the box closes only on success
   const confirmVoid = () => {
-    if (!voidReason?.trim()) return;
+    if (readOnly || !voidReason?.trim()) return;
     setVoidError(null);
     mark.mutate(
       { rid: run.id, body: { mark: 'void', reason: voidReason.trim(), revision: run.revision } },
@@ -216,13 +220,13 @@ function RunHeader({ ws, run }: { ws: string; run: RunDetail }) {
       {run.mark === 'void' && run.mark_reason && <p className="muted text-xs">{t('web.runs.void_reason_title', { reason: run.mark_reason })}</p>}
       <div className="flex flex-wrap gap-2">
         {run.mark !== 'for_paper' && run.mark !== 'void' && (
-          <button type="button" className="btn btn-sm" disabled={mark.isPending} onClick={() => act('for_paper')}>{t('web.runs.action.mark_for_paper')}</button>
+          <button type="button" className="btn btn-sm" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => act('for_paper')}>{t('web.runs.action.mark_for_paper')}</button>
         )}
         {run.mark === 'for_paper' && (
-          <button type="button" className="btn btn-sm" disabled={mark.isPending} onClick={() => act('none')}>{t('web.runs.action.remove_mark')}</button>
+          <button type="button" className="btn btn-sm" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => act('none')}>{t('web.runs.action.remove_mark')}</button>
         )}
         {run.mark !== 'void' && (
-          <button type="button" className="btn btn-sm btn-ghost" disabled={mark.isPending} onClick={() => setVoidReason('')}>{t('web.runs.action.void')}</button>
+          <button type="button" className="btn btn-sm btn-ghost" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => setVoidReason('')}>{t('web.runs.action.void')}</button>
         )}
       </div>
       {voidReason !== null && (
@@ -231,7 +235,7 @@ function RunHeader({ ws, run }: { ws: string; run: RunDetail }) {
           <textarea className="input" value={voidReason} onChange={(e) => setVoidReason(e.target.value)} rows={2} maxLength={2000} aria-label={t('web.runs.void.reason')} />
           {voidError && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">{voidError}</p>}
           <div className="mt-2 flex gap-2">
-            <button type="button" className="btn btn-sm btn-danger" disabled={!voidReason.trim() || mark.isPending} onClick={confirmVoid}>
+            <button type="button" className="btn btn-sm btn-danger" disabled={!voidReason.trim() || mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={confirmVoid}>
               {t('web.runs.void.confirm')}
             </button>
             <button type="button" className="btn btn-sm" onClick={() => { setVoidReason(null); setVoidError(null); }}>{t('common.cancel')}</button>

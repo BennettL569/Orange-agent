@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, isApiError, type PaperDetail, type PaperValue, type PaperValuesView, type WorkspaceId } from '@orange/sdk';
 import { useMarkRun, usePaperValues, useRun, useWritePaperValues } from '../api/runsHooks';
 import { qk } from '../api/keys';
+import { useReadOnly } from '../api/useReadOnly';
 import { useClient } from '../services';
 import { useT } from '../i18n/useT';
 import { hardwareSummary, seedsLabel } from '../lib/runs';
@@ -160,6 +161,7 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
   const values = usePaperValues(ws, paper.id);
   const write = useWritePaperValues(ws, paper.id);
   const mark = useMarkRun(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const qc = useQueryClient();
@@ -169,6 +171,7 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
 
   // fetch the run first (through the query cache) so the mark sends the current revision
   const markForPaper = async (runId: string) => {
+    if (readOnly) return;
     let revision: number | undefined;
     try {
       const run = await qc.fetchQuery({ queryKey: qk.run(ws, runId), queryFn: () => client.getRun(ws, runId) });
@@ -205,7 +208,7 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
       title={t('web.paper.values.title')}
       id="paper-values"
       actions={
-        <button type="button" className="btn btn-sm" disabled={write.isPending || !v || v.values.length === 0} onClick={() => write.mutate(undefined, { onSuccess: () => toast.push({ kind: 'success', message: t('web.paper.values.write_done') }), onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) })} aria-busy={write.isPending}>
+        <button type="button" className="btn btn-sm" disabled={write.isPending || readOnly || !v || v.values.length === 0} title={readOnly ? hint : undefined} onClick={() => write.mutate(undefined, { onSuccess: () => toast.push({ kind: 'success', message: t('web.paper.values.write_done') }), onError: (err) => toast.push({ kind: 'error', message: errorText(err) }) })} aria-busy={write.isPending}>
           {t('web.paper.values.write')}
         </button>
       }
@@ -289,7 +292,7 @@ export function ValuesPanel({ ws, paper }: { ws: WorkspaceId; paper: PaperDetail
                 <span className="font-mono">{e.run}</span>
                 <span className="muted">{t(`web.paper.values.reason.${e.reason}`)}</span>
                 {e.reason === 'not_marked' && (
-                  <button type="button" className="btn btn-sm" disabled={mark.isPending} onClick={() => markForPaper(e.run)}>
+                  <button type="button" className="btn btn-sm" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => markForPaper(e.run)}>
                     {t('web.paper.values.mark_for_paper')}
                   </button>
                 )}

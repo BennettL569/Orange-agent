@@ -66,6 +66,9 @@ function OrphanedJobs() {
   const qc = useQueryClient();
   const errorText = useErrorText();
   const orphans = useQuery({ queryKey: ['jobs-orphaned'], queryFn: () => client.listOrphanedJobs() });
+  const workspaces = useWorkspaces();
+  // resuming / abandoning writes to the job's workspace: refused when it is read-only
+  const readOnlyOf = (id: string) => workspaces.data?.find((w) => w.id === id)?.read_only ?? false;
   const decide = useMutation({
     mutationFn: (v: { ws: string; jid: string; decision: 'resume' | 'abandon' }) => client.decideOrphanedJob(v.ws, v.jid, v.decision),
     onSettled: () => {
@@ -79,7 +82,9 @@ function OrphanedJobs() {
     <Section title={t('web.workspaces.orphaned.title')}>
       <p className="muted mb-3 text-sm">{t('web.workspaces.orphaned.hint')}</p>
       <ul className="divide-y divide-stone-100 dark:divide-stone-800" data-testid="orphaned-jobs">
-        {pending.map((o) => (
+        {pending.map((o) => {
+          const ro = readOnlyOf(o.workspace_id);
+          return (
           <li key={`${o.workspace_id}:${o.job_id}`} className="flex flex-wrap items-center gap-3 py-3">
             <div className="min-w-0 flex-1">
               <p className="font-medium">
@@ -90,7 +95,8 @@ function OrphanedJobs() {
             <button
               type="button"
               className="btn btn-sm btn-primary"
-              disabled={decide.isPending}
+              disabled={decide.isPending || ro}
+              title={ro ? t('web.read_only.hint') : undefined}
               onClick={() => decide.mutate({ ws: o.workspace_id, jid: o.job_id, decision: 'resume' })}
             >
               {t('web.workspaces.orphaned.resume')}
@@ -98,13 +104,15 @@ function OrphanedJobs() {
             <button
               type="button"
               className="btn btn-sm btn-danger"
-              disabled={decide.isPending}
+              disabled={decide.isPending || ro}
+              title={ro ? t('web.read_only.hint') : undefined}
               onClick={() => decide.mutate({ ws: o.workspace_id, jid: o.job_id, decision: 'abandon' })}
             >
               {t('web.workspaces.orphaned.abandon')}
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>
       {decide.isError && <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">{errorText(decide.error)}</p>}
     </Section>

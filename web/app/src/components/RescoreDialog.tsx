@@ -1,5 +1,6 @@
 import type { WorkspaceId } from '@orange/sdk';
 import { useRescore, useRescorePlan } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -16,6 +17,7 @@ export function RescoreDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids?: str
   const errorText = useErrorText();
   const plan = useRescorePlan(ws, ids, true);
   const rescore = useRescore(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const data = plan.data;
   const count = data?.point_ids.length ?? 0;
   const amount = data?.estimate.amount;
@@ -24,13 +26,15 @@ export function RescoreDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids?: str
       ? t('web.points.rescore.cost_unknown')
       : t('web.points.rescore.cost', { amount: formatNumber(amount, { maximumFractionDigits: 2 }), currency: data?.estimate.currency ?? '' });
   const skipped = Object.entries(data?.skipped ?? {});
-  const start = () =>
+  const start = () => {
+    if (readOnly) return;
     rescore.mutate(data?.point_ids ?? [], {
       onSuccess: (job) => {
         toast.push({ kind: 'success', message: t('web.points.rescore.started', { count, id: job.id }) });
         onClose();
       },
     });
+  };
   return (
     <Dialog
       open
@@ -45,7 +49,8 @@ export function RescoreDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids?: str
             type="button"
             className="btn btn-primary"
             onClick={start}
-            disabled={!data || count === 0 || rescore.isPending}
+            disabled={readOnly || !data || count === 0 || rescore.isPending}
+            title={readOnly ? hint : undefined}
             aria-busy={rescore.isPending}
             data-testid="rescore-start"
           >

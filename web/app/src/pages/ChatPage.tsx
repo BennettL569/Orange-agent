@@ -25,6 +25,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { buildResumeArray, HttpAgent, randomUUID, type Message, type RunAgentParameters } from '@ag-ui/client';
 import { CLIENT_HEADER, CLIENT_ID, isApiError } from '@orange/sdk';
 import { qk } from '../api/keys';
+import { useReadOnly } from '../api/useReadOnly';
 import { authStore } from '../auth/authStore';
 import ChatAttachments from '../components/ChatAttachments';
 import ChatConversations from '../components/ChatConversations';
@@ -78,6 +79,7 @@ export default function ChatPage() {
   const qc = useQueryClient();
   const { client, chatFetch } = useServices();
   const { t, tryT } = useT();
+  const { readOnly, hint } = useReadOnly(ws);
   usePageTitle(t('web.chat.title'), ws);
   const base = `/w/${encodeURIComponent(ws)}`;
   // The conversation id is the URL's thread, or a fresh draft id when there is none.
@@ -220,7 +222,7 @@ export default function ChatPage() {
     // An open AskUser question or approval must be answered first: a new user message would leave
     // a tool call without a result in the history (providers reject that). Sending is also disabled
     // while the conversation loads, failed to load, or is not the one in memory.
-    if (!text || running || !ready || askCards.length > 0 || interrupts.length > 0) return;
+    if (!text || running || !ready || readOnly || askCards.length > 0 || interrupts.length > 0) return;
     if (isDraft) navigate(`${base}/chat/${encodeURIComponent(threadId)}`, { replace: true });
     agent.addMessage({ id: randomUUID(), role: 'user', content: text });
     setMessages([...agent.messages]);
@@ -377,10 +379,10 @@ export default function ChatPage() {
                 })}
               </ol>
               {askCards.map((c) => (
-                <AskUserCard key={c.id} args={c.args} disabled={running} onSubmit={(a) => answer(c.id, a)} />
+                <AskUserCard key={c.id} args={c.args} disabled={running || readOnly} onSubmit={(a) => answer(c.id, a)} />
               ))}
               {interrupts.length > 0 && (
-                <ApprovalCard interrupts={interrupts} calls={calls} disabled={running} onSubmit={resolveInterrupts} />
+                <ApprovalCard interrupts={interrupts} calls={calls} disabled={running || readOnly} onSubmit={resolveInterrupts} />
               )}
               {running && (
                 <p className="muted mt-3 text-sm" role="status">
@@ -405,7 +407,8 @@ export default function ChatPage() {
             className="input min-h-12 flex-1 resize-y"
             rows={2}
             value={input}
-            disabled={!ready}
+            disabled={!ready || readOnly}
+            title={readOnly ? hint : undefined}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder={t('web.chat.placeholder')}
@@ -415,7 +418,7 @@ export default function ChatPage() {
               {t('web.chat.stop')}
             </button>
           ) : (
-            <button type="submit" className="btn btn-primary" disabled={!ready || !input.trim() || askCards.length > 0 || interrupts.length > 0}>
+            <button type="submit" className="btn btn-primary" disabled={!ready || readOnly || !input.trim() || askCards.length > 0 || interrupts.length > 0} title={readOnly ? hint : undefined}>
               {t('web.chat.send')}
             </button>
           )}

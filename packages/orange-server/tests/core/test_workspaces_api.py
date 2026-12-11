@@ -27,6 +27,7 @@ def test_init_list_open_and_summary(api: Any, tmp_path: Path, err: Any) -> None:
     assert ref["name"] == "Alpha"
     assert ref["ui_locale"] == "zh-CN"
     assert ref["read_only"] is False
+    assert ref["read_only_reason"] is None
     assert ref["storage_warnings"] == []
     assert Path(ref["path"]) == (tmp_path / "a").resolve()
 
@@ -54,6 +55,7 @@ def test_init_list_open_and_summary(api: Any, tmp_path: Path, err: Any) -> None:
 
     summary = api.get(f"/api/workspaces/{ref['id']}").json()
     assert summary["id"] == ref["id"]
+    assert summary["read_only_reason"] is None
     assert summary["last_seq"] >= 1
     assert summary["counts_by_status"] == {}
     assert summary["open_questions"] == 0 and summary["blocking_questions"] == 0
@@ -152,10 +154,46 @@ def test_read_only_workspace_refuses_writes(api: Any, tmp_path: Path, err: Any) 
     opened = api.post("/api/workspaces", {"path": str(tmp_path / "newer"), "init": False})
     assert opened.status_code == 200
     assert opened.json()["read_only"] is True
+    assert opened.json()["read_only_reason"] == "schema"
     wid = opened.json()["id"]
     summary = api.get(f"/api/workspaces/{wid}")
     assert summary.status_code == 200 and summary.json()["read_only"] is True
+    assert summary.json()["read_only_reason"] == "schema"
+    listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
+    assert listed[wid]["read_only_reason"] == "schema"
     err(api.post(f"/api/workspaces/{wid}/points", {"idea": "x"}), 423, "workspace.read_only")
     doctor = api.get("/api/doctor", params={"workspace": wid}).json()
     schema = next(c for c in doctor["checks"] if c["id"] == "schema")
     assert schema["status"] == "error"
+
+
+def test_read_only_reason_events(api: Any, ws_id: str, ow: Any) -> None:
+    """A newer event log (not orange.toml) makes the workspace read-only with reason ``events``."""
+    import json
+
+    from orange_core.clock import utcnow
+    from orange_core.events.envelope import ENVELOPE_VERSION
+
+    ws = ow.workspace
+    assert api.get(f"/api/workspaces/{ws_id}").json()["read_only_reason"] is None
+    path = sorted((ws.root / ".orange" / "events").glob("*.jsonl"))[-1]
+    seq = ws.events.last_seq + 1
+    line = json.dumps(
+        {
+            "v": ENVELOPE_VERSION + 1,
+            "seq": seq,
+            "id": f"evt_newer_{seq}",
+            "ts": utcnow().isoformat(),
+            "type": "point.pinned",
+            "actor": {"kind": "system", "id": "test"},
+            "data": {},
+        }
+    )
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    ws.refresh()
+    summary = api.get(f"/api/workspaces/{ws_id}").json()
+    assert summary["read_only"] is True
+    assert summary["read_only_reason"] == "events"
+    listed = {w["id"]: w for w in api.get("/api/workspaces").json()["items"]}
+    assert listed[ws_id]["read_only_reason"] == "events"

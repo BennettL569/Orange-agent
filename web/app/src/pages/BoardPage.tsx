@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEv
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { POINT_STATUSES, type ExploreDepth, type PackResult, type PointOrigin, type PointRow, type PointStatus, type WorkspaceId } from '@orange/sdk';
 import { useAddPoint, useBatchArchive, useBatchVerify, useConfig, useConfirmPoints, useExportPack, usePoints, useVenues } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { RescoreDialog } from '../components/RescoreDialog';
 import {
   ConclusionBadge,
@@ -51,6 +52,7 @@ export function BoardPage() {
   const [params, setParams] = useSearchParams();
   const f = readFilter(params);
   const points = usePoints(ws, f.showArchived);
+  const { readOnly, hint } = useReadOnly(ws);
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   usePageTitle(t('web.points.title'), ws);
@@ -71,10 +73,10 @@ export function BoardPage() {
         subtitle={points.data ? t('web.points.count', { shown: visible.length, total: points.data.length }) : undefined}
         actions={
           <>
-          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)}>
+          <button type="button" className="btn btn-primary" onClick={() => setAdding(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.points.add.button')}
           </button>
-          <button type="button" className="btn" onClick={() => setImporting(true)}>
+          <button type="button" className="btn" onClick={() => setImporting(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.points.import.button')}
           </button>
           <div className="inline-flex rounded-md border border-stone-300 bg-white p-0.5 dark:border-stone-700 dark:bg-stone-950" role="group" aria-label={t('web.points.view')}>
@@ -484,6 +486,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const batchVerify = useBatchVerify(ws);
   const batchArchive = useBatchArchive(ws);
   const confirmDrafts = useConfirmPoints(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const config = useConfig(ws);
   const [depth, setDepth] = useState<ExploreDepth | ''>('');
   const [refused, setRefused] = useState<{ id: string; text: string }[]>([]);
@@ -494,6 +497,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const drafts = points.filter(confirmableDraft);
   const defaultDepth = config.data?.points?.verify_depth;
   const confirm = () => {
+    if (readOnly) return;
     setFailure(null);
     setRefused([]);
     confirmDrafts.mutate(
@@ -508,6 +512,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
     );
   };
   const verify = () => {
+    if (readOnly) return;
     setFailure(null);
     setRefused([]);
     batchVerify.mutate(
@@ -528,6 +533,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
     );
   };
   const archive = () => {
+    if (readOnly) return;
     setFailure(null);
     setConfirmArchive(false);
     batchArchive.mutate(archivable, {
@@ -543,6 +549,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
   const tooMany = points.length > PACK_MAX_POINTS;
   const unverified = points.filter((p) => !PACK_VERIFIED_STATUSES.has(p.status)).length;
   const run = () => {
+    if (readOnly) return;
     setFailure(null);
     setResult(null);
     exportPack.mutate(
@@ -564,7 +571,8 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
             type="button"
             className="btn btn-sm btn-primary"
             onClick={verify}
-            disabled={verifiable.length === 0 || batchVerify.isPending}
+            disabled={verifiable.length === 0 || batchVerify.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             aria-busy={batchVerify.isPending}
             data-testid="batch-verify"
           >
@@ -587,7 +595,8 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
             type="button"
             className="btn btn-sm btn-primary"
             onClick={confirm}
-            disabled={confirmDrafts.isPending}
+            disabled={confirmDrafts.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             aria-busy={confirmDrafts.isPending}
             data-testid="batch-confirm"
           >
@@ -598,7 +607,8 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
           type="button"
           className="btn btn-sm btn-danger"
           onClick={() => setConfirmArchive(true)}
-          disabled={archivable.length === 0 || batchArchive.isPending}
+          disabled={archivable.length === 0 || batchArchive.isPending || readOnly}
+          title={readOnly ? hint : undefined}
           aria-busy={batchArchive.isPending}
           data-testid="batch-archive"
         >
@@ -608,12 +618,13 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
           type="button"
           className="btn btn-sm"
           onClick={run}
-          disabled={points.length === 0 || tooMany || exportPack.isPending}
+          disabled={points.length === 0 || tooMany || exportPack.isPending || readOnly}
+          title={readOnly ? hint : undefined}
           aria-busy={exportPack.isPending}
         >
           {t('web.point.pack.export')}
         </button>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => setPaper(true)} disabled={points.length === 0 || points.length > PAPER_MAX_POINTS}>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => setPaper(true)} disabled={points.length === 0 || points.length > PAPER_MAX_POINTS || readOnly} title={readOnly ? hint : undefined}>
           {t('web.points.pick.start_paper')}
         </button>
         <button type="button" className="btn btn-sm btn-ghost" onClick={clear}>
@@ -653,7 +664,7 @@ function PackSelectionBar({ ws, points, onClear }: { ws: WorkspaceId; points: Po
               <button type="button" className="btn" onClick={() => setConfirmArchive(false)}>
                 {t('common.cancel')}
               </button>
-              <button type="button" className="btn btn-danger" onClick={archive} data-testid="batch-archive-confirm">
+              <button type="button" className="btn btn-danger" onClick={archive} disabled={readOnly} title={readOnly ? hint : undefined} data-testid="batch-archive-confirm">
                 {t('web.points.batch.archive', { count: archivable.length })}
               </button>
             </>
@@ -682,6 +693,7 @@ const PAPER_MAX_POINTS = 50;
 function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void }) {
   const { t } = useT();
   const add = useAddPoint(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const venues = useVenues(ws);
   const venueName = useVenueName(ws);
   const toast = useToast();
@@ -710,7 +722,7 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
   const sending = useRef(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!idea.trim() || pdfProblem || add.isPending || sending.current) return;
+    if (readOnly || !idea.trim() || pdfProblem || add.isPending || sending.current) return;
     sending.current = true;
     const list = (text: string) =>
       text
@@ -751,7 +763,7 @@ function AddPointDialog({ ws, onClose }: { ws: WorkspaceId; onClose: () => void 
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="add-point" className="btn btn-primary" disabled={!idea.trim() || Boolean(pdfProblem) || add.isPending}>
+          <button type="submit" form="add-point" className="btn btn-primary" disabled={readOnly || !idea.trim() || Boolean(pdfProblem) || add.isPending} title={readOnly ? hint : undefined}>
             {t('web.points.add.submit')}
           </button>
         </>

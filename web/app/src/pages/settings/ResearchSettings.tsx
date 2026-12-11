@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { ExploreDepth, WorkspaceId } from '@orange/sdk';
 import { useConfig, usePatchConfig } from '../../api/hooks';
+import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { ErrorState, Field, Loading, Section, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
@@ -22,6 +23,7 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
   const { t } = useT();
   const config = useConfig(ws);
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [form, setForm] = useState<ResearchForm | null>(null);
@@ -51,6 +53,7 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     patch.mutate(
       { points: { verify_mode: form.verify_mode, verify_depth: form.verify_depth, ask_policy: form.ask_policy } },
       {
@@ -121,7 +124,7 @@ export function ResearchSettings({ ws }: { ws: WorkspaceId }) {
         <p className="muted mb-4 text-xs">
           <a href="#settings-privacy">{t('web.settings.research.privacy_pointer')}</a>
         </p>
-        <button type="submit" className="btn btn-primary" disabled={unchanged || patch.isPending}>
+        <button type="submit" className="btn btn-primary" disabled={unchanged || patch.isPending || readOnly} title={readOnly ? hint : undefined}>
           {t('common.save')}
         </button>
       </form>

@@ -95,6 +95,8 @@ export interface MockBackendOptions {
   simulate?: boolean;
   /** Artificial latency per request (ms). */
   latencyMs?: number;
+  /** Serve the workspace read-only, as one written by a newer Orange (`read_only_reason`). */
+  readOnly?: 'schema' | 'events';
 }
 
 export interface RecordedRequest {
@@ -336,6 +338,10 @@ function deepMerge(target: Record<string, unknown>, patch: Record<string, unknow
 
 export function createMockBackend(options: MockBackendOptions = {}) {
   const state = createState();
+  if (options.readOnly) {
+    state.workspaces[0]!.read_only = true;
+    state.workspaces[0]!.read_only_reason = options.readOnly;
+  }
   const sources = new Set<MockEventSource>();
   const requests: RecordedRequest[] = [];
   const failures: { method: string; path: RegExp; response: () => Response }[] = [];

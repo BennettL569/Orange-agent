@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from orange_core.datasets import DatasetService
+from orange_core.errors import ReadOnlyWorkspace
 from orange_core.experiments import ExperimentService
 from orange_core.experiments.errors import RunNotCitable
 from orange_core.i18n import t
@@ -329,6 +330,23 @@ def test_export_zip_and_folder_never_overwrite(
     assert folder.path.is_dir() and (folder.path / "CHECKSUMS.sha256").is_file()
     with pytest.raises(ReproDestinationExists):
         export_repro(workspace, runs=[runs["a"]], out=str(out), as_zip=False, now=pkg.manifest.created_at)
+
+
+def test_read_only_export_refused_in_workspace_allowed_outside(
+    workspace: Workspace, runs: dict[str, Any], tmp_path: Path
+) -> None:
+    gitignore = workspace.paths.gitignore
+    before = gitignore.read_bytes() if gitignore.exists() else None
+    workspace.read_only = True
+    workspace.events.read_only = True
+    with pytest.raises(ReadOnlyWorkspace):
+        export_repro(workspace, runs=[runs["a"]])
+    assert not (workspace.root / "results" / "repro").exists()
+    out = tmp_path / "outside"
+    out.mkdir()
+    _, result = export_repro(workspace, runs=[runs["a"]], out=str(out))
+    assert result.path.parent == out.resolve()
+    assert (gitignore.read_bytes() if gitignore.exists() else None) == before
 
 
 @pytest.mark.parametrize("language", ["en", "zh-CN"])

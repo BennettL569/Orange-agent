@@ -9,6 +9,7 @@ import {
   type WorkspaceId,
 } from '@orange/sdk';
 import { usePatchAppConfig, usePatchConfig, usePermissions } from '../../api/hooks';
+import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { Badge, ErrorState, Field, Loading, Section, TONE_CLASSES, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
@@ -34,6 +35,7 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
   const report = usePermissions(ws);
   const patchProject = usePatchConfig(ws);
   const patchApp = usePatchAppConfig();
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [scope, setScope] = useState<Scope>('project');
@@ -51,8 +53,11 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
   const data = report.data;
   const at = settingsAt(data, scope);
   const effective = data.effective;
+  // project permissions are written to orange.toml (refused read-only); app ones to ~/.orange/config.toml
+  const writeBlocked = readOnly && scope === 'project';
 
   const save = (permissions: Partial<{ project_may_relax: boolean; mode: PermissionMode | null; rules: PermissionRule[]; approvals_reviewer: ApprovalsReviewer | null }>) => {
+    if (writeBlocked) return;
     const callbacks = {
       onSuccess: () => {
         toast.push({ kind: 'success', message: t('web.settings.saved') });
@@ -111,7 +116,8 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
             id={modeId}
             className="input"
             value={at.mode ?? ''}
-            disabled={busy}
+            disabled={busy || writeBlocked}
+            title={writeBlocked ? hint : undefined}
             onChange={(e) => save({ mode: (e.target.value || null) as PermissionMode | null })}
           >
             {inherit && <option value="">{t('web.settings.permissions.inherit', { value: t(`web.settings.permissions.mode.${data.app.mode}`) })}</option>}
@@ -127,7 +133,8 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
             id={reviewerId}
             className="input"
             value={at.approvals_reviewer ?? ''}
-            disabled={busy}
+            disabled={busy || writeBlocked}
+            title={writeBlocked ? hint : undefined}
             onChange={(e) => save({ approvals_reviewer: (e.target.value || null) as ApprovalsReviewer | null })}
           >
             {inherit && (
@@ -151,6 +158,8 @@ export function PermissionsSettings({ ws }: { ws: WorkspaceId }) {
         tools={data.tools.map((x) => x.name)}
         groups={[...new Set(data.tools.map((x) => x.group))]}
         busy={busy}
+        blocked={writeBlocked}
+        hint={hint}
         onSave={(rules) => save({ rules })}
       />
 
@@ -190,6 +199,8 @@ function RulesEditor({
   tools,
   groups,
   busy,
+  blocked,
+  hint,
   onSave,
 }: {
   rules: PermissionRule[];
@@ -197,6 +208,8 @@ function RulesEditor({
   tools: string[];
   groups: string[];
   busy: boolean;
+  blocked?: boolean;
+  hint?: string;
   onSave: (rules: PermissionRule[]) => void;
 }) {
   const { t } = useT();
@@ -209,6 +222,7 @@ function RulesEditor({
 
   const add = (e: FormEvent) => {
     e.preventDefault();
+    if (blocked) return;
     onSave([...rules, { ...form, resource: form.resource.trim() || '*' }]);
   };
 
@@ -232,7 +246,8 @@ function RulesEditor({
               <button
                 type="button"
                 className="btn btn-sm ml-auto"
-                disabled={busy}
+                disabled={busy || blocked}
+                title={blocked ? hint : undefined}
                 aria-label={t('web.settings.permissions.remove_rule', { n: i + 1 })}
                 onClick={() => onSave(rules.filter((_, j) => j !== i))}
               >
@@ -270,7 +285,7 @@ function RulesEditor({
             ))}
           </select>
         </Field>
-        <button type="submit" className="btn btn-primary mb-3 sm:mt-[1.375rem]" disabled={busy}>
+        <button type="submit" className="btn btn-primary mb-3 sm:mt-[1.375rem]" disabled={busy || blocked} title={blocked ? hint : undefined}>
           {t('web.settings.permissions.add_rule')}
         </button>
       </form>

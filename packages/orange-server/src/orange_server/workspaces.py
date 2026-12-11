@@ -667,11 +667,13 @@ class WorkspaceManager:
                 "last_opened_at": entry.last_opened.isoformat() if entry.last_opened else None,
                 "ui_locale": None,
                 "read_only": False,
+                "read_only_reason": None,
             }
             if ow is not None:
                 item["name"] = ow.workspace.name
                 item["ui_locale"] = ow.workspace.config.locale.ui_locale
                 item["read_only"] = ow.workspace.read_only
+                item["read_only_reason"] = ow.workspace.read_only_reason
             items.append(item)
         return items
 

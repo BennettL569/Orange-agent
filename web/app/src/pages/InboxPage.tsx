@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { stripOptionNumber, type AnswerRequest, type Question, type WorkspaceId } from '@orange/sdk';
 import { useAnswerQuestion, useQuestions } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useToast } from '../components/Toasts';
 import { Badge, EmptyState, ErrorState, Loading, PageHeader, Section, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -150,6 +151,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
   const toast = useToast();
   const errorText = useErrorText();
   const answer = useAnswerQuestion(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [choice, setChoice] = useState<number | null>(null);
   const [picked, setPicked] = useState<number[]>([]);
   const [text, setText] = useState('');
@@ -160,6 +162,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const body = multi ? scopeAnswerBody(q.options, picked, text) : answerBody(q.options, choice, text);
     if (!body) return;
     answer.mutate(
@@ -256,7 +259,7 @@ export function QuestionCard({ ws, question: q }: { ws: WorkspaceId; question: Q
           </p>
         )}
         <div>
-          <button type="submit" className="btn btn-primary" disabled={answer.isPending || (choice === null && picked.length === 0 && !text.trim())}>
+          <button type="submit" className="btn btn-primary" disabled={answer.isPending || readOnly || (choice === null && picked.length === 0 && !text.trim())} title={readOnly ? hint : undefined}>
             {t('web.inbox.submit')}
           </button>
         </div>

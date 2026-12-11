@@ -13,6 +13,7 @@ import {
   type WorkspaceId,
 } from '@orange/sdk';
 import { useJobs, useMarkPaper, usePaper, usePaperGates, useStartPaperWriting } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { JobStateBadge, PaperStatusBadge } from '../components/domain';
 import { ModelOverridesField, parseModelOverrides } from '../components/ModelOverridesField';
 import { AiUsePanel, BuildPanel, ChecksPanel, OutlinePanel, ReferencesPanel, SectionsPanel } from '../components/PaperPanels';
@@ -126,6 +127,7 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
   const venueName = useVenueName(ws);
   const mark = useMarkPaper(ws, p.id);
   const write = useStartPaperWriting(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [confirm, setConfirm] = useState<PaperUserAction | null>(null);
@@ -138,7 +140,8 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
   // cancelling or archiving the paper does not stop its job (it would go on spending until it fails)
   const blockedByJob = (a: PaperUserAction) => jobActive && ASK_REASON.has(a);
 
-  const doMark = (action: PaperUserAction, why?: string) =>
+  const doMark = (action: PaperUserAction, why?: string) => {
+    if (readOnly) return;
     mark.mutate(
       { action, reason: why || undefined, revision: p.revision },
       {
@@ -150,7 +153,9 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
-  const startWriting = (sections: string[] | null, models?: TaskModels) =>
+  };
+  const startWriting = (sections: string[] | null, models?: TaskModels) => {
+    if (readOnly) return;
     write.mutate(
       { pid: p.id, body: { ...(sections ? { sections } : {}), ...(models ? { models } : {}) } },
       {
@@ -161,6 +166,7 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <header className="grid grid-cols-1 gap-3">
@@ -200,7 +206,7 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn btn-primary" disabled={!canWrite || write.isPending} onClick={() => setWriting(true)} aria-busy={write.isPending}>
+        <button type="button" className="btn btn-primary" disabled={!canWrite || write.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => setWriting(true)} aria-busy={write.isPending}>
           {p.sections_written.length > 0 ? t('web.paper.write_again') : t('web.paper.write')}
         </button>
         {actions.map((a) => (
@@ -208,7 +214,8 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
             key={a}
             type="button"
             className={`btn ${a === 'cancel' || a === 'archive' ? 'btn-ghost' : ''}`}
-            disabled={mark.isPending || blockedByJob(a)}
+            disabled={mark.isPending || blockedByJob(a) || readOnly}
+            title={readOnly ? hint : undefined}
             aria-describedby={blockedByJob(a) ? `${reasonId}-job` : undefined}
             onClick={() => (ASK_REASON.has(a) ? setConfirm(a) : doMark(a))}
           >
@@ -238,7 +245,7 @@ function PaperHeader({ ws, paper: p, job, jobActive }: { ws: WorkspaceId; paper:
             <button type="button" className="btn" onClick={() => setConfirm(null)}>
               {t('common.cancel')}
             </button>
-            <button type="button" className="btn btn-danger" disabled={mark.isPending} onClick={() => confirm && doMark(confirm, reason.trim())}>
+            <button type="button" className="btn btn-danger" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => confirm && doMark(confirm, reason.trim())}>
               {confirm ? label([`web.paper.action.${confirm}`, `papers.action.${confirm}`]) : ''}
             </button>
           </>
@@ -419,6 +426,7 @@ function Checklist({
   const tr = useT();
   const { t } = tr;
   const mark = useMarkPaper(ws, p.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   // a submittable paper: the gates it fails now (detail); otherwise the live check
@@ -478,7 +486,8 @@ function Checklist({
         <button
           type="button"
           className="btn btn-primary btn-sm mt-4"
-          disabled={!can || mark.isPending}
+          disabled={!can || mark.isPending || readOnly}
+          title={readOnly ? hint : undefined}
           onClick={() =>
             mark.mutate(
               { action: 'mark_submittable', revision: p.revision },

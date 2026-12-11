@@ -51,6 +51,7 @@ import {
   useUpdates,
   useVenues,
 } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, useErrorText, type Tone } from '../components/ui';
 import { SUPPORTED_LOCALES, type Locale } from '../i18n/catalogs';
@@ -175,6 +176,7 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
   const { locale, setLocale } = useLocale();
   const config = useConfig(ws);
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const agentId = useId();
@@ -189,7 +191,8 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
   const persisted = config.data?.locale.ui_locale;
   const savedUi = SUPPORTED_LOCALES.includes(persisted as Locale) ? (persisted as Locale) : undefined;
 
-  const saveLocale = (field: 'ui_locale' | 'agent_language' | 'paper_language', value: string) =>
+  const saveLocale = (field: 'ui_locale' | 'agent_language' | 'paper_language', value: string) => {
+    if (readOnly) return;
     patch.mutate(
       { locale: { [field]: value } as Partial<ProjectConfig['locale']> },
       {
@@ -197,6 +200,7 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <Section id="settings-language" title={t('web.settings.language.title')}>
@@ -207,6 +211,8 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
             id={uiId}
             className="input"
             value={savedUi ?? locale}
+            disabled={readOnly}
+            title={readOnly ? hint : undefined}
             onChange={(e) => {
               const next = e.target.value as Locale;
               setLocale(next);
@@ -238,7 +244,8 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
               className="input"
               value={config.data?.locale.agent_language ?? 'en'}
               onChange={(e) => saveLocale('agent_language', e.target.value)}
-              disabled={config.isError}
+              disabled={config.isError || readOnly}
+              title={readOnly ? hint : undefined}
             >
               {SUPPORTED_LOCALES.map((l) => (
                 <option key={l} value={l}>
@@ -257,7 +264,8 @@ function LanguageSettings({ ws }: { ws: WorkspaceId }) {
               className="input"
               value={config.data?.locale.paper_language ?? 'en'}
               onChange={(e) => saveLocale('paper_language', e.target.value)}
-              disabled={config.isError}
+              disabled={config.isError || readOnly}
+              title={readOnly ? hint : undefined}
             >
               {SUPPORTED_LOCALES.map((l) => (
                 <option key={l} value={l}>
@@ -307,6 +315,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
   const config = useConfig(ws);
   const venues = useVenues(ws);
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const pickId = useId();
@@ -342,7 +351,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
     .map((kind) => [kind, available.filter((p) => p.kind === kind).sort((a, b) => a.name.localeCompare(b.name))] as const)
     .filter(([, list]) => list.length > 0);
 
-  const save = (next: VenueTarget[], message: string) =>
+  const save = (next: VenueTarget[], message: string) => {
+    if (readOnly) return;
     patch.mutate(
       { venues: { targets: next } },
       {
@@ -350,6 +360,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   const move = (index: number, delta: -1 | 1) => {
     const next = [...targets];
     const [item] = next.splice(index, 1);
@@ -358,14 +369,15 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
   };
   const add = (e: FormEvent) => {
     e.preventDefault();
-    if (!pick) return;
+    if (readOnly || !pick) return;
     save([...targets, { id: pick, priority }], t('web.settings.venues.added', { name: nameOf(pick) }));
     setPick('');
   };
   // evaluation basis (`[venues] systems`, canonical ids from GET …/venues)
   const basis = venues.data.systems ?? config.data.venues?.systems ?? [];
   const systems = venues.data.available_systems ?? [];
-  const toggleSystem = (id: string, on: boolean) =>
+  const toggleSystem = (id: string, on: boolean) => {
+    if (readOnly) return;
     patch.mutate(
       { venues: { systems: on ? [...basis.filter((x) => x !== id), id] : basis.filter((x) => x !== id) } },
       {
@@ -373,6 +385,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <Section id="settings-venues" title={title}>
@@ -432,7 +445,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                         className="input"
                         aria-label={t('web.settings.venues.priority_aria', { name })}
                         value={target.priority}
-                        disabled={patch.isPending}
+                        disabled={patch.isPending || readOnly}
+                        title={readOnly ? hint : undefined}
                         onChange={(e) =>
                           save(
                             targets.map((x) => (x.id === target.id ? { ...x, priority: e.target.value as TargetPriority } : x)),
@@ -452,7 +466,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                         type="button"
                         className="btn btn-ghost btn-sm"
                         aria-label={t('web.settings.venues.up_aria', { name })}
-                        disabled={patch.isPending || i === 0}
+                        disabled={patch.isPending || i === 0 || readOnly}
+                        title={readOnly ? hint : undefined}
                         onClick={() => move(i, -1)}
                       >
                         <span aria-hidden="true">↑</span>
@@ -461,7 +476,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                         type="button"
                         className="btn btn-ghost btn-sm"
                         aria-label={t('web.settings.venues.down_aria', { name })}
-                        disabled={patch.isPending || i === targets.length - 1}
+                        disabled={patch.isPending || i === targets.length - 1 || readOnly}
+                        title={readOnly ? hint : undefined}
                         onClick={() => move(i, 1)}
                       >
                         <span aria-hidden="true">↓</span>
@@ -470,7 +486,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                         type="button"
                         className="btn btn-sm ml-1"
                         aria-label={t('web.settings.venues.remove_aria', { name })}
-                        disabled={patch.isPending}
+                        disabled={patch.isPending || readOnly}
+                        title={readOnly ? hint : undefined}
                         onClick={() =>
                           save(
                             targets.filter((x) => x.id !== target.id),
@@ -515,7 +532,7 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
           </select>
         </Field>
         <div className="mb-3">
-          <button type="submit" className="btn btn-primary" disabled={!pick || patch.isPending}>
+          <button type="submit" className="btn btn-primary" disabled={!pick || patch.isPending || readOnly} title={readOnly ? hint : undefined}>
             {t('web.settings.venues.add')}
           </button>
         </div>
@@ -531,7 +548,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
                 type="checkbox"
                 checked={basis.includes(s.id)}
                 // a system whose list was removed can only be taken out of the basis
-                disabled={patch.isPending || (!!s.missing && !basis.includes(s.id))}
+                disabled={patch.isPending || readOnly || (!!s.missing && !basis.includes(s.id))}
+                title={readOnly ? hint : undefined}
                 onChange={(e) => toggleSystem(s.id, e.target.checked)}
               />
               <span>{s.label}</span>
@@ -558,7 +576,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
           id={thresholdId}
           className="input max-w-md"
           value={config.data.venues?.save_threshold ?? 'borderline'}
-          disabled={patch.isPending}
+          disabled={patch.isPending || readOnly}
+          title={readOnly ? hint : undefined}
           onChange={(e) =>
             patch.mutate(
               { venues: { save_threshold: e.target.value as 'borderline' | 'meets' } },
@@ -581,7 +600,8 @@ function VenueTargetSettings({ ws }: { ws: WorkspaceId }) {
           type="checkbox"
           className="mt-0.5"
           checked={config.data.venues?.assess_on_select ?? true}
-          disabled={patch.isPending}
+          disabled={patch.isPending || readOnly}
+          title={readOnly ? hint : undefined}
           onChange={(e) =>
             patch.mutate(
               { venues: { assess_on_select: e.target.checked } },
@@ -817,6 +837,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
   const { t } = useT();
   const venues = useVenues(ws);
   const importList = useImportRankList(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const fileId = useId();
   const systemId = useId();
@@ -844,7 +865,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setProblem(null);
-    if (!file) return;
+    if (readOnly || !file) return;
     if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
       setProblem(t('web.settings.ranking.import.too_big', { size: MAX_UPLOAD_MB }));
       return;
@@ -910,7 +931,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
         </Field>
       </div>
       <div className="mb-2">
-        <button type="submit" className="btn btn-primary" disabled={!file || importList.isPending}>
+        <button type="submit" className="btn btn-primary" disabled={!file || importList.isPending || readOnly} title={readOnly ? hint : undefined}>
           {t('web.settings.ranking.import.submit')}
         </button>
       </div>
@@ -932,6 +953,7 @@ function RankImportForm({ ws }: { ws: WorkspaceId }) {
 function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<'ccf' | 'doaj', string[]>> }) {
   const { t } = useT();
   const download = useDownloadRankList(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const sources = [
     { id: 'ccf', button: 'web.settings.ranking.download.ccf', hosts: 'web.settings.ranking.download.ccf_hosts' },
@@ -946,7 +968,7 @@ function RankDownloads({ ws, hosts }: { ws: WorkspaceId; hosts?: Partial<Record<
           const named = hosts?.[s.id] ?? [];
           return (
             <div key={s.id}>
-              <button type="button" className="btn" disabled={download.isPending || named.length === 0} onClick={() => download.mutate(s.id)}>
+              <button type="button" className="btn" disabled={download.isPending || named.length === 0 || readOnly} title={readOnly ? hint : undefined} onClick={() => download.mutate(s.id)}>
                 {running === s.id ? t('web.settings.ranking.download.running') : t(s.button)}
               </button>
               {named.length > 0 && <p className="muted mt-1 text-xs">{t(s.hosts, { hosts: named.join(', ') })}</p>}
@@ -975,6 +997,7 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
   const config = useConfig(ws);
   const budget = useBudget(ws);
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [form, setForm] = useState<BudgetForm | null>(null);
@@ -1003,6 +1026,7 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     patch.mutate(
       {
         budget: {
@@ -1058,7 +1082,7 @@ function BudgetSettings({ ws }: { ws: WorkspaceId }) {
           {num('verify_cost_target', t('web.settings.budget.verify_cost_target_hint'))}
           {num('contract_approval_over')}
         </div>
-        <button type="submit" className="btn btn-primary" disabled={patch.isPending}>
+        <button type="submit" className="btn btn-primary" disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined}>
           {t('common.save')}
         </button>
       </form>
@@ -1784,6 +1808,7 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
   const config = useConfig(ws);
   const apis = useApis();
   const patch = usePatchConfig(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const modeId = useId();
@@ -1795,7 +1820,8 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
         <ErrorState error={config.error} onRetry={() => void config.refetch()} />
       </Section>
     );
-  const save = (body: Partial<NonNullable<ProjectConfig['literature']>>) =>
+  const save = (body: Partial<NonNullable<ProjectConfig['literature']>>) => {
+    if (readOnly) return;
     patch.mutate(
       { literature: body },
       {
@@ -1803,6 +1829,7 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
   const sources = lit.sources ?? [];
   const toggle = (source: string, on: boolean) => save({ sources: on ? [...sources.filter((s) => s !== source), source] : sources.filter((s) => s !== source) });
   const info = (kind: string) => apis.data?.find((a) => a.kind === kind);
@@ -1817,7 +1844,7 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
           {SEARCH_SOURCES.map((source) => (
             <li key={source}>
               <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" className="mt-1" checked={sources.includes(source)} disabled={patch.isPending} onChange={(e) => toggle(source, e.target.checked)} />
+                <input type="checkbox" className="mt-1" checked={sources.includes(source)} disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined} onChange={(e) => toggle(source, e.target.checked)} />
                 <span>
                   {info(source)?.label ?? label(`literature.source.${source}`)}
                   {source === 'semantic_scholar' && <span className="muted block text-xs">{t('web.settings.literature.non_commercial')}</span>}
@@ -1831,7 +1858,7 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
       </fieldset>
       <div className="grid gap-x-4 sm:grid-cols-2">
         <Field label={t('web.settings.literature.external_search')} htmlFor={modeId} hint={label(`literature.privacy.mode.${lit.external_search}`)}>
-          <select id={modeId} className="input" value={lit.external_search} disabled={patch.isPending} onChange={(e) => save({ external_search: e.target.value as (typeof EXTERNAL_SEARCH)[number] })}>
+          <select id={modeId} className="input" value={lit.external_search} disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined} onChange={(e) => save({ external_search: e.target.value as (typeof EXTERNAL_SEARCH)[number] })}>
             {EXTERNAL_SEARCH.map((mode) => (
               <option key={mode} value={mode}>
                 {t(`web.settings.literature.mode.${mode}`)}
@@ -1841,14 +1868,14 @@ function LiteratureSettings({ ws }: { ws: WorkspaceId }) {
         </Field>
         <div className="grid min-w-0 grid-cols-1 gap-2 text-sm">
           <label className="flex min-w-0 items-start gap-2">
-            <input type="checkbox" className="mt-1 shrink-0" checked={lit.doi_cross_check} disabled={patch.isPending} onChange={(e) => save({ doi_cross_check: e.target.checked })} />
+            <input type="checkbox" className="mt-1 shrink-0" checked={lit.doi_cross_check} disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined} onChange={(e) => save({ doi_cross_check: e.target.checked })} />
             <span className="min-w-0 break-words">
               {t('web.settings.literature.doi_cross_check')}
               <span className="muted block text-xs">{t('web.settings.literature.doi_cross_check_hint')}</span>
             </span>
           </label>
           <label className="flex min-w-0 items-start gap-2">
-            <input type="checkbox" className="mt-1 shrink-0" checked={lit.dblp_keyword_search} disabled={patch.isPending} onChange={(e) => save({ dblp_keyword_search: e.target.checked })} />
+            <input type="checkbox" className="mt-1 shrink-0" checked={lit.dblp_keyword_search} disabled={patch.isPending || readOnly} title={readOnly ? hint : undefined} onChange={(e) => save({ dblp_keyword_search: e.target.checked })} />
             <span className="min-w-0 break-words">
               {t('web.settings.literature.dblp_keyword_search')}
               <span className="muted block text-xs">{t('web.settings.literature.dblp_keyword_search_hint')}</span>

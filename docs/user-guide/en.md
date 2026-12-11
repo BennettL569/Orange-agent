@@ -2431,6 +2431,8 @@ newer, and `orange migrate` refuses such a workspace — upgrade Orange instead.
 In a read-only workspace Orange does not regenerate paper values, build papers or export writing packs
 into the workspace; the citation check still runs but does not rewrite `library.bib`. Chat conversations
 can still be renamed and deleted (they live in a local cache, not in the project).
+The web says why the workspace is read-only (a newer `orange.toml` or a newer event log) in a banner at
+the top of every workspace page, and disables the controls that would change the workspace.
 
 ### 16.5 Updating Orange
 

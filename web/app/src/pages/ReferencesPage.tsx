@@ -12,6 +12,7 @@ import {
   useReferencesFromPoints,
   useRemoveReference,
 } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { FromPointsResult, RetractionSummary } from '../components/ReferenceParts';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Field, Loading, PageHeader, Section, TONE_CLASSES, detailValues, useErrorText } from '../components/ui';
@@ -93,6 +94,7 @@ export function ReferencesPage() {
 function AddReferenceForm({ ws }: { ws: string }) {
   const { t } = useT();
   const add = useAddReference(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const issueText = useIssueText();
@@ -109,6 +111,7 @@ function AddReferenceForm({ ws }: { ws: string }) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const names = authors
       .split(/[\n,;]/)
       .map((a) => a.trim())
@@ -163,7 +166,7 @@ function AddReferenceForm({ ws }: { ws: string }) {
           <input type="checkbox" className="mt-1" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
           <span>{t('web.references.add.keep')}</span>
         </label>
-        <button type="submit" className="btn btn-primary" disabled={!text.trim() || add.isPending} aria-busy={add.isPending}>
+        <button type="submit" className="btn btn-primary" disabled={!text.trim() || add.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={add.isPending}>
           {add.isPending ? t('web.references.add.checking') : t('web.references.add.submit')}
         </button>
       </form>
@@ -203,6 +206,7 @@ function FromPointsForm({ ws }: { ws: string }) {
   const { t } = useT();
   const points = usePoints(ws);
   const run = useReferencesFromPoints(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const [chosen, setChosen] = useState<string[]>([]);
   const toggle = (pid: string) => setChosen((c) => (c.includes(pid) ? c.filter((x) => x !== pid) : [...c, pid]));
@@ -232,7 +236,8 @@ function FromPointsForm({ ws }: { ws: string }) {
       <button
         type="button"
         className="btn"
-        disabled={chosen.length === 0 || run.isPending}
+        disabled={chosen.length === 0 || run.isPending || readOnly}
+        title={readOnly ? hint : undefined}
         aria-busy={run.isPending}
         onClick={() => run.mutate(chosen.slice(0, 20))}
       >
@@ -253,6 +258,7 @@ function FromPointsForm({ ws }: { ws: string }) {
 function RetractionCheck({ ws }: { ws: string }) {
   const { t } = useT();
   const check = useCheckRetractions(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const [force, setForce] = useState(false);
   return (
@@ -262,7 +268,7 @@ function RetractionCheck({ ws }: { ws: string }) {
           <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
           {t('web.references.retractions.force')}
         </label>
-        <button type="button" className="btn" disabled={check.isPending} aria-busy={check.isPending} onClick={() => check.mutate(force ? { force: true } : {})}>
+        <button type="button" className="btn" disabled={check.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={check.isPending} onClick={() => check.mutate(force ? { force: true } : {})}>
           {check.isPending ? t('web.references.retractions.running') : t('web.references.retractions.run')}
         </button>
       </div>
@@ -306,6 +312,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   const errorText = useErrorText();
   const issueText = useIssueText();
   const fetch = useFetchFulltext(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [dialog, setDialog] = useState<'confirm' | 'remove' | 'read' | null>(null);
   const href = entry.doi
     ? safeHttpUrl(`https://doi.org/${entry.doi}`)
@@ -321,7 +328,8 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
   const canFetch = entry.retracted !== true;
   const checked = entry.retraction_checked_at;
 
-  const runFetch = (refresh: boolean) =>
+  const runFetch = (refresh: boolean) => {
+    if (readOnly) return;
     fetch.mutate(
       { citekey: entry.citekey, body: refresh ? { refresh: true } : {} },
       {
@@ -336,6 +344,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <li className="rounded-md border border-stone-200 px-3 py-2 text-sm dark:border-stone-700" data-testid={`reference-${entry.citekey}`}>
@@ -377,7 +386,7 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
       )}
       <div className="mt-2 flex flex-wrap gap-2">
         {canConfirm && (
-          <button type="button" className="btn btn-sm" onClick={() => setDialog('confirm')}>
+          <button type="button" className="btn btn-sm" onClick={() => setDialog('confirm')} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.references.confirm.button')}
           </button>
         )}
@@ -385,7 +394,8 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
           <button
             type="button"
             className="btn btn-sm"
-            disabled={fetch.isPending}
+            disabled={fetch.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             aria-busy={fetch.isPending}
             onClick={() => runFetch(entry.fulltext_available)}
             aria-label={t(entry.fulltext_available ? 'web.references.fulltext.refetch_aria' : 'web.references.fulltext.fetch_aria', { citekey: entry.citekey })}
@@ -411,6 +421,8 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
           type="button"
           className="btn btn-sm btn-ghost ml-auto"
           onClick={() => setDialog('remove')}
+          disabled={readOnly}
+          title={readOnly ? hint : undefined}
           aria-label={t('web.references.remove.aria', { citekey: entry.citekey })}
         >
           {t('web.references.remove.button')}
@@ -426,12 +438,14 @@ function ReferenceRow({ ws, entry }: { ws: string; entry: ReferenceEntry }) {
 function ConfirmDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntry; onClose: () => void }) {
   const { t } = useT();
   const confirm = useConfirmReference(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const toast = useToast();
   const id = useId();
   const [note, setNote] = useState('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     confirm.mutate(
       { citekey: entry.citekey, note: note.trim(), revision: entry.revision },
       {
@@ -452,7 +466,7 @@ function ConfirmDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEnt
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form={`${id}-form`} className="btn btn-primary" disabled={!note.trim() || confirm.isPending} aria-busy={confirm.isPending}>
+          <button type="submit" form={`${id}-form`} className="btn btn-primary" disabled={!note.trim() || confirm.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={confirm.isPending}>
             {t('web.references.confirm.submit')}
           </button>
         </>
@@ -476,6 +490,7 @@ function ConfirmDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEnt
 function RemoveDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntry; onClose: () => void }) {
   const { t } = useT();
   const remove = useRemoveReference(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const toast = useToast();
   return (
@@ -491,7 +506,8 @@ function RemoveDialog({ ws, entry, onClose }: { ws: string; entry: ReferenceEntr
           <button
             type="button"
             className="btn btn-danger"
-            disabled={remove.isPending}
+            disabled={remove.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             aria-busy={remove.isPending}
             onClick={() =>
               remove.mutate(

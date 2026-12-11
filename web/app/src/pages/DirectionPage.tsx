@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { ACTIVE_JOB_STATES, CHECKLIST_ITEMS, type ChecklistEntry, type Direction, type WorkspaceId } from '@orange/sdk';
 import { useDirection, useJobs, usePutDirection, useScanDirection, useSelectSubdirections } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useToast } from '../components/Toasts';
 import { Badge, ErrorState, isStaleConflict, Loading, PageHeader, Section, TONE_CLASSES, useErrorText } from '../components/ui';
 import { useT } from '../i18n/useT';
@@ -15,6 +16,7 @@ export function DirectionPage() {
   const jobs = useJobs(ws);
   const save = usePutDirection(ws);
   const scan = useScanDirection(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [text, setText] = useState('');
@@ -48,7 +50,8 @@ export function DirectionPage() {
   const changedElsewhere = dirty && d.revision !== baseRevision;
   const base = `/w/${encodeURIComponent(ws)}`;
 
-  const onSave = () =>
+  const onSave = () => {
+    if (readOnly) return;
     save.mutate(
       { text, revision: baseRevision ?? d.revision },
       {
@@ -58,8 +61,10 @@ export function DirectionPage() {
         },
       },
     );
+  };
 
-  const onScan = () =>
+  const onScan = () => {
+    if (readOnly) return;
     scan.mutate(undefined, {
       onSuccess: (job) =>
         toast.push({
@@ -68,6 +73,7 @@ export function DirectionPage() {
         }),
       onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
     });
+  };
 
   return (
     <>
@@ -89,7 +95,7 @@ export function DirectionPage() {
             rows={10}
           />
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-primary" onClick={onSave} disabled={!dirty || save.isPending || !text.trim()}>
+            <button type="button" className="btn btn-primary" onClick={onSave} disabled={!dirty || save.isPending || !text.trim() || readOnly} title={readOnly ? hint : undefined}>
               {t('common.save')}
             </button>
             {dirty && (
@@ -177,7 +183,7 @@ export function DirectionPage() {
             {analyzed ? t(rough ? 'web.direction.rough_hint' : 'web.direction.detailed_hint', { missing }) : t('web.direction.unknown_hint')}
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-primary" onClick={onScan} disabled={scan.isPending || dirty || Boolean(scanning)}>
+            <button type="button" className="btn btn-primary" onClick={onScan} disabled={scan.isPending || dirty || Boolean(scanning) || readOnly} title={readOnly ? hint : undefined}>
               {t('web.direction.scan')}
             </button>
             {(scan.data ?? scanning) && (
@@ -200,6 +206,7 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
   /** `low|medium|high` → `explore.level.*`; free text as it is. */
   const level = (value: string) => (has(`explore.level.${value}`) ? t(`explore.level.${value}`) : value);
   const save = useSelectSubdirections(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const subs = d.subdirections ?? [];
@@ -209,7 +216,8 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
   if (subs.length === 0) return null;
 
   const toggle = (id: string) => setPicked(current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
-  const submit = () =>
+  const submit = () => {
+    if (readOnly) return;
     save.mutate(
       { selected: current, revision: d.revision },
       {
@@ -220,6 +228,7 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <Section title={t('web.direction.sub.title')} className="lg:col-span-5" id="subdirections">
@@ -258,7 +267,7 @@ function SubDirections({ ws, direction: d }: { ws: WorkspaceId; direction: Direc
         </ul>
       </fieldset>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <button type="button" className="btn btn-primary" disabled={save.isPending || picked === null || current.length === 0} onClick={submit}>
+        <button type="button" className="btn btn-primary" disabled={save.isPending || picked === null || current.length === 0 || readOnly} title={readOnly ? hint : undefined} onClick={submit}>
           {t('web.direction.sub.save')}
         </button>
         <Link to={`${base}/explore`} className="text-sm">

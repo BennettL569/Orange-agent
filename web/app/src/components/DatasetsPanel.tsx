@@ -10,6 +10,7 @@ import {
   useRemoveDataset,
   useUpdateDataset,
 } from '../api/resultsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT, type Translator } from '../i18n/useT';
 import { formatBytes, shortSha } from '../lib/bytes';
 import { safeHttpUrl } from '../lib/safeUrl';
@@ -46,6 +47,7 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
   const datasets = useDatasets(ws);
   const rehash = useRehashDataset(ws);
   const remove = useRemoveDataset(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   const [dialog, setDialog] = useState<DialogState>(null);
   const [removing, setRemoving] = useState<Dataset | null>(null);
@@ -59,6 +61,7 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
   const dialogMode: DialogMode | null = dialog?.mode === 'edit' ? (editing ? { mode: 'edit', dataset: editing } : null) : dialog;
 
   const doRehash = (d: Dataset) => {
+    if (readOnly) return;
     setActionError(null);
     rehash.mutate(d.id, {
       onSuccess: (res) =>
@@ -67,6 +70,7 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
     });
   };
   const doRemove = (d: Dataset) => {
+    if (readOnly) return;
     setActionError(null);
     remove.mutate(d.id, {
       onSuccess: () => {
@@ -86,10 +90,10 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
       id="datasets"
       actions={
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ mode: 'import' })}>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setDialog({ mode: 'import' })} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.results.data.import')}
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => setDialog({ mode: 'register' })}>
+          <button type="button" className="btn btn-sm" onClick={() => setDialog({ mode: 'register' })} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.results.data.register')}
           </button>
         </div>
@@ -113,7 +117,7 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
               {t('web.results.data.runs_differ', { count: differs.length, runs: differs.join(', ') })}
             </p>
           )}
-          {items.length === 0 ? <EmptyState>{t('web.results.data.empty')}</EmptyState> : <DatasetTable items={items} onEdit={(d) => setDialog({ mode: 'edit', id: d.id })} onRehash={doRehash} onRemove={setRemoving} busy={rehash.isPending ? rehash.variables : null} />}
+          {items.length === 0 ? <EmptyState>{t('web.results.data.empty')}</EmptyState> : <DatasetTable items={items} onEdit={(d) => setDialog({ mode: 'edit', id: d.id })} onRehash={doRehash} onRemove={setRemoving} busy={rehash.isPending ? rehash.variables : null} readOnly={readOnly} hint={hint} />}
         </>
       )}
       {(notice || actionError != null) && (
@@ -160,7 +164,7 @@ export function DatasetsPanel({ ws }: { ws: WorkspaceId }) {
             <button type="button" className="btn" onClick={() => setRemoving(null)}>
               {t('common.cancel')}
             </button>
-            <button type="button" className="btn btn-danger" disabled={remove.isPending} onClick={() => removing && doRemove(removing)}>
+            <button type="button" className="btn btn-danger" disabled={remove.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => removing && doRemove(removing)}>
               {t('web.results.data.remove_confirm')}
             </button>
           </>
@@ -188,6 +192,7 @@ function ManifestLine({
   const { t } = tr;
   const refresh = useRefreshDataManifest(ws);
   const check = useCheckDataFiles(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const errorText = useErrorText();
   if (!manifest) return null;
   const canRefresh = manifest.stale || (!manifest.exists && (hasDatasets || manifest.files_on_disk > 0));
@@ -235,7 +240,7 @@ function ManifestLine({
       )}
       {canRefresh && (
         <div>
-          <button type="button" className="btn btn-sm" disabled={refresh.isPending} aria-busy={refresh.isPending} onClick={() => refresh.mutate()}>
+          <button type="button" className="btn btn-sm" disabled={refresh.isPending || readOnly} title={readOnly ? hint : undefined} aria-busy={refresh.isPending} onClick={() => refresh.mutate()}>
             {refresh.isPending ? t('web.results.data.manifest_refreshing') : t('web.results.data.manifest_refresh')}
           </button>
         </div>
@@ -255,12 +260,16 @@ function DatasetTable({
   onRehash,
   onRemove,
   busy,
+  readOnly,
+  hint,
 }: {
   items: Dataset[];
   onEdit: (d: Dataset) => void;
   onRehash: (d: Dataset) => void;
   onRemove: (d: Dataset) => void;
   busy: string | null | undefined;
+  readOnly?: boolean;
+  hint?: string;
 }) {
   const tr = useT();
   const { t, label } = tr;
@@ -322,20 +331,21 @@ function DatasetTable({
                 </td>
                 <td>
                   <div className="flex min-w-[7rem] flex-wrap gap-1">
-                    <button type="button" className="btn btn-sm" onClick={() => onEdit(d)} aria-label={t('web.results.data.edit_named', { id: d.id })}>
+                    <button type="button" className="btn btn-sm" onClick={() => onEdit(d)} disabled={readOnly} title={readOnly ? hint : undefined} aria-label={t('web.results.data.edit_named', { id: d.id })}>
                       {t('web.results.data.edit')}
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       onClick={() => onRehash(d)}
-                      disabled={busy === d.id}
+                      disabled={busy === d.id || readOnly}
+                      title={readOnly ? hint : undefined}
                       aria-busy={busy === d.id}
                       aria-label={t('web.results.data.rehash_named', { id: d.id })}
                     >
                       {t('web.results.data.rehash')}
                     </button>
-                    <button type="button" className="btn btn-sm btn-danger" onClick={() => onRemove(d)} aria-label={t('web.results.data.remove_named', { id: d.id })}>
+                    <button type="button" className="btn btn-sm btn-danger" onClick={() => onRemove(d)} disabled={readOnly} title={readOnly ? hint : undefined} aria-label={t('web.results.data.remove_named', { id: d.id })}>
                       {t('web.results.data.remove')}
                     </button>
                   </div>
@@ -371,6 +381,7 @@ function DatasetDialog({
   const doImport = useImportDataset(ws);
   const doRegister = useRegisterDataset(ws);
   const doUpdate = useUpdateDataset(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const current = state.mode === 'edit' ? state.dataset : null;
   const initial = Object.fromEntries(META_FIELDS.map((f) => [f, current ? current[f] : ''])) as Record<MetaField, string>;
   const [meta, setMeta] = useState<Record<MetaField, string>>(initial);
@@ -395,6 +406,7 @@ function DatasetDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     setError(null);
     const m = cleanMeta();
     const fail = (err: unknown) => {
@@ -434,7 +446,7 @@ function DatasetDialog({
       : state.mode === 'import'
         ? t('web.results.data.import_title')
         : t('web.results.data.register_title');
-  const canSubmit = meta.name.trim() !== '' && (state.mode === 'edit' || path.trim() !== '');
+  const canSubmit = !readOnly && meta.name.trim() !== '' && (state.mode === 'edit' || path.trim() !== '');
 
   return (
     <Dialog open title={title} onClose={onClose}>
@@ -500,7 +512,7 @@ function DatasetDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!canSubmit || pending} aria-busy={pending}>
+          <button type="submit" className="btn btn-primary" disabled={!canSubmit || pending} title={readOnly ? hint : undefined} aria-busy={pending}>
             {state.mode === 'edit' ? t('web.results.data.save') : state.mode === 'import' ? t('web.results.data.import_submit') : t('web.results.data.register_submit')}
           </button>
         </div>

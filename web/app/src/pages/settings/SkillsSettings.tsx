@@ -20,6 +20,7 @@ import {
   useSkillScripts,
   useSkills,
 } from '../../api/hooks';
+import { useReadOnly } from '../../api/useReadOnly';
 import { useToast } from '../../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Loading, Section, TONE_CLASSES, useErrorText } from '../../components/ui';
 import { useT } from '../../i18n/useT';
@@ -89,6 +90,7 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
   const keep = useKeepSkill(ws);
   const confirm = useConfirmSkillScripts(ws);
   const revoke = useRevokeSkillScripts(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [diffTarget, setDiffTarget] = useState<{ name: string; scope: SkillScope } | null>(null);
@@ -101,7 +103,8 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
   const overridesKnown = overrides.isSuccess;
   const busy = override.isPending || keep.isPending || confirm.isPending || revoke.isPending;
 
-  const doOverride = (name: string, scope: SkillScope, overwrite: boolean, taken: boolean) =>
+  const doOverride = (name: string, scope: SkillScope, overwrite: boolean, taken: boolean) => {
+    if (readOnly && scope === 'project') return;
     override.mutate(
       { name, body: { scope, workspace: scope === 'project' ? ws : undefined, overwrite } },
       {
@@ -109,8 +112,10 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
-  const doKeep = (name: string, scope: SkillScope) =>
+  const doKeep = (name: string, scope: SkillScope) => {
+    if (readOnly && scope === 'project') return;
     keep.mutate(
       { name, body: { scope, workspace: scope === 'project' ? ws : undefined } },
       {
@@ -118,8 +123,10 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
-  const doRevoke = (name: string, scope: SkillScope) =>
+  const doRevoke = (name: string, scope: SkillScope) => {
+    if (readOnly && scope === 'project') return;
     revoke.mutate(
       { name, scope },
       {
@@ -127,6 +134,7 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
         onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
       },
     );
+  };
 
   return (
     <div data-testid="skills-list">
@@ -140,6 +148,8 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
             const isCopy = !isBuiltin && skill.origin?.kind === 'builtin';
             const scope = skill.layer as SkillScope;
             const status = scriptsStatus(skill);
+            // the project layer lives in the workspace (refused read-only); the user layer in ~/.orange
+            const blocked = readOnly && scope === 'project';
             return (
               <li key={`${skill.layer}-${skill.name}`} className="rounded-md border border-stone-200 p-3 dark:border-stone-700" data-testid="skill-row">
                 <div className="flex flex-wrap items-center gap-2">
@@ -169,7 +179,7 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
                 <div className="mt-2 flex flex-wrap gap-2">
                   {isBuiltin && (
                     <>
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => doOverride(skill.name, 'project', false, false)}>
+                      <button type="button" className="btn btn-sm" disabled={busy || readOnly} title={readOnly ? hint : undefined} onClick={() => doOverride(skill.name, 'project', false, false)}>
                         {t('web.settings.skills.copy_project')}
                       </button>
                       <button type="button" className="btn btn-sm" disabled={busy} onClick={() => doOverride(skill.name, 'user', false, false)}>
@@ -192,7 +202,8 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
                           <button
                             type="button"
                             className="btn btn-sm"
-                            disabled={busy}
+                            disabled={busy || blocked}
+                            title={blocked ? hint : undefined}
                             onClick={() =>
                               setTakeTarget({
                                 name: skill.name,
@@ -205,7 +216,7 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
                           >
                             {t('web.settings.skills.take_new')}
                           </button>
-                          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => doKeep(skill.name, scope)}>
+                          <button type="button" className="btn btn-sm" disabled={busy || blocked} title={blocked ? hint : undefined} onClick={() => doKeep(skill.name, scope)}>
                             {t('web.settings.skills.keep')}
                           </button>
                         </>
@@ -218,7 +229,7 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
                     </button>
                   )}
                   {status === 'confirmed' && (
-                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => doRevoke(skill.name, scope)}>
+                    <button type="button" className="btn btn-sm" disabled={busy || blocked} title={blocked ? hint : undefined} onClick={() => doRevoke(skill.name, scope)}>
                       {t('web.settings.skills.withdraw')}
                     </button>
                   )}
@@ -234,7 +245,8 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
         ws={ws}
         target={scriptsTarget}
         onClose={() => setScriptsTarget(null)}
-        onConfirm={(name, scope, sha) =>
+        onConfirm={(name, scope, sha) => {
+          if (readOnly && scope === 'project') return;
           confirm.mutate(
             { name, body: { scope, workspace: scope === 'project' ? ws : undefined, expected_sha256: sha } },
             {
@@ -244,9 +256,11 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
               },
               onError: (err) => toast.push({ kind: 'error', message: errorText(err) }),
             },
-          )
-        }
+          );
+        }}
         pending={confirm.isPending}
+        blocked={readOnly && scriptsTarget?.scope === 'project'}
+        hint={hint}
       />
       <Dialog
         open={takeTarget !== null}
@@ -260,7 +274,8 @@ function SkillList({ ws }: { ws: WorkspaceId }) {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
+              disabled={busy || (readOnly && takeTarget?.scope === 'project')}
+              title={readOnly && takeTarget?.scope === 'project' ? hint : undefined}
               onClick={() => {
                 if (takeTarget) doOverride(takeTarget.name, takeTarget.scope, true, true);
                 setTakeTarget(null);
@@ -312,12 +327,16 @@ function ScriptsDialog({
   onClose,
   onConfirm,
   pending,
+  blocked,
+  hint,
 }: {
   ws: WorkspaceId;
   target: { name: string; scope: SkillScope } | null;
   onClose: () => void;
   onConfirm: (name: string, scope: SkillScope, sha: string) => void;
   pending: boolean;
+  blocked?: boolean;
+  hint?: string;
 }) {
   const { t } = useT();
   const scripts = useSkillScripts(ws, target?.name ?? null, target?.scope);
@@ -334,7 +353,8 @@ function ScriptsDialog({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={pending || scripts.isPending || !scripts.data}
+            disabled={pending || scripts.isPending || !scripts.data || blocked}
+            title={blocked ? hint : undefined}
             onClick={() => target && scripts.data && onConfirm(target.name, target.scope, scripts.data.files_sha256)}
           >
             {t('web.settings.skills.confirm_scripts')}

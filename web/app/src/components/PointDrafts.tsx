@@ -8,6 +8,7 @@ import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react
 import { Link, useNavigate } from 'react-router';
 import { ACTIVE_JOB_STATES, type DraftJobProgress, type ImportPointsRequest, type Job, type PointPatch, type ResearchPoint, type WorkspaceId } from '@orange/sdk';
 import { useConfirmPoints, useDraftJob, useEditPoint, useImportPoints, usePoint, usePoints, useRedraftPoint, useSyncPoint, useVenues } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { IMPORT_ACCEPT, importFileProblem, isPdfName } from '../lib/files';
 import { draftState } from '../lib/points';
@@ -32,6 +33,7 @@ export function DraftPanel({ ws, point: p }: { ws: WorkspaceId; point: ResearchP
   const state = redraftJob && jobActive ? 'pending' : draftState(p, jobActive);
   const confirm = useConfirmPoints(ws);
   const redraft = useRedraftPoint(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const base = `/w/${encodeURIComponent(ws)}`;
   const references = p.user_inputs?.references ?? [];
 
@@ -107,11 +109,11 @@ export function DraftPanel({ ws, point: p }: { ws: WorkspaceId; point: ResearchP
         )}
         <p className="muted text-xs">{t('web.point.draft.confirm_hint')}</p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={confirm.isPending}>
+          <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={confirm.isPending || readOnly} title={readOnly ? hint : undefined}>
             {t('web.point.draft.confirm')}
           </button>
           {(state === 'error' || state === 'not_started') && (
-            <button type="button" className="btn" onClick={onRedraft} disabled={redraft.isPending}>
+            <button type="button" className="btn" onClick={onRedraft} disabled={redraft.isPending || readOnly} title={readOnly ? hint : undefined}>
               {t('web.point.draft.redraft')}
             </button>
           )}
@@ -205,6 +207,7 @@ export function EditCardDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
   const errorText = useErrorText();
   const edit = useEditPoint(ws);
   const latest = usePoint(ws, point.id);
+  const { readOnly, hint } = useReadOnly(ws);
   const [base, setBase] = useState(point);
   const [form, setForm] = useState<FormFields>(() => formOf(point));
   const [conflict, setConflict] = useState<(keyof FormFields)[] | null>(null);
@@ -220,6 +223,7 @@ export function EditCardDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const patch = cardPatch(base, form);
     if (Object.keys(patch).length === 0) return onClose();
     edit.mutate(
@@ -262,7 +266,7 @@ export function EditCardDialog({ ws, point, onClose }: { ws: WorkspaceId; point:
               {t('web.point.edit.discard')}
             </button>
           )}
-          <button type="submit" form="edit-card" className="btn btn-primary" disabled={edit.isPending}>
+          <button type="submit" form="edit-card" className="btn btn-primary" disabled={edit.isPending || readOnly} title={readOnly ? hint : undefined}>
             {conflict ? t('web.point.edit.save_over') : t('web.point.edit.save')}
           </button>
         </>
@@ -315,6 +319,7 @@ export function CardEditButtons({ ws, point }: { ws: WorkspaceId; point: Researc
   const toast = useToast();
   const errorText = useErrorText();
   const sync = useSyncPoint(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [editing, setEditing] = useState(false);
   const onSync = () =>
     sync.mutate(point.id, {
@@ -331,10 +336,10 @@ export function CardEditButtons({ ws, point }: { ws: WorkspaceId; point: Researc
   if (point.status === 'archived') return null;
   return (
     <div className="flex flex-wrap gap-2">
-      <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
+      <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
         {t('web.point.edit.button')}
       </button>
-      <button type="button" className="btn btn-sm" onClick={onSync} disabled={sync.isPending} title={t('web.point.sync.hint')}>
+      <button type="button" className="btn btn-sm" onClick={onSync} disabled={sync.isPending || readOnly} title={readOnly ? hint : t('web.point.sync.hint')}>
         {t('web.point.sync.button')}
       </button>
       {editing && <EditCardDialog ws={ws} point={point} onClose={() => setEditing(false)} />}
@@ -351,6 +356,7 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
   const start = useImportPoints(ws);
   const venues = useVenues(ws);
   const venueName = useVenueName(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [file, setFile] = useState<File | null>(null);
   const [text, setText] = useState('');
   const [venue, setVenue] = useState('');
@@ -369,7 +375,7 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
   const sending = useRef(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if ((!file && !text.trim()) || start.isPending || sending.current) return;
+    if (readOnly || (!file && !text.trim()) || start.isPending || sending.current) return;
     sending.current = true;
     const body: ImportPointsRequest & { file?: File } = { max_points: max, ...(venue ? { venue } : {}) };
     if (file) body.file = file;
@@ -399,7 +405,7 @@ export function ImportPointsDialog({ ws, onClose }: { ws: WorkspaceId; onClose: 
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="import-points" className="btn btn-primary" disabled={(!file && !text.trim()) || start.isPending}>
+          <button type="submit" form="import-points" className="btn btn-primary" disabled={readOnly || (!file && !text.trim()) || start.isPending} title={readOnly ? hint : undefined}>
             {t('web.points.import.submit')}
           </button>
         </>

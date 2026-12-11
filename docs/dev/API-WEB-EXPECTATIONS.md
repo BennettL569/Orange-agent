@@ -8,7 +8,7 @@ The server must match this exactly (it extends docs/dev/ARCHITECTURE.md §7). Th
 | `GET /version` | `{name, version, api_version: 1}` |
 | `POST /auth/session` | `{code}` → 204 + cookie |
 | `GET/POST /workspaces` | `{items}` / `{path, init, name?, locale?}` |
-| `GET /workspaces/{ws}` | summary with `counts_by_status`, `open_questions`, `running_jobs[]`, `budget`, **`last_seq`** (the stream resumes from it) |
+| `GET /workspaces/{ws}` | summary with `counts_by_status`, `open_questions`, `running_jobs[]`, `budget`, **`last_seq`** (the stream resumes from it), **`read_only_reason`** (`"schema"` \| `"events"` \| `null`: why a read-only workspace is read-only; the web shows it in a banner and disables the controls that would write) |
 | `GET/PATCH …/config` | orange.toml; the UI reads `budget.{currency, usd_to_cny, …}`, `venues.targets`, `explore`, `points` |
 | `GET/PUT …/direction` | PUT `{text, revision}`, where `revision` is the one the edit was based on; a stale one gets 409 `conflict`. GET may include **`subdirections: [{id, title, summary?, heat?, competition?, compute?, venue_match?, selected}]`** |
 | **`POST …/direction/subdirections`** | `{selected: [ids], revision}` → Direction (new) |

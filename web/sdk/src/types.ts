@@ -60,6 +60,8 @@ export interface WorkspaceRef {
   missing?: boolean;
   /** Written by a newer Orange: open read-only (plan §5.19). */
   read_only?: boolean;
+  /** Why the workspace is read-only: `schema` (newer orange.toml) or `events` (newer event log); null when writable. */
+  read_only_reason?: 'schema' | 'events' | null;
   /** Storage safety warning codes (e.g. `storage.icloud`, `storage.external_drive`). */
   storage_warnings?: string[];
   /** Where Orange keeps `.orange-cache/` (`workspace` folder or `home` on this computer). */

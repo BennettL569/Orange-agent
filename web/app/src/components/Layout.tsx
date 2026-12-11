@@ -7,6 +7,7 @@ import { useLocale } from '../i18n/I18nProvider';
 import { useT } from '../i18n/useT';
 import { ConnectionIndicator, WorkspaceLive } from '../live/WorkspaceLive';
 import { useTheme, type ThemePreference } from '../theme';
+import { ReadOnlyBanner } from './ReadOnlyBanner';
 import { StorageBanner } from './StorageBanner';
 import { Badge } from './ui';
 import { UpdateBanner } from './UpdateBanner';
@@ -146,6 +147,7 @@ export function WorkspaceLayout() {
         </div>
       </div>
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 focus:outline-none">
+        <ReadOnlyBanner key={ws} ws={ws} />
         {summary.data && <StorageBanner key={ws} ws={ws} summary={summary.data} />}
         <Outlet />
       </main>

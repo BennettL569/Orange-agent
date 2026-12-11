@@ -4,6 +4,7 @@ import { useQueries } from '@tanstack/react-query';
 import { isApiError, type RunMark, type RunSummary } from '@orange/sdk';
 import { useComputeBackends, usePoints } from '../api/hooks';
 import { useExperiments, useImportRun, useLedgerInfinite, useMarkRun, useRunsFiltered } from '../api/runsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { qk } from '../api/keys';
 import { useClient } from '../services';
 import { CurvesOverlay } from '../components/RunCurves';
@@ -32,6 +33,7 @@ export function RunsPage() {
   const runsQuery = useRunsFiltered(ws, { experiment: experiment || undefined, point: point || undefined, mark: mark || undefined });
   const experiments = useExperiments(ws);
   const points = usePoints(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [ticked, setTicked] = useState<string[]>([]);
   const [voiding, setVoiding] = useState<RunSummary | null>(null);
   const [importing, setImporting] = useState(false);
@@ -71,7 +73,7 @@ export function RunsPage() {
           </>
         }
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => setImporting(true)}>
+          <button type="button" className="btn btn-primary" onClick={() => setImporting(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
             {t('web.runs.import_button')}
           </button>
         }
@@ -145,12 +147,14 @@ function FilterSelect({ label, value, onChange, allLabel, children }: { label: s
 function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: RunSummary[]; ticked: string[]; onToggle: (id: string, on: boolean) => void; onVoid: (r: RunSummary) => void }) {
   const { t, label, formatDate, formatNumber } = useT();
   const mark = useMarkRun(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const base = `/w/${encodeURIComponent(ws)}`;
   const maxed = ticked.length >= MAX_COMPARE;
 
-  const act = (run: RunSummary, body: { mark: 'for_paper' | 'none'; reason?: string }, doneKey: string) =>
+  const act = (run: RunSummary, body: { mark: 'for_paper' | 'none'; reason?: string }, doneKey: string) => {
+    if (readOnly) return;
     mark.mutate(
       { rid: run.id, body: { ...body, revision: run.revision } },
       {
@@ -161,6 +165,7 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
         },
       },
     );
+  };
 
   return (
     <div className="orange-scrollbar overflow-x-auto">
@@ -241,17 +246,17 @@ function RunsTable({ ws, runs, ticked, onToggle, onVoid }: { ws: string; runs: R
                 <td>
                   <div className="flex flex-wrap gap-1">
                     {r.mark !== 'for_paper' && r.mark !== 'void' && (
-                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending} onClick={() => act(r, { mark: 'for_paper' }, 'web.runs.marked_toast')} aria-label={t('web.runs.action.mark_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => act(r, { mark: 'for_paper' }, 'web.runs.marked_toast')} aria-label={t('web.runs.action.mark_aria', { id: r.id })}>
                         {t('web.runs.action.mark_for_paper')}
                       </button>
                     )}
                     {r.mark === 'for_paper' && (
-                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending} onClick={() => act(r, { mark: 'none' }, 'web.runs.unmarked_toast')} aria-label={t('web.runs.action.unmark_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm whitespace-nowrap" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => act(r, { mark: 'none' }, 'web.runs.unmarked_toast')} aria-label={t('web.runs.action.unmark_aria', { id: r.id })}>
                         {t('web.runs.action.remove_mark')}
                       </button>
                     )}
                     {r.mark !== 'void' && (
-                      <button type="button" className="btn btn-sm btn-ghost whitespace-nowrap" disabled={mark.isPending} onClick={() => onVoid(r)} aria-label={t('web.runs.action.void_aria', { id: r.id })}>
+                      <button type="button" className="btn btn-sm btn-ghost whitespace-nowrap" disabled={mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => onVoid(r)} aria-label={t('web.runs.action.void_aria', { id: r.id })}>
                         {t('web.runs.action.void')}
                       </button>
                     )}
@@ -426,11 +431,12 @@ function LedgerSection({ ws, experiment, point, mark }: { ws: string; experiment
 function VoidDialog({ ws, run, onClose }: { ws: string; run: RunSummary; onClose: () => void }) {
   const { t } = useT();
   const mark = useMarkRun(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [reason, setReason] = useState('');
   const submit = () => {
-    if (!reason.trim()) return;
+    if (readOnly || !reason.trim()) return;
     mark.mutate(
       { rid: run.id, body: { mark: 'void', reason: reason.trim(), revision: run.revision } },
       {
@@ -453,7 +459,7 @@ function VoidDialog({ ws, run, onClose }: { ws: string; run: RunSummary; onClose
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-danger" disabled={!reason.trim() || mark.isPending} onClick={submit} aria-busy={mark.isPending}>
+          <button type="button" className="btn btn-danger" disabled={!reason.trim() || mark.isPending || readOnly} title={readOnly ? hint : undefined} onClick={submit} aria-busy={mark.isPending}>
             {t('web.runs.void.confirm')}
           </button>
         </>
@@ -475,6 +481,7 @@ function ImportDialog({ ws, onClose }: { ws: string; onClose: () => void }) {
   const points = usePoints(ws);
   const backends = useComputeBackends(ws);
   const importRun = useImportRun(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const [result, setResult] = useState<{ id: string; warnings: string[] } | null>(null);
@@ -497,7 +504,7 @@ function ImportDialog({ ws, onClose }: { ws: string; onClose: () => void }) {
     );
 
   const submit = (allowDuplicate: boolean) => {
-    if (!path.trim()) return;
+    if (readOnly || !path.trim()) return;
     importRun.mutate(
       {
         path: path.trim(),
@@ -574,7 +581,7 @@ function ImportDialog({ ws, onClose }: { ws: string; onClose: () => void }) {
       footer={
         <>
           <button type="button" className="btn" onClick={onClose}>{t('common.cancel')}</button>
-          <button type="button" className="btn btn-primary" disabled={!path.trim() || importRun.isPending} onClick={() => submit(false)} aria-busy={importRun.isPending}>
+          <button type="button" className="btn btn-primary" disabled={!path.trim() || importRun.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => submit(false)} aria-busy={importRun.isPending}>
             {t('web.runs.import.submit')}
           </button>
         </>
@@ -625,7 +632,7 @@ function ImportDialog({ ws, onClose }: { ws: string; onClose: () => void }) {
           <p>{t('web.runs.import.already_imported', { run: duplicate.run })}</p>
           <div className="mt-2 flex gap-2">
             <Link className="btn btn-sm" to={`${base}/runs/${encodeURIComponent(duplicate.run)}`}>{t('web.runs.import.open_existing', { run: duplicate.run })}</Link>
-            <button type="button" className="btn btn-sm" disabled={importRun.isPending} onClick={() => submit(true)}>
+            <button type="button" className="btn btn-sm" disabled={importRun.isPending || readOnly} title={readOnly ? hint : undefined} onClick={() => submit(true)}>
               {t('web.runs.import.second_copy')}
             </button>
           </div>

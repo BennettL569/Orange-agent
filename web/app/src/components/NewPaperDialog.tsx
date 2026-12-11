@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import type { PaperAuthorInput, PaperType, WorkspaceId } from '@orange/sdk';
 import { useConfig, useCreatePaper, useRuns, useStartPaperWriting, useVenues } from '../api/hooks';
 import { useExperiments } from '../api/runsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { RunPicker, citableRuns } from './RunPicker';
 import { useToast } from './Toasts';
@@ -40,6 +41,7 @@ export function NewPaperDialog({
   const venueName = useVenueName(ws);
   const create = useCreatePaper(ws);
   const write = useStartPaperWriting(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const toast = useToast();
   const errorText = useErrorText();
   const navigate = useNavigate();
@@ -67,7 +69,7 @@ export function NewPaperDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (readOnly || !title.trim()) return;
     create.mutate(
       {
         title: title.trim(),
@@ -125,7 +127,7 @@ export function NewPaperDialog({
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" form="new-paper" className="btn btn-primary" disabled={!title.trim() || busy} aria-busy={busy}>
+          <button type="submit" form="new-paper" className="btn btn-primary" disabled={readOnly || !title.trim() || busy} title={readOnly ? hint : undefined} aria-busy={busy}>
             {t('web.paper.new.submit')}
           </button>
         </>

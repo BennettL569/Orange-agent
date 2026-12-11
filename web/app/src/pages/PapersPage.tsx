@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import type { Paper } from '@orange/sdk';
 import { usePapers } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { PaperStatusBadge } from '../components/domain';
 import { ExternalReviewDialog } from '../components/ExternalReviewDialog';
 import { NewPaperDialog } from '../components/NewPaperDialog';
@@ -18,6 +19,7 @@ export function PapersPage() {
   const [creating, setCreating] = useState(false);
   const [external, setExternal] = useState(false);
   const papers = usePapers(ws, all);
+  const { readOnly, hint } = useReadOnly(ws);
   usePageTitle(t('web.papers.title'), ws);
   const items = [...(papers.data ?? [])].sort((a, b) => b.id.localeCompare(a.id));
 
@@ -32,10 +34,10 @@ export function PapersPage() {
               <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
               {t('web.papers.show_archived')}
             </label>
-            <button type="button" className="btn" onClick={() => setExternal(true)}>
+            <button type="button" className="btn" onClick={() => setExternal(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.paper.external.button')}
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)} disabled={readOnly} title={readOnly ? hint : undefined}>
               {t('web.papers.new')}
             </button>
           </>

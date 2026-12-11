@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import type { WorkspaceId } from '@orange/sdk';
 import { useAssess, useAssessPlan, useVenues } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { useToast } from './Toasts';
 import { Dialog, ErrorState, Loading, TONE_CLASSES, useErrorText } from './ui';
@@ -22,6 +23,7 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
   const targets = target ? [target] : undefined;
   const plan = useAssessPlan(ws, ids, targets, true);
   const assess = useAssess(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const selectId = useId();
   const data = plan.data;
   const todo = (data?.point_ids ?? []).filter((id) => (data?.targets[id] ?? []).length > 0);
@@ -30,7 +32,8 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
   const profiles = [...(venues.data?.profiles ?? [])].sort((a, b) =>
     a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'venue' ? -1 : 1,
   );
-  const start = () =>
+  const start = () => {
+    if (readOnly) return;
     assess.mutate(
       { ids: todo, targets },
       {
@@ -40,6 +43,7 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
         },
       },
     );
+  };
   return (
     <Dialog
       open
@@ -54,7 +58,8 @@ export function AssessVenuesDialog({ ws, ids, onClose }: { ws: WorkspaceId; ids:
             type="button"
             className="btn btn-primary"
             onClick={start}
-            disabled={!data || todo.length === 0 || assess.isPending}
+            disabled={readOnly || !data || todo.length === 0 || assess.isPending}
+            title={readOnly ? hint : undefined}
             aria-busy={assess.isPending}
             data-testid="assess-start"
           >

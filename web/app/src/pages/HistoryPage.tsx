@@ -2,6 +2,7 @@ import { useId, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import type { RollbackFileStatus, SnapshotEntry, SnapshotReason, WorkspaceId } from '@orange/sdk';
 import { useHistory, useRollback, useRollbackPreview } from '../api/hooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useToast } from '../components/Toasts';
 import { Badge, Dialog, EmptyState, ErrorState, Loading, PageHeader, TONE_CLASSES, type Tone } from '../components/ui';
 import { humanizeKey, useT, type Translator } from '../i18n/useT';
@@ -255,6 +256,7 @@ function RollbackDialog({
   const toast = useToast();
   const preview = useRollbackPreview(ws, entry.commit);
   const rollback = useRollback(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const [showFiles, setShowFiles] = useState(false);
   const filesId = useId();
   const blockersId = useId();
@@ -297,7 +299,8 @@ function RollbackDialog({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!canConfirm || rollback.isPending}
+            disabled={!canConfirm || rollback.isPending || readOnly}
+            title={readOnly ? hint : undefined}
             aria-busy={rollback.isPending}
             aria-describedby={blockers.length > 0 ? blockersId : undefined}
             onClick={confirm}

@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from 'react';
 import type { TableInfo, TableStatus, WorkspaceId } from '@orange/sdk';
 import { usePapers, useRuns } from '../api/hooks';
 import { useCreateTable, useTable, useTables } from '../api/resultsHooks';
+import { useReadOnly } from '../api/useReadOnly';
 import { useT } from '../i18n/useT';
 import { formatBytes } from '../lib/bytes';
 import { MetricPicker, RESULT_NAME_RE, resultWarningText } from './FiguresPanel';
@@ -101,6 +102,7 @@ function TableForm({ ws }: { ws: WorkspaceId }) {
   const runsQuery = useRuns(ws);
   const papers = usePapers(ws);
   const create = useCreateTable(ws);
+  const { readOnly, hint } = useReadOnly(ws);
   const runs = citableRuns(runsQuery.data);
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
@@ -108,7 +110,7 @@ function TableForm({ ws }: { ws: WorkspaceId }) {
   const [split, setSplit] = useState('');
   const [paper, setPaper] = useState('');
   const [overwrite, setOverwrite] = useState(false);
-  const canSubmit = RESULT_NAME_RE.test(name) && metrics.length > 0 && metrics.length <= MAX_TABLE_METRICS && !create.isPending;
+  const canSubmit = !readOnly && RESULT_NAME_RE.test(name) && metrics.length > 0 && metrics.length <= MAX_TABLE_METRICS && !create.isPending;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -146,7 +148,7 @@ function TableForm({ ws }: { ws: WorkspaceId }) {
           {t('web.results.table.overwrite')}
         </label>
         <div>
-          <button type="submit" className="btn btn-primary" disabled={!canSubmit} aria-busy={create.isPending}>
+          <button type="submit" className="btn btn-primary" disabled={!canSubmit} title={readOnly ? hint : undefined} aria-busy={create.isPending}>
             {t('web.results.table.submit')}
           </button>
         </div>
